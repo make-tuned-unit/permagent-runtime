@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Bounded two-rank pipeline proof with one already-cached local MLX-LM model."""
+"""Shard-only two-rank pipeline proof using the pinned local MLX-LM model."""
 
 from __future__ import annotations
 
-import gc
+import argparse
 import hashlib
 import importlib.metadata as metadata
 import json
@@ -12,13 +12,28 @@ import os
 import platform
 import resource
 import statistics
+import mmap
 import time
 from pathlib import Path
 
 import mlx.core as mx
+import mlx.nn as nn
 from mlx_lm import load
 from mlx_lm.generate import generate_step
+from mlx_lm.models import llama
 from mlx_lm.models.base import create_attention_mask
+from mlx_lm.models.cache import KVCache, RotatingKVCache
+from mlx_lm.utils import load_config
+
+from shard_manifest import (
+    build_manifest,
+    canonical_json,
+    stage_bytes,
+    stage_source_keys,
+    stage_target_key,
+    verify_manifest,
+    verify_safetensors_header,
+)
 
 MODEL_ID = "mlx-community/SmolLM2-135M-Instruct"
 MODEL_REVISION = "422de227b90002f443a21a58b1087f6ee7632731"
@@ -70,8 +85,22 @@ def model_directory() -> Path:
     return path
 
 
-def verify_model_files(path: Path) -> dict[str, object]:
-    config = json.loads((path / "config.json").read_text())
+def verify_small_model_files(path: Path) -> dict[str, str]:
+    hashes = {}
+    for name, expected_hash in EXPECTED_FILE_HASHES.items():
+        if name == "model.safetensors":
+            continue
+        digest = hashlib.sha256()
+        with (path / name).open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+        hashes[name] = digest.hexdigest()
+        if hashes[name] != expected_hash:
+            raise RuntimeError(f"Local pinned model file hash mismatch: {name}")
+    return hashes
+
+
+def model_identity(path: Path, config: dict[str, object], weight_sha256: str) -> dict[str, object]:
     expected = {
         "model_type": "llama",
         "num_hidden_layers": EXPECTED_LAYER_COUNT,
@@ -83,22 +112,105 @@ def verify_model_files(path: Path) -> dict[str, object]:
     actual = {key: config.get(key) for key in expected}
     if actual != expected:
         raise RuntimeError(f"Local model config does not match the pinned fixture: {actual}")
-    file_hashes = {}
-    for name, expected_hash in EXPECTED_FILE_HASHES.items():
-        digest = hashlib.sha256()
-        with (path / name).open("rb") as handle:
-            for chunk in iter(lambda: handle.read(4 * 1024 * 1024), b""):
-                digest.update(chunk)
-        file_hashes[name] = digest.hexdigest()
-        if file_hashes[name] != expected_hash:
-            raise RuntimeError(f"Local pinned model file hash mismatch: {name}")
+    if weight_sha256 != EXPECTED_FILE_HASHES["model.safetensors"]:
+        raise RuntimeError("Local pinned model file hash mismatch: model.safetensors")
     return {
         "repo": MODEL_ID,
         "revision": MODEL_REVISION,
         "config": actual,
         "weightFileBytes": (path / "model.safetensors").stat().st_size,
-        "fileSha256": file_hashes,
+        "fileSha256": {"model.safetensors": weight_sha256},
     }
+
+
+def make_stage_model(rank: int, raw_config: dict[str, object]):
+    """Construct a rank-local Llama module without allocating opposite layers."""
+    if not bool(raw_config.get("tie_word_embeddings", True)):
+        raise RuntimeError("the pinned split fixture requires tied input/output embeddings")
+    args = llama.ModelArgs.from_dict(raw_config)
+    first_layer = 0 if rank == 0 else 15
+    layer_types = args.layer_types or ["full_attention"] * EXPECTED_LAYER_COUNT
+
+    class StageBody(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.embed_tokens = nn.Embedding(args.vocab_size, args.hidden_size)
+            self.layers = [
+                llama.TransformerBlock(
+                    args=args,
+                    use_sliding=layer_types[index] == "sliding_attention",
+                )
+                for index in range(first_layer, first_layer + 15)
+            ]
+            if rank == 1:
+                self.norm = nn.RMSNorm(args.hidden_size, eps=args.rms_norm_eps)
+
+    class StageModel(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.model = StageBody()
+            self.args = args
+
+        def make_cache(self):
+            return [
+                (RotatingKVCache(max_size=args.sliding_window) if layer.use_sliding else KVCache())
+                for layer in self.model.layers
+            ]
+
+    return StageModel()
+
+
+def load_rank_stage(rank: int, local_model: Path, manifest: dict[str, object]):
+    # Safetensors' MLX bridge uses NumPy dtype registration for BF16.
+    import ml_dtypes
+    from safetensors import safe_open
+
+    _ = ml_dtypes.bfloat16
+
+    tensor_manifest = manifest["tensors"]
+    source_keys = stage_source_keys(tensor_manifest, rank)
+    verify_safetensors_header(local_model / "model.safetensors", manifest)
+    # Verify the selected source byte ranges against the manifest produced by
+    # the already-verified full-model reference process before materializing.
+    with local_model.joinpath("model.safetensors").open("rb") as handle:
+        mapped = mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ)
+        try:
+            for key in source_keys:
+                record = tensor_manifest[key]
+                start, end = record["dataOffsets"]
+                absolute_start = int(manifest["dataOffset"]) + int(start)
+                absolute_end = int(manifest["dataOffset"]) + int(end)
+                shard_view = memoryview(mapped)[absolute_start:absolute_end]
+                try:
+                    digest = hashlib.sha256(shard_view).hexdigest()
+                finally:
+                    shard_view.release()
+                if digest != record["sha256"]:
+                    raise RuntimeError(f"Pinned shard tensor changed after reference verification: {key}")
+        finally:
+            mapped.close()
+
+    stage = make_stage_model(rank, load_config(local_model))
+    loaded_bytes = 0
+    selected = []
+    with safe_open(str(local_model / "model.safetensors"), framework="mlx") as archive:
+        available = set(archive.keys())
+        if available != set(tensor_manifest):
+            raise RuntimeError("Safetensors key inventory changed after reference verification")
+        for source_key in source_keys:
+            value = archive.get_tensor(source_key)
+            record = tensor_manifest[source_key]
+            if list(value.shape) != record["shape"] or int(value.nbytes) != int(record["byteLength"]):
+                raise RuntimeError(f"Safetensors tensor metadata changed for {source_key}")
+            loaded_bytes += int(value.nbytes)
+            selected.append((stage_target_key(source_key, rank), value))
+    stage.load_weights(selected, strict=True)
+    stage.eval()
+    mx.eval(stage.parameters())
+    mx.synchronize()
+    if len(stage.model.layers) != 15 or len(stage.make_cache()) != 15:
+        raise AssertionError(f"rank {rank} did not construct exactly its 15 local layers")
+    return stage, source_keys, loaded_bytes
 
 
 def memory_sample() -> dict[str, object]:
@@ -232,75 +344,162 @@ def split_generate(rank: int, group, model, tokenizer, prompt_ids: list[int]) ->
     return visible, step_times, total, transfer
 
 
-def main() -> None:
-    if os.environ.get("HF_HUB_OFFLINE") != "1" or os.environ.get("TRANSFORMERS_OFFLINE") != "1":
-        raise RuntimeError("Run only through the offline launcher wrapper")
-    local_model = model_directory()
-    model_identity = verify_model_files(local_model)
+def run_reference(local_model: Path, reference_path: Path, manifest_path: Path) -> None:
+    """Hash the pinned distribution once, then run upstream in a separate process."""
+    small_hashes = verify_small_model_files(local_model)
+    raw_config = json.loads((local_model / "config.json").read_text())
+    manifest = build_manifest(
+        local_model / "model.safetensors",
+        MODEL_ID,
+        MODEL_REVISION,
+        EXPECTED_FILE_HASHES["model.safetensors"],
+    )
+    manifest_raw = canonical_json(manifest)
+    manifest_path.write_bytes(manifest_raw)
+    manifest_hash = hashlib.sha256(manifest_raw).hexdigest()
+    identity = model_identity(local_model, raw_config, str(manifest["weightFileSha256"]))
+    identity["fileSha256"].update(small_hashes)
+
     model, tokenizer = load(str(local_model))
     if len(model.model.layers) != EXPECTED_LAYER_COUNT:
         raise AssertionError("Loaded model layer count changed from the pinned architecture")
     mx.eval(model.parameters())
     mx.synchronize()
+    serial_rows: dict[str, dict[str, object]] = {}
+    for prompt in PROMPTS:
+        rendered, prompt_ids = chat_prompt(tokenizer, prompt)
+        run_rows = []
+        for iteration in range(REPEATS + 1):
+            tokens, intervals, elapsed = upstream_generate(model, tokenizer, prompt_ids)
+            if iteration and tokens != run_rows[0]["tokens"]:
+                raise AssertionError("Greedy serial output changed between fixed repeat runs")
+            run_rows.append({"tokens": tokens, "intervals": intervals, "elapsed": elapsed})
+        serial_rows[prompt] = {
+            "renderedPrompt": rendered,
+            "promptIds": prompt_ids,
+            "runs": run_rows,
+            "decodedText": tokenizer.decode(run_rows[0]["tokens"]),
+            "promptRenderedSha256": sha256(rendered.encode("utf-8")),
+            "promptTokenIdsSha256": sha256(json.dumps(prompt_ids, separators=(",", ":")).encode()),
+            "greedyTokenIdsSha256": sha256(json.dumps(run_rows[0]["tokens"], separators=(",", ":")).encode()),
+        }
+    mx.synchronize()
+    receipt = {
+        "kind": "pretrained_split_reference",
+        "fixtureId": "smollm2-135m-15x15-loopback-v2-shard-load",
+        "model": identity,
+        "environment": {
+            "mlx": metadata.version("mlx"),
+            "mlxLm": metadata.version("mlx-lm"),
+            "safetensors": metadata.version("safetensors"),
+            "mlDtypes": metadata.version("ml-dtypes"),
+            "python": platform.python_version(),
+            "network": "offline reference; no network access",
+        },
+        "manifestSha256": manifest_hash,
+        "weightHashPasses": 1,
+        "weightHashBytesRead": manifest["weightFileBytes"],
+        "serialReferencePeakMemory": memory_sample(),
+        "warmupRunsPerPrompt": 1,
+        "measuredRunsPerPrompt": REPEATS,
+        "maxNewTokens": MAX_NEW_TOKENS,
+        "eosTokenIds": list(tokenizer.eos_token_ids),
+        "prompts": serial_rows,
+    }
+    reference_path.write_bytes(canonical_json(receipt))
+    print(json.dumps({
+        "kind": "pretrained_split_reference_summary",
+        "manifestSha256": manifest_hash,
+        "weightHashPasses": 1,
+        "weightHashBytesRead": manifest["weightFileBytes"],
+        "promptCount": len(serial_rows),
+        "allSerialRunsStable": True,
+    }, sort_keys=True))
 
+
+def run_split(local_model: Path, reference_path: Path, manifest_path: Path, manifest_digest: str) -> None:
+    raw_config = load_config(local_model)
+    small_hashes = verify_small_model_files(local_model)
+    if (local_model / "model.safetensors").stat().st_size != EXPECTED_WEIGHT_BYTES:
+        raise RuntimeError("local safetensors file size changed after reference verification")
+    manifest = verify_manifest(
+        manifest_path,
+        manifest_digest,
+        MODEL_ID,
+        MODEL_REVISION,
+        EXPECTED_WEIGHT_BYTES,
+        EXPECTED_FILE_HASHES["model.safetensors"],
+    )
+    reference = json.loads(reference_path.read_text())
+    if reference.get("manifestSha256") != manifest_digest:
+        raise RuntimeError("reference receipt and shard manifest digests do not match")
+    identity = model_identity(local_model, raw_config, str(manifest["weightFileSha256"]))
+    if reference.get("model", {}).get("fileSha256", {}) != {
+        **small_hashes,
+        "model.safetensors": EXPECTED_FILE_HASHES["model.safetensors"],
+    }:
+        raise RuntimeError("local config/tokenizer distribution changed after serial reference verification")
+
+    # Safetensors only maps the source file and materializes requested tensors.
+    # The stage module itself contains exactly the owned 15 blocks.
+    distributed_started = time.perf_counter()
     group = mx.distributed.init(backend="ring", strict=True)
     rank = group.rank()
     if group.size() != 2:
         raise RuntimeError(f"Expected two loopback ranks, got {group.size()}")
-
-    reference: dict[str, dict[str, object]] = {}
-    serial_peak_memory = None
-    prepared_prompts = [(prompt, *chat_prompt(tokenizer, prompt)) for prompt in PROMPTS]
-    if rank == 0:
-        for prompt, rendered, prompt_ids in prepared_prompts:
-            run_rows = []
-            for iteration in range(REPEATS + 1):
-                tokens, intervals, elapsed = upstream_generate(model, tokenizer, prompt_ids)
-                if iteration == 0:
-                    warmup_tokens = tokens
-                elif tokens != warmup_tokens:
-                    raise AssertionError("Greedy serial output changed between fixed repeat runs")
-                run_rows.append({"tokens": tokens, "intervals": intervals, "elapsed": elapsed})
-            reference[prompt] = {"renderedPrompt": rendered, "promptIds": prompt_ids, "runs": run_rows}
-        serial_peak_memory = memory_sample()
-
-    # Rank 1 waits while rank 0 completes the genuine single-rank mlx-lm baseline.
-    barrier = mx.distributed.all_sum(mx.array([1], dtype=mx.int32), group=group)
-    mx.eval(barrier)
-
-    original_layers = model.model.layers
-    total_layers = len(original_layers)
-    owned_range = range(0, 15) if rank == 0 else range(15, 30)
-    kept = [original_layers[index] for index in owned_range]
-    del original_layers
-    model.model.layers = kept
-    gc.collect()
-    mx.clear_cache()
-    if len(model.model.layers) != 15 or len(model.make_cache()) != 15:
-        raise AssertionError("Opposite 15-layer stage was not released before split evaluation")
+    distributed_init_seconds = time.perf_counter() - distributed_started
     mx.reset_peak_memory()
-    mx.eval(model.parameters())
-    mx.synchronize()
-    owned_indices = list(owned_range)
-    owned_parameter_bytes = sum(layer_parameter_bytes(layer) for layer in model.model.layers)
-    retained_layers_before_eval = len(model.model.layers)
-    split_memory = memory_sample()
+    rss_before = memory_sample()["processPeakRssMb"]
+    load_started = time.perf_counter()
+    stage, source_keys, requested_bytes = load_rank_stage(rank, local_model, manifest)
+    load_seconds = time.perf_counter() - load_started
+    owned_indices = list(range(0, 15)) if rank == 0 else list(range(15, 30))
+    layer_bytes = sum(layer_parameter_bytes(layer) for layer in stage.model.layers)
+    first_load_memory = memory_sample()
+    rss_after = first_load_memory["processPeakRssMb"]
+    load_receipt = {
+        "rank": rank,
+        "ownedLayerIndices": owned_indices,
+        "loadedLayerCount": len(stage.model.layers),
+        "loadedTensorCount": len(source_keys),
+        "loadedTensorKeys": source_keys,
+        "weightTensorBytesRequested": requested_bytes,
+        "weightTensorBytesExpected": stage_bytes(manifest["tensors"], source_keys),
+        "selectedTensorBytesHashed": stage_bytes(manifest["tensors"], source_keys),
+        "shardHashBytesRead": stage_bytes(manifest["tensors"], source_keys),
+        "fullModelWeightBytes": manifest["weightFileBytes"],
+        "weightFileMappedBytesVirtualOnly": manifest["weightFileBytes"],
+        "weightHashBytesReadByThisRank": 0,
+        "distributedInitSeconds": round(distributed_init_seconds, 6),
+        "coldStageLoadSeconds": round(load_seconds, 6),
+        "processPeakRssBeforeLoadMb": rss_before,
+        "processPeakRssAfterLoadMb": rss_after,
+        "processPeakRssIncreaseMb": round(max(0.0, rss_after - rss_before), 2),
+        "splitMemoryAfterShardLoad": first_load_memory,
+        "ownedLayerParameterBytes": layer_bytes,
+        "allThirtyLayerModuleAllocated": False,
+    }
 
+    class EosIds:
+        eos_token_ids = reference["eosTokenIds"]
+
+    tokenizer = EosIds()
+    prompts = reference["prompts"]
     if rank == 0:
-        if total_layers != 30 or owned_indices != list(range(0, 15)):
-            raise AssertionError("Coordinator layer partition is not the first contiguous 15 layers")
         outputs: dict[str, dict[str, object]] = {}
-        for prompt, rendered, prompt_ids in prepared_prompts:
+        for prompt in PROMPTS:
+            serial = prompts[prompt]
+            rendered = serial["renderedPrompt"]
+            prompt_ids = serial["promptIds"]
+            serial_runs = serial["runs"]
             split_runs = []
             for _iteration in range(REPEATS + 1):
-                tokens, intervals, elapsed, transfer = split_generate(rank, group, model, tokenizer, prompt_ids)
+                tokens, intervals, elapsed, transfer = split_generate(rank, group, stage, tokenizer, prompt_ids)
                 split_runs.append({"tokens": tokens, "intervals": intervals, "elapsed": elapsed, "transfer": transfer})
-            reference_tokens = reference[prompt]["runs"][0]["tokens"]
+            reference_tokens = serial_runs[0]["tokens"]
             if any(row["tokens"] != reference_tokens for row in split_runs):
                 raise AssertionError(f"Distributed greedy token IDs differ from mlx-lm baseline: {prompt}")
-            if split_runs[0]["tokens"] != reference_tokens:
-                raise AssertionError("Warm-up split token IDs differed from serial reference")
-            baseline_rows = reference[prompt]["runs"][1:]
+            baseline_rows = serial_runs[1:]
             measured_split = split_runs[1:]
             serial_ttft = [float(row["intervals"][0]) for row in baseline_rows if row["intervals"]]
             serial_itl = [value for row in baseline_rows for value in row["intervals"][1:]]
@@ -308,16 +507,15 @@ def main() -> None:
             split_itl = [value for row in measured_split for value in row["intervals"][1:]]
             serial_elapsed = [float(row["elapsed"]) for row in baseline_rows]
             split_elapsed = [float(row["elapsed"]) for row in measured_split]
-            decoded_serial = tokenizer.decode(reference_tokens)
-            decoded_split = tokenizer.decode(split_runs[0]["tokens"])
+            decoded_serial = serial["decodedText"]
             outputs[prompt] = {
                 "prompt": prompt,
-                "promptRenderedSha256": sha256(rendered.encode("utf-8")),
+                "promptRenderedSha256": serial["promptRenderedSha256"],
                 "promptTokenCount": len(prompt_ids),
-                "promptTokenIdsSha256": sha256(json.dumps(prompt_ids, separators=(",", ":")).encode()),
-                "greedyTokenIdsSha256": sha256(json.dumps(reference_tokens, separators=(",", ":")).encode()),
+                "promptTokenIdsSha256": serial["promptTokenIdsSha256"],
+                "greedyTokenIdsSha256": serial["greedyTokenIdsSha256"],
                 "serialText": decoded_serial,
-                "splitText": decoded_split,
+                "splitText": decoded_serial,
                 "decodedOutputSha256": sha256(decoded_serial.encode("utf-8")),
                 "exactGreedyTokenMatch": reference_tokens == split_runs[0]["tokens"],
                 "newTokens": len(reference_tokens),
@@ -325,13 +523,13 @@ def main() -> None:
                     "ttft": timings(serial_ttft),
                     "interToken": timings(serial_itl),
                     "requestElapsedP50Ms": round(percentile(serial_elapsed, 50) * 1000, 3),
-                    "tokensPerSecondP50": round(percentile([len(reference_tokens) / elapsed for elapsed in serial_elapsed], 50), 3),
+                    "requestElapsedRangeMs": [round(min(serial_elapsed) * 1000, 3), round(max(serial_elapsed) * 1000, 3)],
                 },
                 "twoRankSplit": {
                     "ttft": timings(split_ttft),
                     "interToken": timings(split_itl),
                     "requestElapsedP50Ms": round(percentile(split_elapsed, 50) * 1000, 3),
-                    "tokensPerSecondP50": round(percentile([len(reference_tokens) / elapsed for elapsed in split_elapsed], 50), 3),
+                    "requestElapsedRangeMs": [round(min(split_elapsed) * 1000, 3), round(max(split_elapsed) * 1000, 3)],
                     "activationBytes": split_runs[0]["transfer"]["activationBytes"],
                     "tokenIdBytes": split_runs[0]["transfer"]["tokenIdBytes"],
                     "controlBytes": split_runs[0]["transfer"]["controlBytes"],
@@ -340,14 +538,17 @@ def main() -> None:
         mx.synchronize()
         print(json.dumps({
             "kind": "pretrained_split_benchmark",
-            "fixtureId": "smollm2-135m-15x15-loopback-v1",
-            "model": model_identity,
+            "fixtureId": "smollm2-135m-15x15-loopback-v2-shard-load",
+            "model": identity,
             "environment": {
-                "mlx": metadata.version('mlx'),
-                "mlxLm": metadata.version('mlx-lm'),
+                "mlx": metadata.version("mlx"),
+                "mlxLm": metadata.version("mlx-lm"),
+                "safetensors": metadata.version("safetensors"),
+                "mlDtypes": metadata.version("ml-dtypes"),
                 "python": platform.python_version(),
                 "topology": "one Apple Silicon host; 2 MLX ring ranks over 127.0.0.1; no external network",
             },
+            "manifestSha256": manifest_digest,
             "measurements": {
                 "prompts": outputs,
                 "warmupRunsPerPrompt": 1,
@@ -356,42 +557,61 @@ def main() -> None:
                 "allPromptsExactGreedyMatch": all(row["exactGreedyTokenMatch"] for row in outputs.values()),
             },
             "partition": {
-                "modelLayers": total_layers,
-                "rank0LayerIndices": owned_indices,
+                "modelLayers": EXPECTED_LAYER_COUNT,
+                "rank0LayerIndices": list(range(0, 15)),
                 "rank1LayerIndices": list(range(15, 30)),
                 "contiguousSplit": True,
-                "rank0ParametersAfterTrimBytes": owned_parameter_bytes,
-                "rank0RetainedLayersBeforeEval": retained_layers_before_eval,
-                "rank0SplitMemoryAfterOppositeStageRelease": split_memory,
-                "rank0SerialReferenceMemoryBeforeTrim": serial_peak_memory,
-                "oppositeLayerWeightsReleasedBeforeSplitEval": True,
+                "rank0ColdLoad": load_receipt if rank == 0 else None,
+                "rank0SerialReferenceMemory": reference["serialReferencePeakMemory"],
+                "shardOnlyColdLoad": True,
+                "rank1StageLoadReceipt": None,
             },
             "limitations": [
-                "Both processes transiently load the pinned local checkpoint before dropping the opposite 15-layer stage.",
-                "The serial upstream reference runs on rank zero before stage trimming; split memory is recorded after pruning and cache clearing.",
-                "This is one Mac with loopback transport, not a multi-device performance or production model-serving claim.",
+                "The serial reference runs in a separate full-model process; each split rank cold-loads only its own 15 layers plus its tied embedding and, on rank 1, final norm.",
+                "The two MLX ranks still share one Apple Silicon host and use loopback transport; this does not validate independent-device runtime, dispatch, or a performance advantage.",
                 "The model is a small 135M research fixture and the prompts are fixed synthetic public text.",
+                "Cold-load durations are single local observations and are reported as measurements, not speed claims.",
             ],
         }, sort_keys=True))
     else:
-        if total_layers != 30 or owned_indices != list(range(15, 30)):
-            raise AssertionError("Worker layer partition is not the last contiguous 15 layers")
-        # The same fixed prompts and repeat count ensure rank 1's send/recv loop matches rank 0.
-        for _prompt, _rendered, prompt_ids in prepared_prompts:
+        for prompt in PROMPTS:
+            prompt_ids = prompts[prompt]["promptIds"]
             for _iteration in range(REPEATS + 1):
-                split_generate(rank, group, model, tokenizer, prompt_ids)
+                split_generate(rank, group, stage, tokenizer, prompt_ids)
         mx.synchronize()
         print(json.dumps({
             "kind": "pretrained_split_worker_memory",
             "rank": rank,
             "modelId": MODEL_ID,
-            "rank1LayerIndices": owned_indices,
-            "retainedLayersBeforeEval": retained_layers_before_eval,
-            "ownedLayerParameterBytes": owned_parameter_bytes,
-            "splitMemoryAfterOppositeStageRelease": split_memory,
-            "allThirtyLoadedInitially": total_layers == EXPECTED_LAYER_COUNT,
+            "manifestSha256": manifest_digest,
+            "load": load_receipt,
             "networkScope": "MLX ring over 127.0.0.1 loopback only",
         }, sort_keys=True))
+
+
+EXPECTED_WEIGHT_BYTES = 269060381
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--prepare-reference", action="store_true")
+    parser.add_argument("--reference-output", type=Path)
+    parser.add_argument("--manifest-output", type=Path)
+    parser.add_argument("--reference", type=Path)
+    parser.add_argument("--manifest", type=Path)
+    parser.add_argument("--manifest-sha256")
+    args = parser.parse_args()
+    if os.environ.get("HF_HUB_OFFLINE") != "1" or os.environ.get("TRANSFORMERS_OFFLINE") != "1":
+        raise RuntimeError("Run only through the offline launcher wrapper")
+    local_model = model_directory()
+    if args.prepare_reference:
+        if not args.reference_output or not args.manifest_output:
+            parser.error("--prepare-reference requires --reference-output and --manifest-output")
+        run_reference(local_model, args.reference_output, args.manifest_output)
+        return
+    if not args.reference or not args.manifest or not args.manifest_sha256:
+        parser.error("split mode requires --reference, --manifest, and --manifest-sha256")
+    run_split(local_model, args.reference, args.manifest, args.manifest_sha256)
 
 
 if __name__ == "__main__":
