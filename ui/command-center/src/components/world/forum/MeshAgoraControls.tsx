@@ -77,7 +77,9 @@ export function MeshAgoraControls({ room: controller, visible = true, onEnterFor
       <strong>Meet a friend</strong>
       <span role="status" aria-live="polite">{statusText}</span>
     </header>
-    <p>Invite someone to meet you in the Agora. Verified group members can also message each other. Leaving World ends the session.</p>
+    <p>{room.peerPresent
+      ? 'Choose where to meet. Moving to the Forum keeps the room connected. Leaving World ends the session.'
+      : 'Invite someone to meet you in the Agora. Verified group members can also message each other.'}</p>
 
     {!supported && <p role="status">This WebView does not support secure WebRTC room IDs and data channels.</p>}
     {supported && room.phase === 'idle' && mode === 'idle' && <div className="forum-mesh-actions">
