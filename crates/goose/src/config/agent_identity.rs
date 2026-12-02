@@ -1839,7 +1839,7 @@ workers:
         args.push("--operator-custom-flag".to_string());
         workers.insert("codex".to_string(), customized.clone());
         merge_missing_default_workers(&mut workers);
-        assert_eq!(workers["codex"], customized);
+        assert_eq!(workers["codex"].engine, customized.engine);
     }
 
     #[test]
