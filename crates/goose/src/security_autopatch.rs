@@ -487,6 +487,8 @@ pub fn targeted_test_command(base_cmd: &str, files: &[String]) -> Option<String>
         Some(format!("npm test --silent -- {}", files.join(" ")))
     } else if base.starts_with("python -m pytest") {
         Some(format!("python -m pytest -q {}", files.join(" ")))
+    } else if base == "node --test" {
+        Some(format!("node --test {}", files.join(" ")))
     } else {
         None
     }
@@ -1217,6 +1219,7 @@ mod tests {
         );
         assert_eq!(targeted_test_command("npm test --silent", &f(&["src/a.test.ts"])).unwrap(), "npm test --silent -- src/a.test.ts");
         assert_eq!(targeted_test_command("python -m pytest -q", &f(&["tests/test_a.py"])).unwrap(), "python -m pytest -q tests/test_a.py");
+        assert_eq!(targeted_test_command("node --test", &f(&["tests/a.test.js"])).unwrap(), "node --test tests/a.test.js");
         // Cannot be narrowed: fail closed rather than run the whole suite.
         assert!(targeted_test_command("cargo test", &f(&["src/lib.rs"])).is_none());
         assert!(targeted_test_command("make check", &f(&["tests/a.rs"])).is_none());

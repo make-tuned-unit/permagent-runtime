@@ -13,7 +13,7 @@ use permagent::security_autopatch as sa;
 use sa::{DiffStats, FindingInput, GateInputs, NewTestEvidence, Recheck, TestRun};
 use serde_json::{json, Value};
 use sqlx::{Pool, Sqlite};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
@@ -223,6 +223,113 @@ pub fn finding_input(f: &crate::strix::Finding) -> FindingInput {
     }
 }
 
+// A scan and an operator-triggered rescan can overlap. Serialize the short
+// find/claim/write sequence per project so duplicate findings cannot both
+// observe an empty ledger and create goals.
+static PITCH_LOCKS: LazyLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn pitch_lock(project_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+    let mut locks = PITCH_LOCKS.lock().unwrap_or_else(|e| e.into_inner());
+    locks.entry(project_id.to_string())
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
+}
+
+fn initial_state(f: &FindingInput) -> sa::SecurityFixState {
+    let short = sa::short_id(f);
+    sa::SecurityFixState {
+        finding_id: f.id.clone(),
+        short_id: short.clone(),
+        fingerprint: sa::fingerprint(f),
+        severity: f.severity.clone(),
+        title: f.title.chars().filter(|c| !c.is_control()).take(120).collect(),
+        branch_alias: sa::branch_alias(&short),
+        stage: sa::Stage::Created,
+        stage_at: chrono::Utc::now().to_rfc3339(),
+        retries: 0,
+        gates: None,
+        stopped_reason: None,
+        retry_context: None,
+        last_failed_head: None,
+        notified: false,
+    }
+}
+
+fn state_ledger_state(stage: sa::Stage) -> sa::LedgerState {
+    match stage {
+        sa::Stage::Shipped => sa::LedgerState::Shipped,
+        sa::Stage::Rejected => sa::LedgerState::Rejected,
+        sa::Stage::Failed => sa::LedgerState::Failed,
+        _ => sa::LedgerState::Pitched,
+    }
+}
+
+fn goal_matches_finding(
+    card: &permagent::cards::Card,
+    project_id: &str,
+    f: &FindingInput,
+) -> bool {
+    if card.project_id != project_id || !sa::is_security_goal(&card.metadata_json) {
+        return false;
+    }
+    if sa::state_of(&card.metadata_json)
+        .is_some_and(|state| state.fingerprint == sa::fingerprint(f))
+    {
+        return true;
+    }
+
+    // Recover the crash window after roadmap insertion but before the
+    // protected state/ledger writes. The short reference plus exact finding id
+    // binds the incomplete goal.
+    let marker = format!("(Fix reference: {}.)", sa::short_id(f));
+    let mut facts = format!("Finding id: {}\nSeverity: {}\n", f.id, f.severity);
+    if let Some(cwe) = &f.cwe {
+        facts.push_str(&format!("Class: {cwe}\n"));
+    }
+    if let Some(location) = &f.location {
+        facts.push_str(&format!("Location: {location}\n"));
+    }
+    card.description.contains(&marker)
+        && card.description.contains(&sa::untrusted_block("finding facts", &facts))
+}
+
+async fn recover_goal(
+    pool: &Pool<Sqlite>,
+    project: &permagent::projects::Project,
+    card: &permagent::cards::Card,
+    f: &FindingInput,
+) -> Result<(), String> {
+    let state = sa::state_of(&card.metadata_json).unwrap_or_else(|| initial_state(f));
+    sa::write_state(pool, &card.id, &state).await?;
+    // Repeatable writes repair a crash after goal insertion without creating
+    // another goal or consuming another worker slot.
+    permagent::cards::merge_card_metadata(pool, &card.id, json!({ "refinement_budget": 1 }), false)
+        .await
+        .map_err(|e| e.to_string())?;
+    sa::record_ledger(
+        pool,
+        &project.id,
+        &state.short_id,
+        &sa::LedgerEntry {
+            finding_id: state.finding_id.clone(),
+            state: state_ledger_state(state.stage),
+            goal_id: Some(card.id.clone()),
+            at: chrono::Utc::now().to_rfc3339(),
+        },
+    )
+    .await?;
+    if let Ok(Some(card)) = permagent::cards::get_card(pool, &card.id).await {
+        permagent::agents::platform_extensions::orchestrator::dispatch_after_roadmap_insert(
+            pool,
+            &project.id,
+            &card,
+        )
+        .await;
+    }
+    Ok(())
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct PitchSummary {
     pub created: Vec<String>,
@@ -237,18 +344,50 @@ pub async fn pitch(
     project: &permagent::projects::Project,
     fresh: &[FindingInput],
 ) -> PitchSummary {
+    let lock = pitch_lock(&project.id);
+    let _pitch = lock.lock().await;
     let mut summary = PitchSummary::default();
-    let settings = sa::Settings::from_project_meta(&project.metadata_json);
     for f in fresh {
         let short = sa::short_id(f);
-        // Re-read each time: an earlier finding in this batch may share a file.
+        // Re-read each time: an earlier finding in this batch may share a file,
+        // and a concurrent settings edit must not keep authorization stale.
         let meta = match permagent::projects::get_project(pool, &project.id).await {
             Ok(Some(p)) => p.metadata_json,
-            _ => project.metadata_json.clone(),
+            Ok(None) => {
+                summary.failed += 1;
+                tracing::warn!(target: "permagentd::security_autopatch", project = %project.name, "project disappeared before security-fix authorization; skipped");
+                continue;
+            }
+            Err(e) => {
+                summary.failed += 1;
+                tracing::warn!(target: "permagentd::security_autopatch", project = %project.name, "could not reload live security-fix settings; skipped: {e}");
+                continue;
+            }
         };
+        let settings = sa::Settings::from_project_meta(&meta);
         let ledger = sa::ledger_entry(&meta, &short);
         if sa::decide_trigger(&settings, f, ledger.as_ref()).is_err() {
             summary.skipped += 1;
+            continue;
+        }
+        let existing = match permagent::cards::list_cards(pool, &project.id, Some("goal"), None).await {
+            Ok(cards) => cards
+                .into_iter()
+                .find(|card| goal_matches_finding(card, &project.id, f)),
+            Err(e) => {
+                summary.failed += 1;
+                tracing::warn!(target: "permagentd::security_autopatch", project = %project.name, "could not reconcile an existing fix goal: {e}");
+                continue;
+            }
+        };
+        if let Some(card) = existing {
+            match recover_goal(pool, project, &card, f).await {
+                Ok(()) => summary.skipped += 1,
+                Err(e) => {
+                    summary.failed += 1;
+                    tracing::warn!(target: "permagentd::security_autopatch", project = %project.name, card_id = %card.id, "could not recover existing fix goal: {e}");
+                }
+            }
             continue;
         }
         match create_goal(pool, project, f, &settings).await {
@@ -276,7 +415,6 @@ async fn create_goal(
     f: &FindingInput,
     settings: &sa::Settings,
 ) -> Result<String, String> {
-    let short = sa::short_id(f);
     let card = permagent::goal_transition::insert_roadmap_goal(
         pool,
         &project.id,
@@ -291,27 +429,7 @@ async fn create_goal(
     )
     .await
     .map_err(|e| format!("{e:?}"))?;
-    let state = sa::SecurityFixState {
-        finding_id: f.id.clone(),
-        short_id: short.clone(),
-        fingerprint: sa::fingerprint(f),
-        severity: f.severity.clone(),
-        title: f
-            .title
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(120)
-            .collect(),
-        branch_alias: sa::branch_alias(&short),
-        stage: sa::Stage::Created,
-        stage_at: chrono::Utc::now().to_rfc3339(),
-        retries: 0,
-        gates: None,
-        stopped_reason: None,
-        retry_context: None,
-        last_failed_head: None,
-        notified: false,
-    };
+    let state = initial_state(f);
     sa::write_state(pool, &card.id, &state).await?;
     // The one retry the pipeline owns: the verifier's own rework budget is one.
     permagent::cards::merge_card_metadata(pool, &card.id, json!({ "refinement_budget": 1 }), false)
@@ -320,7 +438,7 @@ async fn create_goal(
     sa::record_ledger(
         pool,
         &project.id,
-        &short,
+        &state.short_id,
         &sa::LedgerEntry {
             finding_id: f.id.clone(),
             state: sa::LedgerState::Pitched,
@@ -879,6 +997,32 @@ mod tests {
         aliased: AtomicUsize,
     }
 
+    /// Real Git/test evidence with only the Guard recheck injected. The human
+    /// review verdict is also supplied deterministically by `into_review`.
+    struct LiveFixtureRunner;
+
+    #[async_trait]
+    impl GateRunner for LiveFixtureRunner {
+        async fn run_tests(&self, meta: &Value, path: &Path) -> Option<TestRun> {
+            LiveRunner.run_tests(meta, path).await
+        }
+        async fn tests_fail_on_base(&self, meta: &Value, path: &Path, base: &str, head: &str, files: &[String]) -> Option<bool> {
+            LiveRunner.tests_fail_on_base(meta, path, base, head, files).await
+        }
+        async fn changed_files(&self, path: &Path, base: &str, head: &str) -> Option<Vec<String>> {
+            LiveRunner.changed_files(path, base, head).await
+        }
+        async fn diff_stats(&self, path: &Path, base: &str, head: &str) -> Option<DiffStats> {
+            LiveRunner.diff_stats(path, base, head).await
+        }
+        async fn recheck(&self, _: &str, _: &Path, _: &str) -> Recheck {
+            Recheck { ran: true, still_reported: false, detail: "synthetic benign fixture; live Guard scanner not run".into() }
+        }
+        async fn alias_branch(&self, path: &Path, alias: &str, head: &str) -> Result<(), String> {
+            LiveRunner.alias_branch(path, alias, head).await
+        }
+    }
+
     impl Stub {
         fn good() -> Self {
             Stub {
@@ -1007,8 +1151,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn concurrent_pitch_and_restart_recovery_keep_one_goal() {
+        let pool = pool().await;
+        let p = project(&pool, "Recovery", Value::Null).await;
+        let f = finding("CWE-79:src/a.rs", "high", "src/a.rs");
+        let left = vec![f.clone()];
+        let right = vec![f.clone()];
+        let (a, b) = tokio::join!(pitch(&pool, &p, &left), pitch(&pool, &p, &right));
+        assert_eq!(a.created.len() + b.created.len(), 1, "concurrent scans claim one goal");
+        assert_eq!(goal_count(&pool).await, 1);
+
+        let card_id = a.created.first().or_else(|| b.created.first()).unwrap().clone();
+        let short = sa::short_id(&f);
+        let ledger_path = format!("$.security_autopatch.ledger.{short}");
+        sqlx::query("UPDATE cards SET metadata_json=json_remove(metadata_json,'$.security_fix') WHERE id=?")
+            .bind(&card_id).execute(&pool).await.unwrap();
+        sqlx::query("UPDATE projects SET metadata_json=json_remove(metadata_json,?) WHERE id=?")
+            .bind(ledger_path).bind(&p.id).execute(&pool).await.unwrap();
+
+        // Model a daemon restart after goal insertion but before the protected
+        // card state and project ledger were durably written.
+        let recovered = pitch(&pool, &p, &[f.clone()]).await;
+        assert!(recovered.created.is_empty());
+        assert_eq!(recovered.skipped, 1);
+        assert_eq!(goal_count(&pool).await, 1, "recovery must not create a duplicate");
+        let card = permagent::cards::get_card(&pool, &card_id).await.unwrap().unwrap();
+        assert_eq!(sa::state_of(&card.metadata_json).unwrap().fingerprint, sa::fingerprint(&f));
+        let restored_project = permagent::projects::get_project(&pool, &p.id).await.unwrap().unwrap();
+        assert_eq!(
+            sa::ledger_entry(&restored_project.metadata_json, &short).unwrap().goal_id.as_deref(),
+            Some(card_id.as_str())
+        );
+
+        let other_finding = finding("CWE-80:src/b.rs", "high", "src/b.rs");
+        let other_project = project(&pool, "Other recovery", Value::Null).await;
+        assert!(!goal_matches_finding(&card, &p.id, &other_finding));
+        assert!(!goal_matches_finding(&card, &other_project.id, &f));
+    }
+
+    #[tokio::test]
     async fn excluded_projects_and_low_severity_never_get_a_goal() {
         let pool = pool().await;
+        let stale = project(&pool, "Live settings", Value::Null).await;
+        permagent::projects::update_project(
+            &pool, &stale.id,
+            permagent::projects::UpdateProject { metadata_json: Some(json!({"security_autopatch":{"enabled":false}})), ..Default::default() },
+        ).await.unwrap();
+        assert!(pitch(&pool, &stale, &[finding("CWE-1:live", "critical", "live")]).await.created.is_empty(),
+            "authorization must use current settings rather than a stale scan object");
         let ex = project(&pool, "Excluded", json!({"security_autopatch": {"excluded": true}})).await;
         assert!(pitch(&pool, &ex, &[finding("CWE-1:a", "critical", "a")]).await.created.is_empty());
         let p = project(&pool, "Normal", Value::Null).await;
@@ -1060,6 +1250,89 @@ mod tests {
         // A second pass does not mint a second card.
         advance(&pool, &stub, &id).await;
         assert_eq!(ship_cards(&pool, &id).await, 1);
+    }
+
+    #[tokio::test]
+    async fn temporary_git_fixture_runs_real_tests_and_records_durable_ship_review() {
+        use std::process::Command;
+        fn git_at(dir: &Path, args: &[&str]) -> String {
+            let out = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        }
+
+        let repo = tempfile::tempdir().unwrap();
+        git_at(repo.path(), &["init", "-b", "main"]);
+        git_at(repo.path(), &["config", "user.name", "Permagent Synthetic QA"]);
+        git_at(repo.path(), &["config", "user.email", "synthetic-qa@example.invalid"]);
+        std::fs::create_dir_all(repo.path().join("src")).unwrap();
+        std::fs::create_dir_all(repo.path().join("tests")).unwrap();
+        std::fs::write(repo.path().join("package.json"), r#"{"type":"module","scripts":{"test":"node --test"}}"#).unwrap();
+        std::fs::write(repo.path().join("src/total.js"), "export function total(xs) { return xs.length; }\n").unwrap();
+        git_at(repo.path(), &["add", "."]);
+        git_at(repo.path(), &["commit", "-m", "fixture base with incorrect total"]);
+        let base = git_at(repo.path(), &["rev-parse", "HEAD"]);
+
+        std::fs::write(repo.path().join("src/total.js"), "export function total(xs) { return xs.reduce((a, b) => a + b, 0); }\n").unwrap();
+        std::fs::write(repo.path().join("tests/total.test.js"),
+            "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { total } from '../src/total.js';\ntest('total adds values', () => assert.equal(total([2, 3, 4]), 9));\n").unwrap();
+        git_at(repo.path(), &["add", "."]);
+        git_at(repo.path(), &["commit", "-m", "fix total and add regression test"]);
+        let head = git_at(repo.path(), &["rev-parse", "HEAD"]);
+
+        let pool = pool().await;
+        let p = permagent::projects::create_project(
+            &pool,
+            permagent::projects::CreateProject {
+                name: "Synthetic local arithmetic maintenance".into(),
+                root_path: Some(repo.path().to_string_lossy().to_string()),
+                ..Default::default()
+            },
+        ).await.unwrap();
+        permagent::projects::update_project(
+            &pool, &p.id,
+            permagent::projects::UpdateProject { metadata_json: Some(json!({"test_command":"node --test"})), ..Default::default() },
+        ).await.unwrap();
+        let p = permagent::projects::get_project(&pool, &p.id).await.unwrap().unwrap();
+        let mut qa_finding = finding("QA-MAINT-001", "medium", "src/total.js");
+        qa_finding.title = "Synthetic maintenance: arithmetic total is incorrect".into();
+        qa_finding.cwe = None;
+        qa_finding.remediation = Some("Return the sum of values and add a regression test.".into());
+        let id = pitch(&pool, &p, &[qa_finding]).await.created.remove(0);
+        let mut evidence = json!({
+            "worktree_path": repo.path(), "baseline_commit": base, "work_base_commit": base,
+            "head_commit": head, "commits": ["fix total and add regression test"],
+            "worker_summary": "What changed: correct total calculation and add its focused regression test.",
+            "verdict": {"head_commit": head, "status":"pass", "independent_review": {
+                "decision":"passed", "cross_family":true,
+                "reviewer":{"model":"deterministic synthetic QA reviewer"},
+                "reason":"The minimal arithmetic fix and regression test match the acceptance criterion."}}
+        });
+        let review_column: String = sqlx::query_scalar("SELECT id FROM board_columns WHERE project_id=? AND state_binding='review'")
+            .bind(&p.id).fetch_one(&pool).await.unwrap();
+        evidence["worker_key"] = json!("synthetic-fixture-author");
+        sqlx::query("UPDATE cards SET column_id=?, metadata_json=json_set(metadata_json,'$.goal_state','review','$.worker_key','synthetic-fixture-author','$.dispatch_evidence',json(?)) WHERE id=?")
+            .bind(review_column).bind(evidence.to_string()).bind(&id).execute(&pool).await.unwrap();
+
+        tick(&pool, &LiveFixtureRunner).await;
+        let card = permagent::cards::get_card(&pool, &id).await.unwrap().unwrap();
+        let state = sa::state_of(&card.metadata_json).unwrap();
+        let gates = state.gates.as_ref().unwrap();
+        assert!(gates.passed, "LiveRunner must read and pass disk tests: {gates:?}");
+        assert_eq!(gates.head_commit, head);
+        assert!(gates.gates.iter().all(|g| g.status == sa::GateStatus::Pass), "all gates need evidence: {gates:?}");
+        assert!(gates.gates.iter().any(|g| g.name == "new test" && g.detail.contains("fails on the base, passes on the branch")));
+        assert!(gates.gates.iter().any(|g| g.name == "independent review" && g.detail.contains("deterministic synthetic QA reviewer")));
+        assert!(gates.gates.iter().any(|g| g.name == "re-check" && g.status == sa::GateStatus::Pass));
+        assert!(sa::gates_cleared_for(&card.metadata_json, Some(&head)));
+        assert_eq!(ship_cards(&pool, &id).await, 1);
+        let decision = permagent::decisions::find_open_decision_for_goal(&pool, &id, "approve_review").await.unwrap().unwrap();
+        assert_eq!(decision.tier, 2);
+        assert!(decision.detail.contains("tests pass"));
+        assert!(decision.detail.contains("synthetic-fixture-author"));
+        assert_eq!(git_at(repo.path(), &["rev-parse", &state.branch_alias]), head, "local alias points to tested head");
+        assert!(git_at(repo.path(), &["remote"]).is_empty(), "fixture has no remote and cannot publish");
+        assert!(!std::fs::read_to_string(repo.path().join("src/total.js")).unwrap().contains("xs.length"));
     }
 
     #[tokio::test]
