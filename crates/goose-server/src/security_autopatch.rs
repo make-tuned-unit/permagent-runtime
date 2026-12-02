@@ -1228,7 +1228,7 @@ mod tests {
         .unwrap();
         assert_eq!(count, 2, "same-title goals each need an owner briefing");
         assert_eq!(
-            crate::briefings::try_unacknowledged(&pool, 20)
+            permagent::briefings::try_unacknowledged(&pool, 20)
                 .await
                 .unwrap()
                 .len(),

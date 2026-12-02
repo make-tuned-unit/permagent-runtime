@@ -644,7 +644,7 @@ mod tests {
 
     #[test]
     fn failed_revoke_is_not_acknowledged_or_applied_and_restart_matches_disk() {
-        let (dir, reg) = temp_registry();
+        let (dir, mut reg) = temp_registry();
         let (token, view) = reg.pair("Lost Phone").unwrap();
         let durable_path = reg.path.clone();
 
@@ -668,7 +668,7 @@ mod tests {
 
     #[test]
     fn failed_pair_never_returns_or_publishes_an_unpersisted_credential() {
-        let (dir, reg) = temp_registry();
+        let (dir, mut reg) = temp_registry();
         let blocker = dir.path().join("not-a-directory");
         std::fs::write(&blocker, b"block").unwrap();
         reg.path = blocker.join("device_tokens.json");
