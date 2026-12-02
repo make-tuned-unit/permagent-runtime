@@ -4,6 +4,7 @@ import { Select, TextArea, TextField } from '../../common/Field';
 import { useTheme } from '../../../styles/useTheme';
 import {
   approveDeviceEnrollment, createDeviceEnrollmentRequest, createVerifiedGroup,
+  createCurrentOwnerRosterAttestation,
   deleteVerifiedGroup, exportGroupSetup, exportMemberUpdate, importMemberEnrollment,
   loadVerifiedGroups, revokeDeviceEnrollment, serviceForGroup, storedTrustAssurance,
   type VerifiedGroupRecord,
@@ -58,7 +59,7 @@ export function VerifiedGroupEnrollment({ room }: { room: MeshRoomController }) 
 
   return <details className="forum-verified-enrollment">
     <summary>Optional: verified group admission</summary>
-    <p>Group-admin-approved device presence. Owner and issuer fingerprints must be compared out of band. The founding administrator controls both signing keys in this milestone; they are not independent identity providers. Device proof is bound to this room’s WebRTC DTLS fingerprints and nonce. Hardware is not attested, and this grants no compute access.</p>
+    <p>Group-admin-approved device presence. Owner and issuer fingerprints must be compared out of band. The founding administrator controls both signing keys in this milestone; they are not independent identity providers. Each verified reconnect requires a fresh owner signature over this room challenge and the owner’s current local roster. A non-owner profile cannot verify a new session with another non-owner; reconnect with the owner device or import the latest signed member update. If the owner is unavailable, you can continue as an unverified guest for presence only; verified text stays disabled. There is no central revocation lookup. Hardware is not attested, and this grants no compute access.</p>
     {!storageSupported && <p role="status">This browser cannot persist nonextractable device keys in IndexedDB, so verified admission is unavailable here. The unverified guest path remains available.</p>}
 
     <div className="forum-mesh-actions">
@@ -154,8 +155,14 @@ export function VerifiedGroupEnrollment({ room }: { room: MeshRoomController }) 
           const service = await serviceForGroup(selected);
           room.configureVerifiedIdentity({ service, groupId: selected.groupId, invitation: selected.invitation,
             grant: selected.grant, devicePrivateKey: selected.localDevicePrivateKey, peerDeviceKeyId,
-            pinAssurance: selected.pinAssurance });
-          setStatus('Verified mode selected for the next room. It proves this device against the selected group entry only.');
+            pinAssurance: selected.pinAssurance,
+            ...(selected.ownerPrivateKey ? {
+              ownerRosterProvider: challenge => createCurrentOwnerRosterAttestation(selected.groupId, challenge),
+            } : {}),
+          });
+          setStatus(selected.ownerPrivateKey
+            ? 'Verified mode selected. This owner device can attest its current local roster for each new room.'
+            : 'Verified mode selected. The owner-held device must join each new room to attest the current roster; otherwise this session remains unverified.');
         })}>Use verified peer for next room</Button>
       </label>}
       <Button size="small" colors={colors} flashSuccess={false} disabled={busy} onClick={() => void run(async () => {

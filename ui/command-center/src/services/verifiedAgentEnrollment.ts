@@ -12,6 +12,7 @@ import {
   generateDeviceKeyPair,
   importPinnedPublicJwk,
   createMembershipArtifacts,
+  createOwnerRosterAttestation,
   verifyMembershipArtifacts,
   VerifiedAgentGroupService,
   type AgentGroupClaims,
@@ -20,6 +21,7 @@ import {
   type PinnedGroup,
   type PinnedGroupMember,
   type VerifiedScope,
+  type VerificationChallenge,
 } from './verifiedAgentGroup';
 
 const DB_NAME = 'permagent-verified-groups-v1';
@@ -661,6 +663,16 @@ export async function serviceForGroup(record: VerifiedGroupRecord): Promise<Veri
     devicePins,
     groups,
   );
+}
+
+/** Read the owner's current durable roster at challenge time, not a cached UI snapshot. */
+export async function createCurrentOwnerRosterAttestation(groupId: string, challenge: VerificationChallenge) {
+  const record = (await loadVerifiedGroups()).find(group => group.groupId === groupId);
+  if (!record?.ownerPrivateKey) throw new Error('The owner-held device is unavailable. Ask the group owner to join or import a current signed member update.');
+  const service = await serviceForGroup(record);
+  const group = pinnedGroup(record);
+  const attestation = await createOwnerRosterAttestation(record.ownerPrivateKey, challenge, group);
+  return { service, invitation: record.invitation, grant: record.grant, attestation };
 }
 
 export function storedTrustAssurance(record: VerifiedGroupRecord): string {

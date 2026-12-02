@@ -51,6 +51,15 @@ export interface VerifiedPeerEvidence {
   invitation: OwnerInvitation;
   grant: IssuerGrant;
   deviceProof: DeviceProof;
+  ownerRosterAttestation?: OwnerRosterAttestation;
+}
+
+export interface OwnerRosterAttestation {
+  challenge: VerificationChallenge;
+  groupId: string;
+  membershipEpoch: number;
+  rosterDigest: string;
+  signature: string;
 }
 
 export interface VerifiedAgentPresence extends AgentGroupClaims {
@@ -91,6 +100,57 @@ export interface PinnedGroup {
   groupId: string;
   membershipEpoch: number;
   members: PinnedGroupMember[];
+}
+
+function canonicalRoster(group: PinnedGroup) {
+  return {
+    groupId: group.groupId,
+    membershipEpoch: group.membershipEpoch,
+    members: group.members.map(member => ({
+      agentId: member.agentId,
+      ownerKeyId: member.ownerKeyId,
+      deviceKeyId: member.deviceKeyId,
+      scopes: [...member.scopes].sort(),
+      revoked: member.revoked,
+    })).sort((a, b) => a.deviceKeyId.localeCompare(b.deviceKeyId)),
+  };
+}
+
+async function rosterDigest(group: PinnedGroup): Promise<string> {
+  const bytes = await crypto.subtle.digest('SHA-256', canonical(canonicalRoster(group)));
+  return b64(new Uint8Array(bytes));
+}
+
+const ownerRosterPayload = (challenge: VerificationChallenge, group: PinnedGroup, digest: string) => ({
+  type: 'permagent-owner-live-roster-v1',
+  challengeId: challenge.challengeId,
+  nonce: challenge.nonce,
+  audience: challenge.audience,
+  roomId: challenge.roomId,
+  groupId: group.groupId,
+  deviceKeyId: challenge.deviceKeyId,
+  sessionId: challenge.sessionId,
+  localDtlsFingerprint: challenge.localDtlsFingerprint,
+  remoteDtlsFingerprint: challenge.remoteDtlsFingerprint,
+  challengeExpiresAt: challenge.expiresAt,
+  membershipEpoch: group.membershipEpoch,
+  rosterDigest: digest,
+});
+
+export async function createOwnerRosterAttestation(
+  ownerPrivateKey: CryptoKey,
+  challenge: VerificationChallenge,
+  group: PinnedGroup,
+): Promise<OwnerRosterAttestation> {
+  if (challenge.groupId !== group.groupId) throw new TypeError('Owner roster does not match the challenged group.');
+  const digest = await rosterDigest(group);
+  return {
+    challenge,
+    groupId: group.groupId,
+    membershipEpoch: group.membershipEpoch,
+    rosterDigest: digest,
+    signature: await signGroupPayload(ownerPrivateKey, ownerRosterPayload(challenge, group, digest)),
+  };
 }
 
 const enc = new TextEncoder();
@@ -243,6 +303,19 @@ export class VerifiedAgentGroupService {
     private readonly challengeTtlMs = 60_000,
   ) {}
 
+  /** Refresh local pins/rosters while retaining unchanged CryptoKey identities for in-flight proofs. */
+  refreshFrom(source: VerifiedAgentGroupService): void {
+    const refreshPins = (target: Map<string, CryptoKey>, incoming: Map<string, CryptoKey>) => {
+      for (const id of target.keys()) if (!incoming.has(id)) target.delete(id);
+      for (const [id, key] of incoming) if (!target.has(id)) target.set(id, key);
+    };
+    refreshPins(this.pinnedIssuers, source.pinnedIssuers);
+    refreshPins(this.pinnedOwners, source.pinnedOwners);
+    refreshPins(this.pinnedDevices, source.pinnedDevices);
+    for (const groupId of this.groups.keys()) if (!source.groups.has(groupId)) this.groups.delete(groupId);
+    for (const [groupId, group] of source.groups) this.groups.set(groupId, structuredClone(group));
+  }
+
   createChallenge(input: {
     audience: string; roomId: string; groupId: string; deviceKeyId: string; sessionId: string;
     localDtlsFingerprint: string; remoteDtlsFingerprint: string; now?: number;
@@ -270,6 +343,39 @@ export class VerifiedAgentGroupService {
     };
     this.challenges.set(challenge.challengeId, challenge);
     return challenge;
+  }
+
+  async verifyOwnerRosterAttestation(
+    attestation: OwnerRosterAttestation | undefined,
+    expectedChallenge: VerificationChallenge,
+  ): Promise<{ ok: true } | { ok: false; reason: 'owner_attestation_missing' | 'owner_attestation_invalid' | 'stale_membership' }> {
+    if (!attestation) return { ok: false, reason: 'owner_attestation_missing' };
+    if (!sameChallenge(attestation.challenge, expectedChallenge)
+      || attestation.groupId !== expectedChallenge.groupId
+      || !Number.isSafeInteger(attestation.membershipEpoch)
+      || typeof attestation.rosterDigest !== 'string' || !attestation.rosterDigest) {
+      return { ok: false, reason: 'owner_attestation_invalid' };
+    }
+    const group = this.groups.get(attestation.groupId);
+    if (!group) return { ok: false, reason: 'owner_attestation_invalid' };
+    if (attestation.membershipEpoch !== group.membershipEpoch) return { ok: false, reason: 'stale_membership' };
+    const currentDigest = await rosterDigest(group);
+    if (attestation.rosterDigest !== currentDigest) {
+      return { ok: false, reason: 'stale_membership' };
+    }
+    const challengedMember = group.members.find(member => member.deviceKeyId === expectedChallenge.deviceKeyId);
+    if (!challengedMember || challengedMember.revoked) return { ok: false, reason: 'owner_attestation_invalid' };
+    const owner = this.pinnedOwners.get(challengedMember.ownerKeyId);
+    if (!owner || !await verify(owner, ownerRosterPayload(expectedChallenge, group, currentDigest), attestation.signature)) {
+      return { ok: false, reason: 'owner_attestation_invalid' };
+    }
+    // The local roster can be updated while the owner signature is checked.
+    const current = this.groups.get(attestation.groupId);
+    if (!current || current.membershipEpoch !== attestation.membershipEpoch
+      || await rosterDigest(current) !== currentDigest) {
+      return { ok: false, reason: 'stale_membership' };
+    }
+    return { ok: true };
   }
 
   async verifyPeer(input: {

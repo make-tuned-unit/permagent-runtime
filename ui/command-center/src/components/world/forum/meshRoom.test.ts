@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MESH_SIGNAL_PROTOCOL, MeshRoomController, MESH_SIGNAL_TTL_MS } from './meshRoom';
 import {
-  createMembershipArtifacts, exportPublicJwk, fingerprintPublicJwk, generateDeviceKeyPair,
+  createMembershipArtifacts, createOwnerRosterAttestation, exportPublicJwk, fingerprintPublicJwk, generateDeviceKeyPair,
   VerifiedAgentGroupService, type AgentGroupClaims, type PinnedGroup,
+  type VerificationChallenge,
 } from '../../../services/verifiedAgentGroup';
 
 const candidateSdp = 'v=0\r\na=candidate:1 1 udp 1 192.168.1.2 5000 typ host\r\n';
@@ -84,7 +85,7 @@ async function verifiedPair() {
     new Map([[issuerKeyId, issuer.publicKey]]), new Map([[ownerKeyId, owner.publicKey]]),
     new Map(devices.map((device, index) => [deviceIds[index], device.publicKey])), new Map([[group.groupId, structuredClone(group)]]),
   );
-  return { devices, deviceIds, claims, artifacts, makeService };
+  return { owner, devices, deviceIds, claims, artifacts, group, makeService };
 }
 
 async function exchangePackets(first: FakeChannel, second: FakeChannel, rounds = 40) {
@@ -279,10 +280,17 @@ describe('MeshRoomController', () => {
     const hostPc = new FakePeerConnection(sdpFor(fpA));
     const guestPc = new FakePeerConnection(sdpFor(fpB), true);
     const host = rtc(hostPc); const guest = rtc(guestPc);
+    const ownerRosterProvider = vi.fn(async (challenge: VerificationChallenge) => ({
+      service: fixture.makeService(),
+      invitation: fixture.artifacts[0].invitation,
+      grant: fixture.artifacts[0].grant,
+      attestation: await createOwnerRosterAttestation(fixture.owner.privateKey, challenge, fixture.group),
+    }));
     host.configureVerifiedIdentity({
       service: fixture.makeService(), groupId: 'fixture-group', invitation: fixture.artifacts[0].invitation,
       grant: fixture.artifacts[0].grant, devicePrivateKey: fixture.devices[0].privateKey,
       peerDeviceKeyId: fixture.deviceIds[1], pinAssurance: 'founder-created',
+      ownerRosterProvider,
     });
     guest.configureVerifiedIdentity({
       service: fixture.makeService(), groupId: 'fixture-group', invitation: fixture.artifacts[1].invitation,
@@ -294,9 +302,10 @@ describe('MeshRoomController', () => {
     await host.acceptAnswer(answer);
     hostPc.channel.open();
     await exchangePackets(hostPc.channel, guestPc.channel);
-
     expect(host.getSnapshot()).toMatchObject({ trust: 'verified', peerAgent: 'fixture-agent-1', peerScopes: ['presence'] });
     expect(guest.getSnapshot()).toMatchObject({ trust: 'verified', peerAgent: 'fixture-agent-0', peerScopes: ['presence'] });
+    expect(ownerRosterProvider).toHaveBeenCalledTimes(1);
+    expect(ownerRosterProvider.mock.calls[0][0]).toMatchObject({ roomId: host.getSnapshot().roomId, groupId: 'fixture-group' });
     expect(host.getVerifiedPeerBinding()).toMatchObject({
       local: { agentId: 'fixture-agent-0' }, peer: { agentId: 'fixture-agent-1' },
       groupId: 'fixture-group', assurance: expect.stringContaining('hardware not attested'),
@@ -311,6 +320,42 @@ describe('MeshRoomController', () => {
     host.leave(); guest.leave();
     expect(host.getSnapshot()).toMatchObject({ phase: 'idle', trust: 'guest', peerAgent: null, peerScopes: [] });
     expect(host.getVerifiedPeerBinding()).toBeNull();
+  });
+
+  it('fails closed when two stale non-owner profiles reconnect without a live owner attestation', async () => {
+    const fixture = await verifiedPair();
+    // The actual owner has advanced to epoch 2 and revoked device 0, but both
+    // non-owner browser profiles still hold the older, matching epoch-1 cache.
+    const currentOwnerRoster = structuredClone(fixture.group);
+    currentOwnerRoster.membershipEpoch = 2;
+    currentOwnerRoster.members[0].revoked = true;
+    expect(currentOwnerRoster.membershipEpoch).toBeGreaterThan(fixture.group.membershipEpoch);
+    const hostPc = new FakePeerConnection(sdpFor(fpA));
+    const guestPc = new FakePeerConnection(sdpFor(fpB), true);
+    const host = rtc(hostPc); const guest = rtc(guestPc);
+    host.configureVerifiedIdentity({
+      service: fixture.makeService(), groupId: 'fixture-group', invitation: fixture.artifacts[0].invitation,
+      grant: fixture.artifacts[0].grant, devicePrivateKey: fixture.devices[0].privateKey,
+      peerDeviceKeyId: fixture.deviceIds[1], pinAssurance: 'out-of-band-confirmed',
+    });
+    guest.configureVerifiedIdentity({
+      service: fixture.makeService(), groupId: 'fixture-group', invitation: fixture.artifacts[1].invitation,
+      grant: fixture.artifacts[1].grant, devicePrivateKey: fixture.devices[1].privateKey,
+      peerDeviceKeyId: fixture.deviceIds[0], pinAssurance: 'out-of-band-confirmed',
+    });
+    const offer = await host.host();
+    const answer = await guest.join(offer);
+    await host.acceptAnswer(answer); hostPc.channel.open();
+    await exchangePackets(hostPc.channel, guestPc.channel);
+
+    expect(host.getSnapshot()).toMatchObject({ trust: 'failed', peerAgent: null });
+    expect(guest.getSnapshot()).toMatchObject({ trust: 'failed', peerAgent: null });
+    expect(host.getSnapshot().message).toContain('owner-held device');
+    expect(guest.getSnapshot().message).toContain('owner-held device');
+    expect(host.getSnapshot().message).toContain('guest for presence only');
+    expect(guest.getSnapshot().message).toContain('verified text stays disabled');
+    expect(host.getVerifiedPeerBinding()).toBeNull();
+    expect(guest.getVerifiedPeerBinding()).toBeNull();
   });
 
   it('does not leave a verified badge after an asynchronous device proof finishes following disconnect', async () => {

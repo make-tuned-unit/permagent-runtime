@@ -12,6 +12,7 @@ import {
   type VerificationChallenge,
   type OwnerInvitation,
   type IssuerGrant,
+  type OwnerRosterAttestation,
 } from '../../../services/verifiedAgentGroup';
 
 export const MESH_SIGNAL_PROTOCOL = 'permagent-mesh-presence';
@@ -56,6 +57,13 @@ export interface MeshVerifiedIdentity {
   devicePrivateKey: CryptoKey;
   peerDeviceKeyId: string;
   pinAssurance: 'founder-created' | 'out-of-band-confirmed';
+  /** Reads the owner's durable current roster and signs the fresh room challenge. */
+  ownerRosterProvider?: (challenge: VerificationChallenge) => Promise<{
+    service: VerifiedAgentGroupService;
+    invitation: OwnerInvitation;
+    grant: IssuerGrant;
+    attestation: OwnerRosterAttestation;
+  }>;
 }
 
 export interface VerifiedRoomBinding {
@@ -489,7 +497,7 @@ export class MeshRoomController {
     if (!this.verifiedIdentity || message.v !== 1 || message.roomId !== roomId) { channel.close(); return; }
     if (keys === 'challenge,roomId,type,v' && message.type === 'verify-challenge') {
       try { await this.answerVerifiedChallenge(pc, channel, roomId, message.challenge); }
-      catch { if (this.pc === pc && this.channel === channel) this.invalidateVerifiedPeer('Could not answer the device challenge. Re-enroll this device and try again.'); }
+      catch (error) { if (this.pc === pc && this.channel === channel) this.invalidateVerifiedPeer(`Could not answer the device challenge. ${actionableError(error)} This session remains unverified.`); }
       return;
     }
     if (keys === 'evidence,roomId,type,v' && message.type === 'verify-response') {
@@ -538,10 +546,22 @@ export class MeshRoomController {
       this.invalidateVerifiedPeer('The peer proof does not match this room, group, device, or negotiated WebRTC fingerprints.');
       return;
     }
+    let ownerRosterAttestation;
+    if (identity.ownerRosterProvider) {
+      const current = await identity.ownerRosterProvider(challenge);
+      if (current.invitation.deviceKeyId !== identity.invitation.deviceKeyId) {
+        throw new Error('The owner profile device changed. Re-select the stored group before reconnecting.');
+      }
+      identity.service.refreshFrom(current.service);
+      identity.invitation = current.invitation;
+      identity.grant = current.grant;
+      ownerRosterAttestation = current.attestation;
+    }
     const signature = await signGroupPayload(identity.devicePrivateKey, deviceChallengePayload(identity.invitation, challenge));
     const evidence: VerifiedPeerEvidence = {
       challenge, invitation: identity.invitation, grant: identity.grant,
       deviceProof: { challengeId: challenge.challengeId, challenge, signature },
+      ...(ownerRosterAttestation ? { ownerRosterAttestation } : {}),
     };
     if (this.channel === channel && channel.readyState === 'open') {
       channel.send(JSON.stringify({ v: 1, type: 'verify-response', roomId, evidence }));
@@ -578,14 +598,26 @@ export class MeshRoomController {
       deviceProof: evidence.deviceProof,
     });
     this.issuedChallenges.delete(issued.challengeId);
+    if (this.pc !== pc || this.channel !== channel || channel.readyState !== 'open'
+      || this.snapshot.roomId !== roomId || this.verifiedIdentity !== identity) return;
+    const ownerDevice = Boolean(identity.ownerRosterProvider);
+    const rosterResult = result.ok && !ownerDevice
+      ? await identity.service.verifyOwnerRosterAttestation(evidence.ownerRosterAttestation, issued)
+      : { ok: true as const };
     // WebCrypto verification is async; a room can close or be replaced while it runs.
     if (this.pc !== pc || this.channel !== channel || channel.readyState !== 'open'
       || this.snapshot.roomId !== roomId || this.verifiedIdentity !== identity) return;
-    if (!result.ok || !identity.service.isPresenceAuthorized(result.presence, {
+    if (!result.ok || !rosterResult.ok || !identity.service.isPresenceAuthorized(result.presence, {
       audience: VERIFIED_AUDIENCE, groupId: identity.groupId, roomId, sessionId: roomId,
       ...fingerprints,
     })) {
-      this.invalidateVerifiedPeer(`Peer verification failed${result.ok ? '' : `: ${result.reason.replace(/_/g, ' ')}`}. Disconnect and check the pinned group package.`);
+      const reason = !result.ok ? result.reason : !rosterResult.ok ? rosterResult.reason : 'membership_changed';
+      const recovery = reason === 'owner_attestation_missing'
+        ? ' Only the owner-held device can attest the current roster; reconnect with that device or import a current signed member update.'
+        : reason === 'stale_membership'
+          ? ' Import the owner’s current signed member update, then reconnect.'
+          : ' Disconnect and check the pinned group package.';
+      this.invalidateVerifiedPeer(`Peer verification failed: ${reason.replace(/_/g, ' ')}.${recovery} This session remains unverified; you can stay as a guest for presence only, and verified text stays disabled.`);
       return;
     }
     this.verifiedPresence = result.presence;
