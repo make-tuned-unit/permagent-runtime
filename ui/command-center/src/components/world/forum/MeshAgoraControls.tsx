@@ -1,6 +1,7 @@
 import { useEffect, useId, useState, useSyncExternalStore } from 'react';
 import { Button } from '../../common/Button';
-import { TextArea } from '../../common/Field';
+import { TextArea, TextField } from '../../common/Field';
+import { Toggle } from '../../common/Toggle';
 import { useTheme } from '../../../styles/useTheme';
 import { meshRtcSupported, type MeshRoomController } from './meshRoom';
 import { VerifiedGroupEnrollment } from './VerifiedGroupEnrollment';
@@ -24,6 +25,12 @@ export function MeshAgoraControls({ room: controller, visible = true, onEnterFor
   const [offer, setOffer] = useState('');
   const [answer, setAnswer] = useState('');
   const [copyMessage, setCopyMessage] = useState('');
+  const [turnUrl, setTurnUrl] = useState('');
+  const [turnUsername, setTurnUsername] = useState('');
+  const [turnPassword, setTurnPassword] = useState('');
+  const [relayOnly, setRelayOnly] = useState(false);
+  const [relayConfigured, setRelayConfigured] = useState(false);
+  const [relayMessage, setRelayMessage] = useState('');
   const supported = meshRtcSupported();
   const terminal = room.phase === 'disconnected' || room.phase === 'error';
   const statusText = room.peerPresent ? room.trust === 'verified'
@@ -44,10 +51,26 @@ export function MeshAgoraControls({ room: controller, visible = true, onEnterFor
     if (!visible) {
       controller.leave();
       setMode('idle'); setOffer(''); setAnswer(''); setCopyMessage('');
+      setTurnUrl(''); setTurnUsername(''); setTurnPassword(''); setRelayOnly(false); setRelayConfigured(false); setRelayMessage('');
       return;
     }
     return () => controller.leave();
   }, [controller, visible]);
+
+  useEffect(() => {
+    if (!room.peerPresent || room.phase !== 'connected') return;
+    void controller.refreshIcePath();
+    const timer = window.setInterval(() => void controller.refreshIcePath(), 2_000);
+    return () => window.clearInterval(timer);
+  }, [controller, room.peerPresent, room.phase]);
+
+  useEffect(() => {
+    if (room.phase === 'error' || room.phase === 'disconnected') {
+      setRelayMessage(relayConfigured ? 'TURN credentials were cleared when this room ended.' : '');
+      setRelayConfigured(false);
+      setTurnUrl(''); setTurnUsername(''); setTurnPassword(''); setRelayOnly(false);
+    }
+  }, [room.phase, relayConfigured]);
 
   const copySignal = async (value: string) => {
     try {
@@ -70,7 +93,50 @@ export function MeshAgoraControls({ room: controller, visible = true, onEnterFor
     setCopyMessage('');
     try { await controller.acceptAnswer(answer); setAnswer(''); } catch { /* keep the current offer available */ }
   };
-  const leave = () => { controller.leave(); setMode('idle'); setOffer(''); setAnswer(''); setCopyMessage(''); };
+  const leave = () => {
+    controller.leave(); setMode('idle'); setOffer(''); setAnswer(''); setCopyMessage('');
+    setTurnUrl(''); setTurnUsername(''); setTurnPassword(''); setRelayOnly(false); setRelayConfigured(false); setRelayMessage('');
+  };
+
+  const applyRelay = () => {
+    // Replacing settings is destructive first: invalid edits must never leave
+    // a previously configured secret active behind an "unconfigured" UI.
+    try { controller.configureTurnRelay(null); } catch (error) {
+      setRelayConfigured(false);
+      setRelayMessage(error instanceof Error ? error.message : 'Disconnect before changing TURN settings.');
+      return;
+    }
+    setRelayConfigured(false);
+    try {
+      controller.configureTurnRelay({ url: turnUrl, username: turnUsername, credential: turnPassword, relayOnly });
+      setRelayConfigured(true);
+      setTurnPassword('');
+      setRelayMessage('TURN is configured in this browser for the next room. The password is not included in the invitation.');
+    } catch (error) {
+      setRelayConfigured(false);
+      setRelayMessage(error instanceof Error ? error.message : 'Could not configure this TURN relay.');
+    }
+  };
+
+  const editRelayField = (update: () => void) => {
+    if (relayConfigured) {
+      try { controller.configureTurnRelay(null); } catch { /* active rooms lock connection settings */ }
+      setRelayConfigured(false);
+      setRelayMessage('TURN settings changed. Apply them again before creating or joining a room.');
+    }
+    update();
+  };
+
+  const useDirectOnly = () => {
+    try {
+      controller.configureTurnRelay(null);
+      setRelayConfigured(false);
+      setTurnUrl(''); setTurnUsername(''); setTurnPassword(''); setRelayOnly(false);
+      setRelayMessage('Direct-only networking is selected for the next room.');
+    } catch (error) {
+      setRelayMessage(error instanceof Error ? error.message : 'Disconnect before changing the connection relay.');
+    }
+  };
 
   return <section className="forum-mesh-controls" role="region" aria-label="Private friend presence">
     <header>
@@ -90,7 +156,7 @@ export function MeshAgoraControls({ room: controller, visible = true, onEnterFor
       <TextArea id={offerId} label="Paste the host’s one-time offer" className="forum-mesh-code" value={offer} onChange={event => setOffer(event.target.value)} rows={4} autoComplete="off" spellCheck={false} />
       <div className="forum-mesh-actions">
         <Button size="regular" colors={colors} variant="primary" flashSuccess={false} disabled={!offer.trim()} onClick={() => void join()}>Join friend</Button>
-        <Button size="small" colors={colors} flashSuccess={false} onClick={() => setMode('idle')}>Cancel</Button>
+        <Button size="small" colors={colors} flashSuccess={false} onClick={leave}>Cancel</Button>
       </div>
     </div>}
     {supported && room.signal && mode === 'host' && <div>
@@ -116,7 +182,19 @@ export function MeshAgoraControls({ room: controller, visible = true, onEnterFor
       <Button size="regular" colors={colors} variant="ghost" flashSuccess={false} onClick={terminal ? () => { leave(); onReturnToAgora?.(); } : leave}>{terminal ? 'Start again' : 'Disconnect'}</Button>}
     <details>
       <summary>Connection details</summary>
-      <p>Invite codes contain network candidates and act as one-time invitations; anyone who receives one can try to join. The guest path remains unverified. Verified group admission checks group-admin-approved device control and binds it to the negotiated DTLS fingerprints and a fresh nonce. Owner/issuer fingerprints are compared out of band; hardware is not attested. Connection is encrypted and direct, with no relay configured, so some networks cannot connect.</p>
+      <p>Invite codes contain network candidates and act as one-time invitations; anyone who receives one can try to join. The guest path remains unverified. Verified group admission checks group-admin-approved device control and binds it to the negotiated DTLS fingerprints and a fresh nonce. Owner/issuer fingerprints are compared out of band; hardware is not attested.</p>
+      <p role="status">Selected network path: {room.icePath === 'relay' ? 'TURN relay' : room.icePath === 'direct' ? 'direct' : 'not connected or not yet reported'}.</p>
+      <p>By default, rooms try direct WebRTC only. If both people have a TURN service, either can enter its address and credentials here; the details stay in this browser’s memory until the room ends. The one-time invitation does not contain the TURN username or password.</p>
+      <div className="forum-mesh-turn-fields">
+        <TextField label="TURN address" value={turnUrl} onChange={event => editRelayField(() => setTurnUrl(event.target.value))} placeholder="turn:relay.example:3478?transport=udp" autoComplete="off" spellCheck={false} disabled={room.phase !== 'idle'} />
+        <TextField label="TURN username" value={turnUsername} onChange={event => editRelayField(() => setTurnUsername(event.target.value))} autoComplete="off" spellCheck={false} disabled={room.phase !== 'idle'} />
+        <TextField label="TURN password" type="password" value={turnPassword} onChange={event => editRelayField(() => setTurnPassword(event.target.value))} autoComplete="new-password" spellCheck={false} disabled={room.phase !== 'idle'} />
+        <Toggle label="Require relay-only path" on={relayOnly} onChange={value => editRelayField(() => setRelayOnly(value))} disabled={relayConfigured || room.phase !== 'idle'} disabledReason={relayConfigured ? 'Clear the current relay before changing its policy.' : 'Disconnect before changing the connection relay.'} />
+        <Button size="small" colors={colors} flashSuccess={false} disabled={!turnUrl.trim() || !turnUsername || !turnPassword || room.phase !== 'idle'} onClick={applyRelay}>Use TURN for next room</Button>
+        <Button size="small" colors={colors} flashSuccess={false} disabled={room.phase !== 'idle' || (!relayConfigured && !turnUrl && !turnUsername && !turnPassword)} onClick={useDirectOnly}>Use direct only</Button>
+        {relayConfigured && <span role="status">TURN settings are held in this browser until disconnect.</span>}
+        {relayMessage && <span role={relayConfigured ? 'status' : 'alert'}>{relayMessage}</span>}
+      </div>
     </details>
     <VerifiedGroupEnrollment room={controller} />
     <VerifiedRoomText room={controller} />

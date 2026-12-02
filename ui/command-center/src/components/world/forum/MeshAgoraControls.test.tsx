@@ -33,7 +33,7 @@ it('closes the session as soon as the host hides the Agora controls', () => {
 
 it('uses Disconnect for the session action and explains that forum return is separate', () => {
   vi.spyOn(room, 'getSnapshot').mockReturnValue({
-    phase: 'connected', peerPresent: true, roomId: 'room', location: 'agora', peerLocation: 'agora', signal: '', message: 'Friend is present in this Agora.', trust: 'guest', peerAgent: null, peerScopes: [],
+    phase: 'connected', peerPresent: true, roomId: 'room', location: 'agora', peerLocation: 'agora', signal: '', message: 'Friend is present in this Agora.', trust: 'guest', peerAgent: null, peerScopes: [], icePath: 'unknown',
   });
   const view = mount(true);
   expect(view.textContent).toContain('Choose where to meet');
@@ -42,7 +42,7 @@ it('uses Disconnect for the session action and explains that forum return is sep
 
 it.each(['disconnected', 'error'] as const)('offers Start again after terminal %s and returns to Agora without reconnecting', phase => {
   vi.spyOn(room, 'getSnapshot').mockReturnValue({
-    phase, peerPresent: false, roomId: '', location: 'forum', peerLocation: null, signal: '', message: phase === 'error' ? 'Could not connect.' : 'Connection ended.', trust: 'guest', peerAgent: null, peerScopes: [],
+    phase, peerPresent: false, roomId: '', location: 'forum', peerLocation: null, signal: '', message: phase === 'error' ? 'Could not connect.' : 'Connection ended.', trust: 'guest', peerAgent: null, peerScopes: [], icePath: 'unknown',
   });
   const leave = vi.spyOn(room, 'leave').mockImplementation(() => {});
   const onReturnToAgora = vi.fn();
@@ -75,9 +75,50 @@ it('associates unique labels with fields in two simultaneously mounted controls'
   }
 });
 
+it('keeps optional TURN credentials masked and applies them only in the local room controller', () => {
+  const configure = vi.spyOn(room, 'configureTurnRelay');
+  const view = mount(true);
+  const details = view.querySelector('details')!;
+  details.open = true;
+  const inputs = [...details.querySelectorAll('input')];
+  const address = inputs.find(input => input.placeholder.startsWith('turn:'))!;
+  const username = inputs.find(input => input.type !== 'password' && input !== address)!;
+  const password = details.querySelector('input[type="password"]')!;
+  expect(password.getAttribute('autocomplete')).toBe('new-password');
+  const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+  act(() => {
+    setValue.call(address, 'turn:127.0.0.1:3478?transport=udp');
+    address.dispatchEvent(new Event('input', { bubbles: true }));
+    setValue.call(username, 'session-user');
+    username.dispatchEvent(new Event('input', { bubbles: true }));
+    setValue.call(password, 'session-password');
+    password.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const apply = [...details.querySelectorAll('button')].find(button => button.textContent === 'Use TURN for next room')!;
+  expect(apply.disabled).toBe(false);
+  act(() => apply.click());
+  expect(configure).toHaveBeenCalledWith({
+    url: 'turn:127.0.0.1:3478?transport=udp', username: 'session-user', credential: 'session-password', relayOnly: false,
+  });
+  expect((password as HTMLInputElement).value).toBe('');
+  expect(JSON.stringify(room.getSnapshot())).not.toContain('session-password');
+  expect(details.textContent).toContain('does not contain the TURN username or password');
+
+  act(() => {
+    setValue.call(address, 'https://invalid.example');
+    address.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(configure).toHaveBeenLastCalledWith(null);
+  expect(details.textContent).toContain('Apply them again');
+  const direct = [...details.querySelectorAll('button')].find(button => button.textContent === 'Use direct only')!;
+  act(() => direct.click());
+  expect(configure).toHaveBeenLastCalledWith(null);
+  expect(details.textContent).toContain('Direct-only networking is selected');
+});
+
 it('shows an explicit local Join action for a friend in the Forum', () => {
   vi.spyOn(room, 'getSnapshot').mockReturnValue({
-    phase: 'connected', peerPresent: true, roomId: 'room', location: 'agora', peerLocation: 'forum', signal: '', message: 'Friend is in the Forum.', trust: 'guest', peerAgent: null, peerScopes: [],
+    phase: 'connected', peerPresent: true, roomId: 'room', location: 'agora', peerLocation: 'forum', signal: '', message: 'Friend is in the Forum.', trust: 'guest', peerAgent: null, peerScopes: [], icePath: 'unknown',
   });
   const setLocation = vi.spyOn(room, 'setLocation');
   const onEnterForum = vi.fn();

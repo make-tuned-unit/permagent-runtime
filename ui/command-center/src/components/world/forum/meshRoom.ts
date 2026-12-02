@@ -25,6 +25,7 @@ const HELLO = (roomId: string) => JSON.stringify({ v: 1, type: 'hello', roomId }
 const LOCATION = (location: MeshRoomLocation) => JSON.stringify({ v: 1, type: 'location', location });
 
 export type MeshRoomPhase = 'idle' | 'preparing' | 'waiting-answer' | 'connecting' | 'connected' | 'disconnected' | 'error';
+export type MeshIcePath = 'unknown' | 'direct' | 'relay';
 export type MeshRoomLocation = 'agora' | 'forum';
 export interface MeshRoomSnapshot {
   phase: MeshRoomPhase;
@@ -37,6 +38,7 @@ export interface MeshRoomSnapshot {
   trust: 'guest' | 'verifying' | 'verified' | 'failed';
   peerAgent: string | null;
   peerScopes: string[];
+  icePath: MeshIcePath;
 }
 type SignalDescription = { type: 'offer' | 'answer'; sdp: string };
 type MeshSignal = {
@@ -48,7 +50,47 @@ type MeshSignal = {
   description: SignalDescription;
 };
 
-const IDLE: MeshRoomSnapshot = { phase: 'idle', peerPresent: false, roomId: null, location: 'agora', peerLocation: null, signal: '', message: '', trust: 'guest', peerAgent: null, peerScopes: [] };
+const IDLE: MeshRoomSnapshot = { phase: 'idle', peerPresent: false, roomId: null, location: 'agora', peerLocation: null, signal: '', message: '', trust: 'guest', peerAgent: null, peerScopes: [], icePath: 'unknown' };
+
+export interface MeshTurnInput {
+  url: string;
+  username: string;
+  credential: string;
+  relayOnly: boolean;
+}
+
+/** Validate a user-supplied TURN URI and return only the browser ICE config. */
+export function turnIceConfiguration(input: MeshTurnInput): RTCConfiguration {
+  const url = input.url.trim();
+  const username = input.username;
+  const credential = input.credential;
+  const match = /^(turn|turns):(\[[0-9a-f:]+\]|[a-z0-9.-]+)(?::(\d{1,5}))?(?:\?transport=(udp|tcp))?$/i.exec(url);
+  if (!match || url.includes('@') || url.includes('#') || url.includes('/')) {
+    throw new Error('Enter a TURN address such as turn:relay.example:3478?transport=udp or turns:relay.example:5349.');
+  }
+  try {
+    const parsedHost = new URL(`http://${match[2]}`);
+    if (!parsedHost.hostname || parsedHost.username || parsedHost.password) throw new Error();
+  } catch {
+    throw new Error('The TURN address has an invalid host.');
+  }
+  const port = match[3] ? Number(match[3]) : undefined;
+  if (port !== undefined && (port < 1 || port > 65_535)) throw new Error('The TURN port must be between 1 and 65535.');
+  if (match[1].toLowerCase() === 'turns' && match[4]?.toLowerCase() === 'udp') {
+    throw new Error('A turns: address uses TLS over TCP; remove transport=udp.');
+  }
+  if (!username || username.length > 256 || /[\u0000-\u001f\u007f]/.test(username)) {
+    throw new Error('Enter a TURN username of at most 256 characters.');
+  }
+  if (!credential || credential.length > 512 || /[\u0000-\u001f\u007f]/.test(credential)) {
+    throw new Error('Enter a TURN password of at most 512 characters.');
+  }
+  const normalizedUrl = `${match[1].toLowerCase()}:${match[2]}${match[3] ? `:${match[3]}` : ''}${match[4] ? `?transport=${match[4].toLowerCase()}` : ''}`;
+  return {
+    iceServers: [{ urls: normalizedUrl, username, credential }],
+    ...(input.relayOnly ? { iceTransportPolicy: 'relay' as const } : {}),
+  };
+}
 
 export interface MeshVerifiedIdentity {
   service: VerifiedAgentGroupService;
@@ -155,7 +197,7 @@ function parseSignal(raw: string, expectedType: SignalDescription['type'], now: 
   }
   const candidates = desc.sdp.split(/\r?\n/).filter(line => line.startsWith('a=candidate:')).length;
   if (candidates < 1 || candidates > MAX_CANDIDATES) {
-    throw new Error('That invitation has no usable direct network path. Try both devices on the same LAN.');
+    throw new Error('That invitation has no usable network candidate. Ask the host to create a new invite with local network access or TURN configured.');
   }
   return value as MeshSignal;
 }
@@ -212,15 +254,36 @@ export class MeshRoomController {
   private issuedChallenges = new Map<string, VerificationChallenge>();
   private verifiedPresence: VerifiedAgentPresence | null = null;
   private textListeners = new Set<(message: VerifiedRoomText) => void>();
+  private turnConfiguration: RTCConfiguration | null = null;
 
   constructor(
-    private readonly makePeerConnection: () => RTCPeerConnection = () => new RTCPeerConnection({ iceServers: [] }),
+    private readonly makePeerConnection: (configuration: RTCConfiguration) => RTCPeerConnection = configuration => new RTCPeerConnection(configuration),
     private readonly now: () => number = Date.now,
   ) {}
 
   getSnapshot = (): MeshRoomSnapshot => this.snapshot;
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   private publish(next: MeshRoomSnapshot) { this.snapshot = next; this.listeners.forEach(listener => listener()); }
+
+  /** Keep TURN credentials in this controller's memory for one room only. */
+  configureTurnRelay(input: MeshTurnInput | null): void {
+    if (this.pc) throw new Error('Disconnect before changing the connection relay.');
+    this.turnConfiguration = input ? turnIceConfiguration(input) : null;
+  }
+
+  private createPeerConnection(): RTCPeerConnection {
+    return this.makePeerConnection(this.turnConfiguration ?? { iceServers: [] });
+  }
+
+  private noCandidateMessage(): string {
+    if (this.turnConfiguration?.iceTransportPolicy === 'relay') {
+      return 'No TURN relay candidate was gathered. Check the TURN address, username and password, and confirm the relay service is reachable.';
+    }
+    if (this.turnConfiguration) {
+      return 'No network candidate was gathered. Check the TURN settings or try both devices on the same LAN.';
+    }
+    return 'No direct network candidate was found. Try both devices on the same LAN and allow local network access. This room has no relay configured.';
+  }
 
   /** Select an enrolled, human-pinned group and the exact peer device before hosting/joining. */
   configureVerifiedIdentity(identity: MeshVerifiedIdentity | null) {
@@ -283,6 +346,32 @@ export class MeshRoomController {
     return seconds === null ? null : seconds * 1_000;
   }
 
+  /** Report the selected ICE pair without mixing in unselected backups. */
+  async refreshIcePath(): Promise<MeshIcePath> {
+    const pc = this.pc;
+    if (!pc) return 'unknown';
+    let path: MeshIcePath = 'unknown';
+    try {
+      const report = await pc.getStats();
+      if (this.pc !== pc) return 'unknown';
+      let selectedId: string | undefined;
+      report.forEach(stat => {
+        if (stat.type === 'transport' && stat.selectedCandidatePairId) selectedId = stat.selectedCandidatePairId;
+        else if (stat.type === 'candidate-pair' && stat.selected === true && stat.state === 'succeeded') selectedId = stat.id;
+      });
+      const pair = selectedId ? report.get(selectedId) : undefined;
+      if (pair?.type === 'candidate-pair') {
+        const local = pair.localCandidateId ? report.get(pair.localCandidateId) : undefined;
+        const remote = pair.remoteCandidateId ? report.get(pair.remoteCandidateId) : undefined;
+        if (local?.type === 'local-candidate' && remote?.type === 'remote-candidate') {
+          path = local.candidateType === 'relay' || remote.candidateType === 'relay' ? 'relay' : 'direct';
+        }
+      }
+    } catch { /* stats are optional; unknown is safer than a guessed path */ }
+    if (this.pc === pc) this.publish({ ...this.snapshot, icePath: path });
+    return path;
+  }
+
   /** Recheck durable local membership after enrollment/import/revoke mutations. */
   refreshVerifiedState(): void {
     const wasVerified = this.snapshot.trust === 'verified';
@@ -332,7 +421,7 @@ export class MeshRoomController {
     let ownedPc: RTCPeerConnection | null = null;
     try {
       const roomId = randomRoomId();
-      const pc = this.makePeerConnection();
+      const pc = this.createPeerConnection();
       ownedPc = pc;
       this.pc = pc;
       pc.onconnectionstatechange = () => this.onConnectionState(pc);
@@ -345,7 +434,7 @@ export class MeshRoomController {
       if (this.pc !== pc) throw new Error('This Agora session was closed. Start again to create a fresh invitation.');
       const sdp = local.sdp ?? '';
       const candidateCount = candidatesIn(sdp);
-      if (candidateCount < 1) throw new Error('No direct network candidate was found. Try both devices on the same LAN and allow local network access. This room has no relay service.');
+      if (candidateCount < 1) throw new Error(this.noCandidateMessage());
       if (candidateCount > MAX_CANDIDATES) throw new Error('Too many network candidates were gathered. Check the network configuration and try again.');
       const createdAt = this.now();
       this.activeExpiresAt = createdAt + MESH_SIGNAL_TTL_MS;
@@ -365,7 +454,7 @@ export class MeshRoomController {
     let ownedPc: RTCPeerConnection | null = null;
     try {
       const offer = parseSignal(offerText, 'offer', this.now());
-      const pc = this.makePeerConnection();
+      const pc = this.createPeerConnection();
       ownedPc = pc;
       this.pc = pc;
       pc.onconnectionstatechange = () => this.onConnectionState(pc);
@@ -379,7 +468,7 @@ export class MeshRoomController {
       if (offer.expiresAt <= this.now()) throw new Error('That invitation expired while preparing the answer. Ask the host to create a new offer.');
       const sdp = local.sdp ?? '';
       const candidateCount = candidatesIn(sdp);
-      if (candidateCount < 1) throw new Error('No direct network candidate was found. Try both devices on the same LAN and allow local network access. This room has no relay service.');
+      if (candidateCount < 1) throw new Error(this.noCandidateMessage());
       if (candidateCount > MAX_CANDIDATES) throw new Error('Too many network candidates were gathered. Check the network configuration and try again.');
       const signal = signalText(offer.roomId, { type: 'answer', sdp }, this.now(), offer.expiresAt);
       this.activeExpiresAt = offer.expiresAt;
@@ -429,6 +518,7 @@ export class MeshRoomController {
     this.channel = null; this.pc = null; this.helloSent = false;
     this.verifiedHandshakeStarted = false;
     this.issuedChallenges.clear(); this.verifiedPresence = null;
+    this.turnConfiguration = null;
     try { channel?.close(); } catch { /* already closed */ }
     try { pc?.close(); } catch { /* already closed */ }
     this.publish(IDLE);
@@ -687,6 +777,7 @@ export class MeshRoomController {
     this.channel = null; this.pc = null; this.helloSent = false;
     this.verifiedHandshakeStarted = false;
     this.issuedChallenges.clear(); this.verifiedPresence = null;
+    this.turnConfiguration = null;
     try { channel?.close(); } catch { /* already closed */ }
     try { pc?.close(); } catch { /* already closed */ }
     this.publish({ ...this.snapshot, phase: 'disconnected', peerPresent: false, peerLocation: null, roomId, signal: '', trust: 'guest', peerAgent: null, peerScopes: [], message });
@@ -711,6 +802,7 @@ export class MeshRoomController {
     this.channel = null; this.pc = null; this.helloSent = false;
     this.verifiedHandshakeStarted = false;
     this.issuedChallenges.clear(); this.verifiedPresence = null;
+    this.turnConfiguration = null;
     try { channel?.close(); } catch { /* already closed */ }
     try { pc?.close(); } catch { /* already closed */ }
     this.publish({ ...IDLE, phase: 'error', message });

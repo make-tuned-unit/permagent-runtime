@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { MESH_SIGNAL_PROTOCOL, MeshRoomController, MESH_SIGNAL_TTL_MS } from './meshRoom';
+import { MESH_SIGNAL_PROTOCOL, MeshRoomController, MESH_SIGNAL_TTL_MS, turnIceConfiguration } from './meshRoom';
 import {
   createMembershipArtifacts, createOwnerRosterAttestation, exportPublicJwk, fingerprintPublicJwk, generateDeviceKeyPair,
   VerifiedAgentGroupService, type AgentGroupClaims, type PinnedGroup,
@@ -37,6 +37,7 @@ class FakePeerConnection extends EventTarget {
   ondatachannel: ((event: RTCDataChannelEvent) => void) | null = null;
   channel = new FakeChannel();
   closed = false;
+  stats = new Map<string, Record<string, unknown>>();
   onRemoteDescription: (() => Promise<void>) | null = null;
   constructor(private readonly localSdp = candidateSdp, private readonly incomingChannelAlreadyOpen = false) { super(); }
   createDataChannel() { return this.channel as unknown as RTCDataChannel; }
@@ -56,6 +57,7 @@ class FakePeerConnection extends EventTarget {
     }
     await this.onRemoteDescription?.();
   }
+  async getStats() { return this.stats as unknown as RTCStatsReport; }
   close() { this.closed = true; this.connectionState = 'closed'; }
   disconnect() { this.connectionState = 'disconnected'; this.onconnectionstatechange?.(new Event('connectionstatechange')); }
 }
@@ -104,6 +106,63 @@ const signal = (roomId: string, type: 'offer' | 'answer', expiresAt = 10_000 + M
 afterEach(() => { vi.useRealTimers(); });
 
 describe('MeshRoomController', () => {
+  it('keeps direct ICE as the default and accepts only credentialed TURN URIs', async () => {
+    expect(turnIceConfiguration({ url: 'turns:relay.example:5349', username: 'fixture-user', credential: 'fixture-secret', relayOnly: true })).toEqual({
+      iceServers: [{ urls: 'turns:relay.example:5349', username: 'fixture-user', credential: 'fixture-secret' }],
+      iceTransportPolicy: 'relay',
+    });
+    for (const invalid of [
+      { url: 'https://relay.example:3478', username: 'u', credential: 'p', relayOnly: false },
+      { url: 'turn://user:pass@relay.example:3478', username: 'u', credential: 'p', relayOnly: false },
+      { url: 'turn:relay.example:70000', username: 'u', credential: 'p', relayOnly: false },
+      { url: 'turns:relay.example:5349?transport=udp', username: 'u', credential: 'p', relayOnly: false },
+    ]) expect(() => turnIceConfiguration(invalid)).toThrow();
+    expect(() => turnIceConfiguration({ url: 'turn:relay.example:3478', username: '', credential: 'p', relayOnly: false })).toThrow(/username/);
+
+    const pc = new FakePeerConnection();
+    const configurations: RTCConfiguration[] = [];
+    const room = new MeshRoomController(configuration => {
+      configurations.push(configuration);
+      return pc as unknown as RTCPeerConnection;
+    }, () => 10_000);
+    const directInvite = await room.host();
+    expect(configurations[0]).toEqual({ iceServers: [] });
+    expect(directInvite).not.toContain('fixture-secret');
+    room.leave();
+  });
+
+  it('keeps TURN configuration only for one room and labels the selected ICE pair', async () => {
+    const first = new FakePeerConnection(); const second = new FakePeerConnection();
+    const pcs = [first, second]; const configurations: RTCConfiguration[] = [];
+    const room = new MeshRoomController(configuration => {
+      configurations.push(configuration);
+      return pcs.shift() as unknown as RTCPeerConnection;
+    }, () => 10_000);
+    room.configureTurnRelay({ url: 'turn:127.0.0.1:3478?transport=udp', username: 'test', credential: 'not-in-signal', relayOnly: true });
+    const invite = await room.host();
+    expect(configurations[0]).toMatchObject({ iceTransportPolicy: 'relay', iceServers: [{ username: 'test', credential: 'not-in-signal' }] });
+    expect(invite).not.toContain('not-in-signal');
+    expect(JSON.stringify(room.getSnapshot())).not.toContain('not-in-signal');
+    first.stats = new Map([
+      ['transport', { id: 'transport', type: 'transport', selectedCandidatePairId: 'pair' }],
+      ['pair', { id: 'pair', type: 'candidate-pair', state: 'succeeded', localCandidateId: 'local', remoteCandidateId: 'remote' }],
+      ['local', { id: 'local', type: 'local-candidate', candidateType: 'relay' }],
+      ['remote', { id: 'remote', type: 'remote-candidate', candidateType: 'host' }],
+    ]);
+    expect(await room.refreshIcePath()).toBe('relay');
+    expect(room.getSnapshot().icePath).toBe('relay');
+    room.leave();
+    await room.host();
+    expect(configurations[1]).toEqual({ iceServers: [] });
+    second.stats = new Map([
+      ['pair', { id: 'pair', type: 'candidate-pair', selected: true, state: 'succeeded', localCandidateId: 'local', remoteCandidateId: 'remote' }],
+      ['local', { id: 'local', type: 'local-candidate', candidateType: 'host' }],
+      ['remote', { id: 'remote', type: 'remote-candidate', candidateType: 'srflx' }],
+    ]);
+    expect(await room.refreshIcePath()).toBe('direct');
+    room.leave();
+  });
+
   it('publishes an offer only after gathering at least one candidate and closes on leave', async () => {
     const pc = new FakePeerConnection(); const room = rtc(pc);
     const offer = JSON.parse(await room.host());
