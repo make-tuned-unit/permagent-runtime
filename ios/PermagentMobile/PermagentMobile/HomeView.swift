@@ -82,7 +82,7 @@ struct HomeView: View {
                         statTile("Decisions", value: snap.decisionsPending, accent: Brand.violet,
                                  hint: "waiting for you", destination: .decisions)
                         statTile("In flight", value: snap.goalsActive, accent: Brand.cyanInk,
-                                 hint: "goals running", destination: .goals)
+                                 hint: "ready or in progress", destination: .goals)
                     }
 
                     // To-dos — the desktop dashboard's due list, in your pocket.

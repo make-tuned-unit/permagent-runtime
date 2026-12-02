@@ -608,14 +608,34 @@ struct ActiveGoal: Decodable, Identifiable {
 
 struct GoalsView: View {
     @State private var goals: [ActiveGoal] = []
+    @State private var loading = true
+    @State private var loadFailed = false
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 14) {
-                    if goals.isEmpty {
+                    if loading && goals.isEmpty {
+                        ProgressView("Loading active goals…")
+                            .font(.brandCaption)
+                            .tint(ChatSurface.spark)
+                            .padding(.top, 110)
+                            .frame(maxWidth: .infinity)
+                    } else if loadFailed && goals.isEmpty {
+                        Button {
+                            Task { await load() }
+                        } label: {
+                            SparkEmptyState(
+                                line: "Couldn't load active goals.",
+                                caption: "Check the connection to your hub, then tap to try again."
+                            )
+                            .padding(.top, 110)
+                        }
+                        .buttonStyle(.pressable)
+                        .accessibilityLabel("Couldn't load active goals. Try again.")
+                    } else if goals.isEmpty {
                         SparkEmptyState(
-                            line: "Nothing in flight.",
-                            caption: "Dispatched goals appear here the moment they start running on the hub."
+                            line: "Nothing active.",
+                            caption: "Goals marked Ready or In Progress appear here."
                         )
                         .padding(.top, 110)
                         .transition(.enterScaleFade)
@@ -663,8 +683,14 @@ struct GoalsView: View {
 
     func load() async {
         struct Resp: Decodable { let goals: [ActiveGoal] }
-        if let resp = try? await APIClient.shared.get("/api/goals/active", as: Resp.self) {
+        loading = true
+        loadFailed = false
+        defer { loading = false }
+        do {
+            let resp = try await APIClient.shared.get("/api/goals/active", as: Resp.self)
             goals = resp.goals
+        } catch {
+            loadFailed = true
         }
     }
 }
