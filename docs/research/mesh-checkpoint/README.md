@@ -14,7 +14,7 @@ A production client also needs a trusted publisher, revision finality policy, fr
 
 ## Owner-facing read-only verifier
 
-The Agora group enrollment panel exposes **Read-only private policy checkpoint** to the locally stored group owner. The owner enters a loopback RPC URL, chain ID, checkpoint contract address, and publisher address as explicit local trust pins, then imports a private inclusion witness. The witness schema is `permagent-mesh-policy-witness-v1` and accepts only `protocol`, `groupId`, `membershipEpoch`, `revision`, `salt`, and up to 32 ordered `{side, hash}` siblings. Extra fields—including RPC URLs and trust pins—are rejected.
+The Agora group enrollment panel exposes **Verified groups → Blockchain checkpoint** to the locally stored group owner. The owner enters a loopback RPC URL, chain ID, checkpoint contract address, and publisher address as explicit local trust pins, then imports a private inclusion witness. The witness schema is `permagent-mesh-policy-witness-v1` and accepts only `protocol`, `groupId`, `membershipEpoch`, `revision`, `salt`, and up to 32 ordered `{side, hash}` siblings. Extra fields—including RPC URLs and trust pins—are rejected.
 
 The browser builds a canonical private manifest from the current roster (sorted by device key, including owner/issuer identifiers, scopes, expiry, and revocation status) plus the current group epoch. It hashes the preimage
 

@@ -42,6 +42,7 @@ export function VerifiedRoomText({ room }: { room: MeshRoomController }) {
 
   useEffect(() => { session.refresh(); setStatus(''); }, [session, roomSnapshot]);
   useEffect(() => () => session.dispose(), [session]);
+  useEffect(() => { setDraft(''); }, [snapshot.roomId, snapshot.peerAgentId, snapshot.active]);
 
   const send = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -57,6 +58,7 @@ export function VerifiedRoomText({ room }: { room: MeshRoomController }) {
     }
   };
 
+  if (!snapshot.active) return null;
   return (
     <section aria-label="Verified room text" className="verified-room-text">
       <h3>Verified text {snapshot.peerAgentId ? `with ${snapshot.peerAgentId}` : ''}</h3>
@@ -76,20 +78,17 @@ export function VerifiedRoomText({ room }: { room: MeshRoomController }) {
             onChange={(event) => setDraft(event.currentTarget.value)}
             maxLength={2_000}
             rows={2}
-            disabled={!snapshot.active}
             aria-describedby="verified-room-text-status"
           />
         </label>
         <Button type="submit" colors={colors} size="small" variant="primary" flashSuccess={false}
-          disabled={!snapshot.active || !draft.trim()}>Send text</Button>
+          disabled={!draft.trim()}>Send text</Button>
       </form>
       <p id="verified-room-text-status" role="status">
-        {snapshot.active
-          ? status || `Direct text to ${snapshot.peerAgentId}; this is not a command channel.`
-          : 'Connect with a verified group member to use text. Guests can still move in the room.'}
+        {status}
       </p>
       <small>Messages stay in this session. Each message can use up to 2,000 bytes.</small>
-      {snapshot.active && <LinkLatency key={snapshot.roomId} room={room} />}
+      <LinkLatency key={snapshot.roomId} room={room} />
     </section>
   );
 }

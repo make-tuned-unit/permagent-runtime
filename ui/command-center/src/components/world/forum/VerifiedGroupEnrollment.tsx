@@ -19,10 +19,14 @@ export function VerifiedGroupEnrollment({ room }: { room: MeshRoomController }) 
   const { colors } = useTheme();
   const [groups, setGroups] = useState<VerifiedGroupRecord[]>([]);
   const [selectedId, setSelectedId] = useState('');
+  const [ownerAgentName, setOwnerAgentName] = useState('');
   const [agentId, setAgentId] = useState('');
+  const [setupExport, setSetupExport] = useState('');
   const [setupText, setSetupText] = useState('');
   const [ownerFingerprint, setOwnerFingerprint] = useState('');
   const [issuerFingerprint, setIssuerFingerprint] = useState('');
+  const [packageOwnerPin, setPackageOwnerPin] = useState('');
+  const [packageIssuerPin, setPackageIssuerPin] = useState('');
   const [requestText, setRequestText] = useState('');
   const [requestInput, setRequestInput] = useState('');
   const [memberPackage, setMemberPackage] = useState('');
@@ -72,55 +76,82 @@ export function VerifiedGroupEnrollment({ room }: { room: MeshRoomController }) 
     finally { setBusy(false); }
   };
 
+  const clearExchange = () => {
+    setSetupExport(''); setRequestText(''); setRequestInput(''); setMemberPackage('');
+    setMemberPackageInput(''); setPeerDeviceKeyId(''); setUpdateDeviceId('');
+    setComputeOnApproval(false); setCheckpointWitness(''); setStatus(''); setError('');
+    setSetupText(''); setOwnerFingerprint(''); setIssuerFingerprint('');
+    setPackageOwnerPin(''); setPackageIssuerPin('');
+  };
+  const changeGroup = (id: string) => {
+    if (id === selectedId) return;
+    room.leave();
+    room.configureVerifiedIdentity(null);
+    clearExchange();
+    setSelectedId(id);
+  };
+
   return <details className="forum-verified-enrollment">
-    <summary>Optional: verified group admission</summary>
-    <p>Group-admin-approved device presence. Owner and issuer fingerprints must be compared out of band. The founding administrator controls both signing keys in this milestone; they are not independent identity providers. Each verified reconnect requires a fresh owner signature over this room challenge and the owner’s current local roster. A non-owner profile cannot verify a new session with another non-owner; reconnect with the owner device or import the latest signed member update. If the owner is unavailable, you can continue as an unverified guest for presence only; verified text stays disabled. There is no central revocation lookup. Hardware is not attested. Presence verification itself grants no compute access; compute eligibility and local participation require separate consent.</p>
-    {!storageSupported && <p role="status">This browser cannot persist nonextractable device keys in IndexedDB, so verified admission is unavailable here. The unverified guest path remains available.</p>}
-
-    <div className="forum-mesh-actions">
-      <label>Stored group
-        <Select aria-label="Stored verified group" value={selectedId} onChange={event => { setSelectedId(event.target.value); setPeerDeviceKeyId(''); }}>
-          <option value="">No group selected</option>
-          {groups.map(group => <option key={group.groupId} value={group.groupId}>{group.localAgentId} · {group.groupId.slice(0, 8)} · epoch {group.membershipEpoch}</option>)}
-        </Select>
-      </label>
-      <Button size="small" colors={colors} flashSuccess={false} disabled={busy || !storageSupported} onClick={() => void run(async () => {
-        const created = await createVerifiedGroup(agentId);
+    <summary>Verified groups</summary>
+    <p>The group owner approves each device and must be online to verify a new room. Guests can join for presence. A verified room also supports private text.</p>
+    {!storageSupported && <p role="status">Device keys need browser storage. Open this page in a browser with IndexedDB enabled to join a verified group.</p>}
+    {status && <p role="status" className="forum-enrollment-feedback">{status}</p>}
+    {error && <p role="alert" className="forum-enrollment-feedback">{error}</p>}
+    {groups.length > 0 && <label>Current group
+      <Select aria-label="Stored verified group" disabled={busy} value={selectedId} onChange={event => changeGroup(event.target.value)}>
+        {groups.map(group => <option key={group.groupId} value={group.groupId}>{group.localAgentId} · {group.groupId.slice(0, 8)}</option>)}
+      </Select>
+    </label>}
+    <details className="forum-enrollment-task" open={selected ? undefined : true}>
+      <summary>Create a group</summary>
+      <TextField label="Your agent name" value={ownerAgentName} maxLength={128} onChange={event => setOwnerAgentName(event.target.value)} />
+      <Button size="small" colors={colors} variant="primary" flashSuccess={false} disabled={busy || !storageSupported || !ownerAgentName.trim()} onClick={() => void run(async () => {
+        const created = await createVerifiedGroup(ownerAgentName);
+        changeGroup(created.groupId);
         await refresh(created.groupId);
-        setSetupText(await exportGroupSetup(created));
-        setStatus(`Created a local group for ${created.localAgentId}. Share its public setup package privately with the person enrolling a device.`);
+        setSetupExport(await exportGroupSetup(created));
+        setStatus(`Created a local group for ${created.localAgentId}. Share the group setup privately to invite a device.`);
       })}>Create group</Button>
-    </div>
-
-    <TextArea label="Public group setup to join" value={setupText} onChange={event => setSetupText(event.target.value)} rows={3} spellCheck={false} />
-    <div className="forum-mesh-actions">
-      <TextField aria-label="New member agent name or ID" placeholder="New member agent name or ID" value={agentId} onChange={event => setAgentId(event.target.value)} />
-      <TextField aria-label="Confirmed owner fingerprint" placeholder="Confirm owner fingerprint out of band" value={ownerFingerprint} onChange={event => setOwnerFingerprint(event.target.value)} />
-      <TextField aria-label="Confirmed issuer fingerprint" placeholder="Confirm issuer fingerprint out of band" value={issuerFingerprint} onChange={event => setIssuerFingerprint(event.target.value)} />
+    </details>
+    {setupExport && <TextArea label="Group setup to share privately" value={setupExport} readOnly rows={3} spellCheck={false} onFocus={event => event.currentTarget.select()} />}
+    <details className="forum-enrollment-task">
+      <summary>Join a group</summary>
+      <p>Ask the owner for the group setup. Confirm both fingerprints with them through a separate trusted channel before requesting access.</p>
+      <TextArea label="Public group setup to join" value={setupText} onChange={event => setSetupText(event.target.value)} rows={3} spellCheck={false} />
+      <TextField label="New member agent name or ID" value={agentId} maxLength={128} onChange={event => setAgentId(event.target.value)} />
+      <TextField label="Confirmed owner fingerprint" value={ownerFingerprint} onChange={event => setOwnerFingerprint(event.target.value)} />
+      <TextField label="Confirmed issuer fingerprint" value={issuerFingerprint} onChange={event => setIssuerFingerprint(event.target.value)} />
       <Button size="small" colors={colors} flashSuccess={false} disabled={busy || !storageSupported || !setupText || !agentId || !ownerFingerprint || !issuerFingerprint} onClick={() => void run(async () => {
         setRequestText(await createDeviceEnrollmentRequest(setupText, agentId, ownerFingerprint, issuerFingerprint));
-        setStatus('Created a pending nonextractable device key. Send the request privately to the group administrator; the private key stays in this browser profile.');
+        setStatus('Send the device request privately to the group owner. The signing key stays in this browser.');
       })}>Create device request</Button>
-    </div>
-    {requestText && <TextArea label="Device enrollment request (share privately)" value={requestText} onChange={event => setRequestText(event.target.value)} rows={3} spellCheck={false} />}
-    <TextArea label="Approved package to import" value={memberPackageInput} onChange={event => setMemberPackageInput(event.target.value)} rows={3} spellCheck={false} />
-    <div className="forum-mesh-actions">
-      <TextField aria-label="Package owner fingerprint" placeholder="Confirm package owner fingerprint out of band" value={ownerFingerprint} onChange={event => setOwnerFingerprint(event.target.value)} />
-      <TextField aria-label="Package issuer fingerprint" placeholder="Confirm package issuer fingerprint out of band" value={issuerFingerprint} onChange={event => setIssuerFingerprint(event.target.value)} />
-      <Button size="small" colors={colors} flashSuccess={false} disabled={busy || !storageSupported || !memberPackageInput || !ownerFingerprint || !issuerFingerprint} onClick={() => void run(async () => {
-        const imported = await importMemberEnrollment(memberPackageInput, ownerFingerprint, issuerFingerprint);
-        room.refreshVerifiedState();
-        await refresh(imported.groupId); setMemberPackageInput('');
-        setStatus('Imported a signed membership package after confirming the pinned owner and issuer fingerprints.');
-      })}>Import member package or group update</Button>
-    </div>
-
+      {requestText && <TextArea label="Device enrollment request (share privately)" value={requestText} readOnly onFocus={event => event.currentTarget.select()} rows={3} spellCheck={false} />}
+    </details>
+    <details className="forum-enrollment-task">
+      <summary>Import a membership update</summary>
+      <TextArea label="Approved package to import" value={memberPackageInput} onChange={event => setMemberPackageInput(event.target.value)} rows={3} spellCheck={false} />
+      <div className="forum-mesh-actions">
+        <TextField label="Package owner fingerprint" value={packageOwnerPin} onChange={event => setPackageOwnerPin(event.target.value)} />
+        <TextField label="Package issuer fingerprint" value={packageIssuerPin} onChange={event => setPackageIssuerPin(event.target.value)} />
+        <Button size="small" colors={colors} flashSuccess={false} disabled={busy || !storageSupported || !memberPackageInput || !packageOwnerPin || !packageIssuerPin} onClick={() => void run(async () => {
+          const imported = await importMemberEnrollment(memberPackageInput, packageOwnerPin, packageIssuerPin);
+          if (imported.groupId !== selectedId) changeGroup(imported.groupId);
+          setPackageOwnerPin(imported.ownerKeyId);
+          setPackageIssuerPin(imported.issuerKeyId);
+          room.refreshVerifiedState();
+          await refresh(imported.groupId); setMemberPackageInput('');
+          setStatus('Imported a signed membership package after confirming the pinned owner and issuer fingerprints.');
+        })}>Import member package or group update</Button>
+      </div>
+    </details>
     {selected && <>
-      <p>{storedTrustAssurance(selected)}</p>
-      <p>Owner fingerprint: <code>{selected.ownerKeyId}</code><br />Issuer fingerprint: <code>{selected.issuerKeyId}</code></p>
+      <details className="forum-enrollment-task"><summary>Group identity</summary>
+        <p>{storedTrustAssurance(selected)}</p>
+        <dl className="forum-enrollment-keys"><dt>Owner fingerprint</dt><dd>{selected.ownerKeyId}</dd><dt>Issuer fingerprint</dt><dd>{selected.issuerKeyId}</dd></dl>
+      </details>
       <div className="forum-mesh-actions">
         <Button size="small" colors={colors} flashSuccess={false} disabled={busy} onClick={() => void run(async () => {
-          setSetupText(await exportGroupSetup(selected));
+          setSetupExport(await exportGroupSetup(selected));
           setStatus('Exported public group setup. The recipient must confirm both fingerprints through a separate trusted channel.');
         })}>Export group setup</Button>
         <Button size="small" colors={colors} flashSuccess={false} disabled={busy} onClick={() => void run(async () => {
@@ -130,7 +161,8 @@ export function VerifiedGroupEnrollment({ room }: { room: MeshRoomController }) 
         })}>Use guest mode</Button>
       </div>
 
-      {selected.ownerPrivateKey && <>
+      {selected.ownerPrivateKey && <details className="forum-enrollment-task">
+        <summary>Manage devices</summary>
         <TextArea label="Approve a device request" value={requestInput} onChange={event => setRequestInput(event.target.value)} rows={3} spellCheck={false} />
         <Toggle on={computeOnApproval} onChange={setComputeOnApproval} label="Also grant compute eligibility to this device" />
         <Button size="small" colors={colors} flashSuccess={false} disabled={busy || !requestInput} onClick={() => void run(async () => {
@@ -138,7 +170,7 @@ export function VerifiedGroupEnrollment({ room }: { room: MeshRoomController }) 
           room.refreshVerifiedState();
           await refresh(result.record.groupId);
           setMemberPackage(result.packageText); setRequestInput('');
-          setStatus(`${computeOnApproval ? 'Approved a compute-eligible member' : 'Approved a presence-only member'} and advanced the signed group epoch. Compute eligibility does not start work or send data; the member must import the package and opt in locally. Existing members must import an updated package before reconnecting.`);
+          setStatus(`${computeOnApproval ? 'Approved a compute-eligible member' : 'Approved a presence-only member'} and updated the roster. Send the new package to the member and share fresh updates with existing members before they reconnect.`);
           setComputeOnApproval(false);
         })}>Approve and export member package</Button>
         <label>Existing member to send the current epoch
@@ -151,15 +183,15 @@ export function VerifiedGroupEnrollment({ room }: { room: MeshRoomController }) 
             setStatus('Created a device-bound update package with the current signed group epoch. Share it privately with that member.');
           })}>Export member update</Button>
         </label>
-        <div>{selected.members.filter(member => member.deviceKeyId !== selected.localDeviceKeyId && !member.revoked).map(member => <div key={member.deviceKeyId}>
-          <span>{member.agentId} · {member.deviceKeyId} · compute eligibility: {member.scopes.includes('compute') ? 'granted' : 'not granted'}</span>
+        <div className="forum-enrollment-devices">{selected.members.filter(member => member.deviceKeyId !== selected.localDeviceKeyId && !member.revoked).map(member => <div key={member.deviceKeyId}>
+          <span>{member.agentId} · {member.deviceKeyId.slice(0, 16)} · compute eligibility: {member.scopes.includes('compute') ? 'granted' : 'not granted'}</span>
           <Button size="small" colors={colors} flashSuccess={false} disabled={busy} onClick={() => void run(async () => {
             const enabled = !member.scopes.includes('compute');
             const updated = await setDeviceComputeScope(selected, member.deviceKeyId, enabled);
             room.refreshVerifiedState();
             setMemberPackage(await exportMemberUpdate(updated, member.deviceKeyId));
             await refresh(updated.groupId);
-            setStatus(`${enabled ? 'Granted' : 'Withdrew'} compute eligibility for ${member.agentId}. Share the signed update; they must import it and separately opt in locally. Eligibility alone starts no job, sends no user data, and does not mean the device is contributing.`);
+            setStatus(`${enabled ? 'Granted' : 'Withdrew'} compute eligibility for ${member.agentId}. Send the signed update to that device. It must import it and opt in before participating.`);
           })}>{member.scopes.includes('compute') ? 'Withdraw compute eligibility' : 'Grant compute eligibility'}</Button>
           <Button size="small" colors={colors} flashSuccess={false} disabled={busy} onClick={() => void run(async () => {
             const updated = await revokeDeviceEnrollment(selected, member.deviceKeyId);
@@ -168,17 +200,17 @@ export function VerifiedGroupEnrollment({ room }: { room: MeshRoomController }) 
             setStatus(`Removed ${member.agentId} and advanced the group epoch. Share fresh member update packages with remaining devices.`);
           })}>Remove device and rotate epoch</Button>
         </div>)}</div>
-      </>}
-      {memberPackage && <TextArea label="Signed member package (share privately)" value={memberPackage} onChange={event => setMemberPackage(event.target.value)} rows={4} spellCheck={false} />}
+      </details>}
+      {memberPackage && <TextArea label="Signed member package (share privately)" value={memberPackage} readOnly onFocus={event => event.currentTarget.select()} rows={4} spellCheck={false} />}
 
-      {selected.ownerPrivateKey && <section aria-label="Private group policy checkpoint verification">
-        <strong>Read-only private policy checkpoint</strong>
-        <p>Check this local roster and epoch against a publisher root already placed in a local EVM checkpoint contract. Enter the RPC, chain ID, contract, and publisher pins you trust through a separate channel. The witness does not contain or override pins. This makes read-only RPC calls only; it cannot write a checkpoint and does not enable offline admission or revoke stale room sessions. The roster, salt, and private witness stay in this browser.</p>
+      {selected.ownerPrivateKey && <details className="forum-enrollment-task" aria-label="Private group policy checkpoint verification">
+        <summary>Blockchain checkpoint</summary>
+        <p>Check this roster against a finalized checkpoint. Use the local node, chain ID, contract and publisher you verified separately. Your roster and private proof stay in this browser.</p>
         <div className="forum-mesh-actions">
-          <TextField aria-label="Local checkpoint RPC URL" value={checkpointRpcUrl} onChange={event => setCheckpointRpcUrl(event.target.value)} placeholder="http://127.0.0.1:8545" />
-          <TextField aria-label="Pinned checkpoint chain ID" value={checkpointChainId} onChange={event => setCheckpointChainId(event.target.value)} placeholder="31337" />
-          <TextField aria-label="Pinned checkpoint contract address" value={checkpointContract} onChange={event => setCheckpointContract(event.target.value)} placeholder="0x… contract" />
-          <TextField aria-label="Pinned checkpoint publisher address" value={checkpointPublisher} onChange={event => setCheckpointPublisher(event.target.value)} placeholder="0x… publisher" />
+          <TextField label="Local checkpoint RPC URL" value={checkpointRpcUrl} onChange={event => setCheckpointRpcUrl(event.target.value)} placeholder="http://127.0.0.1:8545" />
+          <TextField label="Pinned checkpoint chain ID" value={checkpointChainId} onChange={event => setCheckpointChainId(event.target.value)} placeholder="31337" />
+          <TextField label="Pinned checkpoint contract address" value={checkpointContract} onChange={event => setCheckpointContract(event.target.value)} placeholder="0x… contract" />
+          <TextField label="Pinned checkpoint publisher address" value={checkpointPublisher} onChange={event => setCheckpointPublisher(event.target.value)} placeholder="0x… publisher" />
         </div>
         <TextArea label="Private roster inclusion witness (JSON)" value={checkpointWitness} onChange={event => setCheckpointWitness(event.target.value)} rows={5} spellCheck={false} />
         <Button size="small" colors={colors} flashSuccess={false} disabled={busy || !checkpointContract || !checkpointPublisher || !checkpointWitness} onClick={() => void run(async () => {
@@ -187,11 +219,12 @@ export function VerifiedGroupEnrollment({ room }: { room: MeshRoomController }) 
             contractAddress: checkpointContract, publisherAddress: checkpointPublisher,
           });
           const result = await verifyMeshPolicyCheckpoint({ record: selected, pins, witnessSource: checkpointWitness });
-          setStatus(`Private group policy matched publisher revision ${result.revision} at finalized block ${result.finalizedBlockNumber} (${result.finalizedBlockHash}). This confirms this witness and roster against these manual local pins only; it does not enable offline admission or compute.`);
+          setStatus(`Private group policy matched publisher revision ${result.revision} at finalized block ${result.finalizedBlockNumber} (${result.finalizedBlockHash}). The roster and witness stayed on this device.`);
         })}>Check local checkpoint</Button>
-      </section>}
+      </details>}
 
-      <section aria-label="Local compute participation">
+      <details className="forum-enrollment-task" aria-label="Local compute participation">
+        <summary>Compute participation</summary>
         <strong>Local compute eligibility: {localComputeEligible ? 'granted by the group owner' : 'not granted'}</strong>
         <p>Local participation consent: {localComputeOptedIn && localComputeConsent
           ? `opted in until ${new Date(localComputeConsent.expiresAt).toLocaleString()}` : 'off'}.</p>
@@ -202,11 +235,11 @@ export function VerifiedGroupEnrollment({ room }: { room: MeshRoomController }) 
           await refresh(updated.groupId);
           room.refreshVerifiedState();
           setStatus(withdrawing
-            ? 'Local compute consent withdrawn and the current room disconnected so its session-bound consent proof cannot remain active. No compute work is running or dispatched by this feature.'
-            : 'Local compute consent saved for up to 24 hours. This profile is eligible and opted in, but is not contributing: no worker or task dispatcher is connected.');
+            ? 'Local compute consent withdrawn. Reconnect to start a new room.'
+            : 'Local compute consent saved for up to 24 hours. This device has no active jobs.');
         })}>{localComputeOptedIn ? 'Withdraw local compute consent' : 'Opt in to local compute participation'}</Button>
-        <p>Owner eligibility and local opt-in are separate. Withdrawing consent disconnects the current verified room so its session-bound opt-in proof cannot remain active. No compute job runs or user data leaves this device through this setting; this build has no Mesh compute worker or dispatch path.</p>
-      </section>
+        <p>Opting out disconnects this room. Shared inference jobs are still in development.</p>
+      </details>
 
       {selected.members.filter(member => !member.revoked).length > 1 && <label>Peer device to verify
         <Select aria-label="Peer device to verify" value={peerDeviceKeyId} onChange={event => setPeerDeviceKeyId(event.target.value)}>
@@ -228,14 +261,15 @@ export function VerifiedGroupEnrollment({ room }: { room: MeshRoomController }) 
             : 'Verified mode selected. The owner-held device must join each new room to attest the current roster; otherwise this session remains unverified.');
         })}>Use verified peer for next room</Button>
       </label>}
+      <details className="forum-enrollment-task"><summary>Remove this group</summary>
+      <p>Deleting the local enrollment removes its device keys from this browser. If this is the owner profile, it also removes the keys used to approve new members.</p>
       <Button size="small" colors={colors} flashSuccess={false} disabled={busy} onClick={() => void run(async () => {
         room.leave();
         room.configureVerifiedIdentity(null);
-        await deleteVerifiedGroup(selected.groupId); await refresh();
+        await deleteVerifiedGroup(selected.groupId); clearExchange(); await refresh();
         setPeerDeviceKeyId(''); setStatus('Deleted this group from this browser profile.');
       })}>Delete this local group</Button>
+      </details>
     </>}
-    {status && <p role="status">{status}</p>}
-    {error && <p role="alert">{error}</p>}
   </details>;
 }

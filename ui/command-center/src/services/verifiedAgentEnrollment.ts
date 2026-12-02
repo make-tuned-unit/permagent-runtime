@@ -781,7 +781,7 @@ export async function createCurrentOwnerRosterAttestation(groupId: string, chall
 
 export function storedTrustAssurance(record: VerifiedGroupRecord): string {
   const pin = record.pinAssurance === 'out-of-band-confirmed'
-    ? 'This device owner confirmed the owner/issuer fingerprints out of band.'
-    : 'This device created and locally pins its owner/issuer keys.';
-  return `Group-admin-approved device presence. ${pin} Owner ${record.ownerKeyId}; issuer ${record.issuerKeyId}; group ${record.groupId} epoch ${record.membershipEpoch}. Hardware is not attested. Compute is not granted.`;
+    ? 'You confirmed the owner and issuer fingerprints through a separate channel.'
+    : 'This browser holds the founding owner and issuer keys.';
+  return `${pin} Membership revision ${record.membershipEpoch}. Verification proves control of the enrolled device key. Hardware attestation is unavailable.`;
 }

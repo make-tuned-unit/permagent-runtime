@@ -441,6 +441,23 @@
 .forum-verified-enrollment textarea { box-sizing:border-box; width:100%; max-width:100%; font-family:var(--forum-mono); font-size:var(--pa-text-micro, 11px) }
 .forum-verified-enrollment code { color:var(--forum-text); font-size:var(--pa-text-micro, 11px) }
 .verified-room-text { border-top:1px solid var(--forum-border); margin-top:12px; padding-top:10px }
+.forum-mesh-controls .forum-verified-enrollment,
+.forum-mesh-controls .forum-enrollment-task { font:inherit; color:var(--forum-text) }
+.forum-verified-enrollment > summary,
+.forum-enrollment-task > summary { padding:6px 0; font-weight:600 }
+.forum-verified-enrollment .forum-enrollment-task { border-bottom:1px solid var(--forum-border); padding:3px 0 6px }
+.forum-enrollment-task[open] > summary { margin-bottom:6px }
+.forum-enrollment-task > label,
+.forum-enrollment-task > span,
+.forum-enrollment-task > .forum-mesh-actions > span,
+.forum-verified-enrollment > span { width:100%; margin:6px 0; box-sizing:border-box }
+.forum-enrollment-task > .pa-btn { margin:4px 0 }
+.forum-enrollment-feedback,
+.forum-enrollment-devices,
+.forum-enrollment-keys dd { overflow-wrap:anywhere }
+.forum-enrollment-keys { margin:8px 0 }
+.forum-enrollment-keys dd { margin:2px 0 8px; color:var(--forum-muted); font-family:var(--forum-mono) }
+.forum-enrollment-devices > div { display:grid; gap:6px; margin:10px 0 }
 .verified-room-text ol { max-height:180px; overflow:auto; padding-left:24px; color:var(--forum-text); font-size:var(--pa-text-small, 13px) }
 .verified-room-text li { overflow-wrap:anywhere; margin:4px 0 }
 .verified-room-text form { display:grid; gap:6px }
