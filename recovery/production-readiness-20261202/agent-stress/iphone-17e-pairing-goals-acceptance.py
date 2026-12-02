@@ -149,45 +149,70 @@ def goal_card_states(visible):
     return list(dict.fromkeys(found))
 
 
-def navigate_to_goals(idb, udid):
-    tree = describe(idb, udid)
-    # On Home, prefer its observed active-goal tile and tap the geometric
-    # center of its AX frame. This fixed-size simulator reports points (390x844).
-    shortcut = next((n for n in nodes(tree)
-                     if isinstance(n.get("AXLabel"), str)
-                     and n["AXLabel"].casefold().startswith("in flight:")
-                     and "opens in flight." in n["AXLabel"].casefold()), None)
-    if shortcut:
-        center = rect(shortcut)
-        if center:
-            run_idb(idb, udid, "ui", "tap", str(round(center[0])), str(round(center[1])), capture=True)
-            deadline = time.monotonic() + 12
-            while time.monotonic() < deadline:
-                visible = labels(describe(idb, udid))
-                if any(label.strip().casefold() == "in flight" for label in visible):
-                    return visible
-                time.sleep(0.25)
-            raise RuntimeError("Home active-goal tile did not open the In Flight page")
-    if find_control(tree, "In Flight"):
-        tap_control(idb, udid, "In Flight")
-        time.sleep(1)
-        return labels(describe(idb, udid))
-    if find_control(tree, "More"):
-        tap_control(idb, udid, "More")
-    else:
-        # Compact iPhone tab bars tuck In Flight under More. idb exposes the
-        # bar group but not its unselected tab labels, so tap the rightmost
-        # tab using the observed Tab Bar accessibility frame.
-        bar = next((n for n in nodes(tree) if n.get("AXLabel") == "Tab Bar"), None)
-        frame = bar.get("frame") if bar else None
-        if not isinstance(frame, dict):
-            raise RuntimeError("compact More tab is not accessible")
-        x = int(round(frame["x"] + frame["width"] * 0.83))
-        y = int(round(frame["y"] + frame["height"] * 0.40))
-        run_idb(idb, udid, "ui", "tap", str(x), str(y), capture=True)
-    tap_control(idb, udid, "In Flight")
-    time.sleep(1)
-    return labels(describe(idb, udid))
+def home_goal_shortcut(tree):
+    return next((n for n in nodes(tree)
+                 if isinstance(n.get("AXLabel"), str)
+                 and n["AXLabel"].casefold().startswith("in flight:")
+                 and "opens in flight." in n["AXLabel"].casefold()), None)
+
+
+def safe_ax_summary(tree):
+    """Persist only synthetic app labels and frames; never arbitrary field values."""
+    result = []
+    for node in nodes(tree):
+        label = node.get("AXLabel") or node.get("accessibilityLabel") or node.get("label")
+        if not isinstance(label, str):
+            continue
+        folded = label.casefold()
+        if (label == "In Flight" or label == "Tab Bar" or label == "More"
+                or label.startswith("Permagent") or label.startswith("In flight:")
+                or GOAL_TITLE in label or "goal state changed" in folded
+                or "couldn't load active goals" in folded or "hub online" in folded):
+            result.append({"label": label[:180], "frame": node.get("frame"),
+                           "role": node.get("role") or node.get("type")})
+    return result[:40]
+
+
+def wait_home_goal_shortcut(idb, udid, timeout=45):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        tree = describe(idb, udid)
+        shortcut = home_goal_shortcut(tree)
+        if shortcut:
+            return tree, shortcut
+        time.sleep(0.5)
+    raise RuntimeError("Home did not show the live active-goal count tile")
+
+
+def navigate_to_goals(idb, udid, receipt, key="navigation"):
+    # The acceptance path is the live Home count tile that was verified on
+    # this fixed-size simulator. Wait for its count, then tap its AX-frame
+    # center; do not silently fall back to a different tab route.
+    before, shortcut = wait_home_goal_shortcut(idb, udid)
+    center = rect(shortcut)
+    if not center:
+        raise RuntimeError("Home active-goal tile has no usable accessibility frame")
+    receipt[f"{key}_before"] = safe_ax_summary(before)
+    receipt[f"{key}_tap_center"] = [round(center[0]), round(center[1])]
+    run_idb(idb, udid, "ui", "tap", str(round(center[0])), str(round(center[1])), capture=True)
+    deadline = time.monotonic() + 15
+    after = None
+    visible = []
+    while time.monotonic() < deadline:
+        after = describe(idb, udid)
+        visible = labels(after)
+        if any(label.strip().casefold() == "in flight" for label in visible):
+            break
+        time.sleep(0.25)
+    if after is None or not any(label.strip().casefold() == "in flight" for label in visible):
+        receipt[f"{key}_after"] = safe_ax_summary(after or {})
+        raise RuntimeError("Home active-goal tile did not open the In Flight page")
+    receipt[f"{key}_after"] = safe_ax_summary(after)
+    if any("couldn't load active goals" in label.casefold() for label in visible):
+        retry = find_control(after, "Couldn't load active goals. Try again.")
+        if retry:
+            run_idb(idb, udid, "ui", "tap", str(round(retry[0])), str(round(retry[1])), capture=True)
+    return visible
 
 
 def tap_control(idb, udid, target, timeout=25, press_seconds=None):
@@ -500,20 +525,17 @@ def main():
                     elif any("skip for now" == label.casefold() for label in paired_labels):
                         tap_control(idb, udid, "Skip for now")
                     if "Tab Bar" in paired_labels:
-                        stage = "navigate More to In Flight"
-                        paired_labels = navigate_to_goals(idb, udid)
                         break
                     time.sleep(1)
                 if not goal_card_visible(paired_labels):
                     if pairing_error:
                         raise RuntimeError("native pairing flow returned a visible error")
-                    # A compact iPhone surfaces hidden tabs from More.
-                    if not any("Tab Bar" in label for label in paired_labels):
-                        stage = "navigate More to In Flight"
-                        paired_labels = navigate_to_goals(idb, udid)
+                    if not any(label.strip().casefold() == "in flight" for label in paired_labels):
+                        stage = "wait for Home active-goal count and open In Flight"
+                        paired_labels = navigate_to_goals(idb, udid, receipt)
                     stage = "verify In Flight card and state"
                     paired_labels = wait_label(idb, udid,
-                        goal_card_visible, timeout=30)
+                        goal_card_visible, timeout=45)
                 state_labels = goal_card_states(paired_labels)
                 if not goal_card_visible(paired_labels) or not state_labels:
                     raise RuntimeError("goal title appeared without a visible Ready/In Progress state")
@@ -541,15 +563,15 @@ def main():
                         break
                     if any("Pair with your Mac" in label for label in persisted_labels):
                         break
-                    if "Tab Bar" in persisted_labels:
-                        persisted_labels = navigate_to_goals(idb, udid)
+                    if any(label.strip().casefold() == "in flight" for label in persisted_labels):
                         break
                     time.sleep(1)
-                if not goal_card_visible(persisted_labels):
-                    if not any("Pair with your Mac" in label for label in persisted_labels):
-                        persisted_labels = navigate_to_goals(idb, udid)
+                if not goal_card_visible(persisted_labels) and not any(
+                        "Pair with your Mac" in label for label in persisted_labels):
+                    if not any(label.strip().casefold() == "in flight" for label in persisted_labels):
+                        persisted_labels = navigate_to_goals(idb, udid, receipt, key="persisted_navigation")
                     persisted_labels = wait_label(idb, udid,
-                        goal_card_visible, timeout=30)
+                        goal_card_visible, timeout=45)
                 persisted_state = goal_card_states(persisted_labels)
                 if not goal_card_visible(persisted_labels) or not persisted_state:
                     raise RuntimeError("persisted goal title appeared without its active state")
@@ -571,7 +593,9 @@ def main():
                 if "pairing_error" in locals() and pairing_error:
                     receipt["pairing_error_category"] = pairing_error
                 try:
-                    visible = labels(describe(idb, udid))
+                    failure_tree = describe(idb, udid)
+                    visible = labels(failure_tree)
+                    receipt["failure_ax_summary"] = safe_ax_summary(failure_tree)
                     receipt["visible_ui_summary"] = {
                         "in_flight_header": any(x.strip().casefold() == "in flight" for x in visible),
                         "goal_title_present": any(GOAL_TITLE in x for x in visible),
