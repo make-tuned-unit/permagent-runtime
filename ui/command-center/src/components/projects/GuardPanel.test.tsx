@@ -22,6 +22,8 @@ const verifyGuardFinding = vi.fn();
 const setGuardFindingStatus = vi.fn();
 const requestGuardRescan = vi.fn();
 const importGuardSarif = vi.fn();
+const configureGuardPassiveSource = vi.fn();
+const getGuardPassiveSource = vi.fn();
 const isNativeDesktop = vi.fn(() => true);
 vi.mock('../../lib/api', () => ({
   isNativeDesktop: () => isNativeDesktop(),
@@ -33,6 +35,8 @@ vi.mock('../../lib/api', () => ({
     setGuardFindingStatus: (...a: unknown[]) => setGuardFindingStatus(...a),
     requestGuardRescan: (...a: unknown[]) => requestGuardRescan(...a),
     importGuardSarif: (...a: unknown[]) => importGuardSarif(...a),
+    configureGuardPassiveSource: (...a: unknown[]) => configureGuardPassiveSource(...a),
+    getGuardPassiveSource: (...a: unknown[]) => getGuardPassiveSource(...a),
   },
 }));
 
@@ -80,6 +84,7 @@ const click = async (el: HTMLElement | undefined) => {
 beforeEach(() => {
   vi.clearAllMocks();
   isNativeDesktop.mockReturnValue(true);
+  getGuardPassiveSource.mockResolvedValue({ path: null, enabled: false, root_matches: false, error: null });
   navigateToTool.mockReturnValue(true);
   container = document.createElement('div');
   document.body.appendChild(container);
@@ -283,6 +288,55 @@ describe('Guard local SARIF import', () => {
     } } }));
     expect(container.textContent).toContain('The scanner is unavailable; local report import remains available.');
     expect(container.querySelector('input[aria-label="Choose local SARIF report"]')).toBeTruthy();
+  });
+
+  it('configures an owner-only fixed relative report and reports the polling cadence', async () => {
+    configureGuardPassiveSource.mockResolvedValue({
+      path: 'reports/guard.sarif', enabled: true, configured_at: 'now',
+      imported: 1, eligible: 1, goals_created: 1, skipped: 0, failed: 0, scanner_started: false,
+    });
+    getGuardPassiveSource.mockResolvedValue({ path: 'reports/guard.sarif', enabled: true, root_matches: true, error: null });
+    await mount(summary([]));
+    const input = container.querySelector('input[aria-label="Fixed local SARIF path"]') as HTMLInputElement;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+      setter.call(input, 'reports/guard.sarif');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await click(btn('Watch this file'));
+    expect(configureGuardPassiveSource).toHaveBeenCalledWith('p1', 'reports/guard.sarif');
+    expect(container.textContent).toContain('Future file changes are checked at startup and every five minutes.');
+  });
+
+  it('does not invent zero counts when a compatible daemon only acknowledges source configuration', async () => {
+    configureGuardPassiveSource.mockResolvedValue({ path: 'reports/guard.sarif', enabled: true });
+    getGuardPassiveSource.mockResolvedValue({ path: 'reports/guard.sarif', enabled: true, root_matches: true });
+    await mount(summary([]));
+    const input = container.querySelector('input[aria-label="Fixed local SARIF path"]') as HTMLInputElement;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+      setter.call(input, 'reports/guard.sarif');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await click(btn('Watch this file'));
+    expect(container.textContent).toContain('Saved. The daemon checks this local file at startup');
+    expect(container.textContent).not.toContain('Imported 0 new findings');
+  });
+
+  it('pauses a watched report when the project root no longer matches its owner binding', async () => {
+    getGuardPassiveSource.mockResolvedValue({ path: 'reports/guard.sarif', enabled: true, root_matches: false, error: 'project-root-changed' });
+    await mount(summary([], { passive_sarif_source_configured: true, passive_sarif_source_root_matches: false }));
+    expect(container.textContent).toContain('project’s local root changed');
+    expect(btn('Remove watched file')).toBeTruthy();
+  });
+
+  it('shows how to recover a missing watched report without exposing raw report text', async () => {
+    getGuardPassiveSource.mockResolvedValue({ path: 'reports/guard.sarif', enabled: true, root_matches: true, error: 'report-unavailable' });
+    await mount(summary([], { passive_sarif_source_configured: true, passive_sarif_source_root_matches: true }));
+    expect(container.querySelector('[data-testid="guard-passive-source-error"]')?.textContent)
+      .toContain('Restore the file at the shown project-relative path or choose another report.');
+    expect((container.querySelector('input[aria-label="Fixed local SARIF path"]') as HTMLInputElement).value)
+      .toBe('reports/guard.sarif');
   });
 });
 

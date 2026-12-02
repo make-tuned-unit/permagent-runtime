@@ -1973,6 +1973,20 @@ export interface GuardSarifImportResult {
   scanner_started: boolean;
 }
 
+export interface GuardPassiveSourceResult {
+  path: string | null;
+  enabled: boolean;
+  configured_at?: string;
+  root_matches?: boolean;
+  error?: string | null;
+  imported?: number;
+  eligible?: number;
+  goals_created?: number;
+  skipped?: number;
+  failed?: number;
+  scanner_started?: boolean;
+}
+
 export interface GuardCounts {
   active: number;
   open: number;
@@ -2002,6 +2016,9 @@ export interface GuardSummary {
   last_attempt: string | null;
   rescan_requested_at: string | null;
   enabled: boolean;
+  passive_sarif_source_configured?: boolean;
+  passive_sarif_source_root_matches?: boolean;
+  passive_sarif_source_error?: string | null;
 }
 
 export interface GuardCheck {
@@ -2871,6 +2888,14 @@ export const api = {
     apiFetch<GuardSarifImportResult>(`${guardPath(projectId)}/import-sarif`, {
       method: 'POST', body: sarif,
     }),
+
+  configureGuardPassiveSource: (projectId: string, path: string | null) =>
+    apiFetch<GuardPassiveSourceResult>(`${guardPath(projectId)}/passive-source`, {
+      method: 'POST', body: JSON.stringify({ path }),
+    }),
+
+  getGuardPassiveSource: (projectId: string) =>
+    apiFetch<GuardPassiveSourceResult>(`${guardPath(projectId)}/passive-source`),
 
   markGuardFindingSent: (projectId: string, findingId: string, agent: string) =>
     apiFetch<{ finding: GuardFinding }>(guardPath(projectId, findingId, 'sent'), {

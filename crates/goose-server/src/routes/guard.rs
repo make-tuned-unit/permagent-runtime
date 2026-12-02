@@ -11,6 +11,7 @@
 //!   * a verified commit is only `fix_committed`. The finding becomes `fixed`
 //!     only when a later completed scan no longer reports it.
 
+use crate::middleware::auth::AuthPrincipal;
 use crate::routes::analytics_verify::Check;
 use crate::routes::growth_actions::ApiError;
 use crate::routes::growth_verify::{fail, git, parse_commits, pass};
@@ -23,7 +24,6 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use crate::middleware::auth::AuthPrincipal;
 use permagent::projects::{self, Project};
 use serde::Deserialize;
 use sqlx::{Pool, Sqlite};
@@ -57,11 +57,17 @@ fn require_master(principal: &AuthPrincipal) -> Result<(), ApiError> {
 fn validate_local_manifests(root: &std::path::Path, findings: &[Finding]) -> Result<(), ApiError> {
     for finding in findings {
         let relative = finding.location.as_deref().ok_or_else(|| {
-            ApiError(StatusCode::BAD_REQUEST, "SARIF finding has no manifest path".into())
+            ApiError(
+                StatusCode::BAD_REQUEST,
+                "SARIF finding has no manifest path".into(),
+            )
         })?;
         let path = root.join(relative);
         let canonical = path.canonicalize().map_err(|_| {
-            ApiError(StatusCode::BAD_REQUEST, "SARIF manifest is not present locally".into())
+            ApiError(
+                StatusCode::BAD_REQUEST,
+                "SARIF manifest is not present locally".into(),
+            )
         })?;
         if !canonical.starts_with(root) || !canonical.is_file() {
             return Err(ApiError(
@@ -102,11 +108,15 @@ async fn get_guard(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
 ) -> ApiResult<serde_json::Value> {
-    let (_pool, project) = load(&state, &project_id).await?;
+    let (pool, project) = load(&state, &project_id).await?;
     let mut findings = guard::stored_findings(&project.metadata_json);
     let counts = guard::counts(&findings);
     guard::display_order(&mut findings);
     let stamps = guard::stamps(&project.metadata_json);
+    let (source_configured, source_root_matches, source_error) =
+        crate::guard_passive_source::source_state(&pool, &project)
+            .await
+            .map_err(internal)?;
     Ok(Json(serde_json::json!({
         "findings": findings,
         "counts": counts,
@@ -115,6 +125,38 @@ async fn get_guard(
         "rescan_requested_at": stamps.rescan_requested_at,
         "enabled": permagent::strix::is_enabled(),
         "service": guard::service_status(),
+        "passive_sarif_source_configured": source_configured,
+        "passive_sarif_source_root_matches": source_root_matches,
+        "passive_sarif_source_error": source_error,
+    })))
+}
+
+async fn get_passive_sarif_source(
+    State(state): State<Arc<AppState>>,
+    Extension(principal): Extension<AuthPrincipal>,
+    Path(project_id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_master(&principal)?;
+    let (pool, project) = load(&state, &project_id).await?;
+    let source = crate::guard_passive_source::get_source(&pool, &project.id)
+        .await
+        .map_err(internal)?;
+    let Some(source) = source else {
+        return Ok(Json(serde_json::json!({
+            "path": null,
+            "enabled": false,
+            "root_matches": false,
+            "error": null,
+        })));
+    };
+    let (_, root_matches, error) = crate::guard_passive_source::source_state(&pool, &project)
+        .await
+        .map_err(internal)?;
+    Ok(Json(serde_json::json!({
+        "path": source.relative_path,
+        "enabled": true,
+        "root_matches": root_matches,
+        "error": error,
     })))
 }
 
@@ -240,17 +282,25 @@ async fn import_passive_sarif(
     require_master(&principal)?;
     let raw = std::str::from_utf8(&body)
         .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "SARIF must be UTF-8 JSON".into()))?;
-    let mut findings = guard::parse_passive_sarif(raw)
+    let findings = guard::parse_passive_sarif(raw)
         .map_err(|message| ApiError(StatusCode::BAD_REQUEST, message))?;
     let (pool, project) = load(&state, &project_id).await?;
     let root = project
         .root_path
         .as_deref()
         .filter(|path| !path.trim().is_empty())
-        .ok_or_else(|| ApiError(StatusCode::UNPROCESSABLE_ENTITY, "project has no local root".into()))?;
-    let root = std::path::Path::new(root)
-        .canonicalize()
-        .map_err(|_| ApiError(StatusCode::UNPROCESSABLE_ENTITY, "project root is unavailable".into()))?;
+        .ok_or_else(|| {
+            ApiError(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "project has no local root".into(),
+            )
+        })?;
+    let root = std::path::Path::new(root).canonicalize().map_err(|_| {
+        ApiError(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "project root is unavailable".into(),
+        )
+    })?;
     validate_local_manifests(&root, &findings)?;
     let merged = guard::merge_passive_findings(&pool, &project, findings)
         .await
@@ -269,6 +319,129 @@ async fn import_passive_sarif(
         "failed": pitched.failed,
         "scanner_started": false,
     })))
+}
+
+#[derive(Deserialize)]
+struct PassiveSourceBody {
+    /// A project-relative path to one existing SARIF report. Null clears it.
+    path: Option<String>,
+}
+
+async fn configure_passive_sarif_source(
+    State(state): State<Arc<AppState>>,
+    Extension(principal): Extension<AuthPrincipal>,
+    Path(project_id): Path<String>,
+    Json(body): Json<PassiveSourceBody>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_master(&principal)?;
+    let (pool, project) = load(&state, &project_id).await?;
+    crate::guard_passive_source::ensure_schema(&pool)
+        .await
+        .map_err(internal)?;
+    let (canonical_root, configured_path) = if let Some(relative) = body.path.as_deref() {
+        let root = project
+            .root_path
+            .as_deref()
+            .filter(|path| !path.trim().is_empty())
+            .ok_or_else(|| {
+                ApiError(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "project has no local root".into(),
+                )
+            })?;
+        let root = std::path::Path::new(root).canonicalize().map_err(|_| {
+            ApiError(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "project root is unavailable".into(),
+            )
+        })?;
+        let report_path = validate_source_report(&root, relative)?;
+        let raw = crate::guard_passive_source::read_bounded_report(&report_path)
+            .await
+            .map_err(|message| ApiError(StatusCode::BAD_REQUEST, message.into()))?;
+        let report = std::str::from_utf8(&raw)
+            .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "SARIF must be UTF-8 JSON".into()))?;
+        let findings = guard::parse_passive_sarif(report)
+            .map_err(|message| ApiError(StatusCode::BAD_REQUEST, message))?;
+        validate_local_manifests(&root, &findings)?;
+        (Some(root.to_string_lossy().into_owned()), Some(relative))
+    } else {
+        (None, None)
+    };
+    crate::guard_passive_source::configure_source(
+        &pool,
+        &project.id,
+        canonical_root.as_deref(),
+        configured_path,
+    )
+    .await
+    .map_err(internal)?;
+    let enabled = body.path.is_some();
+    let run = if enabled {
+        crate::guard_passive_source::import_configured_source_now(&pool, &project)
+            .await
+            .map_err(internal)?
+    } else {
+        crate::guard_passive_source::SourceRun::default()
+    };
+    Ok(Json(serde_json::json!({
+        "path": body.path,
+        "enabled": enabled,
+        "configured_at": chrono::Utc::now().to_rfc3339(),
+        "imported": run.imported,
+        "eligible": run.eligible,
+        "goals_created": run.goals_created,
+        "skipped": run.skipped,
+        "failed": run.failed,
+        "scanner_started": false,
+        "error": run.error,
+    })))
+}
+
+fn validate_source_report(
+    root: &std::path::Path,
+    relative: &str,
+) -> Result<std::path::PathBuf, ApiError> {
+    use std::path::Component;
+    if relative.is_empty()
+        || relative.len() > 240
+        || relative.contains('\\')
+        || !matches!(
+            std::path::Path::new(relative)
+                .extension()
+                .and_then(|e| e.to_str()),
+            Some("sarif" | "json")
+        )
+        || std::path::Path::new(relative).is_absolute()
+        || std::path::Path::new(relative)
+            .components()
+            .any(|c| !matches!(c, Component::Normal(_)))
+    {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "choose a relative .sarif or .json file under the project root".into(),
+        ));
+    }
+    let path = root.join(relative).canonicalize().map_err(|_| {
+        ApiError(
+            StatusCode::BAD_REQUEST,
+            "SARIF report is not present locally".into(),
+        )
+    })?;
+    if !path.starts_with(root) || !path.is_file() {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "SARIF report resolves outside the selected project".into(),
+        ));
+    }
+    let size = path.metadata().map_err(internal)?.len();
+    if size > 512 * 1024 {
+        return Err(ApiError(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "SARIF report exceeds 512 KB".into(),
+        ));
+    }
+    Ok(path)
 }
 
 // ── Verify: evidence from git ──────────────────────────────────────────
@@ -543,6 +716,10 @@ pub fn routes(state: Arc<AppState>) -> Router {
             post(import_passive_sarif),
         )
         .route(
+            "/api/projects/{project_id}/guard/passive-source",
+            get(get_passive_sarif_source).post(configure_passive_sarif_source),
+        )
+        .route(
             "/api/projects/{project_id}/guard/findings/{finding_id}/sent",
             post(mark_sent),
         )
@@ -580,7 +757,10 @@ mod tests {
             ..Default::default()
         };
         assert!(validate_local_manifests(root.path(), &[finding.clone()]).is_ok());
-        let outside = Finding { location: Some("../outside/Cargo.lock".into()), ..finding };
+        let outside = Finding {
+            location: Some("../outside/Cargo.lock".into()),
+            ..finding
+        };
         assert!(validate_local_manifests(root.path(), &[outside]).is_err());
     }
 
@@ -662,7 +842,10 @@ mod tests {
     fn since_is_an_exact_unix_timestamp_and_a_bad_stamp_means_now() {
         assert_eq!(git_since("2026-10-14T10:30:00+02:00"), "@1791966600 +0000");
         let now = chrono::Utc::now().timestamp();
-        let got: i64 = git_since("not a date")[1..].trim_end_matches(" +0000").parse().unwrap();
+        let got: i64 = git_since("not a date")[1..]
+            .trim_end_matches(" +0000")
+            .parse()
+            .unwrap();
         assert!((got - now).abs() < 5);
     }
 

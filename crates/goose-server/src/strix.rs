@@ -714,7 +714,13 @@ pub async fn merge_passive_findings(
         let count = fresh.len();
         fresh.extend(existing);
         cap_closed(&mut fresh);
-        Ok((fresh, PassiveMerge { imported: count, eligible }))
+        Ok((
+            fresh,
+            PassiveMerge {
+                imported: count,
+                eligible,
+            },
+        ))
     })
     .await
 }
@@ -2624,8 +2630,9 @@ fn reroot_location(location: &str, stages: &[PathBuf], root: &std::path::Path) -
                 .map(|url| url.to_string())
         }
         Ok(_) => None,
-        Err(_) => in_stage(std::path::Path::new(location))
-            .map(|path| path.to_string_lossy().into_owned()),
+        Err(_) => {
+            in_stage(std::path::Path::new(location)).map(|path| path.to_string_lossy().into_owned())
+        }
     }
 }
 
@@ -2890,10 +2897,17 @@ pub fn parse_passive_sarif(raw: &str) -> Result<Vec<Finding>, String> {
     if doc.get("version").and_then(|v| v.as_str()) != Some("2.1.0") {
         return Err("SARIF version must be 2.1.0".into());
     }
-    let runs = doc.get("runs").and_then(|v| v.as_array()).ok_or("SARIF runs missing")?;
+    let runs = doc
+        .get("runs")
+        .and_then(|v| v.as_array())
+        .ok_or("SARIF runs missing")?;
     let results_count: usize = runs
         .iter()
-        .map(|run| run.get("results").and_then(|v| v.as_array()).map_or(0, Vec::len))
+        .map(|run| {
+            run.get("results")
+                .and_then(|v| v.as_array())
+                .map_or(0, Vec::len)
+        })
         .sum();
     if results_count > 50 {
         return Err("SARIF import is limited to 50 results".into());
@@ -2904,7 +2918,10 @@ pub fn parse_passive_sarif(raw: &str) -> Result<Vec<Finding>, String> {
     }
     let mut tools = Vec::with_capacity(results_count);
     for run in runs {
-        let count = run.get("results").and_then(|v| v.as_array()).map_or(0, Vec::len);
+        let count = run
+            .get("results")
+            .and_then(|v| v.as_array())
+            .map_or(0, Vec::len);
         if count == 0 {
             continue;
         }
@@ -2927,11 +2944,19 @@ pub fn parse_passive_sarif(raw: &str) -> Result<Vec<Finding>, String> {
     }
     let mut namespaced = Vec::with_capacity(parsed.len());
     for (mut finding, tool) in parsed.into_iter().zip(tools) {
-        let rule = finding.id.split(':').next().unwrap_or_default().to_ascii_uppercase();
+        let rule = finding
+            .id
+            .split(':')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_uppercase();
         if !valid_advisory_id(&rule) {
             return Err("SARIF rule id must be a supported advisory identifier".into());
         }
-        let location = finding.location.as_deref().ok_or("SARIF result has no local manifest location")?;
+        let location = finding
+            .location
+            .as_deref()
+            .ok_or("SARIF result has no local manifest location")?;
         let location = location.strip_prefix("./").unwrap_or(location);
         let path = std::path::Path::new(location);
         if path.is_absolute()
@@ -2941,11 +2966,15 @@ pub fn parse_passive_sarif(raw: &str) -> Result<Vec<Finding>, String> {
             || !location
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"/._- ".contains(&b))
-            || path.components().any(|part| !matches!(part, std::path::Component::Normal(_)))
+            || path
+                .components()
+                .any(|part| !matches!(part, std::path::Component::Normal(_)))
             || path.components().count() > 8
             || !is_dependency_manifest(path.file_name().and_then(|v| v.to_str()).unwrap_or(""))
         {
-            return Err("SARIF locations must be relative dependency or configuration manifests".into());
+            return Err(
+                "SARIF locations must be relative dependency or configuration manifests".into(),
+            );
         }
         let relative = path.to_string_lossy().into_owned();
         let source = format!("local-sarif:{tool}");
@@ -2961,21 +2990,38 @@ pub fn parse_passive_sarif(raw: &str) -> Result<Vec<Finding>, String> {
 }
 
 fn valid_advisory_id(rule: &str) -> bool {
-    let Some((prefix, tail)) = rule.split_once('-') else { return false };
+    let Some((prefix, tail)) = rule.split_once('-') else {
+        return false;
+    };
     matches!(prefix, "CVE" | "GHSA" | "RUSTSEC" | "OSV" | "CWE")
         && !tail.is_empty()
         && tail.len() <= 72
-        && tail.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+        && tail
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
 }
 
 pub fn is_dependency_manifest(name: &str) -> bool {
     matches!(
         name,
-        "Cargo.toml" | "Cargo.lock" | "package.json" | "package-lock.json"
-            | "npm-shrinkwrap.json" | "pnpm-lock.yaml" | "yarn.lock"
-            | "pyproject.toml" | "poetry.lock" | "Pipfile" | "Pipfile.lock"
-            | "requirements.txt" | "go.mod" | "go.sum" | "Gemfile"
-            | "Gemfile.lock" | "composer.json" | "composer.lock"
+        "Cargo.toml"
+            | "Cargo.lock"
+            | "package.json"
+            | "package-lock.json"
+            | "npm-shrinkwrap.json"
+            | "pnpm-lock.yaml"
+            | "yarn.lock"
+            | "pyproject.toml"
+            | "poetry.lock"
+            | "Pipfile"
+            | "Pipfile.lock"
+            | "requirements.txt"
+            | "go.mod"
+            | "go.sum"
+            | "Gemfile"
+            | "Gemfile.lock"
+            | "composer.json"
+            | "composer.lock"
     )
 }
 
@@ -2985,7 +3031,6 @@ fn passive_path_hash(path: &str) -> u64 {
         hash.wrapping_mul(0x100000001b3)
     })
 }
-
 
 /// Tell Henry only when it matters: new findings at medium severity or above.
 /// An unchanged finding set stays silent, and low-only noise never briefs.
@@ -3184,38 +3229,70 @@ mod tests {
         sqlx::query("CREATE TABLE projects (id TEXT PRIMARY KEY, user_id TEXT, slug TEXT, name TEXT, description TEXT, status TEXT, root_path TEXT, site_url TEXT, repo_url TEXT, notes TEXT, metadata_json TEXT, graph_entity_id TEXT, created_at TEXT, updated_at TEXT, last_opened_at TEXT)")
             .execute(&pool).await.unwrap();
         sqlx::query("CREATE TABLE project_tags (project_id TEXT, tag TEXT)")
-            .execute(&pool).await.unwrap();
+            .execute(&pool)
+            .await
+            .unwrap();
         sqlx::query("INSERT INTO projects (id,user_id,slug,name,description,status,notes,metadata_json,created_at,updated_at,last_opened_at) VALUES ('p1','default','fixture','Fixture','','active','','{}','t','t','t')")
             .execute(&pool).await.unwrap();
         let project = permagent::projects::get_project(&pool, "p1")
-            .await.unwrap().unwrap();
+            .await
+            .unwrap()
+            .unwrap();
         let report = r#"{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"osv-scanner"}},"results":[{"ruleId":"OSV-2026-1","level":"error","message":{"text":"untrusted arbitrary advice"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"Cargo.lock"}}}]}]}]}"#;
         let imported = parse_passive_sarif(report).unwrap();
-        let first = merge_passive_findings(&pool, &project, imported.clone()).await.unwrap();
+        let first = merge_passive_findings(&pool, &project, imported.clone())
+            .await
+            .unwrap();
         assert_eq!(first.imported, 1);
         assert_eq!(first.eligible.len(), 1);
-        let duplicate = merge_passive_findings(&pool, &project, imported).await.unwrap();
+        let duplicate = merge_passive_findings(&pool, &project, imported)
+            .await
+            .unwrap();
         assert_eq!(duplicate.imported, 0);
-        assert_eq!(duplicate.eligible.len(), 1, "a repeat can recover an interrupted pitch");
+        assert_eq!(
+            duplicate.eligible.len(),
+            1,
+            "a repeat can recover an interrupted pitch"
+        );
         let dismissed_id = duplicate.eligible[0].id.clone();
         update_findings(&pool, &project, |mut rows| {
             let dismissed = rows.iter_mut().find(|f| f.id == dismissed_id).unwrap();
             dismissed.status = FindingStatus::Dismissed;
             dismissed.dismissed_reason = Some("owner declined".into());
             Ok((rows, ()))
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
         let dismissed_repeat = parse_passive_sarif(report).unwrap();
-        let dismissed = merge_passive_findings(&pool, &project, dismissed_repeat).await.unwrap();
-        assert_eq!(dismissed.eligible.len(), 0, "closed finding is not re-pitched");
+        let dismissed = merge_passive_findings(&pool, &project, dismissed_repeat)
+            .await
+            .unwrap();
+        assert_eq!(
+            dismissed.eligible.len(),
+            0,
+            "closed finding is not re-pitched"
+        );
         let other_source = parse_passive_sarif(&report.replace("osv-scanner", "trivy")).unwrap();
-        let distinct = merge_passive_findings(&pool, &project, other_source).await.unwrap();
+        let distinct = merge_passive_findings(&pool, &project, other_source)
+            .await
+            .unwrap();
         assert_eq!(distinct.imported, 1);
-        assert_eq!(distinct.eligible.len(), 1, "only active rows are eligible for pitch recovery");
-        let persisted = permagent::projects::get_project(&pool, "p1").await.unwrap().unwrap();
+        assert_eq!(
+            distinct.eligible.len(),
+            1,
+            "only active rows are eligible for pitch recovery"
+        );
+        let persisted = permagent::projects::get_project(&pool, "p1")
+            .await
+            .unwrap()
+            .unwrap();
         let stored = stored_findings(&persisted.metadata_json);
         assert_eq!(stored.len(), 2);
         assert!(stored.iter().all(|f| f.remediation.is_none()));
-        assert_eq!(stored.iter().find(|f| f.id == dismissed_id).unwrap().status, FindingStatus::Dismissed);
+        assert_eq!(
+            stored.iter().find(|f| f.id == dismissed_id).unwrap().status,
+            FindingStatus::Dismissed
+        );
     }
 
     #[test]
@@ -3883,7 +3960,10 @@ Some progress line
         let state_root = permagent::config::paths::Paths::state_dir();
         let staged = stage_dir(std::path::Path::new("/x/y"));
         assert!(staged.ends_with("strix-stage/x_y"));
-        assert!(staged.starts_with(&state_root), "test builds stage in the temp root");
+        assert!(
+            staged.starts_with(&state_root),
+            "test builds stage in the temp root"
+        );
 
         // The refusal is asked about the project, which is scanned; a project
         // that contains the staging root is refused instead of copied into
@@ -3896,7 +3976,11 @@ Some progress line
         // anchored exclude names its path.
         let state = state_root.canonicalize().unwrap();
         let outer = state.parent().and_then(|p| p.parent()).unwrap();
-        let rel = state.strip_prefix(outer).unwrap().to_string_lossy().into_owned();
+        let rel = state
+            .strip_prefix(outer)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
         let args = strix::rsync_filter_args(outer, &state);
         let anchored = format!("--exclude=/{rel}");
         assert!(args.contains(&anchored), "{anchored} missing from {args:?}");
@@ -4481,6 +4565,8 @@ impl permagent::agents::platform_extensions::guard_status::GuardStatusService fo
     }
     async fn probe(&self) -> Result<serde_json::Value, String> {
         let check = probe_dependencies().await;
-        Ok(serde_json::json!({"preflight": check, "service": service_status(), "scan_started": false}))
+        Ok(
+            serde_json::json!({"preflight": check, "service": service_status(), "scan_started": false}),
+        )
     }
 }

@@ -265,6 +265,9 @@ pub async fn run(host: Option<String>, port: Option<u16>) -> Result<()> {
     // Strix — the security sweep. No-ops unless `strix_enabled` is set, and
     // says so in the log either way.
     crate::strix::spawn(app_state.clone());
+    // Owner-configured static SARIF files are polled independently of Strix;
+    // this is a bounded local file import, never an active scan.
+    crate::guard_passive_source::spawn(app_state.clone());
 
     // Security fixes: Guard finding -> verified fix -> one tap to ship. Quiet
     // until the Guard reports a new finding on a project that has not opted out.

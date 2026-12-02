@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, type CSSProperties } from 'react';
 import { font, radius, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
-import { Select, TextField } from '../common/Field';
+import { FilePickerInput, Select, TextField } from '../common/Field';
 import {
   api,
   type GuardFinding,
@@ -71,6 +71,16 @@ export function statusLabel(f: GuardFinding, agentLabel?: (id: string) => string
   }
 }
 
+function passiveSourceErrorText(code: string): string {
+  switch (code) {
+    case 'report-unavailable': return 'Watched SARIF is missing or unreadable. Restore the file at the shown project-relative path or choose another report.';
+    case 'report-too-large': return 'Watched SARIF is over 512 KB. Replace it with a smaller report.';
+    case 'manifest-unavailable': return 'A referenced dependency manifest is missing or outside this project. Regenerate the report for this project.';
+    case 'invalid-sarif': return 'Watched file is not a supported SARIF 2.1.0 report. Replace it with a valid report.';
+    default: return 'The watched report could not be checked. Review the daemon log, then retry or remove this source.';
+  }
+}
+
 const agentName = (id: string) => codingAgentById(id)?.label ?? id;
 
 export function GuardPanel({ project, compact = false }: { project: Project; compact?: boolean }) {
@@ -92,6 +102,9 @@ export function GuardPanel({ project, compact = false }: { project: Project; com
   const [probeError, setProbeError] = useState<string | null>(null);
   const [importingSarif, setImportingSarif] = useState(false);
   const [sarifImportNote, setSarifImportNote] = useState<string | null>(null);
+  const [passiveSourcePath, setPassiveSourcePath] = useState('');
+  const [savingPassiveSource, setSavingPassiveSource] = useState(false);
+  const [passiveSourceNote, setPassiveSourceNote] = useState<string | null>(null);
   const probeDependencies = async () => {
     setProbing(true); setProbeError(null);
     try {
@@ -110,7 +123,22 @@ export function GuardPanel({ project, compact = false }: { project: Project; com
   const load = useCallback(async () => {
     try {
       const g = await api.getGuard(project.id);
-      setGuard(g);
+      if (isNativeDesktop()) {
+        try {
+          const source = await api.getGuardPassiveSource(project.id);
+          setPassiveSourcePath(source.path ?? '');
+          setGuard({
+            ...g,
+            passive_sarif_source_configured: source.enabled,
+            passive_sarif_source_root_matches: source.root_matches,
+            passive_sarif_source_error: source.error,
+          });
+        } catch {
+          setGuard(g);
+        }
+      } else {
+        setGuard(g);
+      }
       setLoadFailed(false);
     } catch {
       setLoadFailed(true);
@@ -237,6 +265,39 @@ export function GuardPanel({ project, compact = false }: { project: Project; com
       setSarifImportNote(`Import failed. Check that the daemon is online, then retry this file. ${error instanceof Error ? error.message : ''}`.trim());
     } finally {
       setImportingSarif(false);
+    }
+  };
+
+  const savePassiveSource = async (path: string | null) => {
+    setSavingPassiveSource(true);
+    setPassiveSourceNote(null);
+    try {
+      const result = await api.configureGuardPassiveSource(project.id, path);
+      setPassiveSourcePath(result.path ?? '');
+      setGuard(current => current ? {
+        ...current,
+        passive_sarif_source_configured: result.enabled,
+        passive_sarif_source_root_matches: result.root_matches ?? result.enabled,
+        passive_sarif_source_error: result.error ?? null,
+      } : current);
+      const hasCounts = typeof result.imported === 'number'
+        && typeof result.goals_created === 'number'
+        && typeof result.failed === 'number';
+      setPassiveSourceNote(result.enabled
+        ? `${hasCounts ? importSummary({
+          imported: result.imported ?? 0,
+          eligible: result.eligible ?? 0,
+          goals_created: result.goals_created ?? 0,
+          skipped: result.skipped ?? 0,
+          failed: result.failed ?? 0,
+          scanner_started: result.scanner_started ?? false,
+        }) : 'Saved. The daemon checks this local file at startup and at most every five minutes; no scanner runs.'}`
+        : 'Fixed report source removed.');
+      await load();
+    } catch (error) {
+      setPassiveSourceNote(`Could not save the fixed report source. ${error instanceof Error ? error.message : ''}`.trim());
+    } finally {
+      setSavingPassiveSource(false);
     }
   };
 
@@ -456,10 +517,9 @@ export function GuardPanel({ project, compact = false }: { project: Project; com
         }}>
           {importingSarif ? 'Importing…' : 'Import SARIF'}
         </Button>
-        <input
+        <FilePickerInput
           id={`guard-sarif-${project.id}`}
           aria-label="Choose local SARIF report"
-          type="file"
           accept=".sarif,.json,application/sarif+json,application/json"
           hidden
           disabled={importingSarif}
@@ -475,6 +535,41 @@ export function GuardPanel({ project, compact = false }: { project: Project; com
       </div>
       {dependencyCheck && !dependencyCheck.dependencies_ready && <div style={{ fontSize: textSize.micro, color: colors.warning }}>
         The scanner is unavailable; local report import remains available.
+      </div>}
+      <div style={{ display: 'flex', alignItems: 'center', gap: space.sm, flexWrap: 'wrap' }}>
+        <TextField
+          size="small"
+          aria-label="Fixed local SARIF path"
+          value={passiveSourcePath}
+          onChange={event => setPassiveSourcePath(event.target.value)}
+          placeholder="reports/guard.sarif"
+          disabled={savingPassiveSource}
+          style={{ fontFamily: font.mono, width: 230 }}
+        />
+        <Button colors={colors} size="small" style={small}
+          disabled={savingPassiveSource || !passiveSourcePath.trim()}
+          onClick={() => void savePassiveSource(passiveSourcePath.trim())}>
+          {savingPassiveSource ? 'Saving…' : 'Watch this file'}
+        </Button>
+        {guard.passive_sarif_source_configured && <Button colors={colors} size="small" style={small}
+          disabled={savingPassiveSource} onClick={() => void savePassiveSource(null)}>
+          Remove watched file
+        </Button>}
+        <span style={{ fontSize: textSize.micro, color: colors.textMuted }}>
+          Optional project-relative SARIF path; owner desktop only.
+        </span>
+      </div>
+      {guard.passive_sarif_source_configured && !passiveSourceNote && <div style={{ fontSize: textSize.micro, color: colors.textMuted }}>
+        A fixed report source is active. Enter another relative path to replace it, or remove it below.
+      </div>}
+      {guard.passive_sarif_source_configured && guard.passive_sarif_source_root_matches === false && <div role="alert" style={{ fontSize: textSize.micro, color: colors.warning }}>
+        This project’s local root changed. The report is paused until the owner reconfigures or removes it.
+      </div>}
+      {guard.passive_sarif_source_configured && guard.passive_sarif_source_root_matches !== false && guard.passive_sarif_source_error && <div role="alert" data-testid="guard-passive-source-error" style={{ fontSize: textSize.micro, color: colors.warning }}>
+        {passiveSourceErrorText(guard.passive_sarif_source_error)}
+      </div>}
+      {passiveSourceNote && <div role="status" data-testid="guard-passive-source-note" style={{ fontSize: textSize.micro, color: colors.textMuted }}>
+        {passiveSourceNote}
       </div>}
       {sarifImportNote && <div role="status" data-testid="guard-sarif-import-note" style={{ fontSize: textSize.micro, color: colors.textMuted, lineHeight: 1.5 }}>
         {sarifImportNote}

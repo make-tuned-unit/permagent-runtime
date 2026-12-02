@@ -75,16 +75,34 @@ pending, and the decision explicitly says the advisory remains unconfirmed.
 The ship action still uses the normal tier-2 owner decision and independent
 native review before any landing. This is a local import/repair seam, not an
 automated advisory verifier. There is no scheduled CI watcher or remote CI
-webhook: a person must select/download an existing SARIF file and explicitly
-POST it for an already registered project. The supported caller is the
-ordinary protected HTTP API. The candidate's native desktop Project Overview
-Guard panel now also has a local file picker for this route; the API still
-rejects paired-device credentials, and the paired/browser panel explains that
-this action is owner-desktop-only. The UI caps file size before sending and
-shows imported/eligible/queued/skipped/failed counts, a retry path, and when
-the scanner is unavailable. Its targeted component suite passed 22/22 tests;
-the frontend bundle build is pending. The API can also be called directly, for
-example:
+webhook. Owners can import a selected report once, or opt into watching one
+fixed local report per project. The fixed source defaults off and is
+configured from the native owner desktop panel with a project-relative
+`.sarif`/`.json` path. Owner-only source GET/POST routes require the master
+credential; paired devices cannot read, set, or clear the path. The source is
+stored in a dedicated SQLite table, separate from project metadata paired
+clients may edit, and bound to the canonical project root selected at setup.
+Generic project metadata edits cannot redirect it. If a device changes the
+project root, the source pauses until the owner reconfigures it.
+
+The daemon checks configured sources at startup and every five minutes. Source
+setup imports the current file immediately in the current source tree; repeat
+polls skip unchanged report/policy digests and do not rewrite finding activity.
+A changed report or repair policy, previous error, or daemon restart retries
+through the additive import/repair path. Missing and unreadable reports surface
+an actionable owner status, and restoring/reconfiguring clears it. The path is
+limited to one existing local report under the project root, at most 512 KiB,
+with at most 50 SARIF results. The routine never launches a scanner, fetches a
+report reference, or runs report text as instructions.
+
+The native Project Overview Guard panel has both one-time local file import
+and optional fixed-source controls. It caps file size before sending, shows
+finding/eligible/queued/skipped/failed counts and retry state, reports scanner
+availability separately, displays actionable watched-file errors, and warns
+when the root no longer matches. Paired/browser panels explain the owner
+desktop boundary. GuardPanel tests pass 26/26 and TypeScript typecheck passes;
+the integrated UI bundle build is pending. The manual API can also be called
+directly, for example:
 
 ```sh
 curl --fail-with-body -X POST \
@@ -94,25 +112,31 @@ curl --fail-with-body -X POST \
   "http://127.0.0.1:3001/api/projects/$PROJECT_ID/guard/import-sarif"
 ```
 
-The user supplies the local SARIF file through the desktop picker (or local
-shell), and the chosen project must already be registered. The daemon reads the
-report body only; it never opens arbitrary report paths. A downloaded CI
-artifact can be imported only after the user selects it, and only if the
-referenced dependency manifest exists under the chosen local project's root.
-The rebuilt candidate passed a sandboxed localhost HTTP fixture with Strix
-disabled and external network denied. The fixture verified master-token
-authentication; `Cargo.lock` confinement; discarded report instructions;
-same-source repeat dedup; severity promotion recovering a previously
-below-threshold advisory; no duplicate goal on repeat; separate source
-identity; explicit project opt-out; and persisted findings/goals after daemon
-restart. Recorded route results: first low-severity import
-`imported=1, goals_created=0, skipped=1`; repeat `imported=0, eligible=1`;
-promotion to high severity `goals_created=1`; repeated high severity
-`goals_created=0`; second tool source `imported=1, goals_created=1`; opted-out
-project `imported=1, goals_created=0`. The final profile retained 2 findings
-and 2 goals across restart. No scanner ran, no external target was contacted,
-and no user data was used. [Local HTTP fixture runner](guard-import-http-fixture.py)
-· [Candidate HTTP receipt](guard-import-http-receipt.json)
+The user supplies a SARIF file through the desktop picker (or local shell); the
+chosen project must already be registered. The daemon reads the request body
+for one-time import and reads only the explicitly configured file for the
+fixed source. A downloaded CI report must still be selected/saved locally, and
+its referenced manifest must exist under the same project root.
+
+The sandboxed localhost HTTP fixture ran against candidate daemon SHA-256
+`10cf23476f9f85a08f83b5a448520d6c8fd262f0de285d96d051af2f819e10a9`, with
+Strix disabled and external network denied. It verified master-only import and
+source management; paired-device read/set/clear all returned 403; paired-device
+generic metadata/root PATCH remained available but could not redirect or
+clear the source; the changed root paused polling and remained mismatched
+across restart. The fixture also checked report confinement, discarded report
+instructions, same-source repeat dedup, severity promotion, different-tool
+source isolation, project opt-out, actionable `report-unavailable` status and
+recovery, startup ingestion of a changed watched file, and restart idempotence
+(unchanged file left `last_seen_at` unchanged). The final disposable profile
+retained 4 findings and 4 goals across restart. No scanner ran, no external
+target was contacted, and no user data was used. This tested candidate
+acknowledges fixed-source setup and imports asynchronously
+(`route_reported_immediate_counts=false`). The current source tree additionally
+returns one-time import counts in the owner configuration response; that
+response change needs a rebuilt daemon for artifact parity.
+[Local HTTP fixture runner](guard-import-http-fixture.py) · [Candidate HTTP
+receipt](guard-import-http-receipt.json)
 
 The source now adds a closed `docker_unavailable` health class. The existing
 roster can display the failed dependency and direct the owner to the last Guard report. The compiled candidate passed all 38 agent-health checks, including the closed error classification, and all 13 core defensive-repair policy checks. The installed daemon predates this improvement. [Health classification tests](agent-health-final.json) · [Repair policy checks](guard-policy-final.json)

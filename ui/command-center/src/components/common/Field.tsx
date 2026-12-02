@@ -180,6 +180,16 @@ export const SearchField = forwardRef<HTMLInputElement, Omit<TextFieldProps, 'ty
   );
 });
 
+/** Native local-file picker using the same label, focus, and disabled field contract. */
+export type FilePickerInputProps = Omit<TextFieldProps, 'type' | 'multiple'>;
+
+export const FilePickerInput = forwardRef<HTMLInputElement, FilePickerInputProps>(function FilePickerInput(
+  props,
+  ref,
+) {
+  return <TextField {...props} ref={ref} type="file" />;
+});
+
 export type TextAreaProps = TextareaHTMLAttributes<HTMLTextAreaElement> & Pick<FieldExtras, 'invalid' | 'size'> & FieldLabels;
 
 export const TextArea = forwardRef<HTMLTextAreaElement, TextAreaProps>(function TextArea(

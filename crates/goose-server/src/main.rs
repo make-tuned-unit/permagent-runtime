@@ -18,6 +18,7 @@ mod event_at_backfill;
 mod forecaster_sweep;
 mod growth_diagnosis;
 mod growth_sweep;
+mod guard_passive_source;
 mod logging;
 mod middleware;
 mod model_discovery;
@@ -55,10 +56,10 @@ use permagent_daemon::brain_bootstrap;
 mod finance_rsi_sweep;
 mod picker_close_scan;
 mod routes;
+mod security_autopatch;
 mod session_event_bus;
 mod state;
 mod steward_sweep;
-mod security_autopatch;
 mod strix;
 mod watcher_insights;
 // The route modules are compiled into BOTH crate roots (this bin and the lib),
@@ -138,7 +139,10 @@ fn main() -> anyhow::Result<()> {
 }
 
 async fn async_main() -> anyhow::Result<()> {
-    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--permagent-code-mode-worker") {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--permagent-code-mode-worker")
+    {
         #[cfg(feature = "code-mode")]
         return permagent::agents::platform_extensions::code_mode_worker::run_worker_stdio()
             .await
