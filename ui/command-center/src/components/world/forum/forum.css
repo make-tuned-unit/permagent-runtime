@@ -448,6 +448,7 @@
 .verified-room-text textarea { box-sizing:border-box; width:100% }
 .verified-room-text form button { justify-self:end }
 .verified-room-text small { color:var(--forum-muted); font-size:var(--pa-text-micro, 11px) }
+.verified-link-latency { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-top:8px; color:var(--forum-muted); font-size:var(--pa-text-small, 13px) }
 .forum-crosshair { pointer-events:none; position:absolute; top:50%; left:50%; color:var(--forum-accent); font:20px var(--forum-mono); transform:translate(-50%,-50%); text-shadow:0 0 4px #000; }
 .forum-interaction-prompt { pointer-events:none; position:absolute; top:58%; left:50%; transform:translateX(-50%); color:var(--forum-text); background:var(--forum-bg); border:1px solid var(--forum-border); border-left:2px solid var(--forum-accent); border-radius:var(--forum-radius); padding:8px 12px; font:var(--pa-text-micro, 11px) var(--forum-mono);white-space:nowrap; }
 @media(max-width:800px) { .forum-controls { line-height:1.6; } .forum-districts { max-width:calc(100% - 32px); max-height:calc(100% - 300px); } }

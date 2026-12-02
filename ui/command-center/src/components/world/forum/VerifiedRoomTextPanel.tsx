@@ -5,6 +5,32 @@ import { useTheme } from '../../../styles/useTheme';
 import type { MeshRoomController } from './meshRoom';
 import { VerifiedRoomTextSession } from './verifiedRoomText';
 
+function LinkLatency({ room }: { room: MeshRoomController }) {
+  const { colors } = useTheme();
+  const [reading, setReading] = useState(false);
+  const [result, setResult] = useState('');
+  const measure = async () => {
+    setReading(true);
+    try {
+      const ms = await room.readVerifiedLinkLatency();
+      setResult(ms === null ? 'No link measurement yet. Check again after exchanging a message.'
+        : `Connection round trip: ${ms < 1 ? 'under 1' : Math.round(ms)} ms.`);
+    } catch {
+      setResult('Connection statistics are unavailable in this session.');
+    } finally {
+      setReading(false);
+    }
+  };
+  return (
+    <div className="verified-link-latency">
+      <Button type="button" colors={colors} size="small" disabled={reading} onClick={() => void measure()}>
+        {reading ? 'Checking…' : 'Check link latency'}
+      </Button>
+      <span role="status">{result}</span>
+    </div>
+  );
+}
+
 /** Plain text only. The room adapter owns the cryptographic transport checks. */
 export function VerifiedRoomText({ room }: { room: MeshRoomController }) {
   const { colors } = useTheme();
@@ -62,7 +88,8 @@ export function VerifiedRoomText({ room }: { room: MeshRoomController }) {
           ? status || `Direct text to ${snapshot.peerAgentId}; this is not a command channel.`
           : 'Connect with a verified group member to use text. Guests can still move in the room.'}
       </p>
-      <small>Plain text only · 2,000 byte maximum · latest 100 messages in this room session</small>
+      <small>Messages stay in this session. Each message can use up to 2,000 bytes.</small>
+      {snapshot.active && <LinkLatency key={snapshot.roomId} room={room} />}
     </section>
   );
 }

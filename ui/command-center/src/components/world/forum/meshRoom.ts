@@ -262,6 +262,25 @@ export class MeshRoomController {
     } catch { return null; }
   }
 
+  /** Read the selected ICE path's latest RTT. The browser already measures it. */
+  async readVerifiedLinkLatency(): Promise<number | null> {
+    const pc = this.pc;
+    const binding = this.getVerifiedPeerBinding();
+    if (!pc || !binding) return null;
+    const report = await pc.getStats();
+    if (this.pc !== pc || this.getVerifiedPeerBinding()?.sessionId !== binding.sessionId) return null;
+    // A succeeded pair may be a backup route. Only display the selected path.
+    let seconds: number | null = null;
+    report.forEach(stat => {
+      if (stat.type !== 'transport' || !stat.selectedCandidatePairId) return;
+      const pair = report.get(stat.selectedCandidatePairId);
+      const rtt = pair?.currentRoundTripTime;
+      if (pair?.type === 'candidate-pair' && pair.state === 'succeeded'
+        && typeof rtt === 'number' && Number.isFinite(rtt) && rtt >= 0) seconds = rtt;
+    });
+    return seconds === null ? null : seconds * 1_000;
+  }
+
   /** Recheck durable local membership after enrollment/import/revoke mutations. */
   refreshVerifiedState(): void {
     const wasVerified = this.snapshot.trust === 'verified';
