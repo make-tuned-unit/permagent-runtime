@@ -370,6 +370,33 @@ describe('MeshRoomController', () => {
       groupId: 'fixture-group', assurance: expect.stringContaining('hardware not attested'),
     });
 
+    hostPc.stats = new Map([
+      ['transport', { id: 'transport', type: 'transport', selectedCandidatePairId: 'direct-pair' }],
+      ['direct-pair', { id: 'direct-pair', type: 'candidate-pair', state: 'succeeded', currentRoundTripTime: 0.024, availableOutgoingBitrate: 1_600_000, localCandidateId: 'host', remoteCandidateId: 'srflx' }],
+      ['host', { id: 'host', type: 'local-candidate', candidateType: 'host' }],
+      ['srflx', { id: 'srflx', type: 'remote-candidate', candidateType: 'srflx' }],
+      ['backup', { id: 'backup', type: 'candidate-pair', selected: false, state: 'succeeded', currentRoundTripTime: 9, availableOutgoingBitrate: 2_000_000 }],
+    ]);
+    expect(await host.readVerifiedLinkDiagnostics()).toEqual({
+      roundTripTimeMs: 24, availableOutgoingBitrateBps: 1_600_000, icePath: 'direct',
+    });
+    expect(await host.readVerifiedLinkLatency()).toBe(24);
+
+    // ICE can switch routes while the room stays up. Report only the new selected
+    // pair, even if a succeeded direct backup has much better-looking stats.
+    hostPc.stats.set('transport', { id: 'transport', type: 'transport', selectedCandidatePairId: 'relay-pair' });
+    hostPc.stats.set('relay-pair', { id: 'relay-pair', type: 'candidate-pair', state: 'succeeded', currentRoundTripTime: 0.081, availableOutgoingBitrate: 650_000, localCandidateId: 'relay', remoteCandidateId: 'srflx' });
+    hostPc.stats.set('relay', { id: 'relay', type: 'local-candidate', candidateType: 'relay' });
+    expect(await host.readVerifiedLinkDiagnostics()).toEqual({
+      roundTripTimeMs: 81, availableOutgoingBitrateBps: 650_000, icePath: 'relay',
+    });
+
+    // Browser stats are sparse on some paths; missing values remain explicit.
+    hostPc.stats.set('relay-pair', { id: 'relay-pair', type: 'candidate-pair', state: 'succeeded', localCandidateId: 'relay', remoteCandidateId: 'srflx' });
+    expect(await host.readVerifiedLinkDiagnostics()).toEqual({
+      roundTripTimeMs: null, availableOutgoingBitrateBps: null, icePath: 'relay',
+    });
+
     const received: string[] = [];
     guest.subscribeVerifiedText(message => received.push(`${message.senderAgentId}:${message.body}`));
     host.publishVerifiedText('hello over verified room');

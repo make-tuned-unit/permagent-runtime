@@ -27,6 +27,14 @@ const LOCATION = (location: MeshRoomLocation) => JSON.stringify({ v: 1, type: 'l
 
 export type MeshRoomPhase = 'idle' | 'preparing' | 'waiting-answer' | 'connecting' | 'connected' | 'disconnected' | 'error';
 export type MeshIcePath = 'unknown' | 'direct' | 'relay';
+export interface MeshLinkDiagnostics {
+  /** Latest browser sample from the selected pair. Null when unavailable. */
+  roundTripTimeMs: number | null;
+  /** Browser estimate in bits per second; it may be absent until ICE has traffic. */
+  availableOutgoingBitrateBps: number | null;
+  /** Route of the same selected pair used for RTT and bitrate. */
+  icePath: MeshIcePath;
+}
 export type MeshRoomLocation = 'agora' | 'forum';
 export interface MeshRoomSnapshot {
   phase: MeshRoomPhase;
@@ -328,23 +336,52 @@ export class MeshRoomController {
     } catch { return null; }
   }
 
-  /** Read the selected ICE path's latest RTT. The browser already measures it. */
-  async readVerifiedLinkLatency(): Promise<number | null> {
+  /** Read browser-provided stats for the selected ICE pair. No traffic is sent. */
+  async readVerifiedLinkDiagnostics(): Promise<MeshLinkDiagnostics> {
+    const unavailable: MeshLinkDiagnostics = {
+      roundTripTimeMs: null, availableOutgoingBitrateBps: null, icePath: 'unknown',
+    };
     const pc = this.pc;
     const binding = this.getVerifiedPeerBinding();
-    if (!pc || !binding) return null;
+    if (!pc || !binding) return unavailable;
     const report = await pc.getStats();
-    if (this.pc !== pc || this.getVerifiedPeerBinding()?.sessionId !== binding.sessionId) return null;
-    // A succeeded pair may be a backup route. Only display the selected path.
-    let seconds: number | null = null;
+    const current = this.getVerifiedPeerBinding();
+    if (this.pc !== pc || !current || current.sessionId !== binding.sessionId
+      || current.peerDeviceKeyId !== binding.peerDeviceKeyId
+      || current.localDtlsFingerprint !== binding.localDtlsFingerprint
+      || current.remoteDtlsFingerprint !== binding.remoteDtlsFingerprint) return unavailable;
+
+    // A succeeded pair may be a backup route. Sample only the selected pair.
+    let selectedPair: RTCStats | undefined;
     report.forEach(stat => {
-      if (stat.type !== 'transport' || !stat.selectedCandidatePairId) return;
-      const pair = report.get(stat.selectedCandidatePairId);
-      const rtt = pair?.currentRoundTripTime;
-      if (pair?.type === 'candidate-pair' && pair.state === 'succeeded'
-        && typeof rtt === 'number' && Number.isFinite(rtt) && rtt >= 0) seconds = rtt;
+      if (stat.type === 'transport' && stat.selectedCandidatePairId) {
+        const pair = report.get(stat.selectedCandidatePairId);
+        if (pair?.type === 'candidate-pair' && pair.state === 'succeeded') selectedPair = pair;
+      } else if (stat.type === 'candidate-pair' && stat.selected === true && stat.state === 'succeeded') {
+        selectedPair = stat;
+      }
     });
-    return seconds === null ? null : seconds * 1_000;
+    if (!selectedPair) return unavailable;
+
+    const pair = selectedPair as RTCIceCandidatePairStats;
+    const seconds = pair.currentRoundTripTime;
+    const bitrate = (pair as RTCIceCandidatePairStats & { availableOutgoingBitrate?: number }).availableOutgoingBitrate;
+    let icePath: MeshIcePath = 'unknown';
+    const local = pair.localCandidateId ? report.get(pair.localCandidateId) : undefined;
+    const remote = pair.remoteCandidateId ? report.get(pair.remoteCandidateId) : undefined;
+    if (local?.type === 'local-candidate' && remote?.type === 'remote-candidate') {
+      icePath = local.candidateType === 'relay' || remote.candidateType === 'relay' ? 'relay' : 'direct';
+    }
+    return {
+      roundTripTimeMs: typeof seconds === 'number' && Number.isFinite(seconds) && seconds >= 0 ? seconds * 1_000 : null,
+      availableOutgoingBitrateBps: typeof bitrate === 'number' && Number.isFinite(bitrate) && bitrate >= 0 ? bitrate : null,
+      icePath,
+    };
+  }
+
+  /** Compatibility helper for existing callers that only need round-trip time. */
+  async readVerifiedLinkLatency(): Promise<number | null> {
+    return (await this.readVerifiedLinkDiagnostics()).roundTripTimeMs;
   }
 
   /** Report the selected ICE pair without mixing in unselected backups. */
