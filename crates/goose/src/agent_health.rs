@@ -81,6 +81,7 @@ pub enum ErrorClass {
     NotConfigured,
     NothingCollected,
     ScanFailed,
+    DockerUnavailable,
     PartialSave,
     SourceUnreadable,
     TranscriptionFailed,
@@ -106,6 +107,7 @@ impl ErrorClass {
             ErrorClass::NotConfigured => "not_configured",
             ErrorClass::NothingCollected => "nothing_collected",
             ErrorClass::ScanFailed => "scan_failed",
+            ErrorClass::DockerUnavailable => "docker_unavailable",
             ErrorClass::PartialSave => "partial_save",
             ErrorClass::SourceUnreadable => "source_unreadable",
             ErrorClass::TranscriptionFailed => "transcription_failed",
@@ -132,6 +134,9 @@ impl ErrorClass {
             ErrorClass::NotConfigured => "not set up",
             ErrorClass::NothingCollected => "collected nothing",
             ErrorClass::ScanFailed => "the scan did not finish",
+            ErrorClass::DockerUnavailable => {
+                "Docker is unavailable on the scan host. Check the date of the last Guard report."
+            }
             ErrorClass::PartialSave => "results were not saved",
             ErrorClass::SourceUnreadable => "could not read its source",
             ErrorClass::TranscriptionFailed => "could not transcribe",
@@ -161,6 +166,7 @@ const ALL_CLASSES: &[ErrorClass] = &[
     ErrorClass::NotConfigured,
     ErrorClass::NothingCollected,
     ErrorClass::ScanFailed,
+    ErrorClass::DockerUnavailable,
     ErrorClass::PartialSave,
     ErrorClass::SourceUnreadable,
     ErrorClass::TranscriptionFailed,
@@ -191,6 +197,13 @@ pub fn classify_error(raw: &str) -> ErrorClass {
     let t = raw.to_ascii_lowercase();
     let has = |needles: &[&str]| needles.iter().any(|n| contains_word(&t, n));
     if has(&[
+        "docker is not running",
+        "docker daemon is not running",
+        "docker info failed",
+        "colima is not running",
+    ]) {
+        ErrorClass::DockerUnavailable
+    } else if has(&[
         "ceiling",
         "over budget",
         "exceeds the budget",
@@ -1432,6 +1445,10 @@ mod tests {
         assert_eq!(
             classify_error("model qwen2.5-coder:7b not found, try pulling it"),
             ErrorClass::ModelMissing
+        );
+        assert_eq!(
+            classify_error("Docker is not running on the configured host"),
+            ErrorClass::DockerUnavailable
         );
         assert_eq!(classify_error("???"), ErrorClass::Other);
         for c in ALL_CLASSES {
