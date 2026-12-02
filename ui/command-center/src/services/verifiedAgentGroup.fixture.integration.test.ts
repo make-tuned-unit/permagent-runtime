@@ -213,18 +213,26 @@ function validateSingleFixtureReceipt(stdout: string) {
     throw new Error('split rank storage or reference allocation was not evidenced');
   }
   const modes = benchmark.modes as Record<string, Record<string, Record<string, unknown>>>;
-  const expectedModes = ['full_prefix_logits', 'stage_kv_logits', 'stage_kv_token_ids'];
+  // Eight prompt tokens, eight generated tokens, 64 activation channels.
+  const bytesPerBatchItem: Record<string, number> = {
+    full_prefix_logits: 25_600, stage_kv_logits: 5_888,
+    stage_kv_token_ids: 3_872, stage_kv_token_ids_fp16_wire: 1_952,
+  };
+  const expectedModes = Object.keys(bytesPerBatchItem);
   if (JSON.stringify(Object.keys(modes).sort()) !== JSON.stringify(expectedModes.sort())) {
     throw new Error('receipt mode set differs from the fixed fixture modes');
   }
+  const errors = benchmark.max_abs_logit_error_by_mode as Record<string, number>;
   for (const mode of expectedModes) {
+    const tolerance = mode === 'stage_kv_token_ids_fp16_wire' ? 0.01 : 1e-5;
+    if (!Number.isFinite(errors?.[mode]) || errors[mode] > tolerance) throw new Error('split logit error exceeded its budget');
     if (JSON.stringify(Object.keys(modes[mode]).sort()) !== '["1","4"]') {
       throw new Error(`unexpected batch set for ${mode}`);
     }
     for (const batch of ['1', '4']) {
       const row = modes[mode][batch];
       if (row.greedy_match_full_prefix_reference !== true || row.greedy_match_serial_kv_reference !== true
-        || typeof row.ring_activation_and_return_bytes_per_request !== 'number') {
+        || row.ring_activation_and_return_bytes_per_request !== bytesPerBatchItem[mode] * Number(batch)) {
         throw new Error(`parity/payload check failed for ${mode} batch=${batch}`);
       }
     }

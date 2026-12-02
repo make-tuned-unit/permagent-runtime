@@ -31,8 +31,9 @@ DTYPE = mx.float32
 _SHARED: tuple[mx.array, mx.array, mx.array] | None = None
 _SPLIT_BLOCK: dict[int, dict[str, mx.array]] = {}
 _REFERENCE_BLOCK1: dict[str, mx.array] | None = None
-_MAX_PARITY_ERROR = 0.0
 PARITY_TOLERANCE = 1e-5
+FP16_WIRE_TOLERANCE = 0.01
+MODES = ("full_prefix_logits", "stage_kv_logits", "stage_kv_token_ids", "stage_kv_token_ids_fp16_wire")
 
 
 def percentile(values: list[float], p: float) -> float:
@@ -227,11 +228,14 @@ def distributed_generate(
     prompt_len: int,
     tokens_to_generate: int,
     mode: str,
-    verify: bool,
+    warmup_logits: list[list[list[float]]] | None,
 ) -> tuple[list[float], list[float], list[list[int]], float, int]:
-    global _MAX_PARITY_ERROR
-    if mode not in {"full_prefix_logits", "stage_kv_logits", "stage_kv_token_ids"}:
+    if mode not in MODES:
         raise ValueError(f"unknown benchmark mode {mode}")
+    wire_dtype = mx.float16 if mode == "stage_kv_token_ids_fp16_wire" else DTYPE
+    # Warm-ups return full logits for the later numerical check. Timed runs
+    # use the negotiated return representation and exclude diagnostic traffic.
+    return_ids = mode.startswith("stage_kv_token_ids") and warmup_logits is None
     embedding, positions, output_norm, block = split_parameters(rank)
     tokens = prompt_for(batch, prompt_len) if rank == 0 else None
     outputs: list[list[int]] = []
@@ -258,9 +262,10 @@ def distributed_generate(
                     pos_start = prompt_len + step - 1
                 x = embedding[token_chunk] + positions[None, pos_start:pos_start + token_chunk.shape[1], :]
                 x, cache = transformer_block_cached(x, block, cache)
-            mx.eval(mx.distributed.send(x, 1, group=group))
-            transfer_bytes += batch * x.shape[1] * WIDTH * 4
-            if mode == "stage_kv_token_ids":
+            wire = x.astype(wire_dtype)
+            mx.eval(mx.distributed.send(wire, 1, group=group))
+            transfer_bytes += wire.nbytes
+            if return_ids:
                 returned = mx.distributed.recv((batch,), mx.int32, 1, group=group)
                 transfer_bytes += batch * 4
                 mx.eval(returned)
@@ -269,18 +274,8 @@ def distributed_generate(
                 logits = mx.distributed.recv((batch, VOCAB), DTYPE, 1, group=group)
                 transfer_bytes += batch * VOCAB * 4
                 mx.eval(logits)
-                if verify:
-                    reference = forward_serial(tokens)[:, -1, :]
-                    mx.eval(reference)
-                    actual_rows = logits.tolist()
-                    reference_rows = reference.tolist()
-                    max_abs_error = max(
-                        abs(actual_rows[i][j] - reference_rows[i][j])
-                        for i in range(batch) for j in range(VOCAB)
-                    )
-                    _MAX_PARITY_ERROR = max(_MAX_PARITY_ERROR, max_abs_error)
-                    if max_abs_error > PARITY_TOLERANCE:
-                        raise AssertionError(f"serial parity failed at decode step {step} for {mode}")
+                if warmup_logits is not None:
+                    warmup_logits.append(logits.tolist())
                 next_array = mx.argmax(logits, axis=-1)
                 mx.eval(next_array)
                 next_ids = [int(value) for value in next_array.tolist()]
@@ -295,11 +290,11 @@ def distributed_generate(
                 x = transformer_block(x, block)
             else:
                 input_seq = prompt_len if step == 0 else 1
-                x = mx.distributed.recv((batch, input_seq, WIDTH), DTYPE, 0, group=group)
+                x = mx.distributed.recv((batch, input_seq, WIDTH), wire_dtype, 0, group=group).astype(DTYPE)
                 mx.eval(x)
                 x, cache = transformer_block_cached(x, block, cache)
             logits = rms_norm(x[:, -1:, :], output_norm)[:, 0, :] @ embedding.T
-            if mode == "stage_kv_token_ids":
+            if return_ids:
                 returned = mx.argmax(logits, axis=-1)
                 mx.eval(mx.distributed.send(returned, 0, group=group))
             else:
@@ -350,7 +345,7 @@ def main() -> None:
     if args.prompt_len + args.decode_tokens > MAX_LEN:
         raise ValueError(f"prompt plus decode exceeds bounded max length {MAX_LEN}")
 
-    modes = ("full_prefix_logits", "stage_kv_logits", "stage_kv_token_ids")
+    modes = MODES
     # Each process creates only its own decoder block before split timing.
     split_parameters(rank)
     mx.reset_peak_memory()
@@ -358,6 +353,7 @@ def main() -> None:
     if rank == 0:
         measured: dict[str, dict[str, object]] = {}
         sample_outputs: dict[tuple[str, int], list[list[list[int]]]] = {}
+        warmup_traces: dict[tuple[str, int], list[list[list[float]]]] = {}
         for mode in modes:
             for batch in args.batches:
                 key = (mode, batch)
@@ -366,12 +362,13 @@ def main() -> None:
                 totals: list[float] = []
                 payload: int | None = None
                 outputs: list[list[list[int]]] = []
+                warmup_traces[key] = []
                 # One warm-up followed by bounded measured requests. Reference
                 # weights are deliberately not materialized in this phase.
                 for iteration in range(args.repeats + 1):
                     first, between, generated, elapsed, transferred = distributed_generate(
                         rank, group, batch, args.prompt_len, args.decode_tokens, mode,
-                        verify=(iteration == 0 and mode != "stage_kv_token_ids"),
+                        warmup_logits=warmup_traces[key] if iteration == 0 else None,
                     )
                     outputs.append(generated)
                     payload = transferred
@@ -392,22 +389,40 @@ def main() -> None:
 
         # Capture the true sharded footprint before rank 0 loads any reference
         # weights. Rank 1 never builds the other block.
+        split_layers = sorted(_SPLIT_BLOCK)
+        if split_layers != [0] or _REFERENCE_BLOCK1 is not None:
+            raise AssertionError("coordinator materialized reference weights during the split")
         split_memory = memory_receipt()
         reference_extra_memory_start = mx.get_active_memory()
         split_block_params = block_parameter_count(_SPLIT_BLOCK[0])
         reference_block_params: int | None = None
-        reference_outputs_match = True
+        logit_error_by_mode: dict[str, float] = {}
         reference_metrics: dict[str, dict[str, list[float]]] = {}
         for mode in modes:
             for batch in args.batches:
                 key = (mode, batch)
                 samples = sample_outputs[key]
+                tokens = prompt_for(batch, args.prompt_len)
+                max_error = 0.0
+                for step, split_logits in enumerate(warmup_traces[key]):
+                    target = forward_serial(tokens)[:, -1, :].tolist()
+                    errors = [
+                        abs(a - b)
+                        for actual, expected in zip(split_logits, target, strict=True)
+                        for a, b in zip(actual, expected, strict=True)
+                    ]
+                    if not all(map(math.isfinite, errors)):
+                        raise AssertionError("non-finite reference parity error")
+                    max_error = max(max_error, max(errors))
+                    tokens = [row + [samples[0][step][i]] for i, row in enumerate(tokens)]
+                tolerance = FP16_WIRE_TOLERANCE if mode == "stage_kv_token_ids_fp16_wire" else PARITY_TOLERANCE
+                if len(warmup_traces[key]) != args.decode_tokens or max_error > tolerance:
+                    raise AssertionError(f"logit parity failed for {mode}: {max_error}")
+                logit_error_by_mode[mode] = max(max_error, logit_error_by_mode.get(mode, 0.0))
                 full_times: list[float] = []
                 cached_ttft: list[float] = []
                 cached_itl: list[float] = []
                 cached_totals: list[float] = []
-                matches_full = True
-                matches_cached = True
                 for iteration, split_output in enumerate(samples):
                     full_output, full_elapsed = serial_generate(batch, args.prompt_len, args.decode_tokens)
                     cached_output, cached_steps, cached_elapsed = serial_generate_cached(
@@ -415,10 +430,8 @@ def main() -> None:
                     )
                     if reference_block_params is None:
                         reference_block_params = block_parameter_count(reference_block1())
-                    matches_full = matches_full and split_output == full_output
-                    matches_cached = matches_cached and split_output == cached_output
-                    if full_output != cached_output:
-                        reference_outputs_match = False
+                    if split_output != full_output or split_output != cached_output:
+                        raise AssertionError(f"greedy output differs at {mode}, batch {batch}, run {iteration}")
                     if iteration > 0:
                         full_times.append(full_elapsed)
                         cached_ttft.extend(cached_steps[:1])
@@ -429,11 +442,7 @@ def main() -> None:
                     "serial_kv_ttft_ms": cached_ttft,
                     "serial_kv_inter_token_ms": cached_itl,
                     "serial_kv_elapsed_ms": cached_totals,
-                    "split_matches_full_prefix": [1.0 if matches_full else 0.0],
-                    "split_matches_serial_kv": [1.0 if matches_cached else 0.0],
                 }
-        if not reference_outputs_match:
-            raise AssertionError("serial cached and full-prefix greedy outputs diverged")
 
         results: dict[str, object] = {}
         for mode in modes:
@@ -446,8 +455,8 @@ def main() -> None:
                 cached_times = reference["serial_kv_elapsed_ms"]
                 assert full_times and cached_times
                 measured_row.update({
-                    "greedy_match_full_prefix_reference": reference["split_matches_full_prefix"][0] == 1.0,
-                    "greedy_match_serial_kv_reference": reference["split_matches_serial_kv"][0] == 1.0,
+                    "greedy_match_full_prefix_reference": True,
+                    "greedy_match_serial_kv_reference": True,
                     "serial_full_prefix_elapsed_p50_ms": round(percentile(full_times, 50) * 1000, 3),
                     "serial_full_prefix_batch_throughput_tokens_per_second_p50": round(
                         percentile([batch * args.decode_tokens / t for t in full_times], 50), 3
@@ -482,11 +491,14 @@ def main() -> None:
             "repeats": args.repeats,
             "warmup_requests_per_mode_batch": 1,
             "verified_serial_greedy_parity": True,
-            "max_abs_logit_error": _MAX_PARITY_ERROR,
+            "max_abs_logit_error": max(error for name, error in logit_error_by_mode.items()
+                                       if name != "stage_kv_token_ids_fp16_wire"),
+            "max_abs_logit_error_by_mode": logit_error_by_mode,
+            "fp16_wire_tolerance": FP16_WIRE_TOLERANCE,
             "parity_tolerance": PARITY_TOLERANCE,
             "modes": results,
             "partitioning": {
-                "rank0_layers_during_split": [0],
+                "rank0_layers_during_split": split_layers,
                 "rank1_layers_during_split": [1],
                 "rank0_reference_extra_layer_loaded_after_split": [1],
                 "serial_reference_storage_measured_separately": True,
@@ -502,10 +514,15 @@ def main() -> None:
         for mode in modes:
             for batch in args.batches:
                 for _iteration in range(args.repeats + 1):
-                    distributed_generate(rank, group, batch, args.prompt_len, args.decode_tokens, mode, verify=False)
+                    distributed_generate(
+                        rank, group, batch, args.prompt_len, args.decode_tokens, mode,
+                        warmup_logits=[] if _iteration == 0 else None,
+                    )
         mx.synchronize()
+        if sorted(_SPLIT_BLOCK) != [rank] or _REFERENCE_BLOCK1 is not None:
+            raise AssertionError("worker loaded weights outside its assigned stage")
         print(json.dumps({
-            "kind": "worker_memory", "rank": rank, "partition_layers": [rank],
+            "kind": "worker_memory", "rank": rank, "partition_layers": sorted(_SPLIT_BLOCK),
             "split_memory_before_reference": memory_receipt(),
         }, sort_keys=True))
 

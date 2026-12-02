@@ -25,16 +25,19 @@ from fixed Python RNG seeds, and token inputs use a fixed synthetic pattern.
 
 The workload has two causal decoder blocks. Rank 0 owns block 0 and the token
 embedding; rank 1 owns block 1 and the final norm/logit projection. The receipt
-compares three modes: `full_prefix_logits` (original baseline),
-`stage_kv_logits` (layer-local KV cache, full logits returned), and
-`stage_kv_token_ids` (same cache, rank 1 returns only greedy token IDs). It
-also reports a single-rank cached serial reference beside the full-prefix serial
-reference. A serial reference pass checks generated tokens for every sample;
-logit-mode warmups check maximum absolute error no greater than `1e-5`.
+compares full-prefix logits, stage-local KV caching with returned logits,
+cached greedy token IDs, and cached token IDs with FP16 activation transport.
+The fourth mode restores FP32 before stage two. Each warm-up saves the split
+logits in host memory. After measuring split memory, rank 0 loads the serial
+reference and checks warm-up logits along each generated sequence. Maximum
+absolute error is limited to `1e-5` for FP32 and `1e-2` for the FP16 wire
+experiment. Every warm-up and measured sequence must also match both serial
+implementations token for token. Either failure aborts the launcher.
 
-Each split rank materializes only its own block during split measurements. The
-rank-0 serial reference lazily loads rank 1's deterministic block afterward;
-the receipt separates pre-reference split memory from post-reference memory.
+Both ranks check their allocated block IDs before the serial phase. Earlier
+warm-ups loaded the reference layer on rank 0 and overstated the isolation of
+its memory measurement. The current receipt takes the snapshot before the
+first reference forward pass.
 
 The small smoke run normally takes seconds. Save its stdout as an evidence
 receipt, for example:
@@ -74,11 +77,16 @@ and general command execution are outside this entry point.
 
 The verifier-gated local run is in
 [`evidence/verified-group-local.json`](evidence/verified-group-local.json).
-It contains one launcher invocation, one benchmark record and one rank-1
-memory record. For batch 1, cached token-ID splitting transferred 3,872 bytes
-per request and measured 1,127.667 tokens/s, while the same run's cached
-single-rank serial reference measured 2,151.815 tokens/s. The split therefore
-remains slower on this one M4. The full-prefix/logit mode transferred 25,600
-bytes and measured 763.107 tokens/s. These tiny-model measurements validate
-the cache/transport variants and their parity; they do not support a speedup
-claim. The observed maximum logit error was `1.43e-6`, within `1e-5`.
+The receipt contains one authorized launch, a benchmark and the second rank's
+memory record. Three independent launches on this M4 returned the same greedy
+tokens and payload sizes. Batch-one transport used 25,600 bytes for the
+full-prefix baseline, 5,888 for cached logits, 3,872 for cached token IDs and
+1,952 for cached token IDs with FP16 activations. The latter saved 49.6% over
+the cached FP32 transport. Maximum absolute logit error rose from
+`1.43e-6` to `7.14e-4` on the fixed input.
+
+In all three launches, cached serial decoding was faster than either split
+token-ID mode. Narrowing the wire also slowed the loopback split in all three.
+Other release checks shared the host. Use the raw timing distributions in the
+receipt for this run. Physical-device RTT, link throughput, a production model
+and representative prompts are still required to make a placement decision.
