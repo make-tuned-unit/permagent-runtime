@@ -119,7 +119,7 @@ fixed source. A downloaded CI report must still be selected/saved locally, and
 its referenced manifest must exist under the same project root.
 
 The sandboxed localhost HTTP fixture ran against candidate daemon SHA-256
-`10cf23476f9f85a08f83b5a448520d6c8fd262f0de285d96d051af2f819e10a9`, with
+`8c8b4adea52ef10e347b1d7e4e32b5c3306ec9a58e7bb83714c89e9cfcce04ad`, with
 Strix disabled and external network denied. It verified master-only import and
 source management; paired-device read/set/clear all returned 403; paired-device
 generic metadata/root PATCH remained available but could not redirect or
@@ -130,11 +130,9 @@ source isolation, project opt-out, actionable `report-unavailable` status and
 recovery, startup ingestion of a changed watched file, and restart idempotence
 (unchanged file left `last_seen_at` unchanged). The final disposable profile
 retained 4 findings and 4 goals across restart. No scanner ran, no external
-target was contacted, and no user data was used. This tested candidate
-acknowledges fixed-source setup and imports asynchronously
-(`route_reported_immediate_counts=false`). The current source tree additionally
-returns one-time import counts in the owner configuration response; that
-response change needs a rebuilt daemon for artifact parity.
+target was contacted, and no user data was used. The owner configuration response reported the actual
+import and queued-goal counts immediately. The separate startup poll also
+found a changed report and queued its goal.
 [Local HTTP fixture runner](guard-import-http-fixture.py) · [Candidate HTTP
 receipt](guard-import-http-receipt.json)
 

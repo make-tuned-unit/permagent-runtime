@@ -1,5 +1,5 @@
 {
-  "candidate_sha256": "10cf23476f9f85a08f83b5a448520d6c8fd262f0de285d96d051af2f819e10a9",
+  "candidate_sha256": "8c8b4adea52ef10e347b1d7e4e32b5c3306ec9a58e7bb83714c89e9cfcce04ad",
   "fixture_profile": "disposable daemon, project, report files, and paired device; loopback-only sandbox",
   "first_import": {
     "imported": 1,
@@ -55,7 +55,7 @@
     "new_findings": 1,
     "new_goals": 1,
     "scanner_started": false,
-    "route_reported_immediate_counts": false,
+    "route_reported_immediate_counts": true,
     "untrusted_text_in_goal": false
   },
   "missing_report_recovery": {
