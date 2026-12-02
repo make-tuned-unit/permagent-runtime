@@ -232,7 +232,7 @@ export function RecentRunsPanel() {
       )}
 
       {state.kind === 'ready' && state.runs.length === 0 && (
-        <StateBlock tone="empty" title="No runs yet" detail="A finished harness run — coding-agent or Council — appears here." compact />
+        <StateBlock tone="empty" title="No runs yet" detail="Completed coding and Council sessions appear here." compact />
       )}
 
       {state.kind === 'ready' && state.runs.length > 0 && (
