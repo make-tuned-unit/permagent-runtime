@@ -11,11 +11,23 @@ receipt reports per-rank layer indices, retained parameter bytes, RSS/MLX
 memory, activation/token transfer bytes, and p50/p95 TTFT and inter-token
 timing against the serial baseline.
 
-The wrapper reads the pre-provisioned path from
-`/private/tmp/permagent-dec02-modelbench-path`, forces Hugging Face and
-Transformers offline mode, launches exactly two ranks on `127.0.0.1`, applies
-a 120 second timeout with process-group cleanup, and accepts no arguments.
-It does not download weights, accept user prompts, or expose a service. The
+Prepare an isolated directory on an Apple Silicon Mac with Python 3.12. The
+following commands use the upstream model snapshot and MLX-LM version in the
+receipt. The final command runs from the repository root.
+
+```sh
+export PERMAGENT_MLX_BENCH_DIR="$(mktemp -d)"
+python3.12 -m venv "$PERMAGENT_MLX_BENCH_DIR/venv"
+"$PERMAGENT_MLX_BENCH_DIR/venv/bin/pip" install mlx==0.32.5 mlx-lm==0.32.2
+"$PERMAGENT_MLX_BENCH_DIR/venv/bin/hf" download mlx-community/SmolLM2-135M-Instruct \
+  --revision 422de227b90002f443a21a58b1087f6ee7632731 \
+  --local-dir "$PERMAGENT_MLX_BENCH_DIR/model"
+python3 docs/research/mesh-split-bench/pretrained/run_local_fixture.py
+```
+
+The launcher checks the local model hashes, sets Hugging Face and Transformers
+to offline mode, binds two MLX ranks to loopback and enforces a 120-second
+timeout. A successful run refreshes the JSONL receipt in this directory. The
 initial local model load transiently materializes all 30 layers in each
 process before the opposite 15 layers are released; recorded split-memory
 measurements are taken only after that release. Rank 0 runs the upstream

@@ -11,7 +11,6 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[4]
-PATH_FILE = Path('/private/tmp/permagent-dec02-modelbench-path')
 TIMEOUT_SECONDS = 120
 OUTPUT = ROOT / 'docs/research/mesh-split-bench/pretrained/smollm2-135m-2rank.jsonl'
 
@@ -20,10 +19,11 @@ def main() -> int:
     if len(sys.argv) != 1:
         print('This fixture accepts no arguments.', file=sys.stderr)
         return 2
-    if not PATH_FILE.is_file():
-        print('Provisioned model benchmark path file is missing.', file=sys.stderr)
+    directory = os.environ.get('PERMAGENT_MLX_BENCH_DIR')
+    if not directory:
+        print('Set PERMAGENT_MLX_BENCH_DIR to the directory containing venv/ and model/.', file=sys.stderr)
         return 2
-    prefix = Path(PATH_FILE.read_text().strip()).resolve(strict=True)
+    prefix = Path(directory).expanduser().resolve()
     launcher = prefix / 'venv/bin/mlx.launch'
     python = prefix / 'venv/bin/python'
     model = prefix / 'model'
