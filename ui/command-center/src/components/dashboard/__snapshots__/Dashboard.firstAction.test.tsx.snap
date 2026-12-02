@@ -428,7 +428,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
               style="flex: 1 1 0%; min-width: 0;"
             >
               <div
-                style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(204, 212, 222); margin-bottom: 4px; display: flex; gap: 10px; align-items: center; letter-spacing: 0.06em; text-transform: uppercase;"
+                style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(204, 212, 222); margin-bottom: 4px; display: flex; gap: 10px; align-items: center;"
               >
                 <span>
                   Learn Next
@@ -911,7 +911,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
               style="flex: 1 1 0%; min-width: 0;"
             >
               <div
-                style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(204, 212, 222); margin-bottom: 4px; display: flex; gap: 10px; align-items: center; letter-spacing: 0.06em; text-transform: uppercase;"
+                style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(204, 212, 222); margin-bottom: 4px; display: flex; gap: 10px; align-items: center;"
               >
                 <span>
                   Learn Next
@@ -1394,7 +1394,7 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-closed 1`] 
               style="flex: 1 1 0%; min-width: 0;"
             >
               <div
-                style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(86, 97, 114); margin-bottom: 4px; display: flex; gap: 10px; align-items: center; letter-spacing: 0.06em; text-transform: uppercase;"
+                style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(86, 97, 114); margin-bottom: 4px; display: flex; gap: 10px; align-items: center;"
               >
                 <span>
                   Learn Next
@@ -1877,7 +1877,7 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-open 1`] = 
               style="flex: 1 1 0%; min-width: 0;"
             >
               <div
-                style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(86, 97, 114); margin-bottom: 4px; display: flex; gap: 10px; align-items: center; letter-spacing: 0.06em; text-transform: uppercase;"
+                style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(86, 97, 114); margin-bottom: 4px; display: flex; gap: 10px; align-items: center;"
               >
                 <span>
                   Learn Next
@@ -2360,7 +2360,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
               style="flex: 1 1 0%; min-width: 0;"
             >
               <div
-                style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(204, 212, 222); margin-bottom: 4px; display: flex; gap: 10px; align-items: center; letter-spacing: 0.06em; text-transform: uppercase;"
+                style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(204, 212, 222); margin-bottom: 4px; display: flex; gap: 10px; align-items: center;"
               >
                 <span>
                   Learn Next
@@ -2843,7 +2843,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
               style="flex: 1 1 0%; min-width: 0;"
             >
               <div
-                style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(204, 212, 222); margin-bottom: 4px; display: flex; gap: 10px; align-items: center; letter-spacing: 0.06em; text-transform: uppercase;"
+                style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(204, 212, 222); margin-bottom: 4px; display: flex; gap: 10px; align-items: center;"
               >
                 <span>
                   Learn Next
@@ -3326,7 +3326,7 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-closed 1`] 
               style="flex: 1 1 0%; min-width: 0;"
             >
               <div
-                style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(86, 97, 114); margin-bottom: 4px; display: flex; gap: 10px; align-items: center; letter-spacing: 0.06em; text-transform: uppercase;"
+                style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(86, 97, 114); margin-bottom: 4px; display: flex; gap: 10px; align-items: center;"
               >
                 <span>
                   Learn Next
@@ -3809,7 +3809,7 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-open 1`] = 
               style="flex: 1 1 0%; min-width: 0;"
             >
               <div
-                style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(86, 97, 114); margin-bottom: 4px; display: flex; gap: 10px; align-items: center; letter-spacing: 0.06em; text-transform: uppercase;"
+                style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(86, 97, 114); margin-bottom: 4px; display: flex; gap: 10px; align-items: center;"
               >
                 <span>
                   Learn Next
@@ -4098,7 +4098,7 @@ exports[`Home first action > DOM Home untouched 1024x640 dark dock-closed 1`] = 
               style="flex: 1 1 0%; min-width: 0;"
             >
               <div
-                style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(204, 212, 222); margin-bottom: 4px; display: flex; gap: 10px; align-items: center; letter-spacing: 0.06em; text-transform: uppercase;"
+                style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(204, 212, 222); margin-bottom: 4px; display: flex; gap: 10px; align-items: center;"
               >
                 <span>
                   Learn Next
@@ -4370,7 +4370,7 @@ exports[`Home first action > DOM Home untouched 1024x640 dark dock-open 1`] = `
               style="flex: 1 1 0%; min-width: 0;"
             >
               <div
-                style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(204, 212, 222); margin-bottom: 4px; display: flex; gap: 10px; align-items: center; letter-spacing: 0.06em; text-transform: uppercase;"
+                style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(204, 212, 222); margin-bottom: 4px; display: flex; gap: 10px; align-items: center;"
               >
                 <span>
                   Learn Next
@@ -4642,7 +4642,7 @@ exports[`Home first action > DOM Home untouched 1024x640 silver dock-closed 1`] 
               style="flex: 1 1 0%; min-width: 0;"
             >
               <div
-                style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(86, 97, 114); margin-bottom: 4px; display: flex; gap: 10px; align-items: center; letter-spacing: 0.06em; text-transform: uppercase;"
+                style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(86, 97, 114); margin-bottom: 4px; display: flex; gap: 10px; align-items: center;"
               >
                 <span>
                   Learn Next
@@ -4914,7 +4914,7 @@ exports[`Home first action > DOM Home untouched 1024x640 silver dock-open 1`] = 
               style="flex: 1 1 0%; min-width: 0;"
             >
               <div
-                style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(86, 97, 114); margin-bottom: 4px; display: flex; gap: 10px; align-items: center; letter-spacing: 0.06em; text-transform: uppercase;"
+                style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(86, 97, 114); margin-bottom: 4px; display: flex; gap: 10px; align-items: center;"
               >
                 <span>
                   Learn Next
@@ -5186,7 +5186,7 @@ exports[`Home first action > DOM Home untouched 1280x800 dark dock-closed 1`] = 
               style="flex: 1 1 0%; min-width: 0;"
             >
               <div
-                style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(204, 212, 222); margin-bottom: 4px; display: flex; gap: 10px; align-items: center; letter-spacing: 0.06em; text-transform: uppercase;"
+                style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(204, 212, 222); margin-bottom: 4px; display: flex; gap: 10px; align-items: center;"
               >
                 <span>
                   Learn Next
@@ -5458,7 +5458,7 @@ exports[`Home first action > DOM Home untouched 1280x800 dark dock-open 1`] = `
               style="flex: 1 1 0%; min-width: 0;"
             >
               <div
-                style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(204, 212, 222); margin-bottom: 4px; display: flex; gap: 10px; align-items: center; letter-spacing: 0.06em; text-transform: uppercase;"
+                style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(204, 212, 222); margin-bottom: 4px; display: flex; gap: 10px; align-items: center;"
               >
                 <span>
                   Learn Next
@@ -5730,7 +5730,7 @@ exports[`Home first action > DOM Home untouched 1280x800 silver dock-closed 1`] 
               style="flex: 1 1 0%; min-width: 0;"
             >
               <div
-                style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(86, 97, 114); margin-bottom: 4px; display: flex; gap: 10px; align-items: center; letter-spacing: 0.06em; text-transform: uppercase;"
+                style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(86, 97, 114); margin-bottom: 4px; display: flex; gap: 10px; align-items: center;"
               >
                 <span>
                   Learn Next
@@ -6002,7 +6002,7 @@ exports[`Home first action > DOM Home untouched 1280x800 silver dock-open 1`] = 
               style="flex: 1 1 0%; min-width: 0;"
             >
               <div
-                style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(86, 97, 114); margin-bottom: 4px; display: flex; gap: 10px; align-items: center; letter-spacing: 0.06em; text-transform: uppercase;"
+                style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(86, 97, 114); margin-bottom: 4px; display: flex; gap: 10px; align-items: center;"
               >
                 <span>
                   Learn Next

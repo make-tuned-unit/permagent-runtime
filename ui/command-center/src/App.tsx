@@ -261,7 +261,8 @@ function App() {
 
   const [phase, setPhase] = useState<'loading' | 'unavailable' | 'wizard' | 'app'>('loading');
 
-  const dictationReadiness = useDictationReadiness(phase === 'app');
+  const desktopWindow = '__TAURI_INTERNALS__' in window;
+  const dictationReadiness = useDictationReadiness(phase === 'app' && desktopWindow);
   // Transcription only matters when recording; the banner must not nag on every
   // view for the whole session, so it can be dismissed (the Record sheet keeps
   // its own message and retry).
@@ -386,7 +387,7 @@ function App() {
         <div className="pa-titlebar-spacer" data-tauri-drag-region />
         <div className="pa-canvas flex flex-col flex-1 min-h-0">
         <VersionSkewBanner skew={versionSkew} />
-        {(dictationReadiness.status === 'unavailable' || dictationReadiness.status === 'error') && !dictationBannerDismissed && (
+        {desktopWindow && (dictationReadiness.status === 'unavailable' || dictationReadiness.status === 'error') && !dictationBannerDismissed && (
           <div role="status" className="pa-transcription-notice" style={{ padding: `${space.md}px ${space.xxl}px`, color: colors.text, background: colors.surface, fontSize: textSize.caption, display: 'flex', gap: space.xl, alignItems: 'center' }}>
             <span style={{ flex: 1 }}>{dictationReadiness.message}</span>
             <Button colors={colors} size="regular" onClick={dictationReadiness.retry}>Retry transcription setup</Button>
