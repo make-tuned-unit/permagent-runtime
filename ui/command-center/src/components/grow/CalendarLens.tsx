@@ -54,7 +54,7 @@ const STATUS_CHIP_TONE: Record<ReturnType<typeof queueBucket>, ChipTone> = {
   draft: 'neutral', scheduled: 'accent', posted: 'success', attention: 'danger',
 };
 import { ErrorState, LoadingState } from './GrowStateBlocks';
-import { HiggsfieldConnect, NETWORKS, PostizConnect, ProjectChannels, useConnectedChannels } from './PublisherSettings';
+import { HiggsfieldConnect, NETWORKS, PostizConnect, ProjectChannels, useProjectPublisher, type ProjectPublisherConnection } from './PublisherSettings';
 import { PostStill, PostVideo } from './PostMedia';
 import type { LoadState } from './growTypes';
 
@@ -199,7 +199,7 @@ function CalendarLens({
   onReload: () => void;
 }) {
   const groups = groupPostsByDay(posts);
-  const connected = useConnectedChannels(projectId, posts);
+  const connected = useProjectPublisher(projectId, posts);
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: space.xxl }}>
       {groups.map((group) => (
@@ -230,7 +230,7 @@ function CalendarPostRow({
   projectId: string;
   post: SocialCard;
   /** Channel ids this project can publish to; null while unknown. */
-  connected: Set<string> | null;
+  connected: ProjectPublisherConnection | null;
   colors: ThemeColors;
   onMutate: (projectId: string, post: SocialCard, body: Record<string, unknown> | null) => Promise<void>;
   onReload: () => void;
@@ -244,6 +244,7 @@ function CalendarPostRow({
   const [status, setStatus] = useState<PostStatus>(meta.status);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState(media.mediaFeedback);
+  const [receiptId, setReceiptId] = useState('');
   const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -346,12 +347,12 @@ function CalendarPostRow({
     finally { setBusy(false); }
   };
 
-  const refreshReceipt = async () => {
+  const refreshReceipt = async (postId?: string) => {
     setBusy(true);
     setActionError(null);
     try {
       const updated = await apiFetch<{ metadataJson?: Record<string, unknown> }>(
-        `/api/projects/${encodeURIComponent(projectId)}/cards/${encodeURIComponent(post.id)}/publish/refresh`,
+        `/api/projects/${encodeURIComponent(projectId)}/cards/${encodeURIComponent(post.id)}/publish/refresh${postId ? `?postId=${encodeURIComponent(postId)}` : ''}`,
         { method: 'POST' },
       );
       onReload();
@@ -370,11 +371,9 @@ function CalendarPostRow({
   };
 
   const canApprove = status === 'draft' && media.mediaStatus === 'ready';
-  // Approve on an unconnected channel still marks the post scheduled, but
-  // nothing publishes (publisher::submit_approved returns None). The card
-  // said READY + Approve with no hint of that, so say it where the choice is.
-  const unconnectedNetwork = media.channel && connected && !connected.has(media.channel)
-    ? (NETWORKS.find((n) => n.id === media.channel)?.label ?? media.channel)
+  const calendarOnly = connected?.configured === false;
+  const unconnectedNetwork = connected?.configured && (!media.channel || !connected.channels.has(media.channel))
+    ? channelLabel ?? 'a posting account'
     : null;
   const canRetryStill = status === 'draft' && media.mediaStatus !== 'generating';
 
@@ -499,6 +498,19 @@ function CalendarPostRow({
       {media.mediaError && (
         <div style={{ fontSize: textSize.micro, color: colors.textDim, marginTop: space.md }}>{media.mediaError}</div>
       )}
+      {status === 'publish_unconfirmed' && (
+        <div role="status" data-testid="publish-unconfirmed" style={{ marginTop: space.md, fontSize: textSize.small, color: colors.textMuted }}>
+          <strong>Check this post in Postiz.</strong> Look for its title under scheduled and published posts for this account. Delivery is unconfirmed and repeat submission is paused.
+          {meta.lastPublishAttemptAt && <> <AsOf asOf={meta.lastPublishAttemptAt} prefix="Last tried" /></>}
+          {post.metadataJson?.publisherSubmission != null && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: space.md, marginTop: space.md }}>
+              <TextField aria-label="Postiz post ID" placeholder="Postiz post ID" value={receiptId} onChange={e => setReceiptId(e.target.value)} />
+              <Button colors={colors} type="button" size="regular" style={btn} disabled={busy || !receiptId.trim()}
+                onClick={() => refreshReceipt(receiptId.trim())}>Link existing receipt</Button>
+            </div>
+          )}
+        </div>
+      )}
       {status === 'publish_failed' && (
         <div
           role="alert"
@@ -582,7 +594,7 @@ function CalendarPostRow({
             type="datetime-local"
             aria-label="Reschedule post"
             value={when}
-            disabled={busy}
+            disabled={busy || status === 'publish_unconfirmed' || status === 'publish_failed' || Boolean(meta.publisherPostId)}
             onChange={(e) => setWhen(e.target.value)}
             onBlur={() => {
               if (when === toDatetimeLocalValue(meta.scheduledFor)) return;
@@ -591,7 +603,7 @@ function CalendarPostRow({
             style={{ borderRadius: ROW_INNER_R, fontSize: textSize.micro }}
           />
         </label>
-        {status !== 'draft' && status !== 'publish_failed' && (
+        {(status === 'scheduled' || status === 'posted') && !meta.publisherPostId && (
         <label style={{ fontSize: textSize.micro, color: colors.textDim, display: 'flex', alignItems: 'center', gap: space.sm }}>
           Calendar status
           <Select
@@ -611,7 +623,7 @@ function CalendarPostRow({
           <Button
             colors={colors}
             type="button"
-            disabled={busy}
+            disabled={busy || Boolean(unconnectedNetwork)}
             onClick={() => approve()}
             size="regular"
             style={{
@@ -621,13 +633,17 @@ function CalendarPostRow({
               '--pa-btn-border-hover': colors.cyan,
               '--pa-btn-weight': 600,
             } as CSSProperties}
-          >{unconnectedNetwork ? "Approve (won't publish)" : 'Approve'}</Button>
+          >{calendarOnly ? 'Schedule on calendar' : 'Approve'}</Button>
         )}
       </div>
+      {canApprove && calendarOnly && (
+        <div role="note" style={{ fontSize: textSize.micro, color: colors.textMuted, marginTop: space.sm }}>
+          Postiz is disconnected. Scheduling here saves the date on your calendar.
+        </div>
+      )}
       {canApprove && unconnectedNetwork && (
         <div role="note" style={{ fontSize: textSize.micro, color: colors.warning, marginTop: space.sm }}>
-          {unconnectedNetwork} isn&apos;t connected for this project, so approving marks this post
-          scheduled here but won&apos;t publish it. Connect {unconnectedNetwork} above first.
+          Connect {unconnectedNetwork} under Publishing accounts and media connections to approve this post.
         </div>
       )}
       {canRetryStill && (

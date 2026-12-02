@@ -92,6 +92,16 @@ pub async fn enrich_new_social_post(
     }
     let map = meta.as_object_mut().expect("normalized");
 
+    // A copied draft must never inherit another post's provider receipt.
+    map.retain(|key, _| {
+        !key.starts_with("publisher")
+            && !matches!(
+                key.as_str(),
+                cards::POST_LAST_PUBLISH_ERROR_KEY
+                    | cards::POST_LAST_PUBLISH_ATTEMPT_AT_KEY
+                    | cards::POST_RETRY_SAFE_KEY
+            )
+    });
     // Create is always a draft. Approve is the only path to scheduled.
     map.insert(
         cards::POST_STATUS_KEY.to_string(),
@@ -332,66 +342,16 @@ pub async fn approve_post(
     project_id: &str,
     card_id: &str,
 ) -> Result<Card, String> {
-    let card = cards::get_card(pool, card_id)
-        .await?
-        .ok_or_else(|| format!("Card '{card_id}' not found"))?;
-    if card.project_id != project_id {
-        return Err("Card does not belong to this project".into());
-    }
-    if card.card_type != "social_post" {
-        return Err("approve is only valid for social_post cards".into());
-    }
-    cards::assert_ready_to_schedule(&card.metadata_json)?;
-    let status = card
-        .metadata_json
-        .get(cards::POST_STATUS_KEY)
-        .and_then(|v| v.as_str())
-        .unwrap_or("draft");
-    if status != "draft" {
-        return Err(format!(
-            "only a draft can be approved (status is '{status}')"
-        ));
-    }
-    let project = projects::get_project(pool, project_id)
-        .await?
-        .ok_or_else(|| "project not found".to_string())?;
-    attempt_publish(pool, &project, &card, card_id, project_id).await
+    attempt_publish(pool, project_id, card_id, "draft").await
 }
 
-/// Retry a publish that previously failed. Same submission path as
-/// [`approve_post`] — the only difference is the status it may start from:
-/// `publish_failed` rather than `draft`. Exists because a failed publish used
-/// to have no way back other than editing the card back to a draft and
-/// re-approving it, which loses the record of what went wrong.
+/// Retry only attempts known to have failed before sending a create request.
 pub async fn retry_publish(
     pool: &Pool<Sqlite>,
     project_id: &str,
     card_id: &str,
 ) -> Result<Card, String> {
-    let card = cards::get_card(pool, card_id)
-        .await?
-        .ok_or_else(|| format!("Card '{card_id}' not found"))?;
-    if card.project_id != project_id {
-        return Err("Card does not belong to this project".into());
-    }
-    if card.card_type != "social_post" {
-        return Err("retry is only valid for social_post cards".into());
-    }
-    cards::assert_ready_to_schedule(&card.metadata_json)?;
-    let status = card
-        .metadata_json
-        .get(cards::POST_STATUS_KEY)
-        .and_then(|v| v.as_str())
-        .unwrap_or("draft");
-    if status != "publish_failed" {
-        return Err(format!(
-            "only a post whose publish failed (status 'publish_failed') can be retried (status is '{status}')"
-        ));
-    }
-    let project = projects::get_project(pool, project_id)
-        .await?
-        .ok_or_else(|| "project not found".to_string())?;
-    attempt_publish(pool, &project, &card, card_id, project_id).await
+    attempt_publish(pool, project_id, card_id, "publish_failed").await
 }
 
 /// Refresh a card's durable Postiz receipt on explicit user request. This is
@@ -401,6 +361,7 @@ pub async fn refresh_publish_receipt(
     pool: &Pool<Sqlite>,
     project_id: &str,
     card_id: &str,
+    match_post_id: Option<&str>,
 ) -> Result<Card, String> {
     let card = cards::get_card(pool, card_id)
         .await?
@@ -411,17 +372,25 @@ pub async fn refresh_publish_receipt(
     if card.card_type != "social_post" {
         return Err("receipt refresh is only valid for social_post cards".into());
     }
-    let post_id = card
-        .metadata_json
-        .get(cards::POST_PUBLISHER_POST_ID_KEY)
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| "This card has no Postiz receipt to refresh".to_string())?;
-    let scheduled_for = card
-        .metadata_json
-        .get(cards::POST_SCHEDULED_FOR_KEY)
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| "This card has no scheduled time for a Postiz status lookup".to_string())?;
+    let stored_id = card.metadata_json[cards::POST_PUBLISHER_POST_ID_KEY].as_str();
+    let submission = &card.metadata_json["publisherSubmission"];
+    let linking = stored_id.is_none();
+    let post_id = match (stored_id, match_post_id.map(str::trim)) {
+        (Some(id), None) => id,
+        (None, Some(id))
+            if !id.is_empty()
+                && id.len() <= 256
+                && card.metadata_json[cards::POST_STATUS_KEY] == "publish_unconfirmed"
+                && submission.is_object() =>
+        {
+            id
+        }
+        _ => return Err("Enter the Postiz post ID for this unconfirmed delivery.".into()),
+    };
+    let scheduled_for = submission["date"]
+        .as_str()
+        .or_else(|| card.metadata_json[cards::POST_SCHEDULED_FOR_KEY].as_str())
+        .ok_or_else(|| "This post has no scheduled time for a receipt lookup.".to_string())?;
     let scheduled_for = chrono::DateTime::parse_from_rfc3339(scheduled_for)
         .map_err(|_| {
             "This card's scheduled time is invalid; edit it before refreshing".to_string()
@@ -434,6 +403,12 @@ pub async fn refresh_publish_receipt(
         })?;
         // Postiz lists by publishDate. Keep the request bounded to the stored
         // schedule day plus one day on each side (timezone/provider rounding).
+        if submission["baseUrl"]
+            .as_str()
+            .is_some_and(|url| url != client.base_url)
+        {
+            return Err("Reconnect the Postiz server that received this post.".to_string());
+        }
         let start = (scheduled_for - chrono::Duration::days(1)).to_rfc3339();
         let end = (scheduled_for + chrono::Duration::days(2)).to_rfc3339();
         let posts = client.list_posts(&start, &end).await?;
@@ -443,6 +418,14 @@ pub async fn refresh_publish_receipt(
 
     let patch = match result {
         Ok(Some(remote)) => {
+            if linking && !(remote.integration_id.is_some()
+                && remote.integration_id.as_deref() == submission["account"].as_str()
+                && remote.content.as_ref().is_some_and(|value| {
+                    submission["contentHash"].as_str() == Some(&publisher::content_hash(value))
+                }))
+            {
+                return Err("That receipt belongs to a different account or post. Check the ID in Postiz.".into());
+            }
             let normalized = remote.state.to_ascii_uppercase();
             let mut patch = serde_json::json!({
                 "publisherState": remote.state,
@@ -452,6 +435,12 @@ pub async fn refresh_publish_receipt(
                 "publisherLastCheckedAt": checked_at,
                 "publisherRefreshError": serde_json::Value::Null,
             });
+            if linking {
+                patch[cards::POST_PUBLISHER_POST_ID_KEY] = serde_json::json!(remote.id);
+                patch[cards::POST_PUBLISHER_INTEGRATION_KEY] = submission["account"].clone();
+                patch[cards::POST_STATUS_KEY] = serde_json::json!("scheduled");
+                patch[cards::POST_LAST_PUBLISH_ERROR_KEY] = serde_json::Value::Null;
+            }
             // Keep the calendar's schedule state in sync only for definitive
             // provider outcomes. ERROR remains a receipt state: the retry
             // action would create a second Postiz post, so don't expose it as
@@ -469,6 +458,8 @@ pub async fn refresh_publish_receipt(
             }
             patch
         }
+        Ok(None) if linking => return Err("Postiz did not list that ID around the send date. Check the ID and try the lookup again.".into()),
+        Err(error) if linking => return Err(error),
         Ok(None) => serde_json::json!({
             "publisherState": "not_found",
             "publisherError": serde_json::Value::Null,
@@ -480,9 +471,13 @@ pub async fn refresh_publish_receipt(
             "publisherRefreshError": error,
         }),
     };
-    let updated = cards::merge_card_metadata(pool, card_id, patch, true)
-        .await?
-        .ok_or_else(|| "card vanished during Postiz receipt refresh".to_string())?;
+    let updated = if linking {
+        cards::finish_social_publish(pool, card_id, patch).await?
+    } else {
+        cards::merge_card_metadata(pool, card_id, patch, true)
+            .await?
+            .ok_or_else(|| "Post no longer exists.".to_string())?
+    };
     events::emit(events::project_changed(project_id, "grow_media"));
     Ok(updated)
 }
@@ -499,31 +494,23 @@ fn local_status_for_postiz_state(state: &str) -> Option<&'static str> {
     }
 }
 
-/// Hand the post to the publisher and write the result onto the card either
-/// way — shared by [`approve_post`] and [`retry_publish`], the two states a
-/// publish attempt may legally start from.
-///
-/// A failure here used to `?`-propagate straight out of the request handler
-/// (both callers used to `.await?` this call directly), so the card was left
-/// silently on `draft` with no record an attempt was ever made — Calendar's
-/// "Needs attention" filter had no publish-failure status to catch it
-/// (2026-09-25 finding). This follows the same convention `set_drain` already
-/// uses for first-party analytics: a failed attempt is reported as a normal,
-/// honest result — `publish_failed` plus the error and when it happened —
-/// never an opaque error that leaves the card's real state a mystery.
+/// A crash or lost response leaves the reservation on disk. No subsequent
+/// click or daemon restart can send this card to the provider again.
 async fn attempt_publish(
     pool: &Pool<Sqlite>,
-    project: &Project,
-    card: &Card,
-    card_id: &str,
     project_id: &str,
+    card_id: &str,
+    expected: &str,
 ) -> Result<Card, String> {
-    let attempted_at = chrono::Utc::now().to_rfc3339();
-    let result = publisher::submit_approved(pool, project, card).await;
-    let patch = publish_attempt_patch(&result, &attempted_at);
-    let updated = cards::merge_card_metadata(pool, card_id, patch, true)
+    let project = projects::get_project(pool, project_id)
         .await?
-        .ok_or_else(|| "card vanished during publish attempt".to_string())?;
+        .ok_or_else(|| "project not found".to_string())?;
+    let attempted_at = chrono::Utc::now().to_rfc3339();
+    let card =
+        cards::claim_social_publish(pool, project_id, card_id, expected, &attempted_at).await?;
+    let result = publisher::submit_approved(pool, &project, &card).await;
+    let patch = publish_attempt_patch(&result, &attempted_at);
+    let updated = cards::finish_social_publish(pool, card_id, patch).await?;
     events::emit(events::project_changed(project_id, "grow_media"));
     Ok(updated)
 }
@@ -534,7 +521,7 @@ async fn attempt_publish(
 /// `scheduled` status); failure records the error and when it happened, and
 /// leaves the publisher-id fields untouched (there is nothing new to record).
 fn publish_attempt_patch(
-    result: &Result<Option<publisher::PublishIds>, String>,
+    result: &Result<Option<publisher::PublishIds>, publisher::PublishError>,
     attempted_at: &str,
 ) -> serde_json::Value {
     match result {
@@ -557,8 +544,15 @@ fn publish_attempt_patch(
             }
             patch
         }
-        Err(e) => serde_json::json!({
+        Err(publisher::PublishError::Unconfirmed(e)) => serde_json::json!({
+            cards::POST_STATUS_KEY: "publish_unconfirmed",
+            cards::POST_RETRY_SAFE_KEY: false,
+            cards::POST_LAST_PUBLISH_ERROR_KEY: e,
+            cards::POST_LAST_PUBLISH_ATTEMPT_AT_KEY: attempted_at,
+        }),
+        Err(publisher::PublishError::BeforeSubmission(e)) => serde_json::json!({
             cards::POST_STATUS_KEY: "publish_failed",
+            cards::POST_RETRY_SAFE_KEY: true,
             cards::POST_LAST_PUBLISH_ERROR_KEY: e,
             cards::POST_LAST_PUBLISH_ATTEMPT_AT_KEY: attempted_at,
         }),
@@ -930,14 +924,13 @@ mod tests {
     #[test]
     fn publish_attempt_patch_failure_records_the_error_and_when_it_happened() {
         let patch = publish_attempt_patch(
-            &Err("Postiz returned HTTP 500".to_string()),
+            &Err(publisher::PublishError::BeforeSubmission(
+                "Upload failed".into(),
+            )),
             "2026-09-26T00:00:00Z",
         );
         assert_eq!(patch[cards::POST_STATUS_KEY], "publish_failed");
-        assert_eq!(
-            patch[cards::POST_LAST_PUBLISH_ERROR_KEY],
-            "Postiz returned HTTP 500"
-        );
+        assert_eq!(patch[cards::POST_LAST_PUBLISH_ERROR_KEY], "Upload failed");
         assert_eq!(
             patch[cards::POST_LAST_PUBLISH_ATTEMPT_AT_KEY],
             "2026-09-26T00:00:00Z"
@@ -991,7 +984,7 @@ mod tests {
             .await
             .unwrap_err();
         assert!(
-            err.contains("publish failed") && err.contains("draft"),
+            err.contains("publish_failed") && err.contains("draft"),
             "unexpected: {err}"
         );
     }
@@ -1015,7 +1008,8 @@ mod tests {
                 "postStatus": "publish_failed",
                 "mediaStatus": "ready",
                 "scheduledFor": "2026-08-21T15:00:00Z",
-                "lastPublishError": "Postiz returned HTTP 500",
+                "lastPublishError": "Upload failed",
+                "publishRetrySafe": true,
                 "lastPublishAttemptAt": "2026-08-21T14:00:00Z",
             }),
         )

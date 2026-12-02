@@ -3,7 +3,7 @@
 
 import { isSafeHttpUrl } from '../../lib/url';
 
-export type PostStatus = 'draft' | 'scheduled' | 'posted' | 'publish_failed';
+export type PostStatus = 'draft' | 'scheduled' | 'posted' | 'publish_failed' | 'publish_unconfirmed';
 export type MediaStatus = 'queued' | 'generating' | 'ready' | 'failed';
 
 export interface SocialCard {
@@ -14,7 +14,7 @@ export interface SocialCard {
   metadataJson?: Record<string, unknown> | null;
 }
 
-const STATUSES: PostStatus[] = ['draft', 'scheduled', 'posted', 'publish_failed'];
+const STATUSES: PostStatus[] = ['draft', 'scheduled', 'posted', 'publish_failed', 'publish_unconfirmed'];
 const MEDIA_STATUSES: MediaStatus[] = ['queued', 'generating', 'ready', 'failed'];
 
 export interface PostMedia {
@@ -67,7 +67,7 @@ export function readPostMeta(card: SocialCard): {
   const publisherLastCheckedAt = rawCheckedAt && !Number.isNaN(Date.parse(rawCheckedAt)) ? rawCheckedAt : null;
   return {
     scheduledFor,
-    status,
+    status: status === 'publish_failed' && meta?.publishRetrySafe !== true ? 'publish_unconfirmed' : status,
     lastPublishError,
     lastPublishAttemptAt,
     publisherPostId: stringMeta('publisherPostId'),
@@ -208,7 +208,7 @@ export const QUEUE_FILTERS: { id: QueueFilter; label: string }[] = [
 export function needsAttention(card: SocialCard): boolean {
   const post = readPostMeta(card);
   return readMediaMeta(card).mediaStatus === 'failed'
-    || post.status === 'publish_failed'
+    || post.status === 'publish_failed' || post.status === 'publish_unconfirmed'
     || post.publisherState?.toUpperCase() === 'ERROR'
     || post.publisherState === 'not_found'
     || post.publisherRefreshError !== null;
@@ -222,7 +222,7 @@ export function queueBucket(card: SocialCard): Exclude<QueueFilter, 'all'> {
   // `publish_failed` always trips `needsAttention` above; this branch is for
   // TypeScript's exhaustiveness only (it cannot see across the two calls) —
   // `queueBucket` itself has no `publish_failed` bucket, `attention` is it.
-  return status === 'publish_failed' ? 'attention' : status;
+  return status === 'publish_failed' || status === 'publish_unconfirmed' ? 'attention' : status;
 }
 
 export function queueCounts(posts: SocialCard[]): Record<Exclude<QueueFilter, 'all'>, number> {

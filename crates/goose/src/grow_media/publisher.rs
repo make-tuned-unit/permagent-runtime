@@ -7,6 +7,7 @@
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
+use sha2::{Digest, Sha256};
 use sqlx::{Pool, Sqlite};
 
 use super::postiz::{
@@ -338,13 +339,24 @@ async fn bind_integration(
     Ok(Some(binding))
 }
 
+pub(super) enum PublishError {
+    BeforeSubmission(String),
+    Unconfirmed(String),
+}
+
+impl From<String> for PublishError {
+    fn from(error: String) -> Self {
+        Self::BeforeSubmission(error)
+    }
+}
+
 /// When Postiz is configured, upload media and schedule on this project's
 /// connected account. When it is not, Approve stays calendar-only.
-pub async fn submit_approved(
+pub(super) async fn submit_approved(
     pool: &Pool<Sqlite>,
     project: &Project,
     card: &Card,
-) -> Result<Option<PublishIds>, String> {
+) -> Result<Option<PublishIds>, PublishError> {
     if !api_key_configured() {
         return Ok(None);
     }
@@ -368,23 +380,42 @@ pub async fn submit_approved(
         )
     })?;
     let client = client()?;
-    let images = upload_card_media(&client, &project.id, card).await?;
+    let images = upload_card_media(pool, &client, &project.id, card).await?;
     let when = card
         .metadata_json
         .get(cards::POST_SCHEDULED_FOR_KEY)
         .and_then(|v| v.as_str())
-        .ok_or("Cannot schedule a post with no scheduledFor instant.")?;
+        .ok_or_else(|| "This post needs a scheduled time.".to_string())?;
     let format = card
         .metadata_json
         .get(cards::POST_FORMAT_KEY)
         .and_then(|v| v.as_str())
         .unwrap_or("text");
     let body = schedule_body(card, &binding, &images, when, format);
-    let created = client.create_post(&body).await?;
+    // Save the exact account, content and send time before an external create can occur.
+    // A lost response can then be reconciled by a read-only provider lookup.
+    let submission = serde_json::json!({
+        "baseUrl": client.base_url, "account": binding.integration_id,
+        "contentHash": content_hash(body["posts"][0]["value"][0]["content"].as_str().expect("schedule body content")),
+        "date": if body["type"] == "now" { Utc::now().to_rfc3339() } else { when.to_owned() }
+    });
+    cards::merge_card_metadata(
+        pool,
+        &card.id,
+        serde_json::json!({"publisherSubmission": submission}),
+        true,
+    )
+    .await?
+    .ok_or_else(|| "Post no longer exists.".to_string())?;
+    let created = client
+        .create_post(&body)
+        .await
+        .map_err(PublishError::Unconfirmed)?;
     let first = created
         .into_iter()
         .next()
-        .ok_or_else(|| "Postiz accepted the post but returned no id".to_string())?;
+        .filter(|post| !post.post_id.trim().is_empty())
+        .ok_or_else(|| PublishError::Unconfirmed("Postiz returned no post ID.".into()))?;
     Ok(Some(PublishIds {
         post_id: first.post_id,
         integration_id: if first.integration.is_empty() {
@@ -396,6 +427,7 @@ pub async fn submit_approved(
 }
 
 async fn upload_card_media(
+    pool: &Pool<Sqlite>,
     client: &PostizClient,
     project_id: &str,
     card: &Card,
@@ -410,6 +442,51 @@ async fn upload_card_media(
                 .collect()
         })
         .unwrap_or_default();
+    if files.is_empty() {
+        if let Some(attachment) = card.metadata_json.get("attachment") {
+            let id = attachment["inbox_file_id"]
+                .as_str()
+                .ok_or_else(|| "Select the original attachment from Downloads.".to_owned())?;
+            let file = crate::inbox::get_inbox_file(pool, id)
+                .await?
+                .filter(|row| {
+                    row.status != "deleted" && row.project_id.as_deref() == Some(project_id)
+                })
+                .ok_or_else(|| {
+                    "The attached file is unavailable for this project. Check Downloads.".to_owned()
+                })?;
+            let root = crate::config::paths::Paths::inbox_dir()
+                .canonicalize()
+                .map_err(|e| e.to_string())?;
+            let path = root
+                .join(file.disk_path)
+                .canonicalize()
+                .map_err(|_| "The attached file is missing from Downloads.".to_owned())?;
+            if !path.starts_with(&root)
+                || !path.is_file()
+                || path.metadata().map_err(|e| e.to_string())?.len() > 50 * 1024 * 1024
+            {
+                return Err("Select a file under 50 MB from Downloads.".into());
+            }
+            let extension = path
+                .extension()
+                .and_then(|v| v.to_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if !matches!(
+                extension.as_str(),
+                "png" | "jpg" | "jpeg" | "gif" | "webp" | "mp4"
+            ) {
+                return Err(
+                    "Choose a PNG, JPEG, GIF, WebP or MP4 attachment for this post.".into(),
+                );
+            }
+            let upload = client.upload(&path).await?;
+            return Ok(vec![
+                serde_json::json!({"id": upload.id, "path": upload.path}),
+            ]);
+        }
+    }
     let format = card
         .metadata_json
         .get(cards::POST_FORMAT_KEY)
@@ -426,7 +503,7 @@ async fn upload_card_media(
     for name in files {
         let path = match resolve_media_file(project_id, &card.id, &name) {
             Ok(p) if p.is_file() => p,
-            _ => continue,
+            _ => return Err(format!("The media file {name} is missing. Restore the generated asset before retrying this post.")),
         };
         let uploaded = client.upload(&path).await?;
         images.push(serde_json::json!({
@@ -464,6 +541,10 @@ fn schedule_body(
             "settings": settings,
         }],
     })
+}
+
+pub(super) fn content_hash(content: &str) -> String {
+    hex::encode(Sha256::digest(content.as_bytes()))
 }
 
 fn post_content(title: &str, description: Option<&str>) -> String {

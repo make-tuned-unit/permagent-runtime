@@ -291,7 +291,7 @@ describe('Grow calendar lens', () => {
       title: 'Ready draft',
       description: 'hi',
       metadataJson: {
-        postStatus: 'draft',
+        postStatus: 'draft', channel: 'ig',
         scheduledFor: '2026-08-18T12:00:00.000Z',
         mediaStatus: 'ready',
         media: [{ kind: 'still', file: 'still.png' }],
@@ -299,6 +299,7 @@ describe('Grow calendar lens', () => {
     };
     apiFetchMock.mockImplementation(((url: string, init?: RequestInit) => {
       if (url === '/api/projects') return Promise.resolve([project('p1', 'First')]);
+      if (url === '/api/projects/p1/publisher') return Promise.resolve({configured: true, channels: {ig: {integrationId: 'fixture'}}});
       if (url === '/api/grow/higgsfield') return Promise.resolve({ configured: false });
       if (url.includes('/cards?card_type=social_post')) return Promise.resolve([card]);
       if (url === '/api/projects/p1/cards/post-2/approve' && init?.method === 'POST') {
@@ -328,6 +329,7 @@ describe('Grow calendar lens', () => {
     };
     apiFetchMock.mockImplementation(((url: string, init?: RequestInit) => {
       if (url === '/api/projects') return Promise.resolve([project('p1', 'First')]);
+      if (url === '/api/projects/p1/publisher') return Promise.resolve({configured: true, channels: {ig: {integrationId: 'fixture'}}});
       if (url.includes('/cards?card_type=social_post')) return Promise.resolve([card]);
       if (url === '/api/projects/p1/cards/post-approve-fail/approve' && init?.method === 'POST') {
         return Promise.reject(new Error('publisher fixture unavailable'));
@@ -363,6 +365,7 @@ describe('Grow calendar lens', () => {
     let listed = draft;
     apiFetchMock.mockImplementation(((url: string, init?: RequestInit) => {
       if (url === '/api/projects') return Promise.resolve([project('p1', 'First')]);
+      if (url === '/api/projects/p1/publisher') return Promise.resolve({configured: true, channels: {ig: {integrationId: 'fixture'}}});
       if (url.includes('/cards?card_type=social_post')) return Promise.resolve([listed]);
       if (url === '/api/projects/p1/cards/post-approve-rejected/approve' && init?.method === 'POST') {
         listed = failed;
@@ -393,12 +396,12 @@ describe('Grow calendar lens', () => {
         mediaStatus: 'ready', media: [{ kind: 'still', file: 'still.png' }],
       },
     });
-    const run = async (channels: Record<string, unknown>) => {
+    const run = async (channels: Record<string, unknown>, configured = true) => {
       apiFetchMock.mockImplementation(((url: string) => {
         if (url === '/api/projects') return Promise.resolve([project('p1', 'First')]);
         if (url.includes('/cards?card_type=social_post')) return Promise.resolve([igCard('post-ig')]);
         if (url === '/api/projects/p1/publisher') {
-          return Promise.resolve({ configured: true, channels, pending: null });
+          return Promise.resolve({ configured, channels, pending: null });
         }
         return Promise.resolve(growExtras(url) ?? []);
       }) as typeof apiFetch);
@@ -408,9 +411,13 @@ describe('Grow calendar lens', () => {
     };
 
     await run({});
-    const labels = Array.from(container.querySelectorAll('button')).map((b) => b.textContent);
-    expect(labels).toContain("Approve (won't publish)");
-    expect(container.querySelector('[role="note"]')?.textContent).toContain("Instagram isn't connected");
+    expect(Array.from(container.querySelectorAll('button')).find(b => b.textContent === 'Approve')?.disabled).toBe(true);
+    expect(container.querySelector('[role="note"]')?.textContent).toContain('Connect Instagram');
+    act(() => root.unmount());
+    root = createRoot(container);
+    await run({}, false);
+    expect(Array.from(container.querySelectorAll('button')).find(b => b.textContent === 'Schedule on calendar')?.disabled).toBe(false);
+    expect(container.querySelector('[role="note"]')?.textContent).toContain('Postiz is disconnected');
 
     act(() => root.unmount());
     root = createRoot(container);
@@ -559,11 +566,11 @@ describe('Grow calendar lens', () => {
       title: 'Publish me',
       description: 'body copy',
       metadataJson: {
-        postStatus: 'publish_failed',
+        postStatus: 'publish_failed', publishRetrySafe: true,
         scheduledFor: '2026-08-18T12:00:00.000Z',
         mediaStatus: 'ready',
         media: [{ kind: 'still', file: 'still.png' }],
-        lastPublishError: 'Postiz returned HTTP 500',
+        lastPublishError: 'Media upload failed',
         lastPublishAttemptAt: '2026-08-18T11:00:00.000Z',
       },
     };
@@ -593,7 +600,7 @@ describe('Grow calendar lens', () => {
     // shared vocabulary, the error text is the specific reason underneath.
     const alert = container.querySelector('[data-testid="publish-error"]');
     expect(alert).toBeTruthy();
-    expect(alert!.textContent).toContain('Postiz returned HTTP 500');
+    expect(alert!.textContent).toContain('Media upload failed');
 
     const retry = Array.from(container.querySelectorAll('button')).find((b) => b.textContent === 'Retry publish')!;
     await act(async () => { retry.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
@@ -611,9 +618,9 @@ describe('Grow calendar lens', () => {
     const card = {
       id: 'post-retry-fail', title: 'Retry fixture', description: 'fixture body',
       metadataJson: {
-        postStatus: 'publish_failed', scheduledFor: '2026-08-18T12:00:00.000Z',
+        postStatus: 'publish_failed', publishRetrySafe: true, scheduledFor: '2026-08-18T12:00:00.000Z',
         mediaStatus: 'ready', media: [{ kind: 'still', file: 'still.png' }],
-        lastPublishError: 'Postiz returned HTTP 500',
+        lastPublishError: 'Media upload failed',
       },
     };
     apiFetchMock.mockImplementation(((url: string, init?: RequestInit) => {
@@ -633,6 +640,20 @@ describe('Grow calendar lens', () => {
 
     expect(container.querySelector('[data-testid="post-action-error"]')?.textContent)
       .toContain("Couldn't retry publishing: publisher fixture offline");
+  });
+
+  it.each(['publish_unconfirmed', 'publish_failed'])('keeps a %s attempt without proof of rejection out of the retry path', async (postStatus) => {
+    const card = { id: 'unknown', title: 'Unconfirmed delivery', description: '', metadataJson: { postStatus, mediaStatus: 'ready' } };
+    apiFetchMock.mockImplementation(((url: string) => {
+      if (url === '/api/projects') return Promise.resolve([project('p1', 'First')]);
+      if (url.includes('/cards?card_type=social_post')) return Promise.resolve([card]);
+      return Promise.resolve(growExtras(url) ?? []);
+    }) as typeof apiFetch);
+    await renderGrow();
+    await openCalendar();
+    expect(container.querySelector('[data-testid="publish-unconfirmed"]')?.textContent).toContain('Check this post in Postiz');
+    expect(container.textContent).not.toContain('Retry publish');
+    expect(container.querySelector('[aria-label="Post status"]')).toBeNull();
   });
 
   it('shows the durable Postiz acceptance receipt and refreshes delivery state on demand', async () => {

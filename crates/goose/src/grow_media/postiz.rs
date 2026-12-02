@@ -47,6 +47,8 @@ pub struct CreatedPost {
 pub struct ListedPost {
     pub id: String,
     pub state: String,
+    pub integration_id: Option<String>,
+    pub content: Option<String>,
     pub error: Option<String>,
     pub publish_date: Option<String>,
     pub release_url: Option<String>,
@@ -106,6 +108,7 @@ impl PostizClient {
 
     pub fn new(base_url: String, api_key: String) -> Self {
         let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(120))
             .build()
             .expect("reqwest client");
@@ -332,6 +335,11 @@ impl PostizClient {
                     .to_string();
                 Some(ListedPost {
                     id,
+                    integration_id: v
+                        .pointer("/integration/id")
+                        .and_then(|x| x.as_str())
+                        .map(str::to_owned),
+                    content: v.get("content").and_then(|x| x.as_str()).map(str::to_owned),
                     state: v
                         .get("state")
                         .and_then(|x| x.as_str())

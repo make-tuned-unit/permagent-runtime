@@ -941,24 +941,16 @@ pub const DUE_DISMISSED_KEY: &str = "dueDismissedAt";
 /// key, so the ordinary `update_card` path may write it.
 pub const POST_SCHEDULED_FOR_KEY: &str = "scheduledFor";
 
-/// Metadata key holding a `social_post`'s lifecycle status:
-/// `"draft"` | `"scheduled"` | `"posted"` | `"publish_failed"`.
-///
-/// `publish_failed` is the state a `draft` (or another `publish_failed`
-/// retry) lands in when the publisher call itself errors — Postiz down, the
-/// channel disconnected, a bad upload. Before this status existed the failure
-/// had nowhere to go: `approve_post` `?`-propagated the error straight out of
-/// the request handler and the card was left silently on `draft`, so
-/// Calendar's "Needs attention" filter (which only knew about failed media
-/// generation) never caught it (2026-09-25 finding).
-///
-/// Same rationale as [`POST_SCHEDULED_FOR_KEY`]: metadata rather than a column
-/// so the field can land without a migration and be withdrawn cheaply. Not a
-/// protected goal key — ordinary `update_card` may write it.
+/// Calendar lifecycle. An unconfirmed submission must be checked in Postiz.
 pub const POST_STATUS_KEY: &str = "postStatus";
-
-/// Accepted `postStatus` values for [`POST_STATUS_KEY`].
-const POST_STATUSES: &[&str] = &["draft", "scheduled", "posted", "publish_failed"];
+pub const POST_RETRY_SAFE_KEY: &str = "publishRetrySafe";
+const POST_STATUSES: &[&str] = &[
+    "draft",
+    "scheduled",
+    "posted",
+    "publish_failed",
+    "publish_unconfirmed",
+];
 
 /// `social_post` format: `"text"` | `"carousel"` | `"reel"` | `"compose"`.
 pub const POST_FORMAT_KEY: &str = "format";
@@ -1003,6 +995,16 @@ pub const SOCIAL_POST_MEDIA_KEYS: &[&str] = &[
     POST_MEDIA_FEEDBACK_KEY,
     POST_PUBLISHER_POST_ID_KEY,
     POST_PUBLISHER_INTEGRATION_KEY,
+    POST_LAST_PUBLISH_ERROR_KEY,
+    POST_LAST_PUBLISH_ATTEMPT_AT_KEY,
+    POST_RETRY_SAFE_KEY,
+    "publisherSubmission",
+    "publisherState",
+    "publisherError",
+    "publisherPublishDate",
+    "publisherReleaseUrl",
+    "publisherLastCheckedAt",
+    "publisherRefreshError",
 ];
 
 const POST_FORMATS: &[&str] = &["text", "carousel", "reel", "compose"];
@@ -1015,10 +1017,25 @@ pub fn preserve_media_keys(
     existing: &serde_json::Value,
     mut incoming: serde_json::Value,
 ) -> serde_json::Value {
-    let Some(obj) = incoming.as_object_mut() else {
-        return incoming;
-    };
-    for key in SOCIAL_POST_MEDIA_KEYS {
+    if !incoming.is_object() {
+        incoming = serde_json::json!({});
+    }
+    let obj = incoming.as_object_mut().expect("initialized object");
+    let bound = existing[POST_PUBLISHER_POST_ID_KEY].is_string()
+        || matches!(
+            existing[POST_STATUS_KEY].as_str(),
+            Some("publish_unconfirmed" | "publish_failed")
+        );
+    let locked_fields = [
+        POST_STATUS_KEY,
+        POST_SCHEDULED_FOR_KEY,
+        POST_CHANNEL_KEY,
+        POST_FORMAT_KEY,
+    ];
+    for key in SOCIAL_POST_MEDIA_KEYS
+        .iter()
+        .chain(locked_fields.iter().filter(|_| bound))
+    {
         match existing.get(*key) {
             Some(v) => {
                 obj.insert((*key).to_string(), v.clone());
@@ -1040,34 +1057,76 @@ pub async fn merge_card_metadata(
     patch: serde_json::Value,
     replace_media_keys: bool,
 ) -> Result<Option<Card>, String> {
-    let Some(existing) = get_card(pool, card_id).await? else {
-        return Ok(None);
-    };
-    let mut map = existing
-        .metadata_json
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
-    if let Some(patch_obj) = patch.as_object() {
-        for (k, v) in patch_obj {
-            if !replace_media_keys
-                && existing.card_type == "social_post"
-                && SOCIAL_POST_MEDIA_KEYS.contains(&k.as_str())
-            {
-                continue;
-            }
-            map.insert(k.clone(), v.clone());
-        }
-    }
-    update_card(
+    update_card_with_metadata(
         pool,
         card_id,
         UpdateCard {
-            metadata_json: Some(serde_json::Value::Object(map)),
+            metadata_json: Some(patch),
             ..Default::default()
+        },
+        MetadataWrite::Merge {
+            server_media: replace_media_keys,
         },
     )
     .await
+}
+
+enum MetadataWrite<'a> {
+    Replace,
+    Merge {
+        server_media: bool,
+    },
+    FinishPublish,
+    ClaimPublish {
+        project_id: &'a str,
+        expected: &'a str,
+    },
+}
+
+/// A receipt linked by the operator wins over a late response from the submitter.
+pub(crate) async fn finish_social_publish(
+    pool: &Pool<Sqlite>,
+    card_id: &str,
+    patch: serde_json::Value,
+) -> Result<Card, String> {
+    update_card_with_metadata(
+        pool,
+        card_id,
+        UpdateCard {
+            metadata_json: Some(patch),
+            ..Default::default()
+        },
+        MetadataWrite::FinishPublish,
+    )
+    .await?
+    .ok_or_else(|| "Post no longer exists.".to_string())
+}
+
+/// Commit the reservation and return exactly the contents approved under the writer lock.
+pub(crate) async fn claim_social_publish(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+    card_id: &str,
+    expected: &str,
+    attempted_at: &str,
+) -> Result<Card, String> {
+    update_card_with_metadata(
+        pool,
+        card_id,
+        UpdateCard {
+            metadata_json: Some(serde_json::json!({
+                POST_STATUS_KEY: "publish_unconfirmed", POST_RETRY_SAFE_KEY: false,
+                POST_LAST_PUBLISH_ERROR_KEY: null, POST_LAST_PUBLISH_ATTEMPT_AT_KEY: attempted_at,
+            })),
+            ..Default::default()
+        },
+        MetadataWrite::ClaimPublish {
+            project_id,
+            expected,
+        },
+    )
+    .await?
+    .ok_or_else(|| format!("Card '{card_id}' not found"))
 }
 
 pub fn validate_social_format(format: &str) -> Result<(), String> {
@@ -1806,6 +1865,15 @@ pub async fn update_card(
     card_id: &str,
     input: UpdateCard,
 ) -> Result<Option<Card>, String> {
+    update_card_with_metadata(pool, card_id, input, MetadataWrite::Replace).await
+}
+
+async fn update_card_with_metadata(
+    pool: &Pool<Sqlite>,
+    card_id: &str,
+    input: UpdateCard,
+    mode: MetadataWrite<'_>,
+) -> Result<Option<Card>, String> {
     // Validate current protected state and apply every field under one
     // writer lock. A stale snapshot must not roll back a goal transition,
     // budget counter, or trusted verifier receipt.
@@ -1880,10 +1948,58 @@ pub async fn update_card(
     }
     if let Some(ref meta) = input.metadata_json {
         let card = existing.as_ref().unwrap();
-        if card.card_type == "goal" {
-            check_protected_metadata(&card.metadata_json, meta)?;
+        let mut metadata = match mode {
+            MetadataWrite::Replace => meta.clone(),
+            _ => {
+                let mut map = card.metadata_json.as_object().cloned().unwrap_or_default();
+                if let Some(fields) = meta.as_object() {
+                    map.extend(fields.clone());
+                }
+                serde_json::Value::Object(map)
+            }
+        };
+        match mode {
+            MetadataWrite::ClaimPublish {
+                project_id,
+                expected,
+            } => {
+                if card.project_id != project_id
+                    || card.card_type != "social_post"
+                    || card.archived_at.is_some()
+                {
+                    return Err("This project has no active social post with that ID.".into());
+                }
+                let state = card.metadata_json[POST_STATUS_KEY]
+                    .as_str()
+                    .unwrap_or("draft");
+                if state != expected || card.metadata_json[POST_PUBLISHER_POST_ID_KEY].is_string() {
+                    return Err(format!("This action requires {expected}; the post is {state}. Reload the calendar."));
+                }
+                if state == "publish_failed" && card.metadata_json[POST_RETRY_SAFE_KEY] != true {
+                    return Err("Check the scheduled and published posts in Postiz. This earlier attempt has no confirmed outcome.".into());
+                }
+                assert_ready_to_schedule(&card.metadata_json)?;
+            }
+            MetadataWrite::FinishPublish => {
+                if card.card_type != "social_post"
+                    || card.metadata_json[POST_STATUS_KEY] != "publish_unconfirmed"
+                {
+                    return Err(
+                        "The delivery record has changed. Reload the calendar to see its receipt."
+                            .into(),
+                    );
+                }
+            }
+            MetadataWrite::Merge { server_media: true } if card.card_type == "social_post" => {}
+            _ if card.card_type == "social_post" => {
+                metadata = preserve_media_keys(&card.metadata_json, metadata);
+            }
+            _ if card.card_type == "goal" => {
+                check_protected_metadata(&card.metadata_json, &metadata)?
+            }
+            _ => {}
         }
-        let meta_str = serde_json::to_string(meta).map_err(|e| e.to_string())?;
+        let meta_str = serde_json::to_string(&metadata).map_err(|e| e.to_string())?;
         sqlx::query("UPDATE cards SET metadata_json = ? WHERE id = ?")
             .bind(&meta_str)
             .bind(card_id)

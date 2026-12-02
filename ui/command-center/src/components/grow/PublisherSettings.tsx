@@ -45,8 +45,10 @@ export const NETWORKS: { id: string; label: string }[] = [
  * data changes (a connect finishes in ProjectChannels, then the calendar
  * reloads).
  */
-export function useConnectedChannels(projectId: string, refreshKey?: unknown): Set<string> | null {
-  const [connected, setConnected] = useState<Set<string> | null>(null);
+export interface ProjectPublisherConnection { configured: boolean; channels: Set<string> }
+
+export function useProjectPublisher(projectId: string, refreshKey?: unknown): ProjectPublisherConnection | null {
+  const [connected, setConnected] = useState<ProjectPublisherConnection | null>(null);
   useEffect(() => {
     let live = true;
     setConnected(null);
@@ -56,12 +58,16 @@ export function useConnectedChannels(projectId: string, refreshKey?: unknown): S
         const ids = Object.entries(s.channels ?? {})
           .filter(([, binding]) => s.configured && !!binding?.integrationId)
           .map(([id]) => id);
-        setConnected(new Set(ids));
+        setConnected({ configured: s.configured, channels: new Set(ids) });
       })
       .catch(() => { if (live) setConnected(null); });
     return () => { live = false; };
   }, [projectId, refreshKey]);
   return connected;
+}
+
+export function useConnectedChannels(projectId: string): Set<string> | null {
+  return useProjectPublisher(projectId)?.channels ?? null;
 }
 
 export function PostizConnect({ colors }: { colors: ThemeColors }) {

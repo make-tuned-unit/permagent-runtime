@@ -960,7 +960,7 @@ async fn set_due_dismissed_handler(
 async fn approve_social_post_handler(
     State(state): State<Arc<AppState>>,
     Path((project_id, card_id)): Path<(String, String)>,
-) -> Result<Json<CardResponse>, (StatusCode, String)> {
+) -> Result<Json<CardResponse>, crate::routes::errors::ErrorResponse> {
     let pool = state
         .session_manager()
         .pool_clone()
@@ -982,7 +982,7 @@ async fn approve_social_post_handler(
 async fn retry_publish_handler(
     State(state): State<Arc<AppState>>,
     Path((project_id, card_id)): Path<(String, String)>,
-) -> Result<Json<CardResponse>, (StatusCode, String)> {
+) -> Result<Json<CardResponse>, crate::routes::errors::ErrorResponse> {
     let pool = state
         .session_manager()
         .pool_clone()
@@ -1000,10 +1000,17 @@ async fn retry_publish_handler(
 
 /// Read Postiz's current delivery receipt for an already submitted card.
 /// This endpoint is read-only against Postiz and never re-submits the post.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReceiptLookup {
+    post_id: Option<String>,
+}
+
 async fn refresh_publish_receipt_handler(
     State(state): State<Arc<AppState>>,
     Path((project_id, card_id)): Path<(String, String)>,
-) -> Result<Json<CardResponse>, (StatusCode, String)> {
+    Query(lookup): Query<ReceiptLookup>,
+) -> Result<Json<CardResponse>, crate::routes::errors::ErrorResponse> {
     let pool = state
         .session_manager()
         .pool_clone()
@@ -1013,9 +1020,14 @@ async fn refresh_publish_receipt_handler(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
         .ok_or((StatusCode::NOT_FOUND, "Project not found".to_string()))?;
-    let card = grow_media::refresh_publish_receipt(&pool, &project.id, &card_id)
-        .await
-        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    let card = grow_media::refresh_publish_receipt(
+        &pool,
+        &project.id,
+        &card_id,
+        lookup.post_id.as_deref(),
+    )
+    .await
+    .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
     Ok(Json(CardResponse::from(card)))
 }
 
