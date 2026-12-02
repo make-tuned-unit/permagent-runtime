@@ -8,7 +8,7 @@ import AVFoundation
 
 struct PairingView: View {
     private enum CameraState {
-        case checking, ready, denied, unavailable
+        case idle, checking, ready, denied, unavailable
     }
 
     @EnvironmentObject var session: HubSession
@@ -19,7 +19,8 @@ struct PairingView: View {
     private let onPaired: (() -> Void)?
     @State private var url = ""
     @State private var errorMessage: String?
-    @State private var cameraState: CameraState = .checking
+    @State private var cameraState: CameraState = .idle
+    @State private var scanRequested = false
     @State private var scannerID = UUID()
     @State private var isPairing = false
     /// A link to a different host, waiting for the owner's yes.
@@ -43,18 +44,15 @@ struct PairingView: View {
                 .font(.manrope(22, weight: .heavy))
                 .tracking(3)
                 .foregroundStyle(Brand.ribbon)
-            Text(repairing ? "Pair with your Mac again" : "Pair with your hub")
+            Text(repairing ? "Pair with your Mac again" : "Pair with your Mac")
                 .font(.chatGreeting)
                 .foregroundStyle(ChatSurface.text.opacity(0.9))
                 .multilineTextAlignment(.center)
             VStack(spacing: 6) {
-                Text("On your Mac, open Permagent → Settings → Devices → Pair a device. Copy the link and paste it below, or scan the QR code here.")
+                Text("In Permagent on your Mac, open Settings → Devices → Pair a device, then copy the pairing link.")
                     .foregroundStyle(ChatSurface.muted)
                 if repairing {
                     Text("Your current pairing stays in place until the new one connects.")
-                        .foregroundStyle(ChatSurface.dim)
-                } else {
-                    Text("Connect this iPhone to your tailnet, and enable Tailscale Serve in Settings → Devices on your Mac.")
                         .foregroundStyle(ChatSurface.dim)
                 }
             }
@@ -62,23 +60,15 @@ struct PairingView: View {
             .multilineTextAlignment(.center)
             .padding(.horizontal, 32)
 
-            cameraContent
-
-            HStack(spacing: 12) {
-                Rectangle().fill(ChatSurface.border).frame(height: 1)
-                Text("OR PASTE THE LINK")
-                    .font(.brandLabel).tracking(0.88)
-                    .foregroundStyle(ChatSurface.dim)
-                    .fixedSize()
-                Rectangle().fill(ChatSurface.border).frame(height: 1)
-            }
-            .padding(.horizontal, 32)
-
             // The field, its error text and the button shake together on a
             // failed attempt (rule 3); the red text is the non-motion signal.
             VStack(spacing: 20) {
                 RaisedCard {
-                    TextField("http://your-mac.tailnet.ts.net/ui/#claim=…", text: $url)
+                    TextField("Paste pairing link", text: $url)
+                        .accessibilityLabel("Pairing link")
+                        .keyboardType(.URL)
+                        .submitLabel(.go)
+                        .onSubmit { if !url.isEmpty { Task { await pair(using: url) } } }
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .font(.jetbrainsMono(13))
@@ -95,7 +85,7 @@ struct PairingView: View {
                         .transition(.enterScaleFade)
                 }
                 SparkCTA(
-                    title: isPairing ? "Connecting…" : "Connect with pasted link",
+                    title: isPairing ? "Connecting…" : "Connect to Mac",
                     enabled: !(isPairing || url.trimmingCharacters(in: .whitespaces).isEmpty)
                 ) {
                     Task { await pair(using: url) }
@@ -103,6 +93,16 @@ struct PairingView: View {
                 .padding(.horizontal, 24)
             }
             .shake(trigger: shakeCount)
+            cameraContent
+            DisclosureGroup("Network setup") {
+                Text("Connect this iPhone to the same tailnet as your Mac. In Settings → Devices on the Mac, enable Tailscale Serve.")
+                    .font(.brandCaption)
+                    .foregroundStyle(ChatSurface.muted)
+                    .padding(.top, 6)
+            }
+            .padding(.horizontal, 32)
+            .font(.brandCaption)
+            .tint(ChatSurface.muted)
             Spacer(minLength: 28)
             }
             .frame(maxWidth: .infinity)
@@ -125,7 +125,7 @@ struct PairingView: View {
                 .padding(.top, 8)
             }
         }
-        .task { await prepareCamera() }
+        .task { if AVCaptureDevice.default(for: .video) == nil { cameraState = .unavailable } }
         .alert(
             "Pair with \(pendingSwitch?.change.newHost ?? "this Mac") instead of \(pendingSwitch?.change.currentHost ?? "your current Mac")?",
             isPresented: Binding(get: { pendingSwitch != nil }, set: { if !$0 { pendingSwitch = nil } })
@@ -145,6 +145,15 @@ struct PairingView: View {
     @ViewBuilder
     private var cameraContent: some View {
         switch cameraState {
+        case .idle:
+            Button {
+                scanRequested = true
+                cameraState = .checking
+                Task { await prepareCamera() }
+            } label: {
+                Label("Scan QR code", systemImage: "qrcode.viewfinder")
+            }
+            .buttonStyle(.bordered)
         case .checking:
             ProgressView("Checking camera access…")
                 .foregroundStyle(ChatSurface.muted)
@@ -191,13 +200,12 @@ struct PairingView: View {
         case .denied:
             cameraNotice(
                 icon: "camera.fill",
-                text: "Camera access is off. Open iOS Settings → Permagent → Camera and enable it, or paste the pairing link below."
+                text: "Camera access is off. Open iOS Settings → Permagent → Camera and enable it, or paste the pairing link above."
             )
         case .unavailable:
-            cameraNotice(
-                icon: "camera.slash.fill",
-                text: "No camera is available on this device. Paste the pairing link below instead."
-            )
+            if scanRequested {
+                cameraNotice(icon: "camera.slash.fill", text: "Camera unavailable. Paste the pairing link above.")
+            }
         }
     }
 
