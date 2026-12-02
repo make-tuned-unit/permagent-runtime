@@ -6,6 +6,7 @@ import { useTheme } from '../../styles/useTheme';
 import type { ThemeColors } from '../../styles/tokens';
 import { useDashboard } from '../dashboard/useDashboard';
 import { useCommandCenter } from '../../lib/store';
+import { StateBlock } from '../common/StateBlock';
 import { useBrowserNavigate } from '../../hooks/useBrowserNavigate';
 import { TerminalManager } from '../terminal/TerminalManager';
 import type { TerminalManagerHandle } from '../terminal/TerminalManager';
@@ -80,6 +81,7 @@ function ToggleChip({
 
 export function BuildView() {
   const { colors } = useTheme();
+  const nativePanes = '__TAURI_INTERNALS__' in window;
 
   const { data } = useDashboard();
   const terminalRef = useRef<TerminalManagerHandle>(null);
@@ -96,7 +98,7 @@ export function BuildView() {
   const switchToSession = useCommandCenter(s => s.switchToSession);
   const openChatDock = useCommandCenter(s => s.openChatDock);
   useEffect(() => {
-    if (!pendingTerminalLaunch) return;
+    if (!nativePanes || !pendingTerminalLaunch) return;
     // When the terminal pane is hidden, TerminalManager isn't mounted at all
     // (BuildView renders it only inside `!buildTerminalHidden`) — the ref
     // below is null. Claiming and clearing anyway is how a "Send to Claude"
@@ -127,7 +129,7 @@ export function BuildView() {
       launchId: id,
     });
     setPendingTerminalLaunch(null);
-  }, [pendingTerminalLaunch, setPendingTerminalLaunch, buildTerminalHidden, toggleBuildTerminal]);
+  }, [nativePanes, pendingTerminalLaunch, setPendingTerminalLaunch, buildTerminalHidden, toggleBuildTerminal]);
 
   // Only a coding-harness run with a turn in flight counts. A plain chat
   // session (the dock creates one on open) is not a Build session.
@@ -175,7 +177,7 @@ export function BuildView() {
         // it and gets sliced; keeping the chip left, over the DOM pane, avoids
         // that. The Mobius that used to lead the header is gone — Build now
         // matches every other tab, whose header is a left-aligned title.
-        afterTitle={<ProjectChip onLaunch={handleLaunch} onVisitSite={handleVisitSite} />}
+        afterTitle={nativePanes ? <ProjectChip onLaunch={handleLaunch} onVisitSite={handleVisitSite} /> : undefined}
         actions={<>
         {/* Progress rail — driven by the daemon's per-task progress estimate
             (dashboard in_flight[].progress, 0..0.95). Previously hardcoded to
@@ -223,7 +225,7 @@ export function BuildView() {
         {/* Pane visibility: hide one pane to give the other the full canvas.
             The store guarantees both are never hidden at once. Each chip is a
             toggle button — `aria-pressed` reflects whether its pane is shown. */}
-        <ToggleChip
+        {nativePanes && <><ToggleChip
           active={!buildTerminalHidden}
           label={buildTerminalHidden ? 'Show terminal panel' : 'Hide terminal panel'}
           title={buildTerminalHidden ? 'Show terminal' : 'Hide terminal — full-screen browser'}
@@ -242,7 +244,7 @@ export function BuildView() {
         >
           <FiGlobe size={12} aria-hidden="true" />
           Browser
-        </ToggleChip>
+        </ToggleChip></>}
 
         {/* Pause removed (2026-07 wiring audit): it had no handler and the
             daemon has no pause verb for an in-flight run — an action-styled
@@ -273,7 +275,7 @@ export function BuildView() {
 
       {/* Terminal + Browser side by side, resizable */}
       <div style={{ flex: 1, minHeight: 0, padding: `${space.xl}px 18px` }}>
-        <Group
+        {nativePanes ? <Group
           orientation="horizontal"
           key={`${buildTerminalHidden}-${buildBrowserHidden}`}
         >
@@ -306,7 +308,10 @@ export function BuildView() {
             </div>
           </Panel>
           )}
-        </Group>
+        </Group> : (
+          <StateBlock tone="empty" compact title="Terminal and in-app browser"
+            detail="Open Build in Permagent on your Mac to start a coding session or let your agent read a page." />
+        )}
       </div>
 
       {/* Always-on cost meter: live, single-sourced session $ from the SSE ledger. */}

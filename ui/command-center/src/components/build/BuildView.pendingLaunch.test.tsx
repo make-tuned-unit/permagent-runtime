@@ -70,6 +70,7 @@ let containers: HTMLDivElement[] = [];
 let roots: Root[] = [];
 
 beforeEach(() => {
+  vi.stubGlobal('__TAURI_INTERNALS__', {});
   createProjectTabSpy.mockClear();
   resetClaimedLaunches();
   useCommandCenter.setState({
@@ -82,6 +83,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   act(() => { roots.forEach(r => r.unmount()); });
   containers.forEach(c => c.remove());
   useCommandCenter.setState({ pendingTerminalLaunch: null });
