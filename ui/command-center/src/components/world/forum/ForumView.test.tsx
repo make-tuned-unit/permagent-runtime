@@ -111,6 +111,7 @@ describe('connected Agora navigation updates only local place and preserves the 
       getVerifiedPeerBinding: () => null,
       publishVerifiedText: vi.fn(),
       subscribeVerifiedText: vi.fn(() => () => {}),
+      refreshIcePath: vi.fn(async () => 'unknown'),
       leave: vi.fn(),
     } as unknown as MeshRoomController;
     act(() => { root.unmount(); root = createRoot(host); root.render(<ForumView roomFactory={() => room} />); });
