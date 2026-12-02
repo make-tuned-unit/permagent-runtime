@@ -5,24 +5,25 @@ exports[`DOM Wizard model failed 1024x640 dark 1`] = `
   style="width: 1024px; height: 640px;"
 >
   <form
+    class="pa-setup-form"
     novalidate=""
-    style="display: flex; flex-direction: column; height: 100%; min-height: 0;"
+    style="--setup-width: 680px;"
   >
     <div
-      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; padding: 12px 24px;"
+      class="pa-setup-scroll"
     >
       <div
-        style="margin: auto; width: 100%; max-width: 680px; padding-top: 8px; padding-bottom: 24px;"
+        class="pa-setup-content"
       >
         <h1
           data-step-heading=""
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 700; color: rgb(255, 255, 255); margin: 0px; text-align: center; outline: none;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 700; color: rgb(255, 255, 255); margin: 0px; text-align: start; outline: none;"
           tabindex="-1"
         >
           Choose a model
         </h1>
         <p
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.55; color: rgb(176, 183, 195); margin: 8px auto 0px; text-align: center; max-width: 460px;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.55; color: rgb(176, 183, 195); margin: 10px 0px 0px; max-width: 56ch;"
         >
           Permagent needs a language model to think with. Use a hosted provider with an API key, or run one on this Mac.
         </p>
@@ -165,20 +166,17 @@ exports[`DOM Wizard model failed 1024x640 dark 1`] = `
       </div>
     </div>
     <div
+      class="pa-setup-footer"
       data-testid="wizard-action-footer"
-      style="flex-shrink: 0; border-top: 1px solid rgba(255, 255, 255, 0.07); padding: 12px 24px;"
     >
       <div
-        style="margin: 0px auto; max-width: 680px; display: flex; align-items: center; justify-content: space-between; gap: 12px;"
+        class="pa-setup-actions"
       >
-        <div
-          style="display: flex; align-items: center; gap: 8px; min-width: 0;"
-        />
         <button
           class="pa-btn pa-btn--primary"
           data-size="extraLarge"
           disabled=""
-          style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #8C96A8; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
+          style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #8C96A8; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: var(--setup-action-width, auto); max-width: 100%;"
           type="submit"
         >
           <span
@@ -198,24 +196,25 @@ exports[`DOM Wizard model failed 1024x640 silver 1`] = `
   style="width: 1024px; height: 640px;"
 >
   <form
+    class="pa-setup-form"
     novalidate=""
-    style="display: flex; flex-direction: column; height: 100%; min-height: 0;"
+    style="--setup-width: 680px;"
   >
     <div
-      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; padding: 12px 24px;"
+      class="pa-setup-scroll"
     >
       <div
-        style="margin: auto; width: 100%; max-width: 680px; padding-top: 8px; padding-bottom: 24px;"
+        class="pa-setup-content"
       >
         <h1
           data-step-heading=""
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 700; color: rgb(30, 37, 48); margin: 0px; text-align: center; outline: none;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 700; color: rgb(30, 37, 48); margin: 0px; text-align: start; outline: none;"
           tabindex="-1"
         >
           Choose a model
         </h1>
         <p
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.55; color: rgb(75, 85, 99); margin: 8px auto 0px; text-align: center; max-width: 460px;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.55; color: rgb(75, 85, 99); margin: 10px 0px 0px; max-width: 56ch;"
         >
           Permagent needs a language model to think with. Use a hosted provider with an API key, or run one on this Mac.
         </p>
@@ -358,20 +357,17 @@ exports[`DOM Wizard model failed 1024x640 silver 1`] = `
       </div>
     </div>
     <div
+      class="pa-setup-footer"
       data-testid="wizard-action-footer"
-      style="flex-shrink: 0; border-top: 1px solid rgba(167, 176, 190, 0.35); padding: 12px 24px;"
     >
       <div
-        style="margin: 0px auto; max-width: 680px; display: flex; align-items: center; justify-content: space-between; gap: 12px;"
+        class="pa-setup-actions"
       >
-        <div
-          style="display: flex; align-items: center; gap: 8px; min-width: 0;"
-        />
         <button
           class="pa-btn pa-btn--primary"
           data-size="extraLarge"
           disabled=""
-          style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: rgba(139,92,255,0.10); --pa-btn-fg: #656F7F; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
+          style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: rgba(139,92,255,0.10); --pa-btn-fg: #656F7F; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: var(--setup-action-width, auto); max-width: 100%;"
           type="submit"
         >
           <span
@@ -391,24 +387,25 @@ exports[`DOM Wizard model failed 1280x800 dark 1`] = `
   style="width: 1280px; height: 800px;"
 >
   <form
+    class="pa-setup-form"
     novalidate=""
-    style="display: flex; flex-direction: column; height: 100%; min-height: 0;"
+    style="--setup-width: 680px;"
   >
     <div
-      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; padding: 12px 24px;"
+      class="pa-setup-scroll"
     >
       <div
-        style="margin: auto; width: 100%; max-width: 680px; padding-top: 8px; padding-bottom: 24px;"
+        class="pa-setup-content"
       >
         <h1
           data-step-heading=""
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 700; color: rgb(255, 255, 255); margin: 0px; text-align: center; outline: none;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 700; color: rgb(255, 255, 255); margin: 0px; text-align: start; outline: none;"
           tabindex="-1"
         >
           Choose a model
         </h1>
         <p
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.55; color: rgb(176, 183, 195); margin: 8px auto 0px; text-align: center; max-width: 460px;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.55; color: rgb(176, 183, 195); margin: 10px 0px 0px; max-width: 56ch;"
         >
           Permagent needs a language model to think with. Use a hosted provider with an API key, or run one on this Mac.
         </p>
@@ -551,20 +548,17 @@ exports[`DOM Wizard model failed 1280x800 dark 1`] = `
       </div>
     </div>
     <div
+      class="pa-setup-footer"
       data-testid="wizard-action-footer"
-      style="flex-shrink: 0; border-top: 1px solid rgba(255, 255, 255, 0.07); padding: 12px 24px;"
     >
       <div
-        style="margin: 0px auto; max-width: 680px; display: flex; align-items: center; justify-content: space-between; gap: 12px;"
+        class="pa-setup-actions"
       >
-        <div
-          style="display: flex; align-items: center; gap: 8px; min-width: 0;"
-        />
         <button
           class="pa-btn pa-btn--primary"
           data-size="extraLarge"
           disabled=""
-          style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #8C96A8; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
+          style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #8C96A8; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: var(--setup-action-width, auto); max-width: 100%;"
           type="submit"
         >
           <span
@@ -584,24 +578,25 @@ exports[`DOM Wizard model failed 1280x800 silver 1`] = `
   style="width: 1280px; height: 800px;"
 >
   <form
+    class="pa-setup-form"
     novalidate=""
-    style="display: flex; flex-direction: column; height: 100%; min-height: 0;"
+    style="--setup-width: 680px;"
   >
     <div
-      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; padding: 12px 24px;"
+      class="pa-setup-scroll"
     >
       <div
-        style="margin: auto; width: 100%; max-width: 680px; padding-top: 8px; padding-bottom: 24px;"
+        class="pa-setup-content"
       >
         <h1
           data-step-heading=""
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 700; color: rgb(30, 37, 48); margin: 0px; text-align: center; outline: none;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 700; color: rgb(30, 37, 48); margin: 0px; text-align: start; outline: none;"
           tabindex="-1"
         >
           Choose a model
         </h1>
         <p
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.55; color: rgb(75, 85, 99); margin: 8px auto 0px; text-align: center; max-width: 460px;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.55; color: rgb(75, 85, 99); margin: 10px 0px 0px; max-width: 56ch;"
         >
           Permagent needs a language model to think with. Use a hosted provider with an API key, or run one on this Mac.
         </p>
@@ -744,20 +739,17 @@ exports[`DOM Wizard model failed 1280x800 silver 1`] = `
       </div>
     </div>
     <div
+      class="pa-setup-footer"
       data-testid="wizard-action-footer"
-      style="flex-shrink: 0; border-top: 1px solid rgba(167, 176, 190, 0.35); padding: 12px 24px;"
     >
       <div
-        style="margin: 0px auto; max-width: 680px; display: flex; align-items: center; justify-content: space-between; gap: 12px;"
+        class="pa-setup-actions"
       >
-        <div
-          style="display: flex; align-items: center; gap: 8px; min-width: 0;"
-        />
         <button
           class="pa-btn pa-btn--primary"
           data-size="extraLarge"
           disabled=""
-          style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: rgba(139,92,255,0.10); --pa-btn-fg: #656F7F; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
+          style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: rgba(139,92,255,0.10); --pa-btn-fg: #656F7F; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: var(--setup-action-width, auto); max-width: 100%;"
           type="submit"
         >
           <span
@@ -777,24 +769,25 @@ exports[`DOM Wizard model loading 1024x640 dark 1`] = `
   style="width: 1024px; height: 640px;"
 >
   <form
+    class="pa-setup-form"
     novalidate=""
-    style="display: flex; flex-direction: column; height: 100%; min-height: 0;"
+    style="--setup-width: 680px;"
   >
     <div
-      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; padding: 12px 24px;"
+      class="pa-setup-scroll"
     >
       <div
-        style="margin: auto; width: 100%; max-width: 680px; padding-top: 8px; padding-bottom: 24px;"
+        class="pa-setup-content"
       >
         <h1
           data-step-heading=""
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 700; color: rgb(255, 255, 255); margin: 0px; text-align: center; outline: none;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 700; color: rgb(255, 255, 255); margin: 0px; text-align: start; outline: none;"
           tabindex="-1"
         >
           Choose a model
         </h1>
         <p
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.55; color: rgb(176, 183, 195); margin: 8px auto 0px; text-align: center; max-width: 460px;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.55; color: rgb(176, 183, 195); margin: 10px 0px 0px; max-width: 56ch;"
         >
           Permagent needs a language model to think with. Use a hosted provider with an API key, or run one on this Mac.
         </p>
@@ -922,20 +915,17 @@ exports[`DOM Wizard model loading 1024x640 dark 1`] = `
       </div>
     </div>
     <div
+      class="pa-setup-footer"
       data-testid="wizard-action-footer"
-      style="flex-shrink: 0; border-top: 1px solid rgba(255, 255, 255, 0.07); padding: 12px 24px;"
     >
       <div
-        style="margin: 0px auto; max-width: 680px; display: flex; align-items: center; justify-content: space-between; gap: 12px;"
+        class="pa-setup-actions"
       >
-        <div
-          style="display: flex; align-items: center; gap: 8px; min-width: 0;"
-        />
         <button
           class="pa-btn pa-btn--primary"
           data-size="extraLarge"
           disabled=""
-          style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #8C96A8; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
+          style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #8C96A8; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: var(--setup-action-width, auto); max-width: 100%;"
           type="submit"
         >
           <span
@@ -955,24 +945,25 @@ exports[`DOM Wizard model loading 1024x640 silver 1`] = `
   style="width: 1024px; height: 640px;"
 >
   <form
+    class="pa-setup-form"
     novalidate=""
-    style="display: flex; flex-direction: column; height: 100%; min-height: 0;"
+    style="--setup-width: 680px;"
   >
     <div
-      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; padding: 12px 24px;"
+      class="pa-setup-scroll"
     >
       <div
-        style="margin: auto; width: 100%; max-width: 680px; padding-top: 8px; padding-bottom: 24px;"
+        class="pa-setup-content"
       >
         <h1
           data-step-heading=""
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 700; color: rgb(30, 37, 48); margin: 0px; text-align: center; outline: none;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 700; color: rgb(30, 37, 48); margin: 0px; text-align: start; outline: none;"
           tabindex="-1"
         >
           Choose a model
         </h1>
         <p
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.55; color: rgb(75, 85, 99); margin: 8px auto 0px; text-align: center; max-width: 460px;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.55; color: rgb(75, 85, 99); margin: 10px 0px 0px; max-width: 56ch;"
         >
           Permagent needs a language model to think with. Use a hosted provider with an API key, or run one on this Mac.
         </p>
@@ -1100,20 +1091,17 @@ exports[`DOM Wizard model loading 1024x640 silver 1`] = `
       </div>
     </div>
     <div
+      class="pa-setup-footer"
       data-testid="wizard-action-footer"
-      style="flex-shrink: 0; border-top: 1px solid rgba(167, 176, 190, 0.35); padding: 12px 24px;"
     >
       <div
-        style="margin: 0px auto; max-width: 680px; display: flex; align-items: center; justify-content: space-between; gap: 12px;"
+        class="pa-setup-actions"
       >
-        <div
-          style="display: flex; align-items: center; gap: 8px; min-width: 0;"
-        />
         <button
           class="pa-btn pa-btn--primary"
           data-size="extraLarge"
           disabled=""
-          style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: rgba(139,92,255,0.10); --pa-btn-fg: #656F7F; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
+          style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: rgba(139,92,255,0.10); --pa-btn-fg: #656F7F; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: var(--setup-action-width, auto); max-width: 100%;"
           type="submit"
         >
           <span
@@ -1133,24 +1121,25 @@ exports[`DOM Wizard model loading 1280x800 dark 1`] = `
   style="width: 1280px; height: 800px;"
 >
   <form
+    class="pa-setup-form"
     novalidate=""
-    style="display: flex; flex-direction: column; height: 100%; min-height: 0;"
+    style="--setup-width: 680px;"
   >
     <div
-      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; padding: 12px 24px;"
+      class="pa-setup-scroll"
     >
       <div
-        style="margin: auto; width: 100%; max-width: 680px; padding-top: 8px; padding-bottom: 24px;"
+        class="pa-setup-content"
       >
         <h1
           data-step-heading=""
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 700; color: rgb(255, 255, 255); margin: 0px; text-align: center; outline: none;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 700; color: rgb(255, 255, 255); margin: 0px; text-align: start; outline: none;"
           tabindex="-1"
         >
           Choose a model
         </h1>
         <p
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.55; color: rgb(176, 183, 195); margin: 8px auto 0px; text-align: center; max-width: 460px;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.55; color: rgb(176, 183, 195); margin: 10px 0px 0px; max-width: 56ch;"
         >
           Permagent needs a language model to think with. Use a hosted provider with an API key, or run one on this Mac.
         </p>
@@ -1278,20 +1267,17 @@ exports[`DOM Wizard model loading 1280x800 dark 1`] = `
       </div>
     </div>
     <div
+      class="pa-setup-footer"
       data-testid="wizard-action-footer"
-      style="flex-shrink: 0; border-top: 1px solid rgba(255, 255, 255, 0.07); padding: 12px 24px;"
     >
       <div
-        style="margin: 0px auto; max-width: 680px; display: flex; align-items: center; justify-content: space-between; gap: 12px;"
+        class="pa-setup-actions"
       >
-        <div
-          style="display: flex; align-items: center; gap: 8px; min-width: 0;"
-        />
         <button
           class="pa-btn pa-btn--primary"
           data-size="extraLarge"
           disabled=""
-          style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #8C96A8; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
+          style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #8C96A8; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: var(--setup-action-width, auto); max-width: 100%;"
           type="submit"
         >
           <span
@@ -1311,24 +1297,25 @@ exports[`DOM Wizard model loading 1280x800 silver 1`] = `
   style="width: 1280px; height: 800px;"
 >
   <form
+    class="pa-setup-form"
     novalidate=""
-    style="display: flex; flex-direction: column; height: 100%; min-height: 0;"
+    style="--setup-width: 680px;"
   >
     <div
-      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; padding: 12px 24px;"
+      class="pa-setup-scroll"
     >
       <div
-        style="margin: auto; width: 100%; max-width: 680px; padding-top: 8px; padding-bottom: 24px;"
+        class="pa-setup-content"
       >
         <h1
           data-step-heading=""
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 700; color: rgb(30, 37, 48); margin: 0px; text-align: center; outline: none;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 700; color: rgb(30, 37, 48); margin: 0px; text-align: start; outline: none;"
           tabindex="-1"
         >
           Choose a model
         </h1>
         <p
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.55; color: rgb(75, 85, 99); margin: 8px auto 0px; text-align: center; max-width: 460px;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.55; color: rgb(75, 85, 99); margin: 10px 0px 0px; max-width: 56ch;"
         >
           Permagent needs a language model to think with. Use a hosted provider with an API key, or run one on this Mac.
         </p>
@@ -1456,20 +1443,17 @@ exports[`DOM Wizard model loading 1280x800 silver 1`] = `
       </div>
     </div>
     <div
+      class="pa-setup-footer"
       data-testid="wizard-action-footer"
-      style="flex-shrink: 0; border-top: 1px solid rgba(167, 176, 190, 0.35); padding: 12px 24px;"
     >
       <div
-        style="margin: 0px auto; max-width: 680px; display: flex; align-items: center; justify-content: space-between; gap: 12px;"
+        class="pa-setup-actions"
       >
-        <div
-          style="display: flex; align-items: center; gap: 8px; min-width: 0;"
-        />
         <button
           class="pa-btn pa-btn--primary"
           data-size="extraLarge"
           disabled=""
-          style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: rgba(139,92,255,0.10); --pa-btn-fg: #656F7F; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
+          style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: rgba(139,92,255,0.10); --pa-btn-fg: #656F7F; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: var(--setup-action-width, auto); max-width: 100%;"
           type="submit"
         >
           <span
@@ -1489,24 +1473,25 @@ exports[`DOM Wizard model ready 1024x640 dark 1`] = `
   style="width: 1024px; height: 640px;"
 >
   <form
+    class="pa-setup-form"
     novalidate=""
-    style="display: flex; flex-direction: column; height: 100%; min-height: 0;"
+    style="--setup-width: 680px;"
   >
     <div
-      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; padding: 12px 24px;"
+      class="pa-setup-scroll"
     >
       <div
-        style="margin: auto; width: 100%; max-width: 680px; padding-top: 8px; padding-bottom: 24px;"
+        class="pa-setup-content"
       >
         <h1
           data-step-heading=""
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 700; color: rgb(255, 255, 255); margin: 0px; text-align: center; outline: none;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 700; color: rgb(255, 255, 255); margin: 0px; text-align: start; outline: none;"
           tabindex="-1"
         >
           Choose a model
         </h1>
         <p
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.55; color: rgb(176, 183, 195); margin: 8px auto 0px; text-align: center; max-width: 460px;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.55; color: rgb(176, 183, 195); margin: 10px 0px 0px; max-width: 56ch;"
         >
           Permagent needs a language model to think with. Use a hosted provider with an API key, or run one on this Mac.
         </p>
@@ -1624,20 +1609,17 @@ exports[`DOM Wizard model ready 1024x640 dark 1`] = `
       </div>
     </div>
     <div
+      class="pa-setup-footer"
       data-testid="wizard-action-footer"
-      style="flex-shrink: 0; border-top: 1px solid rgba(255, 255, 255, 0.07); padding: 12px 24px;"
     >
       <div
-        style="margin: 0px auto; max-width: 680px; display: flex; align-items: center; justify-content: space-between; gap: 12px;"
+        class="pa-setup-actions"
       >
-        <div
-          style="display: flex; align-items: center; gap: 8px; min-width: 0;"
-        />
         <button
           class="pa-btn pa-btn--primary"
           data-size="extraLarge"
           disabled=""
-          style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #8C96A8; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
+          style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #8C96A8; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: var(--setup-action-width, auto); max-width: 100%;"
           type="submit"
         >
           <span
@@ -1657,24 +1639,25 @@ exports[`DOM Wizard model ready 1024x640 silver 1`] = `
   style="width: 1024px; height: 640px;"
 >
   <form
+    class="pa-setup-form"
     novalidate=""
-    style="display: flex; flex-direction: column; height: 100%; min-height: 0;"
+    style="--setup-width: 680px;"
   >
     <div
-      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; padding: 12px 24px;"
+      class="pa-setup-scroll"
     >
       <div
-        style="margin: auto; width: 100%; max-width: 680px; padding-top: 8px; padding-bottom: 24px;"
+        class="pa-setup-content"
       >
         <h1
           data-step-heading=""
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 700; color: rgb(30, 37, 48); margin: 0px; text-align: center; outline: none;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 700; color: rgb(30, 37, 48); margin: 0px; text-align: start; outline: none;"
           tabindex="-1"
         >
           Choose a model
         </h1>
         <p
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.55; color: rgb(75, 85, 99); margin: 8px auto 0px; text-align: center; max-width: 460px;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.55; color: rgb(75, 85, 99); margin: 10px 0px 0px; max-width: 56ch;"
         >
           Permagent needs a language model to think with. Use a hosted provider with an API key, or run one on this Mac.
         </p>
@@ -1792,20 +1775,17 @@ exports[`DOM Wizard model ready 1024x640 silver 1`] = `
       </div>
     </div>
     <div
+      class="pa-setup-footer"
       data-testid="wizard-action-footer"
-      style="flex-shrink: 0; border-top: 1px solid rgba(167, 176, 190, 0.35); padding: 12px 24px;"
     >
       <div
-        style="margin: 0px auto; max-width: 680px; display: flex; align-items: center; justify-content: space-between; gap: 12px;"
+        class="pa-setup-actions"
       >
-        <div
-          style="display: flex; align-items: center; gap: 8px; min-width: 0;"
-        />
         <button
           class="pa-btn pa-btn--primary"
           data-size="extraLarge"
           disabled=""
-          style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: rgba(139,92,255,0.10); --pa-btn-fg: #656F7F; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
+          style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: rgba(139,92,255,0.10); --pa-btn-fg: #656F7F; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: var(--setup-action-width, auto); max-width: 100%;"
           type="submit"
         >
           <span
@@ -1825,24 +1805,25 @@ exports[`DOM Wizard model ready 1280x800 dark 1`] = `
   style="width: 1280px; height: 800px;"
 >
   <form
+    class="pa-setup-form"
     novalidate=""
-    style="display: flex; flex-direction: column; height: 100%; min-height: 0;"
+    style="--setup-width: 680px;"
   >
     <div
-      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; padding: 12px 24px;"
+      class="pa-setup-scroll"
     >
       <div
-        style="margin: auto; width: 100%; max-width: 680px; padding-top: 8px; padding-bottom: 24px;"
+        class="pa-setup-content"
       >
         <h1
           data-step-heading=""
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 700; color: rgb(255, 255, 255); margin: 0px; text-align: center; outline: none;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 700; color: rgb(255, 255, 255); margin: 0px; text-align: start; outline: none;"
           tabindex="-1"
         >
           Choose a model
         </h1>
         <p
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.55; color: rgb(176, 183, 195); margin: 8px auto 0px; text-align: center; max-width: 460px;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.55; color: rgb(176, 183, 195); margin: 10px 0px 0px; max-width: 56ch;"
         >
           Permagent needs a language model to think with. Use a hosted provider with an API key, or run one on this Mac.
         </p>
@@ -1960,20 +1941,17 @@ exports[`DOM Wizard model ready 1280x800 dark 1`] = `
       </div>
     </div>
     <div
+      class="pa-setup-footer"
       data-testid="wizard-action-footer"
-      style="flex-shrink: 0; border-top: 1px solid rgba(255, 255, 255, 0.07); padding: 12px 24px;"
     >
       <div
-        style="margin: 0px auto; max-width: 680px; display: flex; align-items: center; justify-content: space-between; gap: 12px;"
+        class="pa-setup-actions"
       >
-        <div
-          style="display: flex; align-items: center; gap: 8px; min-width: 0;"
-        />
         <button
           class="pa-btn pa-btn--primary"
           data-size="extraLarge"
           disabled=""
-          style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #8C96A8; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
+          style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #8C96A8; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: var(--setup-action-width, auto); max-width: 100%;"
           type="submit"
         >
           <span
@@ -1993,24 +1971,25 @@ exports[`DOM Wizard model ready 1280x800 silver 1`] = `
   style="width: 1280px; height: 800px;"
 >
   <form
+    class="pa-setup-form"
     novalidate=""
-    style="display: flex; flex-direction: column; height: 100%; min-height: 0;"
+    style="--setup-width: 680px;"
   >
     <div
-      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; padding: 12px 24px;"
+      class="pa-setup-scroll"
     >
       <div
-        style="margin: auto; width: 100%; max-width: 680px; padding-top: 8px; padding-bottom: 24px;"
+        class="pa-setup-content"
       >
         <h1
           data-step-heading=""
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 700; color: rgb(30, 37, 48); margin: 0px; text-align: center; outline: none;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 700; color: rgb(30, 37, 48); margin: 0px; text-align: start; outline: none;"
           tabindex="-1"
         >
           Choose a model
         </h1>
         <p
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.55; color: rgb(75, 85, 99); margin: 8px auto 0px; text-align: center; max-width: 460px;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.55; color: rgb(75, 85, 99); margin: 10px 0px 0px; max-width: 56ch;"
         >
           Permagent needs a language model to think with. Use a hosted provider with an API key, or run one on this Mac.
         </p>
@@ -2128,20 +2107,17 @@ exports[`DOM Wizard model ready 1280x800 silver 1`] = `
       </div>
     </div>
     <div
+      class="pa-setup-footer"
       data-testid="wizard-action-footer"
-      style="flex-shrink: 0; border-top: 1px solid rgba(167, 176, 190, 0.35); padding: 12px 24px;"
     >
       <div
-        style="margin: 0px auto; max-width: 680px; display: flex; align-items: center; justify-content: space-between; gap: 12px;"
+        class="pa-setup-actions"
       >
-        <div
-          style="display: flex; align-items: center; gap: 8px; min-width: 0;"
-        />
         <button
           class="pa-btn pa-btn--primary"
           data-size="extraLarge"
           disabled=""
-          style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: rgba(139,92,255,0.10); --pa-btn-fg: #656F7F; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
+          style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: rgba(139,92,255,0.10); --pa-btn-fg: #656F7F; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: var(--setup-action-width, auto); max-width: 100%;"
           type="submit"
         >
           <span
@@ -2161,24 +2137,25 @@ exports[`DOM Wizard review failed 1024x640 dark 1`] = `
   style="width: 1024px; height: 640px;"
 >
   <form
+    class="pa-setup-form"
     novalidate=""
-    style="display: flex; flex-direction: column; height: 100%; min-height: 0;"
+    style="--setup-width: 520px;"
   >
     <div
-      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; padding: 12px 24px;"
+      class="pa-setup-scroll"
     >
       <div
-        style="margin: auto; width: 100%; max-width: 520px; padding-top: 8px; padding-bottom: 24px;"
+        class="pa-setup-content"
       >
         <h1
           data-step-heading=""
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 700; color: rgb(255, 255, 255); margin: 0px; text-align: center; outline: none;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 700; color: rgb(255, 255, 255); margin: 0px; text-align: start; outline: none;"
           tabindex="-1"
         >
           Ready when you are
         </h1>
         <p
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.55; color: rgb(176, 183, 195); margin: 8px auto 0px; text-align: center; max-width: 460px;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.55; color: rgb(176, 183, 195); margin: 10px 0px 0px; max-width: 56ch;"
         >
           Here's what's set up. Change anything now, or later in Settings.
         </p>
@@ -2357,19 +2334,16 @@ exports[`DOM Wizard review failed 1024x640 dark 1`] = `
       </div>
     </div>
     <div
+      class="pa-setup-footer"
       data-testid="wizard-action-footer"
-      style="flex-shrink: 0; border-top: 1px solid rgba(255, 255, 255, 0.07); padding: 12px 24px;"
     >
       <div
-        style="margin: 0px auto; max-width: 560px; display: flex; align-items: center; justify-content: space-between; gap: 12px;"
+        class="pa-setup-actions"
       >
-        <div
-          style="display: flex; align-items: center; gap: 8px; min-width: 0;"
-        />
         <button
           class="pa-btn pa-btn--primary"
           data-size="extraLarge"
-          style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: #8D44AE; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
+          style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: #8D44AE; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: var(--setup-action-width, auto); max-width: 100%;"
           type="submit"
         >
           <span
@@ -2389,24 +2363,25 @@ exports[`DOM Wizard review failed 1024x640 silver 1`] = `
   style="width: 1024px; height: 640px;"
 >
   <form
+    class="pa-setup-form"
     novalidate=""
-    style="display: flex; flex-direction: column; height: 100%; min-height: 0;"
+    style="--setup-width: 520px;"
   >
     <div
-      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; padding: 12px 24px;"
+      class="pa-setup-scroll"
     >
       <div
-        style="margin: auto; width: 100%; max-width: 520px; padding-top: 8px; padding-bottom: 24px;"
+        class="pa-setup-content"
       >
         <h1
           data-step-heading=""
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 700; color: rgb(30, 37, 48); margin: 0px; text-align: center; outline: none;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 700; color: rgb(30, 37, 48); margin: 0px; text-align: start; outline: none;"
           tabindex="-1"
         >
           Ready when you are
         </h1>
         <p
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.55; color: rgb(75, 85, 99); margin: 8px auto 0px; text-align: center; max-width: 460px;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.55; color: rgb(75, 85, 99); margin: 10px 0px 0px; max-width: 56ch;"
         >
           Here's what's set up. Change anything now, or later in Settings.
         </p>
@@ -2585,19 +2560,16 @@ exports[`DOM Wizard review failed 1024x640 silver 1`] = `
       </div>
     </div>
     <div
+      class="pa-setup-footer"
       data-testid="wizard-action-footer"
-      style="flex-shrink: 0; border-top: 1px solid rgba(167, 176, 190, 0.35); padding: 12px 24px;"
     >
       <div
-        style="margin: 0px auto; max-width: 560px; display: flex; align-items: center; justify-content: space-between; gap: 12px;"
+        class="pa-setup-actions"
       >
-        <div
-          style="display: flex; align-items: center; gap: 8px; min-width: 0;"
-        />
         <button
           class="pa-btn pa-btn--primary"
           data-size="extraLarge"
-          style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: #8B5CFF; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
+          style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: #8B5CFF; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: var(--setup-action-width, auto); max-width: 100%;"
           type="submit"
         >
           <span
@@ -2617,24 +2589,25 @@ exports[`DOM Wizard review failed 1280x800 dark 1`] = `
   style="width: 1280px; height: 800px;"
 >
   <form
+    class="pa-setup-form"
     novalidate=""
-    style="display: flex; flex-direction: column; height: 100%; min-height: 0;"
+    style="--setup-width: 520px;"
   >
     <div
-      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; padding: 12px 24px;"
+      class="pa-setup-scroll"
     >
       <div
-        style="margin: auto; width: 100%; max-width: 520px; padding-top: 8px; padding-bottom: 24px;"
+        class="pa-setup-content"
       >
         <h1
           data-step-heading=""
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 700; color: rgb(255, 255, 255); margin: 0px; text-align: center; outline: none;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 700; color: rgb(255, 255, 255); margin: 0px; text-align: start; outline: none;"
           tabindex="-1"
         >
           Ready when you are
         </h1>
         <p
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.55; color: rgb(176, 183, 195); margin: 8px auto 0px; text-align: center; max-width: 460px;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.55; color: rgb(176, 183, 195); margin: 10px 0px 0px; max-width: 56ch;"
         >
           Here's what's set up. Change anything now, or later in Settings.
         </p>
@@ -2813,19 +2786,16 @@ exports[`DOM Wizard review failed 1280x800 dark 1`] = `
       </div>
     </div>
     <div
+      class="pa-setup-footer"
       data-testid="wizard-action-footer"
-      style="flex-shrink: 0; border-top: 1px solid rgba(255, 255, 255, 0.07); padding: 12px 24px;"
     >
       <div
-        style="margin: 0px auto; max-width: 560px; display: flex; align-items: center; justify-content: space-between; gap: 12px;"
+        class="pa-setup-actions"
       >
-        <div
-          style="display: flex; align-items: center; gap: 8px; min-width: 0;"
-        />
         <button
           class="pa-btn pa-btn--primary"
           data-size="extraLarge"
-          style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: #8D44AE; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
+          style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: #8D44AE; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: var(--setup-action-width, auto); max-width: 100%;"
           type="submit"
         >
           <span
@@ -2845,24 +2815,25 @@ exports[`DOM Wizard review failed 1280x800 silver 1`] = `
   style="width: 1280px; height: 800px;"
 >
   <form
+    class="pa-setup-form"
     novalidate=""
-    style="display: flex; flex-direction: column; height: 100%; min-height: 0;"
+    style="--setup-width: 520px;"
   >
     <div
-      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; padding: 12px 24px;"
+      class="pa-setup-scroll"
     >
       <div
-        style="margin: auto; width: 100%; max-width: 520px; padding-top: 8px; padding-bottom: 24px;"
+        class="pa-setup-content"
       >
         <h1
           data-step-heading=""
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 700; color: rgb(30, 37, 48); margin: 0px; text-align: center; outline: none;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 700; color: rgb(30, 37, 48); margin: 0px; text-align: start; outline: none;"
           tabindex="-1"
         >
           Ready when you are
         </h1>
         <p
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.55; color: rgb(75, 85, 99); margin: 8px auto 0px; text-align: center; max-width: 460px;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.55; color: rgb(75, 85, 99); margin: 10px 0px 0px; max-width: 56ch;"
         >
           Here's what's set up. Change anything now, or later in Settings.
         </p>
@@ -3041,19 +3012,16 @@ exports[`DOM Wizard review failed 1280x800 silver 1`] = `
       </div>
     </div>
     <div
+      class="pa-setup-footer"
       data-testid="wizard-action-footer"
-      style="flex-shrink: 0; border-top: 1px solid rgba(167, 176, 190, 0.35); padding: 12px 24px;"
     >
       <div
-        style="margin: 0px auto; max-width: 560px; display: flex; align-items: center; justify-content: space-between; gap: 12px;"
+        class="pa-setup-actions"
       >
-        <div
-          style="display: flex; align-items: center; gap: 8px; min-width: 0;"
-        />
         <button
           class="pa-btn pa-btn--primary"
           data-size="extraLarge"
-          style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: #8B5CFF; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
+          style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: #8B5CFF; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: var(--setup-action-width, auto); max-width: 100%;"
           type="submit"
         >
           <span
@@ -3073,24 +3041,25 @@ exports[`DOM Wizard review loading 1024x640 dark 1`] = `
   style="width: 1024px; height: 640px;"
 >
   <form
+    class="pa-setup-form"
     novalidate=""
-    style="display: flex; flex-direction: column; height: 100%; min-height: 0;"
+    style="--setup-width: 520px;"
   >
     <div
-      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; padding: 12px 24px;"
+      class="pa-setup-scroll"
     >
       <div
-        style="margin: auto; width: 100%; max-width: 520px; padding-top: 8px; padding-bottom: 24px;"
+        class="pa-setup-content"
       >
         <h1
           data-step-heading=""
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 700; color: rgb(255, 255, 255); margin: 0px; text-align: center; outline: none;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 700; color: rgb(255, 255, 255); margin: 0px; text-align: start; outline: none;"
           tabindex="-1"
         >
           Ready when you are
         </h1>
         <p
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.55; color: rgb(176, 183, 195); margin: 8px auto 0px; text-align: center; max-width: 460px;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.55; color: rgb(176, 183, 195); margin: 10px 0px 0px; max-width: 56ch;"
         >
           Here's what's set up. Change anything now, or later in Settings.
         </p>
@@ -3269,19 +3238,16 @@ exports[`DOM Wizard review loading 1024x640 dark 1`] = `
       </div>
     </div>
     <div
+      class="pa-setup-footer"
       data-testid="wizard-action-footer"
-      style="flex-shrink: 0; border-top: 1px solid rgba(255, 255, 255, 0.07); padding: 12px 24px;"
     >
       <div
-        style="margin: 0px auto; max-width: 560px; display: flex; align-items: center; justify-content: space-between; gap: 12px;"
+        class="pa-setup-actions"
       >
-        <div
-          style="display: flex; align-items: center; gap: 8px; min-width: 0;"
-        />
         <button
           class="pa-btn pa-btn--primary"
           data-size="extraLarge"
-          style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: #8D44AE; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
+          style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: #8D44AE; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: var(--setup-action-width, auto); max-width: 100%;"
           type="submit"
         >
           <span
@@ -3301,24 +3267,25 @@ exports[`DOM Wizard review loading 1024x640 silver 1`] = `
   style="width: 1024px; height: 640px;"
 >
   <form
+    class="pa-setup-form"
     novalidate=""
-    style="display: flex; flex-direction: column; height: 100%; min-height: 0;"
+    style="--setup-width: 520px;"
   >
     <div
-      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; padding: 12px 24px;"
+      class="pa-setup-scroll"
     >
       <div
-        style="margin: auto; width: 100%; max-width: 520px; padding-top: 8px; padding-bottom: 24px;"
+        class="pa-setup-content"
       >
         <h1
           data-step-heading=""
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 700; color: rgb(30, 37, 48); margin: 0px; text-align: center; outline: none;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 700; color: rgb(30, 37, 48); margin: 0px; text-align: start; outline: none;"
           tabindex="-1"
         >
           Ready when you are
         </h1>
         <p
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.55; color: rgb(75, 85, 99); margin: 8px auto 0px; text-align: center; max-width: 460px;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.55; color: rgb(75, 85, 99); margin: 10px 0px 0px; max-width: 56ch;"
         >
           Here's what's set up. Change anything now, or later in Settings.
         </p>
@@ -3497,19 +3464,16 @@ exports[`DOM Wizard review loading 1024x640 silver 1`] = `
       </div>
     </div>
     <div
+      class="pa-setup-footer"
       data-testid="wizard-action-footer"
-      style="flex-shrink: 0; border-top: 1px solid rgba(167, 176, 190, 0.35); padding: 12px 24px;"
     >
       <div
-        style="margin: 0px auto; max-width: 560px; display: flex; align-items: center; justify-content: space-between; gap: 12px;"
+        class="pa-setup-actions"
       >
-        <div
-          style="display: flex; align-items: center; gap: 8px; min-width: 0;"
-        />
         <button
           class="pa-btn pa-btn--primary"
           data-size="extraLarge"
-          style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: #8B5CFF; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
+          style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: #8B5CFF; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: var(--setup-action-width, auto); max-width: 100%;"
           type="submit"
         >
           <span
@@ -3529,24 +3493,25 @@ exports[`DOM Wizard review loading 1280x800 dark 1`] = `
   style="width: 1280px; height: 800px;"
 >
   <form
+    class="pa-setup-form"
     novalidate=""
-    style="display: flex; flex-direction: column; height: 100%; min-height: 0;"
+    style="--setup-width: 520px;"
   >
     <div
-      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; padding: 12px 24px;"
+      class="pa-setup-scroll"
     >
       <div
-        style="margin: auto; width: 100%; max-width: 520px; padding-top: 8px; padding-bottom: 24px;"
+        class="pa-setup-content"
       >
         <h1
           data-step-heading=""
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 700; color: rgb(255, 255, 255); margin: 0px; text-align: center; outline: none;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 700; color: rgb(255, 255, 255); margin: 0px; text-align: start; outline: none;"
           tabindex="-1"
         >
           Ready when you are
         </h1>
         <p
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.55; color: rgb(176, 183, 195); margin: 8px auto 0px; text-align: center; max-width: 460px;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.55; color: rgb(176, 183, 195); margin: 10px 0px 0px; max-width: 56ch;"
         >
           Here's what's set up. Change anything now, or later in Settings.
         </p>
@@ -3725,19 +3690,16 @@ exports[`DOM Wizard review loading 1280x800 dark 1`] = `
       </div>
     </div>
     <div
+      class="pa-setup-footer"
       data-testid="wizard-action-footer"
-      style="flex-shrink: 0; border-top: 1px solid rgba(255, 255, 255, 0.07); padding: 12px 24px;"
     >
       <div
-        style="margin: 0px auto; max-width: 560px; display: flex; align-items: center; justify-content: space-between; gap: 12px;"
+        class="pa-setup-actions"
       >
-        <div
-          style="display: flex; align-items: center; gap: 8px; min-width: 0;"
-        />
         <button
           class="pa-btn pa-btn--primary"
           data-size="extraLarge"
-          style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: #8D44AE; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
+          style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: #8D44AE; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: var(--setup-action-width, auto); max-width: 100%;"
           type="submit"
         >
           <span
@@ -3757,24 +3719,25 @@ exports[`DOM Wizard review loading 1280x800 silver 1`] = `
   style="width: 1280px; height: 800px;"
 >
   <form
+    class="pa-setup-form"
     novalidate=""
-    style="display: flex; flex-direction: column; height: 100%; min-height: 0;"
+    style="--setup-width: 520px;"
   >
     <div
-      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; padding: 12px 24px;"
+      class="pa-setup-scroll"
     >
       <div
-        style="margin: auto; width: 100%; max-width: 520px; padding-top: 8px; padding-bottom: 24px;"
+        class="pa-setup-content"
       >
         <h1
           data-step-heading=""
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 700; color: rgb(30, 37, 48); margin: 0px; text-align: center; outline: none;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 700; color: rgb(30, 37, 48); margin: 0px; text-align: start; outline: none;"
           tabindex="-1"
         >
           Ready when you are
         </h1>
         <p
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.55; color: rgb(75, 85, 99); margin: 8px auto 0px; text-align: center; max-width: 460px;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.55; color: rgb(75, 85, 99); margin: 10px 0px 0px; max-width: 56ch;"
         >
           Here's what's set up. Change anything now, or later in Settings.
         </p>
@@ -3953,19 +3916,16 @@ exports[`DOM Wizard review loading 1280x800 silver 1`] = `
       </div>
     </div>
     <div
+      class="pa-setup-footer"
       data-testid="wizard-action-footer"
-      style="flex-shrink: 0; border-top: 1px solid rgba(167, 176, 190, 0.35); padding: 12px 24px;"
     >
       <div
-        style="margin: 0px auto; max-width: 560px; display: flex; align-items: center; justify-content: space-between; gap: 12px;"
+        class="pa-setup-actions"
       >
-        <div
-          style="display: flex; align-items: center; gap: 8px; min-width: 0;"
-        />
         <button
           class="pa-btn pa-btn--primary"
           data-size="extraLarge"
-          style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: #8B5CFF; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
+          style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: #8B5CFF; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: var(--setup-action-width, auto); max-width: 100%;"
           type="submit"
         >
           <span
@@ -3985,24 +3945,25 @@ exports[`DOM Wizard review ready 1024x640 dark 1`] = `
   style="width: 1024px; height: 640px;"
 >
   <form
+    class="pa-setup-form"
     novalidate=""
-    style="display: flex; flex-direction: column; height: 100%; min-height: 0;"
+    style="--setup-width: 520px;"
   >
     <div
-      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; padding: 12px 24px;"
+      class="pa-setup-scroll"
     >
       <div
-        style="margin: auto; width: 100%; max-width: 520px; padding-top: 8px; padding-bottom: 24px;"
+        class="pa-setup-content"
       >
         <h1
           data-step-heading=""
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 700; color: rgb(255, 255, 255); margin: 0px; text-align: center; outline: none;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 700; color: rgb(255, 255, 255); margin: 0px; text-align: start; outline: none;"
           tabindex="-1"
         >
           Ready when you are
         </h1>
         <p
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.55; color: rgb(176, 183, 195); margin: 8px auto 0px; text-align: center; max-width: 460px;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.55; color: rgb(176, 183, 195); margin: 10px 0px 0px; max-width: 56ch;"
         >
           Here's what's set up. Change anything now, or later in Settings.
         </p>
@@ -4181,19 +4142,16 @@ exports[`DOM Wizard review ready 1024x640 dark 1`] = `
       </div>
     </div>
     <div
+      class="pa-setup-footer"
       data-testid="wizard-action-footer"
-      style="flex-shrink: 0; border-top: 1px solid rgba(255, 255, 255, 0.07); padding: 12px 24px;"
     >
       <div
-        style="margin: 0px auto; max-width: 560px; display: flex; align-items: center; justify-content: space-between; gap: 12px;"
+        class="pa-setup-actions"
       >
-        <div
-          style="display: flex; align-items: center; gap: 8px; min-width: 0;"
-        />
         <button
           class="pa-btn pa-btn--primary"
           data-size="extraLarge"
-          style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: #8D44AE; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
+          style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: #8D44AE; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: var(--setup-action-width, auto); max-width: 100%;"
           type="submit"
         >
           <span
@@ -4213,24 +4171,25 @@ exports[`DOM Wizard review ready 1024x640 silver 1`] = `
   style="width: 1024px; height: 640px;"
 >
   <form
+    class="pa-setup-form"
     novalidate=""
-    style="display: flex; flex-direction: column; height: 100%; min-height: 0;"
+    style="--setup-width: 520px;"
   >
     <div
-      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; padding: 12px 24px;"
+      class="pa-setup-scroll"
     >
       <div
-        style="margin: auto; width: 100%; max-width: 520px; padding-top: 8px; padding-bottom: 24px;"
+        class="pa-setup-content"
       >
         <h1
           data-step-heading=""
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 700; color: rgb(30, 37, 48); margin: 0px; text-align: center; outline: none;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 700; color: rgb(30, 37, 48); margin: 0px; text-align: start; outline: none;"
           tabindex="-1"
         >
           Ready when you are
         </h1>
         <p
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.55; color: rgb(75, 85, 99); margin: 8px auto 0px; text-align: center; max-width: 460px;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.55; color: rgb(75, 85, 99); margin: 10px 0px 0px; max-width: 56ch;"
         >
           Here's what's set up. Change anything now, or later in Settings.
         </p>
@@ -4409,19 +4368,16 @@ exports[`DOM Wizard review ready 1024x640 silver 1`] = `
       </div>
     </div>
     <div
+      class="pa-setup-footer"
       data-testid="wizard-action-footer"
-      style="flex-shrink: 0; border-top: 1px solid rgba(167, 176, 190, 0.35); padding: 12px 24px;"
     >
       <div
-        style="margin: 0px auto; max-width: 560px; display: flex; align-items: center; justify-content: space-between; gap: 12px;"
+        class="pa-setup-actions"
       >
-        <div
-          style="display: flex; align-items: center; gap: 8px; min-width: 0;"
-        />
         <button
           class="pa-btn pa-btn--primary"
           data-size="extraLarge"
-          style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: #8B5CFF; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
+          style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: #8B5CFF; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: var(--setup-action-width, auto); max-width: 100%;"
           type="submit"
         >
           <span
@@ -4441,24 +4397,25 @@ exports[`DOM Wizard review ready 1280x800 dark 1`] = `
   style="width: 1280px; height: 800px;"
 >
   <form
+    class="pa-setup-form"
     novalidate=""
-    style="display: flex; flex-direction: column; height: 100%; min-height: 0;"
+    style="--setup-width: 520px;"
   >
     <div
-      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; padding: 12px 24px;"
+      class="pa-setup-scroll"
     >
       <div
-        style="margin: auto; width: 100%; max-width: 520px; padding-top: 8px; padding-bottom: 24px;"
+        class="pa-setup-content"
       >
         <h1
           data-step-heading=""
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 700; color: rgb(255, 255, 255); margin: 0px; text-align: center; outline: none;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 700; color: rgb(255, 255, 255); margin: 0px; text-align: start; outline: none;"
           tabindex="-1"
         >
           Ready when you are
         </h1>
         <p
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.55; color: rgb(176, 183, 195); margin: 8px auto 0px; text-align: center; max-width: 460px;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.55; color: rgb(176, 183, 195); margin: 10px 0px 0px; max-width: 56ch;"
         >
           Here's what's set up. Change anything now, or later in Settings.
         </p>
@@ -4637,19 +4594,16 @@ exports[`DOM Wizard review ready 1280x800 dark 1`] = `
       </div>
     </div>
     <div
+      class="pa-setup-footer"
       data-testid="wizard-action-footer"
-      style="flex-shrink: 0; border-top: 1px solid rgba(255, 255, 255, 0.07); padding: 12px 24px;"
     >
       <div
-        style="margin: 0px auto; max-width: 560px; display: flex; align-items: center; justify-content: space-between; gap: 12px;"
+        class="pa-setup-actions"
       >
-        <div
-          style="display: flex; align-items: center; gap: 8px; min-width: 0;"
-        />
         <button
           class="pa-btn pa-btn--primary"
           data-size="extraLarge"
-          style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: #8D44AE; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
+          style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: #8D44AE; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: var(--setup-action-width, auto); max-width: 100%;"
           type="submit"
         >
           <span
@@ -4669,24 +4623,25 @@ exports[`DOM Wizard review ready 1280x800 silver 1`] = `
   style="width: 1280px; height: 800px;"
 >
   <form
+    class="pa-setup-form"
     novalidate=""
-    style="display: flex; flex-direction: column; height: 100%; min-height: 0;"
+    style="--setup-width: 520px;"
   >
     <div
-      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; padding: 12px 24px;"
+      class="pa-setup-scroll"
     >
       <div
-        style="margin: auto; width: 100%; max-width: 520px; padding-top: 8px; padding-bottom: 24px;"
+        class="pa-setup-content"
       >
         <h1
           data-step-heading=""
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 700; color: rgb(30, 37, 48); margin: 0px; text-align: center; outline: none;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 700; color: rgb(30, 37, 48); margin: 0px; text-align: start; outline: none;"
           tabindex="-1"
         >
           Ready when you are
         </h1>
         <p
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.55; color: rgb(75, 85, 99); margin: 8px auto 0px; text-align: center; max-width: 460px;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.55; color: rgb(75, 85, 99); margin: 10px 0px 0px; max-width: 56ch;"
         >
           Here's what's set up. Change anything now, or later in Settings.
         </p>
@@ -4865,19 +4820,16 @@ exports[`DOM Wizard review ready 1280x800 silver 1`] = `
       </div>
     </div>
     <div
+      class="pa-setup-footer"
       data-testid="wizard-action-footer"
-      style="flex-shrink: 0; border-top: 1px solid rgba(167, 176, 190, 0.35); padding: 12px 24px;"
     >
       <div
-        style="margin: 0px auto; max-width: 560px; display: flex; align-items: center; justify-content: space-between; gap: 12px;"
+        class="pa-setup-actions"
       >
-        <div
-          style="display: flex; align-items: center; gap: 8px; min-width: 0;"
-        />
         <button
           class="pa-btn pa-btn--primary"
           data-size="extraLarge"
-          style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: #8B5CFF; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
+          style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: #8B5CFF; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: var(--setup-action-width, auto); max-width: 100%;"
           type="submit"
         >
           <span

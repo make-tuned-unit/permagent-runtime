@@ -20,7 +20,7 @@ export function WizardHeading({ children, id, style = {} }: { children: ReactNod
   return (
     <h1 id={id} tabIndex={-1} data-step-heading="" style={{
       fontFamily: font.display, ...type.display, color: colors.text, margin: 0,
-      textAlign: 'center', outline: 'none',
+      textAlign: 'start', outline: 'none',
       ...style,
     }}>{children}</h1>
   );
@@ -31,7 +31,7 @@ export function WizardSubhead({ children, style = {} }: { children: ReactNode; s
   return (
     <p style={{
       fontFamily: font.body, fontSize: textSize.body, lineHeight: 1.55, color: colors.textMuted,
-      margin: `${space.md}px auto 0`, textAlign: 'center', maxWidth: 460,
+      margin: `${space.lg}px 0 0`, maxWidth: '56ch',
       ...style,
     }}>{children}</p>
   );
@@ -447,23 +447,19 @@ export function BackChevron({ onClick, disabled }: { onClick: () => void; disabl
 // ── StepProgress ───────────────────────────────────────────────────────
 /** "Step 2 of 6 · Model" plus one segment per step; announced politely. */
 export function StepProgress({ labels, current }: { labels: readonly string[]; current: number }) {
-  const { colors } = useTheme();
-  const text = `Step ${current + 1} of ${labels.length} · ${labels[current]}`;
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: space.sm }}>
-      <div aria-live="polite" style={{ fontFamily: font.body, fontSize: textSize.caption, fontWeight: 600, color: colors.textMuted }}>
-        {text}
-      </div>
-      <div aria-hidden style={{ display: 'flex', gap: space.xs }}>
-        {labels.map((label, i) => (
-          <div key={label} style={{
-            width: 28, height: 4, borderRadius: radius.pill,
-            background: i < current ? colors.cyan : i === current ? colors.cyan : colors.fillActive,
-            opacity: i < current ? 0.45 : 1,
-            transition: `background ${duration.slow}ms ${ease.out}`,
-          }} />
+    <div className="pa-setup-progress">
+      <div aria-live="polite" className="pa-setup-step-count">Step {current + 1} of {labels.length} · {labels[current]}</div>
+      <ol aria-label="Setup steps" className="pa-setup-steps">
+        {labels.map((label, index) => (
+          <li key={label} aria-current={index === current ? 'step' : undefined} data-complete={index < current}>
+            <span aria-hidden className="pa-setup-indicator">
+              {index < current ? <FiCheck size={14} /> : index + 1}
+            </span>
+            {label}
+          </li>
         ))}
-      </div>
+      </ol>
     </div>
   );
 }

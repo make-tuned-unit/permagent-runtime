@@ -1,6 +1,5 @@
-import { useEffect, useRef, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useRef, type FormEvent, type ReactNode, type CSSProperties } from 'react';
 import { space } from '../../styles/tokens';
-import { useTheme } from '../../styles/useTheme';
 import { PrimaryButton, WizardHeading, WizardSubhead } from './atoms';
 
 export interface StepPrimary {
@@ -16,8 +15,6 @@ export interface StepPrimary {
 interface Props {
   title: ReactNode;
   why?: ReactNode;
-  /** Above the title (the Welcome step's mark). */
-  lead?: ReactNode;
   children?: ReactNode;
   primary: StepPrimary;
   /** The primary action — also what Enter does when it is enabled. */
@@ -42,8 +39,7 @@ interface Props {
  * - On mount, focus moves to the step's `[data-autofocus]` field, else to its
  *   title, so keyboard and screen-reader users start inside the new step.
  */
-export function StepFrame({ title, why, lead, children, primary, onPrimary, secondary, width = 520 }: Props) {
-  const { colors } = useTheme();
+export function StepFrame({ title, why, children, primary, onPrimary, secondary, width = 520 }: Props) {
   const formRef = useRef<HTMLFormElement>(null);
 
   useEffect(() => {
@@ -61,10 +57,9 @@ export function StepFrame({ title, why, lead, children, primary, onPrimary, seco
   };
 
   return (
-    <form ref={formRef} onSubmit={submit} noValidate aria-busy={primary.pending || undefined} style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
-      <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', padding: `${space.xl}px ${space.huge}px` }}>
-        <div style={{ margin: 'auto', width: '100%', maxWidth: width, paddingTop: space.md, paddingBottom: space.huge }}>
-          {lead}
+    <form ref={formRef} onSubmit={submit} noValidate aria-busy={primary.pending || undefined} className="pa-setup-form" style={{ '--setup-width': `${width}px` } as CSSProperties}>
+      <div className="pa-setup-scroll">
+        <div className="pa-setup-content">
           <WizardHeading>{title}</WizardHeading>
           {why && <WizardSubhead>{why}</WizardSubhead>}
           <div style={{ marginTop: space.huge, display: 'flex', flexDirection: 'column', gap: space.xl }}>
@@ -72,14 +67,14 @@ export function StepFrame({ title, why, lead, children, primary, onPrimary, seco
           </div>
         </div>
       </div>
-      <div data-testid="wizard-action-footer" style={{ flexShrink: 0, borderTop: `1px solid ${colors.border}`, padding: `${space.xl}px ${space.huge}px` }}>
-        <div style={{ margin: '0 auto', maxWidth: Math.max(width, 560), display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: space.xl }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: space.md, minWidth: 0 }}>{secondary}</div>
+      <div data-testid="wizard-action-footer" className="pa-setup-footer">
+        <div className="pa-setup-actions">
+          {secondary && <div className="pa-setup-secondary">{secondary}</div>}
           {/* Pending is shown in the label and on the form (aria-busy), not by
               disabling the button: a focused button that disables itself
               drops keyboard focus to the page, and the next Enter goes
               nowhere. The submit handler ignores presses while pending. */}
-          <PrimaryButton type="submit" disabled={primary.disabled} autoFocus={primary.autoFocus} style={{ minWidth: 220, flexShrink: 0 }}>
+          <PrimaryButton type="submit" disabled={primary.disabled} autoFocus={primary.autoFocus} style={{ minWidth: 220, maxWidth: '100%', width: 'var(--setup-action-width, auto)' }}>
             {primary.pending ? (primary.pendingLabel ?? `${primary.label}…`) : primary.label}
           </PrimaryButton>
         </div>

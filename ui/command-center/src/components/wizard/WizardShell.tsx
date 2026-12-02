@@ -8,6 +8,8 @@ import { Tooltip } from '../common/Tooltip';
 import { api, apiFetch } from '../../lib/api';
 import { stashWizardIntent } from '../../lib/wizardIntent';
 import { BackChevron, StepProgress } from './atoms';
+import { Mobius } from '../mobius/Mobius';
+import './wizard.css';
 import { StepWelcome } from './StepWelcome';
 import { StepModel } from './StepModel';
 import { StepAgent } from './StepAgent';
@@ -168,27 +170,23 @@ export function WizardShell({ onComplete }: Props) {
     <GlassView
       onKeyDown={onKeyDown}
       data-testid="wizard-shell"
+      className="pa-setup"
       style={{
-        position: 'fixed', inset: 0,
-        display: 'flex', flexDirection: 'column',
-        color: colors.text,
-      }}
+        '--setup-rule': colors.border, '--setup-muted': colors.textMuted,
+        '--setup-current': colors.accentText,
+      } as CSSProperties}
     >
-      <div data-tauri-drag-region style={{ height: TITLEBAR_HEIGHT, flexShrink: 0 }} />
-      <header style={{
-        flexShrink: 0, display: 'grid', gridTemplateColumns: '1fr auto 1fr', alignItems: 'center',
-        padding: `0 ${space.huge}px ${space.md}px`,
-      }}>
-        <div style={{ visibility: step > 0 ? 'visible' : 'hidden' }}>
-          <BackChevron onClick={back} disabled={saving} />
-        </div>
-        <StepProgress labels={STEP_LABELS} current={step} />
-        <div />
-      </header>
-
-      <main key={step} className={slideClass(direction)} style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-        {body}
-      </main>
+      {'__TAURI_INTERNALS__' in window && <div data-tauri-drag-region className="pa-setup-chrome" style={{ height: TITLEBAR_HEIGHT }} />}
+      <div className="pa-setup-layout">
+        <header className="pa-setup-index">
+          <div className="pa-setup-brand"><Mobius size={34} state="idle" /><span>Permagent</span></div>
+          <StepProgress labels={STEP_LABELS} current={step} />
+          {step > 0 && <div className="pa-setup-back"><BackChevron onClick={back} disabled={saving} /></div>}
+        </header>
+        <main key={step} className={`pa-setup-main ${slideClass(direction)}`}>
+          {body}
+        </main>
+      </div>
 
       {saveError && (
         <ShakeAlert live="assertive" signal={saveError} style={{
