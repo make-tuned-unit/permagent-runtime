@@ -447,6 +447,7 @@
 .forum-enrollment-task > summary { padding:6px 0; font-weight:600 }
 .forum-verified-enrollment .forum-enrollment-task { border-bottom:1px solid var(--forum-border); padding:3px 0 6px }
 .forum-enrollment-task[open] > summary { margin-bottom:6px }
+.forum-runner-setup code { overflow-wrap:anywhere }
 .forum-enrollment-task > label,
 .forum-enrollment-task > span,
 .forum-enrollment-task > .forum-mesh-actions > span,

@@ -68,7 +68,7 @@ export function MeshRunnerConnection({ room }: { room: MeshRoomController }) {
       <Button size="small" colors={colors} flashSuccess={false} disabled={!code.trim() || busy} onClick={() => void connect()}>
         {busy ? 'Connecting…' : 'Connect runner'}
       </Button>
-      <details><summary>Start a runner</summary>
+      <details className="forum-runner-setup"><summary>Start a runner</summary>
         <p>On each Apple Silicon Mac, run the install command in Terminal with native Python 3.12 and at least 2 GiB of free disk space.</p>
         <p><code>{installer} install</code></p>
         <label>Runner role{' '}
