@@ -1,0 +1,66 @@
+{
+  "result": "passed",
+  "hardware": "one Apple Silicon Mac; two isolated Chromium profiles and two MLX processes",
+  "model": "SmolLM2-135M-Instruct",
+  "revision": "422de227b90002f443a21a58b1087f6ee7632731",
+  "layers": [
+    [
+      0,
+      14
+    ],
+    [
+      15,
+      29
+    ]
+  ],
+  "origin": "loopback",
+  "prompt": "What is 2 + 2? Answer with one number.",
+  "answer": "2 + 2 is 4.",
+  "serialTokenParity": true,
+  "approvals": "owner-signed membership and compute scope, two holder opt-ins, then peer accepted this job",
+  "admissionsBeforePeerAcceptance": 0,
+  "admissionsAfterWithdrawalInOtherTab": 0,
+  "rank1ReceivedPrompt": false,
+  "bothCachesClosed": true,
+  "screenshots": [
+    {
+      "width": 1280,
+      "file": "mesh-split-room/completed-1280.png"
+    },
+    {
+      "width": 390,
+      "file": "mesh-split-room/completed-390.png"
+    },
+    {
+      "width": 320,
+      "file": "mesh-split-room/completed-320.png"
+    }
+  ],
+  "measuredFirstThroughLastStageHttpMs": 2124,
+  "stages": [
+    {
+      "admissions": 1,
+      "steps": 15,
+      "intermediatePrefill": 0,
+      "tokens": [],
+      "explicitlyClosed": 3
+    },
+    {
+      "admissions": 1,
+      "steps": 14,
+      "intermediatePrefill": 5,
+      "tokens": [
+        34,
+        1232,
+        216,
+        34,
+        314,
+        216,
+        36,
+        30,
+        2
+      ],
+      "explicitlyClosed": 3
+    }
+  ]
+}
