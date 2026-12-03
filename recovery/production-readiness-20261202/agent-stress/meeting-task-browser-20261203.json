@@ -1,0 +1,21 @@
+{
+  "passed": true,
+  "meetingTitle": "Synthetic Amber Launch meeting",
+  "clickedTitle": "Review accessibility checklist",
+  "firstClick": "Opened project Kanban and highlighted matching card",
+  "detailAction": "Clicked highlighted Board card",
+  "fetchedCardId": "mc-25374f0130ea5f1aecc1ef81fba8126d",
+  "renderedCardTitle": "Review accessibility checklist",
+  "sourceNoteId": "mn-6b89ba5d4ce358d813a0b88f553b6fef",
+  "sourceRecordingId": "synthetic-http-db6e4b7b8e",
+  "detailPath": "/api/projects/01a23d86-f74e-7521-b715-4495ba08cec1/cards/mc-25374f0130ea5f1aecc1ef81fba8126d",
+  "pageErrors": [],
+  "daemonSha256": "c0de2989f54aedef678ff5248255cb6a2b57152c6fea54c4f5de6ca0d1042b7a",
+  "uiIndexSha256": "5bbfcf053d00617957495448522228b2777e972d9010c45e3808897ce2a9d97f",
+  "method": "Fresh Playwright Chromium profile paired through loopback with a restarted copy of the retained 28-check synthetic meeting. Daemon and browser denied external traffic.",
+  "uiCheckoutRevisionWhenServed": "73e51759302eec4384046daf45e7d1addbd8f912",
+  "uiEntryAsset": "assets/index-C-YVzA1N.js",
+  "uiEntryAssetSha256": "bd21575082a5fd3023c5782ba1af711a557fe3f82c28c4645501923edc8aae21",
+  "setup": "The retained HTTP fixture had wizard_complete=false. The disposable copy was marked setup-complete using the stock config endpoint before pairing. The retained source profile was only copied. The browser used no microphone, and Ollama was unreachable from this verification daemon.",
+  "projectId": "01a23d86-f74e-7521-b715-4495ba08cec1"
+}
