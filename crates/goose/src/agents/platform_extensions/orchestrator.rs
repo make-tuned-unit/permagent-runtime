@@ -21142,6 +21142,13 @@ fn take_goal_worker_for_session(card_id: &str, session_id: &str) -> Option<goal_
     }
 }
 
+pub(crate) fn stop_goal_worker_for_session(card_id: &str, session_id: &str) {
+    if let Some(kill) = take_goal_worker_for_session(card_id, session_id) {
+        super::best_of_attempts::kill_partner(card_id);
+        kill.kill();
+    }
+}
+
 /// Lane N: stop a goal's registered worker WITHOUT removing its entry — the
 /// partner attempt holds an outright acceptance and the primary is abandoned.
 /// The primary's completion tracker removes the entry itself when its worker
@@ -32861,10 +32868,7 @@ pub async fn escalate_session_loop(
 
     // Stop only the worker that owned the parked attempt. A concurrent fresh
     // dispatch can register a replacement under this same card id.
-    if let Some(kill) = take_goal_worker_for_session(&card_id, session_id) {
-        super::best_of_attempts::kill_partner(&card_id);
-        kill.kill();
-    }
+    stop_goal_worker_for_session(&card_id, session_id);
 
     tracing::warn!(
         target: "permagentd::brain",
@@ -58475,6 +58479,24 @@ mod tests {
                 .is_none()
         );
         assert_eq!(open_unblock_count(&pool, &card.id).await, 1);
+        assert!(
+            !goal_transition::provider_worker_can_park(&pool, &card.id, session)
+                .await
+                .unwrap()
+        );
+        assert!(!goal_transition::park_provider_refusal(
+            &pool,
+            &card.id,
+            session,
+            "late authorization refusal"
+        )
+        .await
+        .unwrap());
+        let parked = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+        assert_eq!(
+            parked.metadata_json["last_error"],
+            "runaway-loop guard: repeated write"
+        );
         let (state,ended,reason,path): (String,Option<String>,String,String) = sqlx::query_as(
             "SELECT execution_state,ended_at,terminal_reason,worktree_path FROM goal_attempts WHERE attempt_id='runaway-attempt'")
             .fetch_one(&pool).await.unwrap();

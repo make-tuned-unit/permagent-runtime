@@ -1163,6 +1163,66 @@ pub async fn park_goal_with_meta(
         .map(|_| ())
 }
 
+/// An authorization error still refuses the physical call after its attempt
+/// ends. Only the current native worker may change the goal in response.
+pub(crate) async fn provider_worker_can_park<'e>(
+    executor: impl sqlx::Executor<'e, Database = Sqlite>,
+    card_id: &str,
+    session: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT NOT EXISTS(
+        SELECT 1 FROM goal_attempts a JOIN goal_execution_bindings b ON b.goal_id=a.goal_id
+        WHERE a.worker_session_id=? AND b.authority='native' AND NOT EXISTS(
+            SELECT 1 FROM cards c JOIN board_columns bc ON bc.id=c.column_id
+            WHERE c.id=a.goal_id AND c.id=? AND bc.state_binding='in_progress'
+            AND c.archived_at IS NULL AND a.execution_state='started'
+            AND json_extract(c.metadata_json,'$.dispatch_claim_id')=a.claim_id))",
+    )
+    .bind(session)
+    .bind(card_id)
+    .fetch_one(executor)
+    .await
+}
+
+pub(crate) async fn park_provider_refusal(
+    pool: &Pool<Sqlite>,
+    card_id: &str,
+    session: &str,
+    reason: &str,
+) -> Result<bool, GuardError> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(db_err)?;
+    if !provider_worker_can_park(&mut *tx, card_id, session)
+        .await
+        .map_err(db_err)?
+    {
+        return Ok(false);
+    }
+    let parked = park_goal_with_meta_filtered_tx(
+        &mut tx,
+        card_id,
+        decisions::ACTOR_SYSTEM,
+        reason,
+        &[],
+        None,
+        None,
+    )
+    .await?;
+    tx.commit().await.map_err(db_err)?;
+    if let Some((project, actor)) = parked {
+        crate::events::emit(crate::events::goal_state_changed(
+            card_id,
+            Some(&project),
+            None,
+            "failed",
+            &actor,
+        ));
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
 /// End a runaway worker attempt and surface the owner decision together. There
 /// is no completed candidate at this point; the dirty worktree stays in place.
 pub(crate) async fn park_runaway_worker(

@@ -934,6 +934,18 @@ impl Agent {
             }
         };
 
+        // A callback from an ended native attempt must not open another
+        // decision, overwrite its park reason, or stop a replacement worker.
+        match crate::goal_transition::provider_worker_can_park(&pool, &card_id, &session.id).await {
+            Ok(true) => {}
+            Ok(false) => return ProviderAuthorizationOutcome::parked(detail),
+            Err(error) => {
+                return ProviderAuthorizationOutcome::parked(format!(
+                    "{detail}; could not verify the active worker: {error}"
+                ))
+            }
+        }
+
         // Refused/unknown outcomes have no truthful BudgetVerdict (in
         // particular, an unknown provider result is not zero dollars). Use the
         // existing unblock decision shape and the sole guarded park path. A
@@ -1081,20 +1093,19 @@ impl Agent {
                 return retry_outcome;
             }
         }
-        if let Err(error) = crate::goal_transition::park_goal(
-            &pool,
-            &card_id,
-            crate::decisions::ACTOR_SYSTEM,
-            &detail,
-        )
-        .await
+        match crate::goal_transition::park_provider_refusal(&pool, &card_id, &session.id, &detail)
+            .await
         {
-            tracing::warn!(goal_id = %card_id, "could not park blocked provider goal: {error}");
-        }
-        if let Some(kill) =
-            crate::agents::platform_extensions::orchestrator::take_goal_worker(&card_id)
-        {
-            kill.kill();
+            Ok(true) => {
+                crate::agents::platform_extensions::orchestrator::stop_goal_worker_for_session(
+                    &card_id,
+                    &session.id,
+                )
+            }
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(goal_id = %card_id, "could not park blocked provider goal: {error}")
+            }
         }
         ProviderAuthorizationOutcome::parked(detail)
     }
