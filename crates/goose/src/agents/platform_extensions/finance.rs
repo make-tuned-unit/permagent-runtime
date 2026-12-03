@@ -603,6 +603,10 @@ impl FinanceClient {
              Overbought sell signals (RSI bar {:.0}) — the Watcher notifies on these:\n{}\n\n\
              Watchlist ({}):\n{}\n\nNotes ({}):\n{}\n\nPositions ({}):\n{}\n\n\
              Household: {} recent txn(s). Forecast: {}\n{}\n\n\
+             A quoted price and previous close are per share. For a requested quantity, \
+             report the position value (shares × price) and the position's signed daily change \
+             (shares × (price − previous close)) in the quote currency. Label any per-share \
+             change separately. The daily percentage is 100 × (price / previous close − 1).\n\n\
              Live prices: research_ticker. Recategorize: finance_transaction_recategorize. \
              Keys are never in this payload.",
             serde_json::to_string_pretty(&polybot).unwrap_or_default(),
