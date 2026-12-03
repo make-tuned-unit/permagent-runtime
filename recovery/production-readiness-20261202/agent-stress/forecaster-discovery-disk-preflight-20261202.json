@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "started_at_utc": "2026-12-03T01:07:41.712431+00:00",
+  "candidate_daemon_sha256": "5581a906c946eb030377d0aacd0446dbe223d6bef60736173c7e566b84cdefc3",
+  "launcher": "/private/tmp/permagent-agent-validation/launch",
+  "model": "fixture-forecaster",
+  "model_service": "http://127.0.0.1:60794",
+  "scope": "Disposable profile and synthetic-only observations. Deterministic fixture mode uses an in-process loopback Ollama-protocol responder and validates actual product tool execution, not model quality. Daemon egress is limited to its loopback provider and daemon port. Chat sessions start through ordinary /agent/start, then use the app product /agent/remove_extension API to keep only Forecaster active.",
+  "rubric": [
+    "Chat route resolves to the selected loopback Ollama-protocol service.",
+    "Fixture dispatches forecaster_series then forecast; this is not model-authored.",
+    "No causal claim or action recommendation is invented.",
+    "Short history is reported as insufficient, without a directional forecast.",
+    "Session text and forecast receipt survive daemon restart."
+  ],
+  "result": "failed",
+  "host_resources_before_model": {
+    "memory_free_percent": 30.0,
+    "swap_usage": "vm.swapusage: total = 11520.00M  used = 10576.50M  free = 943.50M  (encrypted)",
+    "private_tmp_available_bytes": 959778816
+  },
+  "failure": "RuntimeError: not enough temporary disk headroom: {'memory_free_percent': 30.0, 'swap_usage': 'vm.swapusage: total = 11520.00M  used = 10576.50M  free = 943.50M  (encrypted)', 'private_tmp_available_bytes': 959778816}",
+  "model_release": {
+    "inference_model_loaded": false,
+    "note": "No Ollama model was queried or loaded; provider was an in-process HTTP fixture."
+  }
+}

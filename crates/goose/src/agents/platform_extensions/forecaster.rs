@@ -138,7 +138,9 @@ pub fn describe_verdict(s: &store::SeriesSummary) -> String {
         },
         Verdict::NotBound => format!("{} — awaiting approval", s.status.as_str()),
     };
-    let mut line = format!("- {head}: {body}");
+    // The forecast tool takes this exact ID. Keep it beside the human-readable
+    // label so a normal Chat turn can chain series -> forecast without guessing.
+    let mut line = format!("- {head} [series_id: {}]: {body}", s.series_id);
     if s.snapshot_only {
         line.push_str(" [snapshot-only source: no past to backfill, one point per sweep]");
     }
@@ -473,7 +475,8 @@ impl ForecasterClient {
         vec![
             Tool::new(
                 "forecaster_series".to_string(),
-                "List every bound market series for a project — competitor package downloads, \
+                "List every bound market series for a project — including the exact series ID \
+                 required by forecaster_forecast — competitor package downloads, \
                  category pageviews, Hacker News mentions — with its real point count, its \
                  span in days, and a verdict: forecastable, too short (and by exactly how \
                  much), collector stale, or awaiting approval. Call this BEFORE saying \
@@ -676,6 +679,7 @@ mod tests {
         ));
         assert!(line.contains("42 of 180"), "{line}");
         assert!(line.contains("too short"), "{line}");
+        assert!(line.contains("series_id: s1"), "{line}");
     }
 
     #[test]
