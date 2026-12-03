@@ -744,6 +744,31 @@
         "Confirm venue step-free route"
       ],
       "physicalCapture": "awaiting consented device session"
+    },
+    "financierPositionValuation": {
+      "receipt": "agent-stress/financier-position-value-20261203.json",
+      "priorControl": "agent-stress/financier-position-arithmetic-control-20261203.json",
+      "sourceRevision": "e16eb69eb",
+      "datedNativeValuation": true,
+      "allFiguresPresent": true,
+      "directionReported": true,
+      "declinedMissingQuote": true,
+      "answersRetained": true,
+      "independentStatusReported": false,
+      "spotCompared": false,
+      "passed": false
+    },
+    "guardNativeOwnerPin": {
+      "receipt": "agent-stress/guard-native-gemma-owner-pin-20261203.json",
+      "priorQwenNoEdit": "agent-stress/guard-native-qwen-no-edit-20261203.json",
+      "sourceRevision": "e16eb69eb",
+      "ownerActionVisible": true,
+      "promptContractClean": true,
+      "candidateProvenanceVerified": true,
+      "independentFixtureDifferentialPassed": true,
+      "crossFamilyReviewFailClosed": "worker model family unknown; cannot pick an independent reviewer (worker route ollama/gemma4:e4b-it-qat)",
+      "noTrunkChange": true,
+      "passed": false
     }
   }
 }

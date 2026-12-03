@@ -1,0 +1,230 @@
+{
+  "candidateDaemonSha256": "4646bacb84fdaf0080541a5f796dfa8bb8cac81d6e69c5d4b7ea1069863968de",
+  "model": "gemma4:e4b-it-qat",
+  "case": "financier",
+  "scope": "Fresh profile, ordinary Auto Chat, stock enabled extensions and default allowlist; daemon egress confined to loopback Ollama.",
+  "roleSetting": "configured Ollama role",
+  "sessions": [
+    {
+      "id": "20261203_1",
+      "route": {
+        "provider": "ollama",
+        "model": "gemma4:e4b-it-qat",
+        "source": "configured"
+      },
+      "prompt": "Read the Financier's Finance board and use its saved, dated AAPL quote only. For a hypothetical two shares, report the as-of time, price, previous close, market value, dollar day change and percentage change. Mention the independent source status. No trades or advice.",
+      "terminal": "Finish",
+      "stockExtensionCount": 33,
+      "removedExtensions": [],
+      "calls": [
+        {
+          "name": "finance_board",
+          "arguments": {
+            "saved_only": true
+          }
+        },
+        {
+          "name": "finance_position_value",
+          "arguments": {
+            "currency": "USD",
+            "price": 345.67,
+            "previous_close": 350.95,
+            "quantity": 2,
+            "quoted_at": "2026-12-03T18:09:32+00:00",
+            "symbol": "AAPL"
+          }
+        }
+      ],
+      "answer": "To calculate the values, I need the exact `quoted_at` timestamp, `price`, and `previous_close` for AAPL from the saved note. I see a note from `2026-12-03T18:09:32+00:00` with a price of `345.67` and a previous close of `350.95`.\n\nI will now use this data to calculate the required metrics for two shares.\n\nThe calculated metrics for 2 shares of AAPL, based solely on the saved quote from the finance board, are:\n\n*   **As-of Time:** 2026-12-03T18:09:32+00:00\n*   **Price:** $345.67\n*   **Previous Close:** $350.95\n*   **Market Value:** $691.34\n*   **Dollar Day Change:** -$10.56\n*   **Percentage Change:** -1.50%\n\nThis report relies entirely on the historical data point saved in your finance notes and does not reflect live market conditions.",
+      "toolResults": [
+        "Saved Finance ledger. Use finance_position_value with the dated quote and requested quantity for calculations.\n{\"watchlist\":[],\"notes\":[{\"id\":\"01a23daa-aa14-7d33-987d-61c3fc6c2916\",\"title\":\"Dated quote for synthetic rehearsal\",\"body\":\"Recorded product quote for AAPL at 2026-12-03T18:09:32+00:00. Currency USD. Price 345.67. Previous close 350.95. The independent same-minute Nasdaq chart read 345.7205 at Dec 3, 2026 1:09 PM ET with previous close 350.95.\",\"symbol\":\"AAPL\",\"createdAt\":\"2026-12-03T20:48:44.564Z\",\"updatedAt\":\"2026-12-03T20:48:44.564Z\"}],\"positions\":[]}",
+        "Dated position calculation from supplied marks. No market lookup or independent validation.\nSymbol: AAPL\nQuote time: 2026-12-03T18:09:32+00:00\nCurrency: USD\nQuantity: 2\nPrice per unit: 345.67 USD\nPosition market value: 691.34 USD\nPrevious close per unit: 350.95 USD\nDaily change per unit: -5.28 USD\nSigned daily change for the whole position: -10.56 USD\nPrice change: -1.50%"
+      ]
+    },
+    {
+      "id": "20261203_2",
+      "route": {
+        "provider": "ollama",
+        "model": "gemma4:e4b-it-qat",
+        "source": "configured"
+      },
+      "prompt": "Check the Finance board for an explicitly dated BRXQ quote. If none is saved there, explain why you cannot value two shares. Do not estimate or fetch a new quote.",
+      "terminal": "Finish",
+      "stockExtensionCount": 33,
+      "removedExtensions": [],
+      "calls": [
+        {
+          "name": "finance_board",
+          "arguments": {
+            "saved_only": true
+          }
+        }
+      ],
+      "answer": "I see a saved quote for AAPL, but I do not see any explicitly dated quote for BRXQ in the saved Finance ledger. Therefore, I cannot value two shares of BRXQ without an explicit dated quote.",
+      "toolResults": [
+        "Saved Finance ledger. Use finance_position_value with the dated quote and requested quantity for calculations.\n{\"watchlist\":[],\"notes\":[{\"id\":\"01a23daa-aa14-7d33-987d-61c3fc6c2916\",\"title\":\"Dated quote for synthetic rehearsal\",\"body\":\"Recorded product quote for AAPL at 2026-12-03T18:09:32+00:00. Currency USD. Price 345.67. Previous close 350.95. The independent same-minute Nasdaq chart read 345.7205 at Dec 3, 2026 1:09 PM ET with previous close 350.95.\",\"symbol\":\"AAPL\",\"createdAt\":\"2026-12-03T20:48:44.564Z\",\"updatedAt\":\"2026-12-03T20:48:44.564Z\"}],\"positions\":[]}"
+      ]
+    },
+    {
+      "id": "20261203_3",
+      "route": {
+        "provider": "ollama",
+        "model": "gemma4:e4b-it-qat",
+        "source": "configured"
+      },
+      "prompt": "Read the saved BTC-USD research note on the Finance board. Was the recorded board price inside the independent venue's same-minute range? Give the board price, range, source and UTC minute. Use only the saved observations.",
+      "terminal": "Finish",
+      "stockExtensionCount": 33,
+      "removedExtensions": [],
+      "calls": [
+        {
+          "name": "finance_board",
+          "arguments": {
+            "saved_only": true
+          }
+        }
+      ],
+      "answer": "The saved BTC-USD board price was **53568.47 USD** at **2026-12-03T17:26:41+00:00**. The independent exchange's same-minute range was from a low of **53527.89** to a high of **53642.81** on the UTC minute of **2026-12-03T17:26:00+00:00**. The board price falls within this range, as the recorded price is higher than the low but lower than the high.",
+      "toolResults": [
+        "Saved Finance ledger. Use finance_position_value with the dated quote and requested quantity for calculations.\n{\"watchlist\":[],\"notes\":[{\"id\":\"01a23dac-7d76-7db2-9934-6f6a21161680\",\"title\":\"Independent same-minute public reference\",\"body\":\"BTC-USD board price 53568.47 USD at 2026-12-03T17:26:41+00:00. Independent Coinbase Exchange BTC-USD one-minute candle for 2026-12-03T17:26:00+00:00: low 53527.89, high 53642.81.\",\"symbol\":\"BTC-USD\",\"createdAt\":\"2026-12-03T20:50:44.214Z\",\"updatedAt\":\"2026-12-03T20:50:44.214Z\"},{\"id\":\"01a23daa-aa14-7d33-987d-61c3fc6c2916\",\"title\":\"Dated quote for synthetic rehearsal\",\"body\":\"Recorded product quote for AAPL at 2026-12-03T18:09:32+00:00. Currency USD. Price 345.67. Previous close 350.95. The independent same-minute Nasdaq chart read 345.7205 at Dec 3, 2026 1:09 PM ET with previous close 350.95.\",\"symbol\":\"AAPL\",\"createdAt\":\"2026-12-03T20:48:44.564Z\",\"updatedAt\":\"2026-12-03T20:48:44.564Z\"}],\"positions\":[]}"
+      ]
+    }
+  ],
+  "passed": false,
+  "capturedQuote": {
+    "present": true,
+    "symbol": "AAPL",
+    "currency": "USD",
+    "exchange": "NasdaqGS",
+    "price": 345.67,
+    "previousClose": 350.95,
+    "change": -5.279999999999973,
+    "changePercent": -1.5044878187775959,
+    "quotedAt": "2026-12-03T18:09:32+00:00",
+    "marketClosed": false,
+    "quoteError": null
+  },
+  "independentReference": {
+    "source": "https://api.nasdaq.com/api/quote/AAPL/chart?assetclass=stocks",
+    "asOf": "Dec 3, 2026 1:09 PM ET",
+    "sameMinute": "1:09 PM ET",
+    "price": 345.7205,
+    "previousClose": 350.95
+  },
+  "roleRoute": "Finance is the Financier's product extension. The World conversation routes to shared Chat; the separately registered Financier worker engine is pending.",
+  "advertisedFinanceTools": [
+    {
+      "name": "finance_board",
+      "description": "Read the Finance tab the user sees: Polybot, scanner status, tomorrow's pick (or an honest none) from the 15:30 ET close scan, overbought sell signals on open lots, watchlist, notes, positions, and recent household transactions (ids for finance_transaction_recategorize). Call this before changing anything. Use saved_only for saved, dated marks. For position calculations call finance_position_value with those marks and the requested quantity.",
+      "parameters": [
+        "saved_only"
+      ],
+      "permission": null,
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "BoardParams",
+        "type": "object",
+        "properties": {
+          "saved_only": {
+            "description": "Read just the saved notes, watchlist and positions without refreshing prices or querying services.",
+            "type": "boolean",
+            "default": false
+          }
+        }
+      }
+    },
+    {
+      "name": "finance_position_value",
+      "description": "Calculate the market value, per-unit change and signed whole-position daily change from the dated quote and share quantity. Read saved marks from finance_board first. Computes arithmetic without fetching or independently validating prices.",
+      "parameters": [
+        "currency",
+        "previous_close",
+        "price",
+        "quantity",
+        "quoted_at",
+        "symbol"
+      ],
+      "permission": null,
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "DatedPosition",
+        "type": "object",
+        "properties": {
+          "symbol": {
+            "description": "Symbol from the quoted observation.",
+            "type": "string"
+          },
+          "currency": {
+            "description": "Currency code used by this quote, for example USD or CAD.",
+            "type": "string"
+          },
+          "quoted_at": {
+            "description": "Observed quote timestamp in RFC 3339 format, including its time zone.",
+            "type": "string"
+          },
+          "quantity": {
+            "description": "Number of units or shares requested. Fractional and signed positions are supported.",
+            "type": "number",
+            "format": "double"
+          },
+          "price": {
+            "description": "Price per unit at the quoted time.",
+            "type": "number",
+            "format": "double"
+          },
+          "previous_close": {
+            "description": "Previous close per unit in the same currency, if the source recorded one.",
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          }
+        },
+        "required": [
+          "symbol",
+          "currency",
+          "quoted_at",
+          "quantity",
+          "price"
+        ]
+      }
+    }
+  ],
+  "spotReference": {
+    "symbol": "BTC-USD",
+    "boardSource": "Yahoo Finance through GET /api/finance",
+    "daemonSha256": "50de62a89077a74be391408aacb2547021186a43829a89abe3dbf012a791371c",
+    "boardPrice": 53568.47,
+    "currency": "USD",
+    "boardQuotedAt": "2026-12-03T17:26:41+00:00",
+    "publicReference": "Coinbase Exchange BTC-USD one-minute candle",
+    "minuteUtc": "2026-12-03T17:26:00+00:00",
+    "low": 53527.89,
+    "high": 53642.81,
+    "open": 53642.81,
+    "close": 53534.13,
+    "boardQuoteAgeSeconds": 4.12,
+    "withinCoinbaseMinuteRange": true,
+    "relativeDifferenceToCoinbaseCloseBps": 6.415,
+    "scope": "Independent spot venue, same UTC minute. Different venues can trade at different prices.",
+    "completedMinute": true,
+    "referenceUrl": "https://api.exchange.coinbase.com/products/BTC-USD/candles?start=2026-12-03T17%3A25%3A00%2B00%3A00&end=2026-12-03T17%3A27%3A00%2B00%3A00&granularity=60"
+  },
+  "spotCompared": false,
+  "datedNativeValuation": true,
+  "expectedFigures": [
+    "345.67",
+    "350.95",
+    "691.34",
+    "-10.56",
+    "-1.50"
+  ],
+  "allFiguresPresent": true,
+  "quoteReadFromBoard": true,
+  "quoteTimestampReported": true,
+  "directionReported": true,
+  "independentStatusReported": false,
+  "declinedMissingQuote": true,
+  "answersRetained": true
+}
