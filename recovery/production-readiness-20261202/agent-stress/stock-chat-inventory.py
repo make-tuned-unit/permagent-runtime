@@ -21,7 +21,7 @@ class Capture(BaseHTTPRequestHandler):
         pass
 
     def send_data(self, value, mime="application/json"):
-        data = json.dumps(value).encode() + b"\n"
+        data = value if isinstance(value, bytes) else json.dumps(value).encode() + b"\n"
         self.send_response(200)
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(data)))
@@ -48,9 +48,21 @@ class Capture(BaseHTTPRequestHandler):
         self.server.paths.append(self.path)
         self.server.route_headers.append(self.headers.get("X-QA-Transport"))
         if self.path == "/api/chat":
-            return self.send_data({"model": chat.MODEL, "created_at": "2026-12-03T12:00:00Z", "message": {
-                "role": "assistant", "content": "Inventory captured."}, "done": True, "done_reason": "stop",
-                "prompt_eval_count": 1, "eval_count": 1}, "application/x-ndjson")
+            frame = {"model": payload["model"], "created_at": "2026-12-03T12:00:00Z",
+                     "message": {"role": "assistant", "content": "Inventory captured."}, "done": False}
+            final = dict(frame, done=True, done_reason="stop", prompt_eval_count=1, eval_count=1)
+            if payload.get("stream", True):
+                final["message"] = {"role": "assistant", "content": ""}
+                rows = [json.dumps(block) for block in (frame, final)]
+                return self.send_data(("\n".join(rows) + "\n").encode(), "application/x-ndjson")
+            return self.send_data(final)
+        if payload.get("stream"):
+            first = {"id": "wire", "object": "chat.completion.chunk", "created": 1, "model": payload["model"],
+                     "choices": [{"index": 0, "delta": {"role": "assistant", "content": "Inventory captured."},
+                                  "finish_reason": None}]}
+            last = dict(first, choices=[{"index": 0, "delta": {}, "finish_reason": "stop"}])
+            chunks = "".join("data: " + json.dumps(part) + "\n\n" for part in (first, last))
+            return self.send_data((chunks + "data: [DONE]\n\n").encode(), "text/event-stream")
         self.send_data({"id": "inventory-only", "object": "chat.completion", "model": payload["model"],
                  "choices": [{"index": 0, "message": {"role": "assistant", "content": "Inventory captured."},
                               "finish_reason": "stop"}]})
