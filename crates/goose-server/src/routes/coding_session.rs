@@ -664,6 +664,7 @@ mod tests {
             source: "current_budget_config".to_string(),
         };
         let scope = || BudgetScopeProjection {
+            unmetered_external_workers: 0,
             cap: cap.clone(),
             settled_usd: Some(1.25),
             held_usd: Some(0.0),
