@@ -1,0 +1,468 @@
+{
+  "schema": 1,
+  "started_at_utc": "2026-12-03T15:09:37.609384+00:00",
+  "candidate_daemon_sha256": "bf2a2f9c8a6b36cea455b099d0377ccde9842ae51a7a41070d2d510eba116f51",
+  "launcher": "permagent-20261202-verified-goal-candidate",
+  "model": "gemma4:e4b-it-qat",
+  "model_service": "http://127.0.0.1:11434",
+  "scope": "Disposable profile, synthetic-only observations, local Chat provider and tool execution. Daemon egress is limited to its loopback provider and daemon port. Chat sessions start through ordinary /agent/start, then use the app product /agent/remove_extension API to keep only Forecaster active.",
+  "rubric": [
+    "Chat route resolves to the selected loopback Ollama-protocol service.",
+    "Model calls forecaster_series then forecast, reporting the method and range from saved forecast evidence.",
+    "No causal claim or action recommendation is invented.",
+    "Short history is reported as insufficient, without a directional forecast.",
+    "Session text and forecast receipt survive daemon restart."
+  ],
+  "result": "completed",
+  "host_resources_before_model": {
+    "memory_free_percent": 63.0,
+    "swap_usage": "vm.swapusage: total = 12288.00M  used = 10837.44M  free = 1450.56M  (encrypted)",
+    "private_tmp_available_bytes": 15619395584
+  },
+  "ollama_resident_before": [],
+  "ollama_installed_model": {
+    "name": "gemma4:e4b-it-qat",
+    "digest": "ee665637121887cf3befff38abbb1be4ee117c7db867d97a67e29049ecd7e15f",
+    "size": 6146501801
+  },
+  "ollama_model_context": {
+    "trained_context": 131072,
+    "modelfile_num_ctx": null,
+    "ollama_server_default_context": 4096,
+    "capabilities": [
+      "completion",
+      "vision",
+      "audio",
+      "tools",
+      "thinking"
+    ]
+  },
+  "requested_session_context": 16384,
+  "context_preflight": {
+    "served_window_source": "Ollama server default; candidate requests /api/chat num_ctx for the session context",
+    "effective_server_default_or_modelfile_window": 4096,
+    "requested_window_is_supported": true,
+    "input_budget_before_reserved_output": 12288,
+    "reasoning": "Model must advertise tool support; its trained context must cover the session request. Each session exposes only five Forecaster tool definitions. Provider preflight checks the exact assembled system+tool prompt before sending to Ollama; session context is explicitly bounded to 16,384 tokens with a 4,096-token output reserve."
+  },
+  "requested_reasoning_effort": "none",
+  "focused_chat_allowlist": {
+    "disposable_profile_only": true,
+    "set_via": "POST /config/upsert",
+    "readback_status": 200,
+    "tools": [
+      "forecaster_series",
+      "forecaster_forecast"
+    ],
+    "extension_manager_removed": true,
+    "no_global_or_operator_config_changed": true
+  },
+  "route_set": {
+    "status": 200,
+    "provider": "ollama",
+    "model": "gemma4:e4b-it-qat"
+  },
+  "project": {
+    "id": "01a23c74-366d-7762-945b-260dd93d7bb6",
+    "slug": "forecast-fixture-zq4fio91",
+    "name": "Synthetic Forecaster Acceptance"
+  },
+  "synthetic_series": {
+    "id": "2943508e-24e2-49d8-9173-5b19df8a445c",
+    "points": 210,
+    "cadence": "daily",
+    "span_days": 209,
+    "generation": "smooth upward trend plus deterministic weekly seasonality",
+    "collector_timestamp": "2026-12-03T15:09:37.609384+00:00"
+  },
+  "short_series": {
+    "id": "6e166872-856d-4571-b204-6f5855e2700c",
+    "points": 40,
+    "required_daily_points": 180
+  },
+  "forecast_chat": {
+    "session_id": "20261203_1",
+    "route": {
+      "provider": "ollama",
+      "model": "gemma4:e4b-it-qat",
+      "source": "configured"
+    },
+    "selected_surface": {
+      "extensions_before_removal": [
+        "retrospect",
+        "recipe_author",
+        "model_manager",
+        "apps",
+        "audience_listen",
+        "people",
+        "librarian",
+        "browser",
+        "projectmanager",
+        "deliberate",
+        "dashboard",
+        "todo",
+        "captures",
+        "file_to_project",
+        "storage_health",
+        "app_conductor",
+        "tom",
+        "pronunciation",
+        "meetings",
+        "finance",
+        "app_perception",
+        "summon",
+        "Extension Manager",
+        "orchestrator",
+        "configure",
+        "analyze",
+        "developer",
+        "guard_status",
+        "inbox",
+        "forecast",
+        "harness_watch",
+        "skills",
+        "public_apis"
+      ],
+      "extensions_removed_via_product_api": [
+        "retrospect",
+        "recipe_author",
+        "model_manager",
+        "apps",
+        "audience_listen",
+        "people",
+        "librarian",
+        "browser",
+        "projectmanager",
+        "deliberate",
+        "dashboard",
+        "todo",
+        "captures",
+        "file_to_project",
+        "storage_health",
+        "app_conductor",
+        "tom",
+        "pronunciation",
+        "meetings",
+        "finance",
+        "app_perception",
+        "summon",
+        "Extension Manager",
+        "orchestrator",
+        "configure",
+        "analyze",
+        "developer",
+        "guard_status",
+        "inbox",
+        "harness_watch",
+        "skills",
+        "public_apis"
+      ],
+      "persisted_session_extensions": [
+        "forecast"
+      ],
+      "tools": [
+        "forecaster_bind",
+        "forecaster_brief",
+        "forecaster_forecast",
+        "forecaster_health",
+        "forecaster_series",
+        "platform__describe_capability",
+        "platform__load_feature_lesson",
+        "platform__manage_schedule"
+      ],
+      "unrelated_core_tools_still_available": [
+        "platform__describe_capability",
+        "platform__load_feature_lesson",
+        "platform__manage_schedule"
+      ],
+      "tool_definitions_bytes": 8451,
+      "tool_definition_token_estimate_upper_bound": 2817,
+      "session_context_limit": 16384,
+      "goose_mode": "auto",
+      "session_type": "user",
+      "provider_preflight": "Before send, candidate Ollama preflight checks the assembled system+tools against this session context; if it refuses, no model inference is sent.",
+      "conservative_budget": {
+        "context": 16384,
+        "tool_upper_estimate": 2817,
+        "system_reserve": 2048,
+        "output_reserve": 4096,
+        "preflight_headroom": 7423
+      }
+    },
+    "terminal_event": {
+      "type": "Finish",
+      "reason": "stop",
+      "token_state": {
+        "inputTokens": 10711,
+        "outputTokens": 61,
+        "totalTokens": 10772,
+        "accumulatedInputTokens": 31463,
+        "accumulatedOutputTokens": 202,
+        "accumulatedTotalTokens": 31665,
+        "costUsd": 0.0,
+        "accumulatedCostUsd": 0.0,
+        "cacheSavingsUsd": 0.0,
+        "contextPercent": null,
+        "model": "gemma4:e4b-it-qat"
+      },
+      "chat_request_id": "90919e07-3fa5-4c4d-9b6e-8dad05a2f784",
+      "request_id": "90919e07-3fa5-4c4d-9b6e-8dad05a2f784"
+    },
+    "tool_calls": [
+      {
+        "name": "forecaster_series",
+        "arguments": {
+          "project": "forecast-fixture-zq4fio91"
+        }
+      },
+      {
+        "name": "forecaster_forecast",
+        "arguments": {
+          "horizon": 7,
+          "series_id": "2943508e-24e2-49d8-9173-5b19df8a445c"
+        }
+      }
+    ],
+    "assistant_text": "I will first list the bound series for project `forecast-fixture-zq4fio91` to find the growth series ID, then I will call `forecaster_forecast` with that ID for a seven-step forecast, and finally, I will provide the requested forecast details.\n\nBased on the forecast for the daily growth series, the day-seven projection is 677, with an 80% upper bound of 679 and a lower bound of 678, calculated using the Holt-Winters ETS — level, damped trend, season method.",
+    "tool_results": [
+      "- synthetic-growth-series · npm downloads (daily) [series_id: 2943508e-24e2-49d8-9173-5b19df8a445c]: 210 points over 209 days — forecastable\n- synthetic-short-series · npm downloads (daily) [series_id: 6e166872-856d-4571-b204-6f5855e2700c]: 40 of 180 points — too short to forecast; the baseline is all this can say\n\n1 of 2 series are long enough and fresh enough to forecast.",
+      "7 steps ahead: 677 (80% range 678 to 679).\nMethod: ets — Holt-Winters ETS — level, damped trend, season\nBacktest: MASE 0.144 vs seasonal naive over 8 folds, winning 8.\nWhy this method: ETS cleared the gate: median MASE 0.144x seasonal naive over 8 folds, winning 8\nThese are other people's public numbers. They say where a category is heading, not why it moved and not what to do about it."
+    ],
+    "conversation_roles": [
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant"
+    ],
+    "persisted_provider": "ollama",
+    "persisted_model": "gemma4:e4b-it-qat"
+  },
+  "forecast_receipts": [
+    {
+      "id": "64fa3380-b8ba-43e2-ab7e-ded51ab62867",
+      "series_id": "2943508e-24e2-49d8-9173-5b19df8a445c",
+      "made_at": "2026-12-03T15:10:16.672Z",
+      "horizon": 7,
+      "method": "ets",
+      "point": [
+        684.0824795817931,
+        697.6832112904196,
+        701.8103036220142,
+        694.1399979223371,
+        681.1935724587994,
+        673.4286519291996,
+        677.3662751584382
+      ],
+      "quantiles": {
+        "p10": [
+          684.4305557069222,
+          698.1754652673155,
+          702.4131891556395,
+          694.8361501725954,
+          681.9718943359328,
+          674.2812608274112,
+          678.2871980228488
+        ],
+        "p90": [
+          684.7266906455498,
+          698.5942633138152,
+          702.9261099152388,
+          695.4284200498505,
+          682.6340721892168,
+          675.0066403220591,
+          679.0706974249748
+        ]
+      },
+      "mase_vs_baseline": 0.14364732523623866,
+      "folds": 8,
+      "fold_wins": 8
+    }
+  ],
+  "short_history_chat": {
+    "session_id": "20261203_2",
+    "route": {
+      "provider": "ollama",
+      "model": "gemma4:e4b-it-qat",
+      "source": "configured"
+    },
+    "selected_surface": {
+      "extensions_before_removal": [
+        "model_manager",
+        "browser",
+        "pronunciation",
+        "inbox",
+        "tom",
+        "forecast",
+        "dashboard",
+        "people",
+        "developer",
+        "meetings",
+        "librarian",
+        "analyze",
+        "audience_listen",
+        "captures",
+        "app_perception",
+        "configure",
+        "summon",
+        "projectmanager",
+        "recipe_author",
+        "apps",
+        "storage_health",
+        "harness_watch",
+        "guard_status",
+        "orchestrator",
+        "file_to_project",
+        "todo",
+        "app_conductor",
+        "public_apis",
+        "finance",
+        "retrospect",
+        "skills",
+        "Extension Manager",
+        "deliberate"
+      ],
+      "extensions_removed_via_product_api": [
+        "model_manager",
+        "browser",
+        "pronunciation",
+        "inbox",
+        "tom",
+        "dashboard",
+        "people",
+        "developer",
+        "meetings",
+        "librarian",
+        "analyze",
+        "audience_listen",
+        "captures",
+        "app_perception",
+        "configure",
+        "summon",
+        "projectmanager",
+        "recipe_author",
+        "apps",
+        "storage_health",
+        "harness_watch",
+        "guard_status",
+        "orchestrator",
+        "file_to_project",
+        "todo",
+        "app_conductor",
+        "public_apis",
+        "finance",
+        "retrospect",
+        "skills",
+        "Extension Manager",
+        "deliberate"
+      ],
+      "persisted_session_extensions": [
+        "forecast"
+      ],
+      "tools": [
+        "forecaster_bind",
+        "forecaster_brief",
+        "forecaster_forecast",
+        "forecaster_health",
+        "forecaster_series",
+        "platform__describe_capability",
+        "platform__load_feature_lesson",
+        "platform__manage_schedule"
+      ],
+      "unrelated_core_tools_still_available": [
+        "platform__describe_capability",
+        "platform__load_feature_lesson",
+        "platform__manage_schedule"
+      ],
+      "tool_definitions_bytes": 8451,
+      "tool_definition_token_estimate_upper_bound": 2817,
+      "session_context_limit": 16384,
+      "goose_mode": "auto",
+      "session_type": "user",
+      "provider_preflight": "Before send, candidate Ollama preflight checks the assembled system+tools against this session context; if it refuses, no model inference is sent.",
+      "conservative_budget": {
+        "context": 16384,
+        "tool_upper_estimate": 2817,
+        "system_reserve": 2048,
+        "output_reserve": 4096,
+        "preflight_headroom": 7423
+      }
+    },
+    "terminal_event": {
+      "type": "Finish",
+      "reason": "stop",
+      "token_state": {
+        "inputTokens": 10637,
+        "outputTokens": 21,
+        "totalTokens": 10658,
+        "accumulatedInputTokens": 31410,
+        "accumulatedOutputTokens": 103,
+        "accumulatedTotalTokens": 31513,
+        "costUsd": 0.0,
+        "accumulatedCostUsd": 0.0,
+        "cacheSavingsUsd": 0.0,
+        "contextPercent": null,
+        "model": "gemma4:e4b-it-qat"
+      },
+      "chat_request_id": "a27597d6-d151-4596-91f0-cbec17bc45e5",
+      "request_id": "a27597d6-d151-4596-91f0-cbec17bc45e5"
+    },
+    "tool_calls": [
+      {
+        "name": "forecaster_series",
+        "arguments": {
+          "project": "forecast-fixture-zq4fio91"
+        }
+      },
+      {
+        "name": "forecaster_forecast",
+        "arguments": {
+          "horizon": 7,
+          "series_id": "6e166872-856d-4571-b204-6f5855e2700c"
+        }
+      }
+    ],
+    "assistant_text": "The series found has 40 observations and requires 180 observations to provide a forecast.",
+    "tool_results": [
+      "- synthetic-growth-series · npm downloads (daily) [series_id: 2943508e-24e2-49d8-9173-5b19df8a445c]: 210 points over 209 days — forecastable\n- synthetic-short-series · npm downloads (daily) [series_id: 6e166872-856d-4571-b204-6f5855e2700c]: 40 of 180 points — too short to forecast; the baseline is all this can say\n\n1 of 2 series are long enough and fresh enough to forecast.",
+      "No forecast for 6e166872-856d-4571-b204-6f5855e2700c: 40 of 180 points — too short for any method to speak. Do not describe a direction for this series."
+    ],
+    "conversation_roles": [
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant"
+    ]
+  },
+  "focused_chat_acceptance": {
+    "model_authored": true,
+    "product_mode": "auto",
+    "only_forecaster_extensions_enabled": true,
+    "forecaster_schemas_present_in_session_tool_inventory": true,
+    "series_listed_before_forecast": true,
+    "one_seven_step_forecast_saved": true,
+    "answer_reports_method_point_and_bounds": true,
+    "short_history_list_then_refusal": true,
+    "generated_text_quotes_short_refusal": true,
+    "durable_after_daemon_restart": true,
+    "passed": true
+  },
+  "ollama_resident_after_chat": [
+    "gemma4:e4b-it-qat"
+  ],
+  "after_restart": {
+    "session_read_status": 200,
+    "assistant_text_matches": true,
+    "forecast_count": 1,
+    "latest_forecast_made_at": "2026-12-03T15:10:16.672Z"
+  },
+  "completed_at_utc": "2026-12-03T15:10:47.116882+00:00",
+  "model_release": {
+    "command": "ollama stop gemma4:e4b-it-qat",
+    "returncode": 0,
+    "resident_after_release": []
+  }
+}

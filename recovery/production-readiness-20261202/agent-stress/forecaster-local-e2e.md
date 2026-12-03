@@ -20,6 +20,25 @@ One additional bounded run used the same MiniCPM5 build, this time retaining the
 
 A focused real Chat attempt used installed `qwen2.5-coder:7b` (7.6B, Q4_K_M, native tools capability; 32,768 trained context) after checking 77% free memory and 33 GiB free disk. It set `text_chat_tool_allowlist` to exactly `forecaster_series` and `forecaster_forecast` via `/config/upsert` in the disposable profile, verified config readback, and removed every session extension except Forecast, including Extension Manager. Auto mode and the session’s 16,384-token context were confirmed. Both model-authored turns completed, but returned fenced JSON mentioning `forecaster_series` instead of executable tool calls. The durable conversation has zero tool-call events, no forecast row, and no short-history refusal. The model was stopped and the resident model list was empty afterward. This acceptance failed. The session inventory contained the Forecaster tools, but raw Ollama request bodies were not retained, so the receipt does not claim a captured provider schema list. See [forecaster-qwen-focused-20261202.json](forecaster-qwen-focused-20261202.json).
 
+## December 3 model-authored Chat acceptance
+
+Gemma 4 E4B QAT executed the series listing and forecast through the ordinary Chat API. The first focused run saved the seven-step forecast and gave the correct short-history refusal. Its final growth-series answer omitted the requested figures. The short-history answer used eligibility information from the real series listing and did not attempt a forecast.
+
+A second run explicitly asked for the figures in the final answer and asked Chat to try the short-history forecast. The isolated daemon requested reasoning effort `none`. Each assistant independently selected the listed series ID and invoked the forecast tool. The growth-series session saved one seven-step ETS forecast and reported the day-seven point of 677 and bounds of 678 and 679. The short-series assistant reported 40 observations against the required 180, after the forecast tool refused it. The short series had zero forecast rows. The growth-series answer and its single row survived a daemon restart. Both terminal events named the local model and reported zero provider cost. The model was unloaded after the run. [Machine receipt](forecaster-gemma-focused-20261203.json)
+
+The seventh-step database values were 677.366275 for the point, 678.287198 for p10 and 679.070697 for p90. The reported lower bound exceeds the point even before rounding. The ETS implementation adds signed one-step residual quantiles, scaled by the square root of the horizon, to the unadjusted point. Here both residual quantiles were positive, approximately 0.348076 and 0.644211. The model faithfully reported the tool values. This acceptance measured model dispatch, answer fidelity and persistence. Forecast calibration on held-out series remains unmeasured. [Residual interval calculation](../../../crates/goose/src/forecaster/baseline.rs)
+
+The run used a temporary profile with the Forecaster tools explicitly allowed. It covers two synthetic series on one machine. The earlier default-discovery failures remain in the record.
+
+```sh
+python3 recovery/production-readiness-20261202/agent-stress/forecaster-local-e2e.py \
+  --daemon /private/tmp/permagent-verified-goal-target/debug/permagentd \
+  --launcher /private/tmp/permagent-20261202-verified-goal-candidate \
+  --expected-sha256 bf2a2f9c8a6b36cea455b099d0377ccde9842ae51a7a41070d2d510eba116f51 \
+  --output /private/tmp/forecaster-local-result.json \
+  --cases both --focused-real-chat --model gemma4:e4b-it-qat
+```
+
 ## Advertised tool-discovery and deterministic product check
 
 The product’s ordinary interactive session was `goose_mode=auto`, `session_type=user`. Source inspection explains why an early attempt sent only three `platform__*` tools to Ollama: Auto chat intentionally tiers tools. Keeping only Forecast hid the `Extension Manager` discovery tools; `/agent/tools` returns the available catalog, not necessarily the smaller set in each provider request. The correct ordinary path retains `Extension Manager` and Forecast, then discovers and enables deferred tools.

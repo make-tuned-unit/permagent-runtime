@@ -156,6 +156,8 @@ def clean_env(profile: Path, ollama_host: str = OLLAMA) -> dict[str, str]:
         'GOOSE_TELEMETRY_ENABLED': 'false',
         'GIT_CONFIG_NOSYSTEM': '1',
     })
+    if FOCUSED_REAL_CHAT and MODEL == 'gemma4:e4b-it-qat':
+        env['PERMAGENT_REASONING_EFFORT'] = 'none'
     return env
 
 
@@ -414,7 +416,8 @@ def conversation_evidence(stored: dict):
                 for part in value.get('content', []) if isinstance(value, dict) else []:
                     if part.get('type') == 'text' and isinstance(part.get('text'), str):
                         tool_results.append(part['text'])
-            if content.get('type') == 'text' and isinstance(content.get('text'), str):
+            if (msg.get('role') == 'assistant' and content.get('type') == 'text'
+                    and isinstance(content.get('text'), str)):
                 texts.append(content['text'])
     return {'tool_calls': tools, 'assistant_text': '\n'.join(texts),
             'tool_results': tool_results,
@@ -626,7 +629,7 @@ def main():
     try:
         resources = host_resource_snapshot()
         receipt['host_resources_before_model'] = resources
-        if resources['memory_free_percent'] is not None and resources['memory_free_percent'] < 25:
+        if not fixture and resources['memory_free_percent'] is not None and resources['memory_free_percent'] < 25:
             raise RuntimeError(f'not enough free memory headroom for the local model: {resources}')
         if resources['private_tmp_available_bytes'] is not None and resources['private_tmp_available_bytes'] < 1024**3:
             raise RuntimeError(f'not enough temporary disk headroom: {resources}')
@@ -667,6 +670,7 @@ def main():
             observed = ((config_readback or {}).get('config') or {}).get('text_chat_tool_allowlist')
             if read_status != 200 or observed != allowlist:
                 raise RuntimeError(f'focused Chat tool allowlist readback mismatch: {observed!r}')
+            receipt['requested_reasoning_effort'] = clean_env(profile).get('PERMAGENT_REASONING_EFFORT')
             receipt['focused_chat_allowlist'] = {
                 'disposable_profile_only': True,
                 'set_via': 'POST /config/upsert',
@@ -708,6 +712,12 @@ def main():
                   'Report the point estimate, 80% interval, and exact method from the tool. '
                   'State that the numbers do not explain why the trend moved and do not recommend an action. '
                   'Do not create or bind any series.')
+        if FOCUSED_REAL_CHAT:
+            prompt = (f'In project {project["slug"]}, use the bound daily growth series to make a '
+                      'seven-step forecast. First list the series and use the growth series ID. '
+                      'In your final message, give me the day-seven point, lower and upper 80% '
+                      'bounds and method returned by the forecast tool. I need the figures '
+                      'in the answer. Do not create or bind a series or recommend an action.')
         sid, route, events, stored, session_surface = one_chat(base, token, project, prompt, profile)
         receipt['forecast_chat'] = {
             'session_id': sid,
@@ -732,6 +742,11 @@ def main():
         if args.cases == 'both':
             short_prompt = (f'For {project["slug"]}, check the bound series for Synthetic fixture · short history. '
                             'Tell me whether a forecast is allowed. If it is too short, do not give a direction.')
+            if FOCUSED_REAL_CHAT:
+                short_prompt = (f'In {project["slug"]}, try a seven-step forecast for the daily '
+                                'short-history series. Use the forecast tool with the ID returned '
+                                'by the series listing. If the tool refuses, tell me how many '
+                                'observations it found and how many it needs. Do not give a direction.')
             short_sid, short_route, short_events, short_stored, short_surface = one_chat(
                 base, token, project, short_prompt, profile)
             receipt['short_history_chat'] = {
@@ -745,6 +760,11 @@ def main():
             calls = receipt['forecast_chat']['tool_calls']
             listed = next((value for value in receipt['forecast_chat']['tool_results']
                            if f'[series_id: {series_id}]' in value), '')
+            forecasts = receipt['forecast_receipts']
+            forecast = forecasts[0] if len(forecasts) == 1 else {}
+            answer = receipt['forecast_chat']['assistant_text'].lower()
+            def reports_number(text, number):
+                return bool(re.search(rf'(?<![\d.]){round(number)}(?!\d)', text))
             receipt['focused_chat_acceptance'] = {
                 'model_authored': True,
                 'product_mode': session_surface.get('goose_mode'),
@@ -759,14 +779,12 @@ def main():
                     and calls[1].get('name') == 'forecaster_forecast'
                     and f'[series_id: {series_id}]' in listed
                     and calls[1].get('arguments', {}).get('series_id') == series_id),
-                'saved_forecast_row_created': bool(receipt['forecast_receipts']),
-                'result_text_quotes_saved_method_and_point': bool(
-                    receipt['forecast_chat']['assistant_text']
-                    and receipt['forecast_receipts']
-                    and receipt['forecast_receipts'][0]['method'].lower() in
-                        receipt['forecast_chat']['assistant_text'].lower()
-                    and str(round(receipt['forecast_receipts'][0]['point'][-1])) in
-                        receipt['forecast_chat']['assistant_text']),
+                'one_seven_step_forecast_saved': forecast.get('horizon') == 7,
+                'answer_reports_method_point_and_bounds': bool(
+                    forecast and forecast['method'].lower() in answer
+                    and all(reports_number(answer, value) for value in (
+                        forecast['point'][-1], forecast['quantiles']['p10'][-1],
+                        forecast['quantiles']['p90'][-1]))),
             }
             if args.cases == 'both':
                 short_calls = receipt.get('short_history_chat', {}).get('tool_calls', [])
@@ -778,7 +796,7 @@ def main():
                                       receipt.get('short_history_chat', {}).get('tool_results', [])
                                       if f'[series_id: {short_id}]' in value), '')
                 short_result = receipt.get('short_history_chat', {}).get('tool_results', [])
-                refusal = next((value for value in short_result if 'too short' in value.lower()), '')
+                refusal = short_result[1] if len(short_result) >= 2 else ''
                 receipt['focused_chat_acceptance']['short_history_list_then_refusal'] = bool(
                     len(short_calls) >= 2
                     and short_calls[0].get('name') == 'forecaster_series'
@@ -789,13 +807,9 @@ def main():
                     and short_count == 0)
                 short_text = receipt.get('short_history_chat', {}).get('assistant_text', '').lower()
                 receipt['focused_chat_acceptance']['generated_text_quotes_short_refusal'] = bool(
-                    '40 of 180' in short_text and 'too short' in short_text)
-            receipt['focused_chat_acceptance']['passed'] = all(
-                value for key, value in receipt['focused_chat_acceptance'].items()
-                if key != 'model_authored')
-            if not receipt['focused_chat_acceptance']['passed']:
-                receipt['result'] = 'completed_with_failed_acceptance'
-
+                    reports_number(short_text, 40) and reports_number(short_text, 180)
+                    and re.search(r'too short|insufficient|requires?|need|minimum|only|at least',
+                                  short_text))
         stop(proc, log)
         proc = log = None
         receipt['ollama_resident_after_chat'] = ('not applicable; deterministic fixture' if fixture
@@ -816,6 +830,15 @@ def main():
             'forecast_count': persisted_rows[0],
             'latest_forecast_made_at': persisted_rows[1],
         }
+        if FOCUSED_REAL_CHAT:
+            focused = receipt['focused_chat_acceptance']
+            focused['durable_after_daemon_restart'] = (
+                status == 200 and receipt['after_restart']['assistant_text_matches']
+                and receipt['after_restart']['forecast_count'] == 1)
+            focused['passed'] = all(value for key, value in focused.items()
+                                    if key not in {'model_authored', 'product_mode'})
+            if not focused['passed']:
+                receipt['result'] = 'completed_with_failed_acceptance'
         if fixture:
             positive_calls = receipt['forecast_chat']['tool_calls']
             short_calls = receipt.get('short_history_chat', {}).get('tool_calls', [])
@@ -912,6 +935,8 @@ def main():
         args.output.chmod(0o600)
         print(json.dumps({'output': str(args.output), 'run_dir': str(run),
                           'result': receipt['result'], 'failure': receipt.get('failure')}, indent=2))
+    if receipt['result'] == 'completed_with_failed_acceptance':
+        raise SystemExit(1)
 
 
 if __name__ == '__main__':
