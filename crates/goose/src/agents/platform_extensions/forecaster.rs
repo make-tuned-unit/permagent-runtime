@@ -145,8 +145,9 @@ pub fn describe_verdict(s: &store::SeriesSummary) -> String {
     // The forecast tool takes this exact ID. Keep it beside the human-readable
     // label so a normal Chat turn can chain series -> forecast without guessing.
     let mut line = format!(
-        "- {} | {head} [series_id: {}]: {body}",
-        s.label, s.series_id
+        "- {head} [series_id: {}] [series_name: {}]: {body}",
+        s.series_id,
+        serde_json::Value::String(s.label.clone())
     );
     if s.snapshot_only {
         line.push_str(" [snapshot-only source: no past to backfill, one point per sweep]");
@@ -705,7 +706,8 @@ mod tests {
         ));
         assert!(line.contains("42 of 180"), "{line}");
         assert!(line.contains("too short"), "{line}");
-        assert!(line.contains("series_id: s1"), "{line}");
+        assert!(line.contains("[series_id: s1]"), "{line}");
+        assert!(line.contains(r#"[series_name: "langchain — npm downloads"]"#), "{line}");
     }
 
     #[test]
