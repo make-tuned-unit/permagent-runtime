@@ -3,7 +3,6 @@
 import argparse
 import ast
 import base64
-import copy
 from collections import Counter
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -93,61 +92,6 @@ def request_size_metrics(body):
         "toolSchemaBytes": len(json.dumps(tools, ensure_ascii=False).encode("utf-8")),
         "toolFields": tool_fields,
     }
-
-
-def compact_local_messages_request(body):
-    """Trim Claude Code boilerplate/schema for the installed 4K local model."""
-    compact = copy.deepcopy(body)
-    system = compact.get("system", "")
-    if isinstance(system, list):
-        system = "".join(str(item.get("text", "")) for item in system if isinstance(item, dict))
-    system = str(system)
-    if len(system) > 2600:
-        compact["system"] = system[:1000] + "\n[Middle of generic CLI system instructions omitted for local context budget.]\n" + system[-1400:]
-    else:
-        compact["system"] = system
-
-    compact_tools = []
-    for tool in compact.get("tools", []):
-        if not isinstance(tool, dict):
-            continue
-        name = tool.get("name")
-        if name == "Read":
-            compact_tools.append({
-                "name": "Read",
-                "description": "Read one allowed file in the synthetic project.",
-                "input_schema": {"type": "object", "properties": {
-                    "file_path": {"type": "string", "description": "Project-relative file path."}},
-                    "required": ["file_path"], "additionalProperties": False},
-            })
-        elif name == "Write":
-            compact_tools.append({
-                "name": "Write",
-                "description": "Write full file contents to an allowed synthetic project file.",
-                "input_schema": {"type": "object", "properties": {
-                    "file_path": {"type": "string", "description": "Project-relative file path."},
-                    "content": {"type": "string", "description": "Complete replacement file contents."}},
-                    "required": ["file_path", "content"], "additionalProperties": False},
-            })
-    compact["tools"] = compact_tools
-    if isinstance(compact.get("max_tokens"), int):
-        compact["max_tokens"] = min(compact["max_tokens"], 512)
-    return compact
-
-
-def preferred_local_messages_request(body):
-    """First try the untouched CLI prompt with a request-scoped larger context."""
-    preferred = copy.deepcopy(body)
-    options = preferred.get("options")
-    preferred["options"] = {**(options if isinstance(options, dict) else {}), "num_ctx": 8192}
-    return preferred
-
-
-def fallback_local_messages_request(body):
-    """Drop the per-call override and compact only after Ollama rejects it."""
-    fallback = compact_local_messages_request(body)
-    fallback.pop("options", None)
-    return fallback
 
 
 def _anthropic_text(value):
@@ -360,7 +304,7 @@ def test_source_checks_expected_pin(source):
 
 
 class LocalOllamaMessagesProxy(BaseHTTPRequestHandler):
-    """Expose only the Messages API and pin every generation to local Gemma."""
+    """Translate supported Claude Messages calls to pinned local Ollama chat."""
     def log_message(self, *_):
         pass
 
