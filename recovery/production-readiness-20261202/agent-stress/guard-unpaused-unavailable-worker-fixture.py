@@ -325,16 +325,21 @@ def main():
                     row = db.execute(
                         "SELECT detail FROM agent_briefings WHERE id=?", (matching[0]["id"],)
                     ).fetchone()
-            result["waiting_briefing_detail"] = row[0] if row else None
-            if matching:
-                must(
-                    result["waiting_briefing_detail"]
-                    and "no coding agent" in result["waiting_briefing_detail"]
-                    and "install or configure codex or claude code" in result["waiting_briefing_detail"].lower()
-                    and "worker path" in result["waiting_briefing_detail"].lower()
-                    and "guard will retry automatically" in result["waiting_briefing_detail"].lower(),
-                    "owner briefing did not explain the unavailable worker and give its recovery action",
-                )
+                    original = db.execute(
+                        "SELECT task_id FROM goal_execution_bindings WHERE goal_id=? AND task_id=goal_id "
+                        "AND authority='native' AND json_extract(contract_json,'$.source')='owner_selected_passive_advisory'",
+                        (goal_id,),
+                    ).fetchone()
+                detail = row[0] if row else ""
+                result["waiting_briefing_detail"] = detail
+                if original:
+                    summary = matching[0]["summary"]
+                    must(goal_id in summary and "project Chat" in summary and "Permagent worker" in summary,
+                         "the stock owner briefing must state how to dispatch this native advisory")
+                else:
+                    must("codex" in detail.lower() and "claude code" in detail.lower()
+                         and "worker path" in detail.lower() and "guard will retry automatically" in detail.lower(),
+                         "legacy worker briefing did not explain its recovery action")
         except Exception:
             if log.exists():
                 print("disposable daemon log tail:\n" + "\n".join(log.read_text(errors="replace").splitlines()[-80:]))
