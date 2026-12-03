@@ -650,7 +650,9 @@
         "physicalMachineSleepAndReboot": "outstanding"
       },
       "durableLocalNoteRecovery": "agent-stress/dead-letter-recovery-after-20261203.json",
-      "individualRetryScope": "One explicitly approved, idempotent local note. Two concurrent retries accepted one request and exactly one note persisted after restart."
+      "individualRetryScope": "One explicitly approved, idempotent local note. Two concurrent retries accepted one request and exactly one note persisted after restart.",
+      "twoAccurateModelAuthoredClockExecutions": "agent-stress/recurring-clock-authored-recipe-20261203.json",
+      "effectiveProviderSelection": "agent-stress/scheduled-model-route-20261203.json"
     },
     "externalBoardWorkers": {
       "codex": "agent-stress/board-codex-subscription-20261203.json",
@@ -720,6 +722,9 @@
         "cebe57a9b"
       ],
       "designNotes": "The earlier worker reported leaving separate design documents uncommitted as requested. All five candidate commits are ancestors of the release source."
-    }
+    },
+    "stockForecasterNamedSeries": "agent-stress/forecaster-stock-exact-name-20261203.json",
+    "smallContextDiagnostic": "agent-stress/stock-chat-small-window-diagnostic-20261203.json",
+    "externalWorkerCostCoverage": "agent-stress/subscription-cost-coverage-20261203.json"
   }
 }
