@@ -69,7 +69,7 @@ pub const VERIFICATION_OBSERVATION_KIND: &str = "permagent.verification.v1";
 
 /// Structured result emitted by the built-in `verify` tool. This is the
 /// authoritative producer for harness verification telemetry.
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct VerificationObservation {
     pub kind: String,
     pub command: Option<String>,
@@ -4190,6 +4190,7 @@ fn guard_completion_sandbox_profile(
          (deny network-outbound)(deny network-inbound)(deny network-bind)\
          {deny_homes}\
          (allow file-read* (subpath {worktree}))\
+         (allow file-read* (subpath {scratch}))\
          (allow file-read* (subpath {common}))\
          {extra_reads}\
          {deny_keychains}\

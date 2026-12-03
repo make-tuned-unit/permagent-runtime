@@ -212,7 +212,25 @@
     "adapterReceipts": [
       "agent-stress/grow-mflux-adapter-calendar-valid.json",
       "agent-stress/grow-mflux-adapter-calendar-invalid.json"
-    ]
+    ],
+    "actualNeuralDraft": {
+      "candidateDaemonSha256": "bf2a2f9c8a6b36cea455b099d0377ccde9842ae51a7a41070d2d510eba116f51",
+      "checkpoint": "mflux-community/z-image-turbo-mflux-q4",
+      "checkpointRevision": "f427e257d8e6ffa03edd4d9ac554a05809da456c",
+      "normalCardFormat": "text",
+      "channel": "li",
+      "adapterElapsedMs": 128031,
+      "cardToReadyMs": 128309,
+      "modelProcessNetworkPolicy": "Metal passed Seatbelt preflight; loopback allowlist, external egress denied by policy",
+      "width": 1200,
+      "height": 627,
+      "source": "mflux",
+      "pngBytes": 1095882,
+      "pngSha256": "8160ee6c4a5dd3d0b83e9a7b966de183200d4583bb48e57418c038e668449098",
+      "byteIdenticalAfterRestart": true,
+      "receipt": "agent-stress/calendar-mflux-neural-success-20261202.json",
+      "image": "agent-stress/calendar-z-image-turbo-q4-1200x627-20261202.png"
+    }
   },
   "agoraRelay": {
     "verifiedText": "delivered",
@@ -469,5 +487,12 @@
     "modelToolsExecuted": 0,
     "verifiedPatch": false,
     "receipt": "agent-stress/guard-local-qwen-e2e-v6.json"
+  },
+  "signingPreflight": {
+    "matchingInstalledDeveloperIdIdentityLocallyAvailable": true,
+    "updaterSigningEnvironmentConfiguredInThisSession": false,
+    "notaryAppleIdEnvironmentConfiguredInThisSession": false,
+    "signedCandidateCIExecuted": false,
+    "physicalAppleDeviceConnectedInDevicectlView": false
   }
 }

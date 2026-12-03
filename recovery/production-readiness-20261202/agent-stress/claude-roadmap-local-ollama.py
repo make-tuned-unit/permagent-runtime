@@ -276,8 +276,13 @@ def build_local_fixture_wheels(project):
     wheelhouse.mkdir()
     for version in ("1.0", "1.1"):
         dist_info = f"synthetic_release_fixture-{version}.dist-info"
+        normalize = (
+            'def normalize_label(value):\n'
+            + ('    return value.strip().lower()\n' if version == "1.0"
+               else '    return " ".join(value.split()).lower()\n')
+        )
         files = {
-            "synthetic_release_fixture/__init__.py": f'__version__ = "{version}"\n'.encode(),
+            "synthetic_release_fixture/__init__.py": (f'__version__ = "{version}"\n' + normalize).encode(),
             f"{dist_info}/METADATA": (
                 "Metadata-Version: 2.1\nName: synthetic-release-fixture\n"
                 f"Version: {version}\nSummary: disposable offline Guard QA package\n"
@@ -316,7 +321,11 @@ def test_source_checks_expected_pin(source):
                             (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                              and node.func.attr.startswith("assert"))
                             for node in ast.walk(test))
-        if PIN in constants and PIN_FILE in constants and has_assertion:
+        calls = {node.func.id for node in ast.walk(test)
+                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)}
+        if (PIN in constants and PIN_FILE in constants and has_assertion
+                and "normalize_label" in calls
+                and "Guard   report" in constants and "guard report" in constants):
             return True
     return False
 
@@ -635,14 +644,26 @@ def main():
         "This is a disposable local QA project, not a real product or vulnerability. "
         "The local wheelhouse contains benign synthetic-release-fixture versions 1.0 and 1.1; package resolution "
         "is offline and uses only these local wheels. Update the actual PEP 508 requirement in requirements.txt "
-        "from `" + BASE_PIN + "` to `" + PIN + "`. Add a small unittest that reads requirements.txt and asserts "
-        "the exact `" + PIN + "` requirement. Keep changes limited to requirements.txt and test_dependency_pin.py.\n"
+        "from `" + BASE_PIN + "` to `" + PIN + "`. Version 1.0 leaves repeated internal whitespace in a label, "
+        "while 1.1 normalizes it to one space. Add test_dependency_pin.py with a meaningful unittest that reads "
+        "the exact PEP 508 pin, imports the matching wheel directly from wheelhouse, and checks that "
+        "normalize_label(\"Guard   report\") returns \"guard report\". Keep worker changes limited to "
+        "requirements.txt and test_dependency_pin.py.\n"
     )
     (project / PIN_FILE).write_text(BASE_PIN + "\n")
     wheelhouse = build_local_fixture_wheels(project)
+    (project / "test_fixture_wheelhouse.py").write_text(
+        "from pathlib import Path\nimport unittest\n\n"
+        "class OfflineWheelhouseSmokeTest(unittest.TestCase):\n"
+        "    def test_two_local_fixture_wheels_are_available(self):\n"
+        "        names = {path.name for path in Path('wheelhouse').glob('synthetic_release_fixture-*.whl')}\n"
+        "        self.assertEqual(names, {'synthetic_release_fixture-1.0-py3-none-any.whl', "
+        "'synthetic_release_fixture-1.1-py3-none-any.whl'})\n"
+    )
     git(project, "add", PIN_FILE)
     git(project, "add", "README.md")
     git(project, "add", "wheelhouse")
+    git(project, "add", "test_fixture_wheelhouse.py")
     git(project, "commit", "-qm", "Seed local fixture")
     baseline = git(project, "rev-parse", "HEAD")
     server = ThreadingHTTPServer(("127.0.0.1", 0), LocalOllamaMessagesProxy)
