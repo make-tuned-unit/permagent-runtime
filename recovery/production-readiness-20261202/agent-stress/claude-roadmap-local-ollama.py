@@ -24,6 +24,8 @@ PIN_FILE = "requirements.txt"
 PIN = "synthetic-release-fixture==1.1"
 PIN_TEST = "test_dependency_pin.py"
 MODEL = "gemma4:e4b-it-qat"
+MINICPM_MODEL = "hf.co/openbmb/MiniCPM5-2B-GGUF:Q4_K_M"
+ALLOWED_MODELS = (MODEL, MINICPM_MODEL)
 OLLAMA = "http://127.0.0.1:11434"
 
 
@@ -214,7 +216,7 @@ def main():
     parser.add_argument("--expect-native", choices=("pass",), default="pass")
     parser.add_argument("--keep-scratch", action="store_true")
     parser.add_argument("--ollama-url", default=OLLAMA)
-    parser.add_argument("--model", choices=(MODEL,), default=MODEL)
+    parser.add_argument("--model", choices=ALLOWED_MODELS, default=MODEL)
     args = parser.parse_args()
     ollama_url = urlsplit(args.ollama_url)
     if (ollama_url.scheme, ollama_url.hostname, ollama_url.port, ollama_url.path) != ("http", "127.0.0.1", 11434, ""):
@@ -226,8 +228,8 @@ def main():
             resident = json.loads(response.read()).get("models", [])
     except Exception as exc:
         raise SystemExit(f"local Ollama preflight failed: {type(exc).__name__}")
-    if not any(row.get("name") == MODEL for row in tags.get("models", [])):
-        raise SystemExit(f"required installed local model is missing: {MODEL}")
+    if not any(row.get("name") == args.model for row in tags.get("models", [])):
+        raise SystemExit(f"required installed local model is missing: {args.model}")
     if resident:
         raise SystemExit("refusing to compete with a resident local Ollama model; wait for its owner to release it")
     cli = Path(shutil.which("claude") or "claude").resolve(strict=True)
@@ -252,7 +254,7 @@ def main():
     baseline = git(project, "rev-parse", "HEAD")
     server = ThreadingHTTPServer(("127.0.0.1", 0), LocalOllamaMessagesProxy)
     server.scratch, server.project, server.calls = root, project, []
-    server.ollama_url, server.model = OLLAMA, MODEL
+    server.ollama_url, server.model = OLLAMA, args.model
     server.used_tools = []
     threading.Thread(target=server.serve_forever, daemon=True).start()
     with socket.socket() as sock:
@@ -358,9 +360,9 @@ def main():
             digest = hashlib.file_digest(executable, "sha256").hexdigest()
         evidence = {"candidateDaemonSha256": digest,
                     "worker": "claude_code", "binaryVersion": cli.name, "fixture": "installed Claude Code through a loopback Messages proxy to local Ollama",
-                    "localModel": MODEL, "messagesProxyRequests": server.calls,
+                    "localModel": args.model, "messagesProxyRequests": server.calls,
                     "modelAuthoredTools": server.used_tools,
-                    "installedModelDigest": next(row.get("digest") for row in tags["models"] if row.get("name") == MODEL),
+                    "installedModelDigest": next(row.get("digest") for row in tags["models"] if row.get("name") == args.model),
                     "initiatingRoute": "/api/projects/{id}" + route,
                     "providerRequests": len([call for call in server.calls if call["route"] == "messages"]),
                     "cardState": meta.get("goal_state"), "workerFile": expected_file, "changedFiles": changed,
@@ -416,6 +418,16 @@ def main():
         daemon["stop"](proc)
         server.shutdown()
         server.server_close()
+        # The preflight refused to start if any model was resident, so this
+        # can only unload the one model this fixture selected and loaded.
+        try:
+            with urlopen(OLLAMA + "/api/ps", timeout=3) as response:
+                resident = json.loads(response.read()).get("models", [])
+            if any(row.get("name") == args.model for row in resident):
+                subprocess.run(["ollama", "stop", args.model], timeout=30,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        except Exception:
+            pass
         if args.keep_scratch:
             print("Disposable scratch", root)
         else:
