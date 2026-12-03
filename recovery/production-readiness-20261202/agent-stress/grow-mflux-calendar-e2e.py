@@ -84,6 +84,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--launcher", type=Path, required=True)
     parser.add_argument("--expected-daemon-sha256")
+    parser.add_argument("--daemon", type=Path, default=Path("/private/tmp/permagent-agent-qa-target/debug/permagentd"),
+                        help="exact candidate executable used by the launcher")
     parser.add_argument("--mode", choices=("valid", "invalid"), required=True)
     parser.add_argument("--require-fallback", action="store_true",
                          help="return failure unless invalid MFlux output used compose fallback")
@@ -269,8 +271,8 @@ def main():
                     "synthetic Calendar social_post, isolated daemon root, loopback-only mock MFlux"),
         "mode": args.mode,
         "launcher_sha256": sha(args.launcher),
-        "daemon_path": "/private/tmp/permagent-agent-qa-target/debug/permagentd",
-        "daemon_sha256": sha(Path("/private/tmp/permagent-agent-qa-target/debug/permagentd")),
+        "daemon_path": str(args.daemon),
+        "daemon_sha256": sha(args.daemon),
         "expected_daemon_sha256": args.expected_daemon_sha256,
         "run_dir": str(run),
         "network": {"sandbox": ("daemon and adapter are loopback-only; adapter can reach only the mock upstream"
@@ -323,7 +325,7 @@ def main():
             "cardType": "social_post",
             "columnId": column_id,
             "createdBy": "user",
-            "metadataJson": {"format": "text", "channel": "linkedin"},
+            "metadataJson": {"format": "text", "channel": "ig"},
         })
         if status != 201:
             raise RuntimeError(f"social_post create returned {status}: {body[:500]!r}")

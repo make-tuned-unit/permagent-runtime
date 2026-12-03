@@ -28,6 +28,7 @@ pub struct StillSpec {
     pub body: String,
     pub project_name: String,
     pub brand: ProjectBrand,
+    /// Canvas layout. A LinkedIn text post uses the landscape layout.
     pub format: String,
     /// Taste notes for this regeneration. Never lettered onto the graphic.
     pub feedback: String,
@@ -65,11 +66,24 @@ pub fn prompt_for(spec: &StillSpec) -> String {
             spec.feedback.trim().chars().take(400).collect::<String>()
         ));
     }
+    let (width, height) = dimensions_for(&spec.format);
+    let orientation = if width > height {
+        "Landscape"
+    } else {
+        "Portrait"
+    };
     parts.push(format!(
-        "Square-to-portrait graphic for {}, no fake product UI, no watermark.",
+        "{orientation} graphic for {}, no fake product UI, no watermark.",
         spec.project_name
     ));
     parts.join("\n")
+}
+
+pub(super) fn layout_for_post<'a>(format: &'a str, channel: Option<&str>) -> &'a str {
+    match (format, channel.and_then(super::normalize_channel)) {
+        ("text" | "compose", Some("li")) => "li",
+        _ => format,
+    }
 }
 
 pub fn dimensions_for(format: &str) -> (u32, u32) {
@@ -561,6 +575,32 @@ mod tests {
             .await;
     }
 
+    #[test]
+    fn card_channel_selects_the_linkedin_landscape_without_changing_reel_or_carousel() {
+        for channel in ["li", "linkedin", "linkedin-page"] {
+            for format in ["text", "compose"] {
+                assert_eq!(
+                    dimensions_for(layout_for_post(format, Some(channel))),
+                    (1200, 627)
+                );
+            }
+            assert_eq!(
+                dimensions_for(layout_for_post("carousel", Some(channel))),
+                (1080, 1350)
+            );
+            assert_eq!(
+                dimensions_for(layout_for_post("reel", Some(channel))),
+                (1080, 1920)
+            );
+        }
+        assert_eq!(
+            dimensions_for(layout_for_post("text", Some("ig"))),
+            (1080, 1350)
+        );
+        assert_eq!(dimensions_for(layout_for_post("text", None)), (1080, 1350));
+        assert!(prompt_for(&fixture_spec("li")).contains("Landscape graphic"));
+    }
+
     fn fixture_spec(format: &str) -> StillSpec {
         StillSpec {
             title: "Synthetic calendar image".into(),
@@ -712,11 +752,9 @@ mod tests {
         )
         .await;
         let dir = TempDir::new().unwrap();
-        assert!(
-            try_mflux_still_at(&spec, dir.path(), &sidecar.uri())
-                .await
-                .is_err()
-        );
+        assert!(try_mflux_still_at(&spec, dir.path(), &sidecar.uri())
+            .await
+            .is_err());
         assert!(!dir.path().join("still.png").exists());
     }
 

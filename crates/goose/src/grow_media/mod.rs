@@ -634,7 +634,13 @@ async fn run_media_job(pool: &Pool<Sqlite>, project_id: &str, card_id: &str) -> 
         body: card.description.clone(),
         project_name: project.name.clone(),
         brand: brand.clone(),
-        format: format.to_string(),
+        format: still::layout_for_post(
+            format,
+            card.metadata_json
+                .get(cards::POST_CHANNEL_KEY)
+                .and_then(|value| value.as_str()),
+        )
+        .to_owned(),
         feedback: card
             .metadata_json
             .get(cards::POST_MEDIA_FEEDBACK_KEY)
