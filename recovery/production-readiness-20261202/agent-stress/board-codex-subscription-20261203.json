@@ -1,0 +1,87 @@
+{
+  "outcome": "passed",
+  "daemon_sha256": "c1c283788028b3ee82e8ecb54a412b94b2f3b313786c30958c807ec9ca65842e",
+  "card_state": "review",
+  "requested_worker": "codex",
+  "selected_worker": "codex",
+  "selected_matches": true,
+  "wrapper_bin": "codex",
+  "wrapper_invocations": 1,
+  "cursor_trust_synthetic_worktree": false,
+  "billing": {
+    "returned_cost_tier": "subscription",
+    "subscription_only": true,
+    "ledger_status": "missing",
+    "ledger_row_count": 0,
+    "ledger_cost_usd": {
+      "status": "unknown",
+      "value": null
+    },
+    "session_cost_usd": {
+      "status": "unknown",
+      "value": null
+    },
+    "session_total_tokens": {
+      "status": "unknown",
+      "value": null
+    },
+    "session_cost_api": {
+      "status": 200,
+      "summary": null
+    },
+    "governance_spend_api": {
+      "status": 200,
+      "summary": null
+    }
+  },
+  "binding": {
+    "card_id": "01a23d08-3ea6-75c0-9596-0f5bdabb45b6",
+    "budget_task_id": "01a23d08-3ea6-75c0-9596-0f5bdabb45b6",
+    "budget_binding_exact": true,
+    "sqlite_binding": {
+      "goal_id": "01a23d08-3ea6-75c0-9596-0f5bdabb45b6",
+      "task_id": null,
+      "authority": "legacy_unverified",
+      "initial_git_head": null,
+      "root_status": "absent"
+    },
+    "attempts": [
+      {
+        "attempt_id": "01a23d08-4c12-7080-9c39-15f037626365",
+        "ordinal": 1,
+        "worker_key": "codex",
+        "worker_session_id": "20261203_1",
+        "execution_state": "succeeded",
+        "terminal_reason": "Native worker outcome: Success(Some(GoalEvidence { worktree_path: \"<SCRATCH>/.permagent-goal-worktrees/20261203_1\", baseline_commit: \"28f1e0bee43d9786d12c50911382cfe58e7c0330\", head_commit: Some(\"6c23fd957775211967c0cd9720b46402d17c7194\"), "
+      }
+    ]
+  },
+  "native_verification": {
+    "passed": true,
+    "details": {
+      "source": "permagent_native_verify",
+      "outcome": "pass",
+      "expected_head": "6c23fd957775211967c0cd9720b46402d17c7194",
+      "observed_head_before": "6c23fd957775211967c0cd9720b46402d17c7194",
+      "observed_head_after": "6c23fd957775211967c0cd9720b46402d17c7194",
+      "check_count": 1,
+      "exercising_check_count": 1,
+      "changed_check_count": 0,
+      "verification_verdict": "pass"
+    }
+  },
+  "proof": {
+    "verified": true,
+    "file": "release-check.txt",
+    "baseline": "28f1e0bee43d9786d12c50911382cfe58e7c0330",
+    "head_commit": "6c23fd957775211967c0cd9720b46402d17c7194",
+    "changed_files": [
+      "release-check.txt"
+    ],
+    "worktree_count": 1,
+    "git_show_matches": true,
+    "worktree_file_matches": true,
+    "source_checkout_clean": true
+  },
+  "error": null
+}

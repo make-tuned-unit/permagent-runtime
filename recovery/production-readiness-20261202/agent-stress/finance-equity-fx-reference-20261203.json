@@ -1,0 +1,41 @@
+{
+  "capturedAtUtc": "2026-12-03T17:47:03.062382+00:00",
+  "originalProductReceipt": "finance-market-reconciliation-20261203.json",
+  "equity": {
+    "symbol": "AAPL",
+    "productUtc": "2026-12-03T17:13:52+00:00",
+    "productPrice": 345.445,
+    "reference": "Nasdaq US market intraday AAPL chart",
+    "source": "https://api.nasdaq.com/api/quote/AAPL/chart?assetclass=stocks",
+    "sourceAsOf": "Dec 3, 2026 12:44 PM ET",
+    "referenceMinute": "12:13 PM ET",
+    "referencePrice": 345.475,
+    "relativeDifferenceBps": -0.8684,
+    "scope": "Same displayed exchange minute. The publisher supplies a chart observation at minute granularity.",
+    "previousClose": {
+      "product": 355.58,
+      "nasdaqReference": 350.95,
+      "productDailyPercent": -2.8502727937454275,
+      "dailyPercentUsingOfficialPreviousCloseAtProductPrice": -1.5686,
+      "result": "disagreed"
+    }
+  },
+  "fx": {
+    "pair": "USD/CAD",
+    "productUtc": "2026-12-03T17:13:54+00:00",
+    "productRate": 1.4259,
+    "reference": "Kraken spot USD/CAD venue trades",
+    "source": "https://api.kraken.com/0/public/OHLC?pair=USDCAD&interval=1&since=1796317920",
+    "minuteUtc": "2026-12-03T17:13:00+00:00",
+    "open": "1.42574",
+    "high": "1.42587",
+    "low": "1.42502",
+    "close": "1.42587",
+    "vwap": "1.42549",
+    "volume": "2064.86217680",
+    "trades": 16,
+    "differenceVsCloseBps": 0.2104,
+    "insideTradeRange": false,
+    "scope": "Same completed UTC minute. Venue trades and indicative FX quotes can differ."
+  }
+}

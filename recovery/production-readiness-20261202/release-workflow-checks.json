@@ -530,7 +530,14 @@
     "firstAttemptPairsPassed": 4,
     "detachedControlHttpStatus": 503,
     "backgroundDuringExploration": "504 navigation timeouts",
-    "receipt": "agent-stress/native-desktop-bridge-20261203.json"
+    "receipt": "agent-stress/native-desktop-bridge-20261203.json",
+    "developerIdSignedHiddenRuns": {
+      "receipt": "agent-stress/apple-client-20261203.json",
+      "passed": 3,
+      "longestHiddenSeconds": 60,
+      "remainedHiddenAndInactive": true,
+      "revokedBothRoutes": 401
+    }
   },
   "inFlightComputeWithdrawal": {
     "scope": "two browser profiles and two MLX stages on one Mac",
@@ -608,7 +615,14 @@
       "receipt": "agent-stress/finance-market-reconciliation-20261203.json",
       "household": "passed",
       "liveMarkToMarketArithmetic": "passed",
-      "independentQuoteConfirmation": "HTTP 429"
+      "independentQuoteConfirmation": "HTTP 429",
+      "independentSpotReference": "agent-stress/finance-cross-venue-20261203.json",
+      "independentEquityAndFx": {
+        "receipt": "agent-stress/finance-equity-fx-reference-20261203.json",
+        "sameMinuteNasdaqDifferenceBasisPoints": -0.8684,
+        "sameMinuteKrakenCloseDifferenceBasisPoints": 0.2104,
+        "equityPreviousClose": "disagreed in the first candidate"
+      }
     },
     "extensionLifecycle": {
       "receipt": "agent-stress/extension-lifecycle-20261203.json",
@@ -617,6 +631,48 @@
       "removedAfterRestart": true,
       "credentials": "disposable file backend",
       "developerIdSignedSidecarReceipt": "agent-stress/extension-lifecycle-signed-20261203.json"
+    },
+    "automateAndSkills": {
+      "receipt": "agent-stress/automation-recovery-20261203.json",
+      "actualScheduledFailureCount": 3,
+      "approvalAndRetry": "passed",
+      "twoSearchTasksProducedSkill": true,
+      "skillSurvivedRestart": true,
+      "provider": "deterministic loopback fixture",
+      "realDeadLetterRetried": false,
+      "missedOneTimeSchedules": {
+        "receipt": "agent-stress/scheduler-downtime-20261203.json",
+        "processSuspendResume": "passed",
+        "daemonShutdownRestart": "passed",
+        "activeExecutions": 2,
+        "unintendedPausedExecutions": 0,
+        "physicalMachineSleepAndReboot": "outstanding"
+      }
+    },
+    "externalBoardWorkers": {
+      "codex": "agent-stress/board-codex-subscription-20261203.json",
+      "cursor": "agent-stress/board-cursor-subscription-20261203.json",
+      "codexResult": "one-file commit, native test passed, Review",
+      "cursorResult": "provider quota, ready for owner",
+      "billedPerAttemptUsd": "unavailable",
+      "ordinaryBoardBinding": "legacy_unverified"
+    },
+    "workflowRustTests": {
+      "receipt": "agent-stress/user-workflow-rust-20261203.json",
+      "uniquePassed": 731,
+      "selectors": 26,
+      "ignored": 1
+    },
+    "scopedModelCalibration": {
+      "receipt": "agent-stress/forecaster-interval-validation-20261203.json",
+      "seventhDayFixedTrend": {
+        "covered": 77,
+        "series": 96
+      },
+      "seventhDayVariableLevel": {
+        "covered": 71,
+        "series": 96
+      }
     }
   }
 }
