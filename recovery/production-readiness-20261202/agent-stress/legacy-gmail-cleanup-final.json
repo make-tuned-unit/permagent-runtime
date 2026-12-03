@@ -1,0 +1,19 @@
+{
+  "candidateDaemonSha256": "ba2cdea6a141aa00729bcfb83c1446162ee3b85b877f86a042e4f897a68b2950",
+  "legacyPreference": true,
+  "legacyReaderHealth": "disabled",
+  "before": {
+    "provider": "gmail",
+    "connected": false,
+    "token_present": true
+  },
+  "after": {
+    "provider": "gmail",
+    "connected": false,
+    "token_present": false
+  },
+  "repeatedCleanupSucceeded": true,
+  "unrelatedSettingsPreserved": true,
+  "legacyExtensionDisabled": true,
+  "scope": "synthetic marker; private profile; loopback-only sandbox; no mailbox access"
+}

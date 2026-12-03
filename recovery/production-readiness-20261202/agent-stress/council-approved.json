@@ -1,0 +1,19 @@
+{
+  "candidateDaemonSha256": "ba2cdea6a141aa00729bcfb83c1446162ee3b85b877f86a042e4f897a68b2950",
+  "provider": "two configured zero-fee custom seats, scripted loopback completions",
+  "unapprovedProviderCalls": 0,
+  "approvedRoute": "POST /api/council/convene",
+  "seatCount": 2,
+  "calls": {
+    "first opinion": 2,
+    "response to peers": 2,
+    "chair report": 1
+  },
+  "positions": 4,
+  "headline": "Rehearse recovery before release",
+  "verdict": "VERDICT: ACT \u2014 Restore the sample backup and record the result.",
+  "inboxAction": "Rehearse a clean restore",
+  "projectLinked": true,
+  "durableReportAndOpenActionAfterRestart": true,
+  "publications": 0
+}
