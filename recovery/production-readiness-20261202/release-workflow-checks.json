@@ -703,7 +703,15 @@
         "skipped": 4
       },
       "failedCases": [],
-      "sourceRevision": "b67055aa404fde7bccd67136955dede1010fcb51"
+      "sourceRevision": "b67055aa404fde7bccd67136955dede1010fcb51",
+      "latestFullRun": {
+        "source": "eeeee32e5",
+        "files": 725,
+        "passed": 7134,
+        "skipped": 4,
+        "exitCode": 0,
+        "receipt": "agent-stress/command-center-regression-20261203.json"
+      }
     },
     "recorderSourceSelection": "agent-stress/meeting-recorder-source-selection-20261203.json",
     "stockOnboarding": "agent-stress/onboarding-local-stock-20261203.json",
@@ -725,6 +733,17 @@
     },
     "stockForecasterNamedSeries": "agent-stress/forecaster-stock-exact-name-20261203.json",
     "smallContextDiagnostic": "agent-stress/stock-chat-small-window-diagnostic-20261203.json",
-    "externalWorkerCostCoverage": "agent-stress/subscription-cost-coverage-20261203.json"
+    "externalWorkerCostCoverage": "agent-stress/subscription-cost-coverage-20261203.json",
+    "meetingNotesAndTasks": {
+      "syntheticAudio": "agent-stress/meetings-full-feature-before-20261203.json",
+      "singleRecording": "agent-stress/meeting-single-linked-cards-20261203.json",
+      "reopenInBrowser": "agent-stress/meeting-task-browser-20261203.json",
+      "checksPassed": 28,
+      "actualTasks": [
+        "Review accessibility checklist",
+        "Confirm venue step-free route"
+      ],
+      "physicalCapture": "awaiting consented device session"
+    }
   }
 }
