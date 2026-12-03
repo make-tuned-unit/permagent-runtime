@@ -4618,8 +4618,8 @@ mod tests {
     use tempfile::tempdir;
     use tokio::time::{sleep, Duration};
 
-    #[test]
-    fn scheduled_model_route_uses_recipe_settings_or_current_app_defaults() {
+    #[tokio::test]
+    async fn scheduled_model_route_uses_recipe_settings_or_current_app_defaults() {
         let root = tempdir().unwrap();
         let _env = isolated_env(
             root.path(),
