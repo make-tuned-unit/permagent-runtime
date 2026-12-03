@@ -159,6 +159,13 @@ def anthropic_to_ollama_chat(body, model, num_ctx=16384, num_predict=1024):
             if text_parts:
                 messages.append({"role": "user", "content": "\n".join(text_parts)})
             messages.extend(results)
+        elif role == "system":
+            # Claude Code may represent injected trusted instructions as
+            # system-role entries in the message history in addition to the
+            # top-level system field. Preserve them in sequence for Ollama.
+            text = _anthropic_text(content)
+            if text:
+                messages.append({"role": "system", "content": text})
         else:
             raise ValueError("unsupported role in Claude Messages history")
 
@@ -392,7 +399,12 @@ class LocalOllamaMessagesProxy(BaseHTTPRequestHandler):
         try:
             chat_request = anthropic_to_ollama_chat(body, self.server.model, num_ctx=16384, num_predict=1024)
         except (TypeError, ValueError) as exc:
-            return self._json(400, {"error": {"type": "invalid_request_error", "message": type(exc).__name__}})
+            # Translation failures come from this adapter's fixed validation
+            # messages; record the precise reason without retaining request
+            # content, headers, or model output.
+            reason = str(exc)[:204]
+            self.server.upstream_errors.append({"category": "request_translation", "reason": reason})
+            return self._json(400, {"error": {"type": "invalid_request_error", "message": reason}})
         payload = json.dumps(chat_request, ensure_ascii=False).encode("utf-8")
         if len(payload) > 2_000_000:
             return self._json(413, {"error": {"type": "invalid_request_error", "message": "forwarded request exceeds fixture limit"}})

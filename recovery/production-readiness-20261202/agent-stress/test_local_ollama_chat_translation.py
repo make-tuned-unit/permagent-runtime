@@ -46,6 +46,7 @@ class TranslationTests(unittest.TestCase):
         body = {
             "system": [{"type": "text", "text": "trusted CLI system instructions"}],
             "messages": [
+                {"role": "system", "content": [{"type": "text", "text": "trusted injected system note"}]},
                 {"role": "user", "content": [{"type": "text", "text": "Inspect and repair the local fixture."}]},
                 {"role": "assistant", "content": [
                     {"type": "text", "text": "Inspecting README."},
@@ -63,11 +64,12 @@ class TranslationTests(unittest.TestCase):
         translated = MODULE.anthropic_to_ollama_chat(body, MODULE.QWEN_MODEL)
         self.assertEqual(translated["model"], MODULE.QWEN_MODEL)
         self.assertEqual(translated["messages"][0], {"role": "system", "content": "trusted CLI system instructions"})
-        self.assertEqual(translated["messages"][1], {"role": "user", "content": "Inspect and repair the local fixture."})
-        self.assertEqual(translated["messages"][2]["tool_calls"][0]["function"], {
+        self.assertEqual(translated["messages"][1], {"role": "system", "content": "trusted injected system note"})
+        self.assertEqual(translated["messages"][2], {"role": "user", "content": "Inspect and repair the local fixture."})
+        self.assertEqual(translated["messages"][3]["tool_calls"][0]["function"], {
             "name": "Read", "arguments": {"file_path": "README.md"}
         })
-        self.assertEqual(translated["messages"][3], {
+        self.assertEqual(translated["messages"][4], {
             "role": "tool", "tool_name": "Read", "content": "fixture readback"
         })
         self.assertEqual([t["function"]["name"] for t in translated["tools"]], ["Read", "Write"])

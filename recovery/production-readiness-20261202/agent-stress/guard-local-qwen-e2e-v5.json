@@ -1,0 +1,54 @@
+{
+  "candidateDaemonSha256": "2c35645b569abe400a92895101cc76055751cd8367662dec5ebf09ef90151979",
+  "worker": "claude_code",
+  "localModel": "qwen2.5-coder:7b",
+  "fixture": "synthetic local dependency pin and SARIF; no real vulnerability or target",
+  "provider": "local Ollama through a loopback-only Messages proxy; no cloud provider or credentials",
+  "outcome": "no repair or verification credited",
+  "failureClass": "RuntimeError",
+  "proxyRequests": [],
+  "upstreamErrors": [
+    {
+      "category": "request_translation",
+      "reason": "unsupported role in Claude Messages history"
+    },
+    {
+      "category": "request_translation",
+      "reason": "unsupported role in Claude Messages history"
+    },
+    {
+      "category": "request_translation",
+      "reason": "unsupported role in Claude Messages history"
+    },
+    {
+      "category": "request_translation",
+      "reason": "unsupported role in Claude Messages history"
+    },
+    {
+      "category": "request_translation",
+      "reason": "unsupported role in Claude Messages history"
+    },
+    {
+      "category": "request_translation",
+      "reason": "unsupported role in Claude Messages history"
+    },
+    {
+      "category": "request_translation",
+      "reason": "unsupported role in Claude Messages history"
+    },
+    {
+      "category": "request_translation",
+      "reason": "unsupported role in Claude Messages history"
+    }
+  ],
+  "modelAuthoredTools": [],
+  "baseHeadUnchanged": true,
+  "baseTrackedChanges": [],
+  "cardStateAtLastRead": "ready",
+  "cardLastErrorPresent": true,
+  "nativeVerification": null,
+  "exercisingTests": 0,
+  "publications": 0,
+  "recovery": "Leave the synthetic goal pending. Retry only after the local Ollama response category is understood; do not treat this diagnostic as a pass.",
+  "privatePromptsOrUpstreamBodiesStored": false
+}
