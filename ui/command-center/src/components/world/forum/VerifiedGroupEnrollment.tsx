@@ -7,12 +7,13 @@ import {
   approveDeviceEnrollment, createDeviceEnrollmentRequest, createVerifiedGroup,
   createCurrentDeviceComputeConsent, createCurrentOwnerRosterAttestation,
   deleteVerifiedGroup, exportGroupSetup, exportMemberUpdate, importMemberEnrollment,
-  loadVerifiedGroups, revokeDeviceEnrollment, serviceForGroup, setDeviceComputeScope,
+  loadVerifiedGroups, readCurrentComputeAuthorization, revokeDeviceEnrollment, serviceForGroup, setDeviceComputeScope,
   setLocalComputeParticipation, storedTrustAssurance,
   type VerifiedGroupRecord,
 } from '../../../services/verifiedAgentEnrollment';
 import { validateMeshCheckpointPins, verifyMeshPolicyCheckpoint } from '../../../services/meshCheckpoint';
 import type { MeshRoomController } from './meshRoom';
+import { MeshRunnerConnection } from './MeshRunnerConnection';
 
 /** Explicit local group administration; package exchange is manual and out of band. */
 export function VerifiedGroupEnrollment({ room }: { room: MeshRoomController }) {
@@ -226,6 +227,16 @@ export function VerifiedGroupEnrollment({ room }: { room: MeshRoomController }) 
       <details className="forum-enrollment-task" aria-label="Local compute participation">
         <summary>Compute participation</summary>
         <strong>Local compute eligibility: {localComputeEligible ? 'granted by the group owner' : 'not granted'}</strong>
+        {selected.ownerPrivateKey && <Button size="small" colors={colors} flashSuccess={false} disabled={busy}
+          onClick={() => void run(async () => {
+            const updated = await setDeviceComputeScope(selected, selected.localDeviceKeyId, !localComputeEligible);
+            room.refreshVerifiedState();
+            room.leave();
+            await refresh(updated.groupId);
+            setStatus(updated.members.length > 1
+              ? 'Updated this device’s eligibility. Export the current member packages before reconnecting.'
+              : 'Updated this device’s eligibility.');
+          })}>{localComputeEligible ? 'Withdraw eligibility for this Mac' : 'Grant eligibility to this Mac'}</Button>}
         <p>Local participation consent: {localComputeOptedIn && localComputeConsent
           ? `opted in until ${new Date(localComputeConsent.expiresAt).toLocaleString()}` : 'off'}.</p>
         <Button size="small" colors={colors} flashSuccess={false} disabled={busy || (!localComputeEligible && !localComputeOptedIn)} onClick={() => void run(async () => {
@@ -236,10 +247,11 @@ export function VerifiedGroupEnrollment({ room }: { room: MeshRoomController }) 
           room.refreshVerifiedState();
           setStatus(withdrawing
             ? 'Local compute consent withdrawn. Reconnect to start a new room.'
-            : 'Local compute consent saved for up to 24 hours. This device has no active jobs.');
+            : 'Local compute consent saved for up to 24 hours.');
         })}>{localComputeOptedIn ? 'Withdraw local compute consent' : 'Opt in to local compute participation'}</Button>
         <p>Opting out disconnects this room. Shared inference jobs are still in development.</p>
       </details>
+      {localComputeOptedIn && <MeshRunnerConnection key={selected.groupId} room={room} />}
 
       {selected.members.filter(member => !member.revoked).length > 1 && <label>Peer device to verify
         <Select aria-label="Peer device to verify" value={peerDeviceKeyId} onChange={event => setPeerDeviceKeyId(event.target.value)}>
@@ -252,6 +264,7 @@ export function VerifiedGroupEnrollment({ room }: { room: MeshRoomController }) 
             grant: selected.grant, devicePrivateKey: selected.localDevicePrivateKey, peerDeviceKeyId,
             pinAssurance: selected.pinAssurance,
             computeConsentProvider: challenge => createCurrentDeviceComputeConsent(selected.groupId, challenge),
+            currentComputeAuthorizationProvider: () => readCurrentComputeAuthorization(selected.groupId, peerDeviceKeyId),
             ...(selected.ownerPrivateKey ? {
               ownerRosterProvider: challenge => createCurrentOwnerRosterAttestation(selected.groupId, challenge),
             } : {}),

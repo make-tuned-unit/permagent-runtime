@@ -695,6 +695,24 @@ export async function loadVerifiedGroup(groupId: string): Promise<VerifiedGroupR
   return loadValue<VerifiedGroupRecord>(GROUPS, groupId);
 }
 
+/** Reopen the durable roster so consent changes in another window apply to the next stage step. */
+export async function readCurrentComputeAuthorization(groupId: string, peerDeviceKeyId: string, now = Date.now()) {
+  const record = await loadVerifiedGroup(groupId);
+  const consent = record?.localComputeParticipation;
+  if (!record || !consent || consent.membershipEpoch !== record.membershipEpoch
+      || !Number.isFinite(now) || !Number.isFinite(consent.expiresAt) || consent.expiresAt <= now
+      || record.localDeviceKeyId === peerDeviceKeyId) return null;
+  const grantsCompute = (deviceKeyId: string) => record.members.some(member =>
+    member.deviceKeyId === deviceKeyId && !member.revoked && member.scopes.includes('compute')
+    && member.invitation.membershipEpoch === record.membershipEpoch && member.invitation.expiresAt > now);
+  return {
+    groupId: record.groupId, membershipEpoch: record.membershipEpoch,
+    localDeviceKeyId: record.localDeviceKeyId, localComputeEligible: grantsCompute(record.localDeviceKeyId),
+    peerDeviceKeyId, peerComputeEligible: grantsCompute(peerDeviceKeyId),
+    localComputeConsentExpiresAt: consent.expiresAt,
+  };
+}
+
 export async function loadVerifiedGroups(): Promise<VerifiedGroupRecord[]> {
   const db = await openDb();
   try {

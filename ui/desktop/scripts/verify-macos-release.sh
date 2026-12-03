@@ -29,6 +29,12 @@ test -f "$APP/Contents/Resources/ui/index.html" || {
   echo "release verification failed: bundled daemon UI missing" >&2; exit 1;
 }
 
+for runner_file in runner.py smollm_stage.py shard_manifest.py README.md; do
+  test -s "$APP/Contents/Resources/mesh-stage/$runner_file" || {
+    echo "release verification failed: bundled Mesh model runner is missing $runner_file" >&2; exit 1;
+  }
+done
+
 APP_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")"
 test "$APP_VERSION" = "$VERSION" || {
   echo "release verification failed: app version $APP_VERSION does not match tag $TAG" >&2; exit 1;

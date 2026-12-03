@@ -38,7 +38,7 @@
     ],
     "macOSPrivateApi": true,
     "security": {
-      "csp": "default-src 'self'; connect-src 'self' blob: ipc://localhost http://localhost:3001 http://127.0.0.1:3001 ws://localhost:3001 ws://127.0.0.1:3001 https://fonts.googleapis.com https://fonts.gstatic.com https://chitin.id https://mainnet.base.org https://arweave.net; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline' https://rsms.me https://api.fontshare.com https://fonts.googleapis.com; font-src 'self' https://rsms.me https://api.fontshare.com https://fonts.gstatic.com; img-src 'self' data: blob: http: https:; frame-src 'self' https: http:"
+      "csp": "default-src 'self'; connect-src 'self' blob: ipc://localhost http://localhost:3001 http://127.0.0.1:3001 http://127.0.0.1:39841 http://127.0.0.1:39842 ws://localhost:3001 ws://127.0.0.1:3001 https://fonts.googleapis.com https://fonts.gstatic.com https://chitin.id https://mainnet.base.org https://arweave.net; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline' https://rsms.me https://api.fontshare.com https://fonts.googleapis.com; font-src 'self' https://rsms.me https://api.fontshare.com https://fonts.gstatic.com; img-src 'self' data: blob: http: https:; frame-src 'self' https: http:"
     }
   },
   "bundle": {
@@ -70,7 +70,11 @@
     "resources": {
       "../../command-center/dist/": "ui/",
       "resources/mcp-runtime/": "mcp-runtime/",
-      "resources/whisper/": "whisper/"
+      "resources/whisper/": "whisper/",
+      "../../../scripts/mesh-stage/runner.py": "mesh-stage/runner.py",
+      "../../../scripts/mesh-stage/smollm_stage.py": "mesh-stage/smollm_stage.py",
+      "../../../scripts/mesh-stage/shard_manifest.py": "mesh-stage/shard_manifest.py",
+      "../../../scripts/mesh-stage/README.md": "mesh-stage/README.md"
     },
     "createUpdaterArtifacts": true
   },
