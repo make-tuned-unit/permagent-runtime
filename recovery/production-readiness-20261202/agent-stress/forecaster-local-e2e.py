@@ -34,6 +34,7 @@ OLLAMA = 'http://127.0.0.1:11434'
 REQUESTED_CONTEXT = 16384
 MODEL_PROVIDER = 'ollama'
 USE_DETERMINISTIC_FIXTURE = False
+FOCUSED_REAL_CHAT = False
 
 
 def sha(path: Path) -> str:
@@ -316,7 +317,8 @@ def one_chat(base: str, token: str, project: dict, prompt: str, profile: Path):
         # Keep the product's real deferred-tool discovery surface available.
         # In auto-mode chat, Forecast's schemas are only sent after this
         # extension manager finds and enables their exact names.
-        if name in {'forecast', 'Extension Manager'}:
+        keep = {'forecast'} if FOCUSED_REAL_CHAT else {'forecast', 'Extension Manager'}
+        if name in keep:
             continue
         remove_status, remove_result = request(base, '/agent/remove_extension', token, 'POST',
                                                {'session_id': sid, 'name': name})
@@ -348,7 +350,8 @@ def one_chat(base: str, token: str, project: dict, prompt: str, profile: Path):
         raise RuntimeError('isolated session disappeared before extension snapshot check')
     saved_extensions = json.loads(saved[0]).get('enabled_extensions.v0', {}).get('extensions', [])
     saved_names = [item.get('name') for item in saved_extensions]
-    if set(saved_names) != {'forecast', 'Extension Manager'}:
+    expected_extensions = {'forecast'} if FOCUSED_REAL_CHAT else {'forecast', 'Extension Manager'}
+    if set(saved_names) != expected_extensions:
         raise RuntimeError(f'per-session extension removal did not persist: {saved_names}')
     status, route = request(base, f'/config/chat-route/{urllib.parse.quote(sid)}', token)
     if status != 200:
@@ -558,7 +561,7 @@ class DeterministicOllamaFixture:
 
 
 def main():
-    global MODEL, MODEL_PROVIDER, USE_DETERMINISTIC_FIXTURE
+    global MODEL, MODEL_PROVIDER, USE_DETERMINISTIC_FIXTURE, FOCUSED_REAL_CHAT
     parser = argparse.ArgumentParser()
     parser.add_argument('--daemon', type=Path, required=True)
     parser.add_argument('--launcher', type=Path, required=True)
@@ -568,10 +571,15 @@ def main():
     parser.add_argument('--model', default=MODEL)
     parser.add_argument('--deterministic-fixture', action='store_true',
                         help='Use an in-process loopback Ollama protocol fixture; no model inference.')
+    parser.add_argument('--focused-real-chat', action='store_true',
+                        help='In the disposable profile, allowlist only Forecaster Chat tools and remove every other extension, including Extension Manager.')
     args = parser.parse_args()
     MODEL = args.model
     MODEL_PROVIDER = 'ollama'
     USE_DETERMINISTIC_FIXTURE = args.deterministic_fixture
+    FOCUSED_REAL_CHAT = args.focused_real_chat
+    if FOCUSED_REAL_CHAT and args.deterministic_fixture:
+        parser.error('--focused-real-chat requires a real local model, not --deterministic-fixture')
     if args.deterministic_fixture:
         MODEL = 'fixture-forecaster'
     args.daemon = args.daemon.resolve(strict=True)
@@ -648,6 +656,25 @@ def main():
         }
         proc, log, base, token, policy = start_daemon(args.launcher, profile, run,
                                                        daemon_port, model_service)
+        if FOCUSED_REAL_CHAT:
+            allowlist = ['forecaster_series', 'forecaster_forecast']
+            code, upserted = request(base, '/config/upsert', token, 'POST', {
+                'key': 'text_chat_tool_allowlist', 'value': allowlist, 'is_secret': False,
+            })
+            if code != 200:
+                raise RuntimeError(f'focused Chat tool allowlist upsert failed: {code} {upserted!r}')
+            read_status, config_readback = request(base, '/config', token)
+            observed = ((config_readback or {}).get('config') or {}).get('text_chat_tool_allowlist')
+            if read_status != 200 or observed != allowlist:
+                raise RuntimeError(f'focused Chat tool allowlist readback mismatch: {observed!r}')
+            receipt['focused_chat_allowlist'] = {
+                'disposable_profile_only': True,
+                'set_via': 'POST /config/upsert',
+                'readback_status': read_status,
+                'tools': observed,
+                'extension_manager_removed': True,
+                'no_global_or_operator_config_changed': True,
+            }
         MODEL_PROVIDER = 'ollama'
         code, route_result = request(base, '/config/model-route', token, 'POST',
                                      {'role': 'chat', 'provider': MODEL_PROVIDER, 'model': MODEL})
@@ -713,6 +740,61 @@ def main():
                 'terminal_event': short_events[-1] if short_events else None,
                 **conversation_evidence(short_stored),
             }
+
+        if FOCUSED_REAL_CHAT:
+            calls = receipt['forecast_chat']['tool_calls']
+            listed = next((value for value in receipt['forecast_chat']['tool_results']
+                           if f'[series_id: {series_id}]' in value), '')
+            receipt['focused_chat_acceptance'] = {
+                'model_authored': True,
+                'product_mode': session_surface.get('goose_mode'),
+                'only_forecaster_extensions_enabled':
+                    session_surface.get('persisted_session_extensions') == ['forecast'],
+                'forecaster_schemas_present_in_session_tool_inventory':
+                    {'forecaster_series', 'forecaster_forecast'}.issubset(
+                        set(session_surface.get('tools', []))),
+                'series_listed_before_forecast': bool(
+                    len(calls) >= 2
+                    and calls[0].get('name') == 'forecaster_series'
+                    and calls[1].get('name') == 'forecaster_forecast'
+                    and f'[series_id: {series_id}]' in listed
+                    and calls[1].get('arguments', {}).get('series_id') == series_id),
+                'saved_forecast_row_created': bool(receipt['forecast_receipts']),
+                'result_text_quotes_saved_method_and_point': bool(
+                    receipt['forecast_chat']['assistant_text']
+                    and receipt['forecast_receipts']
+                    and receipt['forecast_receipts'][0]['method'].lower() in
+                        receipt['forecast_chat']['assistant_text'].lower()
+                    and str(round(receipt['forecast_receipts'][0]['point'][-1])) in
+                        receipt['forecast_chat']['assistant_text']),
+            }
+            if args.cases == 'both':
+                short_calls = receipt.get('short_history_chat', {}).get('tool_calls', [])
+                with sqlite3.connect(db_path) as db:
+                    short_count = db.execute(
+                        'SELECT COUNT(*) FROM forecaster_forecasts WHERE series_id = ?',
+                        (short_id,)).fetchone()[0]
+                short_listing = next((value for value in
+                                      receipt.get('short_history_chat', {}).get('tool_results', [])
+                                      if f'[series_id: {short_id}]' in value), '')
+                short_result = receipt.get('short_history_chat', {}).get('tool_results', [])
+                refusal = next((value for value in short_result if 'too short' in value.lower()), '')
+                receipt['focused_chat_acceptance']['short_history_list_then_refusal'] = bool(
+                    len(short_calls) >= 2
+                    and short_calls[0].get('name') == 'forecaster_series'
+                    and short_calls[1].get('name') == 'forecaster_forecast'
+                    and f'[series_id: {short_id}]' in short_listing
+                    and short_calls[1].get('arguments', {}).get('series_id') == short_id
+                    and 'too short' in refusal.lower()
+                    and short_count == 0)
+                short_text = receipt.get('short_history_chat', {}).get('assistant_text', '').lower()
+                receipt['focused_chat_acceptance']['generated_text_quotes_short_refusal'] = bool(
+                    '40 of 180' in short_text and 'too short' in short_text)
+            receipt['focused_chat_acceptance']['passed'] = all(
+                value for key, value in receipt['focused_chat_acceptance'].items()
+                if key != 'model_authored')
+            if not receipt['focused_chat_acceptance']['passed']:
+                receipt['result'] = 'completed_with_failed_acceptance'
 
         stop(proc, log)
         proc = log = None

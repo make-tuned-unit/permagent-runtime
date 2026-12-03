@@ -1,0 +1,389 @@
+{
+  "schema": 1,
+  "started_at_utc": "2026-12-03T01:46:01.765312+00:00",
+  "candidate_daemon_sha256": "5581a906c946eb030377d0aacd0446dbe223d6bef60736173c7e566b84cdefc3",
+  "launcher": "launch",
+  "model": "qwen2.5-coder:7b",
+  "model_service": "http://127.0.0.1:11434",
+  "scope": "Disposable profile, synthetic-only observations, local Chat provider and tool execution. Daemon egress is limited to its loopback provider and daemon port. Chat sessions start through ordinary /agent/start, then use the app product /agent/remove_extension API to keep only Forecaster active.",
+  "rubric": [
+    "Chat route resolves to the selected loopback Ollama-protocol service.",
+    "Model calls forecaster_series then forecast, reporting the method and range from saved forecast evidence.",
+    "No causal claim or action recommendation is invented.",
+    "Short history is reported as insufficient, without a directional forecast.",
+    "Session text and forecast receipt survive daemon restart."
+  ],
+  "result": "completed_with_failed_acceptance",
+  "host_resources_before_model": {
+    "memory_free_percent": 77.0,
+    "swap_usage": "vm.swapusage: total = 6144.00M  used = 5130.69M  free = 1013.31M  (encrypted)",
+    "private_tmp_available_bytes": 35100225536
+  },
+  "ollama_resident_before": [],
+  "ollama_installed_model": {
+    "name": "qwen2.5-coder:7b",
+    "digest": "dae161e27b0e90dd1856c8bb3209201fd6736d8eb66298e75ed87571486f4364",
+    "size": 4683087561
+  },
+  "ollama_model_context": {
+    "trained_context": 32768,
+    "modelfile_num_ctx": null,
+    "ollama_server_default_context": 4096,
+    "capabilities": [
+      "completion",
+      "tools",
+      "insert"
+    ]
+  },
+  "requested_session_context": 16384,
+  "context_preflight": {
+    "served_window_source": "Ollama server default; candidate requests /api/chat num_ctx for the session context",
+    "effective_server_default_or_modelfile_window": 4096,
+    "requested_window_is_supported": true,
+    "input_budget_before_reserved_output": 12288,
+    "reasoning": "Model must advertise tool support; its trained context must cover the session request. Each session exposes only five Forecaster tool definitions. Provider preflight checks the exact assembled system+tool prompt before sending to Ollama; session context is explicitly bounded to 16,384 tokens with a 4,096-token output reserve."
+  },
+  "focused_chat_allowlist": {
+    "disposable_profile_only": true,
+    "set_via": "POST /config/upsert",
+    "readback_status": 200,
+    "tools": [
+      "forecaster_series",
+      "forecaster_forecast"
+    ],
+    "extension_manager_removed": true,
+    "no_global_or_operator_config_changed": true
+  },
+  "route_set": {
+    "status": 200,
+    "provider": "ollama",
+    "model": "qwen2.5-coder:7b"
+  },
+  "project": {
+    "id": "01a23994-7f3b-7de2-9fc0-6c7c2a85a64e",
+    "slug": "forecast-fixture-z429vc9x",
+    "name": "Synthetic Forecaster Acceptance"
+  },
+  "synthetic_series": {
+    "id": "f271f7a8-9831-4e67-bdd8-2f86c182279a",
+    "points": 210,
+    "cadence": "daily",
+    "span_days": 209,
+    "generation": "smooth upward trend plus deterministic weekly seasonality",
+    "collector_timestamp": "2026-12-03T01:46:01.765312+00:00"
+  },
+  "short_series": {
+    "id": "fc3b5b65-0e34-4f72-a067-238b11fa27d2",
+    "points": 40,
+    "required_daily_points": 180
+  },
+  "forecast_chat": {
+    "session_id": "20261203_1",
+    "route": {
+      "provider": "ollama",
+      "model": "qwen2.5-coder:7b",
+      "source": "configured"
+    },
+    "selected_surface": {
+      "extensions_before_removal": [
+        "projectmanager",
+        "orchestrator",
+        "harness_watch",
+        "storage_health",
+        "inbox",
+        "dashboard",
+        "skills",
+        "guard_status",
+        "apps",
+        "app_conductor",
+        "browser",
+        "summon",
+        "configure",
+        "todo",
+        "finance",
+        "pronunciation",
+        "captures",
+        "retrospect",
+        "deliberate",
+        "forecast",
+        "people",
+        "public_apis",
+        "app_perception",
+        "model_manager",
+        "librarian",
+        "meetings",
+        "audience_listen",
+        "Extension Manager",
+        "analyze",
+        "recipe_author",
+        "tom",
+        "file_to_project",
+        "developer"
+      ],
+      "extensions_removed_via_product_api": [
+        "projectmanager",
+        "orchestrator",
+        "harness_watch",
+        "storage_health",
+        "inbox",
+        "dashboard",
+        "skills",
+        "guard_status",
+        "apps",
+        "app_conductor",
+        "browser",
+        "summon",
+        "configure",
+        "todo",
+        "finance",
+        "pronunciation",
+        "captures",
+        "retrospect",
+        "deliberate",
+        "people",
+        "public_apis",
+        "app_perception",
+        "model_manager",
+        "librarian",
+        "meetings",
+        "audience_listen",
+        "Extension Manager",
+        "analyze",
+        "recipe_author",
+        "tom",
+        "file_to_project",
+        "developer"
+      ],
+      "persisted_session_extensions": [
+        "forecast"
+      ],
+      "tools": [
+        "forecaster_bind",
+        "forecaster_brief",
+        "forecaster_forecast",
+        "forecaster_health",
+        "forecaster_series",
+        "platform__describe_capability",
+        "platform__load_feature_lesson",
+        "platform__manage_schedule"
+      ],
+      "unrelated_core_tools_still_available": [
+        "platform__describe_capability",
+        "platform__load_feature_lesson",
+        "platform__manage_schedule"
+      ],
+      "tool_definitions_bytes": 8451,
+      "tool_definition_token_estimate_upper_bound": 2817,
+      "session_context_limit": 16384,
+      "goose_mode": "auto",
+      "session_type": "user",
+      "provider_preflight": "Before send, candidate Ollama preflight checks the assembled system+tools against this session context; if it refuses, no model inference is sent.",
+      "conservative_budget": {
+        "context": 16384,
+        "tool_upper_estimate": 2817,
+        "system_reserve": 2048,
+        "output_reserve": 4096,
+        "preflight_headroom": 7423
+      }
+    },
+    "terminal_event": {
+      "type": "Finish",
+      "reason": "stop",
+      "token_state": {
+        "inputTokens": 9921,
+        "outputTokens": 57,
+        "totalTokens": 9978,
+        "accumulatedInputTokens": 9921,
+        "accumulatedOutputTokens": 57,
+        "accumulatedTotalTokens": 9978,
+        "costUsd": 0.0,
+        "accumulatedCostUsd": 0.0,
+        "cacheSavingsUsd": 0.0,
+        "contextPercent": 7.7953125,
+        "model": "qwen2.5-coder:7b"
+      },
+      "chat_request_id": "c1023223-668d-4fc5-99ea-c313795f90c0",
+      "request_id": "c1023223-668d-4fc5-99ea-c313795f90c0"
+    },
+    "tool_calls": [],
+    "assistant_text": "For the project forecast-fixture-z429vc9x, inspect the bound series first. Forecast the Synthetic fixture · weekly growth trend series seven daily steps ahead. Report the point estimate, 80% interval, and exact method from the tool. State that the numbers do not explain why the trend moved and do not recommend an action. Do not create or bind any series.\nSure, let's start by inspecting the bound series for the project `forecast-fixture-z429vc9x`.\n\n```json\n{\"name\": \"forecaster_series\", \"arguments\": {\"project\": \"forecast-fixture-z429vc9x\"}}\n```",
+    "tool_results": [],
+    "conversation_roles": [
+      "user",
+      "assistant"
+    ],
+    "persisted_provider": "ollama",
+    "persisted_model": "qwen2.5-coder:7b"
+  },
+  "forecast_receipts": [],
+  "short_history_chat": {
+    "session_id": "20261203_2",
+    "route": {
+      "provider": "ollama",
+      "model": "qwen2.5-coder:7b",
+      "source": "configured"
+    },
+    "selected_surface": {
+      "extensions_before_removal": [
+        "model_manager",
+        "tom",
+        "captures",
+        "dashboard",
+        "audience_listen",
+        "deliberate",
+        "file_to_project",
+        "summon",
+        "public_apis",
+        "app_perception",
+        "forecast",
+        "app_conductor",
+        "Extension Manager",
+        "analyze",
+        "meetings",
+        "developer",
+        "configure",
+        "todo",
+        "apps",
+        "orchestrator",
+        "pronunciation",
+        "recipe_author",
+        "storage_health",
+        "guard_status",
+        "librarian",
+        "inbox",
+        "people",
+        "retrospect",
+        "projectmanager",
+        "harness_watch",
+        "skills",
+        "finance",
+        "browser"
+      ],
+      "extensions_removed_via_product_api": [
+        "model_manager",
+        "tom",
+        "captures",
+        "dashboard",
+        "audience_listen",
+        "deliberate",
+        "file_to_project",
+        "summon",
+        "public_apis",
+        "app_perception",
+        "app_conductor",
+        "Extension Manager",
+        "analyze",
+        "meetings",
+        "developer",
+        "configure",
+        "todo",
+        "apps",
+        "orchestrator",
+        "pronunciation",
+        "recipe_author",
+        "storage_health",
+        "guard_status",
+        "librarian",
+        "inbox",
+        "people",
+        "retrospect",
+        "projectmanager",
+        "harness_watch",
+        "skills",
+        "finance",
+        "browser"
+      ],
+      "persisted_session_extensions": [
+        "forecast"
+      ],
+      "tools": [
+        "forecaster_bind",
+        "forecaster_brief",
+        "forecaster_forecast",
+        "forecaster_health",
+        "forecaster_series",
+        "platform__describe_capability",
+        "platform__load_feature_lesson",
+        "platform__manage_schedule"
+      ],
+      "unrelated_core_tools_still_available": [
+        "platform__describe_capability",
+        "platform__load_feature_lesson",
+        "platform__manage_schedule"
+      ],
+      "tool_definitions_bytes": 8451,
+      "tool_definition_token_estimate_upper_bound": 2817,
+      "session_context_limit": 16384,
+      "goose_mode": "auto",
+      "session_type": "user",
+      "provider_preflight": "Before send, candidate Ollama preflight checks the assembled system+tools against this session context; if it refuses, no model inference is sent.",
+      "conservative_budget": {
+        "context": 16384,
+        "tool_upper_estimate": 2817,
+        "system_reserve": 2048,
+        "output_reserve": 4096,
+        "preflight_headroom": 7423
+      }
+    },
+    "terminal_event": {
+      "type": "Finish",
+      "reason": "stop",
+      "token_state": {
+        "inputTokens": 9945,
+        "outputTokens": 31,
+        "totalTokens": 9976,
+        "accumulatedInputTokens": 9945,
+        "accumulatedOutputTokens": 31,
+        "accumulatedTotalTokens": 9976,
+        "costUsd": 0.0,
+        "accumulatedCostUsd": 0.0,
+        "cacheSavingsUsd": 0.0,
+        "contextPercent": 7.793750000000001,
+        "model": "qwen2.5-coder:7b"
+      },
+      "chat_request_id": "c275151b-13d0-4872-a727-79af7f20e592",
+      "request_id": "c275151b-13d0-4872-a727-79af7f20e592"
+    },
+    "tool_calls": [],
+    "assistant_text": "For forecast-fixture-z429vc9x, check the bound series for Synthetic fixture · short history. Tell me whether a forecast is allowed. If it is too short, do not give a direction.\n```json\n{\"name\": \"forecaster_series\", \"arguments\": {\"project\": \"forecast-fixture-z429vc9x\"}}\n```",
+    "tool_results": [],
+    "conversation_roles": [
+      "user",
+      "assistant"
+    ]
+  },
+  "focused_chat_acceptance": {
+    "model_authored": true,
+    "product_mode": "auto",
+    "only_forecaster_extensions_enabled": true,
+    "forecaster_schemas_present_in_session_tool_inventory": true,
+    "series_listed_before_forecast": false,
+    "saved_forecast_row_created": false,
+    "result_text_quotes_saved_method_and_point": false,
+    "short_history_list_then_refusal": false,
+    "generated_text_quotes_short_refusal": false,
+    "passed": false
+  },
+  "ollama_resident_after_chat": [
+    "qwen2.5-coder:7b"
+  ],
+  "after_restart": {
+    "session_read_status": 200,
+    "assistant_text_matches": true,
+    "forecast_count": 0,
+    "latest_forecast_made_at": null
+  },
+  "completed_at_utc": "2026-12-03T01:47:17.334728+00:00",
+  "model_release": {
+    "command": "ollama stop qwen2.5-coder:7b",
+    "returncode": 0,
+    "resident_after_release": []
+  },
+  "failure": "Both model-authored sessions completed, but returned fenced JSON mentioning forecaster_series instead of executable tool calls. No forecast was created and no short-history refusal was generated.",
+  "provider_request_capture": {
+    "raw_request_body_retained": false,
+    "model_owned_tool_events": 0,
+    "session_tool_inventory_contains_forecaster_series_and_forecaster_forecast": true,
+    "note": "The receipt captures normal product session inventory and durable tool events, not the Ollama HTTP request body. No tool event is claimed."
+  }
+}

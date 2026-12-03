@@ -18,6 +18,8 @@ These are failed model-authored acceptances. They do not establish model quality
 
 One additional bounded run used the same MiniCPM5 build, this time retaining the actual advertised `Extension Manager` discovery extension alongside Forecast in ordinary Auto mode. Granite 4.2 3B was not installed, so this already-installed tool-capable 2.52B Q4 model was used without downloads. The session requested 16,384 tokens and the model reports 131,072 trained context; while resident, `ollama ps` reported a 32,768-token runner context. The isolated daemon log shows five `extensionmanager__find_tools` and two `extensionmanager__search_available_extensions` calls, with counted prompt tokens growing from 11,510 to 23,055. It did not reach `forecaster_series` or `forecaster_forecast`, and no terminal Chat event arrived within 240 seconds. The harness stopped the model and `ollama ps` was empty afterward. This is a failed Auto-mode model acceptance and also leaves a context-size mismatch to investigate; no model-authored forecast was produced. The receipt [forecaster-minicpm-autodiscovery-20261202.json](forecaster-minicpm-autodiscovery-20261202.json) labels the runner/log observations as reconstructed; raw provider prompt bodies were not retained.
 
+A focused real Chat attempt used installed `qwen2.5-coder:7b` (7.6B, Q4_K_M, native tools capability; 32,768 trained context) after checking 77% free memory and 33 GiB free disk. It set `text_chat_tool_allowlist` to exactly `forecaster_series` and `forecaster_forecast` via `/config/upsert` in the disposable profile, verified config readback, and removed every session extension except Forecast, including Extension Manager. Auto mode and the session’s 16,384-token context were confirmed. Both model-authored turns completed, but returned fenced JSON mentioning `forecaster_series` instead of executable tool calls. The durable conversation has zero tool-call events, no forecast row, and no short-history refusal. The model was stopped and the resident model list was empty afterward. This acceptance failed. The session inventory contained the Forecaster tools, but raw Ollama request bodies were not retained, so the receipt does not claim a captured provider schema list. See [forecaster-qwen-focused-20261202.json](forecaster-qwen-focused-20261202.json).
+
 ## Advertised tool-discovery and deterministic product check
 
 The product’s ordinary interactive session was `goose_mode=auto`, `session_type=user`. Source inspection explains why an early attempt sent only three `platform__*` tools to Ollama: Auto chat intentionally tiers tools. Keeping only Forecast hid the `Extension Manager` discovery tools; `/agent/tools` returns the available catalog, not necessarily the smaller set in each provider request. The correct ordinary path retains `Extension Manager` and Forecast, then discovers and enables deferred tools.
@@ -56,4 +58,15 @@ python3 recovery/production-readiness-20261202/agent-stress/forecaster-local-e2e
   --cases both --deterministic-fixture
 ```
 
-`python3 -m py_compile recovery/production-readiness-20261202/agent-stress/forecaster-local-e2e.py` passed. The deterministic fixture passed both cases before the later disk preflight. The parent owns Rust tests and final integration validation.
+Focused model attempt (already completed; failed without tool events):
+
+```sh
+python3 recovery/production-readiness-20261202/agent-stress/forecaster-local-e2e.py \
+  --daemon /private/tmp/permagent-agent-validation/permagentd \
+  --launcher /private/tmp/permagent-agent-validation/launch \
+  --expected-sha256 5581a906c946eb030377d0aacd0446dbe223d6bef60736173c7e566b84cdefc3 \
+  --output recovery/production-readiness-20261202/agent-stress/forecaster-qwen-focused-20261202.json \
+  --cases both --focused-real-chat --model qwen2.5-coder:7b
+```
+
+`python3 -m py_compile recovery/production-readiness-20261202/agent-stress/forecaster-local-e2e.py` passed. The fresh deterministic fixture passed both cases; the two real-model focused/default attempts did not produce model-owned Forecaster events. The parent owns Rust tests and final integration validation.
