@@ -22,7 +22,7 @@
     ],
     "diagnostics": [
       {
-        "roundTripTimeMs": 0,
+        "roundTripTimeMs": 1,
         "availableOutgoingBitrateBps": null,
         "icePath": "direct"
       },
@@ -33,7 +33,7 @@
       }
     ],
     "panelMeasurement": {
-      "roundTripTimeMs": 0,
+      "roundTripTimeMs": 1,
       "availableOutgoingBitrateBps": null,
       "icePath": "direct"
     },
@@ -45,7 +45,7 @@
         "scrollWidth": 558,
         "pageWidth": 1280,
         "pageScrollWidth": 1280,
-        "inputWidth": 110
+        "inputWidth": 84
       },
       {
         "file": "direct-390px.png",
@@ -54,7 +54,7 @@
         "scrollWidth": 372,
         "pageWidth": 390,
         "pageScrollWidth": 390,
-        "inputWidth": 110
+        "inputWidth": 84
       },
       {
         "file": "direct-320px.png",
@@ -63,7 +63,7 @@
         "scrollWidth": 302,
         "pageWidth": 320,
         "pageScrollWidth": 320,
-        "inputWidth": 110
+        "inputWidth": 84
       }
     ]
   },
@@ -74,12 +74,12 @@
     ],
     "diagnostics": [
       {
-        "roundTripTimeMs": 1,
+        "roundTripTimeMs": 0,
         "availableOutgoingBitrateBps": null,
         "icePath": "relay"
       },
       {
-        "roundTripTimeMs": 1,
+        "roundTripTimeMs": 0,
         "availableOutgoingBitrateBps": null,
         "icePath": "relay"
       }
@@ -97,7 +97,7 @@
         "scrollWidth": 558,
         "pageWidth": 1280,
         "pageScrollWidth": 1280,
-        "inputWidth": 110
+        "inputWidth": 84
       },
       {
         "file": "relay-390px.png",
@@ -106,7 +106,7 @@
         "scrollWidth": 372,
         "pageWidth": 390,
         "pageScrollWidth": 390,
-        "inputWidth": 110
+        "inputWidth": 84
       },
       {
         "file": "relay-320px.png",
@@ -115,7 +115,7 @@
         "scrollWidth": 302,
         "pageWidth": 320,
         "pageScrollWidth": 320,
-        "inputWidth": 110
+        "inputWidth": 84
       }
     ]
   },
@@ -123,7 +123,7 @@
     "version": "coturn 4.19.2",
     "listener": "127.0.0.1 only",
     "transport": "UDP",
-    "relayRange": "52591-52614",
+    "relayRange": "50742-50765",
     "relayOnly": true
   },
   "modelReference": {

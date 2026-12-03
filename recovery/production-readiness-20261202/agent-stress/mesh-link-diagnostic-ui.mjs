@@ -161,8 +161,9 @@ async function mountPanel(page) {
     const status = document.querySelector('#mesh-link-diagnostic-fixture .verified-link-latency [role="status"]');
     return status?.textContent?.length;
   });
+  await page.locator('#mesh-link-diagnostic-fixture summary').filter({ hasText: 'Network estimate' }).click();
   await page.locator('#mesh-link-diagnostic-fixture input[aria-label="Tokens to estimate"]').fill('64');
-  await page.locator('#mesh-link-diagnostic-fixture p[role="status"]').filter({ hasText: 'For 64 tokens:' }).waitFor();
+  await page.locator('#mesh-link-diagnostic-fixture dd').filter({ hasText: '72 KiB' }).waitFor();
 }
 
 async function capturePanel(page, prefix) {

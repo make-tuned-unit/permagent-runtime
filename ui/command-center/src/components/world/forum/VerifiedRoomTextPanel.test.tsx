@@ -62,19 +62,18 @@ it('shows a labeled, compact network-only estimate for selected-link stats', asy
   const button = [...view.querySelectorAll('button')].find(item => item.textContent === 'Check link latency');
   expect(button).toBeTruthy();
   await act(async () => { button!.click(); });
-  expect(view.textContent).toContain('Direct path.');
-  expect(view.textContent).toContain('about 3810 ms network-only estimate');
-  expect(view.textContent).toContain('does not run a model or measure group dispatch');
-  expect(view.textContent).toContain('This is a reference size, not a model running in this room.');
+  expect(view.textContent).toContain('Direct connection · 24 ms round trip');
+  expect(view.textContent).toContain('Estimated network time3,810 ms');
+  expect(view.textContent).toContain('1,152 bytes and one round trip per token');
   const input = view.querySelector('input[aria-label="Tokens to estimate"]') as HTMLInputElement;
   expect(input?.min).toBe('1');
   expect(input?.max).toBe('4096');
-  expect(view.querySelector('details')?.open).toBe(true);
+  expect(view.querySelector('details')?.open).toBe(false);
   act(() => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, '64');
     input.dispatchEvent(new Event('change', { bubbles: true }));
   });
-  expect(view.textContent).toContain('For 64 tokens: about 1905 ms network-only estimate');
+  expect(view.textContent).toContain('Estimated network time1,905 ms');
 });
 
 it('states unavailable browser measurements and relay path without inventing a floor', async () => {
@@ -82,8 +81,8 @@ it('states unavailable browser measurements and relay path without inventing a f
   const view = render(<VerifiedRoomText room={room} />);
   const button = [...view.querySelectorAll('button')].find(item => item.textContent === 'Check link latency');
   await act(async () => { button!.click(); });
-  expect(view.textContent).toContain('Browser-reported round-trip time is not available.');
-  expect(view.textContent).toContain('Relay path (TURN).');
-  expect(view.textContent).toContain('Browser upload estimate is not available.');
-  expect(view.textContent).toContain('For 128 tokens: 147,456 bytes (144.0 KiB) one way. Network estimate unavailable without a reported round-trip time and positive upload estimate.');
+  expect(view.textContent).toContain('TURN relay · round trip unreported');
+  expect(view.textContent).toContain('One-way payload144 KiB');
+  expect(view.textContent).toContain('A time estimate needs both');
+  expect(view.textContent).not.toContain('Estimated network time');
 });

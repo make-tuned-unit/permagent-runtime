@@ -19,8 +19,7 @@ ephemeral synthetic keys/credentials, and removes its temporary profile/cache
 and mount file. `receipt.json` records the actual selected path and the browser
 stats available in that run. Here both direct and relayed routes were reported;
 RTT was available, while Chrome did not provide `availableOutgoingBitrate`, so
-the panel correctly showed payload size and that a full network estimate was
-unavailable. The displayed RTT and upload values are browser statistics that
+the panel showed the payload size and explained which measurement was missing. Near the chat composer, checking the link shows only the current route and latency. Transfer assumptions and the token-count control appear when the user opens the estimate. The displayed RTT and upload values are browser statistics that
 can vary; the scenario is not a guaranteed transfer time or mathematical lower
 bound. This Chromium overlay is not native WebKit validation.
 
