@@ -525,5 +525,12 @@
       "attachment bytes"
     ],
     "receipt": "agent-stress/whole-profile-recovery.json"
+  },
+  "handoffNativeRegressions": {
+    "corePassed": 110,
+    "daemonPassed": 52,
+    "additionalBackupRegressionPassed": 1,
+    "failed": 0,
+    "receipt": "agent-stress/native-regressions-20261203.json"
   }
 }

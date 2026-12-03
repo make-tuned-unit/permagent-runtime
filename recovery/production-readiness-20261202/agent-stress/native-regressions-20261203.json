@@ -1,0 +1,56 @@
+{
+  "platform": "macOS arm64",
+  "scope": "targeted Rust regressions",
+  "profile": "test, locked offline build, no default features, rustls-tls enabled",
+  "environment": "Temporary HOME, TMPDIR and PERMAGENT_PATH_ROOT, disabled keyring, local candidate runtime libraries, one test thread per group.",
+  "core": {
+    "binary": "permagent-d1089ada1a8bac1e",
+    "sha256": "eec6edc5ada33ee54e791ac94c1ed76f25a52a681a64b12d93963a5e9113893b",
+    "buildCommand": "cargo test --locked --offline -j 1 -p permagent --lib --no-default-features --features rustls-tls --no-run",
+    "buildBasis": "Handoff library with the verify.rs fixes committed in 24f7a3170.",
+    "groups": {
+      "config::base::tests::updating_an_integration": 1,
+      "config::extensions::tests::saved_legacy_gmail": 1,
+      "config::gmail_oauth::tests::": 6,
+      "config::declarative_providers::tests::custom_provider_billing": 1,
+      "the_bridge_config_is_kept_out_of_the_workers_patch": 1,
+      "worker_policy_blocks": 1,
+      "guard_completion_": 3,
+      "guard_native_test_command_": 2,
+      "native_completion_requires_authoritative_nonvacuous": 1,
+      "native_completion_receipt_rejects_stale": 1,
+      "native_exit_code_from_summary": 1,
+      "agents::platform_extensions::forecaster::tests::": 7,
+      "grow_media::": 42,
+      "council::debate::tests::": 18,
+      "council::preparation::tests::": 7,
+      "growth::sweep::tests::": 17
+    },
+    "passed": 110,
+    "failed": 0,
+    "ignored": 0
+  },
+  "daemon": {
+    "binary": "permagentd-adbfe1cfc3f80f86",
+    "sha256": "a982789782907de3d6426ed4265e5fb69117c372c349b521eef5fff421e5f381",
+    "buildCommand": "cargo test --locked --offline -j 1 -p permagent-daemon --bin permagentd --no-default-features --features rustls-tls --no-run",
+    "buildBasis": "Rebuilt with the whole-profile recovery changes committed in 03264ce05.",
+    "groups": {
+      "routes::integrations::tests::": 2,
+      "routes::agents_surface::tests::": 34,
+      "security_autopatch::tests::": 13,
+      "routes::council::tests::": 1,
+      "growth_sweep::tests::": 2
+    },
+    "passed": 52,
+    "failed": 0,
+    "ignored": 0
+  },
+  "additionalDaemonTest": {
+    "exact": "profile_backup::tests::cold_profile_round_trip_is_private_and_rejects_unsafe_destinations",
+    "passed": 1,
+    "failed": 0,
+    "ignored": 0
+  },
+  "totalDistinctPassed": 163
+}
