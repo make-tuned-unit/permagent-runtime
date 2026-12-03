@@ -26,6 +26,8 @@
 //! Rendering is not this module's business: it returns the table, and the
 //! notification/UI layer decides how a row looks.
 
+pub mod recovery;
+
 use crate::scheduler::{FailedScheduleRun, ScheduleRunStatus, ScheduledJob};
 use serde::{Deserialize, Serialize};
 use sqlx::{Pool, Row, Sqlite};
@@ -92,6 +94,7 @@ pub struct DeadLetters {
     pub oldest_dead_at: Option<String>,
     /// (reason, count), most common first.
     pub by_reason: Vec<(String, u64)>,
+    pub entries: Vec<recovery::DeadLetterDetail>,
 }
 
 /// The whole table, as one value.
@@ -364,7 +367,7 @@ pub async fn audit_chain_job(pool: &Pool<Sqlite>) -> ExpectedJob {
 
 /// The dead-letter depth, oldest age and reasons.
 pub async fn dead_letters(pool: &Pool<Sqlite>) -> DeadLetters {
-    let dead = crate::decisions_effects::dead_effects(pool)
+    let dead = recovery::details(pool)
         .await
         .unwrap_or_default();
     let pending: i64 = sqlx::query_scalar(
@@ -387,6 +390,7 @@ pub async fn dead_letters(pool: &Pool<Sqlite>) -> DeadLetters {
         // `dead_effects` returns oldest first.
         oldest_dead_at: dead.first().map(|d| d.updated_at.clone()),
         by_reason,
+        entries: dead,
     }
 }
 

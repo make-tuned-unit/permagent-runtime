@@ -11,7 +11,8 @@
 
 use axum::{
     Json, Router,
-    extract::State,
+    extract::{Path, State},
+    Extension,
     routing::{get, post},
 };
 use permagent::job_health::{self, FailureAcknowledgement, JobHealthDigest, Outcome};
@@ -19,6 +20,7 @@ use serde::Deserialize;
 use std::sync::Arc;
 
 use crate::state::AppState;
+use crate::middleware::auth::AuthPrincipal;
 
 async fn job_health_digest(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
     let Ok(pool) = state.session_manager().pool_clone().await else {
@@ -91,6 +93,37 @@ async fn acknowledge_job_failure(
     Ok(Json(serde_json::json!({"ok": true, "acknowledged": request.failures.len()})))
 }
 
+#[derive(Deserialize)]
+struct EffectRetry {
+    revision: String,
+}
+
+async fn retry_effect(
+    State(state): State<Arc<AppState>>,
+    Extension(principal): Extension<AuthPrincipal>,
+    Path(id): Path<String>,
+    Json(request): Json<EffectRetry>,
+) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), (axum::http::StatusCode, &'static str)> {
+    use axum::http::StatusCode;
+    if id.is_empty() || id.len() > 256 || request.revision.len() != 64
+        || !request.revision.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err((StatusCode::BAD_REQUEST, "A valid effect id and retry revision are required."));
+    }
+    let principal = match &principal {
+        AuthPrincipal::Master => "master",
+        AuthPrincipal::Device(id) => id,
+    };
+    let pool = state.session_manager().pool_clone().await.map_err(|_| (StatusCode::SERVICE_UNAVAILABLE, "Job health is unavailable."))?;
+    match job_health::recovery::retry_note(&pool, &id, &request.revision, principal).await {
+        Ok(true) => Ok((StatusCode::ACCEPTED, Json(serde_json::json!({"status": "queued", "effect_id": id})))),
+        Ok(false) => Err((StatusCode::CONFLICT, "This effect changed or cannot be retried. Refresh Automate for its current status.")),
+        Err(error) => {
+            tracing::error!(%error, "failed to queue the owner-requested note retry");
+            Err((StatusCode::INTERNAL_SERVER_ERROR, "The retry could not be queued."))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -130,5 +163,6 @@ pub fn routes(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/api/job-health", get(job_health_digest))
         .route("/api/job-health/acknowledge", post(acknowledge_job_failure))
+        .route("/api/job-health/dead-letters/{id}/retry", post(retry_effect))
         .with_state(state)
 }
