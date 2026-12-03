@@ -99,8 +99,9 @@ def main():
                     receipt.update(clock=cron, beforeApproval=inspect_before, clockRuns=[])
                     api(f"/schedule/{job_id}/unpause", {})
                     receipt["activatedUtc"] = dt.datetime.now(dt.timezone.utc).isoformat()
+                    receipt["afterActivation"] = api(f"/schedule/{job_id}/inspect")
                     args.output.write_text(json.dumps(receipt, indent=2) + "\n")
-                    print("Approved replay; due", inspect_before["nextRuns"], flush=True)
+                    print("Approved replay; due", receipt["afterActivation"]["nextRuns"], flush=True)
                     seen = set()
                     deadline = time.monotonic() + 31 * 60
                     try:

@@ -1,0 +1,40 @@
+{
+  "before": {
+    "tool_count": null,
+    "dispatched": false,
+    "capturedToolCounts": [
+      0
+    ],
+    "sessionContextAfterReply": 8192,
+    "terminal": "Finish",
+    "modelfileWindow": 8192,
+    "nativeRequestContext": null,
+    "reply": "Stopped: the provider returned an empty / truncated response (no text, no tool call) 3 times in a row (0 identical re-send(s), 2 continuation prompt(s)). The work so far is kept; re-run to continue.",
+    "config": "stock",
+    "context": 8192,
+    "candidateDaemonSha256": "2428b456b2737c8f303a741ac5da90fa91bd9a7319b7f982af9671bf3e284994",
+    "catalog_count": 175,
+    "stockExtensions": 33,
+    "purpose": "Stock desktop builder through a recording loopback transport. No model inference."
+  },
+  "after": {
+    "tool_count": null,
+    "dispatched": false,
+    "capturedToolCounts": [
+      0
+    ],
+    "sessionContextAfterReply": 8192,
+    "terminal": "Finish",
+    "modelfileWindow": 8192,
+    "nativeRequestContext": null,
+    "reply": "The request needs about 18693 input tokens and the model is serving a 8192-token context window. Choose a model with a larger context window, increase its served context limit if supported, or reduce the enabled extensions and conversation history.",
+    "config": "stock",
+    "context": 8192,
+    "candidateDaemonSha256": "9cfc6bbaeb90b1fe7930421afd540b35803f449abf264154c5f151b4a501eb22",
+    "catalog_count": 175,
+    "stockExtensions": 33,
+    "purpose": "Stock desktop builder through a recording loopback transport. No model inference."
+  },
+  "passed": true,
+  "scope": "Loopback recording transport advertised 8,192 tokens. No tool-bearing caller request reached it. The after-case durable owner reply carries the provider-estimated required input and served window."
+}
