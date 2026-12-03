@@ -14,6 +14,7 @@
     "windows": [
       {
         "label": "main",
+        "backgroundThrottling": "disabled",
         "title": "Permagent",
         "width": 1280,
         "height": 800,

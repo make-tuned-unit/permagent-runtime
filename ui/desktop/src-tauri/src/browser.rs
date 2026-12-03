@@ -27,15 +27,15 @@ use tauri::{
 // This is NOT the `on_new_window` story #1050 fixed. Traced through the pinned
 // dependencies:
 //
-//   * tauri 2.11.0 `WebviewBuilder::into_pending_webview` moves
+//   * tauri 2.12.7 `WebviewBuilder::into_pending_webview` moves
 //     `download_handler` onto the `PendingWebview` — the one function BOTH
 //     `Window::add_child` and window creation go through;
-//   * tauri-runtime-wry 2.11.0's `create_webview` installs
+//   * tauri-runtime-wry 2.12.5's `create_webview` installs
 //     `with_download_started_handler` / `with_download_completed_handler` on
 //     the same `WebViewBuilder` it later finishes with `build_as_child`.
 //
 // What never happens is WebKit minting a `WKDownload` at all. wry asks for one
-// in exactly two places (`wry-0.55.0/src/wkwebview/navigation.rs`):
+// in exactly two places (`wry-0.57.4/src/wkwebview/navigation.rs`):
 // `navigation_policy` returns `WKNavigationActionPolicy::Download` when
 // `WKNavigationAction.shouldPerformDownload` is set — that flag is the HTML
 // `download` attribute — and `navigation_policy_response` returns
@@ -605,7 +605,7 @@ struct BrowserTitleChangedPayload {
 ///   * ONE COOKIE JAR, NOT ONE PER TAB. `WebviewBuilder` sets neither
 ///     `incognito` nor a data-store identifier, and wry only departs from the
 ///     process-wide store when one of those is asked for
-///     (`wry-0.55.0/src/wkwebview/mod.rs:235-243`: incognito ->
+///     (`wry-0.57.4/src/wkwebview/mod.rs:278-286`: incognito ->
 ///     `nonPersistentDataStore`, an identifier -> `dataStoreForIdentifier`,
 ///     otherwise `defaultDataStore`). Confirmed at runtime with two
 ///     independently configured WKWebViews in one process: the data store and
@@ -1035,6 +1035,11 @@ pub async fn create_browser_webview(
 
     let position = tauri::Position::Logical(tauri::LogicalPosition::new(x, y));
     let size = tauri::Size::Logical(tauri::LogicalSize::new(width, height));
+
+    // Wry activates a focused child when adding it. A daemon request can open
+    // a tab while the owner is working in a different application.
+    #[cfg(target_os = "macos")]
+    let builder = builder.focused(window.is_focused().unwrap_or(false));
 
     let child = window
         .add_child(builder, position, size)
@@ -1972,7 +1977,7 @@ mod tests {
     //
     // That holds only while nothing opts out. wry leaves the process-wide
     // store alone unless it is asked not to
-    // (`wry-0.55.0/src/wkwebview/mod.rs:235-243`), and tauri forwards exactly
+    // (`wry-0.57.4/src/wkwebview/mod.rs:278-286`), and tauri forwards exactly
     // two ways of asking: `incognito` and `data_store_identifier`. Either one
     // on this builder gives every browser tab a private jar, and the first
     // thing to break would be sign-in: a redirect flow that sets a cookie in

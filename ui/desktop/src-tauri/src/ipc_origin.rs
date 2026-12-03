@@ -255,8 +255,6 @@ pub fn current_url_nil_safe<R: Runtime>(webview: &tauri::Webview<R>) -> Option<U
                 Some((&*(text as *const NSString)).to_string())
             }));
             let _ = tx.send(read.ok().flatten());
-            // SAFETY: `w` is owned by this closure and not used after this.
-            unsafe { release_platform_webview(&w) };
         })
         .ok()?;
     let text = rx
@@ -264,28 +262,6 @@ pub fn current_url_nil_safe<R: Runtime>(webview: &tauri::Webview<R>) -> Option<U
         .ok()
         .flatten()?;
     Url::parse(&text).ok()
-}
-
-/// Release the three pointers tauri-runtime-wry hands a `with_webview` closure.
-/// The runtime passes them through `Retained::into_raw` (+1 retained,
-/// tauri-runtime-wry-2.11.0 `lib.rs:4013-4018`) and never releases them, so
-/// every `with_webview` call leaks three references unless the closure does.
-/// `inner()` is the WKWebView, `controller()` the WKUserContentController
-/// (`manager`), `ns_window()` the NSWindow, all through the same field order.
-///
-/// # Safety
-/// Call at most once per `PlatformWebview`, as the last use of it, and only for
-/// a `PlatformWebview` that came from `with_webview` on macOS.
-#[cfg(target_os = "macos")]
-pub(crate) unsafe fn release_platform_webview(w: &tauri::webview::PlatformWebview) {
-    use objc2::rc::Retained;
-    use objc2::runtime::AnyObject;
-    for ptr in [w.inner(), w.controller(), w.ns_window()] {
-        if !ptr.is_null() {
-            // `from_raw` takes ownership of one +1 reference; dropping releases it.
-            drop(unsafe { Retained::from_raw(ptr as *mut AnyObject) });
-        }
-    }
 }
 
 #[cfg(not(target_os = "macos"))]

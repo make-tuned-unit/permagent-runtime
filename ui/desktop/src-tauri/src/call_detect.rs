@@ -875,8 +875,6 @@ impl CaptureReader for WebviewReader {
                         _ => None,
                     };
                     let _ = tx.send(value);
-                    // SAFETY: `w` is owned by this closure and not used after this.
-                    unsafe { crate::ipc_origin::release_platform_webview(&w) };
                 })
                 .ok()?;
             rx.recv_timeout(READ_TIMEOUT).ok().flatten()

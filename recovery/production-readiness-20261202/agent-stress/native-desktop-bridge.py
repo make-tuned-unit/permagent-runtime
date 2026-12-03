@@ -54,7 +54,24 @@ def stop(proc):
             proc.wait()
 
 
-def verify(bundle, root, port):
+def appkit(pid, action):
+    script = """
+        ObjC.import('AppKit');
+        function run(argv) {
+            const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(Number(argv[0]));
+            if (argv[1] === 'hide') app.hide;
+            if (argv[1] === 'activate') return app.activateWithOptions(0);
+            return JSON.stringify({hidden: app.hidden, active: app.active});
+        }
+    """
+    output = subprocess.check_output(["osascript", "-l", "JavaScript", "-e", script, str(pid), action],
+                                     text=True).strip()
+    return json.loads(output)
+
+
+def verify(bundle, root, port, hidden_after_first_read=False, hidden_idle_seconds=2):
+    if hidden_idle_seconds < 0:
+        raise ValueError("Hidden idle duration must be nonnegative")
     if not root.is_relative_to(Path("/private/tmp")) or root.name != "record-qa-runtime" or not root.is_dir():
         raise ValueError("Supply the review bundle's compiled record-qa-runtime under /private/tmp")
     if not 1024 <= port <= 65535 or port == 3001:
@@ -102,16 +119,19 @@ def verify(bundle, root, port):
 
         token = None
 
-        def request(path, payload=None):
+        use_profile_token = object()
+
+        def request(path, payload=None, *, bearer=use_profile_token):
             headers = {"Content-Type": "application/json"}
-            if token is not None:
-                headers["Authorization"] = "Bearer " + token
+            credential = token if bearer is use_profile_token else bearer
+            if credential is not None:
+                headers["Authorization"] = "Bearer " + credential
             data = None if payload is None else json.dumps(payload).encode()
             req = Request(f"http://127.0.0.1:{port}{path}", data=data, headers=headers)
             try:
                 with urlopen(req, timeout=25) as response:
                     raw = response.read()
-                    return response.status, json.loads(raw) if path != "/status" else None
+                    return response.status, json.loads(raw) if raw and path != "/status" else None
             except HTTPError as error:
                 return error.code, None
 
@@ -156,19 +176,21 @@ def verify(bundle, root, port):
         startup_ms = round((time.monotonic() - started) * 1000)
         # A directly launched review binary can start behind another application.
         # Activate only this PID, as a user would when opening the desktop app.
-        activate = """
-            ObjC.import('AppKit');
-            function run(argv) {
-                const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(Number(argv[0]));
-                return app.activateWithOptions(0);
-            }
-        """
-        activated = subprocess.run(["osascript", "-l", "JavaScript", "-e", activate, str(shell.pid)],
-                                   capture_output=True, text=True, check=True).stdout.strip() == "true"
+        activated = appkit(shell.pid, "activate")
         if not activated:
             raise RuntimeError("macOS could not activate the review window")
         results = []
         for path, parts in pages.items():
+            hidden = hidden_after_first_read and bool(results)
+            if hidden:
+                appkit(shell.pid, "hide")
+                deadline = time.monotonic() + 8
+                while appkit(shell.pid, "state") != {"hidden": True, "active": False}:
+                    if time.monotonic() >= deadline:
+                        raise RuntimeError("Review window did not enter the hidden state")
+                    time.sleep(.25)
+                time.sleep(hidden_idle_seconds)
+                before_navigate = appkit(shell.pid, "state")
             url = origin + path
             start = time.monotonic()
             status, ack = request(navigate, {"url": url})
@@ -178,6 +200,8 @@ def verify(bundle, root, port):
             if not (ack["ok"] and ack["navigation_started"] and ack["requested_url"] == ack["url"] == url
                     and ack["webview_id"] and ack["navigation_generation"] > 0):
                 raise RuntimeError(f"Invalid navigation acknowledgement: {ack}")
+            if hidden:
+                after_navigate = appkit(shell.pid, "state")
             expected = {key: ack[key] for key in ("webview_id", "url", "navigation_generation")}
             start = time.monotonic()
             status, content = request(read, {"expected": expected})
@@ -189,12 +213,43 @@ def verify(bundle, root, port):
             results.append({"navigateHttpStatus": 200, "navigateMs": navigate_ms,
                             "acknowledgement": ack, "readHttpStatus": status,
                             "readMs": elapsed, "expectedContent": "".join(parts), "read": content})
+            if hidden:
+                states = {"beforeNavigate": before_navigate, "afterNavigate": after_navigate,
+                          "afterRead": appkit(shell.pid, "state")}
+                results[-1]["appStates"] = states
+                if any(state != {"hidden": True, "active": False} for state in states.values()):
+                    raise RuntimeError(f"Hidden app changed visibility during navigation or read: {states}")
+        auth_controls = {}
+        if hidden_after_first_read:
+            def refusals(credential):
+                statuses = {navigate: request(navigate, {"url": url}, bearer=credential)[0],
+                            read: request(read, {"expected": expected}, bearer=credential)[0]}
+                if not all(status in (401, 403) for status in statuses.values()):
+                    raise RuntimeError(f"Unexpected authorization result: {statuses}")
+                return statuses
+            auth_controls["unpaired"] = refusals(None)
+            pair_status, pair = request("/api/devices/pair", {"name": "Hidden browser QA"})
+            if pair_status != 200:
+                raise RuntimeError(f"Could not create fixture claim ({pair_status})")
+            claim_status, device = request("/pair/claim", {"code": pair["claim_code"]}, bearer=None)
+            if claim_status != 200:
+                raise RuntimeError(f"Could not claim fixture device ({claim_status})")
+            try:
+                probe_status, _ = request("/api/projects", bearer=device["token"])
+                if probe_status != 200:
+                    raise RuntimeError(f"Fixture token was not accepted before revocation ({probe_status})")
+            finally:
+                revoke_status, _ = request("/api/devices/" + device["device"]["id"] + "/revoke", {})
+                if revoke_status not in (200, 204):
+                    raise RuntimeError(f"Could not revoke fixture token ({revoke_status})")
+            auth_controls["revoked"] = refusals(device["token"])
         digest = {}
         for name in ("permagent-app", "permagentd"):
             with (binaries / name).open("rb") as source:
                 digest[name] = hashlib.file_digest(source, "sha256").hexdigest()
         return {
             "bundleId": bundle_id, "binarySha256": digest, "shellClosedHttpStatus": control,
+            **({"authorizationControls": auth_controls} if hidden_after_first_read else {}),
             "activationAccepted": activated, "browserReadyWaitMs": startup_ms,
             "frontendEventsHttpStatus": 101, "fixtureGets": hits, "pages": results,
         }
@@ -205,5 +260,10 @@ if __name__ == "__main__":
     parser.add_argument("bundle", type=Path)
     parser.add_argument("review_root", type=Path)
     parser.add_argument("review_port", type=int)
+    parser.add_argument("--hidden-after-first-read", action="store_true",
+                        help="Hide the review shell for the second page and verify authorization controls.")
+    parser.add_argument("--hidden-idle-seconds", type=int, default=2,
+                        help="Seconds to remain hidden before requesting the next page.")
     args = parser.parse_args()
-    print(json.dumps(verify(args.bundle.resolve(), args.review_root.resolve(), args.review_port), indent=2))
+    print(json.dumps(verify(args.bundle.resolve(), args.review_root.resolve(), args.review_port,
+                            args.hidden_after_first_read, args.hidden_idle_seconds), indent=2))
