@@ -31,7 +31,7 @@ use base64::Engine;
 use futures::StreamExt;
 use rmcp::model::{
     CallToolResult, Content, Implementation, InitializeResult, JsonObject, ListToolsResult,
-    ServerCapabilities, Tool,
+    RawContent, ServerCapabilities, Tool,
 };
 use schemars::{schema_for, JsonSchema};
 use serde::{Deserialize, Serialize};
@@ -37587,6 +37587,412 @@ pub(crate) enum FreshHoldVerify {
     Unsettled(String),
 }
 
+/// Server-owned native verification of a committed worker result. This is
+/// deliberately separate from the worker's transcript: the daemon runs the
+/// check itself against the exact committed worktree and records the result
+/// with the native attempt identity before it can satisfy the done gate.
+#[derive(Debug, Clone)]
+struct NativeCompletionVerification {
+    receipt: serde_json::Value,
+    passed: bool,
+    reason: Option<String>,
+}
+
+fn full_git_oid(value: &str) -> bool {
+    matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// Select a bounded local test entry point without probing interpreters,
+/// loading project modules, or accepting an arbitrary worker command.
+fn guard_native_check_command(worktree: &std::path::Path) -> Option<&'static str> {
+    if worktree.join("Cargo.toml").is_file() {
+        return Some("cargo test --locked --offline");
+    }
+    if worktree.join("go.mod").is_file() {
+        return Some("GOPROXY=off GOSUMDB=off go test ./...");
+    }
+    if worktree.join("package.json").is_file() {
+        let package: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(worktree.join("package.json")).ok()?,
+        )
+        .ok()?;
+        if package.pointer("/scripts/test").and_then(|value| value.as_str()).is_some() {
+            return Some("npm --offline test --silent");
+        }
+    }
+    if worktree.join("pyproject.toml").is_file() || worktree.join("pytest.ini").is_file() {
+        return Some("python3 -m pytest -q");
+    }
+    if std::fs::read_dir(worktree).ok()?.flatten().any(|entry| {
+        entry.file_name().to_string_lossy().starts_with("test_")
+            && entry.path().extension().is_some_and(|extension| extension == "py")
+    }) {
+        return Some("python3 -m unittest discover -v");
+    }
+    None
+}
+
+/// Read Git metadata without user/system config, credential helpers or a
+/// configured fsmonitor executable. The temporary HOME is also private.
+async fn guard_git_in_worktree(
+    worktree: &std::path::Path,
+    args: &[&str],
+    private_home: &std::path::Path,
+) -> Result<String, String> {
+    let output = tokio::process::Command::new("/usr/bin/git")
+        .arg("-C")
+        .arg(worktree)
+        .args(args)
+        .env_clear()
+        .env("HOME", private_home)
+        .env("TMPDIR", private_home)
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_LFS_SKIP_SMUDGE", "1")
+        .kill_on_drop(true)
+        .output()
+        .await
+        .map_err(|_| "fixed Git metadata command could not start".to_string())?;
+    if !output.status.success() {
+        return Err("fixed Git metadata command failed".into());
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+fn native_completion_record_qualifies(
+    result: &CallToolResult,
+    record: Option<&crate::agents::platform_extensions::developer::verify::VerificationRecord>,
+) -> bool {
+    use crate::agents::platform_extensions::developer::verify::CheckClass;
+    let Some(record) = record else { return false };
+    crate::agents::platform_extensions::developer::verify::is_genuine_pass(result)
+        && record
+            .checks
+            .iter()
+            .any(|check| check.class == CheckClass::Genuine && check.counts_as_exercising())
+        && !record
+            .checks
+            .iter()
+            .any(|check| check.class == CheckClass::Genuine && check.definition_changed.is_some())
+}
+
+/// Run the product VerifyTool on a disposable checkout of `expected_head`.
+/// The daemon selects a fixed offline runner; it does not accept a command or
+/// pass claim from the external worker. The before/after checks bind the
+/// result to a stable tree, and the caller binds it to a sealed attempt.
+async fn run_native_completion_verify_at_head(
+    worktree: &std::path::Path,
+    expected_head: &str,
+    time_box: std::time::Duration,
+) -> NativeCompletionVerification {
+    use crate::agents::platform_extensions::developer::verify::{
+        CheckClass, VerificationScope, VerifyParams, VerifyTool,
+    };
+    let started = std::time::Instant::now();
+    let mut receipt = serde_json::json!({
+        "source": "permagent_native_verify",
+        "expected_head": expected_head,
+        "observed_head_before": null,
+        "observed_head_after": null,
+        "outcome": "refused",
+        "check_count": 0,
+        "genuine_check_count": 0,
+        "exercising_check_count": 0,
+        "changed_check_count": 0,
+        "recorded_at": chrono::Utc::now().to_rfc3339(),
+    });
+    let refuse = |mut receipt: serde_json::Value, reason: String, started: std::time::Instant| {
+        receipt["reason"] = serde_json::Value::String(reason.clone());
+        receipt["duration_ms"] = serde_json::json!(started.elapsed().as_millis() as u64);
+        NativeCompletionVerification {
+            receipt,
+            passed: false,
+            reason: Some(reason),
+        }
+    };
+    if !full_git_oid(expected_head) || !worktree.is_absolute() || !worktree.is_dir() {
+        return refuse(
+            receipt,
+            "recorded worktree or full commit identity is unavailable".into(),
+            started,
+        );
+    }
+    let scratch = match tempfile::Builder::new().prefix("permagent-guard-completion-").tempdir() {
+        Ok(scratch) => scratch,
+        Err(error) => return refuse(receipt, format!("could not create disposable verification scratch: {error}"), started),
+    };
+    let before_head = match guard_git_in_worktree(worktree, &["rev-parse", "HEAD"], scratch.path()).await {
+        Ok(head) => head,
+        Err(error) => {
+            return refuse(
+                receipt,
+                format!("could not read the isolated worktree HEAD: {error}"),
+                started,
+            )
+        }
+    };
+    receipt["observed_head_before"] = serde_json::json!(before_head);
+    if before_head != expected_head {
+        return refuse(
+            receipt,
+            "isolated worktree HEAD does not match the server-recorded worker commit".into(),
+            started,
+        );
+    }
+    let before_status = match guard_git_in_worktree(
+        worktree,
+        &["status", "--porcelain", "--untracked-files=all"],
+        scratch.path(),
+    )
+    .await
+    {
+        Ok(status) => status,
+        Err(error) => {
+            return refuse(
+                receipt,
+                format!("could not inspect the isolated worktree before verification: {error}"),
+                started,
+            )
+        }
+    };
+    if !before_status.is_empty() {
+        return refuse(
+            receipt,
+            "isolated worktree was not clean before verification".into(),
+            started,
+        );
+    }
+
+    let source_common = match guard_git_in_worktree(
+        worktree,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        scratch.path(),
+    )
+    .await
+    {
+        Ok(path) => match std::path::PathBuf::from(path).canonicalize() {
+            Ok(path) => path,
+            Err(_) => return refuse(receipt, "could not resolve the source Git object directory".into(), started),
+        },
+        Err(_) => return refuse(receipt, "could not resolve the source Git object directory".into(), started),
+    };
+    let checkout = scratch.path().join("checkout");
+    let template = scratch.path().join("empty-template");
+    if let Err(error) = std::fs::create_dir(&template) {
+        return refuse(receipt, format!("could not prepare Git's empty safe template: {error}"), started);
+    }
+    let safe_git_env = |cmd: &mut tokio::process::Command| {
+        cmd.env_clear()
+            .env("HOME", scratch.path())
+            .env("TMPDIR", scratch.path())
+            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_LFS_SKIP_SMUDGE", "1");
+    };
+    let clone_time = time_box.saturating_sub(started.elapsed());
+    let mut clone = tokio::process::Command::new("/usr/bin/git");
+    clone.args(["clone", "--shared", "--no-checkout", "--template"])
+        .arg(&template)
+        .arg(worktree)
+        .arg(&checkout);
+    safe_git_env(&mut clone);
+    clone.kill_on_drop(true);
+    let cloned = match tokio::time::timeout(clone_time, clone.output()).await {
+        Ok(Ok(output)) if output.status.success() => output,
+        Ok(Ok(_)) => return refuse(receipt, "could not create the disposable committed verification checkout".into(), started),
+        Ok(Err(error)) => return refuse(receipt, format!("could not create the disposable verification checkout: {error}"), started),
+        Err(_) => return refuse(receipt, "disposable verification checkout exceeded its time limit".into(), started),
+    };
+    drop(cloned);
+    let checkout_time = time_box.saturating_sub(started.elapsed());
+    let mut checkout_cmd = tokio::process::Command::new("/usr/bin/git");
+    checkout_cmd.args(["-C"])
+        .arg(&checkout)
+        .args(["-c", "core.hooksPath=/dev/null", "-c", "core.autocrlf=false", "checkout", "--detach"])
+        .arg(expected_head);
+    safe_git_env(&mut checkout_cmd);
+    checkout_cmd.kill_on_drop(true);
+    match tokio::time::timeout(checkout_time, checkout_cmd.output()).await {
+        Ok(Ok(output)) if output.status.success() => {}
+        Ok(Ok(_)) => return refuse(receipt, "could not check out the recorded commit in disposable scratch".into(), started),
+        Ok(Err(error)) => return refuse(receipt, format!("could not check out the recorded commit in disposable scratch: {error}"), started),
+        Err(_) => return refuse(receipt, "disposable verification checkout exceeded its time limit".into(), started),
+    }
+    let clone_head = match guard_git_in_worktree(&checkout, &["rev-parse", "HEAD"], scratch.path()).await {
+        Ok(head) => head,
+        Err(_) => return refuse(receipt, "could not verify disposable checkout HEAD".into(), started),
+    };
+    if clone_head != expected_head {
+        return refuse(receipt, "disposable checkout did not resolve to the recorded commit".into(), started);
+    }
+    let clone_status = match guard_git_in_worktree(&checkout, &["status", "--porcelain", "--untracked-files=all"], scratch.path()).await {
+        Ok(status) => status,
+        Err(_) => return refuse(receipt, "could not inspect disposable checkout before verification".into(), started),
+    };
+    if !clone_status.is_empty() {
+        return refuse(receipt, "disposable checkout was not clean before verification".into(), started);
+    }
+    let Some(command) = guard_native_check_command(&checkout) else {
+        return refuse(
+            receipt,
+            "no supported server-selected offline test command is configured for this project".into(),
+            started,
+        );
+    };
+    receipt["selected_command"] = serde_json::json!(command);
+
+    // Guard completion must not execute report/worker-supplied acceptance
+    // commands. The server-selected fixed template bypasses VerifyTool's
+    // project probing and the Guard-only constructor confines every child.
+    let verify_time = time_box.saturating_sub(started.elapsed());
+    if verify_time.is_zero() {
+        return refuse(receipt, "disposable checkout consumed the verification time budget".into(), started);
+    }
+    let params = VerifyParams {
+        command: Some(command.to_string()),
+        path: None,
+        timeout_secs: Some(verify_time.as_secs().max(1)),
+        scope: Some(VerificationScope::Auto),
+        risk: None,
+        changed_paths: None,
+        acceptance_criteria: None,
+        reproduced: None,
+    };
+    let run = tokio::time::timeout(
+        verify_time,
+        VerifyTool::for_guard_completion(source_common.join("objects"))
+            .verify_with_cwd(params, Some(&checkout), None),
+    )
+    .await;
+    let result = match run {
+        Ok(result) => result,
+        Err(_) => {
+            return refuse(
+                receipt,
+                format!(
+                    "native verification exceeded its {} second time limit",
+                    time_box.as_secs()
+                ),
+                started,
+            )
+        }
+    };
+    let record =
+        crate::agents::platform_extensions::developer::verify::verification_record(&result);
+    if let Some(record) = record.as_ref() {
+        let genuine = record
+            .checks
+            .iter()
+            .filter(|check| check.class == CheckClass::Genuine)
+            .count();
+        let exercising = record
+            .checks
+            .iter()
+            .filter(|check| check.class == CheckClass::Genuine && check.counts_as_exercising())
+            .count();
+        let changed = record
+            .checks
+            .iter()
+            .filter(|check| {
+                check.class == CheckClass::Genuine && check.definition_changed.is_some()
+            })
+            .count();
+        receipt["check_count"] = serde_json::json!(record.checks.len());
+        receipt["genuine_check_count"] = serde_json::json!(genuine);
+        receipt["exercising_check_count"] = serde_json::json!(exercising);
+        receipt["changed_check_count"] = serde_json::json!(changed);
+        receipt["checks"] = serde_json::Value::Array(
+            record
+                .checks
+                .iter()
+                .map(|check| {
+                    serde_json::json!({
+                        "label": check.label,
+                        "class": check.class.as_str(),
+                        "exercises_change": check.counts_as_exercising(),
+                        "definition_changed": check.definition_changed.is_some(),
+                    })
+                })
+                .collect(),
+        );
+    }
+    let after_head = match guard_git_in_worktree(&checkout, &["rev-parse", "HEAD"], scratch.path()).await {
+        Ok(head) => head,
+        Err(error) => {
+            return refuse(
+                receipt,
+                format!("could not re-read the isolated worktree HEAD: {error}"),
+                started,
+            )
+        }
+    };
+    receipt["observed_head_after"] = serde_json::json!(after_head);
+    let after_status = match guard_git_in_worktree(
+        &checkout,
+        &["status", "--porcelain", "--untracked-files=all"],
+        scratch.path(),
+    )
+    .await
+    {
+        Ok(status) => status,
+        Err(error) => {
+            return refuse(
+                receipt,
+                format!("could not inspect the isolated worktree after verification: {error}"),
+                started,
+            )
+        }
+    };
+    if after_head != expected_head || !after_status.is_empty() {
+        return refuse(
+            receipt,
+            "the verification changed the worktree or its commit; its result is not credited"
+                .into(),
+            started,
+        );
+    }
+    if !native_completion_record_qualifies(&result, record.as_ref()) {
+        let tool_refusal = result.content.first().and_then(|content| match &content.raw {
+            RawContent::Text(text) => {
+                let message = text.text.trim();
+                (message.contains("Guard completion verification requires the macOS no-network sandbox")
+                    || message.contains("the required isolated Guard verification runner is unavailable"))
+                    .then(|| message.chars().take(300).collect::<String>())
+            }
+            _ => None,
+        });
+        let reason = if let Some(refusal) = tool_refusal {
+            refusal
+        } else if record.as_ref().is_some_and(|r| {
+            r.checks
+                .iter()
+                .any(|c| c.class == CheckClass::Genuine && c.definition_changed.is_some())
+        }) {
+            "native verification did not pass with an unchanged test definition".to_string()
+        } else if record.as_ref().is_some_and(|r| {
+            !r.checks
+                .iter()
+                .any(|c| c.class == CheckClass::Genuine && c.counts_as_exercising())
+        }) {
+            "native verification did not run a genuine test that exercises the change".to_string()
+        } else {
+            "native verification did not return a genuine non-vacuous PASS".to_string()
+        };
+        receipt["outcome"] = serde_json::json!("fail");
+        return refuse(receipt, reason, started);
+    }
+    receipt["outcome"] = serde_json::json!("pass");
+    receipt["duration_ms"] = serde_json::json!(started.elapsed().as_millis() as u64);
+    NativeCompletionVerification {
+        receipt,
+        passed: true,
+        reason: None,
+    }
+}
+
 /// R42a-b (G29 HIGH-1): run the SAME real, time-boxed `verify` call
 /// [`maybe_salvage_committed_work`] already runs before crediting ANY
 /// committed work — factored out of that function's construction (`
@@ -37716,6 +38122,255 @@ pub(crate) async fn run_fresh_verify_for_hold_outcome(
         );
     }
     FreshHoldVerify::Unsettled(reason)
+}
+
+/// Run the native product VerifyTool for a committed result only when its
+/// sealed attempt still names the same worker session, claim, worktree and
+/// exact HEAD. This is not an approval or landing action: a PASS only clears
+/// the done hold so the ordinary Review and owner decision can proceed.
+async fn native_verify_committed_completion(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    card: &cards::Card,
+    expected_attempt: &crate::goal_candidates::ExpectedAttempt,
+) -> Option<(bool, String)> {
+    let metadata = &card.metadata_json;
+    let evidence = metadata.get("dispatch_evidence")?;
+    let expected_head = evidence.get("head_commit")?.as_str()?.to_string();
+    if !full_git_oid(&expected_head)
+        || metadata.get("worker_session_id").and_then(|v| v.as_str())
+            != Some(expected_attempt.worker_session_id.as_str())
+        || metadata.get("dispatch_claim_id").and_then(|v| v.as_str())
+            != Some(expected_attempt.claim_id.as_str())
+    {
+        return None;
+    }
+    let recorded_worktree = evidence.get("worktree_path")?.as_str()?;
+    let project = crate::projects::get_project(pool, &card.project_id)
+        .await
+        .ok()??;
+    let project_root = std::path::PathBuf::from(project.root_path.as_deref()?);
+    let expected_worktree = std::path::PathBuf::from(recorded_worktree);
+    if !project_root.is_absolute() || !expected_worktree.is_absolute() {
+        return None;
+    }
+    let root = project_root.canonicalize().ok()?;
+    let worktree = expected_worktree.canonicalize().ok()?;
+    if root == worktree {
+        return None;
+    }
+    let resolved = resolve_attempt_baseline_and_worktree(
+        pool,
+        metadata,
+        Some(&expected_attempt.worker_session_id),
+        AttemptWorktreeUse::OwnOnly,
+    )
+    .await
+    .ok()??;
+    if std::path::Path::new(&resolved.1).canonicalize().ok()? != worktree {
+        return None;
+    }
+    let git_scratch = tempfile::Builder::new().prefix("permagent-guard-git-").tempdir().ok()?;
+    // This must be the project's actual Git worktree, not a sibling checkout
+    // supplied through goal metadata.
+    let root_common = guard_git_in_worktree(
+        &root,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        git_scratch.path(),
+    )
+    .await
+    .ok()?;
+    let worktree_common = guard_git_in_worktree(
+        &worktree,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        git_scratch.path(),
+    )
+    .await
+    .ok()?;
+    if std::path::Path::new(&root_common).canonicalize().ok()?
+        != std::path::Path::new(&worktree_common).canonicalize().ok()?
+    {
+        return None;
+    }
+    if guard_git_in_worktree(&worktree, &["rev-parse", "HEAD"], git_scratch.path())
+        .await
+        .ok()?
+        .as_str()
+        != expected_head
+        || !guard_git_in_worktree(
+            &worktree,
+            &["status", "--porcelain", "--untracked-files=all"],
+            git_scratch.path(),
+        )
+        .await
+        .ok()?
+        .is_empty()
+    {
+        return None;
+    }
+
+    if let Some(prior) = metadata.get("native_completion_verification") {
+        let prior_pass = prior.get("outcome").and_then(|v| v.as_str()) == Some("pass");
+        let reusable = prior.get("source").and_then(|v| v.as_str())
+            == Some("permagent_native_verify")
+            && prior.get("attempt_id").and_then(|v| v.as_str())
+                == Some(expected_attempt.attempt_id.as_str())
+            && prior.get("worker_session_id").and_then(|v| v.as_str())
+                == Some(expected_attempt.worker_session_id.as_str())
+            && prior.get("expected_head").and_then(|v| v.as_str()) == Some(expected_head.as_str())
+            && prior.get("observed_head_before").and_then(|v| v.as_str())
+                == Some(expected_head.as_str())
+            && prior.get("observed_head_after").and_then(|v| v.as_str())
+                == Some(expected_head.as_str())
+            && prior.get("worktree_path").and_then(|v| v.as_str()) == Some(worktree.to_str()?)
+            && (!prior_pass
+                || (prior.get("exercising_check_count").and_then(|v| v.as_u64()).unwrap_or(0) > 0
+                    && prior.get("changed_check_count").and_then(|v| v.as_u64()).unwrap_or(1) == 0));
+        if reusable {
+            let reason = prior
+                .get("reason")
+                .and_then(|v| v.as_str())
+                .unwrap_or("a daemon native verification result is already recorded for this attempt and HEAD")
+                .to_string();
+            return Some((prior_pass, reason));
+        }
+    }
+
+    let max_time = match remaining_wall_budget_secs(metadata) {
+        WallBudgetCeiling::Remaining(0) => return None,
+        WallBudgetCeiling::Remaining(secs) => {
+            std::time::Duration::from_secs(secs.min(SALVAGE_VERIFY_TIME_BOX.as_secs()))
+        }
+        WallBudgetCeiling::Unbounded => SALVAGE_VERIFY_TIME_BOX,
+    };
+    let time_box = match goal_engine::check_time_box(
+        Some(max_time),
+        goal_engine::remaining_run_wall(),
+        goal_engine::landing_check_wall_margin(),
+    ) {
+        Some(bound) if !bound.is_zero() => bound,
+        _ => return None,
+    };
+    let mut verification =
+        run_native_completion_verify_at_head(&worktree, &expected_head, time_box).await;
+    verification.receipt["attempt_id"] = serde_json::json!(expected_attempt.attempt_id);
+    verification.receipt["worker_session_id"] =
+        serde_json::json!(expected_attempt.worker_session_id);
+    verification.receipt["worktree_path"] = serde_json::json!(worktree.to_string_lossy());
+
+    match persist_native_completion_receipt(
+        pool,
+        card,
+        expected_attempt,
+        &expected_head,
+        verification.receipt.clone(),
+    )
+    .await
+    {
+        Ok(true) => {}
+        Ok(false) => return None,
+        Err(error) => {
+            tracing::warn!(target: "permagentd::brain", goal_id = %card.id, "could not persist native completion verification receipt: {error}");
+            return Some((
+                false,
+                "daemon native verification ran but its attempt-bound receipt could not be saved"
+                    .into(),
+            ));
+        }
+    }
+    if verification.passed {
+        tracing::info!(target: "permagentd::brain", goal_id = %card.id,
+            attempt_id = %expected_attempt.attempt_id, head = %expected_head,
+            "server-owned native verification passed on the exact clean committed worker HEAD");
+        Some((
+            true,
+            "daemon native VerifyTool passed on the exact clean committed worker HEAD".into(),
+        ))
+    } else {
+        let reason = verification
+            .reason
+            .take()
+            .unwrap_or_else(|| "native verification did not pass".into());
+        tracing::info!(target: "permagentd::brain", goal_id = %card.id,
+            attempt_id = %expected_attempt.attempt_id,
+            "server-owned native verification did not authorize Review: {reason}");
+        Some((false, reason))
+    }
+}
+
+/// Persist a verifier receipt only while the same card column, worker session,
+/// claim and committed HEAD remain current. The immediate SQLite write lock
+/// closes the stale read/write window before the done gate consumes a PASS.
+async fn persist_native_completion_receipt(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    card: &cards::Card,
+    attempt: &crate::goal_candidates::ExpectedAttempt,
+    expected_head: &str,
+    receipt: serde_json::Value,
+) -> Result<bool, String> {
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| e.to_string())?;
+    let row = sqlx::query(
+        "SELECT card_type, column_id, metadata_json FROM cards WHERE id = ? AND archived_at IS NULL",
+    )
+    .bind(&card.id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some(row) = row else { return Ok(false) };
+    let card_type: String = row.get("card_type");
+    let column_id: String = row.get("column_id");
+    let original_json: String = row.get("metadata_json");
+    if card_type != "goal"
+        || column_id != card.column_id
+        || column_id != attempt.column_id
+    {
+        return Ok(false);
+    }
+    let active_attempt: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM goal_attempts WHERE attempt_id = ? AND goal_id = ? AND claim_id = ? AND worker_session_id = ? AND execution_state IN ('succeeded','failed','cancelled','lost')",
+    )
+    .bind(&attempt.attempt_id)
+    .bind(&card.id)
+    .bind(&attempt.claim_id)
+    .bind(&attempt.worker_session_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    if active_attempt != 1 {
+        return Ok(false);
+    }
+    let mut metadata = serde_json::from_str::<serde_json::Value>(&original_json)
+        .map_err(|e| format!("goal metadata is invalid JSON: {e}"))?
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    let current = serde_json::Value::Object(metadata.clone());
+    if current.get("worker_session_id").and_then(|v| v.as_str())
+        != Some(attempt.worker_session_id.as_str())
+        || current.get("dispatch_claim_id").and_then(|v| v.as_str())
+            != Some(attempt.claim_id.as_str())
+        || current.pointer("/dispatch_evidence/head_commit").and_then(|v| v.as_str())
+            != Some(expected_head)
+    {
+        return Ok(false);
+    }
+    metadata.insert("native_completion_verification".into(), receipt);
+    let updated_json = serde_json::to_string(&serde_json::Value::Object(metadata))
+        .map_err(|e| e.to_string())?;
+    let result = sqlx::query(
+        "UPDATE cards SET metadata_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND card_type = 'goal' AND column_id = ? AND metadata_json = ? AND archived_at IS NULL",
+    )
+    .bind(updated_json)
+    .bind(&card.id)
+    .bind(&card.column_id)
+    .bind(original_json)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok(result.rows_affected() == 1)
 }
 
 /// G25 MED: card metadata key counting how many times
@@ -50772,6 +51427,31 @@ async fn maybe_hold_review_for_attempt(
             }
         }
     }
+    // A completed external worker may have committed a real change without
+    // ever calling its own verify tool. Do not keep such a result in Ready
+    // forever: the daemon can run the existing VerifyTool itself, but only
+    // against the clean, exact worktree/HEAD recorded for this sealed native
+    // attempt. A pass is still only permission to enter ordinary Review.
+    let mut native_verify_note = None;
+    if !verify_ran
+        && expects_change
+        && !uncommitted_work
+        && tracked_status.trim().is_empty()
+        && inspection_error.is_none()
+    {
+        if let Some(expected_attempt) = expected_attempt {
+            if let Some((passed, note)) =
+                native_verify_committed_completion(pool, card, expected_attempt).await
+            {
+                if passed {
+                    verify_ran = true;
+                } else {
+                    native_verify_note = Some(note);
+                }
+            }
+        }
+    }
+
     // R62d (A61 Miss 5): the one narrow Allow for a goal whose acceptance
     // already passes at its baseline — see
     // `already_satisfied_at_baseline_receipt`. Only consulted in exactly the
@@ -50818,7 +51498,7 @@ async fn maybe_hold_review_for_attempt(
     let has_review_report = review_report
         .as_deref()
         .is_some_and(crate::cost_router::hold_done::looks_like_review_report);
-    let outcome = if let Some(error) = &inspection_error {
+    let mut outcome = if let Some(error) = &inspection_error {
         let plan =
             format!("could not inspect the goal worktree: {error}; commit and declare done again");
         if hold_state
@@ -50852,6 +51532,13 @@ async fn maybe_hold_review_for_attempt(
             prior,
         )
     };
+    if let (Some(note), crate::cost_router::HoldOutcome::Hold { inject_plan, .. }) =
+        (native_verify_note.as_deref(), &mut outcome)
+    {
+        inject_plan.push_str(&format!(
+            "\n\nThe daemon's bounded native verification did not authorize Review: {note}. Fix the test or change and retry."
+        ));
+    }
 
     match outcome {
         crate::cost_router::HoldOutcome::Allow => {
@@ -53234,6 +53921,68 @@ mod tests {
     use super::*;
     use crate::conversation::message::MessageContent;
     use rmcp::model::Role;
+
+    #[test]
+    fn guard_native_test_command_selection_uses_only_fixed_offline_templates() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("Cargo.toml"), "[package]\nname='fixture'\nversion='0.1.0'\n").unwrap();
+        assert_eq!(guard_native_check_command(dir.path()), Some("cargo test --locked --offline"));
+        std::fs::remove_file(dir.path().join("Cargo.toml")).unwrap();
+        std::fs::write(dir.path().join("package.json"), r#"{"scripts":{"test":"npm install"}}"#).unwrap();
+        assert_eq!(guard_native_check_command(dir.path()), Some("npm --offline test --silent"));
+        std::fs::remove_file(dir.path().join("package.json")).unwrap();
+        std::fs::write(dir.path().join("test_local.py"), "def test_fixture(): pass\n").unwrap();
+        assert_eq!(guard_native_check_command(dir.path()), Some("python3 -m unittest discover -v"));
+        std::fs::remove_file(dir.path().join("test_local.py")).unwrap();
+        assert_eq!(guard_native_check_command(dir.path()), None);
+    }
+
+    #[test]
+    fn native_completion_requires_authoritative_nonvacuous_unchanged_genuine_check() {
+        use crate::agents::platform_extensions::developer::verify::{
+            CheckClass, CheckRecord, VerificationObservation, VerificationRecord,
+            VERIFICATION_OBSERVATION_KIND,
+        };
+        let result = |vacuous_reason: Option<&str>| {
+            let mut result = CallToolResult::success(vec![Content::text("PASS")]);
+            result.structured_content = Some(serde_json::to_value(VerificationObservation {
+                kind: VERIFICATION_OBSERVATION_KIND.into(),
+                command: Some("python3 -m unittest discover -v".into()),
+                verdict: Some("pass".into()),
+                evidence: Some("Ran 1 test".into()),
+                vacuous_reason: vacuous_reason.map(str::to_string),
+                record: None,
+                tree_hash_at_pass: None,
+            }).unwrap());
+            result
+        };
+        let record = |class, definition_changed: Option<&str>| VerificationRecord {
+            checks: vec![CheckRecord {
+                label: "python3 -m unittest discover -v".into(),
+                class,
+                definition_changed: definition_changed.map(str::to_string),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert!(native_completion_record_qualifies(
+            &result(None),
+            Some(&record(CheckClass::Genuine, None)),
+        ));
+        assert!(!native_completion_record_qualifies(
+            &result(None),
+            Some(&record(CheckClass::Smoke, None)),
+        ));
+        assert!(!native_completion_record_qualifies(
+            &result(None),
+            Some(&record(CheckClass::Genuine, Some("test command changed"))),
+        ));
+        assert!(!native_completion_record_qualifies(
+            &result(Some("zero tests ran")),
+            Some(&record(CheckClass::Genuine, None)),
+        ));
+        assert!(!native_completion_record_qualifies(&result(None), None));
+    }
 
     /// D4 (Lane Z3, Round C): the OLD compiled-in cheap decomposition default
     /// (#249) is gone from the source — the planner is resolved from the
@@ -57719,6 +58468,58 @@ mod tests {
         crate::goal_candidates::terminal_fence(pool, card_id, "g1-claim", &session)
             .await
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn native_completion_receipt_rejects_stale_attempt_claim_head_and_column() {
+        let pool = test_pool().await;
+        let card = setup_goal_in_state(&pool, "in_progress", 1).await;
+        persist_card_meta(&pool, &card.id, |meta| {
+            meta.insert("worker_session_id".into(), serde_json::json!("native-verify-session"));
+        })
+        .await
+        .unwrap();
+        let attempt = g1_tracked_attempt(&pool, &card.id, &card.project_id, "unverified").await;
+        let head = "a".repeat(40);
+        persist_card_meta(&pool, &card.id, |meta| {
+            meta.insert(
+                "dispatch_evidence".into(),
+                serde_json::json!({ "head_commit": head.clone() }),
+            );
+        })
+        .await
+        .unwrap();
+        let current = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+        let receipt = serde_json::json!({
+            "source": "permagent_native_verify",
+            "outcome": "pass",
+            "attempt_id": attempt.attempt_id.clone(),
+        });
+        assert!(persist_native_completion_receipt(&pool, &current, &attempt, &head, receipt.clone())
+            .await
+            .unwrap());
+
+        let mut stale_claim = attempt.clone();
+        stale_claim.claim_id = "different-claim".into();
+        assert!(!persist_native_completion_receipt(&pool, &current, &stale_claim, &head, receipt.clone())
+            .await
+            .unwrap());
+        let mut stale_attempt = attempt.clone();
+        stale_attempt.attempt_id = "different-attempt".into();
+        assert!(!persist_native_completion_receipt(&pool, &current, &stale_attempt, &head, receipt.clone())
+            .await
+            .unwrap());
+        assert!(!persist_native_completion_receipt(&pool, &current, &attempt, &"b".repeat(40), receipt.clone())
+            .await
+            .unwrap());
+        let mut stale_column = attempt.clone();
+        stale_column.column_id = "different-column".into();
+        assert!(!persist_native_completion_receipt(&pool, &current, &stale_column, &head, receipt)
+            .await
+            .unwrap());
+
+        let saved = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+        assert_eq!(saved.metadata_json["native_completion_verification"]["attempt_id"], attempt.attempt_id);
     }
 
     /// The column state and `last_error` of a goal.

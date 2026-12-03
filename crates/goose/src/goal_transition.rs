@@ -45,6 +45,11 @@ pub const PROTECTED_GOAL_METADATA_KEYS: &[&str] = &[
     "needs_human_attention",
     "attempt_count",
     "last_error",
+    // Native completion verification is written by the daemon only after its
+    // own bounded check against a clean, server-recorded worker HEAD. Its
+    // attempt/HEAD binding is evidence used by the done gate; a worker must
+    // never be able to manufacture or replace it through metadata PATCH.
+    "native_completion_verification",
     "dispatch_claim_id",
     "budget",
     "completed_at",

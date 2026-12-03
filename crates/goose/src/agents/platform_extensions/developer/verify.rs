@@ -521,6 +521,12 @@ pub struct VerifyTool {
     /// child environment the worker's own shell commands get.
     #[cfg(not(windows))]
     login_path: std::sync::Arc<super::shell::LoginPath>,
+    /// Automatic Guard completion checks use a stricter child-process policy
+    /// than interactive verification: scrubbed environment and mandatory
+    /// no-outbound-network sandboxing.
+    guard_completion: bool,
+    /// Source Git objects used by a shared disposable clone are read-only.
+    guard_read_only_paths: Vec<PathBuf>,
 }
 
 impl VerifyTool {
@@ -542,6 +548,8 @@ impl VerifyTool {
             session_manager,
             #[cfg(not(windows))]
             login_path: super::shell::shared_login_path(),
+            guard_completion: false,
+            guard_read_only_paths: Vec::new(),
         }
     }
 
@@ -553,7 +561,24 @@ impl VerifyTool {
             login_path: std::sync::Arc::new(super::shell::LoginPath::resolved(
                 login_path.map(str::to_string),
             )),
+            guard_completion: false,
+            guard_read_only_paths: Vec::new(),
         }
+    }
+
+    /// Construct the daemon-owned Guard completion verifier. It is only
+    /// supported where the kernel network sandbox is available.
+    pub(crate) fn for_guard_completion(source_git_objects: PathBuf) -> Self {
+        let mut tool = Self::new();
+        tool.guard_completion = true;
+        tool.guard_read_only_paths.push(source_git_objects);
+        #[cfg(not(windows))]
+        {
+            tool.login_path = std::sync::Arc::new(super::shell::LoginPath::fixed(Some(
+                "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin".to_string(),
+            )));
+        }
+        tool
     }
 
     /// R21c-b: `session_id` is the CALLING session (the worker's own session,
@@ -572,9 +597,16 @@ impl VerifyTool {
     ) -> CallToolResult {
         let session_manager = self.session_manager.as_deref();
         let base_dir = resolve_dir(working_dir, params.path.as_deref());
+        if self.guard_completion && super::shell::network_sandbox_launcher().is_none() {
+            return error_result("Guard completion verification requires the macOS no-network sandbox; this platform is unsupported");
+        }
         // 2026-09-29 (P1): a baseline run a killed process never finished
-        // restoring is put back before anything is checked.
-        recover_interrupted_baseline_swap(&base_dir);
+        // restoring is put back before anything is checked. Guard completion
+        // does not perform baseline swaps, and its exact clean-HEAD preflight
+        // must not mutate a candidate checkout before entering Seatbelt.
+        if !self.guard_completion {
+            recover_interrupted_baseline_swap(&base_dir);
+        }
 
         // Lane R64a: resolved before detection (not after, as before this
         // lane) so auto-detection's own Python-test-runner probe
@@ -881,7 +913,14 @@ impl VerifyTool {
             let outcome =
                 crate::agents::platform_extensions::orchestrator::record_build_side_effects(
                     &base_dir,
-                    run_check(check, &base_dir, timeout_secs, login_path),
+                    run_check_with_guard_policy(
+                        check,
+                        &base_dir,
+                        timeout_secs,
+                        login_path,
+                        self.guard_completion,
+                        &self.guard_read_only_paths,
+                    ),
                 )
                 .await;
             let elapsed = started.elapsed();
@@ -938,6 +977,13 @@ impl VerifyTool {
                              found\") — there are no tests to run yet.",
                             check.label
                         ));
+                    }
+                    // A Guard completion run never replays candidate-authored
+                    // checks against a baseline checkout. Any failed check is
+                    // simply non-passing; the independent Guard gate can
+                    // diagnose it under its own confined runner.
+                    if self.guard_completion {
+                        return fail_result(check, exit_code, &output);
                     }
                     // The program that ran (e.g. `python3`, `node`) was found and
                     // started, but a package it tried to import/require is not
@@ -3966,7 +4012,62 @@ fn check_command(
     check: &Check,
     dir: &Path,
     login_path: Option<&str>,
+    guard_completion: bool,
+    guard_scratch: Option<&Path>,
+    guard_read_only_paths: &[PathBuf],
 ) -> Option<tokio::process::Command> {
+    if guard_completion {
+        let sandbox = super::shell::network_sandbox_launcher()?;
+        let scratch = guard_scratch?;
+        let profile = guard_completion_sandbox_profile(dir, scratch, guard_read_only_paths)?;
+        let mut command = tokio::process::Command::new(sandbox);
+        command.args(["-p", profile.as_str()]);
+        match &check.exec {
+            Exec::Direct { program, args } => {
+                command.arg(program).args(args);
+            }
+            Exec::Shell(command_line) => {
+                #[cfg(not(windows))]
+                {
+                    let shell = if Path::new("/bin/bash").is_file() {
+                        "bash"
+                    } else {
+                        "sh"
+                    };
+                    let shell_path = if shell == "bash" { "/bin/bash" } else { "/bin/sh" };
+                    command.arg(shell_path);
+                    if shell == "bash" {
+                        command.arg("-o").arg("pipefail");
+                    }
+                    let script = if shell == "bash" {
+                        format!("export SHELLOPTS; {command_line}")
+                    } else {
+                        command_line.clone()
+                    };
+                    command.arg("-c").arg(script);
+                }
+                #[cfg(windows)]
+                {
+                    let _ = command_line;
+                    return None;
+                }
+            }
+            Exec::Markdown { .. } | Exec::Probe(_) => return None,
+        }
+        command.current_dir(dir).env_clear();
+        command.envs(crate::security_autopatch::gate_env(std::env::vars()));
+        command
+            .env("HOME", scratch)
+            .env("TMPDIR", scratch)
+            .env("CARGO_TARGET_DIR", scratch.join("cargo-target"))
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .env("PYTHONDONTWRITEBYTECODE", "1")
+            .env("PYTHONPYCACHEPREFIX", scratch.join("pycache"));
+        if let Some(path) = login_path {
+            command.env("PATH", path);
+        }
+        return Some(command);
+    }
     let mut command = match &check.exec {
         Exec::Direct { program, args } => {
             let mut command = tokio::process::Command::new(program);
@@ -3980,6 +4081,126 @@ fn check_command(
         .current_dir(dir)
         .envs(super::shell::child_process_env(Some(dir), login_path));
     Some(command)
+}
+
+fn seatbelt_path(path: &Path) -> Option<String> {
+    let path = path.to_str()?;
+    Some(format!("\"{}\"", path.replace('\\', "\\\\").replace('"', "\\\"")))
+}
+
+#[cfg(target_os = "macos")]
+fn uid_login_home() -> Option<PathBuf> {
+    use std::ffi::CStr;
+    let size = unsafe { libc::sysconf(libc::_SC_GETPW_R_SIZE_MAX) };
+    let mut buffer = vec![0u8; if size > 0 { size as usize } else { 16 * 1024 }];
+    let mut entry = std::mem::MaybeUninit::<libc::passwd>::uninit();
+    let mut result = std::ptr::null_mut();
+    let status = unsafe {
+        libc::getpwuid_r(
+            libc::geteuid(),
+            entry.as_mut_ptr(),
+            buffer.as_mut_ptr().cast(),
+            buffer.len(),
+            &mut result,
+        )
+    };
+    if status != 0 || result.is_null() {
+        return None;
+    }
+    let entry = unsafe { entry.assume_init() };
+    if entry.pw_dir.is_null() {
+        return None;
+    }
+    let path = unsafe { CStr::from_ptr(entry.pw_dir) }.to_string_lossy();
+    (!path.is_empty()).then(|| PathBuf::from(path.as_ref()))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn uid_login_home() -> Option<PathBuf> {
+    None
+}
+
+/// Guard tests run in a disposable worktree under private scratch. They may
+/// read that tree and selected source Git objects, but cannot read the
+/// operator's home/Keychain, access the network, or write Git metadata.
+fn guard_completion_sandbox_profile(
+    dir: &Path,
+    scratch: &Path,
+    read_only_paths: &[PathBuf],
+) -> Option<String> {
+    let mut homes = vec![PathBuf::from("/Users")];
+    if let Some(home) = uid_login_home() {
+        homes.push(home);
+    }
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from).and_then(|p| p.canonicalize().ok()) {
+        homes.push(home);
+    }
+    // HOME can be overridden for a test process; also deny the conventional
+    // login home derived from the daemon's account name.
+    if let Some(user) = std::env::var_os("USER") {
+        let login_home = PathBuf::from("/Users").join(user);
+        if let Ok(home) = login_home.canonicalize() {
+            if !homes.contains(&home) {
+                homes.push(home);
+            }
+        }
+    }
+    let dir = dir.canonicalize().ok()?;
+    let scratch = scratch.canonicalize().ok()?;
+    let scratch_root = dir.parent()?.canonicalize().ok()?;
+    if !dir.starts_with(&scratch_root) || !scratch.starts_with(&scratch_root) {
+        return None;
+    }
+    let output = std::process::Command::new("/usr/bin/git")
+        .args(["-C", dir.to_str()?, "rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .env_clear()
+        .env("HOME", &scratch)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let common = PathBuf::from(String::from_utf8(output.stdout).ok()?.trim()).canonicalize().ok()?;
+    let worktree = seatbelt_path(&dir)?;
+    let scratch = seatbelt_path(&scratch)?;
+    let scratch_root = seatbelt_path(&scratch_root)?;
+    let common = seatbelt_path(&common)?;
+    let git_marker = seatbelt_path(&dir.join(".git"))?;
+    let mut deny_homes = String::new();
+    let mut deny_keychains = String::new();
+    for home in homes {
+        let keychain_path = home.join("Library/Keychains");
+        let home = seatbelt_path(&home)?;
+        let keychains = seatbelt_path(&keychain_path)?;
+        deny_homes.push_str(&format!("(deny file-read* (subpath {home}))"));
+        deny_keychains.push_str(&format!("(deny file-read* (subpath {keychains}))"));
+    }
+    let mut extra_reads = String::new();
+    let mut extra_write_denies = String::new();
+    for path in read_only_paths {
+        let literal = seatbelt_path(&path.canonicalize().ok()?)?;
+        extra_reads.push_str(&format!("(allow file-read* (subpath {literal}))"));
+        extra_write_denies.push_str(&format!("(deny file-write* (subpath {literal}))"));
+    }
+    Some(format!(
+        "(version 1)(allow default)\
+         (deny network-outbound)(deny network-inbound)(deny network-bind)(deny network-listen)\
+         {deny_homes}\
+         (allow file-read* (subpath {worktree}))\
+         (allow file-read* (subpath {common}))\
+         {extra_reads}\
+         {deny_keychains}\
+         (deny file-write* (subpath \"/\"))\
+         (allow file-write* (subpath {scratch_root}))\
+         (deny file-write* (literal {git_marker}))\
+         (deny file-write* (subpath {common}))\
+         {extra_write_denies}\
+         (deny mach-lookup (global-name \"com.apple.securityd\"))\
+         (deny mach-lookup (global-name \"com.apple.securityd.xpc\"))"
+    ))
 }
 
 /// Stale-bytecode evidence (b5 sphinx forensics): a fixed file was byte-identical
@@ -4013,17 +4234,59 @@ async fn run_check(
     timeout_secs: u64,
     login_path: Option<&str>,
 ) -> CheckOutcome {
+    run_check_with_guard_policy(check, dir, timeout_secs, login_path, false, &[]).await
+}
+
+async fn run_check_with_guard_policy(
+    check: &Check,
+    dir: &Path,
+    timeout_secs: u64,
+    login_path: Option<&str>,
+    guard_completion: bool,
+    guard_read_only_paths: &[PathBuf],
+) -> CheckOutcome {
     if let Exec::Markdown { files } = &check.exec {
         return run_markdown_checks(files, timeout_secs).await;
     }
     if let Exec::Probe(kind) = &check.exec {
+        if guard_completion {
+            return CheckOutcome::SpawnError(
+                "acceptance-criterion command probes are disabled for Guard completion verification".into(),
+            );
+        }
         return run_probe_check(kind, dir, timeout_secs, login_path).await;
     }
-    let Some(mut command) = check_command(check, dir, login_path) else {
-        unreachable!("markdown and probe checks return before spawning a process");
+    let guard_scratch = if guard_completion {
+        let Some(root) = dir.parent() else {
+            return CheckOutcome::SpawnError("disposable checkout has no private scratch parent".into());
+        };
+        match tempfile::Builder::new().prefix("guard-test-").tempdir_in(root) {
+            Ok(dir) => Some(dir),
+            Err(error) => return CheckOutcome::SpawnError(format!("could not create private verification scratch: {error}")),
+        }
+    } else {
+        None
     };
-    // Held until the child has been waited on; dropping it removes the directory.
-    let _bytecode_dir = isolate_bytecode(&mut command);
+    let Some(mut command) = check_command(
+        check,
+        dir,
+        login_path,
+        guard_completion,
+        guard_scratch.as_ref().map(tempfile::TempDir::path),
+        guard_read_only_paths,
+    ) else {
+        return CheckOutcome::SpawnError(
+            "the required isolated Guard verification runner is unavailable for this check".into(),
+        );
+    };
+    // Ordinary verification keeps its isolated bytecode cache. Guard mode
+    // already points Python's cache at its private Seatbelt-allowed scratch;
+    // the generic helper would create a cache outside that boundary.
+    let _bytecode_dir = if guard_completion {
+        None
+    } else {
+        isolate_bytecode(&mut command)
+    };
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -15895,7 +16158,8 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
             Check::direct("python3", &["test_calc.py"]),
             Check::shell("python3 -m pytest -q"),
         ] {
-            let command = check_command(&check, dir.path(), Some(login)).expect("a spawned check");
+            let command = check_command(&check, dir.path(), Some(login), false, None, &[])
+                .expect("a spawned check");
             assert_eq!(env_of(&command), env_of(&shell), "{}", check.label);
             assert!(
                 env_of(&command).contains(&("PATH".into(), Some(login.into()))),
@@ -15903,7 +16167,96 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
                 check.label
             );
         }
-        assert!(check_command(&Check::markdown(Vec::new()), dir.path(), Some(login)).is_none());
+        assert!(check_command(&Check::markdown(Vec::new()), dir.path(), Some(login), false, None, &[]).is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn guard_completion_checks_are_wrapped_in_the_no_network_sandbox() {
+        let dir = tempfile::tempdir().unwrap();
+        let init = std::process::Command::new("git")
+            .args(["init", dir.path().to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(init.status.success());
+        if super::super::shell::network_sandbox_launcher().is_none() {
+            return;
+        }
+        let command = check_command(
+            &Check::direct("python3", &["-m", "unittest", "-v"]),
+            dir.path(),
+            Some("/usr/bin:/bin"),
+            true,
+            Some(dir.path()),
+            &[],
+        )
+        .expect("guard check should use its isolated runner");
+        assert_eq!(command.as_std().get_program(), "/usr/bin/sandbox-exec");
+        let args = command.as_std().get_args().collect::<Vec<_>>();
+        assert!(args.iter().any(|arg| arg.to_string_lossy().contains("(deny network-outbound)")));
+        assert!(args.iter().any(|arg| *arg == "python3"));
+        let env = command.as_std().get_envs().collect::<Vec<_>>();
+        assert!(env.iter().any(|(key, _)| *key == "PATH"));
+        assert!(!env.iter().any(|(key, _)| {
+            let key = key.to_string_lossy();
+            key.contains("TOKEN") || key.contains("SECRET") || key.contains("API_KEY")
+        }));
+        assert!(env.iter().any(|(key, value)| {
+            *key == "HOME" && value.is_some_and(|value| value == dir.path().as_os_str())
+        }));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn guard_completion_sandbox_writes_only_scratch_and_candidate_files() {
+        let scratch = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let repo = scratch.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        let init = std::process::Command::new("git")
+            .args(["init", repo.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(init.status.success());
+        let profile = guard_completion_sandbox_profile(&repo, scratch.path(), &[]).unwrap();
+        let sandbox = super::super::shell::network_sandbox_launcher().unwrap();
+        let run = |path: &Path| {
+            std::process::Command::new(sandbox)
+                .arg("-p")
+                .arg(&profile)
+                .arg("/usr/bin/touch")
+                .arg(path)
+                .status()
+                .unwrap()
+        };
+        let allowed = scratch.path().join("allowed");
+        assert!(run(&allowed).success());
+        let project_file = repo.join("candidate-output");
+        assert!(run(&project_file).success());
+        let git_file = repo.join(".git/forbidden-write");
+        assert!(!run(&git_file).success());
+        let external = outside.path().join("forbidden-write");
+        assert!(!run(&external).success());
+        assert!(!git_file.exists() && !external.exists());
+        assert!(profile.contains("(deny network-outbound)"));
+        assert!(profile.contains("com.apple.securityd"));
+        assert!(profile.contains("com.apple.securityd.xpc"));
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[tokio::test]
+    async fn guard_completion_verification_fails_closed_without_network_sandbox() {
+        let dir = tempfile::tempdir().unwrap();
+        let outcome = run_check_with_guard_policy(
+            &Check::direct("python3", &["-m", "unittest", "-v"]),
+            dir.path(),
+            5,
+            None,
+            true,
+            &[],
+        )
+        .await;
+        assert!(matches!(outcome, CheckOutcome::SpawnError(_)));
     }
 
     /// Lane R62b: end to end through `VerifyTool` — the check really runs

@@ -256,6 +256,13 @@ impl LoginPath {
         }
     }
 
+    /// A trusted fixed PATH that never consults the interactive login shell.
+    pub(crate) fn fixed(value: Option<String>) -> Self {
+        let cell = OnceCell::new();
+        let _ = cell.set(value.map(Arc::from));
+        Self { cell }
+    }
+
     /// A PATH that is already known, so no login shell is ever spawned.
     #[cfg(test)]
     pub(crate) fn resolved(value: Option<String>) -> Self {
