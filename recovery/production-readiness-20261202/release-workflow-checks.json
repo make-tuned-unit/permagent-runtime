@@ -672,6 +672,14 @@
       "seventhDayVariableLevel": {
         "covered": 71,
         "series": 96
+      },
+      "npmHoldouts": {
+        "receipt": "agent-stress/forecaster-npm-holdout-20261203.json",
+        "packages": 8,
+        "forecastOriginsPerPackage": 22,
+        "coveredDays": 961,
+        "totalDays": 1232,
+        "daySevenCoverage": "139/176"
       }
     },
     "managedRoomRunner": {
