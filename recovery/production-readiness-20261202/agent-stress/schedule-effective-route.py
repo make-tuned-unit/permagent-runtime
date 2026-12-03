@@ -36,7 +36,8 @@ def main():
         parser.error("--clock requires --real")
     chat.MODEL = "gemma4:e4b-it-qat"
     chat.DEFAULT_DISCOVERY = True
-    author = json.loads(args.author_receipt.read_text())
+    receipt_file = json.loads(args.author_receipt.read_text())
+    author = receipt_file.get("inheritedScope", receipt_file)
     recipe = author["beforeApproval"]["recipe"]
     if "extensions" in recipe or recipe.get("settings") or not any(
             c["arguments"].get("prompt") == recipe["prompt"] for c in author["author"]["tools"]):
