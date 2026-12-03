@@ -2,12 +2,14 @@
 """Run a synthetic Guard goal through installed Claude Code and local Ollama only."""
 import argparse
 import ast
+import copy
 from collections import Counter
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import shlex
 import shutil
@@ -34,7 +36,7 @@ OLLAMA = "http://127.0.0.1:11434"
 def classify_ollama_error(value):
     """Reduce an upstream message to a bounded, non-content diagnostic."""
     text = str(value).lower()
-    if any(term in text for term in ("context length", "context window", "num_ctx", "too many tokens", "prompt is too long")):
+    if any(term in text for term in ("context length", "context window", "context size", "num_ctx", "too many tokens", "prompt is too long")):
         return "context_limit"
     if any(term in text for term in ("payload too large", "request too large", "body too large", "413")):
         return "payload_limit"
@@ -45,18 +47,88 @@ def classify_ollama_error(value):
     return "upstream_rejected"
 
 
+def sanitized_ollama_error_message(raw, scratch):
+    """Keep only a short provider error string, with fixture secrets/paths redacted."""
+    try:
+        parsed = json.loads(raw)
+        message = parsed.get("error", parsed.get("message", "")) if isinstance(parsed, dict) else ""
+        if isinstance(message, dict):
+            message = message.get("message", "")
+    except Exception:
+        message = ""
+    text = str(message).replace(str(scratch), "<scratch>").replace(str(Path.home()), "<home>")
+    text = re.sub(r"(?i)authorization\s*[:=]\s*(?:bearer\s+)?[^\s,;]+", "Authorization: <redacted>", text)
+    text = re.sub(r"(?i)\b(?:sk-ant|sk)-[A-Za-z0-9_-]{4,}\b", "<redacted-token>", text)
+    text = re.sub(r"/private/tmp/permagent-[^\s\"']+", "<scratch-path>", text)
+    text = re.sub(r"/Users/[^/\s\"']+", "<home-path>", text)
+    text = " ".join(text.split())
+    return text[:240]
+
+
 def request_size_metrics(body):
     """Return sizes only; never retain prompts, tool descriptions, or schemas."""
     system = body.get("system", "")
     if isinstance(system, list):
         system = "".join(str(item.get("text", "")) for item in system if isinstance(item, dict))
     tools = body.get("tools", [])
+    tool_fields = {}
+    for tool in tools if isinstance(tools, list) else []:
+        if not isinstance(tool, dict) or not isinstance(tool.get("name"), str):
+            continue
+        schema = tool.get("input_schema", {})
+        properties = schema.get("properties", {}) if isinstance(schema, dict) else {}
+        required = schema.get("required", []) if isinstance(schema, dict) else []
+        tool_fields[tool["name"]] = {
+            "properties": sorted(str(name) for name in properties) if isinstance(properties, dict) else [],
+            "required": sorted(str(name) for name in required) if isinstance(required, list) else [],
+        }
     return {
         "requestBytes": len(json.dumps(body, ensure_ascii=False).encode("utf-8")),
         "systemChars": len(str(system)),
         "messageCount": len(body.get("messages", [])) if isinstance(body.get("messages"), list) else 0,
         "toolSchemaBytes": len(json.dumps(tools, ensure_ascii=False).encode("utf-8")),
+        "toolFields": tool_fields,
     }
+
+
+def compact_local_messages_request(body):
+    """Trim Claude Code boilerplate/schema for the installed 4K local model."""
+    compact = copy.deepcopy(body)
+    system = compact.get("system", "")
+    if isinstance(system, list):
+        system = "".join(str(item.get("text", "")) for item in system if isinstance(item, dict))
+    system = str(system)
+    if len(system) > 2600:
+        compact["system"] = system[:1000] + "\n[Middle of generic CLI system instructions omitted for local context budget.]\n" + system[-1400:]
+    else:
+        compact["system"] = system
+
+    compact_tools = []
+    for tool in compact.get("tools", []):
+        if not isinstance(tool, dict):
+            continue
+        name = tool.get("name")
+        if name == "Read":
+            compact_tools.append({
+                "name": "Read",
+                "description": "Read one allowed file in the synthetic project.",
+                "input_schema": {"type": "object", "properties": {
+                    "file_path": {"type": "string", "description": "Project-relative file path."}},
+                    "required": ["file_path"], "additionalProperties": False},
+            })
+        elif name == "Write":
+            compact_tools.append({
+                "name": "Write",
+                "description": "Write full file contents to an allowed synthetic project file.",
+                "input_schema": {"type": "object", "properties": {
+                    "file_path": {"type": "string", "description": "Project-relative file path."},
+                    "content": {"type": "string", "description": "Complete replacement file contents."}},
+                    "required": ["file_path", "content"], "additionalProperties": False},
+            })
+    compact["tools"] = compact_tools
+    if isinstance(compact.get("max_tokens"), int):
+        compact["max_tokens"] = min(compact["max_tokens"], 512)
+    return compact
 
 
 def git(project, *args):
@@ -162,16 +234,20 @@ class LocalOllamaMessagesProxy(BaseHTTPRequestHandler):
         if not {"Read", "Write"}.issubset(set(names)):
             return self._json(502, {"error": {"type": "local_fixture_error", "message": "expected local file tools are unavailable"}})
         body["tools"] = tools
+        original_metrics = request_size_metrics(body)
         incoming = str(body.get("model", "unspecified"))[:100]
         body["model"] = self.server.model
         body["stream"] = True
+        body = compact_local_messages_request(body)
         payload = json.dumps(body).encode()
         if len(payload) > 2_000_000:
             return self._json(413, {"error": {"type": "invalid_request_error", "message": "forwarded request exceeds fixture limit"}})
-        metrics = request_size_metrics(body)
+        compact_metrics = request_size_metrics(body)
         self.server.calls.append({"route": "messages", "model": self.server.model,
                                   "clientModelAlias": incoming, "stream": True,
-                                  "toolNames": sorted(str(name) for name in names), **metrics})
+                                  "toolNames": sorted(str(name) for name in names),
+                                  "originalMetrics": original_metrics,
+                                  "localRequestMetrics": compact_metrics})
         request = Request(self.server.ollama_url + "/v1/messages", data=payload,
                           headers={"Content-Type": "application/json", "Accept": "text/event-stream"})
         try:
@@ -235,14 +311,16 @@ class LocalOllamaMessagesProxy(BaseHTTPRequestHandler):
             except Exception:
                 error_body = ""
             category = classify_ollama_error(error_body)
+            safe_message = sanitized_ollama_error_message(error_body, self.server.scratch)
             self.server.upstream_errors.append({"httpStatus": int(exc.code), "category": category,
-                                                "responseBytes": len(error_body.encode("utf-8"))})
+                                                "responseBytes": len(error_body.encode("utf-8")),
+                                                "message": safe_message})
             # Never forward or persist arbitrary upstream text. Status and a
             # small classification are enough for local recovery diagnostics.
             if not self.wfile.closed:
                 try:
                     self._json(502, {"error": {"type": "upstream_error",
-                                                "message": f"local Ollama returned HTTP {exc.code} ({category})"}})
+                                                "message": f"local Ollama returned HTTP {exc.code} ({category}): {safe_message}"}})
                 except Exception:
                     pass
         except Exception as exc:
@@ -389,7 +467,7 @@ def main():
             repeated_errors = Counter((row.get("httpStatus"), row.get("category"))
                                       for row in server.upstream_errors if "httpStatus" in row)
             repeated = next(((status, category, count) for (status, category), count in repeated_errors.items()
-                             if count >= 3), None)
+                             if status == 400 or count >= 3), None)
             if repeated:
                 raise RuntimeError(f"local Ollama repeatedly returned HTTP {repeated[0]} ({repeated[1]})")
             if len([call for call in server.calls if call["route"] == "messages"]) >= 2 and (meta.get("dispatch_evidence") or {}).get("head_commit"):
