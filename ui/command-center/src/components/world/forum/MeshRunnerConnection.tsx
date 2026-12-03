@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Button } from '../../common/Button';
-import { TextField } from '../../common/Field';
+import { Select, TextField } from '../../common/Field';
 import { useTheme } from '../../../styles/useTheme';
 import { LocalMeshSplitExecutor } from '../../../services/localMeshSplitExecutor';
 import type { MeshRoomController } from './meshRoom';
@@ -72,10 +72,10 @@ export function MeshRunnerConnection({ room }: { room: MeshRoomController }) {
         <p>On each Apple Silicon Mac, run the install command in Terminal with native Python 3.12 and at least 2 GiB of free disk space.</p>
         <p><code>{installer} install</code></p>
         <label>Runner role{' '}
-          <select value={role} onChange={event => setRole(event.target.value)}>
+          <Select value={role} onChange={event => setRole(event.target.value)}>
             <option value="rank0">Initiating Mac · layers 1–15</option>
             <option value="rank1">Accepting Mac · layers 16–30</option>
-          </select>
+          </Select>
         </label>
         <p>Run the start command in Terminal. Enter the connection code it prints on this Mac.</p>
         <p><code>{installer} start --role {role} --app-origin {shellQuote(appOrigin)}</code></p>
