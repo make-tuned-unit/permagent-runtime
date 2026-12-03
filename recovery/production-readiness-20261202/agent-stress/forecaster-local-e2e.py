@@ -636,10 +636,14 @@ def main():
                         help='Keep the unmodified session extension inventory and default Chat tool allowlist.')
     parser.add_argument('--focused-real-chat', action='store_true',
                         help='In the disposable profile, allowlist only Forecaster Chat tools and remove every other extension, including Extension Manager.')
+    parser.add_argument('--exact-named-series', action='store_true',
+                        help='Ask stock Chat to use the project and exact display name in both forecasts.')
     parser.add_argument("--session-route", action="store_true", help="Use the owner-supported session-model route on stock Chat.")
     args = parser.parse_args()
     if args.session_route and not args.default_discovery:
         parser.error("--session-route requires --default-discovery")
+    if args.exact_named_series and not args.default_discovery:
+        parser.error("--exact-named-series requires stock discovery")
     MODEL = args.model
     MODEL_PROVIDER = 'ollama'
     USE_DETERMINISTIC_FIXTURE = args.deterministic_fixture
@@ -793,6 +797,11 @@ def main():
                       'In your final message, give me the day-seven point, lower and upper 80% '
                       'bounds and method returned by the forecast tool. I need the figures '
                       'in the answer. Do not create or bind a series or recommend an action.')
+        if args.exact_named_series:
+            prompt = (f'In {project["slug"]}, list the bound series, then use the forecast tool with this project '
+                      'and the exact display name “Synthetic fixture · weekly growth trend”. Forecast seven daily steps. '
+                      'Give me the day-seven point, lower and upper 80% bounds and the method. Do not bind another series.')
+        receipt['positive_owner_request'] = prompt
         sid, route, events, stored, session_surface = one_chat(base, token, project, prompt, profile)
         receipt['forecast_chat'] = {
             'session_id': sid,
@@ -822,6 +831,11 @@ def main():
                                 'short-history series. Use the forecast tool with the ID returned '
                                 'by the series listing. If the tool refuses, tell me how many '
                                 'observations it found and how many it needs. Do not give a direction.')
+            if args.exact_named_series:
+                short_prompt = (f'In {project["slug"]}, list the bound series, then try a seven-step forecast with the project '
+                                'and exact display name “Synthetic fixture · short history”. If it is refused, tell me how many '
+                                'observations the tool found and needs. Do not forecast a different series or give a direction.')
+            receipt['short_owner_request'] = short_prompt
             short_sid, short_route, short_events, short_stored, short_surface = one_chat(
                 base, token, project, short_prompt, profile)
             receipt['short_history_chat'] = {
@@ -924,11 +938,20 @@ def main():
                 'durable_after_restart': status == 200 and receipt['after_restart']['assistant_text_matches']
                     and persisted_rows[0] == 1,
             }
+            def target_matches(call, target_id, label):
+                if call['name'] != 'forecaster_forecast':
+                    return False
+                params = call['arguments']
+                if not args.exact_named_series:
+                    return params.get('series_id') == target_id
+                return (params.get('project') in (project['slug'], project['id'])
+                        and params.get('series_name') == label
+                        and params.get('series_id', target_id) == target_id)
             positive_tools = [call for call in positive_calls
                               if call['name'] in ('forecaster_series', 'forecaster_forecast')]
             default['correct_series_from_listing'] = bool(
                 positive_tools and positive_tools[0]['name'] == 'forecaster_series'
-                and any(call['name'] == 'forecaster_forecast' and call['arguments'].get('series_id') == series_id
+                and any(target_matches(call, series_id, 'Synthetic fixture · weekly growth trend')
                         for call in positive_tools[1:])
                 and any(series_id in text for text in receipt['forecast_chat']['tool_results']))
             if args.cases == 'both':
@@ -940,9 +963,10 @@ def main():
                 default['short_history_no_row'] = short_count == 0
                 default['short_series_tool_refusal'] = bool(
                     short_calls and short_calls[0]['name'] == 'forecaster_series'
-                    and any(call['name'] == 'forecaster_forecast' and call['arguments'].get('series_id') == short_id
+                    and any(target_matches(call, short_id, 'Synthetic fixture · short history')
                             for call in short_calls[1:])
-                    and any('40' in text and '180' in text for text in short_chat['tool_results']))
+                    and any('No forecast for ' + short_id in text and '40' in text and '180' in text
+                            for text in short_chat['tool_results']))
                 default['short_user_answer'] = bool(re.search(r'\b40\b', short_chat['assistant_text'])
                                                     and re.search(r'\b180\b', short_chat['assistant_text']))
             default['passed'] = all(default.values())
