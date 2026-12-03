@@ -889,7 +889,8 @@ def main():
                     "cardState": meta.get("goal_state"), "workerFile": expected_file, "changedFiles": changed,
                     "workerFileText": expected_text, "budgetPinnedToCard": True,
                     "workerSummary": written.get("worker_summary"), "workerHead": written["head_commit"],
-                    "baselineHead": baseline, "mainKeptBaseline": True,
+                    "baselineHead": baseline, "workBaseCommit": written.get("work_base_commit"),
+                    "mainKeptBaseline": True,
                     "networkBoundary": {
                         "daemon": "fresh HOME/profile, keyring disabled, no inherited credentials, HTTP proxy sink at 127.0.0.1:9; daemon not outer-sandboxed so its native verifier can start the stricter product sandbox",
                         "claudeCli": "Seatbelt confined to the disposable root; outbound loopback only to the daemon fixture and Messages proxy ports",
@@ -933,7 +934,9 @@ def main():
         evidence["postReviewVerification"] = {
             "configuredRubricModel": rubric_model,
             "head": verdict.get("head_commit"), "status": verdict.get("status"),
-            "summary": sanitized_owner_error(verdict.get("summary"), root),
+            "verifierModel": verdict.get("model"), "rubric": verdict.get("rubric"),
+            "rationale": sanitized_owner_error(verdict.get("rationale"), root),
+            "degradedReason": sanitized_owner_error(verdict.get("degraded_reason"), root),
             "independentReview": {key: independent[key] for key in
                                   ("decision", "verdict", "reviewer", "cross_family")
                                   if key in independent},
@@ -952,7 +955,12 @@ def main():
         proc = start()
         token = daemon["wait_ready"](base, proc, token_path)
         reopened = api(card_path)
-        evidence["cardStateAfterRestart"] = (reopened.get("metadataJson") or {}).get("goal_state")
+        reopened_meta = reopened.get("metadataJson") or {}
+        evidence["cardStateAfterRestart"] = reopened_meta.get("goal_state")
+        reopened_verdict = (reopened_meta.get("dispatch_evidence") or {}).get("verdict") or {}
+        evidence["postReviewVerdictRetained"] = bool(
+            verdict and reopened_verdict == verdict and verdict.get("head_commit") == written["head_commit"]
+        )
         if native and (reopened.get("metadataJson") or {}).get("native_completion_verification") != native:
             raise RuntimeError("goal lost the native verification receipt on restart")
         if (reopened.get("metadataJson") or {}).get("budget_task_id") != card["id"]:
