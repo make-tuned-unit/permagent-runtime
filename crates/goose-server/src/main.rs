@@ -28,6 +28,7 @@ mod notification_router;
 mod openapi;
 mod pricing_refresh;
 mod proactive;
+mod profile_backup;
 /// Pin this test binary's config to a temp root before any test body runs.
 ///
 /// `lib.rs` arms the identical initialiser (#1017) and this file did not — but
@@ -107,6 +108,16 @@ enum Commands {
         #[arg(long)]
         port: Option<u16>,
     },
+    /// Save the stopped profile, including local credentials, into a new private directory.
+    ProfileBackup {
+        /// New directory outside the active profile (use an encrypted volume).
+        output: PathBuf,
+    },
+    /// Recover a profile backup at its original path. Move the old profile aside first.
+    ProfileRestore {
+        /// Directory previously created by profile-backup.
+        backup: PathBuf,
+    },
     /// Run the MCP server
     Mcp {
         #[arg(value_parser = clap::value_parser!(McpCommand))]
@@ -162,6 +173,15 @@ async fn async_main() -> anyhow::Result<()> {
     match cli.command {
         Commands::Agent { host, port } => {
             commands::agent::run(host, port).await?;
+        }
+        Commands::ProfileBackup { output } => {
+            profile_backup::create(&permagent::config::paths::Paths::data_dir(), &output)?;
+            println!("Created profile backup at {}", output.display());
+        }
+        Commands::ProfileRestore { backup } => {
+            let root = permagent::config::paths::Paths::data_dir();
+            profile_backup::restore(&backup, &root)?;
+            println!("Restored profile at {}", root.display());
         }
         Commands::Mcp { server } => {
             logging::setup_logging(Some(&format!("mcp-{}", server.name())))?;

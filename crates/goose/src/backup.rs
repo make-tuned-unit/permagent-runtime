@@ -40,9 +40,11 @@ pub const BACKUPS_FEATURE: crate::agents::self_knowledge::FeatureDescriptor =
         category: crate::agents::self_knowledge::FeatureCategory::Surface,
         what_it_does:
             "Permagent snapshots its own databases in the background — Brain memory, graph and \
-             recognition, plus sessions and config — into ~/.permagent/backups on this Mac, \
+             recognition, plus sessions and projects — into ~/.permagent/backups on this Mac, \
              keeping daily, weekly and monthly copies. Settings → Privacy & data → Backups and \
-             export lists the latest snapshot of each and offers Back up now",
+             export lists the latest snapshot of each and offers Back up now. The separate \
+             permagentd profile-backup and profile-restore commands recover the stopped filesystem \
+             profile, including attachments and settings, at its original path",
         why_it_matters:
             "When the user asks whether their memory or history is safe, point them here and \
              read what the list shows; the copies are local to this Mac, and you cannot run or \

@@ -34,6 +34,8 @@ pub async fn run(host: Option<String>, port: Option<u16>) -> Result<()> {
     #[cfg(feature = "rustls-tls")]
     let _ = rustls::crypto::ring::default_provider().install_default();
 
+    let _profile_lock =
+        crate::profile_backup::daemon_lock(&permagent::config::paths::Paths::data_dir())?;
     crate::logging::setup_logging(Some("permagentd"))?;
 
     // Cap the launchd-managed daemon.err/daemon.log files (#560 F5) — the

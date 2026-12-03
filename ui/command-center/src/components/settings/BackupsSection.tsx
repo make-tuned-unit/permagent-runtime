@@ -21,7 +21,7 @@ const DB_LABEL: Record<string, string> = {
   brain: 'Brain (memory)',
   brain_graph: 'Brain graph',
   brain_recognition: 'Brain recognition',
-  spectral: 'Sessions & config',
+  spectral: 'Sessions and projects',
 };
 
 function dbLabel(db: string): string {
@@ -99,6 +99,7 @@ export function BackupsSection() {
           Back up now
         </Button>
       </Row>
+      <Row label="Whole-profile recovery" hint="Quit the desktop app and stop the daemon. Run permagentd profile-backup DIRECTORY to save attachments, settings, and local credentials. Use an encrypted volume. To recover, move the old profile aside and run permagentd profile-restore DIRECTORY." />
       {confirming && (
         <ConfirmDialog
           title="Back up all databases now?"
