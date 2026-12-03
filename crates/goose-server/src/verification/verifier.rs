@@ -334,6 +334,7 @@ pub fn build_user_prompt(
     check_results: &[CheckResult],
     check_summaries: &[String],
     claimed_evidence: &str,
+    guard_context: &str,
 ) -> String {
     let mut spec = format!("Title: {}\nDescription: {}", goal_title, goal_description);
     if !acceptance_criteria.is_empty() {
@@ -398,7 +399,7 @@ pub fn build_user_prompt(
          BEGIN_DECLARED_PATHS\n{}\nEND_DECLARED_PATHS\n\
          BEGIN_DIFF_STAT\n{}\nEND_DIFF_STAT\n\
          BEGIN_CHECK_RESULTS\n{}\nEND_CHECK_RESULTS\n\
-         BEGIN_CLAIMED_EVIDENCE\n{}\nEND_CLAIMED_EVIDENCE\n\n\
+         BEGIN_CLAIMED_EVIDENCE\n{}\nEND_CLAIMED_EVIDENCE\n{guard_context}\n\
          Output the five labeled lines.",
         spec, declared, diff_stat, checks_section, claimed_evidence
     )
@@ -1080,6 +1081,7 @@ mod tests {
             &[check_result(CheckStatus::Pass)],
             &["command exits 0: `true`".to_string()],
             "(none provided)",
+            "",
         );
         for marker in [
             "BEGIN_GOAL_SPEC",
