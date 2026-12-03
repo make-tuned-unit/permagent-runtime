@@ -1,0 +1,72 @@
+{
+  "candidateSha256": "50de62a89077a74be391408aacb2547021186a43829a89abe3dbf012a791371c",
+  "platform": "macOS",
+  "isolation": {
+    "disposableProfile": true,
+    "loopbackOnlySandbox": true,
+    "keychainDisabled": true,
+    "directDatabaseMutations": 0,
+    "externalAccountsTouched": false
+  },
+  "scheduledJobRecovery": {
+    "jobId": "synthetic-recovery-job",
+    "firstFailure": {
+      "consecutiveFailures": 1,
+      "jobHealthOutcome": "failed",
+      "failureId": "117258aad2e35ee19648e51c4b706e616ca0622f9b13b16beb4bf52b7d427ef3",
+      "staleFailureIdRejectedHttpStatus": 409,
+      "acknowledgedHttpStatus": 200,
+      "presentInAcknowledgedFailures": true
+    },
+    "autoPauseCircuitBreaker": {
+      "threshold": 3,
+      "paused": true,
+      "pauseEpisodeId": "01a23cf0-6984-7ee1-b44b-01b652281586",
+      "runsSurfaceStatus": "paused",
+      "decisionId": "01a23cf0-6984-7ee1-b44b-01c1f17ddf39",
+      "decisionKind": "unblock",
+      "notificationRouted": {
+        "eventType": "notification_routed",
+        "channel": "in_app",
+        "severity": "warning"
+      }
+    },
+    "ownerActionAndRetry": {
+      "decisionAnswerEffect": "scheduled_job_resume",
+      "resumedPaused": false,
+      "resumedConsecutiveFailures": 0,
+      "retrySessionId": "20261203_4",
+      "recoveredOutcome": "ok",
+      "persistedReplyVerified": true
+    }
+  },
+  "deadLetterRecovery": {
+    "jobHealthDeadLettersSurface": {
+      "dead": 0,
+      "pending": 0,
+      "oldest_dead_at": null,
+      "by_reason": []
+    },
+    "acknowledgeDeadLettersRefusedHttpStatus": 409,
+    "automatedRetryOrClearSupported": false,
+    "truthfulAssessment": "Production code surfaces effect_outbox dead letters read-only via GET /api/job-health (dead_letters) and a one-time effect_dead_letter briefing on 0->nonzero transition, and explicitly rejects acknowledging dead-letters with HTTP 409. No HTTP route, CLI command, or Automate UI action exists to retry, replay, or clear dead-lettered effect_outbox rows."
+  },
+  "skillProposalAcceptance": {
+    "chatSessionId": "20261203_5",
+    "toolUsed": "extensionmanager__search_memory",
+    "argumentShapeHash": "f326d737cab40b6b",
+    "occurrenceCount": 2,
+    "sourceTaskCount": 2,
+    "approvedSkillId": "01a23cf0-7b56-7c22-be39-3b81d95445cd",
+    "approvedSkillName": "synthetic-memory-search-skill",
+    "proposalClearedAfterApproval": true
+  },
+  "durableRestartReadback": {
+    "scheduleHealthy": true,
+    "jobHealthOk": true,
+    "resolvedDecisionInHistory": true,
+    "recoverySessionReplyIntact": true,
+    "approvedSkillActive": true,
+    "approvedProposalRemainsAbsent": true
+  }
+}
