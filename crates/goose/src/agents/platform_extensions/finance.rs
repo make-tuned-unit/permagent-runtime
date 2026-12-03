@@ -38,16 +38,25 @@ use anyhow::Result;
 use async_trait::async_trait;
 use rmcp::model::{
     CallToolResult, Content, Implementation, InitializeResult, JsonObject, ListToolsResult,
-    ServerCapabilities, Tool,
+    ServerCapabilities, Tool, ToolAnnotations,
 };
 use schemars::{schema_for, JsonSchema};
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
+mod valuation;
+
 pub static EXTENSION_NAME: &str = "finance";
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 struct NoParams {}
+
+#[derive(Default, Debug, Deserialize, JsonSchema)]
+struct BoardParams {
+    /// Read just the saved notes, watchlist and positions without refreshing prices or querying services.
+    #[serde(default)]
+    saved_only: bool,
+}
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 struct ResearchTickerParams {
@@ -400,11 +409,17 @@ impl FinanceClient {
             StartRequest::AlreadyRunning(pid) => {
                 format!("Polybot is already running (pid {pid}); nothing was filed.")
             }
-            StartRequest::Filed { decision_id, already_open: true } => format!(
+            StartRequest::Filed {
+                decision_id,
+                already_open: true,
+            } => format!(
                 "A request to start Polybot is already waiting for your approval (decision \
                  {decision_id}). Nothing has started."
             ),
-            StartRequest::Filed { decision_id, already_open: false } => format!(
+            StartRequest::Filed {
+                decision_id,
+                already_open: false,
+            } => format!(
                 "Filed for your approval (decision {decision_id}). Nothing has started: \
                  Polybot starts only when you approve the card in the app's Decision Inbox."
             ),
@@ -563,11 +578,24 @@ impl FinanceClient {
         )]))
     }
 
-    async fn handle_board(&self) -> std::result::Result<CallToolResult, String> {
+    async fn handle_board(
+        &self,
+        arguments: Option<JsonObject>,
+    ) -> std::result::Result<CallToolResult, String> {
         let pool = self.pool().await?;
         let watchlist = crate::finance_ledger::list_watchlist(&pool).await?;
         let notes = crate::finance_ledger::list_notes(&pool).await?;
         let positions = crate::finance_ledger::list_positions(&pool).await?;
+        let params: BoardParams =
+            serde_json::from_value(serde_json::Value::Object(arguments.unwrap_or_default()))
+                .map_err(|e| format!("Invalid Finance board arguments: {e}"))?;
+        if params.saved_only {
+            let rows =
+                serde_json::json!({"watchlist": watchlist, "notes": notes, "positions": positions});
+            return Ok(CallToolResult::success(vec![Content::text(format!(
+                "Saved Finance ledger. Use finance_position_value with the dated quote and requested quantity for calculations.\n{rows}"
+            ))]));
+        }
         let polybot = crate::polybot::status();
         let picker = crate::picker::status().await;
         let threshold = crate::overbought::rsi_threshold();
@@ -603,10 +631,8 @@ impl FinanceClient {
              Overbought sell signals (RSI bar {:.0}) — the Watcher notifies on these:\n{}\n\n\
              Watchlist ({}):\n{}\n\nNotes ({}):\n{}\n\nPositions ({}):\n{}\n\n\
              Household: {} recent txn(s). Forecast: {}\n{}\n\n\
-             A quoted price and previous close are per share. For a requested quantity, \
-             report the position value (shares × price) and the position's signed daily change \
-             (shares × (price − previous close)) in the quote currency. Label any per-share \
-             change separately. The daily percentage is 100 × (price / previous close − 1).\n\n\
+             For position values or daily movement, call finance_position_value with the dated marks and requested quantity. \
+             Report its signed whole-position change separately from the per-share change.\n\n\
              Live prices: research_ticker. Recategorize: finance_transaction_recategorize. \
              Keys are never in this payload.",
             serde_json::to_string_pretty(&polybot).unwrap_or_default(),
@@ -866,10 +892,21 @@ impl FinanceClient {
                  pick (or an honest none) from the 15:30 ET close scan, overbought \
                  sell signals on open lots, watchlist, notes, positions, and recent \
                  household transactions (ids for finance_transaction_recategorize). Call \
-                 this before changing anything. Live prices: research_ticker."
+                 this before changing anything. Use saved_only for saved, dated marks. For position \
+                 calculations call finance_position_value with those marks and the requested quantity."
                     .to_string(),
-                schema::<NoParams>(),
+                schema::<BoardParams>(),
             ),
+            Tool::new(
+                "finance_position_value".to_string(),
+                "Calculate the market value, per-unit change and signed whole-position daily change \
+                 from the dated quote and share quantity. Read saved marks from finance_board first. \
+                 Computes arithmetic without fetching or independently validating prices.".to_string(),
+                schema::<valuation::DatedPosition>(),
+            )
+            .annotate(ToolAnnotations::from_raw(
+                Some("Calculate dated position value".into()), Some(true), Some(false), Some(true), Some(false),
+            )),
             Tool::new(
                 "finance_watchlist_add".to_string(),
                 "Put a ticker on the Finance tab watchlist. The tab will fetch a live quote \
@@ -1100,7 +1137,13 @@ impl McpClientTrait for FinanceClient {
         let result = match name {
             "research_ticker" => self.handle_research(arguments).await,
             "company_fundamentals" => self.handle_fundamentals(arguments).await,
-            "finance_board" => self.handle_board().await,
+            "finance_board" => self.handle_board(arguments).await,
+            "finance_position_value" => {
+                serde_json::from_value(serde_json::Value::Object(arguments.unwrap_or_default()))
+                    .map_err(|e| format!("Supply the dated quote and quantity: {e}"))
+                    .and_then(valuation::calculate)
+                    .map(|value| CallToolResult::success(vec![Content::text(value)]))
+            }
             "finance_watchlist_add" => self.handle_watchlist_add(arguments).await,
             "finance_watchlist_remove" => self.handle_watchlist_remove(arguments).await,
             "finance_note_add" => self.handle_note_add(arguments).await,

@@ -27,9 +27,9 @@
 //! allowlist patterns apply to platform tools only. No server or vendor is named
 //! anywhere in this module.
 
-use crate::agents::GoosePlatform;
 use crate::agents::extension::ExtensionConfig;
 use crate::agents::extension_manager::get_tool_owner;
+use crate::agents::GoosePlatform;
 use crate::events::voice_origin::pattern_matches;
 use crate::session::SessionType;
 use rmcp::model::Tool;
@@ -910,6 +910,11 @@ mod tests {
         let tools = [
             owned("finance_board", "finance", "The board"),
             owned("finance_watchlist", "finance", "Saved tickers"),
+            owned(
+                "finance_position_value",
+                "finance",
+                "Calculate dated position value",
+            ),
             owned("acme__finance_board", "acme", "External board"),
             owned("forecaster_series", "forecast", "Bound series"),
         ];
@@ -921,6 +926,13 @@ mod tests {
             matching_builtins(&tools, &plan, "Read my Finance board"),
             ["finance_board"]
         );
+        let finance = matching_builtins(
+            &tools,
+            &plan,
+            "Read the Finance board. For two shares, report market value and dollar day change.",
+        );
+        assert!(finance.contains(&"finance_board".to_owned()));
+        assert!(finance.contains(&"finance_position_value".to_owned()));
         assert_eq!(
             matching_builtins(&tools, &plan, "Which SERIES?"),
             ["forecaster_series"]
@@ -1154,10 +1166,8 @@ mod tests {
             contract["input_schema"],
             serde_json::to_value(&catalog[0].input_schema).unwrap()
         );
-        assert!(
-            render_discovery_result(&catalog, &p, "propose enrichment")
-                .contains("people__propose_enrichment [already available]")
-        );
+        assert!(render_discovery_result(&catalog, &p, "propose enrichment")
+            .contains("people__propose_enrichment [already available]"));
     }
 
     #[test]
@@ -1180,10 +1190,8 @@ mod tests {
         .unwrap();
         assert_eq!(contract["name"], "propose_enrichment");
         assert!(!text.contains("people__propose_enrichment"));
-        assert!(
-            render_discovery_result(&catalog, &p, "propose enrichment")
-                .contains("propose_enrichment [already available]")
-        );
+        assert!(render_discovery_result(&catalog, &p, "propose enrichment")
+            .contains("propose_enrichment [already available]"));
         assert_eq!(names(&p.filter(catalog)), vec!["propose_enrichment"]);
     }
 
