@@ -1,5 +1,5 @@
 {
-  "candidateDaemonSha256": "41de1a4c7f273d14032fd332e1cf5cc2b91acadca6c21659e1e08f7347053a15",
+  "candidateDaemonSha256": "33fabe146c90d698a3b0149c5e112488cf7be8283672f84d213896bac145a7a7",
   "calendar": {
     "result": "passed",
     "phases": [
@@ -22,7 +22,10 @@
       "unexpected": 0
     },
     "synthetic_png_bytes": 27046,
-    "restart_persistence": true
+    "restart_persistence": true,
+    "candidateDaemonSha256": "33fabe146c90d698a3b0149c5e112488cf7be8283672f84d213896bac145a7a7",
+    "pairedUiIndexSha256": "1e5cd7e9431429fa5858010618cc2728e7767f096176c7b5d7e12dff54dfd504",
+    "receipt": "agent-stress/calendar-final.json"
   },
   "browserPhoneWorkspaces": {
     "screens": [
@@ -157,7 +160,7 @@
   "commandCenterTests": {
     "testFiles": 725,
     "assertions": {
-      "passed": 7122,
+      "passed": 7129,
       "skipped": 4,
       "failed": 0
     },
@@ -168,10 +171,24 @@
       "verified group → one local synthetic split fixture (harness only) rechecks both peers at collection and rejects an expired or revoked lease",
       "verified group → one local synthetic split fixture (harness only) runs exactly one bounded child process after verified admission and collects redacted evidence"
     ],
-    "runtime": "Node 22.23.5, CI major, 2 workers, NODE_OPTIONS=--no-experimental-webstorage",
+    "runtime": "Node 22.23.5; one isolated worker; NODE_OPTIONS=--no-experimental-webstorage",
     "typecheck": "passed",
     "viteModules": 3419,
-    "execution": "725 files covered. The first final-source run exhausted temporary disk while loading three test files. All three passed on a targeted retry. Counts are unique per file and assertion."
+    "execution": "One default suite run in 872.76 seconds.",
+    "passedFiles": 723,
+    "skippedFiles": 2,
+    "explicitOptInReruns": {
+      "privateRostersOnLocalAnvil": {
+        "passed": 1,
+        "durationMs": 423
+      },
+      "consentAndTwoStageMlxFixture": {
+        "passed": 3,
+        "durationMs": 2897
+      },
+      "failed": 0,
+      "scope": "Loopback Anvil chain and two MLX staging processes on one M4."
+    }
   },
   "guardWithWorkerUnavailable": {
     "newProject": true,
@@ -288,7 +305,7 @@
     ]
   },
   "legacyGmailUpgrade": {
-    "candidateDaemonSha256": "5581a906c946eb030377d0aacd0446dbe223d6bef60736173c7e566b84cdefc3",
+    "candidateDaemonSha256": "33fabe146c90d698a3b0149c5e112488cf7be8283672f84d213896bac145a7a7",
     "legacyPreference": true,
     "legacyReaderHealth": "disabled",
     "before": {
@@ -304,7 +321,8 @@
     "repeatedCleanupSucceeded": true,
     "unrelatedSettingsPreserved": true,
     "legacyExtensionDisabled": true,
-    "scope": "synthetic marker; private profile; loopback-only sandbox; no mailbox access"
+    "scope": "synthetic marker; private profile; loopback-only sandbox; no mailbox access",
+    "receipt": "agent-stress/legacy-gmail-cleanup-final.json"
   },
   "customProviderBilling": {
     "candidateDaemonSha256": "5581a906c946eb030377d0aacd0446dbe223d6bef60736173c7e566b84cdefc3",
@@ -314,5 +332,131 @@
     ],
     "inferenceCalls": 0,
     "receipt": "agent-stress/split-chat/provider-billing-browser.json"
+  },
+  "verifiedGroupInference": {
+    "result": "passed",
+    "hardware": "one Apple Silicon Mac; two isolated Chromium profiles and two MLX processes",
+    "model": "SmolLM2-135M-Instruct",
+    "revision": "422de227b90002f443a21a58b1087f6ee7632731",
+    "approvals": "owner-signed membership and compute scope, two holder opt-ins, then peer accepted this job",
+    "serialTokenParity": true,
+    "admissionsBeforePeerAcceptance": 0,
+    "admissionsAfterWithdrawalInOtherTab": 0,
+    "rank1ReceivedPrompt": false,
+    "bothCachesClosed": true,
+    "measuredFirstThroughLastStageHttpMs": 2124,
+    "receipt": "agent-stress/mesh-split-room.json",
+    "participatingDevicesPhysicallyDistinct": false,
+    "generalChatGroupPlacement": false,
+    "repeatVisualReceipt": "agent-stress/mesh-split-room-appearance.json",
+    "samePromptStageIntervalSamplesMs": [
+      2124,
+      314
+    ],
+    "macOSWebViewConnection": "agent-stress/mesh-runner-wkwebview.json"
+  },
+  "guardNativeVerification": {
+    "pass": {
+      "candidateDaemonSha256": "ba2cdea6a141aa00729bcfb83c1446162ee3b85b877f86a042e4f897a68b2950",
+      "provider": "scripted Messages API responses on loopback",
+      "worker": "claude_code",
+      "result": "pass",
+      "workerCommit": "ded1cd216e56781062b217100daf59bacb5829e6",
+      "cardAfterRestart": "review",
+      "originalBranchPreserved": true,
+      "receipt": "agent-stress/guard-native-final-pass.json"
+    },
+    "empty-suite": {
+      "candidateDaemonSha256": "ba2cdea6a141aa00729bcfb83c1446162ee3b85b877f86a042e4f897a68b2950",
+      "provider": "scripted Messages API responses on loopback",
+      "worker": "claude_code",
+      "result": "fail",
+      "workerCommit": "806c364a09d5e2d0f64aa0d859827dec8075bf69",
+      "cardAfterRestart": "ready",
+      "originalBranchPreserved": true,
+      "receipt": "agent-stress/guard-native-final-empty.json"
+    }
+  },
+  "onboardingCoach": {
+    "provider": "deterministic local fixture",
+    "lesson": "brain",
+    "lessonToolCalls": 1,
+    "durableAfterRestart": true,
+    "nextTarget": "Projects workspace",
+    "receipt": "agent-stress/onboarding-coach-local-e2e.json"
+  },
+  "forecaster": {
+    "toolDiscovery": "Auto mode with advertised discovery and execution",
+    "wiring": "seven-step ETS forecast persisted; 40-point history refused",
+    "modelAuthoredResults": {
+      "gemmaDefault": "context overflow",
+      "miniCpmBounded": "response length and stream timeout",
+      "miniCpmWithDiscovery": "repeated tool discovery, timed out",
+      "qwenFocused": "printed tool-shaped JSON as text, no actual tool run"
+    },
+    "report": "agent-stress/forecaster-local-e2e.md",
+    "deterministicReceipt": "agent-stress/forecaster-deterministic-final-20261202.json",
+    "focusedModelReceipt": "agent-stress/forecaster-qwen-focused-20261202.json"
+  },
+  "surfaceCoverage": {
+    "inventory": "endpoint-inventory.json",
+    "auditSourceRevision": "6f5800940b5a3108e36b4c7ff86c4c68f5f31d54",
+    "browserAndRoster": "surface-and-roster-coverage.json",
+    "uniqueAgentIds": 19,
+    "rosterCycles": 2,
+    "parallelClients": 8
+  },
+  "approvedCouncil": {
+    "candidateDaemonSha256": "33fabe146c90d698a3b0149c5e112488cf7be8283672f84d213896bac145a7a7",
+    "provider": "two configured zero-fee custom seats, scripted loopback completions",
+    "unapprovedProviderCalls": 0,
+    "approvedRoute": "POST /api/council/convene",
+    "seatCount": 2,
+    "calls": {
+      "first opinion": 2,
+      "response to peers": 2,
+      "chair report": 1
+    },
+    "positions": 4,
+    "headline": "Rehearse recovery before release",
+    "verdict": "VERDICT: ACT — Restore the sample backup and record the result.",
+    "inboxAction": "Rehearse a clean restore",
+    "projectLinked": true,
+    "durableReportAndOpenActionAfterRestart": true,
+    "publications": 0,
+    "receipt": "agent-stress/council-approved.json"
+  },
+  "nativeDisplayPreferences": {
+    "shellUnitTestsPassed": 255,
+    "shellUnitTestsFailed": 0,
+    "profile": "macOS, no default features, locked dependencies; real Tauri application test binary",
+    "startupReads": [
+      "reduce_transparency",
+      "increase_contrast"
+    ],
+    "livePreferenceToggleOnSignedApp": "open",
+    "registeredCommandCount": 58
+  },
+  "legacyGmailCliReceipt": "agent-stress/legacy-gmail-cli.json",
+  "growthMeasurement": {
+    "candidateDaemonSha256": "33fabe146c90d698a3b0149c5e112488cf7be8283672f84d213896bac145a7a7",
+    "ownerResult": "Helped · 1; +60% at 28d",
+    "windowsJudged": [
+      7,
+      14,
+      28
+    ],
+    "repeatWindowsJudged": 0,
+    "browserReadAfterRestart": true,
+    "receipt": "agent-stress/growth-measurement.json",
+    "scope": "Previously admitted synthetic action, synthetic analytics and shifted calendar dates."
+  },
+  "guardRealLocalWorker": {
+    "provider": "qwen2.5-coder:7b",
+    "actualCLILaunched": true,
+    "localProviderRequests": 2,
+    "modelToolsExecuted": 0,
+    "verifiedPatch": false,
+    "receipt": "agent-stress/guard-local-qwen-e2e-v6.json"
   }
 }
