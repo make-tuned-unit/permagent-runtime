@@ -68,6 +68,17 @@ def sanitized_ollama_error_message(raw, scratch):
     return text[:240]
 
 
+def sanitized_owner_error(value, scratch):
+    """Keep a brief, path/token-redacted card error for the synthetic fixture."""
+    text = str(value or "").replace(str(scratch), "<scratch>").replace(str(Path.home()), "<home>")
+    text = re.sub(r"(?i)authorization\s*[:=]\s*(?:bearer\s+)?[^\s,;]+", "Authorization: <redacted>", text)
+    text = re.sub(r"(?i)\b(?:sk-ant|sk)-[A-Za-z0-9_-]{4,}\b", "<redacted-token>", text)
+    text = re.sub(r"/private/tmp/permagent-[^\s\"']+", "<scratch-path>", text)
+    text = re.sub(r"/Users/[^/\s\"']+", "<home-path>", text)
+    text = " ".join(text.split())
+    return text[:360]
+
+
 def request_size_metrics(body):
     """Return sizes only; never retain prompts, tool descriptions, or schemas."""
     system = body.get("system", "")
@@ -421,10 +432,26 @@ class LocalOllamaMessagesProxy(BaseHTTPRequestHandler):
                                       "numCtx": chat_request["options"]["num_ctx"],
                                       "numPredict": chat_request["options"]["num_predict"],
                                   }})
+        response_summary = {
+            "provider": "ollama_api_chat",
+            "model": self.server.model,
+            "upstreamHttpStatus": None,
+            "ndjsonChunks": 0,
+            "responseTextBytes": 0,
+            "doneReason": None,
+            "nativeToolCallCount": 0,
+            "nativeToolNames": [],
+            "unsupportedToolNameCount": 0,
+            "acceptedToolCallCount": 0,
+            "forwardedAnthropicToolCallCount": 0,
+            "adapterRejections": [],
+        }
+        self.server.provider_responses.append(response_summary)
         request = Request(self.server.ollama_url + "/api/chat", data=payload,
                           headers={"Content-Type": "application/json", "Accept": "application/x-ndjson"})
         try:
             with urlopen(request, timeout=300) as upstream:
+                response_summary["upstreamHttpStatus"] = int(upstream.status)
                 self.send_response(upstream.status)
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Cache-Control", "no-cache")
@@ -449,6 +476,7 @@ class LocalOllamaMessagesProxy(BaseHTTPRequestHandler):
                     if not line:
                         break
                     total += len(line)
+                    response_summary["ndjsonChunks"] += 1
                     if total > 12_000_000:
                         raise ValueError("Ollama stream exceeded fixture byte limit")
                     try:
@@ -459,13 +487,17 @@ class LocalOllamaMessagesProxy(BaseHTTPRequestHandler):
                         continue
                     if row.get("error"):
                         reason = sanitized_ollama_error_message(json.dumps({"error": row["error"]}), self.server.scratch)
-                        self.server.upstream_errors.append({"category": classify_ollama_error(reason), "message": reason})
+                        category = classify_ollama_error(reason)
+                        response_summary["upstreamErrorCategory"] = category
+                        response_summary["upstreamErrorMessage"] = reason
+                        self.server.upstream_errors.append({"category": category, "message": reason})
                         self._send_sse({"type": "error", "error": {"type": "api_error", "message": reason or "local Ollama stream error"}})
                         self._send_sse({"type": "message_stop"})
                         return
                     message = row.get("message") or {}
                     text = message.get("content") if isinstance(message, dict) else ""
                     if isinstance(text, str) and text:
+                        response_summary["responseTextBytes"] += len(text.encode("utf-8"))
                         if not text_open:
                             self._send_sse({"type": "content_block_start", "index": text_index,
                                             "content_block": {"type": "text", "text": ""}})
@@ -476,6 +508,13 @@ class LocalOllamaMessagesProxy(BaseHTTPRequestHandler):
                         calls = message.get("tool_calls", [])
                         if isinstance(calls, list):
                             for idx, call in enumerate(calls):
+                                function = call.get("function", {}) if isinstance(call, dict) else {}
+                                name = function.get("name") if isinstance(function, dict) else None
+                                if name in {"Read", "Write"}:
+                                    if name not in response_summary["nativeToolNames"]:
+                                        response_summary["nativeToolNames"].append(name)
+                                elif name is not None:
+                                    response_summary["unsupportedToolNameCount"] += 1
                                 collect_ollama_tool_call(tool_calls, idx, call)
                     if row.get("done") is True:
                         done = True
@@ -483,6 +522,9 @@ class LocalOllamaMessagesProxy(BaseHTTPRequestHandler):
                         output_tokens = int(row.get("eval_count", 0) or 0)
                 if not done:
                     raise ValueError("Ollama stream ended without a done marker")
+                response_summary["doneReason"] = done_reason
+                response_summary["nativeToolCallCount"] = len(tool_calls)
+                response_summary["nativeToolNames"].sort()
                 next_index = 0
                 if text_open:
                     self._send_sse({"type": "content_block_stop", "index": text_index})
@@ -494,6 +536,11 @@ class LocalOllamaMessagesProxy(BaseHTTPRequestHandler):
                         arguments = json.loads(item["partial"])
                     safe_name = self._validate_tool_input(item["name"], arguments)
                     if safe_name is None:
+                        response_summary["anthropicErrorForwarded"] = True
+                        response_summary["adapterRejections"].append({
+                            "category": "tool_arguments_out_of_scope",
+                            "tool": item["name"] if item["name"] in {"Read", "Write"} else "unsupported",
+                        })
                         self._send_sse({"type": "error", "error": {
                             "type": "invalid_request_error", "message": "local fixture rejected tool arguments"}})
                         self._send_sse({"type": "message_stop"})
@@ -502,8 +549,11 @@ class LocalOllamaMessagesProxy(BaseHTTPRequestHandler):
                     for event in anthropic_tool_use_events(item["name"], arguments, call_id, next_index + offset):
                         self._send_sse(event)
                     self.server.used_tools.append({"name": item["name"], "file": safe_name})
+                    response_summary["acceptedToolCallCount"] += 1
+                    response_summary["forwardedAnthropicToolCallCount"] += 1
                     any_tool_calls = True
                 stop_reason = "tool_use" if any_tool_calls else ("max_tokens" if done_reason == "length" else "end_turn")
+                response_summary["anthropicStopReason"] = stop_reason
                 self._send_sse({"type": "message_delta", "delta": {"stop_reason": stop_reason,
                                                                       "stop_sequence": None},
                                 "usage": {"output_tokens": output_tokens}})
@@ -515,6 +565,8 @@ class LocalOllamaMessagesProxy(BaseHTTPRequestHandler):
                 error_body = ""
             category = classify_ollama_error(error_body)
             safe_message = sanitized_ollama_error_message(error_body, self.server.scratch)
+            response_summary["upstreamHttpStatus"] = int(exc.code)
+            response_summary["upstreamErrorCategory"] = category
             self.server.upstream_errors.append({"httpStatus": int(exc.code), "category": category,
                                                 "responseBytes": len(error_body.encode("utf-8")),
                                                 "message": safe_message})
@@ -527,6 +579,9 @@ class LocalOllamaMessagesProxy(BaseHTTPRequestHandler):
                 except Exception:
                     pass
         except Exception as exc:
+            response_summary["adapterErrorType"] = type(exc).__name__
+            if isinstance(exc, (TypeError, ValueError, KeyError)):
+                response_summary["adapterErrorReason"] = str(exc)[:120]
             self.server.upstream_errors.append({"errorType": type(exc).__name__, "category": "transport_or_stream"})
             # Do not return request bodies, model output, headers or local
             # credentials in diagnostics.
@@ -593,7 +648,7 @@ def main():
     server = ThreadingHTTPServer(("127.0.0.1", 0), LocalOllamaMessagesProxy)
     server.scratch, server.project, server.calls = root, project, []
     server.ollama_url, server.model = OLLAMA, args.model
-    server.used_tools, server.upstream_errors = [], []
+    server.used_tools, server.upstream_errors, server.provider_responses = [], [], []
     threading.Thread(target=server.serve_forever, daemon=True).start()
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -714,6 +769,7 @@ def main():
                     "installedModelDigest": next(row.get("digest") for row in tags["models"] if row.get("name") == args.model),
                     "initiatingRoute": "/api/projects/{id}" + route,
                     "providerRequests": len([call for call in server.calls if call["route"] in {"messages", "messages-to-api-chat"}]),
+                    "providerResponses": server.provider_responses,
                     "cardState": meta.get("goal_state"), "workerFile": expected_file, "changedFiles": changed,
                     "workerFileText": expected_text, "budgetPinnedToCard": True,
                     "workerSummary": written.get("worker_summary"), "workerHead": written["head_commit"],
@@ -799,12 +855,19 @@ def main():
                 "outcome": "no repair or verification credited",
                 "failureClass": failure_class,
                 "proxyRequests": server.calls,
+                "providerResponses": server.provider_responses,
                 "upstreamErrors": server.upstream_errors,
                 "modelAuthoredTools": server.used_tools,
                 "baseHeadUnchanged": base_head == baseline,
                 "baseTrackedChanges": tracked_changes,
                 "cardStateAtLastRead": meta.get("goal_state"),
                 "cardLastErrorPresent": bool(meta.get("last_error")),
+                "ownerVisibleFailure": {
+                    "stateAtLastPoll": meta.get("goal_state"),
+                    "errorPresent": bool(meta.get("last_error")),
+                    "redactedError": sanitized_owner_error(meta.get("last_error"), root) if meta.get("last_error") else None,
+                    "recoveryDisposition": "No repair or native verification was credited; keep the synthetic goal pending for owner inspection.",
+                },
                 "nativeVerification": None,
                 "exercisingTests": 0,
                 "publications": 0,

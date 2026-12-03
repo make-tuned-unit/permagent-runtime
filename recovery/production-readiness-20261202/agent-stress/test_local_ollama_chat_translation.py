@@ -26,13 +26,16 @@ class FakeOllama(BaseHTTPRequestHandler):
         request = json.loads(self.rfile.read(size))
         self.server.requests.append(request)
         path = "../README.md" if self.server.unsafe_path else "README.md"
-        rows = [
+        call = {"type": "function", "function": {"name": "Read", "arguments": {"file_path": path}}}
+        rows = ([
+            {"message": {"role": "assistant", "content": "", "tool_calls": [call]}, "done": False},
+            {"message": {"role": "assistant", "content": ""}, "done": True,
+             "done_reason": "tool_calls", "prompt_eval_count": 123, "eval_count": 18},
+        ] if self.server.no_partial_content else [
             {"message": {"role": "assistant", "content": "I will inspect the fixture."}, "done": False},
-            {"message": {"role": "assistant", "content": "", "tool_calls": [{
-                "type": "function", "function": {"name": "Read", "arguments": {"file_path": path}}
-            }]}, "done": False},
+            {"message": {"role": "assistant", "content": "", "tool_calls": [call]}, "done": False},
             {"done": True, "done_reason": "tool_calls", "prompt_eval_count": 123, "eval_count": 18},
-        ]
+        ])
         data = b"".join(json.dumps(row).encode() + b"\n" for row in rows)
         self.send_response(200)
         self.send_header("Content-Type", "application/x-ndjson")
@@ -96,6 +99,9 @@ class TranslationTests(unittest.TestCase):
             self.assertEqual(json.loads(tool_delta["delta"]["partial_json"]), {"file_path": "README.md"})
             self.assertEqual(next(event for event in events if event["type"] == "message_delta")["delta"]["stop_reason"], "tool_use")
             self.assertEqual(proxy.used_tools, [{"name": "Read", "file": "README.md"}])
+            self.assertEqual(proxy.provider_responses[0]["doneReason"], "tool_calls")
+            self.assertEqual(proxy.provider_responses[0]["nativeToolCallCount"], 1)
+            self.assertEqual(proxy.provider_responses[0]["forwardedAnthropicToolCallCount"], 1)
             request = fake.requests[0]
             self.assertEqual(request["options"]["num_ctx"], 16384)
             self.assertEqual(request["messages"][0]["content"], "unaltered trusted system prompt")
@@ -112,12 +118,34 @@ class TranslationTests(unittest.TestCase):
             events = [json.loads(line[6:]) for line in response.body.decode().splitlines() if line.startswith("data: ")]
             self.assertTrue(any(event["type"] == "error" for event in events))
             self.assertEqual(proxy.used_tools, [])
+            self.assertEqual(proxy.provider_responses[0]["nativeToolCallCount"], 1)
+            self.assertEqual(proxy.provider_responses[0]["forwardedAnthropicToolCallCount"], 0)
+            self.assertEqual(proxy.provider_responses[0]["adapterRejections"], [{
+                "category": "tool_arguments_out_of_scope", "tool": "Read"
+            }])
         finally:
             response.connection.close()
             proxy.shutdown(); proxy.server_close(); fake.shutdown(); fake.server_close()
             temp.cleanup()
 
-    def _proxy_round_trip(self, unsafe_path):
+    def test_proxy_forwards_tool_call_without_partial_text_content(self):
+        response, proxy, fake, temp = self._proxy_round_trip(unsafe_path=False, no_partial_content=True)
+        try:
+            events = [json.loads(line[6:]) for line in response.body.decode().splitlines() if line.startswith("data: ")]
+            self.assertTrue(any(event["type"] == "content_block_start" and
+                                event.get("content_block", {}).get("type") == "tool_use" for event in events))
+            summary = proxy.provider_responses[0]
+            self.assertEqual(summary["responseTextBytes"], 0)
+            self.assertEqual(summary["nativeToolCallCount"], 1)
+            self.assertEqual(summary["nativeToolNames"], ["Read"])
+            self.assertEqual(summary["doneReason"], "tool_calls")
+            self.assertEqual(summary["forwardedAnthropicToolCallCount"], 1)
+        finally:
+            response.connection.close()
+            proxy.shutdown(); proxy.server_close(); fake.shutdown(); fake.server_close()
+            temp.cleanup()
+
+    def _proxy_round_trip(self, unsafe_path, no_partial_content=False):
         temp = tempfile.TemporaryDirectory(prefix="guard-chat-translation-")
         root = Path(temp.name)
         project = root / "project"
@@ -133,11 +161,11 @@ class TranslationTests(unittest.TestCase):
         subprocess.run(["/usr/bin/git", "-C", str(project), "worktree", "add", "--detach", str(worktree), "HEAD"], check=True, capture_output=True)
 
         fake = ThreadingHTTPServer(("127.0.0.1", 0), FakeOllama)
-        fake.requests, fake.unsafe_path = [], unsafe_path
+        fake.requests, fake.unsafe_path, fake.no_partial_content = [], unsafe_path, no_partial_content
         threading.Thread(target=fake.serve_forever, daemon=True).start()
         proxy = ThreadingHTTPServer(("127.0.0.1", 0), MODULE.LocalOllamaMessagesProxy)
         proxy.scratch, proxy.project = root, project
-        proxy.calls, proxy.used_tools, proxy.upstream_errors = [], [], []
+        proxy.calls, proxy.used_tools, proxy.upstream_errors, proxy.provider_responses = [], [], [], []
         proxy.model = MODULE.QWEN_MODEL
         proxy.ollama_url = f"http://127.0.0.1:{fake.server_port}"
         threading.Thread(target=proxy.serve_forever, daemon=True).start()

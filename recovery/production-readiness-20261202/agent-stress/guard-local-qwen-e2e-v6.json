@@ -115,12 +115,26 @@
   "nativeVerification": null,
   "exercisingTests": 0,
   "publications": 0,
-  "recovery": "Keep the synthetic goal pending for human inspection. This run does not establish that Qwen can drive the coding worker successfully.",
+  "recovery": "Leave the synthetic goal pending for owner inspection. This evidence does not establish whether Qwen declined to call tools or the adapter failed to accept a provider tool call.",
   "privatePromptsOrUpstreamBodiesStored": false,
-  "failureReason": "Two successful local Ollama /api/chat requests completed, but the model issued no permitted Read/Write tool calls; the worker did not commit a repair.",
+  "failureReason": "Two local Ollama /api/chat requests completed; the adapter recorded zero accepted Read/Write calls. The provider stop reason and raw tool-call shape were not retained, so no repair cause is attributed.",
   "providerReachability": "confirmed: request reached installed local qwen2.5-coder:7b through loopback-only proxy",
   "nativeChecks": 0,
   "disposition": "No repair, native verification, independent review, approval, or publication credited; base checkout unchanged.",
   "modelUnloadedAfterRun": true,
-  "residentModelAfterRun": false
+  "residentModelAfterRun": false,
+  "providerResponseEvidence": {
+    "requestCount": 2,
+    "acceptedToolCallCount": 0,
+    "stopReason": null,
+    "rawProviderResponseRetained": false,
+    "interpretation": "The fixture recorded two requests to local /api/chat and zero adapter-accepted Read/Write calls. It did not persist provider response chunks, native tool-call counts, or done_reason, so this receipt cannot distinguish a model that omitted tool calls from a tool-call response lost/rejected by translation or validation."
+  },
+  "ownerVisibleFailure": {
+    "stateAtLastRead": "in_progress",
+    "errorPresent": true,
+    "exactCardErrorTextCaptured": false,
+    "harnessOutcome": "The local fixture raised missing expected worker result; no committed worktree result matched the required dependency pin.",
+    "recovery": "Leave this synthetic goal pending for owner inspection. Do not declare it repaired or verified; retry only after inspecting the actual failure and response shape."
+  }
 }
