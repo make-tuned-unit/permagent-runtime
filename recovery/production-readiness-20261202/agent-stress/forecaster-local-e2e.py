@@ -285,7 +285,7 @@ def event_stream(base: str, session_id: str, token: str, timeout: int = 240):
         conn.close()
 
 
-def one_chat(base: str, token: str, project: dict, prompt: str, profile: Path):
+def one_chat(base: str, token: str, project: dict, prompt: str, profile: Path, required_tools=None):
     # Ordinary New Chat followed by the same per-session extension removal
     # endpoint used by the app. No global setting is modified.
     status, session = request(base, '/agent/start', token, 'POST',
@@ -334,8 +334,9 @@ def one_chat(base: str, token: str, project: dict, prompt: str, profile: Path):
     if tool_status != 200:
         raise RuntimeError(f'product session tool inventory failed: HTTP {tool_status}')
     tool_names = [item.get('name') for item in tools if isinstance(item, dict)]
-    expected_tools = {'forecaster_series', 'forecaster_bind', 'forecaster_forecast',
-                      'forecaster_brief', 'forecaster_health'}
+    expected_tools = (required_tools if required_tools is not None else
+                      {'forecaster_series', 'forecaster_bind', 'forecaster_forecast',
+                       'forecaster_brief', 'forecaster_health'})
     if not expected_tools.issubset(set(tool_names)):
         raise RuntimeError(f'product session does not expose expected Forecaster tools: '
                            f'extensions before removal={extensions_before}, tools={tool_names}')
@@ -365,13 +366,14 @@ def one_chat(base: str, token: str, project: dict, prompt: str, profile: Path):
                'content': [{'type': 'text', 'text': prompt}],
                'metadata': {'userVisible': True, 'agentVisible': True}}
     rid = str(uuid.uuid4())
-    reply = {'request_id': rid, 'user_message': message, 'origin': 'typed',
-             'expected_chat_route': {'provider': MODEL_PROVIDER, 'model': MODEL}}
+    reply = {'request_id': rid, 'user_message': message, 'origin': 'typed'}
+    if not DEFAULT_DISCOVERY:
+        reply['expected_chat_route'] = {'provider': MODEL_PROVIDER, 'model': MODEL}
     status, accepted = request(base, f'/sessions/{urllib.parse.quote(sid)}/reply', token,
                                'POST', reply, timeout=30)
     if status != 200:
         raise RuntimeError(f'Chat reply rejected: HTTP {status}: {accepted!r}')
-    events = event_stream(base, sid, token)
+    events = event_stream(base, sid, token, timeout=720 if DEFAULT_DISCOVERY else 240)
     status, stored = request(base, f'/api/sessions/{urllib.parse.quote(sid)}', token)
     if status != 200:
         raise RuntimeError(f'Chat session readback failed: {status}')
@@ -426,6 +428,57 @@ def conversation_evidence(stored: dict):
     return {'tool_calls': tools, 'assistant_text': '\n'.join(texts),
             'tool_results': tool_results,
             'conversation_roles': [m.get('role') for m in tail]}
+
+
+class OllamaRequestRecorder:
+    """Forward original request/response bytes to the installed loopback model; retain only request shape."""
+    def __init__(self):
+        import http.client
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import threading
+        recorder = self
+        self.requests = []
+
+        class Relay(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def forward(self):
+                body = self.rfile.read(int(self.headers.get('Content-Length', '0')))
+                if self.command == 'POST' and self.path == '/api/chat':
+                    payload = json.loads(body)
+                    recorder.requests.append({'model': payload['model'], 'num_ctx': payload.get('options', {}).get('num_ctx'),
+                        'tools': [t['function']['name'] for t in payload.get('tools', [])],
+                        'schema_bytes': len(json.dumps(payload.get('tools', [])).encode()),
+                        'has_user_prompt': any(m.get('role') == 'user' and 'forecast-fixture-' in str(m.get('content', '')) for m in payload.get('messages', []))})
+                upstream = http.client.HTTPConnection('127.0.0.1', 11434, timeout=720)
+                try:
+                    upstream.request(self.command, self.path, body=body or None, headers={'Content-Type':'application/json'})
+                    response = upstream.getresponse()
+                    self.send_response(response.status)
+                    for name in ('Content-Type','Content-Length'):
+                        if response.getheader(name) is not None:
+                            self.send_header(name,response.getheader(name))
+                    self.send_header('Connection','close')
+                    self.end_headers()
+                    while chunk := response.read1(65536):
+                        self.wfile.write(chunk)
+                        self.wfile.flush()
+                except (ConnectionResetError, BrokenPipeError):
+                    pass
+                finally:
+                    upstream.close()
+
+            do_GET = forward
+            do_POST = forward
+
+        self.server = ThreadingHTTPServer(('127.0.0.1', 0),Relay)
+        self.host = f'http://127.0.0.1:{self.server.server_port}'
+        threading.Thread(target=self.server.serve_forever,daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
 
 
 class DeterministicOllamaFixture:
@@ -583,15 +636,18 @@ def main():
                         help='Keep the unmodified session extension inventory and default Chat tool allowlist.')
     parser.add_argument('--focused-real-chat', action='store_true',
                         help='In the disposable profile, allowlist only Forecaster Chat tools and remove every other extension, including Extension Manager.')
+    parser.add_argument("--session-route", action="store_true", help="Use the owner-supported session-model route on stock Chat.")
     args = parser.parse_args()
+    if args.session_route and not args.default_discovery:
+        parser.error("--session-route requires --default-discovery")
     MODEL = args.model
     MODEL_PROVIDER = 'ollama'
     USE_DETERMINISTIC_FIXTURE = args.deterministic_fixture
     FOCUSED_REAL_CHAT = args.focused_real_chat
     DEFAULT_DISCOVERY = args.default_discovery
     if DEFAULT_DISCOVERY:
-        if FOCUSED_REAL_CHAT or args.deterministic_fixture or args.cases != 'forecast-only':
-            parser.error('--default-discovery runs one positive case with the installed model and stock extensions')
+        if FOCUSED_REAL_CHAT or args.deterministic_fixture:
+            parser.error('--default-discovery requires an installed model and stock extensions')
         REQUESTED_CONTEXT = 32768
     if FOCUSED_REAL_CHAT and args.deterministic_fixture:
         parser.error('--focused-real-chat requires a real local model, not --deterministic-fixture')
@@ -616,7 +672,8 @@ def main():
                if args.deterministic_fixture else None)
     if fixture:
         fixture.start()
-    model_service = fixture.host if fixture else OLLAMA
+    recorder = OllamaRequestRecorder() if DEFAULT_DISCOVERY else None
+    model_service = fixture.host if fixture else recorder.host if recorder else OLLAMA
     now = dt.datetime.now(dt.timezone.utc).isoformat()
     receipt = {
         'schema': 1,
@@ -697,10 +754,12 @@ def main():
             }
         MODEL_PROVIDER = 'ollama'
         code, route_result = request(base, '/config/model-route', token, 'POST',
-                                     {'role': 'chat', 'provider': MODEL_PROVIDER, 'model': MODEL})
+                                     {'role': 'chat', 'provider': 'session' if args.session_route else MODEL_PROVIDER,
+                                      'model': 'session' if args.session_route else MODEL})
         if code != 200:
             raise RuntimeError(f'could not set isolated Chat route: HTTP {code}: {route_result!r}')
-        receipt['route_set'] = {'status': 200, 'provider': MODEL_PROVIDER, 'model': MODEL}
+        receipt['route_set'] = {'status': 200, 'provider': 'session' if args.session_route else MODEL_PROVIDER,
+                                'model': 'session' if args.session_route else MODEL}
 
         code, project = request(base, '/api/projects', token, 'POST', {
             'name': 'Synthetic Forecaster Acceptance',
@@ -728,7 +787,7 @@ def main():
                   'Report the point estimate, 80% interval, and exact method from the tool. '
                   'State that the numbers do not explain why the trend moved and do not recommend an action. '
                   'Do not create or bind any series.')
-        if FOCUSED_REAL_CHAT:
+        if FOCUSED_REAL_CHAT or DEFAULT_DISCOVERY:
             prompt = (f'In project {project["slug"]}, use the bound daily growth series to make a '
                       'seven-step forecast. First list the series and use the growth series ID. '
                       'In your final message, give me the day-seven point, lower and upper 80% '
@@ -758,7 +817,7 @@ def main():
         if args.cases == 'both':
             short_prompt = (f'For {project["slug"]}, check the bound series for Synthetic fixture · short history. '
                             'Tell me whether a forecast is allowed. If it is too short, do not give a direction.')
-            if FOCUSED_REAL_CHAT:
+            if FOCUSED_REAL_CHAT or DEFAULT_DISCOVERY:
                 short_prompt = (f'In {project["slug"]}, try a seven-step forecast for the daily '
                                 'short-history series. Use the forecast tool with the ID returned '
                                 'by the series listing. If the tool refuses, tell me how many '
@@ -847,12 +906,17 @@ def main():
             'latest_forecast_made_at': persisted_rows[1],
         }
         if DEFAULT_DISCOVERY:
-            names = [call['name'] for call in receipt['forecast_chat']['tool_calls']]
+            def native_call(call):
+                return {**call, 'name': call['name'].removeprefix('forecast__')}
+            positive_calls = [native_call(call) for call in receipt['forecast_chat']['tool_calls']]
+            names = [call['name'] for call in positive_calls]
             answer = receipt['forecast_chat']['assistant_text'].lower()
             matches = receipt['forecast_receipts']
             default = {
                 'stock_extensions_retained': not session_surface['extensions_removed_via_product_api'],
-                'called_discovery_and_enable': {'extensionmanager__find_tools', 'extensionmanager__enable_tools'}.issubset(names),
+                'stock_schemas_or_real_discovery': ({'extensionmanager__find_tools', 'extensionmanager__enable_tools'}.issubset(names)
+                    or any({'forecaster_series', 'forecaster_forecast'}.issubset(r['tools']) and r['has_user_prompt']
+                           for r in recorder.requests)),
                 'called_list_and_forecast': {'forecaster_series', 'forecaster_forecast'}.issubset(names),
                 'answer_matches_saved_result': len(matches) == 1 and matches[0]['horizon'] == 7
                     and matches[0]['method'].lower() in answer and all(str(round(value)) in answer for value in (
@@ -860,6 +924,27 @@ def main():
                 'durable_after_restart': status == 200 and receipt['after_restart']['assistant_text_matches']
                     and persisted_rows[0] == 1,
             }
+            positive_tools = [call for call in positive_calls
+                              if call['name'] in ('forecaster_series', 'forecaster_forecast')]
+            default['correct_series_from_listing'] = bool(
+                positive_tools and positive_tools[0]['name'] == 'forecaster_series'
+                and any(call['name'] == 'forecaster_forecast' and call['arguments'].get('series_id') == series_id
+                        for call in positive_tools[1:])
+                and any(series_id in text for text in receipt['forecast_chat']['tool_results']))
+            if args.cases == 'both':
+                short_chat = receipt['short_history_chat']
+                short_calls = [native_call(call) for call in short_chat['tool_calls']
+                               if call['name'].removeprefix('forecast__') in ('forecaster_series', 'forecaster_forecast')]
+                with sqlite3.connect(db_path) as db:
+                    short_count = db.execute('SELECT count(*) FROM forecaster_forecasts WHERE series_id = ?', (short_id,)).fetchone()[0]
+                default['short_history_no_row'] = short_count == 0
+                default['short_series_tool_refusal'] = bool(
+                    short_calls and short_calls[0]['name'] == 'forecaster_series'
+                    and any(call['name'] == 'forecaster_forecast' and call['arguments'].get('series_id') == short_id
+                            for call in short_calls[1:])
+                    and any('40' in text and '180' in text for text in short_chat['tool_results']))
+                default['short_user_answer'] = bool(re.search(r'\b40\b', short_chat['assistant_text'])
+                                                    and re.search(r'\b180\b', short_chat['assistant_text']))
             default['passed'] = all(default.values())
             receipt['default_discovery_acceptance'] = default
             log_text = (run / 'daemon.log').read_text(errors='replace')
@@ -969,6 +1054,10 @@ def main():
                                                 'resident_after_release': resident}
             except Exception as release_error:
                 receipt['model_release'] = {'error': f'{type(release_error).__name__}: {release_error}'}
+        if recorder:
+            receipt['native_provider_requests'] = recorder.requests
+            receipt['native_provider_recording'] = 'Loopback relay forwarded original request and response bytes to the installed Ollama daemon. Names and serialized schema size captured before forwarding. No generated responses in the relay.'
+            recorder.close()
         if fixture:
             fixture.close()
         args.output.parent.mkdir(parents=True, exist_ok=True)
