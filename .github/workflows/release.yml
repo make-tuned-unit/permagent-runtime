@@ -221,11 +221,6 @@ jobs:
           npm run build:audiocap
           npm run build:whisper-model
 
-      # copy-sidecar.sh only WARNS when the dylibs it expects in target/release
-      # are missing (a build-layout change would otherwise ship a daemon that
-      # crashes on load). Backfill from the staged prebuilts, then hard-verify
-      # everything tauri.conf.json references actually exists and links only
-      # against paths that exist on a stranger's Mac.
       - name: Verify staged bundle inputs
         shell: bash
         run: |
@@ -234,31 +229,21 @@ jobs:
           daemon="$bin_dir/permagentd-aarch64-apple-darwin"
           cli="$bin_dir/permagent-aarch64-apple-darwin"
 
-          # Backfill dylibs from the sherpa prebuilt staging if the cargo build
-          # didn't drop them into target/release (mirrors copy-sidecar.sh's
-          # install-name fix so sherpa finds onnxruntime next to itself).
-          for dylib in libsherpa-onnx-c-api.dylib libonnxruntime.1.24.4.dylib libonnxruntime.dylib; do
-            if [ ! -f "$bin_dir/$dylib" ] && [ -f "$SHERPA_ONNX_LIB_DIR/$dylib" ]; then
-              cp "$SHERPA_ONNX_LIB_DIR/$dylib" "$bin_dir/$dylib"
-              echo "Backfilled $dylib from sherpa prebuilts"
-            fi
-          done
-          if [ -f "$bin_dir/libsherpa-onnx-c-api.dylib" ]; then
-            install_name_tool -change \
-              "@rpath/libonnxruntime.1.24.4.dylib" \
-              "@loader_path/libonnxruntime.1.24.4.dylib" \
-              "$bin_dir/libsherpa-onnx-c-api.dylib" 2>/dev/null || true
-          fi
-
           # Everything tauri.conf.json names (externalBin + macOS.frameworks +
           # resources) must exist, or the bundle is broken/unbuildable.
           test -x "$daemon" || { echo "::error::sidecar missing: $daemon"; exit 1; }
           file "$daemon" | grep -q arm64 || { echo "::error::sidecar is not arm64"; exit 1; }
           test -x "$cli" || { echo "::error::CLI sidecar missing: $cli"; exit 1; }
           file "$cli" | grep -q arm64 || { echo "::error::CLI sidecar is not arm64"; exit 1; }
-          for f in libsherpa-onnx-c-api.dylib libonnxruntime.1.24.4.dylib libonnxruntime.dylib; do
+          for f in libsherpa-onnx-c-api.dylib libonnxruntime.dylib; do
             test -f "$bin_dir/$f" || { echo "::error::dylib missing: $bin_dir/$f (referenced by tauri.conf.json macOS.frameworks)"; exit 1; }
           done
+          # copy-sidecar.sh stages the ONNX version linked by Sherpa under one stable name.
+          onnx_ref="$(otool -L "$bin_dir/libsherpa-onnx-c-api.dylib" | awk 'NR > 1 && $1 ~ /libonnxruntime.*\.dylib$/ { print $1 }')"
+          if [ "$onnx_ref" != "@loader_path/libonnxruntime.dylib" ]; then
+            echo "::error::Staged Sherpa must resolve the bundled ONNX Runtime beside itself, got: $onnx_ref"
+            exit 1
+          fi
           test -x ui/desktop/src-tauri/resources/mcp-runtime/node || { echo "::error::mcp-runtime node binary missing"; exit 1; }
           test -f ui/desktop/src-tauri/resources/whisper/whisper-base-q8_0.gguf || { echo "::error::whisper model missing"; exit 1; }
           test -f ui/command-center/dist/index.html || { echo "::error::native frontend missing"; exit 1; }
