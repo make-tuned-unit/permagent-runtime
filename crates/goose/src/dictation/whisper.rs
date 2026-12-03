@@ -179,10 +179,23 @@ pub fn get_model(id: &str) -> Option<&'static WhisperModel> {
     MODELS.iter().find(|m| m.id == id)
 }
 
-pub fn recommend_model() -> &'static str {
-    let has_gpu_or_metal = Device::new_cuda(0).is_ok() || Device::new_metal(0).is_ok();
+fn whisper_device() -> Device {
+    if let Ok(device) = Device::new_cuda(0) {
+        return device;
+    }
+    // Candle 0.11 indexes its runtime Metal device list without checking its
+    // length. Sandboxed macOS processes can legitimately see an empty list.
+    #[cfg(target_os = "macos")]
+    if !objc2_metal::MTLCopyAllDevices().is_empty() {
+        if let Ok(device) = Device::new_metal(0) {
+            return device;
+        }
+    }
+    Device::Cpu
+}
 
-    if has_gpu_or_metal {
+pub fn recommend_model() -> &'static str {
+    if !whisper_device().is_cpu() {
         "small"
     } else {
         let cpu_count = sys_info::cpu_num().unwrap_or(1) as u64;
@@ -216,16 +229,8 @@ impl WhisperTranscriber {
     ) -> Result<Self> {
         tracing::debug!(model_id, "initializing whisper transcriber");
 
-        let device = if let Ok(device) = Device::new_cuda(0) {
-            tracing::debug!("using CUDA device");
-            device
-        } else if let Ok(device) = Device::new_metal(0) {
-            tracing::debug!("using Metal device");
-            device
-        } else {
-            tracing::debug!("using CPU device");
-            Device::Cpu
-        };
+        let device = whisper_device();
+        tracing::debug!(device = ?device.location(), "selected Whisper inference device");
 
         let model_path_ref = model_path.as_ref();
         tracing::debug!(path = %model_path_ref.display(), "loading model from path");

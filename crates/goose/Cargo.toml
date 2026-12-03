@@ -43,6 +43,7 @@ code-mode = ["dep:pctx_code_mode"]
 local-inference = [
     "dep:candle-core",
     "dep:candle-nn",
+    "dep:objc2-metal",
     "dep:candle-transformers",
     "dep:llama-cpp-2",
     "dep:tokenizers",
@@ -240,6 +241,7 @@ keyring = { version = "3.6.2", features = ["windows-native"] }
 
 # Platform-specific GPU acceleration for Whisper and local inference
 [target.'cfg(target_os = "macos")'.dependencies]
+objc2-metal = { version = "0.3", default-features = false, features = ["MTLDevice"], optional = true }
 candle-core = { version = "0.11", default-features = false, features = ["metal"], optional = true }
 candle-nn = { version = "0.11", default-features = false, features = ["metal"], optional = true }
 llama-cpp-2 = { version = "0.1.151", features = ["sampler", "metal", "mtmd"], optional = true }
