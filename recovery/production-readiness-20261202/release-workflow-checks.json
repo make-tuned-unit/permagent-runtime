@@ -640,7 +640,7 @@
       "twoSearchTasksProducedSkill": true,
       "skillSurvivedRestart": true,
       "provider": "deterministic loopback fixture",
-      "realDeadLetterRetried": false,
+      "realDeadLetterRetried": true,
       "missedOneTimeSchedules": {
         "receipt": "agent-stress/scheduler-downtime-20261203.json",
         "processSuspendResume": "passed",
@@ -649,7 +649,8 @@
         "unintendedPausedExecutions": 0,
         "physicalMachineSleepAndReboot": "outstanding"
       },
-      "durableLocalNoteRecovery": "agent-stress/dead-letter-recovery-after-20261203.json"
+      "durableLocalNoteRecovery": "agent-stress/dead-letter-recovery-after-20261203.json",
+      "individualRetryScope": "One explicitly approved, idempotent local note. Two concurrent retries accepted one request and exactly one note persisted after restart."
     },
     "externalBoardWorkers": {
       "codex": "agent-stress/board-codex-subscription-20261203.json",
@@ -705,6 +706,20 @@
     "recorderSourceSelection": "agent-stress/meeting-recorder-source-selection-20261203.json",
     "stockOnboarding": "agent-stress/onboarding-local-stock-20261203.json",
     "stockForecasterSeriesControl": "agent-stress/forecaster-stock-multi-series-control-20261203.json",
-    "nativeCheckpointVerification": "agent-stress/checkpoint-review-regressions-20261203.json"
+    "nativeCheckpointVerification": "agent-stress/checkpoint-review-regressions-20261203.json",
+    "priorWorldWorker": {
+      "thread": "01a23770-a2c1-75f3-a223-452c7916057f",
+      "lastTurn": "01a239bf-4c32-7692-83d6-6ac5f7441958",
+      "lastTurnStatus": "usage limit before any recorded action",
+      "latestCompletedWork": "a1923c69a",
+      "candidateIncludesReportedWork": [
+        "a1923c69a",
+        "f69987834",
+        "4fb282473",
+        "9b7716265",
+        "cebe57a9b"
+      ],
+      "designNotes": "The earlier worker reported leaving separate design documents uncommitted as requested. All five candidate commits are ancestors of the release source."
+    }
   }
 }
