@@ -569,5 +569,54 @@
       "failed": 1,
       "failure": "stale-evidence auto-land trunk-tip assertion"
     }
+  },
+  "december3ExperienceChecks": {
+    "wholeProfileBrain": {
+      "receipt": "agent-stress/brain-reindex-forget-20261203.json",
+      "passed": true,
+      "sources": [
+        "project code map",
+        "document",
+        "project note"
+      ],
+      "twoProjects": true,
+      "exactKeyForgetSurvivedRestart": true
+    },
+    "physicalCompanionAndSignedDesktop": {
+      "receipt": "agent-stress/apple-client-20261203.json",
+      "physicalHandsetInstalledAndLaunched": true,
+      "physicalPairing": "blocked on iPhone unlock",
+      "terminalHideRedockSamePid": true,
+      "notarized": false
+    },
+    "independentCouncil": {
+      "receipt": "agent-stress/council-local-models-20261203.json",
+      "models": 2,
+      "opinions": 4,
+      "countingChairCalls": 5,
+      "approvedActionRetained": true
+    },
+    "peerTransportLoss": {
+      "receipt": "agent-stress/mesh-split-room-peer-disconnect-20261203.json",
+      "peerClosedDuringRealInference": true,
+      "noLateReply": true,
+      "remoteLeaseExpired": true,
+      "freshHandshake": true,
+      "scope": "two browser profiles on one physical Mac"
+    },
+    "householdAndLiveBoard": {
+      "receipt": "agent-stress/finance-market-reconciliation-20261203.json",
+      "household": "passed",
+      "liveMarkToMarketArithmetic": "passed",
+      "independentQuoteConfirmation": "HTTP 429"
+    },
+    "extensionLifecycle": {
+      "receipt": "agent-stress/extension-lifecycle-20261203.json",
+      "realStdioToolListed": true,
+      "revokedProbeRefused": true,
+      "removedAfterRestart": true,
+      "credentials": "disposable file backend",
+      "developerIdSignedSidecarReceipt": "agent-stress/extension-lifecycle-signed-20261203.json"
+    }
   }
 }
