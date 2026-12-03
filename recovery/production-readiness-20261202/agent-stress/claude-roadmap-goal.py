@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shlex
 import shutil
 import socket
 import subprocess
@@ -109,6 +110,8 @@ def main():
     parser.add_argument("--daemon", required=True, type=Path)
     parser.add_argument("--receipt", required=True, type=Path)
     parser.add_argument("--flow", choices=("board", "guard"), default="board")
+    parser.add_argument("--confine-worker", action="store_true", help="Apply the loopback-only test sandbox to the worker CLI; the daemon applies its own independent sandbox to project tests.")
+    parser.add_argument("--expect-native", choices=("pass", "refusal"), help="Require the daemon to save an attempt-bound native verification result.")
     parser.add_argument("--keep-scratch", action="store_true")
     args = parser.parse_args()
     cli = Path(shutil.which("claude") or "claude").resolve(strict=True)
@@ -116,7 +119,6 @@ def main():
     profile, project, binaries = root / "profile", root / "project", root / "bin"
     for directory in (profile, project, binaries):
         directory.mkdir()
-    (binaries / "claude").symlink_to(cli)
     git(project, "init", "-q", "-b", "main")
     git(project, "config", "user.name", "Local QA")
     git(project, "config", "user.email", "qa@example.invalid")
@@ -154,15 +156,25 @@ def main():
 (allow network-inbound (local ip "localhost:{port}"))
 (allow network-outbound (remote ip "localhost:{port}") (remote ip "localhost:{server.server_port}"))
 ''')
-    env = dict(HOME=str(root), PERMAGENT_PATH_ROOT=str(profile), TMPDIR=str(root), PATH=safe_path,
+    worker = binaries / "claude"
+    if args.confine_worker:
+        worker.write_text("#!/bin/sh\nexec /usr/bin/sandbox-exec -f " + shlex.quote(str(policy))
+                          + " " + shlex.quote(str(cli)) + ' "$@"\n')
+        worker.chmod(0o700)
+    else:
+        worker.symlink_to(cli)
+    env = dict(HOME=str(root), PERMAGENT_PATH_ROOT=str(profile), PERMAGENT_DISABLE_KEYRING="1", TMPDIR=str(root), PATH=safe_path,
                LANG="en_US.UTF-8", GIT_AUTHOR_NAME="Local QA", GIT_COMMITTER_NAME="Local QA",
                GIT_AUTHOR_EMAIL="qa@example.invalid", GIT_COMMITTER_EMAIL="qa@example.invalid",
                CLAUDE_CODE_TMPDIR=str(root), CLAUDE_CONFIG_DIR=str(root / "claude"),
                ANTHROPIC_BASE_URL=f"http://127.0.0.1:{server.server_port}", ANTHROPIC_API_KEY="sk-ant-fixture-only",
-               CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1", DISABLE_AUTOUPDATER="1")
+               CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1", DISABLE_AUTOUPDATER="1",
+               HTTP_PROXY="http://127.0.0.1:9", HTTPS_PROXY="http://127.0.0.1:9",
+               ALL_PROXY="http://127.0.0.1:9", NO_PROXY="localhost,127.0.0.1,::1")
     def start():
         with (root / "daemon.log").open("ab") as log:
-            return subprocess.Popen(["/usr/bin/sandbox-exec", "-f", str(policy), str(args.launcher),
+            envelope = [] if args.confine_worker else ["/usr/bin/sandbox-exec", "-f", str(policy)]
+            return subprocess.Popen([*envelope, str(args.launcher),
                                      "agent", "--host", "127.0.0.1", "--port", str(port)],
                                     cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
     proc = start()
@@ -206,7 +218,8 @@ def main():
             if meta.get("last_error") and not server.calls:
                 raise RuntimeError(f"worker did not start: {meta['last_error']}")
             if len(server.calls) >= expected_calls and (meta.get("dispatch_evidence") or {}).get("head_commit"):
-                break
+                if not args.expect_native or meta.get("native_completion_verification"):
+                    break
             time.sleep(0.5)
         trees = [Path(s.removeprefix("worktree ")).resolve()
                  for s in git(project, "worktree", "list", "--porcelain").splitlines() if s.startswith("worktree ")]
@@ -221,16 +234,37 @@ def main():
             raise RuntimeError("worker selection or durable budget attribution did not match this goal")
         if written.get("head_commit") in {None, baseline}:
             raise RuntimeError("no committed worker change reached the goal's evidence panel")
+        changed = git(project, "diff", "--name-only", baseline, written["head_commit"]).splitlines()
+        intended = sorted([PIN_FILE, PIN_TEST] if args.flow == "guard" else [FILE])
+        if sorted(changed) != intended:
+            raise RuntimeError(f"worker commit included unexpected paths: {changed}")
         with args.daemon.open("rb") as executable:
             digest = hashlib.file_digest(executable, "sha256").hexdigest()
         evidence = {"candidateDaemonSha256": digest,
                     "worker": "claude_code", "binaryVersion": cli.name, "fixture": "scripted Messages API responses on loopback",
                     "initiatingRoute": "/api/projects/{id}" + route, "providerRequests": server.calls,
-                    "cardState": meta.get("goal_state"), "workerFile": expected_file,
+                    "cardState": meta.get("goal_state"), "workerFile": expected_file, "changedFiles": changed,
                     "workerFileText": expected_text, "budgetPinnedToCard": True,
                     "workerSummary": written.get("worker_summary"), "workerHead": written["head_commit"],
                     "baselineHead": baseline, "mainKeptBaseline": True,
-                    "externalNetwork": "denied", "publications": 0}
+                    "externalNetwork": "worker restricted to fixture loopback; daemon uses isolated settings and loopback HTTP proxy" if args.confine_worker else "denied except fixture loopback",
+                    "publications": 0}
+        native = meta.get("native_completion_verification")
+        if args.expect_native:
+            if not native or native.get("expected_head") != written["head_commit"] or not native.get("attempt_id"):
+                raise RuntimeError(f"No native verification bound to the observed worker commit (state={meta.get('goal_state')}, last_error={meta.get('last_error')})")
+            if args.expect_native == "pass":
+                if (native.get("outcome") != "pass" or native.get("exercising_check_count", 0) < 1
+                        or native.get("changed_check_count") != 0
+                        or any(native.get(key) != written["head_commit"] for key in ("observed_head_before", "observed_head_after"))):
+                    raise RuntimeError(f"The native verifier did not accept the exact checked commit: {native}")
+            elif native.get("outcome") == "pass" or not native.get("reason"):
+                raise RuntimeError("Expected a recorded, explained verification refusal")
+        if native:
+            evidence["nativeVerification"] = {key: native[key] for key in (
+                "source", "outcome", "expected_head", "observed_head_before", "observed_head_after",
+                "check_count", "genuine_check_count", "exercising_check_count", "changed_check_count", "reason",
+                "checks") if key in native}
         if args.flow == "guard":
             check = (matches[0] / PIN_TEST).read_text()
             if check != PIN_TEST_CONTENT or (project / PIN_FILE).read_text().strip() != "synthetic-release-fixture==1.0":
@@ -248,6 +282,8 @@ def main():
         token = daemon["wait_ready"](base, proc, token_path)
         reopened = api(card_path)
         evidence["cardStateAfterRestart"] = (reopened.get("metadataJson") or {}).get("goal_state")
+        if native and (reopened.get("metadataJson") or {}).get("native_completion_verification") != native:
+            raise RuntimeError("goal lost the native verification receipt on restart")
         if (reopened.get("metadataJson") or {}).get("budget_task_id") != card["id"]:
             raise RuntimeError("goal lost its durable budget on restart")
         args.receipt.write_text(json.dumps(evidence, indent=2) + "\n")

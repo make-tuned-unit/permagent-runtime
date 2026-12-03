@@ -3350,15 +3350,21 @@ esac
 exit 0
 "#;
 
-/// Write the worker policy hook + settings into `<worktree>/.permagent/`,
-/// returning the settings path for `--settings`. The directory is inside the
-/// worktree on purpose: it is reaped with the worktree and never touches the
-/// user's own ~/.claude configuration.
-async fn write_worker_policy_settings(worktree: &Path) -> Result<String, String> {
-    let dir = worktree.join(crate::goal_candidates::WORKER_MARKER_DIR);
+/// Keep machine-specific CLI settings outside the working tree. Git removes a
+/// linked worktree's administrative directory when it removes the worktree.
+async fn worker_config_dir(worktree: &Path) -> Result<PathBuf, String> {
+    let git_dir = git_line(worktree, &["rev-parse", "--absolute-git-dir"])
+        .await
+        .ok_or_else(|| "Could not locate the worker's Git directory".to_owned())?;
+    let dir = Path::new(&git_dir).join("permagent-runtime");
     tokio::fs::create_dir_all(&dir)
         .await
         .map_err(|e| format!("create {}: {e}", dir.display()))?;
+    Ok(dir)
+}
+
+async fn write_worker_policy_settings(worktree: &Path) -> Result<String, String> {
+    let dir = worker_config_dir(worktree).await?;
 
     let script_path = dir.join("worker-policy.sh");
     tokio::fs::write(&script_path, WORKER_POLICY_SCRIPT)
@@ -3376,7 +3382,7 @@ async fn write_worker_policy_settings(worktree: &Path) -> Result<String, String>
         "hooks": {
             "PreToolUse": [{
                 "matcher": "Bash",
-                "hooks": [{ "type": "command", "command": script_path.to_string_lossy() }]
+                "hooks": [{ "type": "command", "command": shell_words::quote(&script_path.to_string_lossy()) }]
             }]
         }
     });
@@ -3410,7 +3416,7 @@ pub(crate) fn mcp_bridge_config(server_bin: &str, project_id: &str) -> serde_jso
     })
 }
 
-/// Write the bridge config into the worker's worktree and return its path.
+/// Write the bridge config into this worktree's Git directory and return its path.
 ///
 /// The server binary is `current_exe()` — the dispatching daemon re-invoking
 /// itself — rather than a name looked up on PATH: a bridge that resolves to
@@ -3421,10 +3427,7 @@ async fn write_mcp_bridge_config(worktree: &Path, project_id: &str) -> Result<St
         .map_err(|e| format!("cannot resolve the bridge server binary: {e}"))?
         .to_string_lossy()
         .into_owned();
-    let dir = worktree.join(crate::goal_candidates::WORKER_MARKER_DIR);
-    tokio::fs::create_dir_all(&dir)
-        .await
-        .map_err(|e| format!("create {}: {e}", dir.display()))?;
+    let dir = worker_config_dir(worktree).await?;
     let path = dir.join("mcp-bridge.json");
     tokio::fs::write(
         &path,
@@ -5075,15 +5078,18 @@ mod tests {
         assert_eq!(args, ["goal-context-mcp", "--project", "proj-123"]);
     }
 
-    /// The config lands inside the worker's own worktree (beside the policy
-    /// settings), not in a shared location another worker could read or edit.
+    /// The bridge configuration stays out of the worker's deliverable even when
+    /// the CLI stages every file in the working tree.
     #[tokio::test]
-    async fn the_bridge_config_is_written_into_the_workers_worktree() {
+    async fn the_bridge_config_is_kept_out_of_the_workers_patch() {
         let tmp = tempfile::tempdir().unwrap();
+        assert!(git(tmp.path(), &["init", "-q"]).status.success());
         let path = write_mcp_bridge_config(tmp.path(), "proj-abc")
             .await
             .unwrap();
-        assert!(path.starts_with(tmp.path().to_str().unwrap()), "{path}");
+        assert!(Path::new(&path).is_absolute());
+        assert!(git(tmp.path(), &["add", "-A"]).status.success());
+        assert!(git(tmp.path(), &["ls-files"]).stdout.is_empty());
         let written: serde_json::Value =
             serde_json::from_str(&tokio::fs::read_to_string(&path).await.unwrap()).unwrap();
         assert_eq!(
@@ -5097,7 +5103,11 @@ mod tests {
     /// way the claude CLI runs it.
     #[tokio::test]
     async fn worker_policy_blocks_cargo_and_push_but_not_normal_work() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempfile::Builder::new()
+            .prefix("worker's config ")
+            .tempdir()
+            .unwrap();
+        assert!(git(tmp.path(), &["init", "-q"]).status.success());
         let settings_path = write_worker_policy_settings(tmp.path()).await.unwrap();
 
         // The settings file names the script with a Bash matcher.
@@ -5114,6 +5124,7 @@ mod tests {
             let script = script.clone();
             async move {
                 let mut child = tokio::process::Command::new("sh")
+                    .arg("-c")
                     .arg(&script)
                     .stdin(std::process::Stdio::piped())
                     .stdout(std::process::Stdio::null())
