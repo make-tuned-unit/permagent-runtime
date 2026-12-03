@@ -24,6 +24,46 @@
       },
       "failedCases": [],
       "sourceRevision": "b67055aa404fde7bccd67136955dede1010fcb51"
+    },
+    {
+      "run": "integratedMeshStyleControl",
+      "sourceRevision": "69d8141cff0f25eceefce06b32e23e355d66e829",
+      "fileCount": 725,
+      "assertions": {
+        "passed": 7132,
+        "skipped": 4,
+        "failed": 1
+      },
+      "failedCases": [
+        {
+          "file": "bypassBudget.test.ts",
+          "title": " style bypass channels (frozen at their count) rawInput: matches its budget exactly"
+        }
+      ],
+      "processExit": 1
+    },
+    {
+      "run": "correctedMeshWithBlockedCacheWrite",
+      "sourceRevision": "c710142ac339600ae24bd746fe0cef5b77665e13",
+      "fileCount": 725,
+      "assertions": {
+        "passed": 7134,
+        "skipped": 4
+      },
+      "failedCases": [],
+      "processExit": 1,
+      "runnerError": "All assertions passed; the test runner could not write the result cache into the shared read-only dependency directory."
+    },
+    {
+      "run": "releaseSourceWithoutWritableDependencyCache",
+      "sourceRevision": "eeeee32e5b509b2da0d7802b7254b80dc331e275",
+      "fileCount": 725,
+      "assertions": {
+        "passed": 7134,
+        "skipped": 4
+      },
+      "failedCases": [],
+      "processExit": 0
     }
   ],
   "timingControl": {
