@@ -282,9 +282,49 @@ pub struct UpdateCustomProviderParams {
     pub base_path: Option<String>,
 }
 
+/// Validate billing choices entered through the custom-provider API.
+/// Local-free is an explicit owner declaration; endpoint locality never
+/// changes a provider's billing tier automatically. The declaration is
+/// accepted only for an OpenAI-compatible HTTP(S) endpoint. Network locality
+/// remains independently classified by the provider adapter contract.
+pub fn validate_custom_provider_cost_tier(
+    engine: &str,
+    endpoint: &str,
+    cost_tier: Option<DeclarativeCostTier>,
+) -> Result<(), String> {
+    let Some(tier) = cost_tier else {
+        return Ok(());
+    };
+    if engine != "openai_compatible" {
+        return Err(
+            "Billing tier selection is supported only for OpenAI-compatible providers.".into(),
+        );
+    }
+    if tier != DeclarativeCostTier::LocalFree {
+        return Ok(());
+    }
+    let parsed = Url::parse(endpoint.trim())
+        .map_err(|_| "Self-hosted billing requires a valid endpoint URL.".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return Err(
+            "Self-hosted billing requires an HTTP or HTTPS endpoint URL with a host.".into(),
+        );
+    }
+    Ok(())
+}
+
 pub fn create_custom_provider(
     params: CreateCustomProviderParams,
 ) -> Result<DeclarativeProviderConfig> {
+    create_custom_provider_with_cost_tier(params, None)
+}
+
+pub fn create_custom_provider_with_cost_tier(
+    params: CreateCustomProviderParams,
+    cost_tier: Option<DeclarativeCostTier>,
+) -> Result<DeclarativeProviderConfig> {
+    validate_custom_provider_cost_tier(&params.engine, &params.api_url, cost_tier)
+        .map_err(anyhow::Error::msg)?;
     let id = generate_id(&params.display_name);
 
     let api_key_env = if params.requires_auth {
@@ -323,7 +363,7 @@ pub fn create_custom_provider(
         base_path: params.base_path,
         env_vars: None,
         dynamic_models: None,
-        cost_tier: None,
+        cost_tier,
         skip_canonical_filtering: false,
         fast_model: None,
     };
@@ -339,9 +379,19 @@ pub fn create_custom_provider(
 }
 
 pub fn update_custom_provider(params: UpdateCustomProviderParams) -> Result<()> {
+    update_custom_provider_with_cost_tier(params, None)
+}
+
+pub fn update_custom_provider_with_cost_tier(
+    params: UpdateCustomProviderParams,
+    requested_cost_tier: Option<DeclarativeCostTier>,
+) -> Result<()> {
     let loaded_provider = load_provider(&params.id)?;
     let existing_config = loaded_provider.config;
     let editable = loaded_provider.is_editable;
+    let cost_tier = requested_cost_tier.or(existing_config.cost_tier);
+    validate_custom_provider_cost_tier(&params.engine, &params.api_url, cost_tier)
+        .map_err(anyhow::Error::msg)?;
 
     let config = Config::global();
 
@@ -391,7 +441,7 @@ pub fn update_custom_provider(params: UpdateCustomProviderParams) -> Result<()> 
             base_path: params.base_path,
             env_vars: existing_config.env_vars,
             dynamic_models: existing_config.dynamic_models,
-            cost_tier: existing_config.cost_tier,
+            cost_tier,
             skip_canonical_filtering: existing_config.skip_canonical_filtering,
             fast_model: existing_config.fast_model.clone(),
         };
@@ -865,6 +915,75 @@ mod tests {
             serde_json::from_str(json).expect("ollama_cloud.json should parse");
         assert_eq!(config.name, "ollama_cloud");
         assert_eq!(config.cost_tier, Some(DeclarativeCostTier::PaidApi));
+    }
+
+    #[test]
+    fn custom_provider_billing_tier_is_explicit_and_self_hosted_accepts_http_network_hosts() {
+        // A loopback address alone does not imply a free tier.
+        assert_eq!(
+            validate_custom_provider_cost_tier(
+                "openai_compatible",
+                "http://127.0.0.1:1234/v1",
+                None,
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            validate_custom_provider_cost_tier(
+                "openai_compatible",
+                "http://localhost:1234/v1",
+                Some(DeclarativeCostTier::PaidApi),
+            ),
+            Ok(())
+        );
+
+        assert_eq!(
+            validate_custom_provider_cost_tier(
+                "openai_compatible",
+                "http://gpu.lan:8080/v1",
+                Some(DeclarativeCostTier::LocalFree),
+            ),
+            Ok(()),
+            "billing classification is independent of LAN/loopback locality"
+        );
+        assert_eq!(
+            validate_custom_provider_cost_tier(
+                "openai_compatible",
+                "https://[::1]:8080/v1",
+                Some(DeclarativeCostTier::LocalFree),
+            ),
+            Ok(()),
+            "IPv6 loopback is a valid HTTP(S) endpoint, but does not imply billing tier"
+        );
+        assert!(validate_custom_provider_cost_tier(
+            "openai_compatible",
+            "file://localhost/tmp/provider",
+            Some(DeclarativeCostTier::LocalFree),
+        )
+        .unwrap_err()
+        .contains("HTTP or HTTPS"));
+        assert!(validate_custom_provider_cost_tier(
+            "anthropic_compatible",
+            "http://localhost:1234/v1",
+            Some(DeclarativeCostTier::LocalFree),
+        )
+        .unwrap_err()
+        .contains("OpenAI-compatible"));
+
+        let lan_contract = crate::providers::provider_registry::declarative_adapter_contract(
+            Some(DeclarativeCostTier::LocalFree),
+            false,
+            Some("http://192.168.50.12:8081/v1/chat/completions"),
+            false,
+        );
+        assert_eq!(
+            lan_contract.billing,
+            crate::providers::base::BillingClass::SelfHosted
+        );
+        assert_eq!(
+            lan_contract.locality,
+            crate::providers::base::AdapterLocality::Remote
+        );
     }
 
     #[test]

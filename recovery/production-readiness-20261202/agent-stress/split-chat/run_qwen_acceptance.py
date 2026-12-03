@@ -237,30 +237,20 @@ exec /usr/bin/mktemp "$@"
             "engine": "openai_compatible", "display_name": "Split Chat Acceptance Fixture",
             "api_url": f"http://127.0.0.1:{adapter_port}/v1/chat/completions",
             "api_key": "", "models": [MODEL_ALIAS], "supports_streaming": False,
-            "requires_auth": False,
+            "requires_auth": False, "cost_tier": "local_free",
         }
         status, provider = request(base, "/config/custom-providers", token, "POST", provider_payload)
         must(status == 200 and isinstance(provider, dict) and provider.get("provider_name"),
              f"could not configure ordinary custom provider: HTTP {status}")
         provider_id = provider["provider_name"]
-        # The Add Custom Provider API currently creates self-hosted endpoints
-        # with PaidApi cost classification. For this known local-only fixture,
-        # set its isolated config to local_free then use the ordinary provider
-        # update endpoint, which preserves that existing classification.
-        provider_file = profile / "custom_providers" / f"{provider_id}.json"
-        provider_config = json.loads(provider_file.read_text())
-        provider_config["cost_tier"] = "local_free"
+        status, saved_provider = request(
+            base, f"/config/custom-providers/{urllib.parse.quote(provider_id)}", token)
+        must(status == 200 and saved_provider.get("config", {}).get("cost_tier") == "local_free",
+             "explicit local-free tier did not round-trip through the ordinary provider API")
+        provider_config = saved_provider["config"]
         model_config = next((item for item in provider_config["models"]
                              if item.get("name") == MODEL_ALIAS), None)
         must(model_config is not None, "created provider config is missing the selected model")
-        # This local model's published maximum is 32,768 positions; make the
-        # actual provider route respect that limit rather than default 128K.
-        model_config["context_limit"] = 32768
-        provider_file.write_text(json.dumps(provider_config, indent=2) + "\n")
-        provider_file.chmod(0o600)
-        status, _ = request(base, f"/config/custom-providers/{urllib.parse.quote(provider_id)}",
-                            token, "PUT", provider_payload)
-        must(status == 200, f"could not refresh local-free provider config: HTTP {status}")
         status, route_result = request(base, "/config/model-route", token, "POST",
                                        {"role": "chat", "provider": provider_id, "model": MODEL_ALIAS})
         must(status == 200, f"could not select isolated Chat route: HTTP {status}")
@@ -373,7 +363,7 @@ exec /usr/bin/mktemp "$@"
             "provider": {"id": provider_id, "model": MODEL_ALIAS, "source": "user-defined local OpenAI-compatible provider",
                          "supportsStreaming": False, "endpointHost": "127.0.0.1",
                          "endpointPort": adapter_port, "costTier": "local_free",
-                         "localCostTierSetup": "isolated provider definition set to local_free then persisted through ordinary provider-update API"},
+                         "localCostTierSetup": "explicit tier sent in normal custom-provider create API and read back; no provider-file edit"},
             "profileConfiguration": {"mode": "text_only" if args.minimal_text_config else "default",
                                       "optionalExtensionsDisabled": disabled_extensions},
             "model": {"repo": "mlx-community/Qwen2.5-0.5B-Instruct-4bit",

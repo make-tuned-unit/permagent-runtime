@@ -738,6 +738,9 @@ export interface CustomProviderPayload {
   models: string[];
   supports_streaming?: boolean;
   requires_auth?: boolean;
+  /** Explicit billing classification. Omitted values preserve existing
+   *  providers; new OpenAI-compatible providers keep the Paid API default. */
+  cost_tier?: 'local_free' | 'subscription' | 'paid_api';
 }
 
 // ── Built-in browser bookmarks + saved tab sets (#790) ──

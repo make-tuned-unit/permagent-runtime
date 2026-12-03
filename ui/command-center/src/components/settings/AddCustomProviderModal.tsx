@@ -166,6 +166,25 @@ export function AddCustomProviderModal({ onClose }: Props) {
             </Select>
           </div>
 
+          {f.engine === 'openai_compatible' && (
+            <div>
+              <label htmlFor={`${titleId}-cost-tier`} className="block text-xs mb-1.5" style={labelStyle}>Billing classification</label>
+              <Select
+                id={`${titleId}-cost-tier`}
+                value={f.costTier}
+                onChange={e => set('costTier', e.target.value as CustomProviderForm['costTier'])}
+                wrapperStyle={{ display: 'flex', width: '100%' }}
+              >
+                <option value="paid_api">Paid API (default)</option>
+                <option value="subscription">Subscription</option>
+                <option value="local_free">Self-hosted · no per-token fee</option>
+              </Select>
+              <p className="text-pa-micro mt-1.5" style={labelStyle}>
+                This is an explicit billing declaration, separate from where the endpoint runs. A loopback proxy can still forward to a paid service; choose this only when you control the endpoint and it has no per-token provider fee. The address never changes billing automatically.
+              </p>
+            </div>
+          )}
+
           <div>
             <label htmlFor={`${titleId}-url`} className="block text-xs mb-1.5" style={labelStyle}>API URL</label>
             <TextField

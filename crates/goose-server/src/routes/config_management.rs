@@ -632,6 +632,11 @@ pub struct UpdateCustomProviderRequest {
     pub catalog_provider_id: Option<String>,
     #[serde(default)]
     pub base_path: Option<String>,
+    /// Explicit billing classification for OpenAI-compatible custom providers.
+    /// Omission preserves an existing provider's tier; new providers retain
+    /// the current default behavior.
+    #[serde(default)]
+    pub cost_tier: Option<permagent::config::declarative_providers::DeclarativeCostTier>,
 }
 
 fn default_requires_auth() -> bool {
@@ -1998,7 +2003,13 @@ pub struct CreateCustomProviderResponse {
 pub async fn create_custom_provider(
     Json(request): Json<UpdateCustomProviderRequest>,
 ) -> Result<Json<CreateCustomProviderResponse>, ErrorResponse> {
-    let config = permagent::config::declarative_providers::create_custom_provider(
+    permagent::config::declarative_providers::validate_custom_provider_cost_tier(
+        &request.engine,
+        &request.api_url,
+        request.cost_tier,
+    )
+    .map_err(ErrorResponse::bad_request)?;
+    let config = permagent::config::declarative_providers::create_custom_provider_with_cost_tier(
         permagent::config::declarative_providers::CreateCustomProviderParams {
             engine: request.engine,
             display_name: request.display_name,
@@ -2011,6 +2022,7 @@ pub async fn create_custom_provider(
             catalog_provider_id: request.catalog_provider_id,
             base_path: request.base_path,
         },
+        request.cost_tier,
     )?;
 
     permagent::providers::refresh_custom_providers().await?;
@@ -2089,7 +2101,18 @@ pub async fn update_custom_provider(
     Path(id): Path<String>,
     Json(request): Json<UpdateCustomProviderRequest>,
 ) -> Result<Json<String>, ErrorResponse> {
-    permagent::config::declarative_providers::update_custom_provider(
+    let existing =
+        permagent::config::declarative_providers::load_provider(&id).map_err(|error| {
+            ErrorResponse::not_found(format!("Custom provider '{}' not found: {}", id, error))
+        })?;
+    let effective_tier = request.cost_tier.or(existing.config.cost_tier);
+    permagent::config::declarative_providers::validate_custom_provider_cost_tier(
+        &request.engine,
+        &request.api_url,
+        effective_tier,
+    )
+    .map_err(ErrorResponse::bad_request)?;
+    permagent::config::declarative_providers::update_custom_provider_with_cost_tier(
         permagent::config::declarative_providers::UpdateCustomProviderParams {
             id: id.clone(),
             engine: request.engine,
@@ -2103,6 +2126,7 @@ pub async fn update_custom_provider(
             catalog_provider_id: request.catalog_provider_id,
             base_path: request.base_path,
         },
+        request.cost_tier,
     )?;
 
     permagent::providers::refresh_custom_providers().await?;
@@ -2563,6 +2587,28 @@ pub fn routes(state: Arc<AppState>) -> Router {
 mod tests {
     use super::*;
     use permagent::config::declarative_providers::{DeclarativeProviderConfig, ProviderEngine};
+
+    #[test]
+    fn custom_provider_request_keeps_old_clients_and_reads_explicit_billing_tier() {
+        let base = serde_json::json!({
+            "engine": "openai_compatible",
+            "display_name": "Loopback test",
+            "api_url": "http://127.0.0.1:8080/v1",
+            "api_key": "",
+            "models": ["fixture"],
+            "requires_auth": false
+        });
+        let legacy: UpdateCustomProviderRequest = serde_json::from_value(base.clone()).unwrap();
+        assert_eq!(legacy.cost_tier, None);
+
+        let mut explicit = base;
+        explicit["cost_tier"] = serde_json::json!("local_free");
+        let parsed: UpdateCustomProviderRequest = serde_json::from_value(explicit).unwrap();
+        assert_eq!(
+            parsed.cost_tier,
+            Some(permagent::config::declarative_providers::DeclarativeCostTier::LocalFree)
+        );
+    }
 
     #[test]
     fn session_chat_route_prefers_role_then_complete_global_pair_then_saved_session() {

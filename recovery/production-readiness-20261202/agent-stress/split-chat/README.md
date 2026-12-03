@@ -43,6 +43,17 @@ than truncated. The adapter supports plain text messages only and does not
 interpret tool schemas, execute tools, or stream responses. No external provider,
 user profile, hosted API, or Mesh compute job is involved.
 
+After a candidate with the explicit billing-tier API is built, run
+`verify_provider_billing.py` for the no-model normal-API acceptance. It creates,
+reads, updates and deletes disposable custom providers only through the
+product's `/config/custom-providers` routes; it does not edit provider files or
+send inference requests. It checks that a private-LAN endpoint can be owner-
+declared self-hosted while remaining `remote` for adapter locality, that a
+loopback endpoint with no billing declaration remains on the Paid API default,
+that an omitted update tier preserves the stored value, and that unsupported
+engines/schemes are rejected. The UI form has a focused payload test for the
+explicit tier selection.
+
 Run only after the coordinator confirms the candidate daemon and offline MLX
 runtime are ready:
 
@@ -50,6 +61,7 @@ runtime are ready:
 python3 recovery/production-readiness-20261202/agent-stress/split-chat/run_acceptance.py
 python3 recovery/production-readiness-20261202/agent-stress/split-chat/run_qwen_acceptance.py --minimal-text-config
 python3 recovery/production-readiness-20261202/agent-stress/split-chat/run_qwen_acceptance.py
+python3 recovery/production-readiness-20261202/agent-stress/split-chat/verify_provider_billing.py
 ```
 
 The committed JSON receipts preserve prompt/output hashes, synthetic answer,
