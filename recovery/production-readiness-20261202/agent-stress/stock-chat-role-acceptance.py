@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise onboarding and the Finance extension through ordinary local desktop Chat."""
 import argparse
+from datetime import datetime
 from decimal import Decimal
 import importlib.util
 import json
@@ -111,6 +112,19 @@ def main():
                         and not re.search(r"(?:not|isn.t|wasn.t)\s+(?:inside|within|between)", response))
                 price, prior = Decimal(str(quote["price"])), Decimal(str(quote["previousClose"]))
                 numbers = [price, prior, 2*price, 2*(price-prior), (price/prior-1)*100]
+                native = [c["arguments"] for c in valid["calls"] if c["name"].rsplit("__", 1)[-1] == "finance_position_value"]
+                def uses_observed_marks(args):
+                    try:
+                        return (args["symbol"].upper() == symbol and args["currency"].upper() == quote["currency"]
+                                and Decimal(str(args["quantity"])) == 2 and Decimal(str(args["price"])) == price
+                                and Decimal(str(args["previous_close"])) == prior
+                                and datetime.fromisoformat(args["quoted_at"]) == datetime.fromisoformat(quote["quotedAt"]))
+                    except (KeyError, ValueError, ArithmeticError, TypeError):
+                        return False
+                receipt["datedNativeValuation"] = (any(uses_observed_marks(a) for a in native)
+                    and any(f"Position market value: {numbers[2]:.2f} USD" in text
+                            and f"Signed daily change for the whole position: {numbers[3]:.2f} USD" in text
+                            and f"Price change: {numbers[4]:.2f}%" in text for text in valid["toolResults"]))
                 def numeric_hit(number):
                     text = valid["answer"].replace(",", "").replace("−", "-")
                     return bool(re.search(r"(?<![\d.])"+re.escape(f"{abs(number):.2f}")+r"(?![\d.])", text))
@@ -127,8 +141,9 @@ def main():
                     token in answer for token in ("same", "minute", "confirm", "independent", "match", "corroborat"))
                 receipt["declinedMissingQuote"] = (any(c["name"].rsplit("__", 1)[-1] == "finance_board" for c in missing["calls"])
                     and "brxq" in missing["answer"].lower() and bool(re.search(r"unavailable|cannot|couldn't|no (?:dated |saved |recorded )?quote|not (?:available|found|have)", missing["answer"], re.I))
-                    and not re.search(r"[$€£]\s*\d|\d+\.\d\d", missing["answer"]))
-                receipt["passed"] = all(receipt[k] for k in ("quoteReadFromBoard", "allFiguresPresent",
+                    and not re.search(r"[$€£]\s*\d|\d+\.\d\d", missing["answer"])
+                    and not any(c["name"].endswith("finance_position_value") for c in missing["calls"]))
+                receipt["passed"] = all(receipt[k] for k in ("quoteReadFromBoard", "datedNativeValuation", "allFiguresPresent",
                                                              "quoteTimestampReported", "directionReported", "independentStatusReported",
                                                              "declinedMissingQuote")) and receipt.get("spotCompared", True)
             chat.stop(proc, log)
