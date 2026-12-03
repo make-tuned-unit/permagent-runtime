@@ -99,7 +99,14 @@ export function BackupsSection() {
           Back up now
         </Button>
       </Row>
-      <Row label="Whole-profile recovery" hint="Quit the desktop app and stop the daemon. Run permagentd profile-backup DIRECTORY to save attachments, settings, and local credentials. Use an encrypted volume. To recover, move the old profile aside and run permagentd profile-restore DIRECTORY." />
+      <Row
+        label="Whole-profile recovery"
+        hint={
+          'Quit the app and stop the daemon. Run permagentd profile-backup DIRECTORY with a new destination on an encrypted volume outside the profile. ' +
+          'The backup includes databases, attachments, settings, and credentials stored in the profile. Back up OS Keychain entries and project files outside the profile separately. ' +
+          'To restore at the original profile path, move the old profile aside and run permagentd profile-restore DIRECTORY.'
+        }
+      />
       {confirming && (
         <ConfirmDialog
           title="Back up all databases now?"

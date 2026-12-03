@@ -74,6 +74,19 @@ describe('BackupsSection', () => {
     expect(container.textContent).toContain('No snapshots yet');
   });
 
+  it('identifies the recovery commands, original path and separate backup needs', async () => {
+    allowed.getBackups.mockResolvedValue({ snapshots: [] });
+    await mount();
+    const text = container.textContent;
+    expect(text).toContain('Quit the app and stop the daemon');
+    expect(text).toContain('permagentd profile-backup DIRECTORY');
+    expect(text).toContain('encrypted volume outside the profile');
+    expect(text).toContain('credentials stored in the profile');
+    expect(text).toContain('OS Keychain entries and project files outside the profile separately');
+    expect(text).toContain('original profile path');
+    expect(text).toContain('permagentd profile-restore DIRECTORY');
+  });
+
   it('lists the newest snapshot per database', async () => {
     allowed.getBackups.mockResolvedValue({
       snapshots: [
