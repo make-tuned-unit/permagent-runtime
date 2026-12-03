@@ -32,6 +32,14 @@ def verify(bundle, previous=None, rollback=False):
     bundle = bundle.resolve()
     with tempfile.TemporaryDirectory(prefix="permagent-release-") as directory:
         root = Path(directory).resolve()
+        if rollback:
+            applications = root / "Applications"
+            applications.mkdir()
+            installed = applications / "Permagent.app"
+            retained = root / "previous" / "Permagent.app"
+            retained.parent.mkdir()
+            root = root / "profile"
+            root.mkdir()
         env = {"HOME": str(root), "TMPDIR": str(root), "PERMAGENT_PATH_ROOT": str(root),
                "PERMAGENT_DISABLE_KEYRING": "1", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
                "RUST_LOG": "error", "LANG": "en_US.UTF-8"}
@@ -61,7 +69,23 @@ def verify(bundle, previous=None, rollback=False):
         if rollback:
             revisions.append(previous)
         for launch, source in enumerate(revisions):
-            binary = source.resolve() / "Contents/MacOS/permagentd"
+            executable_app = source.resolve()
+            if rollback:
+                if launch == 2:
+                    installed.rename(applications.parent / "candidate-after-upgrade.app")
+                    retained.rename(installed)
+                else:
+                    incoming = applications.parent / "incoming.app"
+                    subprocess.run(["/usr/bin/ditto", executable_app, incoming], check=True)
+                    subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", incoming],
+                                   check=True)
+                    if launch == 1:
+                        installed.rename(retained)
+                    incoming.rename(installed)
+                subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", installed],
+                               check=True)
+                executable_app = installed
+            binary = executable_app / "Contents/MacOS/permagentd"
             if not binary.is_file():
                 raise RuntimeError("Bundled daemon is missing")
             command = ["/usr/bin/sandbox-exec", "-f", str(policy), str(binary),
@@ -127,6 +151,7 @@ def verify(bundle, previous=None, rollback=False):
                             os.killpg(daemon.pid, signal.SIGKILL)
                             daemon.wait()
         if rollback:
+            print("Restored the retained app at its isolated installation path.")
             print("Previous daemon recovered the same pairing and both revisions' projects after rollback.")
         print("Bundled browser assets loaded. One-time pairing and saved project survived relaunch.")
 
@@ -137,6 +162,6 @@ if __name__ == "__main__":
     parser.add_argument("--previous-app", type=Path,
                         help="Seed the disposable profile using an earlier application bundle.")
     parser.add_argument("--rollback", action="store_true",
-                        help="Relaunch the previous daemon and read projects created on both revisions.")
+                        help="Install both sealed bundles at the same disposable path, then restore the retained app.")
     options = parser.parse_args()
     verify(options.bundle, options.previous_app, options.rollback)
