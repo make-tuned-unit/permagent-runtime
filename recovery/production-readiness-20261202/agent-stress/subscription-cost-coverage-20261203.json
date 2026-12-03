@@ -28,8 +28,23 @@
         "costMeter.test.ts",
         "CostStatusline.test.tsx"
       ]
+    },
+    "native": {
+      "testBinarySha256": "a797d0b44aa83678748107f0f64efc36455965168014e26254ddcc9988a318eb",
+      "case": "session::budget_projection::tests::opaque_external_worker_keeps_measured_zero_and_mixed_rollups_distinct",
+      "exitCode": 0
     }
   },
   "behavior": "Build shows Total unknown and the tracked subtotal when an external worker ran outside CostRouter. A session with fully measured zero charges can still show zero. The open-balance projection withholds remaining spend for partially measured scopes.",
-  "ordinaryBoard": "A fresh owner-authored standalone Board goal can still use an external subscription worker. Native host checks can bind its checkpoint for human Review. An observed worker start is evidence of an opaque provider route and does not establish a provider cost or native contributor provenance."
+  "ordinaryBoard": "A fresh owner-authored standalone Board goal can still use an external subscription worker. Native host checks can bind its checkpoint for human Review. An observed worker start is evidence of an opaque provider route and does not establish a provider cost or native contributor provenance.",
+  "finalDaemon": {
+    "sha256": "8720a1d9ce956b8e52895e86c88d16d375dd8b98079e5b0681e294fe6e3d6817",
+    "ledgerRows": 0,
+    "GET /api/sessions/{worker}/cost": {
+      "own": 0.0,
+      "ownUnmeteredExternalWorker": true,
+      "childrenTotal": -0.0,
+      "perChild": []
+    }
+  }
 }
