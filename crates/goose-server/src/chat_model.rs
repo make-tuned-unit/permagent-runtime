@@ -20,20 +20,11 @@
 //! - **Chat only.** Proactive turns, scheduled recipes and the CLI do not go
 //!   through here.
 //!
-//! The created provider is cached by route so a chat turn does not rebuild an
-//! HTTP client on every keystroke-completed message.
-
-use std::sync::Arc;
-use tokio::sync::{Mutex, OnceCell};
+//! A fresh provider reads the current endpoint and credentials on every routed
+//! turn. A session already using that provider and model keeps its model settings.
 
 use permagent::config::{ModelRole, RoleModel, RoleModelSource};
-
-type CachedProvider = Option<(RoleModel, Arc<dyn permagent::providers::base::Provider>)>;
-
-fn chat_provider_cache() -> &'static OnceCell<Mutex<CachedProvider>> {
-    static CACHE: OnceCell<Mutex<CachedProvider>> = OnceCell::const_new();
-    &CACHE
-}
+use std::sync::Arc;
 
 /// Build the model config for a route, or `None` when the route is unusable.
 ///
@@ -111,24 +102,22 @@ async fn apply_chat_route(
     session_id: &str,
     route: &RoleModel,
 ) -> Result<(), String> {
-    let model_config = chat_model_config(route)
+    let default_config = chat_model_config(route)
         .ok_or_else(|| "the prepared provider/model route is invalid".to_string())?;
-    let cache = chat_provider_cache()
-        .get_or_init(|| async { Mutex::new(None) })
-        .await;
-    let mut cached = cache.lock().await;
-    let provider = match cached.as_ref() {
-        Some((cached_route, provider)) if cached_route == route => Arc::clone(provider),
-        _ => {
-            let extensions = agent.get_extension_configs().await;
-            let provider = permagent::providers::create(&route.provider, model_config, extensions)
-                .await
-                .map_err(|e| format!("creating {}/{}: {e}", route.provider, route.model))?;
-            *cached = Some((route.clone(), Arc::clone(&provider)));
-            provider
-        }
-    };
-    drop(cached);
+    let model_config = agent
+        .provider()
+        .await
+        .ok()
+        .and_then(|provider| {
+            let current = provider.get_model_config();
+            (provider.get_name() == route.provider && current.model_name == route.model)
+                .then_some(current)
+        })
+        .unwrap_or(default_config);
+    let extensions = agent.get_extension_configs().await;
+    let provider = permagent::providers::create(&route.provider, model_config, extensions)
+        .await
+        .map_err(|e| format!("creating {}/{}: {e}", route.provider, route.model))?;
     agent
         .update_provider(provider, session_id)
         .await

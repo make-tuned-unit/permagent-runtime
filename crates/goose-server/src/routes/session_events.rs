@@ -541,7 +541,13 @@ pub async fn session_reply(
     // prints its own one-line confirmation (4ef36237). Neither goes through
     // here, so removing the notice costs no user-initiated feedback — it only
     // silences the ambient case, which was the whole of the spam.
-    if expected_chat_route.is_none() {
+    // An explicit Chat role is applied by `apply_chat_model` below. Replacing
+    // its already prepared session with the ambient provider here loses the
+    // session's context and request parameters on every ordinary text turn.
+    if expected_chat_route.is_none()
+        && permagent::config::role_model_from_config(permagent::config::ModelRole::Chat).source
+            != permagent::config::RoleModelSource::Configured
+    {
         let config = permagent::config::Config::global();
         let current_provider = config.get_goose_provider().ok();
         let current_model = config.get_goose_model().ok();

@@ -27,9 +27,9 @@
 //! allowlist patterns apply to platform tools only. No server or vendor is named
 //! anywhere in this module.
 
+use crate::agents::GoosePlatform;
 use crate::agents::extension::ExtensionConfig;
 use crate::agents::extension_manager::get_tool_owner;
-use crate::agents::GoosePlatform;
 use crate::events::voice_origin::pattern_matches;
 use crate::session::SessionType;
 use rmcp::model::Tool;
@@ -64,6 +64,16 @@ const ALWAYS_CORE_TOOL: &str = "describe_capability";
 
 /// The pattern that disables tiering when it appears in the allowlist.
 pub const ALL_TOOLS_PATTERN: &str = "*";
+
+// These platform tools are added outside the extension catalog, so discovery
+// cannot enable them later. Keep them with the two native discovery tools.
+const DISCOVERY_CORE: &[&str] = &[
+    "extensionmanager__find_tools",
+    "extensionmanager__enable_tools",
+    "platform__describe_capability",
+    "platform__load_feature_lesson",
+    "platform__manage_schedule",
+];
 
 /// The most tools one `enable_tools` call may add, so a broad pattern cannot
 /// rebuild the full catalog in one step.
@@ -203,11 +213,14 @@ pub fn resolve_allowlist(configured: Option<Vec<String>>) -> Vec<String> {
 
 /// Reads [`TEXT_CHAT_TOOL_ALLOWLIST_KEY`] from the global config.
 pub fn configured_allowlist() -> Vec<String> {
-    resolve_allowlist(
-        crate::config::Config::global()
-            .get_param::<Vec<String>>(TEXT_CHAT_TOOL_ALLOWLIST_KEY)
-            .ok(),
-    )
+    resolve_allowlist(configured_patterns())
+}
+
+fn configured_patterns() -> Option<Vec<String>> {
+    crate::config::Config::global()
+        .get_param::<Vec<String>>(TEXT_CHAT_TOOL_ALLOWLIST_KEY)
+        .ok()
+        .filter(|list| !list.is_empty())
 }
 
 /// Reads [`TEXT_CHAT_TOOL_TIERING_KEY`] from the global config.
@@ -254,8 +267,10 @@ pub fn allows_everything(allowlist: &[String]) -> bool {
     allowlist.iter().any(|p| p == ALL_TOOLS_PATTERN)
 }
 
-fn active_sessions() -> &'static Mutex<HashMap<String, bool>> {
-    static MAP: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
+type ActiveCore = HashMap<String, Option<Vec<String>>>;
+
+fn active_sessions() -> &'static Mutex<ActiveCore> {
+    static MAP: OnceLock<Mutex<ActiveCore>> = OnceLock::new();
     MAP.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -263,7 +278,11 @@ fn active_sessions() -> &'static Mutex<HashMap<String, bool>> {
 /// `find_tools` / `enable_tools` handlers can say so honestly.
 pub fn set_active(session_id: &str, active: bool) {
     if let Ok(mut map) = active_sessions().lock() {
-        map.insert(session_id.to_string(), active);
+        if active {
+            map.entry(session_id.to_string()).or_insert(None);
+        } else {
+            map.remove(session_id);
+        }
     }
 }
 
@@ -272,7 +291,7 @@ pub fn is_active(session_id: &str) -> bool {
     active_sessions()
         .lock()
         .ok()
-        .and_then(|m| m.get(session_id).copied())
+        .map(|m| m.contains_key(session_id))
         .unwrap_or(false)
 }
 
@@ -388,6 +407,10 @@ impl TierPlan {
 pub struct TierConfig {
     /// Allowlist patterns; already resolved (never empty unless `*`-style).
     pub allowlist: Vec<String>,
+    /// Owner-specified schemas stay visible regardless of their size.
+    pub use_default_allowlist: bool,
+    /// Text of the submitted turn, used only to rank matching builtin tool schemas.
+    pub request_text: Option<String>,
     /// Names of external extensions whose tools are always sent.
     pub always_send: Vec<String>,
     /// [`TEXT_CHAT_TOOL_TIERING_KEY`].
@@ -399,6 +422,8 @@ impl TierConfig {
     pub fn defaults() -> Self {
         Self {
             allowlist: resolve_allowlist(None),
+            use_default_allowlist: true,
+            request_text: None,
             always_send: Vec::new(),
             override_flag: None,
         }
@@ -406,8 +431,11 @@ impl TierConfig {
 
     /// Reads the three config keys.
     pub fn from_global() -> Self {
+        let configured = configured_patterns();
         Self {
-            allowlist: configured_allowlist(),
+            use_default_allowlist: configured.is_none(),
+            request_text: None,
+            allowlist: resolve_allowlist(configured),
             always_send: crate::config::Config::global()
                 .get_param::<Vec<String>>(ALWAYS_SEND_EXTENSIONS_KEY)
                 .unwrap_or_default(),
@@ -424,11 +452,136 @@ pub async fn plan_for(
 ) -> TierPlan {
     let configs = manager.get_extension_configs().await;
     TierPlan {
-        allowlist: cfg.allowlist.clone(),
+        allowlist: if cfg.use_default_allowlist {
+            active_sessions()
+                .lock()
+                .ok()
+                .and_then(|s| s.get(session_id).cloned().flatten())
+                .unwrap_or_else(|| cfg.allowlist.clone())
+        } else {
+            cfg.allowlist.clone()
+        },
         external: external_extension_keys(&configs),
         always_send: cfg.always_send.iter().map(|n| key_of(n)).collect(),
         enabled: enabled_for_session(session_id),
     }
+}
+
+/// Keep space for instructions, history, tool results and the answer. Count the
+/// actual default core here, not every schema returned by the catalog endpoint.
+/// Explicitly enabled tools and owner-pinned external extensions are preserved.
+pub async fn fit_default_core(
+    session_id: &str,
+    plan: &mut TierPlan,
+    tools: &[Tool],
+    context_limit: usize,
+    request_text: Option<&str>,
+) {
+    // Re-evaluate the shipped default whenever the provider, its window or the
+    // extension catalog changes. Retain prior matches on mid-turn rebuilds.
+    let previous = active_sessions()
+        .lock()
+        .ok()
+        .and_then(|s| s.get(session_id).cloned().flatten());
+    plan.allowlist = resolve_allowlist(None);
+    let core: Vec<_> = tools
+        .iter()
+        .filter(|tool| plan.is_core(tool))
+        .cloned()
+        .collect();
+    let discovery = DISCOVERY_CORE[..2]
+        .iter()
+        .all(|name| tools.iter().any(|t| t.name.as_ref() == *name));
+    let budget = context_limit / 3;
+    let compact = discovery
+        && super::reply_parts::counted_prompt_tokens(&[], &[], &core)
+            .await
+            .is_some_and(|n| n > budget);
+    if compact {
+        plan.allowlist = DISCOVERY_CORE
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect();
+        let ranked = match request_text {
+            Some(text) => matching_builtins(tools, plan, text),
+            None => previous
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|n| !DISCOVERY_CORE.contains(&n.as_str()))
+                .collect(),
+        };
+        for name in ranked.into_iter().take(4) {
+            plan.allowlist.push(name);
+            let visible = plan.filter(tools.to_vec());
+            if !super::reply_parts::counted_prompt_tokens(&[], &[], &visible)
+                .await
+                .is_some_and(|n| n <= budget)
+            {
+                plan.allowlist.pop();
+            }
+        }
+    }
+    if let Ok(mut sessions) = active_sessions().lock() {
+        sessions.insert(
+            session_id.to_string(),
+            compact.then(|| plan.allowlist.clone()),
+        );
+    }
+}
+
+/// Use exact terms in a real tool name. A mention of a capability can expose
+/// a few native schemas without enabling an external extension or changing
+/// the owner's tool settings. The usual discovery tools cover every other case.
+fn matching_builtins(tools: &[Tool], plan: &TierPlan, text: &str) -> Vec<String> {
+    let mut terms = HashMap::new();
+    for term in text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|term| term.len() >= 4)
+        .take(128)
+    {
+        *terms.entry(term.to_ascii_lowercase()).or_insert(0usize) += 1;
+    }
+    let candidates: Vec<_> = tools
+        .iter()
+        .filter(|t| {
+            !plan.is_visible(t)
+                && !get_tool_owner(t).is_some_and(|owner| plan.external.contains(&key_of(&owner)))
+        })
+        .map(|t| {
+            let name = t.name.as_ref();
+            let words: BTreeSet<_> = name
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|word| terms.contains_key(*word))
+                .collect();
+            (name, words)
+        })
+        .collect();
+    // Weight distinctive names above common verbs such as `list` and `create`.
+    let mut frequencies = HashMap::new();
+    for (_, words) in &candidates {
+        for &word in words {
+            *frequencies.entry(word).or_insert(0usize) += 1;
+        }
+    }
+    let mut ranked = Vec::new();
+    for (name, words) in candidates {
+        let score: usize = words
+            .iter()
+            .map(|&word| 256 * terms[word] / frequencies[word])
+            .sum();
+        if score > 0 {
+            ranked.push((std::cmp::Reverse(score), name));
+        }
+    }
+    ranked.sort_unstable();
+    let minimum = ranked
+        .first()
+        .map_or(64, |(score, _)| score.0.div_ceil(2).max(64));
+    ranked
+        .into_iter()
+        .take_while(|(score, _)| score.0 >= minimum)
+        .map(|(_, name)| name.to_owned())
+        .collect()
 }
 
 fn one_liner(description: &str) -> String {
@@ -558,7 +711,9 @@ pub fn resolve_enable(all: &[Tool], plan: &TierPlan, requested: &[String]) -> En
         }
         let hits: Vec<&Tool> = all
             .iter()
-            .filter(|t| t.name.as_ref() == req || (req.ends_with("__*") && pattern_matches(req, &t.name)))
+            .filter(|t| {
+                t.name.as_ref() == req || (req.ends_with("__*") && pattern_matches(req, &t.name))
+            })
             .collect();
         if hits.is_empty() {
             result.unknown.push(req.to_string());
@@ -614,7 +769,9 @@ pub fn render_enable_result(result: &EnableResolution, all: &[Tool]) -> String {
         out.push_str(&format!(" Canonical suggestions (not enabled by this request): {}. Use an exact name with extensionmanager__enable_tools; do not guess a bare alias.", result.suggestions.join(", ")));
     }
     if result.truncated {
-        out.push_str(&format!(" Results limited to {MAX_ENABLE_PER_CALL} per category; ask for a narrower exact name."));
+        out.push_str(&format!(
+            " Results limited to {MAX_ENABLE_PER_CALL} per category; ask for a narrower exact name."
+        ));
     }
     let mut bytes = 0;
     for name in result.enabled.iter().chain(result.available.iter()) {
@@ -646,7 +803,9 @@ pub fn render_discovery_result(all: &[Tool], plan: &TierPlan, query: &str) -> St
         .filter(|(score, _)| terms.is_empty() || *score > 0)
         .collect();
     matches.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
-    let mut out = String::from("Use exact canonical names. Deferred tools require extensionmanager__enable_tools; already available tools can be called directly with their current schema.\n");
+    let mut out = String::from(
+        "Use exact canonical names. Deferred tools require extensionmanager__enable_tools; already available tools can be called directly with their current schema.\n",
+    );
     if matches.is_empty() {
         out.push_str("No matching loaded tool. Use extensionmanager__search_available_extensions for an unloaded extension.");
     }
@@ -735,6 +894,62 @@ mod tests {
 
     fn names(tools: &[Tool]) -> Vec<String> {
         tools.iter().map(|t| t.name.to_string()).collect()
+    }
+
+    #[test]
+    fn submitted_text_selects_real_native_tools_and_respects_external_deferral() {
+        let tools = [
+            owned("finance_board", "finance", "The board"),
+            owned("finance_watchlist", "finance", "Saved tickers"),
+            owned("acme__finance_board", "acme", "External board"),
+            owned("forecaster_series", "forecast", "Bound series"),
+        ];
+        let plan = TierPlan {
+            external: ["acme".into()].into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            matching_builtins(&tools, &plan, "Read my Finance board"),
+            ["finance_board"]
+        );
+        assert_eq!(
+            matching_builtins(&tools, &plan, "Which SERIES?"),
+            ["forecaster_series"]
+        );
+        assert!(matching_builtins(&tools, &plan, "A simple greeting").is_empty());
+    }
+
+    #[tokio::test]
+    async fn small_context_core_keeps_discovery_activated_tools_and_external_pins() {
+        let mut plan = TierPlan {
+            allowlist: resolve_allowlist(None),
+            enabled: ["financedata".to_string()].into(),
+            external: ["accounting".to_string()].into(),
+            always_send: ["accounting".to_string()].into(),
+        };
+        let tools = vec![
+            tool("extensionmanager__find_tools", "Find", 1),
+            tool("extensionmanager__enable_tools", "Enable", 1),
+            tool("read", "Read", 6000),
+            tool("financedata", "Enabled", 1),
+            owned("accounts", "accounting", "Pinned"),
+        ];
+        let original = plan.allowlist.clone();
+        fit_default_core("large-budget", &mut plan, &tools, 100_000, None).await;
+        assert_eq!(plan.allowlist, original);
+        fit_default_core("no-discovery", &mut plan, &tools[2..], 32, None).await;
+        assert_eq!(plan.allowlist, original);
+        fit_default_core("small-budget", &mut plan, &tools, 128, None).await;
+        assert_eq!(
+            names(&plan.filter(tools)),
+            [
+                "extensionmanager__find_tools",
+                "extensionmanager__enable_tools",
+                "financedata",
+                "accounts"
+            ]
+        );
+        set_active("small-budget", false);
     }
 
     fn plan() -> TierPlan {
@@ -918,8 +1133,10 @@ mod tests {
             contract["input_schema"],
             serde_json::to_value(&catalog[0].input_schema).unwrap()
         );
-        assert!(render_discovery_result(&catalog, &p, "propose enrichment")
-            .contains("people__propose_enrichment [already available]"));
+        assert!(
+            render_discovery_result(&catalog, &p, "propose enrichment")
+                .contains("people__propose_enrichment [already available]")
+        );
     }
 
     #[test]
@@ -942,8 +1159,10 @@ mod tests {
         .unwrap();
         assert_eq!(contract["name"], "propose_enrichment");
         assert!(!text.contains("people__propose_enrichment"));
-        assert!(render_discovery_result(&catalog, &p, "propose enrichment")
-            .contains("propose_enrichment [already available]"));
+        assert!(
+            render_discovery_result(&catalog, &p, "propose enrichment")
+                .contains("propose_enrichment [already available]")
+        );
         assert_eq!(names(&p.filter(catalog)), vec!["propose_enrichment"]);
     }
 
@@ -1167,7 +1386,11 @@ mod tests {
         ] {
             assert!(plan().is_core(&tool(name, "d", 0)), "{name}");
         }
-        for name in ["set_follow_up_done", "set_person_fields", "finance_watchlist_add"] {
+        for name in [
+            "set_follow_up_done",
+            "set_person_fields",
+            "finance_watchlist_add",
+        ] {
             assert!(!plan().is_core(&tool(name, "d", 0)), "{name}");
         }
     }
@@ -1179,7 +1402,12 @@ mod tests {
     #[test]
     fn desktop_status_is_core_but_desktop_actions_stay_deferred() {
         assert!(plan().is_core(&tool("desktop_status", "d", 0)));
-        for n in ["desktop_click", "desktop_type", "desktop_tree", "desktop_apps"] {
+        for n in [
+            "desktop_click",
+            "desktop_type",
+            "desktop_tree",
+            "desktop_apps",
+        ] {
             assert!(!plan().is_core(&tool(n, "d", 0)), "{n}");
         }
     }

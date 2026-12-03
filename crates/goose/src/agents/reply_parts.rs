@@ -1215,12 +1215,30 @@ impl Agent {
                     if *self.current_goose_mode.lock().await == GooseMode::SmartApprove {
                         self.tool_inspection_manager.apply_tool_annotations(&tools);
                     }
-                    let plan = crate::agents::tool_tiering::plan_for(
+                    let mut plan = crate::agents::tool_tiering::plan_for(
                         session_id,
                         &self.extension_manager,
                         tier_cfg,
                     )
                     .await;
+                    if tier_cfg.use_default_allowlist {
+                        let provider = self.provider().await?;
+                        let model_config = provider.get_model_config();
+                        let context_limit = provider
+                            .request_context_window(&model_config)
+                            .await
+                            .map_or(model_config.context_limit(), |served| {
+                                served.min(model_config.context_limit())
+                            });
+                        crate::agents::tool_tiering::fit_default_core(
+                            session_id,
+                            &mut plan,
+                            &tools,
+                            context_limit,
+                            tier_cfg.request_text.as_deref(),
+                        )
+                        .await;
+                    }
                     enabled_after_core = crate::agents::tool_tiering::enabled_in_order(session_id)
                         .into_iter()
                         .filter(|name| {

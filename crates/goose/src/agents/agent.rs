@@ -2448,8 +2448,12 @@ impl Agent {
         }
         let initial_messages = conversation.messages().clone();
 
+        let mut tier_cfg = crate::agents::tool_tiering::TierConfig::from_global();
+        tier_cfg.request_text = initial_messages.iter().rev()
+            .find(|msg| msg.role == rmcp::model::Role::User && msg.metadata.user_turn_start)
+            .map(|msg| msg.as_concat_text());
         let (tools, toolshim_tools, system_prompt) = self
-            .prepare_tools_and_prompt(session_id, working_dir)
+            .prepare_tools_and_prompt_with(session_id, working_dir, &tier_cfg)
             .await?;
 
         let goose_mode = *self.current_goose_mode.lock().await;
