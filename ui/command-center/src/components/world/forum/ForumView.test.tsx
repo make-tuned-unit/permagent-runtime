@@ -17,7 +17,7 @@ vi.mock('../agents/goalActivity', () => ({ useActiveGoals: () => ({ goals: [], l
 import { PCFShadowMap, PCFSoftShadowMap } from 'three';
 import { ForumView } from './ForumView';
 import { ForumWalk } from './ForumWalk';
-import { MeshRoomController } from './meshRoom';
+import { MeshRoomController, MeshRoomSnapshot } from './meshRoom';
 import { useAppNavigationRequests } from '../../../lib/appNavigationRequests';
 let root: Root, host: HTMLDivElement;
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -99,10 +99,14 @@ it('opens the Agora from the panel affordance and closes it again', () => {
 
 describe('connected Agora navigation updates only local place and preserves the room', () => {
   let setLocation: ReturnType<typeof vi.fn>;
-  let snapshot: any;
+  let snapshot: MeshRoomSnapshot;
   beforeEach(async () => {
     setLocation = vi.fn();
-    snapshot = { phase: 'connected', peerPresent: true, roomId: 'room', location: 'agora', peerLocation: 'agora', signal: '', message: 'Friend is present in this Agora.' };
+    snapshot = {
+      phase: 'connected', peerPresent: true, roomId: 'room', location: 'agora', peerLocation: 'agora',
+      signal: '', message: 'Friend is present in this Agora.', trust: 'guest', peerAgent: null, peerScopes: [], icePath: 'unknown',
+      splitJob: { phase: 'unavailable', jobId: null, role: null, peerAgentId: null, answer: null, message: 'A pinned local split runner is not connected.' },
+    };
     const listeners = new Set<() => void>();
     const room = {
       getSnapshot: () => snapshot,
