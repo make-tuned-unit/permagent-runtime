@@ -9,6 +9,8 @@ pub(crate) use permagent::backup;
 mod brain_ops;
 mod chat_model;
 mod commands;
+// Legacy inbox payloads and draft fixtures are retained for compatibility tests.
+#[cfg(test)]
 mod concierge;
 mod configuration;
 mod council_sweep;

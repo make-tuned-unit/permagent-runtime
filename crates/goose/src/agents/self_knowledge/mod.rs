@@ -433,7 +433,9 @@ impl FeatureFlags {
     pub fn from_live_config() -> Self {
         Self {
             playbook_enabled: crate::playbook::is_enabled(),
-            concierge_enabled: crate::concierge::is_enabled(),
+            // The desktop reads the visible browser page. Older mailbox preferences
+            // do not enable a background reader in this release.
+            concierge_enabled: false,
             strix_enabled: crate::strix::is_enabled(),
             initiative_enabled: crate::initiative::driver::is_enabled(),
             // The loop that acts on this lives in the daemon crate

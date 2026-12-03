@@ -141,7 +141,7 @@ fn worker_summary_table(id: &str) -> Option<&'static str> {
         "watcher" => "Posts grounded project insights and sends occasional reminders about unfinished work.",
         "onboarding_coach" => "Suggests a feature you haven't tried yet, gently and rarely.",
         "growth_measurement" => "Measures whether a shipped growth change actually helped.",
-        "concierge" => "Triages your email inbox and drafts replies for you to approve.",
+        "concierge" => "Legacy inbox history. To read a message, open it in the Command Center browser.",
         "financier" => "Tracks your watchlist, positions, and market research.",
         "forecaster" => "Watches public signals for where a project's market is heading.",
         "council" => "Debates your open decisions across every connected model.",
@@ -699,8 +699,8 @@ struct HealthInputs {
 }
 
 /// What counts as "turned on" for the enable-time baseline: the agent's own
-/// switch AND whatever it needs before it can tick at all. Connecting Gmail
-/// (concierge), configuring the picker (financier) and approving the first
+/// switch AND whatever it needs before it can tick at all. Configuring
+/// the picker (financier) and approving the first
 /// series (forecaster) each stamp it, so the agent cannot read late before its
 /// first possible tick.
 fn enable_switches(
@@ -717,7 +717,7 @@ fn enable_switches(
             } else {
                 gate_for(d.id, flags).map(|g| g.enabled)
             }?;
-            Some((d.id, if d.id == "concierge" { switch && pre.gmail_connected } else { switch }))
+            Some((d.id, switch && d.id != "concierge"))
         })
         .collect();
     out.push(("financier", pre.picker_enabled && pre.picker_configured));
@@ -730,7 +730,6 @@ fn enable_switches(
 /// fixed value and never touches the host.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Preconditions {
-    pub gmail_connected: bool,
     pub picker_configured: bool,
     pub picker_enabled: bool,
     pub sovereign_mode: bool,
@@ -739,7 +738,6 @@ pub(crate) struct Preconditions {
 impl Preconditions {
     pub(crate) fn live() -> Self {
         Self {
-            gmail_connected: permagent::config::gmail_oauth::load_token().is_some(),
             picker_configured: permagent::picker::is_configured(),
             picker_enabled: permagent::picker::is_enabled(),
             sovereign_mode: permagent::sovereignty::global_sovereign_mode(),
@@ -934,10 +932,8 @@ fn health_for(
             }
         }
         "concierge" => {
-            if live.enabled == Some(true) && !inputs.pre.gmail_connected {
-                live.enabled = Some(false);
-                off_reason = Some("not connected");
-            }
+            live.enabled = Some(false);
+            off_reason = Some("read mail in the Command Center browser");
         }
         "forecaster" => {
             // Nothing approved means nothing to collect or forecast: not late.
@@ -1712,7 +1708,6 @@ mod tests {
             forecaster_active_series: 2,
             strix_sweep_hours: 24,
             pre: Preconditions {
-                gmail_connected: true,
                 picker_configured: true,
                 picker_enabled: true,
                 sovereign_mode: false,
@@ -1762,7 +1757,7 @@ mod tests {
     /// R4: tracking began 60 days ago; the Librarian was switched on an hour
     /// ago. It must not read late for the schedule it was never on, until two
     /// cadences have passed since it was enabled.
-    /// Connecting Gmail, configuring the picker and approving the first series
+    /// Configuring the picker and approving the first series
     /// each count as switching the agent on, so the baseline starts then.
     #[tokio::test]
     async fn a_precondition_becoming_true_stamps_the_enable_time() {
@@ -1775,8 +1770,7 @@ mod tests {
         let flags = all_on();
         let mut pre = Preconditions::default();
 
-        // Concierge's switch is on but Gmail is not connected, the picker is not
-        // configured and no series is approved: nothing is on yet.
+        // The retired mailbox reader stays off even for profiles with the legacy switch.
         let before = enable_switches(flags, false, pre, 0);
         assert!(before.contains(&("concierge", false)));
         assert!(before.contains(&("financier", false)));
@@ -1784,14 +1778,7 @@ mod tests {
         agent_health::sync_enabled(&pool, &before).await;
         assert!(!agent_health::enabled_since(&pool).await.contains_key("concierge"));
 
-        // The owner connects Gmail.
-        pre.gmail_connected = true;
-        let after = enable_switches(flags, false, pre, 0);
-        assert!(after.contains(&("concierge", true)));
-        assert_eq!(agent_health::sync_enabled(&pool, &after).await, 1);
-        assert!(agent_health::enabled_since(&pool).await.contains_key("concierge"));
-
-        // ...and approves the first forecaster series.
+        // The owner approves the first forecaster series.
         let with_series = enable_switches(flags, false, pre, 1);
         assert_eq!(agent_health::sync_enabled(&pool, &with_series).await, 1);
         assert!(agent_health::enabled_since(&pool).await.contains_key("forecaster"));
@@ -1866,14 +1853,13 @@ mod tests {
         let mut inputs = health_fixture();
         let flags = all_on();
         inputs.pre = Preconditions {
-            gmail_connected: false,
             picker_configured: false,
             picker_enabled: false,
             sovereign_mode: true,
         };
         let concierge = health_for("concierge", &inputs, flags, health_now());
         assert_eq!(concierge.state, HealthState::Disabled);
-        assert_eq!(concierge.off_reason.as_deref(), Some("not connected"));
+        assert_eq!(concierge.off_reason.as_deref(), Some("read mail in the Command Center browser"));
         let financier = health_for("financier", &inputs, flags, health_now());
         assert_eq!(financier.state, HealthState::Disabled);
         assert_eq!(financier.off_reason.as_deref(), Some("not set up"));
@@ -2011,7 +1997,7 @@ mod tests {
         assert_eq!(state("librarian"), "disabled");
         assert_eq!(state("growth_measurement"), "healthy");
         assert_eq!(state("forecaster"), "late");
-        assert_eq!(state("concierge"), "never_run");
+        assert_eq!(state("concierge"), "disabled");
         assert_eq!(state("strix"), "late", "seeded from the Guard's last scan, 10 days old");
         assert!(by_id["scheduler"]["expected_cadence"].is_null());
     }

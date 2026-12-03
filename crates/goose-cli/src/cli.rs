@@ -896,7 +896,7 @@ enum IntegrationsCommand {
     },
 
     /// Disconnect Slack or remove previously stored Gmail credentials
-    #[command(about = "Disconnect Slack, or revoke/remove existing Gmail credentials")]
+    #[command(about = "Remove stored Slack or legacy Gmail credentials from this device")]
     Disconnect {
         /// Provider name: slack or gmail (Gmail is supported only for cleanup)
         provider: String,

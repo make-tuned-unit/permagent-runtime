@@ -8,10 +8,7 @@ fn secrets_dir() -> PathBuf {
 }
 
 fn config_path() -> PathBuf {
-    dirs::home_dir()
-        .expect("home dir required")
-        .join(".permagent")
-        .join("config.yaml")
+    permagent::config::paths::Paths::in_config_dir("config.yaml")
 }
 
 fn ensure_secrets_dir() -> Result<()> {
@@ -28,7 +25,7 @@ fn ensure_secrets_dir() -> Result<()> {
     Ok(())
 }
 
-const SLACK_VALIDATION_NOTICE: &str = "This checks the token with Slack auth.test and stores it locally. No message is sent, so successful validation does not prove delivery.";
+const SLACK_VALIDATION_NOTICE: &str = "Slack auth.test validates the token. Permagent stores it on this device. Message delivery is untested.";
 
 fn slack_token_record(token: &str, team: &str, user: &str) -> serde_json::Value {
     serde_json::json!({
@@ -39,6 +36,13 @@ fn slack_token_record(token: &str, team: &str, user: &str) -> serde_json::Value 
 }
 
 fn integration_status_label(provider: &str, enabled: bool, token_exists: bool) -> &'static str {
+    if provider == "gmail" {
+        return if token_exists {
+            "legacy credential stored"
+        } else {
+            "disconnected"
+        };
+    }
     if provider == "slack" {
         return match (enabled, token_exists) {
             (true, true) => "token stored; delivery untested",
@@ -68,72 +72,12 @@ fn read_config_integrations() -> Result<serde_yaml::Value> {
         .unwrap_or(serde_yaml::Value::Mapping(serde_yaml::Mapping::new())))
 }
 
-/// Update or insert an integration entry in config.yaml
-fn upsert_config_integration(provider: &str, enabled: bool) -> Result<()> {
-    let path = config_path();
-    let mut doc: serde_yaml::Value = if path.exists() {
-        let content = std::fs::read_to_string(&path).context("Failed to read config.yaml")?;
-        serde_yaml::from_str(&content)
-            .unwrap_or(serde_yaml::Value::Mapping(serde_yaml::Mapping::new()))
-    } else {
-        serde_yaml::Value::Mapping(serde_yaml::Mapping::new())
-    };
-
-    let root = doc
-        .as_mapping_mut()
-        .ok_or_else(|| anyhow::anyhow!("config.yaml root is not a mapping"))?;
-
-    let integrations_key = serde_yaml::Value::String("integrations".into());
-    if !root.contains_key(&integrations_key) {
-        root.insert(
-            integrations_key.clone(),
-            serde_yaml::Value::Mapping(serde_yaml::Mapping::new()),
-        );
-    }
-
-    let integrations = root
-        .get_mut(&integrations_key)
-        .unwrap()
-        .as_mapping_mut()
-        .ok_or_else(|| anyhow::anyhow!("integrations section is not a mapping"))?;
-
-    let provider_key = serde_yaml::Value::String(provider.into());
-
-    let token_path = secrets_dir()
-        .join(format!("{}_token.json", provider))
-        .display()
-        .to_string();
-
-    let mut entry = serde_yaml::Mapping::new();
-    entry.insert(
-        serde_yaml::Value::String("type".into()),
-        serde_yaml::Value::String("stdio".into()),
-    );
-    entry.insert(
-        serde_yaml::Value::String("cmd".into()),
-        serde_yaml::Value::String(format!("permagent-{}-mcp", provider)),
-    );
-    entry.insert(
-        serde_yaml::Value::String("enabled".into()),
-        serde_yaml::Value::Bool(enabled),
-    );
-    entry.insert(
-        serde_yaml::Value::String("token_path".into()),
-        serde_yaml::Value::String(token_path),
-    );
-
-    integrations.insert(provider_key, serde_yaml::Value::Mapping(entry));
-
-    let yaml = serde_yaml::to_string(&doc).context("Failed to serialize config.yaml")?;
-    std::fs::write(&path, yaml).context("Failed to write config.yaml")?;
-    Ok(())
-}
-
-/// Remove an integration's tokens and mark it disabled in config.yaml
+/// Remove the locally stored credential for an integration.
 fn remove_integration_tokens(provider: &str) -> Result<bool> {
     if provider == "gmail" {
         // Keyring-first (also removes any legacy plaintext file).
-        let existed = permagent::config::gmail_oauth::load_token().is_some();
+        let existed = permagent::config::gmail_oauth::legacy_token_path().is_file()
+            || permagent::config::gmail_oauth::token_present();
         permagent::config::gmail_oauth::delete_token()
             .context("Failed to remove Gmail token from secret storage")?;
         return Ok(existed);
@@ -216,7 +160,7 @@ pub async fn handle_integrations_connect(provider: &str) -> Result<()> {
     match provider {
         "slack" => connect_slack().await,
         "gmail" => anyhow::bail!(
-            "Native Gmail setup is not available. To read mail, open Gmail in the Command Center browser; this does not enable unattended mailbox access. Existing Gmail credentials are left untouched; use `permagent integrations disconnect gmail` to revoke and remove them."
+            "To read mail, open Gmail in the Command Center browser. Use `permagent integrations disconnect gmail` to remove a previously stored credential from this device."
         ),
         _ => {
             anyhow::bail!(
@@ -237,8 +181,7 @@ mod tests {
     #[test]
     fn slack_cli_copy_and_metadata_do_not_claim_delivery_or_unrequested_scopes() {
         assert!(SLACK_VALIDATION_NOTICE.contains("auth.test"));
-        assert!(SLACK_VALIDATION_NOTICE.contains("does not send messages"));
-        assert!(SLACK_VALIDATION_NOTICE.contains("does not prove delivery"));
+        assert!(SLACK_VALIDATION_NOTICE.contains("Message delivery is untested"));
 
         let stored = slack_token_record("xoxb-fixture-secret", "Fixture Team", "fixture-user");
         assert_eq!(stored["access_token"], "xoxb-fixture-secret");
@@ -250,7 +193,7 @@ mod tests {
             integration_status_label("slack", true, true),
             "token stored; delivery untested"
         );
-        assert_eq!(integration_status_label("gmail", true, true), "connected");
+        assert_eq!(integration_status_label("gmail", true, true), "legacy credential stored");
     }
 
     #[tokio::test]
@@ -259,7 +202,6 @@ mod tests {
             .await
             .unwrap_err()
             .to_string();
-        assert!(error.contains("Native Gmail setup is not available"));
         assert!(error.contains("Command Center browser"));
         assert!(error.contains("disconnect gmail"));
     }
@@ -276,8 +218,8 @@ pub async fn handle_integrations_disconnect(provider: &str) -> Result<()> {
         }
     }
 
+    permagent::config::Config::global().set_integration_credential(provider, None)?;
     let removed = remove_integration_tokens(provider)?;
-    upsert_config_integration(provider, false)?;
 
     if removed {
         println!(
@@ -358,9 +300,9 @@ async fn connect_slack() -> Result<()> {
     .context("Failed to write slack_token.json")?;
 
     // Update config.yaml
-    upsert_config_integration("slack", true)?;
+    permagent::config::Config::global().set_integration_credential("slack", Some(&token_path))?;
 
-    println!("Slack token validated and stored. No message was sent, so delivery was not tested.");
+    println!("Slack token validated and stored on this device. Message delivery is untested.");
     println!("  Team: {}", team);
     println!("  User: {}", user);
     println!("Token stored at: {}", token_path.display());

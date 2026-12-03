@@ -1300,6 +1300,78 @@ impl Config {
         Ok(())
     }
 
+    /// Update a locally stored connector credential under the same lock as other settings.
+    /// A missing entry stays absent when cleaning up an old credential.
+    pub fn set_integration_credential(
+        &self,
+        provider: &str,
+        token_path: Option<&Path>,
+    ) -> Result<(), ConfigError> {
+        let _guard = self.guard.lock().unwrap();
+        self.with_file_lock(|| {
+            // A credential cleanup must preserve a malformed operator config for repair.
+            let mut values = match std::fs::read_to_string(&self.config_path) {
+                Ok(content) => parse_yaml_content(&content)?,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Mapping::new(),
+                Err(error) => return Err(error.into()),
+            };
+            if let Some(path) = token_path {
+                let integrations = values
+                    .entry("integrations".into())
+                    .or_insert_with(|| serde_yaml::Value::Mapping(Mapping::new()))
+                    .as_mapping_mut()
+                    .ok_or_else(|| {
+                        ConfigError::DeserializeError("integrations must be a mapping".into())
+                    })?;
+                let entry = integrations
+                    .entry(provider.into())
+                    .or_insert_with(|| serde_yaml::Value::Mapping(Mapping::new()))
+                    .as_mapping_mut()
+                    .ok_or_else(|| {
+                        ConfigError::DeserializeError(format!(
+                            "integrations.{provider} must be a mapping"
+                        ))
+                    })?;
+                entry.insert("enabled".into(), true.into());
+                entry.insert("token_path".into(), serde_yaml::to_value(path)?);
+                entry
+                    .entry("type".into())
+                    .or_insert_with(|| "credential".into());
+            } else {
+                let sections = if provider == "gmail" {
+                    &["integrations", "extensions"][..]
+                } else {
+                    &["integrations"][..]
+                };
+                let mut changed = false;
+                for &section in sections {
+                    let Some(entries) = values.get_mut(section) else {
+                        continue;
+                    };
+                    let entries = entries.as_mapping_mut().ok_or_else(|| {
+                        ConfigError::DeserializeError(format!("{section} must be a mapping"))
+                    })?;
+                    let Some(entry) = entries.get_mut(provider) else {
+                        continue;
+                    };
+                    let entry = entry.as_mapping_mut().ok_or_else(|| {
+                        ConfigError::DeserializeError(format!(
+                            "{section}.{provider} must be a mapping"
+                        ))
+                    })?;
+                    if entry.get("enabled").and_then(serde_yaml::Value::as_bool) != Some(false) {
+                        entry.insert("enabled".into(), false.into());
+                        changed = true;
+                    }
+                }
+                if !changed {
+                    return Ok(());
+                }
+            }
+            self.save_values_locked(&values)
+        })
+    }
+
     /// Set several non-secret configuration values with one atomic file write.
     pub fn set_params<I, K, V>(&self, params: I) -> Result<(), ConfigError>
     where
@@ -2895,6 +2967,42 @@ mod tests {
         // but we should get some data back
 
         Ok(())
+    }
+
+    #[test]
+    fn updating_an_integration_preserves_other_settings_and_custom_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config::new_with_file_secrets(
+            dir.path().join("config.yaml"),
+            dir.path().join("secrets.yaml"),
+        )
+        .unwrap();
+        config.set_param("model", "local-test").unwrap();
+        config
+            .set_param(
+                "integrations",
+                serde_json::json!({
+                    "slack": {"type": "stdio", "custom": "keep"},
+                    "other": {"enabled": true}
+                }),
+            )
+            .unwrap();
+        let token = dir.path().join("secrets/slack_token.json");
+        config
+            .set_integration_credential("slack", Some(&token))
+            .unwrap();
+        config.set_integration_credential("gmail", None).unwrap();
+        config.set_integration_credential("slack", None).unwrap();
+        let raw = std::fs::read_to_string(dir.path().join("config.yaml")).unwrap();
+        let doc: serde_yaml::Value = serde_yaml::from_str(&raw).unwrap();
+        let saved = &doc["integrations"];
+        assert_eq!(saved["slack"]["enabled"].as_bool(), Some(false));
+        assert_eq!(saved["slack"]["token_path"], token.to_str().unwrap());
+        assert_eq!(saved["slack"]["custom"], "keep");
+        assert_eq!(saved["slack"]["type"], "stdio");
+        assert_eq!(saved["other"]["enabled"].as_bool(), Some(true));
+        assert!(saved.get("gmail").is_none());
+        assert_eq!(doc["model"], "local-test");
     }
 
     #[test]
