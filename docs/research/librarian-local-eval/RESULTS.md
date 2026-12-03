@@ -8,6 +8,8 @@ Requests use `LIBRARIAN_SYSTEM_PROMPT`, the native FACTS/TERMS/CATEGORIES JSON s
 
 The six primary fixtures cover exact name and date, approval negation and pending review, stale status with two dates, uncertain delivery attribution, exact person/project naming, and a synthetic cross-source context guard. Four additional predeclared holdout fixtures cover an estimate versus order, two similar ticket IDs with different states, duration versus clock time, and uncertain ownership attribution.
 
+The candidate shortlist was checked against the publishers’ Hugging Face model cards. The scores below come from the Librarian’s own local runs. [Google Gemma 4 E4B QAT](https://huggingface.co/google/gemma-4-E4B-it-qat-q4_0-gguf) · [IBM Granite 4.2 3B](https://huggingface.co/ibm-granite/granite-4.2-3b-GGUF) · [Liquid LFM3 1.7B](https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF) · [Qwen3.5 4B](https://huggingface.co/Qwen/Qwen3.5-4B) · [MiniCPM5 2B](https://huggingface.co/openbmb/MiniCPM5-2B-GGUF) · [Qwen2.5 Coder 7B](https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct)
+
 ## Primary cases
 
 Model size is the installed Ollama tag size. Times are one serial run per case; wall time and TTFT medians are descriptive measurements on this Mac, not performance claims. “Warm” excludes the first case's model-load cost.
