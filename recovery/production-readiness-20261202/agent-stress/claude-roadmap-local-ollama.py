@@ -2,6 +2,7 @@
 """Run a synthetic Guard goal through installed Claude Code and local Ollama only."""
 import argparse
 import ast
+import base64
 import copy
 from collections import Counter
 import hashlib
@@ -21,15 +22,18 @@ import time
 import urllib.error
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
+import zipfile
 
 HERE = Path(__file__).resolve().parent
 daemon = runpy.run_path(str(HERE / "guard-unpaused-unavailable-worker-fixture.py"))
 PIN_FILE = "requirements.txt"
 PIN = "synthetic-release-fixture==1.1"
+BASE_PIN = "synthetic-release-fixture==1.0"
 PIN_TEST = "test_dependency_pin.py"
 MODEL = "gemma4:e4b-it-qat"
 MINICPM_MODEL = "hf.co/openbmb/MiniCPM5-2B-GGUF:Q4_K_M"
-ALLOWED_MODELS = (MODEL, MINICPM_MODEL)
+QWEN_MODEL = "qwen2.5-coder:7b"
+ALLOWED_MODELS = (MODEL, MINICPM_MODEL, QWEN_MODEL)
 OLLAMA = "http://127.0.0.1:11434"
 
 
@@ -131,8 +135,204 @@ def compact_local_messages_request(body):
     return compact
 
 
+def preferred_local_messages_request(body):
+    """First try the untouched CLI prompt with a request-scoped larger context."""
+    preferred = copy.deepcopy(body)
+    options = preferred.get("options")
+    preferred["options"] = {**(options if isinstance(options, dict) else {}), "num_ctx": 8192}
+    return preferred
+
+
+def fallback_local_messages_request(body):
+    """Drop the per-call override and compact only after Ollama rejects it."""
+    fallback = compact_local_messages_request(body)
+    fallback.pop("options", None)
+    return fallback
+
+
+def _anthropic_text(value):
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        return "\n".join(str(block.get("text", "")) for block in value
+                          if isinstance(block, dict) and isinstance(block.get("text"), str))
+    return ""
+
+
+def anthropic_to_ollama_chat(body, model, num_ctx=16384, num_predict=1024):
+    """Translate the supported Claude Messages subset into native Ollama chat."""
+    system = _anthropic_text(body.get("system", ""))
+    messages = [{"role": "system", "content": system}] if system else []
+    tool_names_by_id = {}
+    for message in body.get("messages", []):
+        if not isinstance(message, dict):
+            continue
+        role = message.get("role")
+        content = message.get("content", "")
+        if isinstance(content, str):
+            if content or role in {"user", "assistant"}:
+                messages.append({"role": role, "content": content})
+            continue
+        if not isinstance(content, list):
+            continue
+        if role == "assistant":
+            text_parts, calls = [], []
+            for block in content:
+                if not isinstance(block, dict):
+                    continue
+                if block.get("type") == "text" and isinstance(block.get("text"), str):
+                    text_parts.append(block["text"])
+                elif block.get("type") == "tool_use":
+                    name = block.get("name")
+                    arguments = block.get("input", {})
+                    if name not in {"Read", "Write"} or not isinstance(arguments, dict):
+                        raise ValueError("unsupported assistant tool call in Messages history")
+                    call_id = block.get("id")
+                    if isinstance(call_id, str):
+                        tool_names_by_id[call_id] = name
+                    calls.append({"type": "function", "function": {"name": name, "arguments": arguments}})
+            translated = {"role": "assistant", "content": "\n".join(text_parts)}
+            if calls:
+                translated["tool_calls"] = calls
+            if translated["content"] or calls:
+                messages.append(translated)
+        elif role == "user":
+            text_parts, results = [], []
+            for block in content:
+                if not isinstance(block, dict):
+                    continue
+                if block.get("type") == "tool_result":
+                    call_id = block.get("tool_use_id")
+                    tool_name = tool_names_by_id.get(call_id)
+                    if tool_name not in {"Read", "Write"}:
+                        raise ValueError("tool result has no matching supported assistant call")
+                    result_text = _anthropic_text(block.get("content", ""))
+                    if block.get("is_error") is True:
+                        result_text = "Tool error: " + result_text
+                    results.append({"role": "tool", "tool_name": tool_name, "content": result_text})
+                elif isinstance(block.get("text"), str):
+                    text_parts.append(block["text"])
+            if text_parts:
+                messages.append({"role": "user", "content": "\n".join(text_parts)})
+            messages.extend(results)
+        else:
+            raise ValueError("unsupported role in Claude Messages history")
+
+    ollama_tools = []
+    for tool in body.get("tools", []):
+        if not isinstance(tool, dict) or tool.get("name") not in {"Read", "Write"}:
+            continue
+        schema = tool.get("input_schema")
+        if not isinstance(schema, dict):
+            raise ValueError("supported tool has no JSON input schema")
+        ollama_tools.append({"type": "function", "function": {
+            "name": tool["name"],
+            "description": str(tool.get("description", "")),
+            "parameters": schema,
+        }})
+    options = {"num_ctx": num_ctx, "num_predict": num_predict}
+    if isinstance(body.get("temperature"), (int, float)):
+        options["temperature"] = body["temperature"]
+    if isinstance(body.get("top_p"), (int, float)):
+        options["top_p"] = body["top_p"]
+    if isinstance(body.get("stop_sequences"), list):
+        options["stop"] = body["stop_sequences"]
+    return {"model": model, "messages": messages, "tools": ollama_tools,
+            "options": options, "stream": True}
+
+
+def normalize_ollama_tool_call(call):
+    """Normalize one native Ollama tool call without inventing its decision."""
+    if not isinstance(call, dict):
+        raise ValueError("invalid Ollama tool call")
+    function = call.get("function", {})
+    name = function.get("name") if isinstance(function, dict) else None
+    arguments = function.get("arguments") if isinstance(function, dict) else None
+    if name not in {"Read", "Write"}:
+        raise ValueError("Ollama proposed an unsupported tool")
+    if isinstance(arguments, str):
+        arguments = json.loads(arguments)
+    if not isinstance(arguments, dict):
+        raise ValueError("Ollama tool arguments are not an object")
+    return {"name": name, "arguments": arguments}
+
+
+def collect_ollama_tool_call(accumulator, index, call):
+    """Collect complete calls or JSON fragments from native Ollama stream chunks."""
+    if not isinstance(call, dict) or not isinstance(call.get("function"), dict):
+        raise ValueError("invalid Ollama tool call")
+    function = call["function"]
+    name = function.get("name")
+    if name not in {"Read", "Write"}:
+        raise ValueError("Ollama proposed an unsupported tool")
+    current = accumulator.setdefault(index, {"name": name, "arguments": None, "partial": ""})
+    if current["name"] != name:
+        raise ValueError("Ollama changed a streamed tool name")
+    arguments = function.get("arguments")
+    if isinstance(arguments, dict):
+        current["arguments"] = arguments
+        current["partial"] = ""
+    elif isinstance(arguments, str):
+        try:
+            parsed = json.loads(arguments)
+        except json.JSONDecodeError:
+            current["partial"] += arguments
+            try:
+                current["arguments"] = json.loads(current["partial"])
+                current["partial"] = ""
+            except json.JSONDecodeError:
+                pass
+        else:
+            if not isinstance(parsed, dict):
+                raise ValueError("Ollama tool arguments are not an object")
+            current["arguments"] = parsed
+            current["partial"] = ""
+    elif arguments is not None:
+        raise ValueError("Ollama tool arguments are not an object")
+
+
+def anthropic_tool_use_events(name, arguments, call_id, index):
+    """Encode an actual Ollama-selected tool call as Claude Messages SSE events."""
+    if name not in {"Read", "Write"} or not isinstance(arguments, dict):
+        raise ValueError("unsupported tool event")
+    return [
+        {"type": "content_block_start", "index": index,
+         "content_block": {"type": "tool_use", "id": call_id, "name": name, "input": {}}},
+        {"type": "content_block_delta", "index": index,
+         "delta": {"type": "input_json_delta", "partial_json": json.dumps(arguments, separators=(",", ":"))}},
+        {"type": "content_block_stop", "index": index},
+    ]
+
+
 def git(project, *args):
     return subprocess.check_output(["/usr/bin/git", "-C", str(project), *args], text=True).strip()
+
+
+def build_local_fixture_wheels(project):
+    """Create two tiny standards-compliant local wheels for the synthetic pin."""
+    wheelhouse = project / "wheelhouse"
+    wheelhouse.mkdir()
+    for version in ("1.0", "1.1"):
+        dist_info = f"synthetic_release_fixture-{version}.dist-info"
+        files = {
+            "synthetic_release_fixture/__init__.py": f'__version__ = "{version}"\n'.encode(),
+            f"{dist_info}/METADATA": (
+                "Metadata-Version: 2.1\nName: synthetic-release-fixture\n"
+                f"Version: {version}\nSummary: disposable offline Guard QA package\n"
+            ).encode(),
+            f"{dist_info}/WHEEL": b"Wheel-Version: 1.0\nGenerator: local-qa\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+        }
+        record_rows = []
+        for name, contents in files.items():
+            digest = base64.urlsafe_b64encode(hashlib.sha256(contents).digest()).rstrip(b"=").decode()
+            record_rows.append((name, f"sha256={digest}", str(len(contents))))
+        record_rows.append((f"{dist_info}/RECORD", "", ""))
+        files[f"{dist_info}/RECORD"] = "".join(",".join(row) + "\n" for row in record_rows).encode()
+        filename = wheelhouse / f"synthetic_release_fixture-{version}-py3-none-any.whl"
+        with zipfile.ZipFile(filename, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            for name, contents in files.items():
+                archive.writestr(name, contents)
+    return wheelhouse
 
 
 def test_source_checks_expected_pin(source):
@@ -202,9 +402,18 @@ class LocalOllamaMessagesProxy(BaseHTTPRequestHandler):
             return None
         if name == "Write" and target.name not in {PIN_FILE, PIN_TEST}:
             return None
+        if name == "Write" and (not isinstance(arguments.get("content"), str)
+                                 or len(arguments["content"].encode("utf-8")) > 128_000):
+            return None
         return target.name
 
+    def _send_sse(self, event):
+        self.wfile.write(("event: " + event["type"] + "\ndata: "
+                          + json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n\n").encode("utf-8"))
+        self.wfile.flush()
+
     def do_POST(self):
+        self._stream_response_started = False
         path = urlsplit(self.path).path
         if path not in ("/v1/messages", "/v1/messages/count_tokens"):
             self._json(404, {"error": {"type": "not_found", "message": "only Messages API routes are available"}})
@@ -236,75 +445,113 @@ class LocalOllamaMessagesProxy(BaseHTTPRequestHandler):
         body["tools"] = tools
         original_metrics = request_size_metrics(body)
         incoming = str(body.get("model", "unspecified"))[:100]
-        body["model"] = self.server.model
-        body["stream"] = True
-        body = compact_local_messages_request(body)
-        payload = json.dumps(body).encode()
+        try:
+            chat_request = anthropic_to_ollama_chat(body, self.server.model, num_ctx=16384, num_predict=1024)
+        except (TypeError, ValueError) as exc:
+            return self._json(400, {"error": {"type": "invalid_request_error", "message": type(exc).__name__}})
+        payload = json.dumps(chat_request, ensure_ascii=False).encode("utf-8")
         if len(payload) > 2_000_000:
             return self._json(413, {"error": {"type": "invalid_request_error", "message": "forwarded request exceeds fixture limit"}})
-        compact_metrics = request_size_metrics(body)
-        self.server.calls.append({"route": "messages", "model": self.server.model,
+        self.server.calls.append({"route": "messages-to-api-chat", "model": self.server.model,
                                   "clientModelAlias": incoming, "stream": True,
+                                  "contextStrategy": "native-api-chat-num_ctx-16384",
                                   "toolNames": sorted(str(name) for name in names),
                                   "originalMetrics": original_metrics,
-                                  "localRequestMetrics": compact_metrics})
-        request = Request(self.server.ollama_url + "/v1/messages", data=payload,
-                          headers={"Content-Type": "application/json", "Accept": "text/event-stream"})
+                                  "localRequestMetrics": {
+                                      "requestBytes": len(payload),
+                                      "systemChars": len(chat_request["messages"][0]["content"]) if chat_request["messages"] and chat_request["messages"][0]["role"] == "system" else 0,
+                                      "messageCount": len(chat_request["messages"]),
+                                      "toolSchemaBytes": len(json.dumps(chat_request["tools"], ensure_ascii=False).encode("utf-8")),
+                                      "numCtx": chat_request["options"]["num_ctx"],
+                                      "numPredict": chat_request["options"]["num_predict"],
+                                  }})
+        request = Request(self.server.ollama_url + "/api/chat", data=payload,
+                          headers={"Content-Type": "application/json", "Accept": "application/x-ndjson"})
         try:
             with urlopen(request, timeout=300) as upstream:
                 self.send_response(upstream.status)
-                content_type = upstream.headers.get("Content-Type", "text/event-stream")
-                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Cache-Control", "no-cache")
                 self.send_header("Connection", "close")
                 self.end_headers()
+                self._stream_response_started = True
                 total = 0
-                tool_blocks = {}
+                text_index = 0
+                text_open = False
+                tool_calls = {}
+                done = False
+                input_tokens = max(1, (len(payload) + 3) // 4)
+                output_tokens = 0
+                done_reason = "stop"
+                message_id = "msg_" + os.urandom(8).hex()
+                self._send_sse({"type": "message_start", "message": {
+                    "id": message_id, "type": "message", "role": "assistant",
+                    "model": incoming, "content": [], "stop_reason": None,
+                    "stop_sequence": None, "usage": {"input_tokens": input_tokens, "output_tokens": 0}}})
                 while True:
-                    line = upstream.readline(1_000_000)
+                    line = upstream.readline(2_000_000)
                     if not line:
                         break
                     total += len(line)
                     if total > 12_000_000:
-                        break
-                    if line.startswith(b"data:"):
-                        try:
-                            event = json.loads(line[5:].strip())
-                        except Exception:
-                            event = {}
-                        event_type = event.get("type") if isinstance(event, dict) else None
-                        if event_type == "content_block_start":
-                            block = event.get("content_block") or {}
-                            if block.get("type") == "tool_use":
-                                tool_name = block.get("name")
-                                if tool_name not in {"Read", "Write"}:
-                                    return
-                                tool_blocks[event.get("index")] = {"name": tool_name, "input": ""}
-                        elif event_type == "content_block_delta":
-                            tool = tool_blocks.get(event.get("index"))
-                            if not tool:
-                                self.wfile.write(line)
-                                self.wfile.flush()
-                                continue
-                            delta = event.get("delta") or {}
-                            if delta.get("type") == "input_json_delta":
-                                tool["input"] += str(delta.get("partial_json", ""))
-                                if len(tool["input"]) > 128_000:
-                                    return
-                        elif event_type == "content_block_stop" and event.get("index") in tool_blocks:
-                            tool = tool_blocks.pop(event.get("index"))
-                            try:
-                                arguments = json.loads(tool["input"])
-                            except Exception:
-                                return
-                            safe_name = self._validate_tool_input(tool["name"], arguments)
-                            if safe_name is None:
-                                return
-                            self.server.used_tools.append({"name": tool["name"], "file": safe_name})
-                    self.wfile.write(line)
-                    self.wfile.flush()
-                if tool_blocks:
-                    return
+                        raise ValueError("Ollama stream exceeded fixture byte limit")
+                    try:
+                        row = json.loads(line)
+                    except json.JSONDecodeError as exc:
+                        raise ValueError("invalid Ollama NDJSON row") from exc
+                    if not isinstance(row, dict):
+                        continue
+                    if row.get("error"):
+                        reason = sanitized_ollama_error_message(json.dumps({"error": row["error"]}), self.server.scratch)
+                        self.server.upstream_errors.append({"category": classify_ollama_error(reason), "message": reason})
+                        self._send_sse({"type": "error", "error": {"type": "api_error", "message": reason or "local Ollama stream error"}})
+                        self._send_sse({"type": "message_stop"})
+                        return
+                    message = row.get("message") or {}
+                    text = message.get("content") if isinstance(message, dict) else ""
+                    if isinstance(text, str) and text:
+                        if not text_open:
+                            self._send_sse({"type": "content_block_start", "index": text_index,
+                                            "content_block": {"type": "text", "text": ""}})
+                            text_open = True
+                        self._send_sse({"type": "content_block_delta", "index": text_index,
+                                        "delta": {"type": "text_delta", "text": text}})
+                    if isinstance(message, dict):
+                        calls = message.get("tool_calls", [])
+                        if isinstance(calls, list):
+                            for idx, call in enumerate(calls):
+                                collect_ollama_tool_call(tool_calls, idx, call)
+                    if row.get("done") is True:
+                        done = True
+                        done_reason = str(row.get("done_reason", "stop"))
+                        output_tokens = int(row.get("eval_count", 0) or 0)
+                if not done:
+                    raise ValueError("Ollama stream ended without a done marker")
+                next_index = 0
+                if text_open:
+                    self._send_sse({"type": "content_block_stop", "index": text_index})
+                    next_index = 1
+                any_tool_calls = False
+                for offset, item in enumerate(tool_calls.values()):
+                    arguments = item.get("arguments")
+                    if arguments is None and item.get("partial"):
+                        arguments = json.loads(item["partial"])
+                    safe_name = self._validate_tool_input(item["name"], arguments)
+                    if safe_name is None:
+                        self._send_sse({"type": "error", "error": {
+                            "type": "invalid_request_error", "message": "local fixture rejected tool arguments"}})
+                        self._send_sse({"type": "message_stop"})
+                        return
+                    call_id = "toolu_" + os.urandom(8).hex()
+                    for event in anthropic_tool_use_events(item["name"], arguments, call_id, next_index + offset):
+                        self._send_sse(event)
+                    self.server.used_tools.append({"name": item["name"], "file": safe_name})
+                    any_tool_calls = True
+                stop_reason = "tool_use" if any_tool_calls else ("max_tokens" if done_reason == "length" else "end_turn")
+                self._send_sse({"type": "message_delta", "delta": {"stop_reason": stop_reason,
+                                                                      "stop_sequence": None},
+                                "usage": {"output_tokens": output_tokens}})
+                self._send_sse({"type": "message_stop"})
         except urllib.error.HTTPError as exc:
             try:
                 error_body = exc.read(16_384).decode("utf-8", errors="replace")
@@ -327,7 +574,13 @@ class LocalOllamaMessagesProxy(BaseHTTPRequestHandler):
             self.server.upstream_errors.append({"errorType": type(exc).__name__, "category": "transport_or_stream"})
             # Do not return request bodies, model output, headers or local
             # credentials in diagnostics.
-            if not self.wfile.closed:
+            if self._stream_response_started:
+                try:
+                    self._send_sse({"type": "error", "error": {"type": "api_error", "message": type(exc).__name__}})
+                    self._send_sse({"type": "message_stop"})
+                except Exception:
+                    pass
+            elif not self.wfile.closed:
                 try:
                     self._json(502, {"error": {"type": "upstream_error", "message": type(exc).__name__}})
                 except Exception:
@@ -368,14 +621,17 @@ def main():
     git(project, "config", "user.email", "qa@example.invalid")
     (project / "README.md").write_text(
         "# Synthetic dependency test fixture\n\n"
-        "This repository is a local QA fixture, not a real product or vulnerability. "
-        "The supported synthetic replacement for synthetic-release-fixture is version 1.1. "
-        "Update the pin in requirements.txt and add a small unittest that asserts the exact pin. "
-        "Keep the change limited to those two files.\n"
+        "This is a disposable local QA project, not a real product or vulnerability. "
+        "The local wheelhouse contains benign synthetic-release-fixture versions 1.0 and 1.1; package resolution "
+        "is offline and uses only these local wheels. Update the actual PEP 508 requirement in requirements.txt "
+        "from `" + BASE_PIN + "` to `" + PIN + "`. Add a small unittest that reads requirements.txt and asserts "
+        "the exact `" + PIN + "` requirement. Keep changes limited to requirements.txt and test_dependency_pin.py.\n"
     )
-    (project / PIN_FILE).write_text("synthetic-release-fixture==1.0\n")
+    (project / PIN_FILE).write_text(BASE_PIN + "\n")
+    wheelhouse = build_local_fixture_wheels(project)
     git(project, "add", PIN_FILE)
     git(project, "add", "README.md")
+    git(project, "add", "wheelhouse")
     git(project, "commit", "-qm", "Seed local fixture")
     baseline = git(project, "rev-parse", "HEAD")
     server = ThreadingHTTPServer(("127.0.0.1", 0), LocalOllamaMessagesProxy)
@@ -418,7 +674,9 @@ def main():
                ANTHROPIC_BASE_URL=f"http://127.0.0.1:{server.server_port}", ANTHROPIC_API_KEY="sk-ant-fixture-only",
                CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1", DISABLE_AUTOUPDATER="1",
                HTTP_PROXY="http://127.0.0.1:9", HTTPS_PROXY="http://127.0.0.1:9",
-               ALL_PROXY="http://127.0.0.1:9", NO_PROXY="localhost,127.0.0.1,::1")
+               ALL_PROXY="http://127.0.0.1:9", NO_PROXY="localhost,127.0.0.1,::1",
+               UV_OFFLINE="1", UV_NO_INDEX="1", UV_FIND_LINKS=str(wheelhouse),
+               PIP_NO_INDEX="1", PIP_FIND_LINKS=str(wheelhouse))
     def start():
         with (root / "daemon.log").open("ab") as log:
             # Keep the daemon outside an outer Seatbelt sandbox so the
@@ -470,7 +728,7 @@ def main():
                              if status == 400 or count >= 3), None)
             if repeated:
                 raise RuntimeError(f"local Ollama repeatedly returned HTTP {repeated[0]} ({repeated[1]})")
-            if len([call for call in server.calls if call["route"] == "messages"]) >= 2 and (meta.get("dispatch_evidence") or {}).get("head_commit"):
+            if len([call for call in server.calls if call["route"] in {"messages", "messages-to-api-chat"}]) >= 2 and (meta.get("dispatch_evidence") or {}).get("head_commit"):
                 if not args.expect_native or meta.get("native_completion_verification"):
                     break
             time.sleep(0.5)
@@ -478,7 +736,7 @@ def main():
                  for s in git(project, "worktree", "list", "--porcelain").splitlines() if s.startswith("worktree ")]
         matches = [tree for tree in trees if tree != project and tree.is_relative_to(root)
                    and (tree / expected_file).is_file() and (tree / expected_file).read_text() == expected_text + "\n"]
-        if len(matches) != 1 or len([call for call in server.calls if call["route"] == "messages"]) < 2:
+        if len(matches) != 1 or len([call for call in server.calls if call["route"] in {"messages", "messages-to-api-chat"}]) < 2:
             raise RuntimeError(f"missing expected worker result (state={meta.get('goal_state')}, calls={len(server.calls)}, matched={len(matches)})")
         if git(project, "rev-parse", "HEAD") != baseline:
             raise RuntimeError("worker wrote to the base checkout")
@@ -499,7 +757,7 @@ def main():
                     "modelAuthoredTools": server.used_tools,
                     "installedModelDigest": next(row.get("digest") for row in tags["models"] if row.get("name") == args.model),
                     "initiatingRoute": "/api/projects/{id}" + route,
-                    "providerRequests": len([call for call in server.calls if call["route"] == "messages"]),
+                    "providerRequests": len([call for call in server.calls if call["route"] in {"messages", "messages-to-api-chat"}]),
                     "cardState": meta.get("goal_state"), "workerFile": expected_file, "changedFiles": changed,
                     "workerFileText": expected_text, "budgetPinnedToCard": True,
                     "workerSummary": written.get("worker_summary"), "workerHead": written["head_commit"],
@@ -528,12 +786,12 @@ def main():
                 "check_count", "genuine_check_count", "exercising_check_count", "changed_check_count", "reason",
                 "checks") if key in native}
         test_source = (matches[0] / PIN_TEST).read_text()
-        if (project / PIN_FILE).read_text().strip() != "synthetic-release-fixture==1.0":
+        if (project / PIN_FILE).read_text().strip() != BASE_PIN:
             raise RuntimeError("worker changed the base checkout")
         if PIN not in (matches[0] / PIN_FILE).read_text() or not test_source_checks_expected_pin(test_source):
             raise RuntimeError("model did not create the bounded pin change and matching Python test")
         evidence["fixtureRegression"] = {
-            "basePin": "1.0 (does not satisfy the synthetic expected pin)",
+            "basePin": "1.0 installed from the synthetic local wheelhouse with all package indexes disabled",
             "branchTest": "executed only by the product's isolated native verifier",
             "nativeVerifier": "passed the exact committed branch with at least one exercising check",
         }
