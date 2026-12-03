@@ -128,7 +128,7 @@ def upload_csv(base: str, token: str, filename: str, csv_text: str, timeout: int
 
 def fetch_yahoo_chart_quote(symbol: str, timeout: int = 12) -> dict:
     """Single read-only GET to the exact public Yahoo chart endpoint (no retries/evasion)."""
-    url = f"{YAHOO_CHART_BASE}/{symbol}?interval=1d&range=5d"
+    url = f"{YAHOO_CHART_BASE}/{symbol}?interval=1d&range=1d"
     base = {
         "provider": "yahoo_finance_chart",
         "fetchedAtUtc": iso_utc(utc_now()),
@@ -178,11 +178,22 @@ def fetch_yahoo_chart_quote(symbol: str, timeout: int = 12) -> dict:
         return {**base, "httpStatus": http_status, "errorKind": "provider_malformed_response", "error": "chart.result[0].meta missing"}
 
     raw_price = meta.get("regularMarketPrice")
-    raw_prev = meta.get("chartPreviousClose") if meta.get("chartPreviousClose") is not None else meta.get("previousClose")
+    chart_range = meta.get("range")
+    is_single_day_chart = isinstance(chart_range, str) and chart_range.lower() == "1d"
+    raw_prev = None
+    for key in ("regularMarketPreviousClose", "previousClose"):
+        candidate = meta.get(key)
+        if is_finite(candidate):
+            raw_prev = candidate
+            break
+    if raw_prev is None and is_single_day_chart:
+        candidate = meta.get("chartPreviousClose")
+        if is_finite(candidate):
+            raw_prev = candidate
     price = float(raw_price) if is_finite(raw_price) else None
     prev_close = float(raw_prev) if is_finite(raw_prev) else None
-    change = (price - prev_close) if price is not None and prev_close else None
-    change_pct = (change / prev_close * 100.0) if change is not None and prev_close else None
+    change = (price - prev_close) if price is not None and prev_close is not None and prev_close != 0.0 else None
+    change_pct = (change / prev_close * 100.0) if change is not None and prev_close is not None and prev_close != 0.0 else None
     raw_ts = meta.get("regularMarketTime")
     epoch = int(raw_ts) if isinstance(raw_ts, int) and not isinstance(raw_ts, bool) else None
     quoted_at = iso_utc(datetime.fromtimestamp(epoch, tz=timezone.utc)) if epoch is not None else None
@@ -763,9 +774,9 @@ def run_acceptance(
         if len(failures) < 20:
             failures.append(truncate(msg, 240))
 
-    endpoints = [f"{YAHOO_CHART_BASE}/{symbol}?interval=1d&range=5d"]
+    endpoints = [f"{YAHOO_CHART_BASE}/{symbol}?interval=1d&range=1d"]
     if fx_quote:
-        endpoints.append(f"{YAHOO_CHART_BASE}/{fx_quote}=X?interval=1d&range=5d")
+        endpoints.append(f"{YAHOO_CHART_BASE}/{fx_quote}=X?interval=1d&range=1d")
 
     process = None
     use_sandbox = sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").is_file()

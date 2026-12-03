@@ -621,7 +621,8 @@
         "receipt": "agent-stress/finance-equity-fx-reference-20261203.json",
         "sameMinuteNasdaqDifferenceBasisPoints": -0.8684,
         "sameMinuteKrakenCloseDifferenceBasisPoints": 0.2104,
-        "equityPreviousClose": "disagreed in the first candidate"
+        "equityPreviousClose": "disagreed in the first candidate",
+        "correctedPreviousClose": "agent-stress/finance-corrected-close-20261203.json"
       }
     },
     "extensionLifecycle": {
