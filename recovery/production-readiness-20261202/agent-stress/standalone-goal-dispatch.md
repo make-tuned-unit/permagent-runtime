@@ -13,6 +13,8 @@ Both runs used candidate daemon SHA-256 `41de1a4c7f273d14032fd332e1cf5cc2b91acad
 
 The first two CLI commits also contained three machine-generated settings or bridge files. The candidate moved that setup into the private Git administration directory. A fresh board run on daemon `5581a906…` changed exactly `release-check.txt` on the worker branch and kept the original project commit. The owner's goal remained Ready after restart. [Clean patch receipt](claude-board-clean-patch.json)
 
+Candidate daemon `2c35645b…` then performed its own offline check. A watched synthetic advisory triggered the installed CLI, which changed exactly the dependency pin and its regression test. The daemon copied the worker’s exact commit into a disposable Git checkout, launched the fixed Python unittest command in the operating-system sandbox and recorded one exercising check. The comparison failed against the base and passed on the patch. After restart the goal was in Review with the same commit and receipt. A second worker committed an empty test module. The daemon refused verification and the card reopened in Ready with an explanation. Both runs used scripted model responses and kept the project’s original branch intact. [Passing check](guard-native-pass.json) · [Empty-suite refusal](guard-native-empty-suite.json)
+
 Run on macOS with the installed `claude` CLI available to the harness. Provide the candidate launcher (including its local runtime libraries), the corresponding daemon executable for hashing, and a receipt destination. The harness creates a fresh project and profile and removes its scratch at exit.
 
 ```sh

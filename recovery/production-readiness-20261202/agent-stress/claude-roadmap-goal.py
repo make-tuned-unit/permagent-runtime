@@ -73,7 +73,7 @@ class MessagesFixture(BaseHTTPRequestHandler):
         if self.server.flow == "guard":
             steps = [("Read", {"file_path": str(worktree / PIN_FILE)}),
                      ("Write", {"file_path": str(worktree / PIN_FILE), "content": PIN + "\n"}),
-                     ("Write", {"file_path": str(worktree / PIN_TEST), "content": PIN_TEST_CONTENT})]
+                     ("Write", {"file_path": str(worktree / PIN_TEST), "content": self.server.test_source})]
             summary = "Updated the synthetic dependency pin and added its regression test."
         else:
             steps = [("Write", {"file_path": str(worktree / FILE), "content": SENTENCE + "\n"})]
@@ -113,8 +113,11 @@ def main():
     parser.add_argument("--flow", choices=("board", "guard"), default="board")
     parser.add_argument("--confine-worker", action="store_true", help="Apply the loopback-only test sandbox to the worker CLI; the daemon applies its own independent sandbox to project tests.")
     parser.add_argument("--expect-native", choices=("pass", "refusal"), help="Require the daemon to save an attempt-bound native verification result.")
+    parser.add_argument("--empty-check", action="store_true", help="Exercise refusal of a synthetic test module containing no test cases.")
     parser.add_argument("--keep-scratch", action="store_true")
     args = parser.parse_args()
+    if args.empty_check and (args.flow != "guard" or args.expect_native != "refusal"):
+        parser.error("--empty-check requires --flow guard --expect-native refusal")
     cli = Path(shutil.which("claude") or "claude").resolve(strict=True)
     root = Path(tempfile.mkdtemp(prefix="permagent-claude-roadmap-", dir="/private/tmp"))
     profile, project, binaries = root / "profile", root / "project", root / "bin"
@@ -132,6 +135,7 @@ def main():
     baseline = git(project, "rev-parse", "HEAD")
     server = ThreadingHTTPServer(("127.0.0.1", 0), MessagesFixture)
     server.scratch, server.project, server.calls, server.flow = root, project, [], args.flow
+    server.test_source = "import unittest\n" if args.empty_check else PIN_TEST_CONTENT
     threading.Thread(target=server.serve_forever, daemon=True).start()
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -268,18 +272,21 @@ def main():
             evidence["nativeVerification"] = {key: native[key] for key in (
                 "source", "outcome", "expected_head", "observed_head_before", "observed_head_after",
                 "check_count", "genuine_check_count", "exercising_check_count", "changed_check_count", "reason",
-                "checks") if key in native}
+                "checks", "selected_command", "verification_summary", "verification_verdict", "verification_exit_code") if key in native}
         if args.flow == "guard":
             check = (matches[0] / PIN_TEST).read_text()
-            if check != PIN_TEST_CONTENT or (project / PIN_FILE).read_text().strip() != "synthetic-release-fixture==1.0":
+            if check != server.test_source or (project / PIN_FILE).read_text().strip() != "synthetic-release-fixture==1.0":
                 raise RuntimeError("missing isolated regression test or base pin changed")
             import sys
             flags = [sys.executable, "-B", "-c", check + "\nunittest.main()"]
             guard_checks = [subprocess.run(flags, cwd=directory, capture_output=True).returncode
                             for directory in (project, matches[0])]
-            if guard_checks != [1, 0]:
-                raise RuntimeError(f"expected base failure and branch success, got {guard_checks}")
-            evidence["fixtureRegression"] = {"base": "failed", "workerBranch": "passed"}
+            # Python 3.14+ exits 5 for an empty suite; older interpreters exit 0.
+            expected_checks = ([0, 0], [5, 5]) if args.empty_check else ([1, 0],)
+            if guard_checks not in expected_checks:
+                raise RuntimeError(f"expected {expected_checks} for the controlled fixture, got {guard_checks}")
+            evidence["fixtureRegression"] = ({"base": "zero tests", "workerBranch": "zero tests"}
+                                             if args.empty_check else {"base": "failed", "workerBranch": "passed"})
             evidence["independentProductReview"] = "separate release gate"
         daemon["stop"](proc)
         proc = start()
