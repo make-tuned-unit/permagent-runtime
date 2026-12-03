@@ -31,7 +31,11 @@ MAX_PROMPT_CHARS = 8 * 1024
 MAX_UPSTREAM_JSON_BYTES = 24 * 1024 * 1024
 MAX_PNG_BYTES = 16 * 1024 * 1024
 MAX_CANVAS_PIXELS = 2_200_000
-UPSTREAM_TIMEOUT_SECONDS = 108
+# Calendar generations run at 1200x640 or larger. A real Z-Image-Turbo q4
+# acceptance reached step 6 of 9 after ~84s on a 16 GiB Apple Silicon host.
+# Four minutes leaves room for the remaining steps and final PNG encoding while
+# still bounding a stuck local model request. The daemon timeout is longer.
+UPSTREAM_TIMEOUT_SECONDS = 240
 SIPS_TIMEOUT_SECONDS = 15
 PINNED_MFLUXIBLE_VERSION = "0.9.3"
 PINNED_MODEL_NAME = "z-image-turbo"
@@ -55,6 +59,16 @@ class AdapterError(Exception):
     def __init__(self, message: str, status: int = 502):
         super().__init__(message)
         self.status = status
+
+
+def log_generation_result(outcome: str, elapsed_ms: int, error: str | None = None) -> None:
+    """Log generation diagnostics without recording user prompt or image data."""
+    event = {"event": "calendar_mflux_generation", "outcome": outcome,
+             "elapsed_ms": max(0, elapsed_ms)}
+    if error:
+        event["error"] = error[:240]
+    print("Calendar MFlux adapter: " + json.dumps(event, separators=(",", ":")),
+          file=sys.stderr, flush=True)
 
 
 def _parse_loopback_http_url(raw: str) -> tuple[str, int]:
@@ -308,6 +322,9 @@ class AdapterHandler(BaseHTTPRequestHandler):
         if not _generation_lock.acquire(blocking=False):
             self._error(429, "another image generation is in progress")
             return
+        started = time.monotonic()
+        outcome = "failed"
+        failure = None
         try:
             try:
                 length = int(self.headers.get("Content-Length", "-1"))
@@ -335,7 +352,9 @@ class AdapterHandler(BaseHTTPRequestHandler):
                     self._error(400, "prompt must contain 1–8192 characters")
                     return
                 image = generate_calendar_png(prompt, width, height)
+                outcome = "ready"
             except AdapterError as exc:
+                failure = str(exc)
                 self._error(exc.status, str(exc))
                 return
             except (ValueError, json.JSONDecodeError, UnicodeDecodeError):
@@ -343,6 +362,7 @@ class AdapterHandler(BaseHTTPRequestHandler):
                 return
             self._reply(200, "image/png", image)
         finally:
+            log_generation_result(outcome, round((time.monotonic() - started) * 1000), failure)
             _generation_lock.release()
 
 

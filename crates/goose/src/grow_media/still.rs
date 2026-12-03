@@ -17,7 +17,10 @@ use url::Url;
 pub const MFLUX_URL_KEY: &str = "mflux_url";
 const DEFAULT_MFLUX: &str = "http://127.0.0.1:7861";
 const MFLUX_PROBE: Duration = Duration::from_secs(2);
-const MFLUX_CALL: Duration = Duration::from_secs(120);
+// The loopback Calendar adapter bounds its call to mfluxible at 240s. Keep
+// this outer HTTP deadline longer so the adapter can return the timeout and
+// Calendar can take its existing compose fallback with a useful reason.
+const MFLUX_CALL: Duration = Duration::from_secs(270);
 const MAX_MFLUX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_MFLUX_JSON_BYTES: usize = 24 * 1024 * 1024;
 const MAX_MFLUX_BASE64_BYTES: usize = MAX_MFLUX_IMAGE_BYTES.div_ceil(3) * 4;
@@ -561,6 +564,13 @@ mod tests {
     use tempfile::TempDir;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[test]
+    fn daemon_timeout_exceeds_the_adapters_upstream_deadline() {
+        // The adapter's 240s upstream cap must arrive before the daemon's
+        // 270s reqwest timeout, preserving the bounded fallback response.
+        assert_eq!(MFLUX_CALL, Duration::from_secs(270));
+    }
 
     async fn mock_sidecar(server: &MockServer, generate: ResponseTemplate) {
         Mock::given(method("GET"))

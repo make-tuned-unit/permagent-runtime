@@ -11,6 +11,8 @@ mod publisher;
 mod schedule;
 mod still;
 
+use std::time::Instant;
+
 use sqlx::{Pool, Sqlite};
 
 pub use harvest::content_brief;
@@ -649,13 +651,16 @@ async fn run_media_job(pool: &Pool<Sqlite>, project_id: &str, card_id: &str) -> 
             .to_string(),
     };
 
+    let mflux_started = Instant::now();
     let (still_source, still_path) = match try_mflux_still(&spec, &dir).await {
         Ok(path) => ("mflux", path),
         Err(mflux_err) => {
             tracing::info!(
                 target: "permagent::grow_media",
                 card = %card_id,
-                "mflux unavailable ({mflux_err}); composing a branded still"
+                elapsed_ms = mflux_started.elapsed().as_millis() as u64,
+                error = %mflux_err,
+                "mflux unavailable; composing a branded still"
             );
             ("compose", compose_still(&spec, &dir)?)
         }

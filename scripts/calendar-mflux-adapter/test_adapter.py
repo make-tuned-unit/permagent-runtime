@@ -15,6 +15,8 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 import zlib
 import socket
+from io import StringIO
+from contextlib import redirect_stderr
 
 
 HERE = Path(__file__).resolve().parent
@@ -177,6 +179,21 @@ class CalendarMFluxAdapterTests(unittest.TestCase):
             adapter.UPSTREAM_TIMEOUT_SECONDS = old_timeout
         self.assertEqual(status, 504)
         self.assertIn(b"timed out", body)
+
+    def test_default_upstream_deadline_covers_measured_nine_step_window(self):
+        # Real Z-Image-Turbo reached step 6 at ~84s on a 16 GiB host; keep a
+        # bounded four-minute request window without changing model settings.
+        self.assertEqual(adapter.UPSTREAM_TIMEOUT_SECONDS, 240)
+
+    def test_generation_diagnostic_has_timing_and_error_but_never_prompt(self):
+        private_prompt = "synthetic-only prompt marker must not be logged"
+        output = StringIO()
+        with redirect_stderr(output):
+            adapter.log_generation_result("failed", 240001, "upstream request timed out")
+        line = output.getvalue()
+        self.assertIn('"elapsed_ms":240001', line)
+        self.assertIn("upstream request timed out", line)
+        self.assertNotIn(private_prompt, line)
 
     def test_rejects_unapproved_dimensions_before_generation(self):
         status, _headers, body = self.post("/v1/images/generate", {

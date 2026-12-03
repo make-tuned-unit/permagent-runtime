@@ -9,11 +9,13 @@ bridge is running.
 The adapter accepts only the three fixed Calendar canvases (1080×1350,
 1080×1920, and 1200×627), limits prompts and response bytes, permits one
 generation at a time, refuses redirects and non-loopback upstreams, and has a
-108-second upstream timeout. It rounds each requested dimension **up** to a
+240-second upstream response timeout. It rounds each requested dimension **up** to a
 multiple of 16, because MFlux floors nonmultiples down; then macOS `sips`
 center-crops the generated PNG to the exact Calendar dimensions. The decoded
 source canvas is limited to 2.2 megapixels and the final PNG to 16 MiB. Crop
 files live in a mode-0700 temporary directory and are removed after response.
+The daemon allows 270 seconds for the bridge to return, so a bridge timeout can
+reach the existing locally composed fallback before the daemon gives up.
 
 ## Model server
 
@@ -33,15 +35,38 @@ accepted from an HTTP request. This retains an operator's compatible local
 server/model while preventing browser callers from selecting arbitrary GPU
 work.
 
-`z-image-turbo` is the pinned initial model choice. Upstream lists q4 weights at
+`z-image-turbo` is the pinned initial model choice. Its `mfluxible` 0.9.3 model
+spec uses nine denoising steps. A real 1200×640 Calendar canvas acceptance on a
+16 GiB Apple Silicon host reached step 6 after roughly 84 seconds, then the
+Calendar card fell back to a locally composed still under the former 108-second
+bridge deadline; the first harness did not retain the exact failure body. This
+is consistent with a request that outlived the old deadline, but does not prove
+that was the specific failure. Four
+minutes is a bounded request window that leaves time for the remaining steps
+and final encoding without changing the model's steps, guidance, or image
+dimensions. The server itself has no separate image-generation deadline in
+this release; the bridge's upstream HTTP client supplies it. The daemon's
+270-second limit is deliberately longer than that 240-second bridge limit.
+At the observed pace, linear extrapolation from step 6/9 is about 126 seconds
+for nine steps; that is an estimate, not a measured completion. The 240-second
+cap allows substantial startup/encoding variance while remaining finite.
+Calendar queues media work and returns immediately; the UI tracks the card's
+durable `generating`/`ready` state rather than holding a single HTTP request
+open for the full model run. A queued card therefore has no separate UI request
+deadline.
+
+The pinned model choice has q4 weights at
 about 5.9 GB resident and a 33 GB fp32 transformer download, plus a separate
 quantized cache. Do not start provisioning on a machine without enough free
 disk for both copies and adequate unified-memory headroom for 1088×1920
-generation. The current M4/16 GB test host had no cached MFlux model and less
-than 5 GB free scratch, so no model was downloaded or run. Existing Media
-Research also reports Schnell q4 generation at 512×512 but says 1024×1024 was
-not feasible on a 16 GB M4. Neural output quality and large-canvas feasibility
-remain unverified here.
+generation. The original source audit found no cached model and less than 5 GB
+free scratch, so no generation was possible then. A later authorized QA run
+provisioned the publisher-issued q4 revision into private task scratch and
+verified an ordinary 1200×627 Calendar generation. See the neural Calendar
+receipt in `recovery/production-readiness-20261202/social-calendar.md` for the
+result and limits. Existing Media Research also reports Schnell q4 generation
+at 512×512 but says 1024×1024 was not feasible on a 16 GB M4. Other Calendar
+canvases (1080×1350 and 1080×1920) remain unverified.
 
 An explicit installation step, when the model server is appropriate for the
 machine, is:
@@ -127,6 +152,19 @@ an ordinary candidate `social_post` card through the bridge and production
 media readback, while its loopback upstream fixture mimics mfluxible's
 `/health` and `/v1/images/generations` contract. This checks API compatibility,
 not an actual neural model run.
+
+For the explicitly authorized offline neural acceptance only, use
+`recovery/production-readiness-20261202/agent-stress/calendar-mflux-neural-e2e.py`.
+It checks the pinned `weights.json` revision, the local transformer index marker,
+and installed package versions before it starts the model server. It requires
+`--authorize-inference`, enforces host-memory/disk thresholds, disables model
+downloads, and runs the model server, bridge, and isolated candidate daemon in
+separate loopback-only sandboxes where Metal permits. The ordinary text/LinkedIn
+card is read back before and after a daemon restart; the PNG bytes must match.
+Failed runs include a prompt-free structured adapter outcome with elapsed
+milliseconds and the bounded error text. This harness is for controlled
+acceptance, not an app installation step. Do not start it until the model owner
+has released the inference slot and the candidate daemon SHA is confirmed.
 
 ## Upstream references
 
