@@ -190,23 +190,30 @@ class PinTest(unittest.TestCase):
             proxy.shutdown(); proxy.server_close(); fake.shutdown(); fake.server_close()
             temp.cleanup()
 
-    def test_exhausted_read_budget_sends_no_tools_and_rejects_an_unsolicited_call(self):
-        previous = [{"name": "Read", "file": "README.md"} for _ in range(3)]
-        response, proxy, fake, temp = self._proxy_round_trip(False, previous=previous)
-        try:
-            self.assertTrue(proxy.calls[-1]["repeatedReadBudgetEnded"])
-            self.assertEqual(fake.requests[-1]["tools"], [])
-            self.assertEqual(proxy.used_tools, previous)
-            self.assertEqual(proxy.provider_responses[-1]["forwardedAnthropicToolCallCount"], 0)
-        finally:
-            response.connection.close()
-            proxy.shutdown()
-            proxy.server_close()
-            fake.shutdown()
-            fake.server_close()
-            temp.cleanup()
+    def test_exhausted_budgets_send_no_tools_and_reject_an_unsolicited_call(self):
+        for flag, previous in (
+            ("repeatedReadBudgetEnded", [{"name": "Read", "file": "README.md"} for _ in range(3)]),
+            ("twoWriteBudgetEnded", [{"name": "Write", "file": name} for name in MODULE.WORKER_FILES["Write"]]),
+        ):
+            with self.subTest(flag=flag):
+                response, proxy, fake, temp = self._proxy_round_trip(
+                    False, previous=previous, two_write_budget=flag == "twoWriteBudgetEnded"
+                )
+                try:
+                    self.assertTrue(proxy.calls[-1][flag])
+                    self.assertEqual(fake.requests[-1]["tools"], [])
+                    self.assertEqual(proxy.used_tools, previous)
+                    self.assertEqual(proxy.provider_responses[-1]["forwardedAnthropicToolCallCount"], 0)
+                    self.assertNotIn("finalTextSha256", proxy.provider_responses[-1])
+                finally:
+                    response.connection.close()
+                    proxy.shutdown()
+                    proxy.server_close()
+                    fake.shutdown()
+                    fake.server_close()
+                    temp.cleanup()
 
-    def _proxy_round_trip(self, unsafe_path, no_partial_content=False, previous=()):
+    def _proxy_round_trip(self, unsafe_path, no_partial_content=False, previous=(), two_write_budget=False):
         temp = tempfile.TemporaryDirectory(prefix="guard-chat-translation-")
         root = Path(temp.name)
         project = root / "project"
@@ -228,6 +235,9 @@ class PinTest(unittest.TestCase):
         proxy.scratch, proxy.project = root, project
         proxy.calls, proxy.used_tools, proxy.upstream_errors, proxy.provider_responses = [], [], [], []
         proxy.model = MODULE.QWEN_MODEL
+        proxy.two_write_budget = two_write_budget
+        proxy.budget_lock = threading.Lock()
+        proxy.spent_writes = {call["file"] for call in previous if call["name"] == "Write"}
         proxy.ollama_url = f"http://127.0.0.1:{fake.server_port}"
         proxy.used_tools = list(previous)
         threading.Thread(target=proxy.serve_forever, daemon=True).start()

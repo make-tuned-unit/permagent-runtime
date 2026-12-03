@@ -497,13 +497,16 @@ class LocalOllamaMessagesProxy(BaseHTTPRequestHandler):
             recent = self.server.used_tools[-3:]
             repeated_read = (len(recent) == 3 and recent[0]["name"] == "Read"
                              and recent[0] == recent[1] == recent[2])
-            if repeated_read:
+            with self.server.budget_lock:
+                write_budget_closed = self.server.two_write_budget and self.server.spent_writes == set(WORKER_FILES["Write"])
+            if write_budget_closed or repeated_read:
                 # The CLI asked for the same unchanged file three times. Close
                 # the file-tool budget and let the model report its own status.
                 chat_request["tools"] = []
                 chat_request["messages"].append({"role": "user", "content":
-                    "The local file-tool budget ended after repeated reads of the same file. "
-                    "Summarize the actual edits and anything incomplete in a final message. "
+                    ("The predeclared local budget of one write per permitted file is spent. "
+                     if write_budget_closed else "The local file-tool budget ended after repeated reads of the same file. ")
+                    + "Summarize the actual edits and anything incomplete in a final message. "
                     "The host independently checks the result after this turn."})
         except (TypeError, ValueError) as exc:
             # Translation failures come from this adapter's fixed validation
@@ -521,6 +524,7 @@ class LocalOllamaMessagesProxy(BaseHTTPRequestHandler):
                                   "toolNames": sorted(str(name) for name in names),
                                   "clientToolNames": sorted(client_tools),
                                   "repeatedReadBudgetEnded": repeated_read,
+                                  "twoWriteBudgetEnded": write_budget_closed,
                                   "originalMetrics": original_metrics,
                                   "localRequestMetrics": {
                                       "requestBytes": len(payload),
@@ -547,6 +551,7 @@ class LocalOllamaMessagesProxy(BaseHTTPRequestHandler):
             "adapterRejections": [],
         }
         self.server.provider_responses.append(response_summary)
+        budget_final_text = []
         request = Request(self.server.ollama_url + "/api/chat", data=payload,
                           headers={"Content-Type": "application/json", "Accept": "application/x-ndjson"})
         try:
@@ -598,6 +603,8 @@ class LocalOllamaMessagesProxy(BaseHTTPRequestHandler):
                     text = message.get("content") if isinstance(message, dict) else ""
                     if isinstance(text, str) and text:
                         response_summary["responseTextBytes"] += len(text.encode("utf-8"))
+                        if write_budget_closed:
+                            budget_final_text.append(text)
                         if not text_open:
                             self._send_sse({"type": "content_block_start", "index": text_index,
                                             "content_block": {"type": "text", "text": ""}})
@@ -635,7 +642,14 @@ class LocalOllamaMessagesProxy(BaseHTTPRequestHandler):
                     if arguments is None and item.get("partial"):
                         arguments = json.loads(item["partial"])
                     safe_name = (self._validate_tool_input(item["name"], arguments)
-                                 if not repeated_read and item["name"] in names else None)
+                                 if not (repeated_read or write_budget_closed) and item["name"] in names else None)
+                    if self.server.two_write_budget and item["name"] == "Write" and safe_name:
+                        # Reserve the one write even if concurrent provider responses arrive.
+                        with self.server.budget_lock:
+                            if safe_name in self.server.spent_writes:
+                                safe_name = None
+                            else:
+                                self.server.spent_writes.add(safe_name)
                     if safe_name is None:
                         response_summary["anthropicErrorForwarded"] = True
                         response_summary["adapterRejections"].append({
@@ -655,6 +669,10 @@ class LocalOllamaMessagesProxy(BaseHTTPRequestHandler):
                     any_tool_calls = True
                 stop_reason = "tool_use" if any_tool_calls else ("max_tokens" if done_reason == "length" else "end_turn")
                 response_summary["anthropicStopReason"] = stop_reason
+                if write_budget_closed and stop_reason == "end_turn" and budget_final_text:
+                    response_summary["finalTextSha256"] = hashlib.sha256(
+                        "".join(budget_final_text).strip().encode()
+                    ).hexdigest()
                 self._send_sse({"type": "message_delta", "delta": {"stop_reason": stop_reason,
                                                                       "stop_sequence": None},
                                 "usage": {"output_tokens": output_tokens}})
@@ -708,9 +726,13 @@ def main():
     parser.add_argument("--keep-scratch", action="store_true")
     parser.add_argument("--owner-scope", action="store_true",
                         help="Pause the isolated project to declare its paths and offline test before dispatch.")
+    parser.add_argument("--two-write-budget", action="store_true",
+                        help="Limit the QA worker to one write per declared file, then request its own final text.")
     parser.add_argument("--ollama-url", default=OLLAMA)
     parser.add_argument("--model", choices=ALLOWED_MODELS, default=MODEL)
     args = parser.parse_args()
+    if args.two_write_budget and not args.owner_scope:
+        parser.error("--two-write-budget requires --owner-scope")
     ollama_url = urlsplit(args.ollama_url)
     if (ollama_url.scheme, ollama_url.hostname, ollama_url.port, ollama_url.path) != ("http", "127.0.0.1", 11434, ""):
         raise SystemExit("only the fixed local Ollama endpoint http://127.0.0.1:11434 is allowed")
@@ -787,6 +809,8 @@ def main():
     server = ThreadingHTTPServer(("127.0.0.1", 0), LocalOllamaMessagesProxy)
     server.scratch, server.project, server.calls = root, project, []
     server.ollama_url, server.model = OLLAMA, args.model
+    server.two_write_budget = args.two_write_budget
+    server.budget_lock, server.spent_writes = threading.Lock(), set()
     server.used_tools, server.upstream_errors, server.provider_responses = [], [], []
     threading.Thread(target=server.serve_forever, daemon=True).start()
     with socket.socket() as sock:
@@ -828,7 +852,9 @@ def main():
                                     "a real unittest invoking the documented fixture API. Read the "
                                     "existing test_fixture_wheelhouse.py for its exact signature. Use only the "
                                     "declared Read and Write tools. After both file writes, return a "
-                                    "brief text summary. The host commits and independently runs tests.")
+                                    "brief text summary. The host commits and independently runs tests."
+                                    + (" The fixture offers one Write per permitted file. When both are spent, "
+                                       "the next turn is for your own final status only." if args.two_write_budget else ""))
                       + "\n")
     worker.chmod(0o700)
     env = dict(HOME=str(root), PERMAGENT_PATH_ROOT=str(profile), PERMAGENT_DISABLE_KEYRING="1", TMPDIR=str(root), PATH=safe_path,
@@ -893,6 +919,10 @@ def main():
         card_path = path + "/cards/" + card["id"]
         if args.owner_scope:
             scope_evidence = declare_owner_scope(api, path, card_path, server.calls)
+            scope_evidence["qaWorkerWriteBudget"] = (
+                {"maxWritesPerPath": 1, "paths": list(WORKER_FILES["Write"]), "configuredBeforeWorker": True}
+                if args.two_write_budget else None
+            )
         deadline = time.monotonic() + 600
         while time.monotonic() < deadline:
             card = api(card_path)
@@ -955,6 +985,13 @@ def main():
                     "publications": 0}
         if scope_evidence:
             evidence["predispatchOwnerScope"] = scope_evidence
+        if args.two_write_budget:
+            final_digest = hashlib.sha256((written.get("worker_summary") or "").strip().encode()).hexdigest()
+            if not written.get("worker_summary") or not any(
+                summary.get("finalTextSha256") == final_digest for summary in server.provider_responses
+            ):
+                raise RuntimeError("persisted worker summary did not match the local model's final text")
+            evidence["modelFinalTextMatchesWorkerSummary"] = True
         native = meta.get("native_completion_verification")
         if args.expect_native:
             if not native or native.get("expected_head") != written["head_commit"] or not native.get("attempt_id"):
