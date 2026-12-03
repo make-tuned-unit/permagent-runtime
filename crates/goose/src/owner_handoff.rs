@@ -589,6 +589,7 @@ async fn bind_goal_in_session(
         brief,
         triage_id,
         &serde_json::Value::Object(meta),
+        "user",
     )
     .await
     .map_err(internal)?;

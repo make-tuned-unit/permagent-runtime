@@ -1163,6 +1163,105 @@ pub async fn park_goal_with_meta(
         .map(|_| ())
 }
 
+/// End a runaway worker attempt and surface the owner decision together. There
+/// is no completed candidate at this point; the dirty worktree stays in place.
+pub(crate) async fn park_runaway_worker(
+    pool: &Pool<Sqlite>,
+    card_id: &str,
+    project_id: &str,
+    session: &str,
+    signal: &str,
+    evidence: &str,
+) -> Result<Option<String>, String> {
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| e.to_string())?;
+    let current = sqlx::query(
+        "SELECT json_extract(c.metadata_json,'$.dispatch_claim_id') AS claim
+        FROM cards c JOIN board_columns bc ON bc.id=c.column_id
+        WHERE c.id=? AND c.project_id=? AND c.archived_at IS NULL AND bc.state_binding='in_progress'
+        AND json_extract(c.metadata_json,'$.worker_session_id')=?",
+    )
+    .bind(card_id)
+    .bind(project_id)
+    .bind(session)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some(current) = current else {
+        return Ok(None);
+    };
+    let claim: Option<String> = current.try_get("claim").map_err(|e| e.to_string())?;
+    let reason = format!("runaway-loop guard: {signal}");
+    let closed = sqlx::query(
+        "UPDATE goal_attempts SET execution_state='failed',terminal_reason=?,
+        ended_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+        WHERE goal_id=? AND worker_session_id=? AND claim_id=? AND execution_state='started'",
+    )
+    .bind(&reason)
+    .bind(card_id)
+    .bind(session)
+    .bind(&claim)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?
+    .rows_affected();
+    if closed == 0 {
+        // Older in-progress goals without a native journal still use the
+        // card's worker-session fence. A known goal cannot use that fallback.
+        let journaled: i64 = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM goal_attempts WHERE goal_id=?
+            UNION ALL SELECT 1 FROM goal_execution_bindings WHERE goal_id=? AND authority='native')")
+            .bind(card_id).bind(card_id).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
+        if journaled != 0 {
+            return Ok(None);
+        }
+    }
+    let existing: Option<String> = sqlx::query_scalar("SELECT id FROM decisions WHERE goal_id=? AND kind='unblock' AND status='open' ORDER BY created_at DESC LIMIT 1")
+        .bind(card_id).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
+    let (id, created) = if let Some(id) = existing {
+        (id, None)
+    } else {
+        let payload = serde_json::to_value(decisions::UnblockPayload {
+            reason: decisions::UnblockReason::Stuck,
+            cause: Some(decisions::UnblockCause::RunawayLoop),
+            ..Default::default()
+        })
+        .map_err(|e| e.to_string())?;
+        let (id, tier) = decisions::create_validated_decision_tx(&mut tx, decisions::NewDecision {
+            kind: "unblock".into(), goal_id: Some(card_id.into()), project_id: Some(project_id.into()),
+            headline: Some("Goal looks stuck in a loop and needs your direction".into()),
+            detail: Some(format!("The runaway-loop guard stopped this goal's worker: {signal}.\n\nRecent actions:\n{evidence}\n\nKeep going with a fresh attempt, give direction, or stop and keep the changes made so far.")),
+            payload, ..Default::default()
+        }).await?;
+        (id, Some(tier))
+    };
+    let (_, actor) = park_goal_with_meta_filtered_tx(
+        &mut tx,
+        card_id,
+        decisions::ACTOR_SYSTEM,
+        &reason,
+        &[],
+        None,
+        None,
+    )
+    .await
+    .map_err(String::from)?
+    .ok_or_else(|| "Goal stopped during runaway escalation".to_string())?;
+    tx.commit().await.map_err(|e| e.to_string())?;
+    if let Some(tier) = created {
+        crate::events::emit(crate::events::decision_created(&id, "unblock", tier));
+    }
+    crate::events::emit(crate::events::goal_state_changed(
+        card_id,
+        Some(project_id),
+        None,
+        "failed",
+        &actor,
+    ));
+    Ok(Some(id))
+}
+
 pub(crate) async fn park_goal_for_attempt(
     pool: &Pool<Sqlite>,
     card_id: &str,
@@ -3466,6 +3565,55 @@ pub async fn insert_roadmap_goal(
     input: NewRoadmapGoal,
     actor: &str,
 ) -> Result<crate::cards::Card, GuardError> {
+    insert_roadmap_goal_with_origin(pool, project_id, input, actor, None).await
+}
+
+/// Issued only by the owner's validated passive advisory import. Neither a
+/// security tag on an ordinary card nor recovery of an old goal calls this
+/// creation boundary.
+pub async fn insert_passive_advisory_goal(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+    finding: &crate::security_autopatch::FindingInput,
+    settings: &crate::security_autopatch::Settings,
+    validated_root: &std::path::Path,
+) -> Result<crate::cards::Card, GuardError> {
+    use crate::security_autopatch as sa;
+    let input = NewRoadmapGoal {
+        title: sa::goal_title(finding),
+        description: Some(sa::passive_advisory_task_description(finding, settings)),
+        acceptance_criteria: sa::acceptance_criteria(),
+        tags: vec![sa::GOAL_TAG.to_owned()],
+        depends_on: vec![],
+    };
+    let origin = PassiveAdvisoryOrigin {
+        finding,
+        settings,
+        validated_root,
+    };
+    insert_roadmap_goal_with_origin(
+        pool,
+        project_id,
+        input,
+        decisions::ACTOR_SYSTEM,
+        Some(origin),
+    )
+    .await
+}
+
+struct PassiveAdvisoryOrigin<'a> {
+    finding: &'a crate::security_autopatch::FindingInput,
+    settings: &'a crate::security_autopatch::Settings,
+    validated_root: &'a std::path::Path,
+}
+
+async fn insert_roadmap_goal_with_origin(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+    input: NewRoadmapGoal,
+    actor: &str,
+    origin: Option<PassiveAdvisoryOrigin<'_>>,
+) -> Result<crate::cards::Card, GuardError> {
     let title = input.title.trim().to_string();
     if title.is_empty() {
         return Err(GuardError::Invalid("Goal title must not be empty".into()));
@@ -3497,20 +3645,73 @@ pub async fn insert_roadmap_goal(
         );
     }
 
-    let card = crate::cards::create_card(
-        pool,
-        crate::cards::CreateCard {
-            project_id: project_id.to_string(),
-            title,
-            description: input.description.clone(),
-            card_type: Some("goal".to_string()),
-            column_id: Some(triage_col.id.clone()),
-            created_by: Some("user".to_string()),
-            metadata_json: Some(serde_json::Value::Object(meta)),
-        },
+    // The cards schema uses "henry" for service authors. The system audit
+    // and original contract identify the passive source without attributing
+    // a report-authored task to the human who selected the report.
+    let passive = origin.is_some();
+    if passive {
+        meta.insert(
+            "created_by_agent".into(),
+            serde_json::json!(crate::security_autopatch::AGENT_ID),
+        );
+    }
+    let card_author = if passive { "henry" } else { "user" };
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(db_err)?;
+    let description = input.description.as_deref().unwrap_or("");
+    let card_id = crate::cards::create_goal_card_in_tx(
+        &mut tx,
+        project_id,
+        &title,
+        description,
+        &triage_col.id,
+        &serde_json::Value::Object(meta),
+        card_author,
     )
     .await
     .map_err(GuardError::Db)?;
+    if let Some(origin) = origin {
+        use crate::security_autopatch as sa;
+        let (root, policy): (Option<String>, String) = sqlx::query_as(
+            "SELECT root_path,COALESCE(NULLIF(metadata_json,''),'{}') FROM projects WHERE id=?",
+        )
+        .bind(project_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        let current_root = root.as_deref().and_then(|r| std::fs::canonicalize(r).ok());
+        let meta: serde_json::Value =
+            serde_json::from_str(&policy).map_err(|e| GuardError::Db(e.to_string()))?;
+        let current_settings = sa::Settings::from_project_meta(&meta);
+        let ledger = sa::ledger_entry(&meta, &sa::short_id(origin.finding));
+        if current_root.as_deref() != Some(origin.validated_root)
+            || current_settings != *origin.settings
+            || sa::decide_trigger(&current_settings, origin.finding, ledger.as_ref()).is_err()
+        {
+            return Err(GuardError::Denied(
+                "Project root or passive advisory authorization changed before goal creation"
+                    .into(),
+            ));
+        }
+        let contract = serde_json::json!({
+            "task_id": card_id,
+            "source": "owner_selected_passive_advisory",
+            "finding_id": origin.finding.id,
+            "manifest": origin.finding.location,
+            "text": description,
+            "acceptance_criteria": input.acceptance_criteria,
+        });
+        crate::goal_attempts::insert_original_binding_tx(
+            &mut tx,
+            &card_id,
+            project_id,
+            Some(&card_id),
+            None,
+            Some(&contract),
+            None,
+        )
+        .await
+        .map_err(|e| GuardError::Db(e.to_string()))?;
+    }
 
     // Audit the insert (tier-0 system record), attributed to whoever asked.
     //
@@ -3522,11 +3723,10 @@ pub async fn insert_roadmap_goal(
     // with nothing at the call site to notice. That is the same defect as the
     // `answer_decisions` finding, which relayed a model's verdict as the user.
     // The actor is the caller's fact to state, never this function's to assume.
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(db_err)?;
     decisions::append_audit_tx(
         &mut tx,
         "none",
-        Some(&card.id),
+        Some(&card_id),
         actor,
         0,
         "roadmap:insert",
@@ -3535,6 +3735,18 @@ pub async fn insert_roadmap_goal(
     .await
     .map_err(GuardError::Db)?;
     tx.commit().await.map_err(db_err)?;
+
+    let card = crate::cards::get_card(pool, &card_id)
+        .await
+        .map_err(GuardError::Db)?
+        .ok_or_else(|| GuardError::NotFound("inserted goal vanished".into()))?;
+    crate::cards::announce_created_card(
+        pool,
+        &card,
+        if passive { actor } else { &card.created_by },
+    )
+    .await
+    .map_err(GuardError::Db)?;
 
     // Dependency-satisfied inserts become Ready immediately.
     let mut satisfied = true;
@@ -3556,7 +3768,7 @@ pub async fn insert_roadmap_goal(
     if satisfied {
         advance_goal_checked(
             pool,
-            &card.id,
+            &card_id,
             GoalAction::Ready,
             decisions::ACTOR_SYSTEM,
             None,
@@ -3565,7 +3777,7 @@ pub async fn insert_roadmap_goal(
         .await?;
     }
 
-    crate::cards::get_card(pool, &card.id)
+    crate::cards::get_card(pool, &card_id)
         .await
         .map_err(GuardError::Db)?
         .ok_or_else(|| GuardError::NotFound("inserted goal vanished".to_string()))
@@ -6844,6 +7056,146 @@ mod tests {
         .await
         .unwrap_err();
         assert!(matches!(err, GuardError::Invalid(_)));
+    }
+
+    #[tokio::test]
+    async fn passive_advisory_freezes_task_and_git_anchor_before_a_native_claim() {
+        use crate::security_autopatch as sa;
+        let pool = test_pool().await;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args([
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=fixture@example.com",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8(output.stdout).unwrap().trim().to_string()
+        };
+        git(&["init", "-b", "main"]);
+        git(&["commit", "--allow-empty", "-m", "original project"]);
+        let anchor = git(&["rev-parse", "HEAD"]);
+        sqlx::query("UPDATE projects SET root_path=? WHERE id=?")
+            .bind(root.to_str().unwrap())
+            .bind(PERSONAL_PROJECT_ID)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let finding = sa::FindingInput {
+            id: "fixture-pin".into(),
+            source: Some("local-sarif:fixture".into()),
+            severity: "high".into(),
+            location: Some("requirements.txt".into()),
+            ..Default::default()
+        };
+        let settings = sa::Settings::default();
+        let card =
+            insert_passive_advisory_goal(&pool, PERSONAL_PROJECT_ID, &finding, &settings, &root)
+                .await
+                .unwrap();
+        assert_eq!(state_of(&pool, &card.id).await, "ready");
+        assert_eq!(card.created_by, "henry");
+        assert_eq!(card.metadata_json["created_by_agent"], sa::AGENT_ID);
+        let (task, coordinator, contract, digest, initial): (String, Option<String>, String, String, String) =
+            sqlx::query_as("SELECT task_id,coordinator_session_id,contract_json,contract_sha256,initial_git_head FROM goal_execution_bindings WHERE goal_id=? AND authority='native'")
+                .bind(&card.id).fetch_one(&pool).await.unwrap();
+        use sha2::{Digest, Sha256};
+        assert_eq!(digest, hex::encode(Sha256::digest(contract.as_bytes())));
+        let contract: serde_json::Value = serde_json::from_str(&contract).unwrap();
+        assert_eq!(task, card.id);
+        assert!(coordinator.is_none());
+        assert_eq!(contract["task_id"], task);
+        assert_eq!(contract["text"], card.description);
+        assert_eq!(contract["finding_id"], finding.id);
+        assert_eq!(contract["manifest"], "requirements.txt");
+        assert_eq!(
+            crate::goal_attempts::passive_advisory_task(&pool, &card.id)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(card.id.as_str())
+        );
+        assert_eq!(
+            contract["acceptance_criteria"],
+            serde_json::json!(sa::acceptance_criteria())
+        );
+        assert_eq!(initial, anchor);
+
+        // A stale projection and a legitimate newer trunk do not rewrite the
+        // frozen contract or let a caller nominate the dispatch baseline.
+        sqlx::query("UPDATE cards SET description='edited later',metadata_json=json_set(metadata_json,'$.baseline_commit','bogus') WHERE id=?")
+            .bind(&card.id).execute(&pool).await.unwrap();
+        git(&["commit", "--allow-empty", "-m", "legitimate later trunk"]);
+        let current = git(&["rev-parse", "HEAD"]);
+        let mut claim = crate::goal_attempts::ClaimInput {
+            claim_id: "fixture-claim".into(),
+            lifecycle_id: "fixture-life".into(),
+            worker_key: "fixture-worker".into(),
+            execution_root: Some(root.display().to_string()),
+            input_head: Some(anchor),
+        };
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        assert!(
+            crate::goal_attempts::claim_tx(&mut tx, &card.id, PERSONAL_PROJECT_ID, &claim)
+                .await
+                .is_err()
+        );
+        tx.rollback().await.unwrap();
+        claim.input_head = Some(current.clone());
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        crate::goal_attempts::claim_tx(&mut tx, &card.id, PERSONAL_PROJECT_ID, &claim)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let (frozen_text, input_head): (String, String) = sqlx::query_as("SELECT json_extract(b.contract_json,'$.text'),a.input_head FROM goal_execution_bindings b JOIN goal_attempts a ON a.goal_id=b.goal_id WHERE b.goal_id=? AND a.baseline_authority='native'")
+            .bind(&card.id).fetch_one(&pool).await.unwrap();
+        assert_eq!(frozen_text, card.description);
+        assert_eq!(input_head, current);
+
+        // A mismatched validated root or revoked policy rolls back the card itself.
+        let wrong_root = tempfile::tempdir().unwrap();
+        assert!(insert_passive_advisory_goal(
+            &pool,
+            PERSONAL_PROJECT_ID,
+            &finding,
+            &settings,
+            wrong_root.path()
+        )
+        .await
+        .is_err());
+        sqlx::query("UPDATE projects SET metadata_json=json_set(metadata_json,'$.security_autopatch.enabled',json('false')) WHERE id=?")
+            .bind(PERSONAL_PROJECT_ID).execute(&pool).await.unwrap();
+        assert!(insert_passive_advisory_goal(
+            &pool,
+            PERSONAL_PROJECT_ID,
+            &finding,
+            &settings,
+            &root
+        )
+        .await
+        .is_err());
+        let count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM cards WHERE title=? AND project_id=?")
+                .bind(&card.title)
+                .bind(PERSONAL_PROJECT_ID)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(count, 1);
     }
 
     /// The audit row must name whoever actually asked, not a baked-in default.

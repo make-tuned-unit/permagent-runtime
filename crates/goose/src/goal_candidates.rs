@@ -73,6 +73,13 @@ pub(crate) async fn apply_schema(pool: &Pool<Sqlite>) -> Result<()> {
         provenance_state TEXT NOT NULL CHECK(provenance_state IN ('verified','unverifiable','no_git')),
         reason TEXT, observed_at TEXT NOT NULL DEFAULT(strftime('%Y-%m-%dT%H:%M:%fZ','now')))")
         .execute(&mut *tx).await?;
+    // The native verify process writes at most one receipt per terminal
+    // attempt. Older cards contain projections only and acquire no attestation
+    // during migration.
+    sqlx::query("CREATE TABLE IF NOT EXISTS goal_native_completion_receipts (
+        attempt_id TEXT PRIMARY KEY REFERENCES goal_attempts(attempt_id),
+        candidate_head TEXT NOT NULL, receipt_json TEXT NOT NULL)")
+        .execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(())
 }

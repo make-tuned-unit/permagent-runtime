@@ -111,8 +111,34 @@ pub(crate) async fn bind_new_goal_tx(
             bail!("Original contract differs from native task origin");
         }
     }
+    let session_root = source
+        .as_ref()
+        .and_then(|r| r.try_get::<String, _>("working_dir").ok());
+    insert_original_binding_tx(
+        tx,
+        goal_id,
+        project_id,
+        native_task.as_deref(),
+        coordinator,
+        native_contract,
+        session_root.as_deref(),
+    )
+    .await
+}
+
+/// Both callers own the transaction that created the goal. A session supplies
+/// its recorded task origin; a passive advisory supplies the system's bounded
+/// original task and uses its new goal ID as the standalone worker budget.
+pub(crate) async fn insert_original_binding_tx(
+    tx: &mut Transaction<'_, Sqlite>,
+    goal_id: &str,
+    project_id: &str,
+    native_task: Option<&str>,
+    coordinator: Option<&str>,
+    native_contract: Option<&serde_json::Value>,
+    session_root: Option<&str>,
+) -> Result<()> {
     let known = native_task.is_some()
-        && coordinator.is_some()
         && native_contract
             .and_then(|v| v.get("text"))
             .and_then(|v| v.as_str())
@@ -130,11 +156,7 @@ pub(crate) async fn bind_new_goal_tx(
             .fetch_optional(&mut **tx)
             .await?
             .flatten();
-    let selected_root = project_root.or_else(|| {
-        source
-            .as_ref()
-            .and_then(|r| r.try_get::<String, _>("working_dir").ok())
-    });
+    let selected_root = project_root.or_else(|| session_root.map(str::to_owned));
     let root = selected_root
         .as_ref()
         .and_then(|r| std::fs::canonicalize(r).ok())
@@ -163,6 +185,44 @@ pub(crate) async fn bind_new_goal_tx(
         .bind(goal_id).bind(project_id).bind(native_task).bind(coordinator).bind(exact).bind(digest)
         .bind(if known { "native" } else { "unverified" }).bind(root).bind(head).bind(root_status).execute(&mut **tx).await?;
     Ok(())
+}
+
+/// Only the passive-import creation transaction issues this standalone task.
+pub async fn passive_advisory_task(
+    pool: &Pool<Sqlite>,
+    goal: &str,
+) -> Result<Option<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT task_id FROM goal_execution_bindings WHERE goal_id=? AND task_id=goal_id
+         AND authority='native' AND json_extract(contract_json,'$.source')='owner_selected_passive_advisory'",
+    ).bind(goal).fetch_optional(pool).await?)
+}
+
+/// The attempt owns its worktree. An ended attempt cannot reuse this client.
+pub(crate) async fn passive_file_scope(
+    pool: &Pool<Sqlite>,
+    session: &str,
+) -> Result<Option<(std::path::PathBuf, String)>> {
+    let row = sqlx::query(
+        "SELECT a.worktree_path, a.execution_state, a.execution_kind,
+            json_extract(b.contract_json,'$.manifest') AS manifest
+        FROM goal_attempts a JOIN goal_execution_bindings b ON b.goal_id=a.goal_id
+        WHERE a.worker_session_id=? AND b.authority='native' AND b.task_id=b.goal_id
+          AND json_extract(b.contract_json,'$.source')='owner_selected_passive_advisory'",
+    )
+    .bind(session)
+    .fetch_optional(pool)
+    .await?;
+    let Some(row) = row else { return Ok(None) };
+    if row.try_get::<String, _>("execution_state")? != "started"
+        || row.try_get::<String, _>("execution_kind")? != "internal"
+    {
+        bail!("This passive advisory attempt is not a running native worker");
+    }
+    Ok(Some((
+        row.try_get::<String, _>("worktree_path")?.into(),
+        row.try_get("manifest")?,
+    )))
 }
 
 pub(crate) async fn claim_tx(

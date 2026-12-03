@@ -1285,6 +1285,13 @@ fn block_message(signal: Signal, name: &str, action: LoopAction) -> String {
              work so far is preserved. Do not repeat it — take a genuinely different approach, \
              or stop and explain what is blocking you."
         ),
+        (Signal::RepeatedCall, LoopAction::Nudge(_)) if matches!(bare, "edit" | "write") => {
+            format!(
+            "BLOCKED by the runaway-loop guard: you already called `{bare}` with these arguments. \
+             Read its previous result. If it applied your last requested edit, finish with a short \
+             text response. If it failed, explain what remains or take a different action."
+        )
+        }
         _ => format!(
             "BLOCKED by the runaway-loop guard: `{bare}` with these exact arguments just ran and \
              produced the same result. Repeating it will not make progress — try different \
@@ -2151,6 +2158,23 @@ mod tests {
     }
 
     // ── Classifiers ──
+
+    #[test]
+    fn repeated_edit_nudge_allows_a_final_text_response() {
+        let msg = block_message(
+            Signal::RepeatedCall,
+            "developer__write",
+            LoopAction::Nudge(Signal::RepeatedCall),
+        );
+        assert!(msg.contains("previous result") && msg.contains("text response"));
+        assert!(msg.starts_with(GUARD_BLOCK_PREFIX));
+        let stop = block_message(
+            Signal::RepeatedCall,
+            "developer__write",
+            LoopAction::Escalate(Signal::RepeatedCall),
+        );
+        assert!(stop.contains("loop has been stopped"));
+    }
 
     #[test]
     fn wait_poll_classifier() {

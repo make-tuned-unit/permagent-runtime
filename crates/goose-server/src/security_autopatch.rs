@@ -365,6 +365,26 @@ pub async fn pitch(
     project: &permagent::projects::Project,
     fresh: &[FindingInput],
 ) -> PitchSummary {
+    pitch_goals(pool, project, fresh, None).await
+}
+
+/// Only paths that parsed a passive report and checked the manifest under
+/// this owner-selected project root can issue an original advisory task.
+pub(crate) async fn pitch_passive_advisories(
+    pool: &Pool<Sqlite>,
+    project: &permagent::projects::Project,
+    fresh: &[FindingInput],
+    validated_root: &Path,
+) -> PitchSummary {
+    pitch_goals(pool, project, fresh, Some(validated_root)).await
+}
+
+async fn pitch_goals(
+    pool: &Pool<Sqlite>,
+    project: &permagent::projects::Project,
+    fresh: &[FindingInput],
+    validated_root: Option<&Path>,
+) -> PitchSummary {
     let lock = pitch_lock(&project.id);
     let _pitch = lock.lock().await;
     let mut summary = PitchSummary::default();
@@ -411,7 +431,7 @@ pub async fn pitch(
             }
             continue;
         }
-        match create_goal(pool, project, f, &settings).await {
+        match create_goal(pool, project, f, &settings, validated_root).await {
             Ok(id) => summary.created.push(id),
             Err(e) => {
                 summary.failed += 1;
@@ -435,28 +455,41 @@ async fn create_goal(
     project: &permagent::projects::Project,
     f: &FindingInput,
     settings: &sa::Settings,
+    validated_root: Option<&Path>,
 ) -> Result<String, String> {
-    let card = permagent::goal_transition::insert_roadmap_goal(
-        pool,
-        &project.id,
-        permagent::goal_transition::NewRoadmapGoal {
-            title: sa::goal_title(f),
-            description: Some(if f
-                .source
-                .as_deref()
-                .is_some_and(|s| s.starts_with("local-sarif:"))
-            {
-                sa::passive_advisory_task_description(f, settings)
-            } else {
-                sa::task_description(f, settings)
-            }),
-            acceptance_criteria: sa::acceptance_criteria(),
-            tags: vec![sa::GOAL_TAG.to_string()],
-            depends_on: vec![],
-        },
-        permagent::decisions::ACTOR_SYSTEM,
-    )
-    .await
+    let card = if let Some(root) = validated_root {
+        permagent::goal_transition::insert_passive_advisory_goal(
+            pool,
+            &project.id,
+            f,
+            settings,
+            root,
+        )
+        .await
+    } else {
+        permagent::goal_transition::insert_roadmap_goal(
+            pool,
+            &project.id,
+            permagent::goal_transition::NewRoadmapGoal {
+                title: sa::goal_title(f),
+                description: Some(
+                    if f.source
+                        .as_deref()
+                        .is_some_and(|s| s.starts_with("local-sarif:"))
+                    {
+                        sa::passive_advisory_task_description(f, settings)
+                    } else {
+                        sa::task_description(f, settings)
+                    },
+                ),
+                acceptance_criteria: sa::acceptance_criteria(),
+                tags: vec![sa::GOAL_TAG.to_string()],
+                depends_on: vec![],
+            },
+            permagent::decisions::ACTOR_SYSTEM,
+        )
+        .await
+    }
     .map_err(|e| format!("{e:?}"))?;
     let state = initial_state(f);
     sa::write_state(pool, &card.id, &state).await?;
@@ -735,14 +768,29 @@ async fn waiting(
         card,
     )
     .await;
-    if st.notified || minutes_since(&st.stage_at) < WAITING_AFTER_MINUTES {
+    if st.notified {
         return;
     }
+    let passive = match permagent::goal_attempts::passive_advisory_task(pool, &card.id).await {
+        Ok(task) => task.is_some(),
+        Err(error) => {
+            tracing::warn!(goal = %card.id, %error, "cannot identify security goal dispatch policy");
+            return;
+        }
+    };
     let paused = permagent::projects::list_tags(pool, &card.project_id)
         .await
         .map(|t| t.iter().any(|x| x == "roadmap_paused"))
         .unwrap_or(false);
-    let (why, action) = if paused {
+    if (!passive || paused) && minutes_since(&st.stage_at) < WAITING_AFTER_MINUTES {
+        return;
+    }
+    let owner_action;
+    let (why, action) = if passive {
+        let resume = if paused { "Resume the project roadmap, then open project Chat." } else { "Open project Chat." };
+        owner_action = format!("{resume} Ask to dispatch goal {} to the Permagent worker. The native worker records which model edited the local manifest for independent review.", card.id);
+        ("waiting for the owner to select the native worker", owner_action.as_str())
+    } else if paused {
         (
             "waiting: this project's roadmap is paused",
             "Resume this project's roadmap from its project settings; Guard will retry automatically.",
@@ -753,18 +801,24 @@ async fn waiting(
             "Install or configure Codex or Claude Code for the daemon and make its executable available on the worker PATH; Guard will retry automatically.",
         )
     };
+    let summary = if passive {
+        let step = if paused { "Resume the roadmap. In" } else { "In" };
+        format!("Security fix is waiting: {step} project Chat, dispatch goal {} to the Permagent worker for {}.", card.id, st.title)
+    } else {
+        format!("Security fix is waiting: {}", st.title)
+    };
     let delivered = tell_owner(
         pool,
         card,
         notice_event_id(card, "waiting", &st.stage_at),
-        format!("Security fix is waiting: {}", st.title),
+        summary,
         format!("{why}. {action}"),
     )
     .await;
     if delivered {
         st.notified = true;
         let stage = st.stage;
-        if set_stage(pool, &card.id, st, stage).await {
+        if set_stage(pool, &card.id, st, stage).await && !passive {
             permagent::agent_health::record(
                 pool,
                 permagent::strix::STRIX_FEATURE_ID,
@@ -1315,6 +1369,48 @@ mod tests {
         // Another file is another finding.
         let other = pitch(&pool, &p, &[finding("CWE-79:src/b.rs", "high", "src/b.rs")]).await;
         assert_eq!(other.created.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn only_a_new_validated_passive_import_can_issue_an_original_task() {
+        let pool = pool().await;
+        let project = project(&pool, "Passive origin", Value::Null).await;
+        let root = Path::new(project.root_path.as_ref().unwrap())
+            .canonicalize()
+            .unwrap();
+        let mut finding = finding("fixture-pin", "high", "requirements.txt");
+        finding.source = Some("local-sarif:fixture".into());
+        let ordinary = pitch(&pool, &project, std::slice::from_ref(&finding))
+            .await
+            .created
+            .remove(0);
+        let count = |goal: String| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, i64>("SELECT count(*) FROM goal_execution_bindings WHERE goal_id=? AND authority='native'")
+                    .bind(goal).fetch_one(&pool).await.unwrap()
+            }
+        };
+        assert_eq!(
+            count(ordinary.clone()).await,
+            0,
+            "a source label alone grants nothing"
+        );
+        let repeated =
+            pitch_passive_advisories(&pool, &project, std::slice::from_ref(&finding), &root).await;
+        assert_eq!(repeated.skipped, 1);
+        assert_eq!(
+            count(ordinary).await,
+            0,
+            "a later import cannot backfill a historical origin"
+        );
+        finding.id = "fixture-other-pin".into();
+        finding.location = Some("Cargo.lock".into());
+        let new = pitch_passive_advisories(&pool, &project, &[finding], &root)
+            .await
+            .created
+            .remove(0);
+        assert_eq!(count(new).await, 1);
     }
 
     #[tokio::test]

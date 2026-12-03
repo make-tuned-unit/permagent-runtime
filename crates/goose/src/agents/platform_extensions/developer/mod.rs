@@ -1,5 +1,6 @@
 pub mod edit;
 pub mod issue_observable;
+mod passive_files;
 pub mod search;
 pub mod shell;
 pub mod shell_call_log;
@@ -30,6 +31,8 @@ pub static EXTENSION_NAME: &str = "developer";
 
 pub struct DeveloperClient {
     info: InitializeResult,
+    manager: Arc<crate::session::SessionManager>,
+    goal_session: bool,
     shell_tool: Arc<ShellTool>,
     edit_tools: Arc<EditTools>,
     tree_tool: Arc<TreeTool>,
@@ -78,6 +81,12 @@ impl DeveloperClient {
             .with_instructions(developer_instructions());
 
         Ok(Self {
+            manager: Arc::clone(&context.session_manager),
+            goal_session: context
+                .session
+                .as_ref()
+                .and_then(|session| crate::session::goal_id(&session.extension_data))
+                .is_some(),
             info,
             shell_tool: Arc::new(ShellTool::new()?),
             edit_tools: Arc::new(EditTools::new()),
@@ -234,6 +243,32 @@ impl McpClientTrait for DeveloperClient {
         _cancel_token: CancellationToken,
     ) -> Result<CallToolResult, Error> {
         let working_dir = ctx.working_dir.as_deref();
+        // The native attempt journal supplies both the checkout and immutable
+        // manifest. A resumed or stale attempt may never fall back to the
+        // unrestricted developer client after finding a passive binding.
+        if self.goal_session
+            || working_dir.is_none_or(crate::security::write_jail::is_goal_worktree_path)
+        {
+            let scope = async {
+                let pool = self.manager.pool_clone().await?;
+                crate::goal_attempts::passive_file_scope(&pool, &ctx.session_id).await
+            }
+            .await;
+            match scope {
+                Ok(Some((root, manifest))) => {
+                    let result = passive_files::call(&root, &manifest, name, arguments);
+                    return Ok(result.unwrap_or_else(|e| {
+                        CallToolResult::error(vec![Content::text(e.to_string())])
+                    }));
+                }
+                Err(e) => {
+                    return Ok(CallToolResult::error(vec![Content::text(format!(
+                        "Cannot establish the worker's file boundary: {e}"
+                    ))]))
+                }
+                Ok(None) => {}
+            }
+        }
         match name {
             "shell" | "bash" => match Self::parse_args::<ShellParams>(arguments) {
                 Ok(params) => Ok(self.shell_tool.shell_with_cwd(params, working_dir).await),

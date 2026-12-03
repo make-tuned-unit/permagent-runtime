@@ -1447,6 +1447,8 @@ impl InternalSubagentEngine {
             cleanup.baseline = Some(baseline.clone());
         }
 
+        mark_goal_no_push(&self.session_manager, task.goal_id.as_deref(), &worktree).await?;
+
         // Y3: the session row above was created with `task.working_dir` — the
         // PRIMARY checkout — because the worktree branch name (`goal/<session_id>`)
         // can only be minted once the session id exists, so isolation can only be
@@ -2091,17 +2093,7 @@ impl ExternalCliEngine {
             cleanup.created = true;
             cleanup.baseline = Some(baseline.clone());
         }
-        // A security fix is never published by the completion path: it reaches
-        // the owner as a local branch and ships only through the ship card.
-        if let (Some(goal_id), Ok(pool)) =
-            (task.goal_id.as_deref(), self.session_manager.pool_clone().await)
-        {
-            if let Ok(Some(card)) = crate::cards::get_card(&pool, goal_id).await {
-                if crate::security_autopatch::is_security_goal(&card.metadata_json) {
-                    mark_no_push(&worktree).await?;
-                }
-            }
-        }
+        mark_goal_no_push(&self.session_manager, task.goal_id.as_deref(), &worktree).await?;
 
         // Fix (#523): install the work-base capture hooks BEFORE the worker runs,
         // so the parent of its first commit (its true fork point) is recorded the
@@ -3881,19 +3873,29 @@ fn resolve_push_branch(run_id: &str, head_branch: &str) -> Result<String, String
     Ok(branch)
 }
 
-/// #522 — the Permagent-owned push: after `scan_committed_changes` passes,
-/// push the worker's commits to the run's `goal/<run_id>` branch on `origin`.
-/// NEVER to main: work used to land on `origin/main` before completion checks
-/// or human review ran, making the Review gate advisory theatre — approve had
-/// nothing left to land and reject had no revert. The goal branch makes the
-/// work durable and reviewable; landing on main is the approve step's job.
-/// Skipped when the worker made no commits. A push failure — unreachable
-/// remote, no remote at all — is logged loudly and left for
-/// review-in-worktree; it never fails the goal and never bypasses the scan.
-/// A worktree left on any branch other than the run's own (see
-/// [`resolve_push_branch`]) is refused outright — no fallback name, no push.
-/// Write the no-push marker into a worktree's git dir. Fails closed: if the
-/// marker cannot be written the worker is not started.
+async fn mark_goal_no_push(
+    manager: &SessionManager,
+    goal: Option<&str>,
+    worktree: &Path,
+) -> Result<(), String> {
+    let Some(goal) = goal else {
+        return Ok(());
+    };
+    let pool = manager.pool_clone().await.map_err(|e| e.to_string())?;
+    if let Some(card) = crate::cards::get_card(&pool, goal).await? {
+        if crate::security_autopatch::is_security_goal(&card.metadata_json)
+            || crate::goal_attempts::passive_advisory_task(&pool, goal)
+                .await
+                .map_err(|e| e.to_string())?
+                .is_some()
+        {
+            mark_no_push(worktree).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Write the no-push marker before a security worker starts.
 pub(crate) async fn mark_no_push(worktree: &Path) -> Result<(), String> {
     let dir = git_text(worktree, &["rev-parse", "--absolute-git-dir"])
         .await
@@ -3918,6 +3920,17 @@ async fn is_marked_no_push(worktree: &Path) -> bool {
             .exists()
 }
 
+/// #522 — the Permagent-owned push: after `scan_committed_changes` passes,
+/// push the worker's commits to the run's `goal/<run_id>` branch on `origin`.
+/// NEVER to main: work used to land on `origin/main` before completion checks
+/// or human review ran, making the Review gate advisory theatre — approve had
+/// nothing left to land and reject had no revert. The goal branch makes the
+/// work durable and reviewable; landing on main is the approve step's job.
+/// Skipped when the worker made no commits. A push failure — unreachable
+/// remote, no remote at all — is logged loudly and left for
+/// review-in-worktree; it never fails the goal and never bypasses the scan.
+/// A worktree left on any branch other than the run's own (see
+/// [`resolve_push_branch`]) is refused outright — no fallback name, no push.
 pub(crate) async fn push_clean_work(worktree: &Path, baseline: &str) {
     if is_marked_no_push(worktree).await {
         tracing::info!(

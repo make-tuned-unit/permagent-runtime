@@ -5820,6 +5820,7 @@ async fn materialize_roadmap_transaction_with_budget(
             &g.description,
             &triage_col,
             &serde_json::Value::Object(meta),
+            "user",
         )
         .await?;
         crate::goal_attempts::bind_new_goal_tx(
@@ -8662,6 +8663,54 @@ fn goal_worker_extensions_for_dispatch(
     narrowed
 }
 
+/// Imported dependency reports have a native original task. Their exact-candidate
+/// review needs an accounted contributor, and choosing that worker is an owner action.
+fn require_passive_worker_pin(
+    card_id: &str,
+    requested: Option<&str>,
+    roster: &HashMap<String, agent_identity::WorkerPersona>,
+) -> Result<(), String> {
+    if !cfg!(unix) {
+        return Err("This platform lacks worktree-confined passive advisory editing. The goal stays Ready for manual repair.".into());
+    }
+    if requested
+        .and_then(|key| roster.get(key))
+        .is_some_and(|worker| worker.engine == agent_identity::WorkerEngineKind::InternalSubagent)
+    {
+        return Ok(());
+    }
+    Err(format!("This passive advisory needs a native worker so independent review can verify which model made the change. No worker was started. In project Chat, ask to dispatch goal {card_id} to the Permagent worker (goal_advance, action dispatch, worker permagent)."))
+}
+
+/// Keep the intersection with the owner's installed, in-process developer tools.
+fn passive_advisory_file_tools(
+    extensions: Vec<ExtensionConfig>,
+) -> Result<Vec<ExtensionConfig>, String> {
+    let mut developer = extensions
+        .into_iter()
+        .find(|ext| {
+            matches!(
+                ext,
+                ExtensionConfig::Platform { .. } | ExtensionConfig::Builtin { .. }
+            ) && ext.name() == crate::agents::platform_extensions::developer::EXTENSION_NAME
+        })
+        .ok_or("The passive advisory worker needs the built-in developer file tools enabled.")?;
+    let tools: Vec<String> = ["read", "write", "edit"]
+        .into_iter()
+        .filter(|name| developer.is_tool_available(name))
+        .map(str::to_owned)
+        .collect();
+    if !tools.iter().any(|name| name == "read")
+        || !tools.iter().any(|name| name == "write" || name == "edit")
+    {
+        return Err("The passive advisory worker needs read and write or edit access to its local worktree.".into());
+    }
+    *developer
+        .available_tools_mut()
+        .ok_or("Cannot restrict the developer file tools")? = tools;
+    Ok(vec![developer])
+}
+
 /// R48c (harness loop, "A45 design" Q4 + "Lane R48c"): which prompt profile a
 /// dispatched goal worker gets. `Default` is today's brief, unbounded and
 /// unchanged by this lane. `Compact` is for small/local-tier workers whose
@@ -10171,6 +10220,23 @@ pub(crate) async fn dispatch_goal_fn(
     // arm needs it too now (fx08).
     let restrict_to_internal_engine =
         policy.is_some_and(|p| p.restrict_ranked_selection_to_internal_engine);
+    let passive_task = crate::goal_attempts::passive_advisory_task(&pool, card_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    if passive_task.is_some() {
+        // The contributor families of an external CLI cannot be proved by
+        // the native call ledger. Hold before an attempt or paid invocation.
+        let owner_session = context
+            .session
+            .as_ref()
+            .is_some_and(|session| session.session_type.is_interactive());
+        let owner_pin = requested_worker.filter(|_| owner_session);
+        require_passive_worker_pin(
+            card_id,
+            owner_pin,
+            &agent_identity::load_agent_config().workers,
+        )?;
+    }
     // A security fix goes to Claude Code, else Codex, whichever is configured
     // and available. If neither is, say so: never a silent cheaper worker.
     let requested_worker = if requested_worker.is_none()
@@ -11297,11 +11363,12 @@ pub(crate) async fn dispatch_goal_fn(
         .and_then(|model| model_context_limit_for(persona_provider, model));
     let persona_provider_is_local = crate::cost_router::is_local_provider(persona_provider);
     let worker_profile_env = std::env::var(WORKER_PROMPT_PROFILE_ENV).ok();
-    let compact_worker_profile = worker_prompt_profile(
-        route_context_limit,
-        route_provider_is_local,
-        worker_profile_env.as_deref(),
-    ) == WorkerPromptProfile::Compact
+    let compact_worker_profile = passive_task.is_some()
+        || worker_prompt_profile(
+            route_context_limit,
+            route_provider_is_local,
+            worker_profile_env.as_deref(),
+        ) == WorkerPromptProfile::Compact
         || worker_prompt_profile(
             persona_context_limit,
             persona_provider_is_local,
@@ -11489,20 +11556,27 @@ pub(crate) async fn dispatch_goal_fn(
         .unwrap_or(goal_engine::DEFAULT_EXTERNAL_CLI_TIMEOUT_SECS);
     let (output_tx, mut output_rx) = tokio::sync::mpsc::unbounded_channel();
     let caller_session_id = context.session.as_ref().map(|session| session.id.as_str());
-    let durable_task_id = durable_dispatch_budget_task_id(
-        &context.session_manager,
-        &card.metadata_json,
-        caller_session_id,
-    )
-    .await?
-    .or_else(|| {
-        // A standalone goal from the board or Guard has no parent turn. Its
-        // stored card ID gives every attempt the same accounting boundary.
-        let has_creator = card.metadata_json["created_by_session_id"]
-            .as_str()
-            .is_some_and(|id| !id.trim().is_empty());
-        (caller_session_id.is_none() && !has_creator).then(|| card.id.clone())
-    });
+    let native_passive = passive_task.is_some();
+    let durable_task_id = if let Some(task) = passive_task {
+        // An owner can launch the standalone goal from a different Chat
+        // turn. Charge its transaction-bound original task, not that turn.
+        Some(task)
+    } else {
+        durable_dispatch_budget_task_id(
+            &context.session_manager,
+            &card.metadata_json,
+            caller_session_id,
+        )
+        .await?
+        .or_else(|| {
+            // A standalone goal from the board or Guard has no parent turn. Its
+            // stored card ID gives every attempt the same accounting boundary.
+            let has_creator = card.metadata_json["created_by_session_id"]
+                .as_str()
+                .is_some_and(|id| !id.trim().is_empty());
+            (caller_session_id.is_none() && !has_creator).then(|| card.id.clone())
+        })
+    };
     let mut task = goal_engine::GoalTask {
         start_permit: None,
         card_title: card.title.clone(),
@@ -11638,7 +11712,9 @@ pub(crate) async fn dispatch_goal_fn(
             // compact profile dropped it from the default set outright (`##
             // A45 design` Q4: no worker-facing brief text instructs a worker
             // to call it).
-            let extensions = if dispatch_scope.is_none() && !compact_worker_profile {
+            let extensions = if native_passive {
+                passive_advisory_file_tools(narrowed)?
+            } else if dispatch_scope.is_none() && !compact_worker_profile {
                 super::public_apis::ensure_extension_for_agent(&parent, narrowed, &worker_key)
             } else {
                 narrowed
@@ -24101,7 +24177,7 @@ fn evidence_inconsistent_reason(commits_ahead: u64, head: &str, remeasured_now: 
          {head}, but no change against trunk could be measured{} — a harness inconsistency, not \
          an empty attempt; the work stays on the goal branch",
         if remeasured_now {
-            " (re-measured once from the branch tip)"
+            " (re-measured once at the pinned commit)"
         } else {
             " (already re-measured once for this goal)"
         }
@@ -24381,12 +24457,62 @@ async fn independent_review_before_auto_land(
         .unwrap_or_default();
     let head_validation = validate_auto_land_review_head(&card.metadata_json);
     let pinned_review_head = head_validation.as_ref().ok().cloned();
-    let measured = match &head_validation {
+    let mut measured = match &head_validation {
         Ok(head) => Some(
             goal_trunk_relative_diff_pinned(pool, card, &session_dir, false, Some(head.as_str())).await,
         ),
         Err(_) => None,
     };
+    let mut already_satisfied = None;
+    let mut inconsistency = None;
+    if let (Ok(head), Some(Ok(None))) = (&head_validation, &measured) {
+        let receipt_head = card
+            .metadata_json
+            .get(crate::cost_router::hold_done::ALREADY_SATISFIED_METADATA_KEY)
+            .and_then(|receipt| receipt.get("head"))
+            .and_then(serde_json::Value::as_str);
+        if receipt_head == Some(head.as_str()) {
+            already_satisfied =
+                already_satisfied_receipt_still_holds(pool, card, &session_dir).await;
+        }
+        if already_satisfied.is_none()
+            && card.metadata_json.get(TASK_CONTRACT_METADATA_KEY).is_some()
+        {
+            // Distinguish an empty change from a history that changed a file
+            // and reverted it. Re-measure only the same validated SHA.
+            let context = goal_diff_context(pool, card, &session_dir, false).await;
+            let ahead = match context.trunk_tip.as_deref() {
+                Some(trunk) => commits_ahead_of(&context.git_dir, trunk, head).await,
+                None => None,
+            };
+            if let Some(ahead) = ahead.filter(|n| *n > 0) {
+                let tried =
+                    headless_recovery_tried(&card.metadata_json, RECOVERY_EVIDENCE_REMEASURE);
+                if !tried {
+                    measured = Some(
+                        goal_trunk_relative_diff_pinned(
+                            pool,
+                            card,
+                            &session_dir,
+                            false,
+                            Some(head),
+                        )
+                        .await,
+                    );
+                    let status = match &measured {
+                        Some(Ok(Some(_))) => "measured",
+                        Some(Ok(None)) => "still_empty",
+                        _ => "unreadable",
+                    };
+                    record_headless_recovery(pool, &card.id, RECOVERY_EVIDENCE_REMEASURE,
+                        serde_json::json!({"head": head, "commits_ahead": ahead, "outcome": status})).await;
+                }
+                if matches!(measured, Some(Ok(None))) {
+                    inconsistency = Some(evidence_inconsistent_reason(ahead, head, !tried));
+                }
+            }
+        }
+    }
     let (outcome, mut record) = match (head_validation, measured) {
         (Err(reason), _) => auto_land_review_head_failure(&reason),
         (Ok(_), None) => auto_land_review_head_failure(
@@ -24395,6 +24521,17 @@ async fn independent_review_before_auto_land(
         (Ok(_), Some(Err(reason))) => auto_land_review_head_failure(&format!(
             "the independent review could not measure a diff for the validated candidate SHA: {reason}"
         )),
+        (Ok(_), Some(Ok(None))) if already_satisfied.is_some() => {
+            let reason = already_satisfied.unwrap_or_default();
+            (AutoLandReview::NotRequired { reason: reason.clone() },
+             serde_json::json!({ "required": false, "reason": reason, "already_satisfied": true }))
+        }
+        (Ok(_), Some(Ok(None))) if inconsistency.is_some() => {
+            let reason = inconsistency.unwrap_or_default();
+            (AutoLandReview::Refused { reason: reason.clone(), kind: AutoLandRefusalKind::EvidenceInconsistent },
+             serde_json::json!({ "required": true, "outcome": "refused", "reason": reason,
+                 "refusal_kind": AutoLandRefusalKind::EvidenceInconsistent.as_str() }))
+        }
         (Ok(_), Some(Ok(None)))
             if card.metadata_json.get(TASK_CONTRACT_METADATA_KEY).is_some() =>
         {
@@ -25136,7 +25273,7 @@ async fn send_goal_back_with_review_findings(
 // one the harness can recover from itself, a headless run now does — once per
 // goal per reason, inside the existing allowances, never changing who may
 // approve or what may land:
-// - an evidence inconsistency is re-measured once from the branch tip (inside
+// - an evidence inconsistency is re-measured once at the pinned commit (inside
 //   `independent_review_before_auto_land`);
 // - a reviewer's plain rejection returns the goal to its worker once
 //   ([`headless_continue_after_review_rejection`]);
@@ -32709,58 +32846,23 @@ pub async fn escalate_session_loop(
         return Ok(None);
     };
 
-    // Dedup: one open unblock decision per goal (the durable dedup guarantee —
-    // a second trigger for the same goal never stacks a duplicate).
-    let decision_id = if let Some(existing) =
-        decisions::find_open_decision_for_goal(pool, &card_id, "unblock").await?
-    {
-        existing.id
-    } else {
-        // D1: the title travels as the inbox's `goal_title`.
-        let headline = "Goal looks stuck in a loop and needs your direction".to_string();
-        let detail = format!(
-            "The runaway-loop guard stopped this goal's worker: {}.\n\nRecent actions:\n{}\n\n\
-             Keep going (re-dispatch a fresh attempt — its work is preserved), give direction, \
-             or stop and keep the changes made so far.",
-            signal, evidence
-        );
-        let payload = serde_json::to_value(decisions::UnblockPayload {
-            reason: decisions::UnblockReason::Stuck,
-            cause: Some(decisions::UnblockCause::RunawayLoop),
-            ..Default::default()
-        })
-        .map_err(|e| e.to_string())?;
-        decisions::create_decision(
-            pool,
-            decisions::NewDecision {
-                kind: "unblock".to_string(),
-                goal_id: Some(card_id.clone()),
-                project_id: Some(project_id.clone()),
-                headline: Some(headline),
-                detail: Some(detail),
-                payload,
-                ..Default::default()
-            },
-        )
-        .await?
-        .id
-    };
-
-    // Park FIRST (work-preserving: Triage + needs_human_attention, never a
-    // terminal cancel → the worktree is never reaped).
-    goal_transition::park_goal(
+    let Some(decision_id) = goal_transition::park_runaway_worker(
         pool,
         &card_id,
-        decisions::ACTOR_SYSTEM,
-        &format!("runaway-loop guard: {}", signal),
+        &project_id,
+        session_id,
+        signal,
+        evidence,
     )
-    .await
-    .map_err(String::from)?;
+    .await?
+    else {
+        return Ok(None);
+    };
 
-    // L4: stop the worker now that the goal is parked. The completion tracker
-    // guards on `in_progress`, so this cancel/kill leaves the preserved worktree
-    // untouched.
-    if let Some(kill) = take_goal_worker(&card_id) {
+    // Stop only the worker that owned the parked attempt. A concurrent fresh
+    // dispatch can register a replacement under this same card id.
+    if let Some(kill) = take_goal_worker_for_session(&card_id, session_id) {
+        super::best_of_attempts::kill_partner(&card_id);
         kill.kill();
     }
 
@@ -37079,8 +37181,8 @@ pub(crate) enum HeadlessRebase {
 ///
 /// Refuses, leaving the branch untouched, unless every one of these holds:
 /// the worktree exists, is not the trunk checkout, is on `branch`, and is
-/// clean apart from regenerated artefacts; `landing_head` is still on the
-/// branch; the goal declares a non-empty `write_scope`; and the files the
+/// clean apart from regenerated artefacts; `landing_head` is still the exact
+/// branch tip and no review is pinned to that commit; the goal declares a non-empty `write_scope`; and the files the
 /// trunk changed since the fork point overlap neither that scope nor the
 /// files the goal itself changed (so a clean rebase is a pure union of path
 /// sets, never a textual merge of one file). A rebase that fails is aborted.
@@ -37152,20 +37254,25 @@ pub(crate) async fn rebase_goal_branch_for_headless_land(
             "cannot read the worktree HEAD".to_string(),
         );
     };
-    match git_bool_in_worktree(
-        worktree_path,
-        &["merge-base", "--is-ancestor", landing_head, "HEAD"],
-    )
-    .await
+    if from_head != landing_head {
+        return not_rebased(
+            "rebase_head_moved",
+            format!("the requested head {landing_head} differs from {branch} at {from_head}"),
+        );
+    }
+    if card
+        .metadata_json
+        .get(AUTO_LAND_REVIEW_METADATA_KEY)
+        .and_then(|review| review.get(REVIEWED_HEAD_FIELD))
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|head| !head.trim().is_empty())
     {
-        Ok(true) => {}
-        Ok(false) => {
-            return not_rebased(
-                "rebase_head_moved",
-                format!("reviewed head {landing_head} is no longer on {branch}"),
-            )
-        }
-        Err(e) => return not_rebased("rebase_git_error", e),
+        return not_rebased(
+            "rebase_requires_fresh_review",
+            format!(
+                "the review is pinned to {landing_head}; a rebased commit needs its own review"
+            ),
+        );
     }
     let onto = match git_in_worktree(std::path::Path::new(trunk_root), &["rev-parse", "HEAD"]).await
     {
@@ -38311,7 +38418,14 @@ async fn native_verify_committed_completion(
         return None;
     }
 
-    if let Some(prior) = metadata.get("native_completion_verification") {
+    // The card is a display projection. Only the receipt written under the
+    // terminal attempt fence may be reused as evidence on re-entry.
+    let frozen: Option<String> = sqlx::query_scalar(
+        "SELECT receipt_json FROM goal_native_completion_receipts WHERE attempt_id=? AND candidate_head=?",
+    ).bind(&expected_attempt.attempt_id).bind(&expected_head)
+        .fetch_optional(pool).await.ok()?;
+    if let Some(prior) = frozen.and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+    {
         let prior_pass = prior.get("outcome").and_then(|v| v.as_str()) == Some("pass");
         let reusable = prior.get("source").and_then(|v| v.as_str())
             == Some("permagent_native_verify")
@@ -38459,6 +38573,25 @@ async fn persist_native_completion_receipt(
     {
         return Ok(false);
     }
+    let receipt_json = serde_json::to_string(&receipt).map_err(|e| e.to_string())?;
+    let inserted = sqlx::query(
+        "INSERT INTO goal_native_completion_receipts(attempt_id,candidate_head,receipt_json)
+         VALUES (?,?,?) ON CONFLICT(attempt_id) DO NOTHING",
+    )
+    .bind(&attempt.attempt_id)
+    .bind(expected_head)
+    .bind(&receipt_json)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    if inserted.rows_affected() == 0 {
+        let prior: (String, String) = sqlx::query_as(
+            "SELECT candidate_head,receipt_json FROM goal_native_completion_receipts WHERE attempt_id=?",
+        ).bind(&attempt.attempt_id).fetch_one(&mut *tx).await.map_err(|e| e.to_string())?;
+        if prior.0 != expected_head || prior.1 != receipt_json {
+            return Ok(false);
+        }
+    }
     metadata.insert("native_completion_verification".into(), receipt);
     let updated_json = serde_json::to_string(&serde_json::Value::Object(metadata))
         .map_err(|e| e.to_string())?;
@@ -38472,8 +38605,11 @@ async fn persist_native_completion_receipt(
     .execute(&mut *tx)
     .await
     .map_err(|e| e.to_string())?;
+    if result.rows_affected() != 1 {
+        return Ok(false);
+    }
     tx.commit().await.map_err(|e| e.to_string())?;
-    Ok(result.rows_affected() == 1)
+    Ok(true)
 }
 
 /// G25 MED: card metadata key counting how many times
@@ -58274,6 +58410,93 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn runaway_park_closes_only_the_current_attempt_and_preserves_dirty_work() {
+        let pool = test_pool().await;
+        let card = setup_goal_in_state(&pool, "in_progress", 1).await;
+        let session = "runaway-worker";
+        stamp_worker_session(&pool, &card.id, session).await;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("original");
+        init_git_repo_for_dispatch_test(&repo);
+        let tree = tmp.path().join("worker");
+        let git = |dir: &std::path::Path, args: &[&str]| {
+            let cmd = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(cmd.status.success());
+            String::from_utf8(cmd.stdout).unwrap()
+        };
+        git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "--detach",
+                tree.to_str().unwrap(),
+                "HEAD",
+            ],
+        );
+        let head = git(&tree, &["rev-parse", "HEAD"]);
+        std::fs::write(tree.join("README.md"), "partial fixture repair").unwrap();
+        sqlx::query("INSERT INTO goal_execution_bindings(goal_id,project_id,authority) VALUES(?,?,'native')")
+            .bind(&card.id).bind(&card.project_id).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO goal_attempts(attempt_id,goal_id,ordinal,claim_id,lifecycle_id,worker_key,
+            worker_session_id,execution_state,worktree_path) VALUES('runaway-attempt',?,1,'runaway-claim','lifecycle','permagent',?,'started',?)")
+            .bind(&card.id).bind(session).bind(tree.to_str().unwrap()).execute(&pool).await.unwrap();
+        // The stale callback cannot claim an unbound/replaced dispatch.
+        assert!(escalate_session_loop(&pool, session, "repeat", "first")
+            .await
+            .unwrap()
+            .is_none());
+        assert_eq!(open_unblock_count(&pool, &card.id).await, 0);
+        persist_card_meta(&pool, &card.id, |meta| {
+            meta.insert(
+                "dispatch_claim_id".into(),
+                serde_json::json!("runaway-claim"),
+            );
+        })
+        .await
+        .unwrap();
+
+        assert!(
+            escalate_session_loop(&pool, session, "repeated write", "two identical writes")
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            escalate_session_loop(&pool, session, "late repeat", "after park")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(open_unblock_count(&pool, &card.id).await, 1);
+        let (state,ended,reason,path): (String,Option<String>,String,String) = sqlx::query_as(
+            "SELECT execution_state,ended_at,terminal_reason,worktree_path FROM goal_attempts WHERE attempt_id='runaway-attempt'")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(state, "failed");
+        assert!(ended.is_some());
+        assert!(reason.contains("repeated write"));
+        assert_eq!(std::path::Path::new(&path), tree);
+        let observations:i64 = sqlx::query_scalar("SELECT
+            (SELECT COUNT(*) FROM goal_candidate_observations WHERE attempt_id='runaway-attempt')+
+            (SELECT COUNT(*) FROM goal_native_completion_receipts WHERE attempt_id='runaway-attempt')")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(observations, 0);
+        assert_eq!(git(&tree, &["rev-parse", "HEAD"]), head);
+        assert_eq!(git(&repo, &["rev-parse", "HEAD"]), head);
+        assert_eq!(git(&tree, &["status", "--porcelain"]), " M README.md\n");
+        assert_eq!(
+            std::fs::read_to_string(tree.join("README.md")).unwrap(),
+            "partial fixture repair"
+        );
+    }
+
+    #[tokio::test]
     async fn runaway_escalation_dedupes_onto_existing_open_decision() {
         let pool = test_pool().await;
         let card = setup_goal_in_state(&pool, "in_progress", 1).await;
@@ -58648,6 +58871,34 @@ mod tests {
         assert!(persist_native_completion_receipt(&pool, &current, &attempt, &head, receipt.clone())
             .await
             .unwrap());
+
+        assert!(persist_native_completion_receipt(
+            &pool,
+            &current,
+            &attempt,
+            &head,
+            receipt.clone()
+        )
+        .await
+        .unwrap());
+        let mut conflicting = receipt.clone();
+        conflicting["outcome"] = serde_json::json!("fail");
+        assert!(
+            !persist_native_completion_receipt(&pool, &current, &attempt, &head, conflicting)
+                .await
+                .unwrap()
+        );
+        let frozen: String = sqlx::query_scalar(
+            "SELECT receipt_json FROM goal_native_completion_receipts WHERE attempt_id=?",
+        )
+        .bind(&attempt.attempt_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&frozen).unwrap(),
+            receipt
+        );
 
         let mut stale_claim = attempt.clone();
         stale_claim.claim_id = "different-claim".into();
@@ -76211,45 +76462,16 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         }
     }
 
-    /// Every WARN line logged on this thread while the guard lives.
-    fn b0_capture_warnings() -> (
-        tracing::subscriber::DefaultGuard,
-        std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
-    ) {
-        #[derive(Clone)]
-        struct Sink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-        impl std::io::Write for Sink {
-            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(buf);
-                Ok(buf.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        let buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let sink = Sink(buf.clone());
-        let subscriber = tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::WARN)
-            .with_writer(move || sink.clone())
-            .finish();
-        (tracing::subscriber::set_default(subscriber), buf)
-    }
-
-    /// sympy-14711, end to end: the worker's fix was never committed, the
-    /// teardown checkpoint committed it, and the card still carries the
-    /// evidence collected BEFORE that checkpoint (head = baseline, no
-    /// commits). Headless auto-land must review the branch's actual tip
-    /// (WARN naming both shas), re-point the evidence at it, and land exactly
-    /// the commit it reviewed.
+    /// The review stays pinned even if a later checkpoint passes a runnable
+    /// local check. Only evidence refreshed by teardown can name that commit.
     #[tokio::test]
-    async fn b0_a_checkpointed_fix_behind_stale_evidence_is_reviewed_and_landed_from_the_tip() {
-        let (_tmp, repo, worktree, baseline) = b0_repo_with_goal_worktree("b0-sympy-run");
+    async fn stale_review_head_cannot_land_a_newer_checkpoint_after_a_passing_recheck() {
+        let (_tmp, repo, worktree, baseline) = b0_repo_with_goal_worktree("b0-stale");
         std::fs::write(worktree.join("src/rates.ts"), "export const RATE = 210;\n").unwrap();
         let checkpoint = checkpoint_uncommitted_changes_in(&worktree, "worker_finished")
             .await
             .unwrap()
-            .expect("the uncommitted fix is checkpointed");
+            .unwrap();
         let pool = test_pool().await;
         let (card, decision) = b0_goal_in_review(
             &pool,
@@ -76260,54 +76482,76 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             serde_json::json!([]),
         )
         .await;
-
-        let (guard, logs) = b0_capture_warnings();
+        r62e_stamp_recorded_verify(&pool, &card.id, "test -f src/rates.ts").await;
+        let card = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+        assert!(run_fresh_verify_for_hold(&pool, &card, &worktree).await);
         auto_land_headless_goal(&pool, &decision.id, &card, true, Some("coord-session-1")).await;
-        drop(guard);
-        let logs = String::from_utf8_lossy(&logs.lock().unwrap()).to_string();
+        let updated = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+        let meta = &updated.metadata_json;
+        assert_eq!(git_v1(&repo, &["rev-parse", "HEAD"]), baseline, "{meta}");
+        assert_eq!(git_v1(&worktree, &["rev-parse", "HEAD"]), checkpoint.sha);
+        assert_eq!(
+            meta[AUTO_LAND_REVIEW_METADATA_KEY][REVIEWED_HEAD_FIELD], baseline,
+            "{meta}"
+        );
+        let refusal = &meta["dispatch_evidence"]["landing"];
+        assert_eq!(
+            refusal["refusal_reason"], "reviewed_head_changed",
+            "{refusal}"
+        );
+        assert!(refusal["landed_head"].is_null(), "{refusal}");
+        assert_ne!(r66a_state(&pool, &card.id).await, "complete");
+    }
 
+    #[tokio::test]
+    async fn refreshed_checkpoint_evidence_reviews_and_lands_the_same_commit() {
+        let (_tmp, repo, worktree, baseline) = b0_repo_with_goal_worktree("b0-fresh");
+        std::fs::write(worktree.join("src/rates.ts"), "export const RATE = 210;\n").unwrap();
+        let before = goal_engine::collect_evidence(&worktree, &baseline, "Done.".into()).await;
+        let checkpoint = checkpoint_uncommitted_changes_in(&worktree, "worker_finished")
+            .await
+            .unwrap()
+            .unwrap();
+        let pool = test_pool().await;
+        let (card, decision) = b0_goal_in_review(
+            &pool,
+            &repo,
+            &worktree,
+            &baseline,
+            &baseline,
+            serde_json::json!([]),
+        )
+        .await;
+        let refreshed = evidence_after_checkpoint(before, &checkpoint).await;
+        cards::set_goal_dispatch_evidence(
+            &pool,
+            &card.id,
+            serde_json::to_value(refreshed).unwrap(),
+        )
+        .await
+        .unwrap();
+        let card = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+        auto_land_headless_goal(&pool, &decision.id, &card, true, Some("coord-session-1")).await;
+        let updated = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+        let meta = &updated.metadata_json;
         assert_eq!(
             git_v1(&repo, &["rev-parse", "HEAD"]),
             checkpoint.sha,
-            "the checkpointed fix lands on trunk"
+            "{meta}"
         );
         assert_eq!(
             std::fs::read_to_string(repo.join("src/rates.ts")).unwrap(),
             "export const RATE = 210;\n"
         );
-        let updated = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
-        let meta = &updated.metadata_json;
         assert_eq!(
-            meta[AUTO_LAND_REVIEW_METADATA_KEY][REVIEWED_HEAD_FIELD], checkpoint.sha,
-            "{meta}"
+            meta[AUTO_LAND_REVIEW_METADATA_KEY][REVIEWED_HEAD_FIELD],
+            checkpoint.sha
         );
         assert_eq!(
-            meta[AUTO_LAND_REVIEW_METADATA_KEY]["recorded_head"],
-            baseline
+            meta["dispatch_evidence"]["landing"]["landed_head"],
+            checkpoint.sha
         );
-        assert_eq!(meta["dispatch_evidence"]["head_commit"], checkpoint.sha);
-        assert_eq!(
-            meta["dispatch_evidence"]["commits"]
-                .as_array()
-                .map(Vec::len),
-            Some(1)
-        );
-        assert_eq!(meta["dispatch_evidence"]["files_changed"], 1);
-        assert_eq!(
-            meta["dispatch_evidence"]["landing"]["landed_head"], checkpoint.sha,
-            "the landed commit is the reviewed commit"
-        );
-        let col = cards::get_column(&pool, &updated.column_id)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(col.state_binding.as_deref(), Some("complete"));
-        assert!(
-            logs.contains("not the goal branch's tip")
-                && logs.contains(&baseline)
-                && logs.contains(&checkpoint.sha),
-            "the stale head is logged at WARN with both shas: {logs}"
-        );
+        assert_eq!(r66a_state(&pool, &card.id).await, "complete");
     }
 
     /// Commits ahead of trunk that net to no change: "nothing measurable" is
@@ -76351,7 +76595,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
                 assert!(reason.contains("2 commit(s) ahead"), "{reason}");
                 assert!(reason.contains(&head), "{reason}");
                 assert!(
-                    reason.contains("re-measured once from the branch tip"),
+                    reason.contains("re-measured once at the pinned commit"),
                     "{reason}"
                 );
             }
@@ -92340,6 +92584,44 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             "the default lean set must also cut orchestrator's own tool surface down to \
              GOAL_WORKER_ORCHESTRATOR_TOOL_ALLOWLIST, got: {allowed_tools:?}"
         );
+    }
+
+    #[test]
+    fn passive_advisory_requires_a_native_pin_and_scopes_the_stock_recipe() {
+        let roster = agent_identity::default_roster();
+        for pin in [None, Some("claude_code"), Some("codex"), Some("unknown")] {
+            let reason = require_passive_worker_pin("fixture-card", pin, &roster).unwrap_err();
+            assert!(reason.contains("fixture-card") || !cfg!(unix));
+        }
+        assert_eq!(
+            require_passive_worker_pin("fixture-card", Some("permagent"), &roster).is_ok(),
+            cfg!(unix)
+        );
+        let recipe: crate::recipe::Recipe = serde_yaml::from_str(include_str!(
+            "../../../../goose-cli/src/recipes/builtin/permagent-coding.yaml"
+        ))
+        .unwrap();
+        assert!(
+            passive_advisory_file_tools(recipe.extensions.unwrap()).is_err(),
+            "the coding coordinator's explicitly read-only developer profile stays read-only"
+        );
+
+        let tmp = tempfile::tempdir().unwrap();
+        let config = Config::new_with_file_secrets(
+            tmp.path().join("config.yaml"),
+            tmp.path().join("secrets.yaml"),
+        )
+        .unwrap();
+        let parent = EnabledExtensionsState::extensions_or_default(None, &config);
+        let role_grants = roster["permagent"].extension_grants.as_deref();
+        let worker = goal_worker_extensions_for_dispatch(parent, role_grants, None);
+        let mut allowed = passive_advisory_file_tools(worker).unwrap();
+        assert_eq!(allowed.len(), 1);
+        assert_eq!(allowed[0].available_tools(), ["read", "write", "edit"]);
+        assert!(!allowed[0].is_tool_available("shell"));
+        *allowed[0].available_tools_mut().unwrap() = vec!["read".into()];
+        assert!(passive_advisory_file_tools(allowed).is_err());
+        assert!(passive_advisory_file_tools(vec![]).is_err());
     }
 
     /// R50a (H2 closure): a dispatched goal worker — the ONE path that

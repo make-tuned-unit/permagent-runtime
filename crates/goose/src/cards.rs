@@ -280,6 +280,7 @@ pub(crate) async fn create_goal_card_in_tx(
     description: &str,
     column_id: &str,
     metadata_json: &serde_json::Value,
+    created_by: &str,
 ) -> Result<String, String> {
     let max_pos: Option<i32> = sqlx::query_scalar(
         "SELECT MAX(position) FROM cards WHERE column_id = ? AND archived_at IS NULL",
@@ -292,7 +293,7 @@ pub(crate) async fn create_goal_card_in_tx(
     let metadata = serde_json::to_string(metadata_json).map_err(|e| e.to_string())?;
     sqlx::query(
         "INSERT INTO cards (id, project_id, card_type, title, description, column_id, position, created_by, metadata_json)
-         VALUES (?, ?, 'goal', ?, ?, ?, ?, 'user', ?)",
+         VALUES (?, ?, 'goal', ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(project_id)
@@ -300,6 +301,7 @@ pub(crate) async fn create_goal_card_in_tx(
     .bind(description)
     .bind(column_id)
     .bind(max_pos.unwrap_or(-1) + 1)
+    .bind(created_by)
     .bind(metadata)
     .execute(&mut **tx)
     .await
@@ -881,22 +883,29 @@ pub async fn create_card(pool: &Pool<Sqlite>, input: CreateCard) -> Result<Card,
         .await?
         .ok_or_else(|| "Failed to read created card".to_string())?;
 
+    announce_created_card(pool, &card, &card.created_by).await?;
+    Ok(card)
+}
+
+pub(crate) async fn announce_created_card(
+    pool: &Pool<Sqlite>, card: &Card, actor: &str,
+) -> Result<(), String> {
     // Live push so a newly-created goal appears on the board / dashboard
     // without a reload. Non-goal cards don't drive the goal surfaces.
-    if card_type == "goal" {
+    if card.card_type == "goal" {
         let to_binding: Option<String> =
             sqlx::query_scalar("SELECT state_binding FROM board_columns WHERE id = ?")
-                .bind(&column_id)
+                .bind(&card.column_id)
                 .fetch_optional(pool)
                 .await
                 .map_err(|e| e.to_string())?
                 .flatten();
         crate::events::emit(crate::events::goal_state_changed(
-            &id,
-            Some(&input.project_id),
+            &card.id,
+            Some(&card.project_id),
             None,
             to_binding.as_deref().unwrap_or("triage"),
-            &card.created_by,
+            actor,
         ));
     }
 
@@ -909,11 +918,11 @@ pub async fn create_card(pool: &Pool<Sqlite>, input: CreateCard) -> Result<Card,
         crate::brain_feed::FeedSource::Card,
         crate::brain_feed::feed_key("card", &card.id, "created"),
         &card.project_id,
-        format!("Card '{}' ({}) created.", card.title, card_type),
+        format!("Card '{}' ({}) created.", card.title, card.card_type),
     )
     .await;
 
-    Ok(card)
+    Ok(())
 }
 
 /// Metadata key holding a to-do's due date (ISO-8601 date, `YYYY-MM-DD`).

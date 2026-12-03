@@ -310,7 +310,7 @@ async fn import_passive_sarif(
         .iter()
         .map(crate::security_autopatch::finding_input)
         .collect();
-    let pitched = crate::security_autopatch::pitch(&pool, &project, &eligible_inputs).await;
+    let pitched = crate::security_autopatch::pitch_passive_advisories(&pool, &project, &eligible_inputs, &root).await;
     Ok(Json(serde_json::json!({
         "imported": merged.imported,
         "eligible": merged.eligible.len(),

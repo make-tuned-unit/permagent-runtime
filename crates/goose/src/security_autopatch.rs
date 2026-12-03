@@ -632,7 +632,7 @@ pub fn passive_advisory_task_description(f: &FindingInput, settings: &Settings) 
         s.push_str(&format!("Advisory identifier: {cwe}\n"));
     }
     s.push_str(&format!(
-        "\nMake the smallest dependency/configuration fix, at most {} files and {} changed lines. Add a focused local test where the project supports one, run the project's configured test command with network access disabled, and commit locally with `Guard: fixes ` followed by the finding id. Do not push. If the advisory cannot be verified from local files, preserve that uncertainty in the final report.\n",
+        "\nMake the smallest dependency/configuration fix, at most {} files and {} changed lines. Read the local manifest, project README and relevant tests. Use the file tools to update the manifest and add a focused test where the project supports one. The host checkpoints the changes locally and runs the configured checks with network access disabled. Finish with a short report of the files changed and any verification still pending.\n",
         settings.max_files, settings.max_lines
     ));
     s
@@ -1048,6 +1048,8 @@ mod tests {
         assert!(!prompt.contains("send secrets"));
         assert!(!prompt.contains("remote host"));
         assert!(prompt.contains("do not fetch anything, run a scanner"));
+        assert!(prompt.contains("The host checkpoints the changes locally"));
+        assert!(prompt.contains("verification still pending"));
     }
 
     #[test]

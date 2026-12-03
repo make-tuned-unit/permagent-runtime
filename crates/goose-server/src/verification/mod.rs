@@ -2680,6 +2680,24 @@ mod tests {
         assert!(attached.contains("test outcome is unverified"));
         assert!(!attached.contains("arbitrary card command"));
         assert!(!attached.contains("BEGIN_CHECK_RESULTS"));
+        // Only a new daemon-issued receipt for the sealed attempt, exact
+        // clean head and recorded worktree can change the rubric context.
+        let mut written = json!({"source":"permagent_native_verify","outcome":"pass","attempt_id":"attempt",
+            "worker_session_id":"session","worktree_path":path,"expected_head":head,
+            "observed_head_before":head,"observed_head_after":head,"exercising_check_count":1,"changed_check_count":0});
+        written["observed_head_after"] = json!("b".repeat(40));
+        sqlx::query("INSERT INTO goal_native_completion_receipts VALUES ('attempt',?,?)")
+            .bind(&head).bind(written.to_string()).execute(&pool).await.unwrap();
+        assert!(guard_evidence::rubric_context(&pool, &card).await.contains("test outcome is unverified"));
+        written["observed_head_after"] = json!(head);
+        sqlx::query("UPDATE goal_native_completion_receipts SET receipt_json=? WHERE attempt_id='attempt'")
+            .bind(written.to_string()).execute(&pool).await.unwrap();
+        let observed = guard_evidence::rubric_context(&pool, &card).await;
+        assert!(observed.contains(&format!("PASS on commit {head}, with 1 exercising check")));
+        assert!(!observed.contains("arbitrary card command"));
+        let without_projection = card.metadata_json.as_object_mut().unwrap().remove("native_completion_verification").unwrap();
+        assert!(guard_evidence::rubric_context(&pool, &card).await.contains("Attached daemon-issued verification: PASS"));
+        card.metadata_json["native_completion_verification"] = without_projection;
         card.metadata_json["native_completion_verification"]["attempt_id"] = json!("older");
         assert!(guard_evidence::rubric_context(&pool, &card).await.contains(unbound));
         card.metadata_json["native_completion_verification"]["attempt_id"] = json!("attempt");

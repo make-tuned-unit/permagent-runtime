@@ -289,7 +289,7 @@ async fn import_project_source(
         .iter()
         .map(security_autopatch::finding_input)
         .collect::<Vec<_>>();
-    let pitched = security_autopatch::pitch(pool, project, &inputs).await;
+    let pitched = security_autopatch::pitch_passive_advisories(pool, project, &inputs, &root).await;
     // Only checkpoint a complete delivery. If the daemon stops after the
     // finding write or goal pitch, the next poll/restart safely retries it.
     if pitched.failed == 0 {

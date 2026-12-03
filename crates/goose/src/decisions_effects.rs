@@ -919,28 +919,25 @@ async fn land_approved_goal_with_approval(
     // nothing_has_nothing_to_land`) — exactly the trap this override exists
     // to see past. Only `commits`/`head_commit` are substituted; every
     // other field (worktree_path, baseline_commit, ...) is the card's own.
-    let mut landing_metadata = match &trunk_relative_head {
-        Some(head) => {
-            let mut evidence = card
-                .metadata_json
-                .get("dispatch_evidence")
-                .and_then(|v| v.as_object())
-                .cloned()
-                .unwrap_or_default();
-            evidence.insert(
-                "head_commit".to_string(),
-                serde_json::Value::String(head.clone()),
-            );
-            evidence.insert(
-                "commits".to_string(),
-                serde_json::json!([
-                    "(trunk-relative: unlanded commit(s) from an earlier attempt, R43a)"
-                ]),
-            );
-            serde_json::json!({ "dispatch_evidence": evidence })
-        }
-        None => card.metadata_json.clone(),
-    };
+    let mut landing_metadata = card.metadata_json.clone();
+    if let Some(head) = &trunk_relative_head {
+        let mut evidence = landing_metadata.get("dispatch_evidence")
+            .and_then(serde_json::Value::as_object).cloned().unwrap_or_default();
+        evidence.insert("head_commit".into(), serde_json::json!(head));
+        evidence.insert("commits".into(), serde_json::json!([
+            "(trunk-relative: unlanded commit(s) from an earlier attempt, R43a)"
+        ]));
+        landing_metadata["dispatch_evidence"] = serde_json::Value::Object(evidence);
+    }
+    // Apply the exact-commit fence to the actual request, including the
+    // trunk-relative fallback. A passing recheck at a different tip cannot
+    // transfer the review already recorded for this goal.
+    if let Some(note) = crate::agents::platform_extensions::orchestrator::reviewed_head_mismatch(&landing_metadata) {
+        let outcome = crate::goal_landing::LandOutcome::Skipped(note.clone());
+        persist_landing_outcome(pool, goal_id, &card, &outcome, Some("reviewed_head_changed"), None).await;
+        park_landing_refusal(pool, &card, &note, approval_decision_id).await;
+        return (Some((project_id, outcome)), Some(note));
+    }
     if let (Some(path), Some(source)) = (worktree_path_hint, fallback_source) {
         // The trunk-relative view above is built from the evidence object
         // alone; carry the resolved worktree into it.
@@ -7401,6 +7398,39 @@ mod tests {
             evidence["rebased_onto_trunk"]["from_head"],
             serde_json::json!(fx.head_b)
         );
+    }
+
+    // Unpinned disjoint siblings may be integrated after re-verification, but
+    // a recorded review covers exactly one SHA, and a later branch commit
+    // cannot be adopted in an earlier goal approval.
+    #[tokio::test]
+    async fn headless_rebase_preserves_pinned_reviews_and_refuses_a_later_branch_commit() {
+        for pinned in [true, false] {
+            let fx = r63b_siblings(&["a.txt"], &["b.txt"]);
+            let pool = test_pool().await;
+            let project = r63b_project(&pool, fx.repo.path()).await;
+            git_in(fx.repo.path(), &["merge", "--ff-only", "goal/run-a"]);
+            let card = r63b_goal(&pool, &project, &fx.wt_b, &fx.base, &fx.head_b,
+                &["b.txt"], "test -f b.txt").await;
+            let expected_reason = if pinned {
+                crate::cards::merge_card_metadata(&pool, &card.id, serde_json::json!({
+                    "auto_land_review": {"reviewed_head": fx.head_b}
+                }), false).await.unwrap();
+                "rebase_requires_fresh_review"
+            } else {
+                std::fs::write(fx.wt_b.join("b.txt"), "new unreviewed change").unwrap();
+                git_in(&fx.wt_b, &["commit", "-am", "later edit"]);
+                "rebase_head_moved"
+            };
+            let work_head = git_in(&fx.wt_b, &["rev-parse", "HEAD"]);
+            let (outcome, _) = land_approved_goal(&pool, &card.id, None, true).await;
+            assert!(matches!(outcome, Some((_, crate::goal_landing::LandOutcome::NeedsMerge { .. }))), "{outcome:?}");
+            let card = crate::cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+            assert_eq!(r63b_landing(&card)["refusal_reason"], expected_reason);
+            assert_eq!(git_in(&fx.wt_b, &["rev-parse", "HEAD"]), work_head);
+            assert_eq!(git_in(fx.repo.path(), &["rev-parse", "main"]), fx.head_a);
+            assert!(card.metadata_json.pointer("/dispatch_evidence/rebased_onto_trunk").is_none());
+        }
     }
 
     /// The trunk changed a path inside the goal's declared scope (a directory

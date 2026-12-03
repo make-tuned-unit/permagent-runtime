@@ -841,7 +841,7 @@ fn render_diff(before_lines: &[&str], file_lines: &[&str]) -> String {
 /// tells the model to page the rest with `line`/`limit`. A file already within
 /// both limits is returned byte-for-byte with no notice, so small reads are
 /// unchanged.
-fn cap_unpaged(content: &str) -> String {
+pub(super) fn cap_unpaged(content: &str) -> String {
     let total_lines = content.split_inclusive('\n').count();
     if content.len() <= DEFAULT_READ_MAX_BYTES && total_lines <= DEFAULT_READ_MAX_LINES {
         return content.to_string();
@@ -882,7 +882,7 @@ fn cap_unpaged(content: &str) -> String {
 
 /// `start_line`/`end_line` are both 1-based and INCLUSIVE. Either bound may be
 /// omitted: no `start_line` means from the top, no `end_line` means to EOF.
-fn apply_line_range(content: &str, start_line: Option<u32>, end_line: Option<u32>) -> String {
+pub(super) fn apply_line_range(content: &str, start_line: Option<u32>, end_line: Option<u32>) -> String {
     if start_line.is_none() && end_line.is_none() {
         return content.to_string();
     }

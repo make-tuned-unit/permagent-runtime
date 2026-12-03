@@ -7511,6 +7511,7 @@ dependencies = [
  "rmcp",
  "rubato",
  "rusqlite",
+ "rustix 1.1.4",
  "sacp",
  "schemars 1.2.2",
  "sec1",
