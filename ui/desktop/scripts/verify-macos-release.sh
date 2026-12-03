@@ -67,6 +67,8 @@ printf '%s' "$PUBKEY_B64" | base64 -D > "$WORK/updater.pub"
 # The updater transports both key and signature as base64-encoded minisign documents.
 base64 -D -i "$SIGNATURE" -o "$WORK/updater.sig"
 minisign -V -m "$ARCHIVE" -x "$WORK/updater.sig" -p "$WORK/updater.pub"
+python3 "$(dirname "${BASH_SOURCE[0]}")/../../../.github/scripts/sherpa-onnx-version.py" \
+  --library "$APP/Contents/Frameworks/libsherpa-onnx-c-api.dylib"
 python3 "$(dirname "${BASH_SOURCE[0]}")/verify_distribution_payloads.py" \
   "$APP" "$DMG" "$ARCHIVE"
 if [[ $# -eq 6 ]]; then

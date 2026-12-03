@@ -56,7 +56,6 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  SHERPA_ONNX_VERSION: 1.13.2
   # macos-26 image dropped OpenSSL from the default include path; harmless here.
   OPENSSL_ROOT_DIR: /opt/homebrew/opt/openssl@3
 
@@ -174,6 +173,8 @@ jobs:
       - name: Resolve sherpa-onnx prebuilt lib paths
         shell: bash
         run: |
+          SHERPA_ONNX_VERSION="$(python3 .github/scripts/sherpa-onnx-version.py)"
+          echo "SHERPA_ONNX_VERSION=$SHERPA_ONNX_VERSION" >> "$GITHUB_ENV"
           stem="sherpa-onnx-v${SHERPA_ONNX_VERSION}-osx-arm64-shared-lib"
           echo "SHERPA_ONNX_STEM=${stem}" >> "$GITHUB_ENV"
           echo "SHERPA_ONNX_LIB_DIR=${HOME}/sherpa-onnx-prebuilt/${stem}/lib" >> "$GITHUB_ENV"
@@ -244,6 +245,7 @@ jobs:
             echo "::error::Staged Sherpa must resolve the bundled ONNX Runtime beside itself, got: $onnx_ref"
             exit 1
           fi
+          python3 .github/scripts/sherpa-onnx-version.py --library "$bin_dir/libsherpa-onnx-c-api.dylib"
           test -x ui/desktop/src-tauri/resources/mcp-runtime/node || { echo "::error::mcp-runtime node binary missing"; exit 1; }
           test -f ui/desktop/src-tauri/resources/whisper/whisper-base-q8_0.gguf || { echo "::error::whisper model missing"; exit 1; }
           test -f ui/command-center/dist/index.html || { echo "::error::native frontend missing"; exit 1; }

@@ -7,9 +7,6 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
-  # Single source of truth for the sherpa-onnx prebuilt lib version.
-  # Must match the sherpa-onnx crate version in crates/goose-server/Cargo.toml.
-  SHERPA_ONNX_VERSION: 1.13.2
   # macos-26 image (2026-07-10): OpenSSL headers left the default include path,
   # breaking llama-cpp-sys-2's vendored cpp-httplib (openssl/err.h not found).
   # Point cmake at the brew openssl explicitly; harmless on ubuntu.
@@ -78,6 +75,8 @@ jobs:
       - name: Resolve sherpa-onnx prebuilt lib paths
         shell: bash
         run: |
+          SHERPA_ONNX_VERSION="$(python3 .github/scripts/sherpa-onnx-version.py)"
+          echo "SHERPA_ONNX_VERSION=$SHERPA_ONNX_VERSION" >> "$GITHUB_ENV"
           case "${{ runner.os }}-${{ runner.arch }}" in
             Linux-X64)    stem="sherpa-onnx-v${SHERPA_ONNX_VERSION}-linux-x64-shared-lib" ;;
             macOS-ARM64)  stem="sherpa-onnx-v${SHERPA_ONNX_VERSION}-osx-arm64-shared-lib" ;;
