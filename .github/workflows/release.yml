@@ -252,7 +252,7 @@ jobs:
           test -f ui/command-center/dist-browser/index.html || { echo "::error::browser companion missing"; exit 1; }
           helper=ui/desktop/src-tauri/audiocap/permagent-audiocap
           test -x "$helper" || { echo "::error::meeting recorder helper missing"; exit 1; }
-          helper_protocol="$("$helper" --protocol)"
+          helper_protocol="$("$helper" --version)"
           echo "$helper_protocol" | jq -e '.helper == "permagent-audiocap" and .protocol == 2' >/dev/null || { echo "::error::meeting recorder helper protocol is invalid"; exit 1; }
           helper_archs="$(lipo -archs "$helper")"
           case " $helper_archs " in *" arm64 "*) ;; *) echo "::error::meeting recorder helper lacks arm64: $helper_archs"; exit 1 ;; esac

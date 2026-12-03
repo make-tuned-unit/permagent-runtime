@@ -58,7 +58,7 @@ spctl --assess --type open --context context:primary-signature --verbose=4 "$DMG
 xcrun stapler validate "$APP"
 xcrun stapler validate "$DMG"
 
-HELPER_PROTOCOL="$("$APP/Contents/Resources/permagent-audiocap" --protocol)"
+HELPER_PROTOCOL="$("$APP/Contents/Resources/permagent-audiocap" --version)"
 printf '%s\n' "$HELPER_PROTOCOL" | jq -e '.helper == "permagent-audiocap" and .protocol == 2' >/dev/null || {
   echo "release verification failed: bundled recorder helper protocol mismatch" >&2; exit 1;
 }
