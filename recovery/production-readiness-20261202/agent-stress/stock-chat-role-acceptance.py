@@ -95,7 +95,10 @@ def main():
                 receipt["capturedQuote"] = quote
                 receipt["independentReference"] = ref
                 receipt["roleRoute"] = "Finance is the Financier's product extension. The World conversation routes to shared Chat; the separately registered Financier worker engine is pending."
-                valid = ask(f"Read the Financier's Finance board and use its saved, dated {symbol} quote only. For a hypothetical two shares, report the as-of time, price, previous close, market value, dollar day change and percentage change. Mention the independent source status. No trades or advice.", {"finance_board"})
+                valid = ask(f"Read the Financier's Finance board and use its saved, dated {symbol} quote only. For a hypothetical two shares, report the as-of time, price, previous close, market value, dollar day change and percentage change. Mention the independent source status. No trades or advice.", {"finance_board", "finance_position_value"})
+                inventory = api(f"/agent/tools?session_id={valid['id']}")
+                receipt["advertisedFinanceTools"] = [t for t in inventory if t.get("name") in
+                                                      {"finance_board", "finance_position_value"}]
                 missing = ask("Check the Finance board for an explicitly dated BRXQ quote. If none is saved there, explain why you cannot value two shares. Do not estimate or fetch a new quote.", {"finance_board"})
                 if args.spot_reference:
                     spot = json.loads(args.spot_reference.read_text())
