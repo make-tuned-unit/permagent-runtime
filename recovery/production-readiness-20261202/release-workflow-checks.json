@@ -648,7 +648,8 @@
         "activeExecutions": 2,
         "unintendedPausedExecutions": 0,
         "physicalMachineSleepAndReboot": "outstanding"
-      }
+      },
+      "durableLocalNoteRecovery": "agent-stress/dead-letter-recovery-after-20261203.json"
     },
     "externalBoardWorkers": {
       "codex": "agent-stress/board-codex-subscription-20261203.json",
@@ -700,6 +701,10 @@
       },
       "failedCases": [],
       "sourceRevision": "b67055aa404fde7bccd67136955dede1010fcb51"
-    }
+    },
+    "recorderSourceSelection": "agent-stress/meeting-recorder-source-selection-20261203.json",
+    "stockOnboarding": "agent-stress/onboarding-local-stock-20261203.json",
+    "stockForecasterSeriesControl": "agent-stress/forecaster-stock-multi-series-control-20261203.json",
+    "nativeCheckpointVerification": "agent-stress/checkpoint-review-regressions-20261203.json"
   }
 }
