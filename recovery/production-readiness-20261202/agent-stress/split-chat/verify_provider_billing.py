@@ -8,17 +8,23 @@ sandboxed to loopback so this checks the product persistence path only.
 from __future__ import annotations
 
 import argparse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import urllib.parse
 import uuid
+import urllib.request
 
 from harness_common import free_port, make_sandbox, request, sha_file, stop_group
+
+ROOT = Path(__file__).resolve().parents[4]
+UI_BROWSER_RUNNER = Path(__file__).with_name("provider_billing_browser.mjs")
 
 
 def require(ok: bool, message: str) -> None:
@@ -29,21 +35,35 @@ def require(ok: bool, message: str) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--launcher", type=Path, default=Path("/private/tmp/permagent-20261202-run-candidate"))
+    parser.add_argument("--daemon", type=Path, required=True,
+                        help="the exact daemon binary being exercised (used for the receipt digest)")
     parser.add_argument("--receipt", type=Path, default=Path(__file__).with_name("provider-billing-api.json"))
     parser.add_argument("--keep-scratch", action="store_true")
+    parser.add_argument("--browser-ui", action="store_true",
+                        help="also create a provider by clicking the actual Settings form in Chromium")
     args = parser.parse_args()
     launcher = args.launcher.resolve(strict=True)
+    daemon_binary = args.daemon.resolve(strict=True)
 
     run_root = Path(tempfile.mkdtemp(prefix="permagent-provider-billing-", dir="/private/tmp"))
     profile = run_root / "profile"
     profile.mkdir(mode=0o700)
     profile.chmod(0o700)
     port = free_port()
-    policy = make_sandbox(run_root, run_root, port, port)
+    ui_port = free_port() if args.browser_ui else port
+    provider_port = free_port() if args.browser_ui else port
+    while provider_port in {port, ui_port}:
+        provider_port = free_port()
+    policy = make_sandbox(run_root, run_root, port, provider_port)
     base = f"http://127.0.0.1:{port}"
     log_path = run_root / "daemon.log"
     daemon = None
+    vite = None
+    model_server = None
+    model_server_thread = None
     created: list[str] = []
+    model_listing_requests: list[str] = []
+    model_inference_requests: list[str] = []
     try:
         safe_env = {
             key: value for key, value in os.environ.items()
@@ -80,6 +100,16 @@ def main() -> int:
                     token = None
             time.sleep(0.25)
         require(token is not None, "disposable daemon did not become ready")
+        if args.browser_ui:
+            # The ordinary browser shell starts at first-run setup in a fresh
+            # profile. Mark only this disposable profile complete through its
+            # normal config API so the UI test can enter Settings without
+            # choosing a provider or sending any inference.
+            status, _ = request(
+                base, "/config/upsert", token, "POST",
+                {"key": "wizard_complete", "value": True, "is_secret": False},
+            )
+            require(status == 200, f"could not complete disposable onboarding via API: HTTP {status}")
 
         common = {
             "engine": "openai_compatible", "api_key": "", "models": ["billing_fixture"],
@@ -132,12 +162,98 @@ def main() -> int:
                                 "DELETE")
             require(status == 200, f"fixture provider cleanup failed with HTTP {status}")
         created.clear()
+        browser_result = None
+        if args.browser_ui:
+            class ModelListFixture(BaseHTTPRequestHandler):
+                def do_GET(self):
+                    model_listing_requests.append(self.path)
+                    if not self.path.rstrip("/").endswith("/models"):
+                        self.send_error(404)
+                        return
+                    body = json.dumps({
+                        "object": "list",
+                        "data": [{"id": "billing_fixture", "object": "model", "owned_by": "fixture"}],
+                    }).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+                def do_POST(self):
+                    model_inference_requests.append(self.path)
+                    self.send_error(400, "this no-inference fixture accepts only model listing")
+
+                def log_message(self, _format, *_args):
+                    return
+
+            model_server = ThreadingHTTPServer(("127.0.0.1", provider_port), ModelListFixture)
+            model_server_thread = threading.Thread(target=model_server.serve_forever, daemon=True)
+            model_server_thread.start()
+
+            ui_dir = ROOT / "ui/command-center"
+            vite_env = dict(safe_env)
+            vite_env.update({
+                "HOME": str(profile), "TMPDIR": str(run_root),
+                "VITE_DAEMON_URL": base,
+                "PERMAGENT_UI_CACHE_DIR": str(run_root / "vite-cache"),
+                "GOOSE_TELEMETRY_ENABLED": "false",
+            })
+            vite_log = run_root / "vite.log"
+            with vite_log.open("wb") as output:
+                vite = subprocess.Popen(
+                    ["pnpm", "exec", "vite", "--host", "127.0.0.1", "--port", str(ui_port), "--strictPort"],
+                    cwd=ui_dir, env=vite_env, stdout=output, stderr=subprocess.STDOUT,
+                    start_new_session=True,
+                )
+            app_url = f"http://127.0.0.1:{ui_port}/ui/"
+            deadline = time.monotonic() + 45
+            while time.monotonic() < deadline:
+                if vite.poll() is not None:
+                    raise RuntimeError(f"Vite UI fixture exited early ({vite.returncode})")
+                try:
+                    with urllib.request.urlopen(app_url, timeout=2) as response:
+                        if response.status == 200:
+                            break
+                except Exception:
+                    time.sleep(0.25)
+            else:
+                raise RuntimeError("isolated Vite UI did not become ready")
+
+            browser_env = dict(vite_env)
+            browser_env["PATH"] = safe_env.get("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+            browser = subprocess.run(
+                ["node", str(UI_BROWSER_RUNNER)],
+                cwd=ROOT, env=browser_env,
+                input=json.dumps({
+                    "appUrl": app_url,
+                    "token": token,
+                    "displayName": f"Browser Billing Fixture {uuid.uuid4().hex[:8]}",
+                    "apiUrl": f"http://127.0.0.1:{provider_port}/v1",
+                    "debugScreenshot": str(run_root / "browser-ui-debug.png"),
+                }),
+                text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                timeout=120, check=False,
+            )
+            if browser.returncode != 0:
+                raise RuntimeError("browser form acceptance failed: " + browser.stderr[-1800:])
+            browser_result = json.loads(browser.stdout.strip().splitlines()[-1])
+            browser_provider_id = browser_result["providerId"]
+            created.append(browser_provider_id)
+            browser_path = f"/config/custom-providers/{urllib.parse.quote(browser_provider_id)}"
+            status, browser_saved = request(base, browser_path, token)
+            require(status == 200 and browser_saved["config"]["cost_tier"] == "local_free",
+                    "browser-created tier was not persisted in normal API readback")
+            status, _ = request(base, browser_path, token, "DELETE")
+            require(status == 200, f"browser provider cleanup failed with HTTP {status}")
+            created.remove(browser_provider_id)
+            require(bool(model_listing_requests) and not model_inference_requests,
+                    "browser create/test must make a metadata listing only and no model request")
+
         receipt = {
             "schema": "permagent-custom-provider-billing-api-v1",
             "result": "passed",
-            "candidateDaemonSha256": sha_file(Path("/private/tmp/permagent-agent-qa-target/debug/permagentd"))
-            if Path("/private/tmp/permagent-agent-qa-target/debug/permagentd").is_file()
-            else None,
+            "candidateDaemonSha256": sha_file(daemon_binary),
             "profile": "fresh disposable local daemon profile",
             "normalProductPath": "POST/GET/PUT/DELETE /config/custom-providers; no direct provider-file edits and no inference request",
             "checks": {
@@ -150,6 +266,13 @@ def main() -> int:
                 "privateLanEndpointContacted": False,
                 "externalNetworkAllowed": False,
             },
+            "disposableSetup": "wizard_complete set through /config/upsert so browser starts in Settings; no model selected or prompted",
+            "browserForm": browser_result,
+            "browserEndpointChecks": {
+                "modelListingPaths": model_listing_requests,
+                "modelInferenceRequests": model_inference_requests,
+                "metadataOnly": not model_inference_requests,
+            } if args.browser_ui else None,
         }
         args.receipt.parent.mkdir(parents=True, exist_ok=True)
         args.receipt.write_text(json.dumps(receipt, sort_keys=True, indent=2) + "\n")
@@ -158,6 +281,13 @@ def main() -> int:
     finally:
         if daemon is not None:
             stop_group(daemon)
+        if vite is not None:
+            stop_group(vite)
+        if model_server is not None:
+            model_server.shutdown()
+            model_server.server_close()
+        if model_server_thread is not None:
+            model_server_thread.join(timeout=3)
         # On assertion failure, teardown removes the entire disposable profile
         # including any provider created before the failed check.
         if not args.keep_scratch:
