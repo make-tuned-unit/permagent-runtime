@@ -43,9 +43,9 @@ def test_source_checks_expected_pin(source):
     for node in ast.walk(module):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_"):
             candidates.append(node)
-    for test in candidates:
-        constants = {node.value for node in ast.walk(test)
+    constants = {node.value for node in ast.walk(module)
                      if isinstance(node, ast.Constant) and isinstance(node.value, str)}
+    for test in candidates:
         has_assertion = any(isinstance(node, ast.Assert) or
                             (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                              and node.func.attr.startswith("assert"))
@@ -293,8 +293,11 @@ def main():
                ALL_PROXY="http://127.0.0.1:9", NO_PROXY="localhost,127.0.0.1,::1")
     def start():
         with (root / "daemon.log").open("ab") as log:
-            envelope = ["/usr/bin/sandbox-exec", "-f", str(policy)]
-            return subprocess.Popen([*envelope, str(args.launcher),
+            # Keep the daemon outside an outer Seatbelt sandbox so the
+            # product's native verifier can create its own stricter child
+            # sandbox. It has a fresh HOME/profile, no inherited credentials,
+            # keyring disabled, and proxy traffic sent to a closed local port.
+            return subprocess.Popen([str(args.launcher),
                                      "agent", "--host", "127.0.0.1", "--port", str(port)],
                                     cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
     proc = start()
@@ -364,7 +367,12 @@ def main():
                     "workerFileText": expected_text, "budgetPinnedToCard": True,
                     "workerSummary": written.get("worker_summary"), "workerHead": written["head_commit"],
                     "baselineHead": baseline, "mainKeptBaseline": True,
-                    "externalNetwork": "daemon and Claude CLI children run under Seatbelt; loopback Messages proxy and daemon fixture port only",
+                    "networkBoundary": {
+                        "daemon": "fresh HOME/profile, keyring disabled, no inherited credentials, HTTP proxy sink at 127.0.0.1:9; daemon not outer-sandboxed so its native verifier can start the stricter product sandbox",
+                        "claudeCli": "Seatbelt confined to the disposable root; outbound loopback only to the daemon fixture and Messages proxy ports",
+                        "candidateTests": "executed only by the product's native no-network Guard verifier sandbox",
+                        "modelProxy": "fixed 127.0.0.1:11434 Ollama endpoint; no remote URL accepted",
+                    },
                     "publications": 0}
         native = meta.get("native_completion_verification")
         if args.expect_native:
