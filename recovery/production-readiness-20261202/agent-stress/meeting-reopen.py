@@ -230,10 +230,13 @@ def transcribe_cues(root: Path, evidence: dict, prior: dict | None = None) -> di
 
 def verify_reopen(evidence: dict, ollama_model: str, obs_open: str, obs_tail: str) -> None:
     isolated.manifest()
-    isolated.artifact(isolated.ROOT / 'models' / isolated.WHISPER_NAME, isolated.WHISPER_SHA)
     cfg = meeting_http.api('/config')['config']
-    meeting_http.check(evidence, 'reopen: local-only Ollama + Whisper config preserved',
-                       cfg.get('meeting_writeup_local_only') is True and cfg.get('LOCAL_WHISPER_MODEL') == 'base'
+    if 'provisionedWhisper' in evidence['provenance']:
+        isolated.artifact(isolated.ROOT / 'models' / isolated.WHISPER_NAME, isolated.WHISPER_SHA)
+        meeting_http.check(evidence, 'reopen: provisioned Whisper base is selected',
+                           cfg.get('LOCAL_WHISPER_MODEL') == 'base')
+    meeting_http.check(evidence, 'reopen: local-only Ollama configuration preserved',
+                       cfg.get('meeting_writeup_local_only') is True
                        and cfg.get('PERMAGENT_PACK_LOCAL_PROVIDER') == 'ollama'
                        and cfg.get('PERMAGENT_PACK_LOCAL_MODEL') == ollama_model)
     recording_id = evidence['recordingId']
@@ -291,7 +294,8 @@ def run(args, evidence: dict) -> None:
         prepare_root(root, args.ollama_model)
         proc, log_handle, boot1 = start_daemon(root, port1, artifacts, 'boot1', allow_metal=args.allow_metal)
         evidence['provenance']['boot1'] = boot1
-        evidence['provenance']['provisionedWhisper'] = isolated.provision(artifacts)
+        if prior is None:
+            evidence['provenance']['provisionedWhisper'] = isolated.provision(artifacts)
         obs = transcribe_cues(root, evidence, prior)
         if args.transcribe_only:
             stop_owned_group(proc)
