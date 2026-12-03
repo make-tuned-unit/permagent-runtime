@@ -51,7 +51,8 @@ pub(super) fn calculate(p: DatedPosition) -> Result<String, String> {
         return Err("The position value exceeds the supported numeric range.".into());
     }
     let mut result = format!(
-        "Dated position calculation from supplied marks. No market lookup or independent validation.\n\
+        "Dated position calculation from supplied marks (arithmetic only; no live lookup). \
+         Report any independent source or corroboration recorded in the saved Finance note.\n\
          Symbol: {symbol}\nQuote time: {}\nCurrency: {currency}\nQuantity: {}\n\
          Price per unit: {} {currency}\nPosition market value: {} {currency}",
         p.quoted_at, p.quantity, amount(p.price), amount(value)
