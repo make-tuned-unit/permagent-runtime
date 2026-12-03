@@ -2,6 +2,7 @@
 """Run a synthetic Guard goal through installed Claude Code and local Ollama only."""
 import argparse
 import ast
+from collections import Counter
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -15,6 +16,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import urllib.error
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
@@ -27,6 +29,34 @@ MODEL = "gemma4:e4b-it-qat"
 MINICPM_MODEL = "hf.co/openbmb/MiniCPM5-2B-GGUF:Q4_K_M"
 ALLOWED_MODELS = (MODEL, MINICPM_MODEL)
 OLLAMA = "http://127.0.0.1:11434"
+
+
+def classify_ollama_error(value):
+    """Reduce an upstream message to a bounded, non-content diagnostic."""
+    text = str(value).lower()
+    if any(term in text for term in ("context length", "context window", "num_ctx", "too many tokens", "prompt is too long")):
+        return "context_limit"
+    if any(term in text for term in ("payload too large", "request too large", "body too large", "413")):
+        return "payload_limit"
+    if any(term in text for term in ("tool", "function call", "unsupported schema", "unsupported parameter")):
+        return "tool_request_rejected"
+    if any(term in text for term in ("model not found", "model is required", "unknown model")):
+        return "model_unavailable"
+    return "upstream_rejected"
+
+
+def request_size_metrics(body):
+    """Return sizes only; never retain prompts, tool descriptions, or schemas."""
+    system = body.get("system", "")
+    if isinstance(system, list):
+        system = "".join(str(item.get("text", "")) for item in system if isinstance(item, dict))
+    tools = body.get("tools", [])
+    return {
+        "requestBytes": len(json.dumps(body, ensure_ascii=False).encode("utf-8")),
+        "systemChars": len(str(system)),
+        "messageCount": len(body.get("messages", [])) if isinstance(body.get("messages"), list) else 0,
+        "toolSchemaBytes": len(json.dumps(tools, ensure_ascii=False).encode("utf-8")),
+    }
 
 
 def git(project, *args):
@@ -138,9 +168,10 @@ class LocalOllamaMessagesProxy(BaseHTTPRequestHandler):
         payload = json.dumps(body).encode()
         if len(payload) > 2_000_000:
             return self._json(413, {"error": {"type": "invalid_request_error", "message": "forwarded request exceeds fixture limit"}})
+        metrics = request_size_metrics(body)
         self.server.calls.append({"route": "messages", "model": self.server.model,
                                   "clientModelAlias": incoming, "stream": True,
-                                  "toolNames": sorted(str(name) for name in names)})
+                                  "toolNames": sorted(str(name) for name in names), **metrics})
         request = Request(self.server.ollama_url + "/v1/messages", data=payload,
                           headers={"Content-Type": "application/json", "Accept": "text/event-stream"})
         try:
@@ -198,7 +229,24 @@ class LocalOllamaMessagesProxy(BaseHTTPRequestHandler):
                     self.wfile.flush()
                 if tool_blocks:
                     return
+        except urllib.error.HTTPError as exc:
+            try:
+                error_body = exc.read(16_384).decode("utf-8", errors="replace")
+            except Exception:
+                error_body = ""
+            category = classify_ollama_error(error_body)
+            self.server.upstream_errors.append({"httpStatus": int(exc.code), "category": category,
+                                                "responseBytes": len(error_body.encode("utf-8"))})
+            # Never forward or persist arbitrary upstream text. Status and a
+            # small classification are enough for local recovery diagnostics.
+            if not self.wfile.closed:
+                try:
+                    self._json(502, {"error": {"type": "upstream_error",
+                                                "message": f"local Ollama returned HTTP {exc.code} ({category})"}})
+                except Exception:
+                    pass
         except Exception as exc:
+            self.server.upstream_errors.append({"errorType": type(exc).__name__, "category": "transport_or_stream"})
             # Do not return request bodies, model output, headers or local
             # credentials in diagnostics.
             if not self.wfile.closed:
@@ -255,7 +303,7 @@ def main():
     server = ThreadingHTTPServer(("127.0.0.1", 0), LocalOllamaMessagesProxy)
     server.scratch, server.project, server.calls = root, project, []
     server.ollama_url, server.model = OLLAMA, args.model
-    server.used_tools = []
+    server.used_tools, server.upstream_errors = [], []
     threading.Thread(target=server.serve_forever, daemon=True).start()
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -303,6 +351,9 @@ def main():
                                      "agent", "--host", "127.0.0.1", "--port", str(port)],
                                     cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
     proc = start()
+    meta = {}
+    completed = False
+    failure_class = None
     try:
         token_path = profile / "secrets" / "daemon_token.json"
         token = daemon["wait_ready"](base, proc, token_path)
@@ -335,6 +386,12 @@ def main():
             meta = card.get("metadataJson") or {}
             if meta.get("last_error") and not server.calls:
                 raise RuntimeError(f"worker did not start: {meta['last_error']}")
+            repeated_errors = Counter((row.get("httpStatus"), row.get("category"))
+                                      for row in server.upstream_errors if "httpStatus" in row)
+            repeated = next(((status, category, count) for (status, category), count in repeated_errors.items()
+                             if count >= 3), None)
+            if repeated:
+                raise RuntimeError(f"local Ollama repeatedly returned HTTP {repeated[0]} ({repeated[1]})")
             if len([call for call in server.calls if call["route"] == "messages"]) >= 2 and (meta.get("dispatch_evidence") or {}).get("head_commit"):
                 if not args.expect_native or meta.get("native_completion_verification"):
                     break
@@ -414,6 +471,13 @@ def main():
             raise RuntimeError("goal lost its durable budget on restart")
         args.receipt.write_text(json.dumps(evidence, indent=2) + "\n")
         print(json.dumps(evidence, indent=2))
+        completed = True
+    except KeyboardInterrupt:
+        failure_class = "interrupted"
+        raise
+    except Exception as exc:
+        failure_class = type(exc).__name__
+        raise
     finally:
         daemon["stop"](proc)
         server.shutdown()
@@ -428,6 +492,36 @@ def main():
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
         except Exception:
             pass
+        if not completed:
+            try:
+                base_head = git(project, "rev-parse", "HEAD")
+                tracked_changes = git(project, "diff", "--name-only", baseline).splitlines()
+            except Exception:
+                base_head, tracked_changes = None, []
+            failure_evidence = {
+                "candidateDaemonSha256": hashlib.file_digest(args.daemon.open("rb"), "sha256").hexdigest(),
+                "worker": "claude_code",
+                "localModel": args.model,
+                "fixture": "synthetic local dependency pin and SARIF; no real vulnerability or target",
+                "provider": "local Ollama through a loopback-only Messages proxy; no cloud provider or credentials",
+                "outcome": "no repair or verification credited",
+                "failureClass": failure_class,
+                "proxyRequests": server.calls,
+                "upstreamErrors": server.upstream_errors,
+                "modelAuthoredTools": server.used_tools,
+                "baseHeadUnchanged": base_head == baseline,
+                "baseTrackedChanges": tracked_changes,
+                "cardStateAtLastRead": meta.get("goal_state"),
+                "cardLastErrorPresent": bool(meta.get("last_error")),
+                "nativeVerification": None,
+                "exercisingTests": 0,
+                "publications": 0,
+                "recovery": "Leave the synthetic goal pending. Retry only after the local Ollama response category is understood; do not treat this diagnostic as a pass.",
+                "privatePromptsOrUpstreamBodiesStored": False,
+            }
+            args.receipt.parent.mkdir(parents=True, exist_ok=True)
+            args.receipt.write_text(json.dumps(failure_evidence, indent=2) + "\n")
+            print(json.dumps(failure_evidence, indent=2))
         if args.keep_scratch:
             print("Disposable scratch", root)
         else:
