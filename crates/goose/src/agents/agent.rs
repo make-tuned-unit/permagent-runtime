@@ -441,6 +441,17 @@ fn empty_response_failure_text(
     )
 }
 
+fn context_window_failure_text(err: &ProviderError) -> String {
+    let counts = crate::providers::errors::extract_context_length_token_counts(&err.to_string());
+    let reason = match counts {
+        Some((needed, available)) => format!(
+            "The request needs about {needed} input tokens and the model is serving a {available}-token context window."
+        ),
+        None => "The request exceeds the model's available context window.".to_owned(),
+    };
+    format!("{reason} Choose a model with a larger context window, increase its served context limit if supported, or reduce the enabled extensions and conversation history.")
+}
+
 /// Context needed for the reply function
 pub struct ReplyContext {
     pub conversation: Conversation,
@@ -5408,6 +5419,8 @@ impl Agent {
                                 }) {
                                     error!("Error: {}", provider_err);
                                     self.record_context_length_failure(provider_err.to_string()).await;
+                                    terminal_refusal_this_iteration = true;
+                                    provider_refused_this_iteration = true;
                                     let from = previous.get_name().to_string();
                                     let restored = match self
                                         .update_provider(Arc::clone(&previous), &session_config.id)
@@ -5466,12 +5479,14 @@ impl Agent {
                                 // read back via `take_context_length_failure`
                                 // and turn into a classified reason.
                                 self.record_context_length_failure(provider_err.to_string()).await;
-                                yield AgentEvent::Message(
-                                    Message::assistant().with_system_notification(
-                                        SystemNotificationType::InlineMessage,
-                                        "Unable to continue: Context limit still exceeded after compaction. Try using a shorter message, a model with a larger context window, or start a new session."
-                                    )
-                                );
+                                terminal_refusal_this_iteration = true;
+                                provider_refused_this_iteration = true;
+                                let message = Message::assistant().with_text(context_window_failure_text(provider_err));
+                                persist_streamed_then_notice(
+                                    &session_manager, &session_config.id, &mut messages_to_add,
+                                    &mut conversation, &message,
+                                ).await;
+                                yield AgentEvent::Message(message);
                                 state_guard.mark_error();
                                 break;
                             }
@@ -5520,11 +5535,15 @@ impl Agent {
                                     #[cfg(feature = "telemetry")]
                                     crate::posthog::emit_error("compaction_failed", &e.to_string());
                                     error!("Compaction failed: {}", e);
-                                    yield AgentEvent::Message(
-                                        Message::assistant().with_text(
-                                            format!("Ran into this error trying to compact: {e}.\n\nPlease try again or create a new session")
-                                        )
-                                    );
+                                    self.record_context_length_failure(provider_err.to_string()).await;
+                                    terminal_refusal_this_iteration = true;
+                                    provider_refused_this_iteration = true;
+                                    let message = Message::assistant().with_text(context_window_failure_text(provider_err));
+                                    persist_streamed_then_notice(
+                                        &session_manager, &session_config.id, &mut messages_to_add,
+                                        &mut conversation, &message,
+                                    ).await;
+                                    yield AgentEvent::Message(message);
                                     state_guard.mark_error();
                                     break;
                                 }
@@ -10472,6 +10491,16 @@ mod tests {
         );
         assert!(run.last_assistant_text.contains("5 times"), "{run:?}");
         Ok(())
+    }
+
+    #[test]
+    fn exhausted_context_notice_names_only_safe_counts_and_action() {
+        let detail = r#"untrusted body {"n_prompt_tokens":19460,"n_ctx":8192} secret"#;
+        let local = context_window_failure_text(&ProviderError::ContextLengthExceeded(detail.into()));
+        assert!(local.contains("19460") && local.contains("8192-token"));
+        assert!(local.contains("larger context window") && !local.contains("secret"));
+        let generic = context_window_failure_text(&ProviderError::ContextLengthExceeded("secret".into()));
+        assert!(generic.contains("available context window") && !generic.contains("secret"));
     }
 
     #[test]
