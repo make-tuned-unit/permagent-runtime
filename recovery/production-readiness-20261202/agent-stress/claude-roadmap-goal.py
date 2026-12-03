@@ -64,9 +64,10 @@ class MessagesFixture(BaseHTTPRequestHandler):
         trees = [Path(line.removeprefix("worktree ")).resolve()
                  for line in git(self.server.project, "worktree", "list", "--porcelain").splitlines()
                  if line.startswith("worktree ")]
-        worker_trees = [tree for tree in trees if tree != self.server.project
-                        and tree.is_relative_to(self.server.scratch)]
+        worker_trees = [tree for tree in trees if tree.parent == self.server.scratch / ".permagent-goal-worktrees"
+                        and tree.is_dir()]
         if "Write" not in names or len(worker_trees) != 1 or len(self.server.calls) >= 6:
+            print(f"Fixture rejected request: write tool={'Write' in names}, observed tools={len(names)}, goal worktrees={[tree.name for tree in worker_trees]}, previous calls={len(self.server.calls)}", flush=True)
             return self.send_error(400, "unexpected fixture request or worktree")
         worktree = worker_trees[0]
         if self.server.flow == "guard":
@@ -158,7 +159,7 @@ def main():
 ''')
     worker = binaries / "claude"
     if args.confine_worker:
-        worker.write_text("#!/bin/sh\nexec /usr/bin/sandbox-exec -f " + shlex.quote(str(policy))
+        worker.write_text("#!/bin/sh\nunset HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY\nexec /usr/bin/sandbox-exec -f " + shlex.quote(str(policy))
                           + " " + shlex.quote(str(cli)) + ' "$@"\n')
         worker.chmod(0o700)
     else:
@@ -171,6 +172,9 @@ def main():
                CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1", DISABLE_AUTOUPDATER="1",
                HTTP_PROXY="http://127.0.0.1:9", HTTPS_PROXY="http://127.0.0.1:9",
                ALL_PROXY="http://127.0.0.1:9", NO_PROXY="localhost,127.0.0.1,::1")
+    if not args.confine_worker:
+        for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):
+            env.pop(name)
     def start():
         with (root / "daemon.log").open("ab") as log:
             envelope = [] if args.confine_worker else ["/usr/bin/sandbox-exec", "-f", str(policy)]

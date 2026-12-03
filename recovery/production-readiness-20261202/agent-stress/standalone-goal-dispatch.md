@@ -11,6 +11,8 @@ Each standalone goal now uses its own stored card ID as the accounting boundary.
 
 Both runs used candidate daemon SHA-256 `41de1a4c7f273d14032fd332e1cf5cc2b91acadca6c21659e1e08f7347053a15`. The worker, Git changes, app routes and persisted evidence were real. A loopback Messages API fixture scripted the tool choices and summaries. The Guard card returned to Ready to request verification. A model-authored repair with an independent in-product verdict and an actionable owner decision remains a release gate. These runs had no external network access or publication. [Reproduction harness](claude-roadmap-goal.py)
 
+The first two CLI commits also contained three machine-generated settings or bridge files. The candidate moved that setup into the private Git administration directory. A fresh board run on daemon `5581a906…` changed exactly `release-check.txt` on the worker branch and kept the original project commit. The owner's goal remained Ready after restart. [Clean patch receipt](claude-board-clean-patch.json)
+
 Run on macOS with the installed `claude` CLI available to the harness. Provide the candidate launcher (including its local runtime libraries), the corresponding daemon executable for hashing, and a receipt destination. The harness creates a fresh project and profile and removes its scratch at exit.
 
 ```sh

@@ -155,22 +155,23 @@
     "webIndexSha256": "027dc7ed932683e70f9a3aa8213f2af02e97cca4d73181c4444f389df128171d"
   },
   "commandCenterTests": {
-    "testFiles": 724,
+    "testFiles": 725,
     "assertions": {
-      "passed": 7119,
+      "passed": 7122,
       "skipped": 4,
       "failed": 0
     },
     "runnerSuccess": true,
     "defaultSkipped": [
       "reads a private roster proof through the product verifier on a disposable loopback Anvil chain",
-      "verified group \u2192 one local synthetic split fixture (harness only) denies revoked, expired, stale-epoch, or non-compute membership before any fixture launch",
-      "verified group \u2192 one local synthetic split fixture (harness only) rechecks both peers at collection and rejects an expired or revoked lease",
-      "verified group \u2192 one local synthetic split fixture (harness only) runs exactly one bounded child process after verified admission and collects redacted evidence"
+      "verified group → one local synthetic split fixture (harness only) denies revoked, expired, stale-epoch, or non-compute membership before any fixture launch",
+      "verified group → one local synthetic split fixture (harness only) rechecks both peers at collection and rejects an expired or revoked lease",
+      "verified group → one local synthetic split fixture (harness only) runs exactly one bounded child process after verified admission and collects redacted evidence"
     ],
     "runtime": "Node 22.23.5, CI major, 2 workers, NODE_OPTIONS=--no-experimental-webstorage",
     "typecheck": "passed",
-    "viteModules": 3419
+    "viteModules": 3419,
+    "execution": "725 files covered. The first final-source run exhausted temporary disk while loading three test files. All three passed on a targeted retry. Counts are unique per file and assertion."
   },
   "guardWithWorkerUnavailable": {
     "newProject": true,
@@ -228,7 +229,8 @@
     },
     "distinctPassed": 125,
     "failed": 0,
-    "execution": "Fresh core and daemon test binaries, local native runtime libraries; isolated defensive repair fixtures."
+    "execution": "Fresh core and daemon test binaries, local native runtime libraries; isolated defensive repair fixtures.",
+    "candidateDaemonSha256": "f90db5af061c6e6b16aff38e85489cb417d899f855daf6d9e1dbbc1e6de4221a"
   },
   "previousAcceptanceDaemonSha256": "f90db5af061c6e6b16aff38e85489cb417d899f855daf6d9e1dbbc1e6de4221a",
   "standaloneWorkers": {
@@ -242,7 +244,8 @@
     "boardReceipt": "agent-stress/claude-board-candidate.json",
     "guardReceipt": "agent-stress/claude-guard-candidate.json",
     "workerCommitAndSummaryPersisted": true,
-    "independentModelReviewedRepair": "open"
+    "independentModelReviewedRepair": "open",
+    "machineFilesExcludedFromLaterBoardCommit": "agent-stress/claude-board-clean-patch.json"
   },
   "playbook": {
     "candidateDaemonSha256": "f90db5af061c6e6b16aff38e85489cb417d899f855daf6d9e1dbbc1e6de4221a",
@@ -250,5 +253,66 @@
     "groundedDecisions": 2,
     "duplicateAfterRestart": false,
     "receipt": "agent-stress/decision-playbook-loopback.receipt.json"
+  },
+  "verifiedRoomLink": {
+    "verifiedRoutes": [
+      "direct",
+      "relay"
+    ],
+    "viewports": [
+      1280,
+      390,
+      320
+    ],
+    "browserReportedRoundTrip": true,
+    "browserReportedUploadCapacity": false,
+    "inferenceExecuted": false,
+    "receipt": "agent-stress/mesh-link-diagnostic-ui/receipt.json"
+  },
+  "splitProductChat": {
+    "daemon": "f90db5af061c6e6b16aff38e85489cb417d899f855daf6d9e1dbbc1e6de4221a",
+    "QwenDefault": {
+      "productPromptTokens": 16672,
+      "toolSchemasReceived": 67,
+      "toolSchemasExecuted": 0,
+      "splitMilliseconds": 8555.932,
+      "serialMilliseconds": 8279.276,
+      "serialTokenParity": true,
+      "persisted": true,
+      "arithmeticTaskPassed": false
+    },
+    "hostCount": 1,
+    "receipts": [
+      "agent-stress/split-chat/qwen-chat-default-acceptance.json",
+      "agent-stress/split-chat/qwen-chat-acceptance.json"
+    ]
+  },
+  "legacyGmailUpgrade": {
+    "candidateDaemonSha256": "5581a906c946eb030377d0aacd0446dbe223d6bef60736173c7e566b84cdefc3",
+    "legacyPreference": true,
+    "legacyReaderHealth": "disabled",
+    "before": {
+      "provider": "gmail",
+      "connected": false,
+      "token_present": true
+    },
+    "after": {
+      "provider": "gmail",
+      "connected": false,
+      "token_present": false
+    },
+    "repeatedCleanupSucceeded": true,
+    "unrelatedSettingsPreserved": true,
+    "legacyExtensionDisabled": true,
+    "scope": "synthetic marker; private profile; loopback-only sandbox; no mailbox access"
+  },
+  "customProviderBilling": {
+    "candidateDaemonSha256": "5581a906c946eb030377d0aacd0446dbe223d6bef60736173c7e566b84cdefc3",
+    "browserSettings": "passed",
+    "providerMetadataRequests": [
+      "GET /v1/models"
+    ],
+    "inferenceCalls": 0,
+    "receipt": "agent-stress/split-chat/provider-billing-browser.json"
   }
 }
