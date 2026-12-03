@@ -1,0 +1,122 @@
+{
+  "freshInstall": true,
+  "platform": "Apple Silicon macOS, native Python 3.12",
+  "sourceSha256": {
+    "model_pins.py": "40b267ca5c890c3327a86965254cf021eb21e8f9357534a0f90d5a0e57a56d38",
+    "runner.py": "37e9a45c66d24480a929bbbed320235bc6b93b85c88ed057c3b79e29ca6c9f67",
+    "smollm_stage.py": "4e2241c8a36f672dbcabe3897b7739f7a85073c53dc6dce4e8da842987564c03",
+    "shard_manifest.py": "ed5bda7d5b80d1f580cba39ac54cec1f04f5f911e6d49c189d9921f3c05ba913",
+    "install_stage.py": "ee5c3ed5e6332b13c2ca218b9e8d5d3aa0a36d4b544c83c9f6da036d8eeeab88"
+  },
+  "pinnedArtifactsSha256": {
+    "model.safetensors": "989e3ef746b41999ca096055a60c87057b8e842824253391bc0d9ed8dfc6936e",
+    "tokenizer_config.json": "a27f638bd2831f5c3dea654a75838930f2b11fbe550c4d4e1d5d7bd07157b2ee",
+    "special_tokens_map.json": "2b7379f3ae813529281a5c602bc5a11c1d4e0a99107aaa597fe936c1e813ca52",
+    "config.json": "f5365fe3a752f61675ac4822e102cf34ab56ad92af8ed9c3ebc26b57a691a6e3",
+    "tokenizer.json": "7d27c493c729a66ecefc837280b05d948b1ed50d130eebdbf911b1b36cf38ed7"
+  },
+  "sameVersionOnSecondInstall": true,
+  "ranks": {
+    "rank0": {
+      "status": 200,
+      "descriptor": {
+        "role": "rank0",
+        "model": {
+          "modelId": "mlx-community/SmolLM2-135M-Instruct",
+          "revision": "422de227b90002f443a21a58b1087f6ee7632731",
+          "manifestSha256": "b10eb8615b8db89ccb99225bf48fe3cfe6c3d7dfe8f2e0bbcfcc736df5a7294b"
+        },
+        "capacity": {
+          "maxPromptTokens": 512,
+          "maxOutputTokens": 64,
+          "maxChunkPositions": 8,
+          "maxActivationBytes": 9216,
+          "maxInFlightJobs": 1
+        }
+      },
+      "missingCode": 403,
+      "differentOrigin": 403
+    },
+    "rank1": {
+      "status": 200,
+      "descriptor": {
+        "role": "rank1",
+        "model": {
+          "modelId": "mlx-community/SmolLM2-135M-Instruct",
+          "revision": "422de227b90002f443a21a58b1087f6ee7632731",
+          "manifestSha256": "b10eb8615b8db89ccb99225bf48fe3cfe6c3d7dfe8f2e0bbcfcc736df5a7294b"
+        },
+        "capacity": {
+          "maxPromptTokens": 512,
+          "maxOutputTokens": 64,
+          "maxChunkPositions": 8,
+          "maxActivationBytes": 9216,
+          "maxInFlightJobs": 1
+        }
+      },
+      "missingCode": 403,
+      "differentOrigin": 403
+    }
+  },
+  "approvedJob": {
+    "result": "passed",
+    "hardware": "one Apple Silicon Mac; two isolated Chromium profiles and two MLX processes",
+    "model": "SmolLM2-135M-Instruct",
+    "revision": "422de227b90002f443a21a58b1087f6ee7632731",
+    "layers": [
+      [
+        0,
+        14
+      ],
+      [
+        15,
+        29
+      ]
+    ],
+    "prompt": "What is 2 + 2? Answer with one number.",
+    "answer": "2 + 2 is 4.",
+    "serialTokenParity": true,
+    "approvals": "owner-signed membership and compute scope, two holder opt-ins, then peer accepted this job",
+    "admissionsBeforePeerAcceptance": 0,
+    "admissionsAfterWithdrawalInOtherTab": 0,
+    "rank1ReceivedPrompt": false,
+    "bothCachesClosed": true,
+    "latency": {
+      "scope": "Single physical host; loaded stages; local WebRTC; one approved request. Includes EOS among returned IDs.",
+      "acceptedToFirstRank1TokenMs": 444,
+      "acceptedToOwnerAnswerVisibleMs": 985,
+      "rank1TokenIntervals": 8,
+      "rank1DecodeIntervalMs": 528,
+      "rank1TokensPerSecondAfterFirst": 15.2
+    },
+    "measuredFirstThroughLastStageHttpMs": 785,
+    "stages": [
+      {
+        "admissions": 1,
+        "steps": 15,
+        "intermediatePrefill": 0,
+        "tokens": [],
+        "explicitlyClosed": 3
+      },
+      {
+        "admissions": 1,
+        "steps": 14,
+        "intermediatePrefill": 5,
+        "tokens": [
+          34,
+          1232,
+          216,
+          34,
+          314,
+          216,
+          36,
+          30,
+          2
+        ],
+        "explicitlyClosed": 3
+      }
+    ]
+  },
+  "unitTestsPassed": 11,
+  "scope": "Clean disposable HOME and Library directory on this Apple Silicon Mac; two separate Chrome profiles; downloaded packages and weights. Both ranks used the verified installed environment. Real hardware peers and notarized installation remain outstanding."
+}

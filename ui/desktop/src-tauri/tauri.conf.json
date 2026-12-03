@@ -72,6 +72,8 @@
       "../../command-center/dist-browser/": "ui/",
       "resources/mcp-runtime/": "mcp-runtime/",
       "resources/whisper/": "whisper/",
+      "../../../scripts/mesh-stage/install_stage.py": "mesh-stage/install_stage.py",
+      "../../../scripts/mesh-stage/model_pins.py": "mesh-stage/model_pins.py",
       "../../../scripts/mesh-stage/runner.py": "mesh-stage/runner.py",
       "../../../scripts/mesh-stage/smollm_stage.py": "mesh-stage/smollm_stage.py",
       "../../../scripts/mesh-stage/shard_manifest.py": "mesh-stage/shard_manifest.py",

@@ -29,7 +29,7 @@ test -f "$APP/Contents/Resources/ui/index.html" || {
   echo "release verification failed: bundled daemon UI missing" >&2; exit 1;
 }
 
-for runner_file in runner.py smollm_stage.py shard_manifest.py README.md; do
+for runner_file in runner.py install_stage.py model_pins.py smollm_stage.py shard_manifest.py README.md; do
   test -s "$APP/Contents/Resources/mesh-stage/$runner_file" || {
     echo "release verification failed: bundled Mesh model runner is missing $runner_file" >&2; exit 1;
   }

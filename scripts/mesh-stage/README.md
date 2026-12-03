@@ -2,7 +2,21 @@
 
 Two Macs can each contribute fifteen layers of the same SmolLM2 135M model to a verified Agora room. The Mac that starts a prompt runs rank 0. The Mac that accepts runs rank 1. Rank 0 tokenizes the chosen prompt and decodes the answer. Rank 1 sees intermediate activations. Use material you are willing to share with the other participant. The connection code grants access to your local runner from the app origin you choose. It expires when you stop the process.
 
-## Install the model and runtime on each Mac
+## Managed installation
+
+On each Apple Silicon Mac, open Terminal. You need native arm64 Python 3.12 on your PATH and approximately 2 GiB of free disk space for installation. The installer downloads the Python dependencies and the 269 MB pinned model. It stores them in `~/Library/Application Support/Permagent/MeshStage/managed`.
+
+```sh
+python3.12 -B "/Applications/Permagent.app/Contents/Resources/mesh-stage/install_stage.py" install
+```
+
+You can choose another directory inside your Library by adding `--install-dir "$HOME/Library/Application Support/MyMeshStage"` before `install` and using the same option before `start`. Repeating the install command checks and reuses a working installation. You can interrupt it with Control-C and retry. Installation leaves the runner stopped.
+
+The installed guide is at `/Applications/Permagent.app/Contents/Resources/mesh-stage/README.md`. If you moved the app, use its actual path. In a source checkout, use `scripts/mesh-stage/install_stage.py`.
+
+## Manual installation
+
+Use these commands if you prefer to maintain the virtual environment and model yourself.
 
 These commands assume Python 3.12. They install the dependencies and the 269 MB pinned weights in your own Library. Run them once on each participating Mac.
 
@@ -21,7 +35,14 @@ python3.12 -m venv "$runner_home/venv"
 
 1. In your verified group's compute settings, the group owner grants compute eligibility to each device. On each Mac, the device holder opts in locally.
 2. Open **Model runner on this device → Start a runner**. Copy the app origin displayed there.
-3. Run the command below on the initiating Mac. On the other Mac use `--role rank1`. Substitute the displayed app origin when using the browser companion. If working from a source checkout, the script is in `scripts/mesh-stage/`.
+3. Run the managed start command below on the initiating Mac. Use `--role rank1` on the accepting Mac and use the exact app origin displayed on each Mac. The browser companion may display a different origin.
+
+```sh
+python3.12 -B "/Applications/Permagent.app/Contents/Resources/mesh-stage/install_stage.py" start \
+  --role rank0 --app-origin 'tauri://localhost'
+```
+
+If you installed manually, start the runner directly. In a source checkout, use `scripts/mesh-stage/runner.py`.
 
 ```sh
 runner_home="$HOME/Library/Application Support/Permagent/MeshStage"

@@ -1,0 +1,43 @@
+{
+  "runs": [
+    {
+      "run": "earlierConcurrentRun",
+      "fileCount": 725,
+      "assertions": {
+        "passed": 7130,
+        "failed": 1,
+        "skipped": 4
+      },
+      "failedCases": [
+        {
+          "file": "App.worldResponsiveness.test.tsx",
+          "title": "traces twenty mixed switches and immediate follow-up actions across the real World route"
+        }
+      ]
+    },
+    {
+      "run": "isolatedFullRepeat",
+      "fileCount": 725,
+      "assertions": {
+        "passed": 7132,
+        "skipped": 4
+      },
+      "failedCases": [],
+      "sourceRevision": "b67055aa404fde7bccd67136955dede1010fcb51"
+    }
+  ],
+  "timingControl": {
+    "worldSwitchingLimitMs": 200,
+    "initialP95Ms": 263.99,
+    "focusedRepeatP95Ms": [
+      21.012,
+      12.986,
+      14.278
+    ],
+    "fullRepeatPassed": true
+  },
+  "optionalRuns": {
+    "localAnvilPassed": 1,
+    "localMlxPassed": 3
+  }
+}

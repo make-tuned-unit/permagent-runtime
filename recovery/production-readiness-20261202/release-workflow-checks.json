@@ -673,6 +673,24 @@
         "covered": 71,
         "series": 96
       }
+    },
+    "managedRoomRunner": {
+      "receipt": "agent-stress/managed-mesh-stage-20261203.json",
+      "freshInstallAndRepeat": true,
+      "bothRanksStarted": true,
+      "serialTokenParity": true,
+      "admissionsAfterWithdrawal": 0
+    },
+    "commandCenterRerun": {
+      "receipt": "agent-stress/command-center-regression-20261203.json",
+      "run": "isolatedFullRepeat",
+      "fileCount": 725,
+      "assertions": {
+        "passed": 7132,
+        "skipped": 4
+      },
+      "failedCases": [],
+      "sourceRevision": "b67055aa404fde7bccd67136955dede1010fcb51"
     }
   }
 }

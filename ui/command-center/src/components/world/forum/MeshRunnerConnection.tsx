@@ -5,11 +5,18 @@ import { useTheme } from '../../../styles/useTheme';
 import { LocalMeshSplitExecutor } from '../../../services/localMeshSplitExecutor';
 import type { MeshRoomController } from './meshRoom';
 
+const stageResources = '/Applications/Permagent.app/Contents/Resources/mesh-stage';
+
+function shellQuote(value: string) {
+  return "'" + value.replace(/'/g, "'\\''") + "'";
+}
+
 export function MeshRunnerConnection({ room }: { room: MeshRoomController }) {
   const { colors } = useTheme();
   const [code, setCode] = useState('');
   const [connectedRole, setConnectedRole] = useState('');
   const [error, setError] = useState('');
+  const [role, setRole] = useState('rank0');
   const [busy, setBusy] = useState(false);
   const lifecycle = useRef(0);
   const attached = useRef(false);
@@ -43,6 +50,10 @@ export function MeshRunnerConnection({ room }: { room: MeshRoomController }) {
     }
   }
 
+  const appOrigin = window.location.protocol === 'tauri:'
+    ? `tauri://${window.location.host}` : window.location.origin;
+  const installer = `python3.12 -B "${stageResources}/install_stage.py"`;
+
   return <details className="forum-enrollment-task">
     <summary>Model runner on this device</summary>
     {connectedRole ? <>
@@ -58,8 +69,18 @@ export function MeshRunnerConnection({ room }: { room: MeshRoomController }) {
         {busy ? 'Connecting…' : 'Connect runner'}
       </Button>
       <details><summary>Start a runner</summary>
-        <p>On an Apple Silicon Mac, open the Mesh runner guide in the installed app’s Contents/Resources/mesh-stage folder. Start one Mac with layers 1–15 and the other with layers 16–30.</p>
-        <p>Use <code>{window.location.origin}</code> as the app origin on this Mac. The runner prints a connection code after loading its layers.</p>
+        <p>On each Apple Silicon Mac, run the install command in Terminal with native Python 3.12 and at least 2 GiB of free disk space.</p>
+        <p><code>{installer} install</code></p>
+        <label>Runner role{' '}
+          <select value={role} onChange={event => setRole(event.target.value)}>
+            <option value="rank0">Initiating Mac · layers 1–15</option>
+            <option value="rank1">Accepting Mac · layers 16–30</option>
+          </select>
+        </label>
+        <p>Run the start command in Terminal. Enter the connection code it prints on this Mac.</p>
+        <p><code>{installer} start --role {role} --app-origin {shellQuote(appOrigin)}</code></p>
+        <p>App origin <code>{appOrigin}</code></p>
+        <p>For manual setup, see <code>{stageResources}/README.md</code>. The manual entry point is <code>{stageResources}/runner.py</code>. If you moved the app, adjust these paths.</p>
       </details>
     </>}
   </details>;
