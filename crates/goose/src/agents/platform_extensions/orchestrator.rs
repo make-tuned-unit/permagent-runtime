@@ -31,7 +31,7 @@ use base64::Engine;
 use futures::StreamExt;
 use rmcp::model::{
     CallToolResult, Content, Implementation, InitializeResult, JsonObject, ListToolsResult,
-    RawContent, ServerCapabilities, Tool,
+    ServerCapabilities, Tool,
 };
 use schemars::{schema_for, JsonSchema};
 use serde::{Deserialize, Serialize};
@@ -37602,6 +37602,12 @@ fn full_git_oid(value: &str) -> bool {
     matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+fn native_exit_code_from_summary(summary: &str) -> Option<i64> {
+    let tail = summary.split_once("exit ")?.1;
+    let digits = tail.chars().take_while(char::is_ascii_digit).collect::<String>();
+    (!digits.is_empty()).then(|| digits.parse().ok()).flatten()
+}
+
 /// Select a bounded local test entry point without probing interpreters,
 /// loading project modules, or accepting an arbitrary worker command.
 fn guard_native_check_command(worktree: &std::path::Path) -> Option<&'static str> {
@@ -37882,6 +37888,57 @@ async fn run_native_completion_verify_at_head(
     };
     let record =
         crate::agents::platform_extensions::developer::verify::verification_record(&result);
+    let observation = result
+        .structured_content
+        .as_ref()
+        .and_then(|value| {
+            serde_json::from_value::<
+                crate::agents::platform_extensions::developer::verify::VerificationObservation,
+            >(value.clone())
+            .ok()
+        });
+    if let Some(verdict) = observation.as_ref().and_then(|value| value.verdict.as_deref()) {
+        receipt["verification_verdict"] = serde_json::json!(verdict);
+    }
+    receipt["verification_error"] = serde_json::json!(result.is_error == Some(true));
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    // The verifier's first display line is its own bounded classification
+    // header; later lines can contain arbitrary test output. Keep only known
+    // headers, and use structured verdict/evidence as the authoritative type.
+    let rendered_header = result
+        .content
+        .iter()
+        .filter_map(|content| content.as_text().map(|text| text.text.as_str()))
+        .flat_map(str::lines)
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .filter(|line| {
+            [
+                "FAIL -",
+                "ENVIRONMENT -",
+                "NO CHECKS -",
+                "Could not run",
+                "Guard completion verification requires",
+                "Error:",
+            ]
+            .iter()
+            .any(|prefix| line.starts_with(prefix))
+        });
+    let first_line = rendered_header.map(|line| {
+        let mut line = line.to_string();
+        for path in [Some(scratch.path()), home.as_deref()].into_iter().flatten() {
+            if let Some(path) = path.to_str() {
+                line = line.replace(path, "<private-path>");
+            }
+        }
+        line.chars().take(240).collect::<String>()
+    });
+    if let Some(summary) = first_line.as_deref() {
+        receipt["verification_summary"] = serde_json::json!(summary);
+        if let Some(code) = native_exit_code_from_summary(summary) {
+            receipt["verification_exit_code"] = serde_json::json!(code);
+        }
+    }
     if let Some(record) = record.as_ref() {
         let genuine = record
             .checks
@@ -37955,15 +38012,7 @@ async fn run_native_completion_verify_at_head(
         );
     }
     if !native_completion_record_qualifies(&result, record.as_ref()) {
-        let tool_refusal = result.content.first().and_then(|content| match &content.raw {
-            RawContent::Text(text) => {
-                let message = text.text.trim();
-                (message.contains("Guard completion verification requires the macOS no-network sandbox")
-                    || message.contains("the required isolated Guard verification runner is unavailable"))
-                    .then(|| message.chars().take(300).collect::<String>())
-            }
-            _ => None,
-        });
+        let tool_refusal = first_line.clone();
         let reason = if let Some(refusal) = tool_refusal {
             refusal
         } else if record.as_ref().is_some_and(|r| {
@@ -53921,6 +53970,14 @@ mod tests {
     use super::*;
     use crate::conversation::message::MessageContent;
     use rmcp::model::Role;
+
+    #[test]
+    fn native_exit_code_from_summary_reads_only_the_trusted_exit_marker() {
+        assert_eq!(native_exit_code_from_summary("check failed (exit 7)"), Some(7));
+        assert_eq!(native_exit_code_from_summary("exit 0"), Some(0));
+        assert_eq!(native_exit_code_from_summary("test exit was unavailable"), None);
+        assert_eq!(native_exit_code_from_summary("exit -1"), None);
+    }
 
     #[test]
     fn guard_native_test_command_selection_uses_only_fixed_offline_templates() {
