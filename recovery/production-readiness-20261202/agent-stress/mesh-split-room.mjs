@@ -26,7 +26,10 @@ const origin = 'http://127.0.0.1:' + port;
 const processes = [];
 let browser;
 let visiblePages = [];
+const measurementOnly = process.argv.includes('--latency');
+const tokenArrivals = [];
 const presentationOnly = process.argv.includes('--presentation-only');
+const checkWithdrawal = !presentationOnly && !measurementOnly;
 const prompt = 'What is 2 + 2? Answer with one number.';
 const counters = [0, 1].map(() => ({ admissions: 0, steps: 0, intermediatePrefill: 0, tokens: [], explicitlyClosed: 0 }));
 let firstStepAt, lastStepAt;
@@ -88,11 +91,16 @@ try {
         if (u.pathname === '/jobs') counters[i].admissions++;
         if (u.pathname.endsWith('/close')) counters[i].explicitlyClosed++;
         if (u.pathname.endsWith('/step')) {
+          const observedAt = performance.timeOrigin + performance.now();
           firstStepAt ??= performance.now(); lastStepAt = performance.now();
           counters[i].steps++;
+          if (i !== 1) return;
           const data = await response.json();
-          if (i === 1 && !outgoing.returnToken) counters[1].intermediatePrefill++;
-          if (i === 1 && Number.isInteger(data.tokenId)) counters[1].tokens.push(data.tokenId);
+          if (!outgoing.returnToken) counters[1].intermediatePrefill++;
+          if (Number.isInteger(data.tokenId)) {
+            counters[1].tokens.push(data.tokenId);
+            tokenArrivals.push(observedAt);
+          }
         }
       } catch (err) { errors.push(err.message); }
     });
@@ -171,9 +179,25 @@ try {
   await button(owner, 'Send to peer').click();
   await button(peer, 'Accept and process prompt').waitFor();
   assert.deepEqual(counters.map(x => x.admissions), [0, 0]);
-  await button(peer, 'Accept and process prompt').click();
-  console.log('Peer accepted the fresh, typed prompt.');
+  // Both renderers and the response listener run on one host. Epoch-aligned performance clocks
+  // let this fixture exclude human decision time and Playwright's polling delay.
   const expected = '2 + 2 is 4.';
+  await owner.locator('section[aria-label="Two-device split inference"]').evaluate((section, answer) => {
+    const observer = new MutationObserver(() => {
+      const result = section.querySelector('[aria-label="Model response"] p');
+      if (result?.textContent.trim() === answer && result.getClientRects().length) {
+        window.roomAnswerVisibleAt = performance.timeOrigin + performance.now();
+        observer.disconnect();
+      }
+    });
+    observer.observe(section, { subtree: true, childList: true, characterData: true });
+  }, expected);
+  const accept = button(peer, 'Accept and process prompt');
+  await accept.evaluate(element => element.addEventListener('click', () => {
+    window.roomAcceptedAt = performance.timeOrigin + performance.now();
+  }, { once: true, capture: true }));
+  await accept.click();
+  console.log('Peer accepted the fresh, typed prompt.');
   await owner.getByText(expected, { exact: true }).waitFor({ timeout: 100_000 });
   await waitFor(() => counters.every(x => x.explicitlyClosed > 0), 'released model caches', 15_000);
   assert.deepEqual(counters.map(x => x.admissions), [1, 1]);
@@ -182,6 +206,21 @@ try {
   const rows = ref.measurements.prompts;
   const serial = (Array.isArray(rows) ? rows : Object.values(rows)).find(r => r.prompt === prompt);
   assert.equal(serial.serialText, expected);
+  const acceptedAt = await pages[1].evaluate(() => window.roomAcceptedAt);
+  const answerVisibleAt = await pages[0].evaluate(() => window.roomAnswerVisibleAt);
+  assert.ok(Number.isFinite(acceptedAt) && Number.isFinite(answerVisibleAt), 'The two browser events must have timestamps.');
+  assert.ok(tokenArrivals.length > 1 && tokenArrivals[0] >= acceptedAt && answerVisibleAt >= tokenArrivals[0],
+    'First stage token must fall between the peer accepting and the answer reaching the owner.');
+  const decodeIntervalMs = tokenArrivals.at(-1) - tokenArrivals[0];
+  assert.ok(decodeIntervalMs > 0);
+  const latency = {
+    scope: 'Single physical host; loaded stages; local WebRTC; one approved request. Includes EOS among returned IDs.',
+    acceptedToFirstRank1TokenMs: Math.round(tokenArrivals[0] - acceptedAt),
+    acceptedToOwnerAnswerVisibleMs: Math.round(answerVisibleAt - acceptedAt),
+    rank1TokenIntervals: tokenArrivals.length - 1,
+    rank1DecodeIntervalMs: Math.round(decodeIntervalMs),
+    rank1TokensPerSecondAfterFirst: Math.round(1000 * (tokenArrivals.length - 1) / decodeIntervalMs * 10) / 10,
+  };
   const returned = counters[1].tokens;
   const visibleIds = returned.at(-1) === 2 ? returned.slice(0, -1) : returned;
   assert.equal(createHash('sha256').update(JSON.stringify(visibleIds)).digest('hex'), serial.greedyTokenIdsSha256);
@@ -189,7 +228,7 @@ try {
   const screenshots = [];
   const screenshotDir = resolve(here, 'mesh-split-room');
   await mkdir(screenshotDir, { recursive: true });
-  for (const width of [1280, 390, 320]) {
+  for (const width of measurementOnly ? [] : [1280, 390, 320]) {
     await pages[0].setViewportSize({ width, height: width === 1280 ? 900 : 840 });
     await panel.scrollIntoViewIfNeeded();
     const fits = await panel.evaluate(node => node.scrollWidth <= node.clientWidth + 1);
@@ -199,7 +238,7 @@ try {
     screenshots.push({ width, file: 'mesh-split-room/' + file });
   }
   await pages[0].setViewportSize({ width: 1280, height: 900 });
-  if (!presentationOnly) {
+  if (checkWithdrawal) {
     console.log('Model answer matched the serial run. Checking withdrawal.');
     const peerSecondTab = await contexts[1].newPage();
     peerSecondTab.setDefaultTimeout(16000);
@@ -228,9 +267,9 @@ try {
     model: 'SmolLM2-135M-Instruct', revision: '422de227b90002f443a21a58b1087f6ee7632731',
     layers: [[0, 14], [15, 29]], origin: 'loopback', prompt, answer: expected, serialTokenParity: true,
     approvals: 'owner-signed membership and compute scope, two holder opt-ins, then peer accepted this job',
-    admissionsBeforePeerAcceptance: 0, admissionsAfterWithdrawalInOtherTab: presentationOnly ? null : 0, rank1ReceivedPrompt: false, bothCachesClosed: true, screenshots,
-    measuredFirstThroughLastStageHttpMs: Math.round(lastStepAt - firstStepAt), stages: counters };
-  await writeFile(resolve(here, presentationOnly ? 'mesh-split-room-appearance.json' : 'mesh-split-room.json'), JSON.stringify(receipt, null, 2) + '\n');
+    admissionsBeforePeerAcceptance: 0, admissionsAfterWithdrawalInOtherTab: checkWithdrawal ? 0 : null, rank1ReceivedPrompt: false, bothCachesClosed: true, screenshots,
+    latency, measuredFirstThroughLastStageHttpMs: Math.round(lastStepAt - firstStepAt), stages: counters };
+  await writeFile(resolve(here, measurementOnly ? 'mesh-split-room-latency.json' : presentationOnly ? 'mesh-split-room-appearance.json' : 'mesh-split-room.json'), JSON.stringify(receipt, null, 2) + '\n');
   console.log('Verified two-stage room output:', expected);
 } catch (error) {
   for (const page of visiblePages) {

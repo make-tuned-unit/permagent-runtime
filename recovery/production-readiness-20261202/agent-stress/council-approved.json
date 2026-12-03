@@ -1,5 +1,5 @@
 {
-  "candidateDaemonSha256": "33fabe146c90d698a3b0149c5e112488cf7be8283672f84d213896bac145a7a7",
+  "candidateDaemonSha256": "bf2a2f9c8a6b36cea455b099d0377ccde9842ae51a7a41070d2d510eba116f51",
   "provider": "two configured zero-fee custom seats, scripted loopback completions",
   "unapprovedProviderCalls": 0,
   "approvedRoute": "POST /api/council/convene",

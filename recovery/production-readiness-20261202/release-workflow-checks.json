@@ -1,5 +1,5 @@
 {
-  "candidateDaemonSha256": "33fabe146c90d698a3b0149c5e112488cf7be8283672f84d213896bac145a7a7",
+  "candidateDaemonSha256": "bf2a2f9c8a6b36cea455b099d0377ccde9842ae51a7a41070d2d510eba116f51",
   "calendar": {
     "result": "passed",
     "phases": [
@@ -23,7 +23,7 @@
     },
     "synthetic_png_bytes": 27046,
     "restart_persistence": true,
-    "candidateDaemonSha256": "33fabe146c90d698a3b0149c5e112488cf7be8283672f84d213896bac145a7a7",
+    "candidateDaemonSha256": "bf2a2f9c8a6b36cea455b099d0377ccde9842ae51a7a41070d2d510eba116f51",
     "pairedUiIndexSha256": "1e5cd7e9431429fa5858010618cc2728e7767f096176c7b5d7e12dff54dfd504",
     "receipt": "agent-stress/calendar-final.json"
   },
@@ -305,7 +305,7 @@
     ]
   },
   "legacyGmailUpgrade": {
-    "candidateDaemonSha256": "33fabe146c90d698a3b0149c5e112488cf7be8283672f84d213896bac145a7a7",
+    "candidateDaemonSha256": "bf2a2f9c8a6b36cea455b099d0377ccde9842ae51a7a41070d2d510eba116f51",
     "legacyPreference": true,
     "legacyReaderHealth": "disabled",
     "before": {
@@ -353,28 +353,39 @@
       2124,
       314
     ],
-    "macOSWebViewConnection": "agent-stress/mesh-runner-wkwebview.json"
+    "macOSWebViewConnection": "agent-stress/mesh-runner-wkwebview.json",
+    "singleHostLatency": {
+      "scope": "Single physical host; loaded stages; local WebRTC; one approved request. Includes EOS among returned IDs.",
+      "acceptedToFirstRank1TokenMs": 144,
+      "acceptedToOwnerAnswerVisibleMs": 281,
+      "rank1TokenIntervals": 8,
+      "rank1DecodeIntervalMs": 126,
+      "rank1TokensPerSecondAfterFirst": 63.3
+    },
+    "latencyReceipt": "agent-stress/mesh-split-room-latency.json"
   },
   "guardNativeVerification": {
     "pass": {
-      "candidateDaemonSha256": "ba2cdea6a141aa00729bcfb83c1446162ee3b85b877f86a042e4f897a68b2950",
+      "candidateDaemonSha256": "bf2a2f9c8a6b36cea455b099d0377ccde9842ae51a7a41070d2d510eba116f51",
       "provider": "scripted Messages API responses on loopback",
       "worker": "claude_code",
       "result": "pass",
-      "workerCommit": "ded1cd216e56781062b217100daf59bacb5829e6",
+      "workerCommit": "96e084f1501356995f956c02e555f58ae9dfa35b",
       "cardAfterRestart": "review",
       "originalBranchPreserved": true,
-      "receipt": "agent-stress/guard-native-final-pass.json"
+      "receipt": "agent-stress/guard-native-final-pass.json",
+      "actualCliVersion": "2.1.335"
     },
     "empty-suite": {
-      "candidateDaemonSha256": "ba2cdea6a141aa00729bcfb83c1446162ee3b85b877f86a042e4f897a68b2950",
+      "candidateDaemonSha256": "bf2a2f9c8a6b36cea455b099d0377ccde9842ae51a7a41070d2d510eba116f51",
       "provider": "scripted Messages API responses on loopback",
       "worker": "claude_code",
       "result": "fail",
-      "workerCommit": "806c364a09d5e2d0f64aa0d859827dec8075bf69",
+      "workerCommit": "9a93b66e4af61eef9eb8fe9789102b98b30bfcb4",
       "cardAfterRestart": "ready",
       "originalBranchPreserved": true,
-      "receipt": "agent-stress/guard-native-final-empty.json"
+      "receipt": "agent-stress/guard-native-final-empty.json",
+      "actualCliVersion": "2.1.335"
     }
   },
   "onboardingCoach": {
@@ -407,7 +418,7 @@
     "parallelClients": 8
   },
   "approvedCouncil": {
-    "candidateDaemonSha256": "33fabe146c90d698a3b0149c5e112488cf7be8283672f84d213896bac145a7a7",
+    "candidateDaemonSha256": "bf2a2f9c8a6b36cea455b099d0377ccde9842ae51a7a41070d2d510eba116f51",
     "provider": "two configured zero-fee custom seats, scripted loopback completions",
     "unapprovedProviderCalls": 0,
     "approvedRoute": "POST /api/council/convene",

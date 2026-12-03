@@ -1,0 +1,61 @@
+{
+  "result": "passed",
+  "hardware": "one Apple Silicon Mac; two isolated Chromium profiles and two MLX processes",
+  "model": "SmolLM2-135M-Instruct",
+  "revision": "422de227b90002f443a21a58b1087f6ee7632731",
+  "layers": [
+    [
+      0,
+      14
+    ],
+    [
+      15,
+      29
+    ]
+  ],
+  "origin": "loopback",
+  "prompt": "What is 2 + 2? Answer with one number.",
+  "answer": "2 + 2 is 4.",
+  "serialTokenParity": true,
+  "approvals": "owner-signed membership and compute scope, two holder opt-ins, then peer accepted this job",
+  "admissionsBeforePeerAcceptance": 0,
+  "admissionsAfterWithdrawalInOtherTab": null,
+  "rank1ReceivedPrompt": false,
+  "bothCachesClosed": true,
+  "screenshots": [],
+  "latency": {
+    "scope": "Single physical host; loaded stages; local WebRTC; one approved request. Includes EOS among returned IDs.",
+    "acceptedToFirstRank1TokenMs": 144,
+    "acceptedToOwnerAnswerVisibleMs": 281,
+    "rank1TokenIntervals": 8,
+    "rank1DecodeIntervalMs": 126,
+    "rank1TokensPerSecondAfterFirst": 63.3
+  },
+  "measuredFirstThroughLastStageHttpMs": 193,
+  "stages": [
+    {
+      "admissions": 1,
+      "steps": 15,
+      "intermediatePrefill": 0,
+      "tokens": [],
+      "explicitlyClosed": 2
+    },
+    {
+      "admissions": 1,
+      "steps": 14,
+      "intermediatePrefill": 5,
+      "tokens": [
+        34,
+        1232,
+        216,
+        34,
+        314,
+        216,
+        36,
+        30,
+        2
+      ],
+      "explicitlyClosed": 2
+    }
+  ]
+}
