@@ -421,11 +421,13 @@
       "gemmaDefault": "context overflow",
       "miniCpmBounded": "response length and stream timeout",
       "miniCpmWithDiscovery": "repeated tool discovery, timed out",
-      "qwenFocused": "printed tool-shaped JSON as text, no actual tool run"
+      "qwenFocused": "printed tool-shaped JSON as text, no actual tool run",
+      "gemmaFocused": "Gemma 4 E4B QAT called series and forecast in both focused sessions, reported the saved seven-step ETS result and the 40-of-180 refusal; the positive answer and single row survived restart."
     },
     "report": "agent-stress/forecaster-local-e2e.md",
     "deterministicReceipt": "agent-stress/forecaster-deterministic-final-20261202.json",
-    "focusedModelReceipt": "agent-stress/forecaster-qwen-focused-20261202.json"
+    "focusedModelReceipt": "agent-stress/forecaster-gemma-focused-20261203.json",
+    "priorQwenFocusedReceipt": "agent-stress/forecaster-qwen-focused-20261202.json"
   },
   "surfaceCoverage": {
     "inventory": "endpoint-inventory.json",
@@ -494,5 +496,34 @@
     "notaryAppleIdEnvironmentConfiguredInThisSession": false,
     "signedCandidateCIExecuted": false,
     "physicalAppleDeviceConnectedInDevicectlView": false
+  },
+  "nativeDesktopBridge": {
+    "scope": "foreground, ad-hoc sealed debug bundle, two launches with an isolated configured Build workspace",
+    "navigationReadPairs": 4,
+    "firstAttemptPairsPassed": 4,
+    "detachedControlHttpStatus": 503,
+    "backgroundDuringExploration": "504 navigation timeouts",
+    "receipt": "agent-stress/native-desktop-bridge-20261203.json"
+  },
+  "inFlightComputeWithdrawal": {
+    "scope": "two browser profiles and two MLX stages on one Mac",
+    "barrierRank": 1,
+    "barrierSequence": 5,
+    "tokenComputedBeforeWithdrawal": 34,
+    "visibleAnswerAfterWithdrawal": false,
+    "bothCachesClosed": true,
+    "receipt": "agent-stress/mesh-split-room-inflight-withdrawal.json"
+  },
+  "wholeProfileRecovery": {
+    "scope": "cold filesystem profile restored on the same Mac at the original path",
+    "verifiedOnCandidateDaemonSha256": "177f9e40f3b29a5bf84b80bc8755e5fed743ce3eaf21bd319edbf82403df1875",
+    "independentRoundTrips": 2,
+    "liveBackupRefused": true,
+    "restartedHttpReadback": [
+      "session id",
+      "configuration value",
+      "attachment bytes"
+    ],
+    "receipt": "agent-stress/whole-profile-recovery.json"
   }
 }
