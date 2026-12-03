@@ -28,6 +28,8 @@ A second run explicitly asked for the figures in the final answer and asked Chat
 
 The seventh-step database values were 677.366275 for the point, 678.287198 for p10 and 679.070697 for p90. The reported lower bound exceeds the point even before rounding. The ETS implementation adds signed one-step residual quantiles, scaled by the square root of the horizon, to the unadjusted point. Here both residual quantiles were positive, approximately 0.348076 and 0.644211. The model faithfully reported the tool values. This acceptance measured model dispatch, answer fidelity and persistence. Forecast calibration on held-out series remains unmeasured. [Residual interval calculation](../../../crates/goose/src/forecaster/baseline.rs)
 
+A repeat on the rebuilt daemon `177f9e40` again saved one seven-step forecast, reported the exact numbers, and preserved them across restart. Its short-history reply gave the correct 40-versus-180 refusal using only the listing. Gemma skipped the requested forecast call, so the strict dispatch rubric failed on the repeat. [Rebuilt candidate receipt](forecaster-gemma-repeat-20261203.json)
+
 The run used a temporary profile with the Forecaster tools explicitly allowed. It covers two synthetic series on one machine. The earlier default-discovery failures remain in the record.
 
 ```sh

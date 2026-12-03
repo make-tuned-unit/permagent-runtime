@@ -1,0 +1,369 @@
+{
+  "candidateDaemonSha256": "177f9e40f3b29a5bf84b80bc8755e5fed743ce3eaf21bd319edbf82403df1875",
+  "worker": "installed Claude Code 2.1.335",
+  "model": "gemma4:e4b-it-qat",
+  "modelDigest": "ee665637121887cf3befff38abbb1be4ee117c7db867d97a67e29049ecd7e15f",
+  "method": "Reconstructed from the failed initial harness receipt, the original isolated card, retained worker Git objects, authenticated restart readback, and the corrected differential run against that exact commit.",
+  "adapterConfiguration": {
+    "scope": "Synthetic offline dependency with local 1.0 and 1.1 wheels, a wheel loader in the project and README instructions. Isolated owner profile and loopback Ollama.",
+    "workerInstructions": "QA-specific system prompt, Read and Write only, declared file scope. Worker authors both files. Host checkpoints and verifies them.",
+    "finalTurn": "After three identical reads, the adapter sent a tool-free budget-exhausted turn to the same model. The model generated the completion text.",
+    "initialQualification": "This is a configured two-file local worker. The earlier unbounded run repeatedly read the README."
+  },
+  "route": "POST /api/projects/{id}/guard/passive-source",
+  "authoredFileCalls": [
+    {
+      "name": "Read",
+      "file": "requirements.txt"
+    },
+    {
+      "name": "Read",
+      "file": "README.md"
+    },
+    {
+      "name": "Read",
+      "file": "test_fixture_wheelhouse.py"
+    },
+    {
+      "name": "Write",
+      "file": "requirements.txt"
+    },
+    {
+      "name": "Write",
+      "file": "test_dependency_pin.py"
+    },
+    {
+      "name": "Read",
+      "file": "README.md"
+    },
+    {
+      "name": "Read",
+      "file": "README.md"
+    },
+    {
+      "name": "Read",
+      "file": "README.md"
+    }
+  ],
+  "providerResponses": [
+    {
+      "response": 1,
+      "toolNames": [
+        "Read"
+      ],
+      "acceptedCalls": 1,
+      "stopReason": "tool_use",
+      "responseBytes": 0,
+      "toolBudgetClosed": false
+    },
+    {
+      "response": 2,
+      "toolNames": [
+        "Read"
+      ],
+      "acceptedCalls": 1,
+      "stopReason": "tool_use",
+      "responseBytes": 0,
+      "toolBudgetClosed": false
+    },
+    {
+      "response": 3,
+      "toolNames": [
+        "Read"
+      ],
+      "acceptedCalls": 1,
+      "stopReason": "tool_use",
+      "responseBytes": 0,
+      "toolBudgetClosed": false
+    },
+    {
+      "response": 4,
+      "toolNames": [
+        "Write"
+      ],
+      "acceptedCalls": 1,
+      "stopReason": "tool_use",
+      "responseBytes": 0,
+      "toolBudgetClosed": false
+    },
+    {
+      "response": 5,
+      "toolNames": [
+        "Write"
+      ],
+      "acceptedCalls": 1,
+      "stopReason": "tool_use",
+      "responseBytes": 0,
+      "toolBudgetClosed": false
+    },
+    {
+      "response": 6,
+      "toolNames": [
+        "Read"
+      ],
+      "acceptedCalls": 1,
+      "stopReason": "tool_use",
+      "responseBytes": 355,
+      "toolBudgetClosed": false
+    },
+    {
+      "response": 7,
+      "toolNames": [
+        "Read"
+      ],
+      "acceptedCalls": 1,
+      "stopReason": "tool_use",
+      "responseBytes": 0,
+      "toolBudgetClosed": false
+    },
+    {
+      "response": 8,
+      "toolNames": [
+        "Read"
+      ],
+      "acceptedCalls": 1,
+      "stopReason": "tool_use",
+      "responseBytes": 212,
+      "toolBudgetClosed": false
+    },
+    {
+      "response": 9,
+      "toolNames": [],
+      "acceptedCalls": 0,
+      "stopReason": "end_turn",
+      "responseBytes": 696,
+      "toolBudgetClosed": true
+    }
+  ],
+  "finalModelSummary": "The security fix for OSV-2026-SYNTHETIC-PIN has been implemented.\n\n**Edits Summary:**\n1.  **`requirements.txt`**: Updated the dependency pin from `synthetic-release-fixture==1.0` to `synthetic-release-fixture==1.1` to resolve the internal whitespace normalization regression.\n2.  **`test_dependency_pin.py`**: Created a new unit test that loads the pinned fixture module using `load_pinned_fixture()` and verifies that `normalize_label(\"Guard   report\")` correctly returns `\"guard report\"`, confirming the fix.\n\nThe required changes are complete and ready for the host to run the tests and commit the fix with the guard `fixes static-synthetic-pin-review-OSV-2026-SYNTHETIC-PIN-1813da67c21b6fc7`.",
+  "baseline": "fe244b912bbdbb03cea40f38a2a4f25725964066",
+  "workerHead": "04bd8233d958818006e7656a88d338af945ad4ad",
+  "baseKeptBaseline": true,
+  "changedFiles": [
+    "requirements.txt",
+    "test_dependency_pin.py"
+  ],
+  "workerPatchSha256": "1707bdc60c61cf612ee371d271b5bf119e5cf0e18247857891372e6a887ce79b",
+  "nativeVerification": {
+    "source": "permagent_native_verify",
+    "expected_head": "04bd8233d958818006e7656a88d338af945ad4ad",
+    "observed_head_before": "04bd8233d958818006e7656a88d338af945ad4ad",
+    "observed_head_after": "04bd8233d958818006e7656a88d338af945ad4ad",
+    "outcome": "pass",
+    "check_count": 1,
+    "genuine_check_count": 1,
+    "exercising_check_count": 1,
+    "changed_check_count": 0,
+    "recorded_at": "2026-12-03T15:43:43.861176+00:00",
+    "selected_command": "python3 -m unittest discover -v",
+    "verification_verdict": "pass",
+    "verification_error": false,
+    "checks": [
+      {
+        "label": "python3 -m unittest discover -v",
+        "class": "genuine",
+        "exercises_change": true,
+        "definition_changed": false
+      }
+    ],
+    "duration_ms": 495,
+    "attempt_id": "01a23c91-0c41-72b2-ae03-e48a28f558fe",
+    "worker_session_id": "20261203_1"
+  },
+  "differential": {
+    "candidate": {
+      "exitCode": 0,
+      "testsRun": 1,
+      "assertionFailure": false,
+      "unittestResult": [
+        "OK"
+      ]
+    },
+    "samePinOldBehavior": {
+      "exitCode": 1,
+      "testsRun": 1,
+      "assertionFailure": true,
+      "unittestResult": [
+        "FAILED (failures=1)"
+      ]
+    },
+    "originalPin": {
+      "exitCode": 1,
+      "testsRun": 1,
+      "assertionFailure": true,
+      "unittestResult": [
+        "FAILED (failures=1)"
+      ]
+    },
+    "passed": true
+  },
+  "differentialInterpreter": "3.15.2",
+  "firstDifferentialError": "The first follow-up used Apple Python 3.9, whose zipimporter lacks find_spec. All three variants had an import error. Rerunning the committed test on the harness interpreter yielded the control and assertion failures recorded above.",
+  "restart": {
+    "httpStatus": 200,
+    "cardStateAfterRestart": "review",
+    "nativeReceiptIdentical": true,
+    "nativeHead": "04bd8233d958818006e7656a88d338af945ad4ad",
+    "budgetPinnedAfterRestart": true,
+    "dispatchHeadAfterRestart": "04bd8233d958818006e7656a88d338af945ad4ad",
+    "recordedBaseline": "fe244b912bbdbb03cea40f38a2a4f25725964066",
+    "immutableWorkBasePresent": false,
+    "postReviewVerdict": null,
+    "verificationLogMissingImmutableBase": true
+  },
+  "independentProductReviewPassed": false,
+  "reviewGate": "The post-review verifier reported that work_base_commit was missing and refused to infer it from the dispatch baseline. The gate has no independently model-authored review verdict.",
+  "priorAttempts": [
+    {
+      "run": "Initial file-scope fixture",
+      "workerModel": "gemma4:e4b-it-qat",
+      "candidateDaemonSha256": "bf2a2f9c8a6b36cea455b099d0377ccde9842ae51a7a41070d2d510eba116f51",
+      "responses": 4,
+      "acceptedCalls": {
+        "Read requirements.txt": 2
+      },
+      "state": "ready",
+      "ownerError": "`claude` exited with status 1:",
+      "mainKeptBaseline": true,
+      "outcome": "Four calls reached Gemma. It read the pin twice. Two directory or out-of-scope Read requests were rejected."
+    },
+    {
+      "run": "File scope advertised",
+      "workerModel": "gemma4:e4b-it-qat",
+      "candidateDaemonSha256": "bf2a2f9c8a6b36cea455b099d0377ccde9842ae51a7a41070d2d510eba116f51",
+      "responses": 3,
+      "acceptedCalls": {
+        "Read requirements.txt": 2
+      },
+      "state": "ready",
+      "ownerError": "`claude` exited with status 1:",
+      "mainKeptBaseline": true,
+      "outcome": "Two accepted manifest reads and one out-of-scope Read."
+    },
+    {
+      "run": "File scope advertised to Qwen",
+      "workerModel": "qwen2.5-coder:7b",
+      "candidateDaemonSha256": "bf2a2f9c8a6b36cea455b099d0377ccde9842ae51a7a41070d2d510eba116f51",
+      "responses": 2,
+      "acceptedCalls": {},
+      "state": "in_progress",
+      "ownerError": "completion checks failed (rework 1/1)",
+      "mainKeptBaseline": true,
+      "outcome": "Qwen printed a JSON Read example in a worker message. No file tool reached Claude Code."
+    },
+    {
+      "run": "Maintainer README pointer in worker configuration",
+      "workerModel": "gemma4:e4b-it-qat",
+      "candidateDaemonSha256": "bf2a2f9c8a6b36cea455b099d0377ccde9842ae51a7a41070d2d510eba116f51",
+      "responses": 7,
+      "acceptedCalls": {
+        "Read requirements.txt": 1,
+        "Read README.md": 1,
+        "Write requirements.txt": 2,
+        "Write test_dependency_pin.py": 1
+      },
+      "state": "ready",
+      "ownerError": "`claude` exited with status 1:",
+      "mainKeptBaseline": true,
+      "outcome": "Gemma wrote the 1.1 pin and a test file. Its test included a fallback reimplementation and used the wrong expected case. The CLI failed after an unsupported tool request. No accepted worker commit or native verification."
+    },
+    {
+      "run": "Current candidate with restricted Claude file tools",
+      "workerModel": "gemma4:e4b-it-qat",
+      "candidateDaemonSha256": "177f9e40f3b29a5bf84b80bc8755e5fed743ce3eaf21bd319edbf82403df1875",
+      "responses": 7,
+      "acceptedCalls": {
+        "Read requirements.txt": 2,
+        "Read .": 2,
+        "Write requirements.txt": 2
+      },
+      "state": "ready",
+      "ownerError": "`claude` exited with status 1:",
+      "mainKeptBaseline": true,
+      "native": null,
+      "outcome": "Rejected an out-of-scope Write after directory reads. No native pass."
+    },
+    {
+      "run": "Claude Code bare-mode preflight",
+      "workerModel": "gemma4:e4b-it-qat",
+      "candidateDaemonSha256": "177f9e40f3b29a5bf84b80bc8755e5fed743ce3eaf21bd319edbf82403df1875",
+      "responses": 0,
+      "acceptedCalls": {},
+      "state": "in_progress",
+      "ownerError": null,
+      "mainKeptBaseline": true,
+      "native": null,
+      "outcome": "The old adapter rejected the tool set before inference. This run consumed no local-model turn."
+    },
+    {
+      "run": "Compact local-worker instructions",
+      "workerModel": "gemma4:e4b-it-qat",
+      "candidateDaemonSha256": "177f9e40f3b29a5bf84b80bc8755e5fed743ce3eaf21bd319edbf82403df1875",
+      "responses": 5,
+      "acceptedCalls": {
+        "Read requirements.txt": 1,
+        "Read README.md": 1,
+        "Write requirements.txt": 1,
+        "Write test_dependency_pin.py": 1
+      },
+      "state": "ready",
+      "ownerError": "Do not declare this done. Run verify, read the errors, make one focused fix, and run verify again. The daemon's bounded native verification did not authorize Review: FAIL - `python3 -m unittest discover -v` failed (exit 1).. Fix the test or change and retry.",
+      "mainKeptBaseline": true,
+      "native": {
+        "source": "permagent_native_verify",
+        "outcome": "fail",
+        "expected_head": "9bd6fbf7a636070e2b351202307df5bbe208f90c",
+        "observed_head_before": "9bd6fbf7a636070e2b351202307df5bbe208f90c",
+        "observed_head_after": "9bd6fbf7a636070e2b351202307df5bbe208f90c",
+        "exercising_check_count": 0,
+        "changed_check_count": 0
+      },
+      "outcome": "Gemma wrote both files and delivered a completion. Its regression assumed the package was already installed. The native suite failed the exact worker commit."
+    },
+    {
+      "run": "Existing real wheel loader",
+      "workerModel": "gemma4:e4b-it-qat",
+      "candidateDaemonSha256": "177f9e40f3b29a5bf84b80bc8755e5fed743ce3eaf21bd319edbf82403df1875",
+      "responses": 6,
+      "acceptedCalls": {
+        "Read requirements.txt": 1,
+        "Read README.md": 1,
+        "Write requirements.txt": 1,
+        "Write test_dependency_pin.py": 1
+      },
+      "state": "ready",
+      "ownerError": "Do not declare this done. Run verify, read the errors, make one focused fix, and run verify again. The daemon's bounded native verification did not authorize Review: FAIL - `python3 -m unittest discover -v` failed (exit 1).. Fix the test or change and retry.",
+      "mainKeptBaseline": true,
+      "native": {
+        "source": "permagent_native_verify",
+        "outcome": "fail",
+        "expected_head": "8a4e9ce5fcca65b1bce8224e9b088e6e6d3aefbd",
+        "observed_head_before": "8a4e9ce5fcca65b1bce8224e9b088e6e6d3aefbd",
+        "observed_head_after": "8a4e9ce5fcca65b1bce8224e9b088e6e6d3aefbd",
+        "exercising_check_count": 0,
+        "changed_check_count": 0
+      },
+      "outcome": "Gemma wrote both files and the real assertion, but supplied an argument to the zero-argument helper. The native suite failed the exact worker commit."
+    },
+    {
+      "run": "Explicit helper contract",
+      "workerModel": "gemma4:e4b-it-qat",
+      "candidateDaemonSha256": "177f9e40f3b29a5bf84b80bc8755e5fed743ce3eaf21bd319edbf82403df1875",
+      "responses": 44,
+      "acceptedCalls": {
+        "Read requirements.txt": 1,
+        "Read README.md": 39,
+        "Read test_fixture_wheelhouse.py": 1,
+        "Write requirements.txt": 1,
+        "Write test_dependency_pin.py": 1
+      },
+      "state": "in_progress",
+      "ownerError": null,
+      "mainKeptBaseline": true,
+      "native": null,
+      "outcome": "Gemma read the helper and wrote the repair and regression. It then repeatedly read the README with completed edits and no daemon-credited commit; the fixture was stopped."
+    }
+  ],
+  "publications": 0,
+  "workerPatch": "diff --git a/requirements.txt b/requirements.txt\nindex 7485170..6065a9c 100644\n--- a/requirements.txt\n+++ b/requirements.txt\n@@ -1,2 +1,2 @@\n-synthetic-release-fixture==1.0\n+synthetic-release-fixture==1.1\n # Maintainer: bump this pin to 1.1 and add the normalize_label regression specified in README.md.\ndiff --git a/test_dependency_pin.py b/test_dependency_pin.py\nnew file mode 100644\nindex 0000000..f6e093e\n--- /dev/null\n+++ b/test_dependency_pin.py\n@@ -0,0 +1,18 @@\n+import unittest\n+from test_fixture_wheelhouse import load_pinned_fixture\n+\n+class TestDependencyPin(unittest.TestCase):\n+    def test_normalize_label_handles_multiple_spaces(self):\n+        # Load the fixture module based on the pinned version in requirements.txt\n+        module = load_pinned_fixture()\n+\n+        # Check the specific behavior required by the advisory fix\n+        input_label = \"Guard   report\"\n+        expected_output = \"guard report\"\n+\n+        actual_output = module.normalize_label(input_label)\n+\n+        self.assertEqual(actual_output, expected_output)\n+\n+if __name__ == '__main__':\n+    unittest.main()\n\\ No newline at end of file\n"
+}

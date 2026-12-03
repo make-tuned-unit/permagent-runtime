@@ -56,7 +56,8 @@ class TranslationTests(unittest.TestCase):
                     {"type": "tool_use", "id": "call-1", "name": "Read", "input": {"file_path": "README.md"}},
                 ]},
                 {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "call-1",
-                                                       "content": [{"type": "text", "text": "fixture readback"}]}]},
+                                                       "content": [{"type": "text", "text": "fixture readback"}]},
+                                             {"type": "text", "text": "Continue the repair."}]},
             ],
             "tools": [
                 {"name": "Read", "description": "read", "input_schema": {"type": "object", "properties": {"file_path": {"type": "string"}}}},
@@ -75,8 +76,52 @@ class TranslationTests(unittest.TestCase):
         self.assertEqual(translated["messages"][4], {
             "role": "tool", "tool_name": "Read", "content": "fixture readback"
         })
+        self.assertEqual(translated["messages"][5], {"role": "user", "content": "Continue the repair."})
         self.assertEqual([t["function"]["name"] for t in translated["tools"]], ["Read", "Write"])
+        for tool in translated["tools"]:
+            function = tool["function"]
+            self.assertIn(", ".join(MODULE.WORKER_FILES[function["name"]]), function["description"])
         self.assertEqual(translated["options"], {"num_ctx": 16384, "num_predict": 1024})
+
+    def test_wheel_differential_rejects_a_pin_only_assertion(self):
+        if not Path("/usr/bin/sandbox-exec").is_file():
+            self.skipTest("the acceptance fixture uses macOS Seatbelt")
+        with tempfile.TemporaryDirectory(dir="/private/tmp") as directory:
+            project = Path(directory)
+            def git(*args):
+                return subprocess.check_output(["/usr/bin/git", "-C", project, *args], text=True).strip()
+            git("init", "-q")
+            git("config", "user.name", "QA")
+            git("config", "user.email", "qa@example.invalid")
+            MODULE.build_local_fixture_wheels(project)
+            (project / MODULE.PIN_FILE).write_text(MODULE.BASE_PIN + "\n")
+            (project / "test_fixture_wheelhouse.py").write_text("")
+            git("add", ".")
+            git("commit", "-qm", "Base")
+            base = git("rev-parse", "HEAD")
+            (project / MODULE.PIN_FILE).write_text(MODULE.PIN + "\n")
+            test = project / MODULE.PIN_TEST
+            source = """from pathlib import Path
+import sys
+import unittest
+
+class PinTest(unittest.TestCase):
+    def test_repaired(self):
+        pin = Path("requirements.txt").read_text().strip()
+        self.assertEqual(pin, "synthetic-release-fixture==1.1")
+        wheel = next(Path("wheelhouse").glob("synthetic_release_fixture-1.1-*.whl"))
+        sys.path.insert(0, str(wheel))
+        import synthetic_release_fixture as fixture
+"""
+            test.write_text(source + '        self.assertEqual(fixture.normalize_label("Guard   report"), "guard report")\n')
+            git("add", ".")
+            git("commit", "-qm", "Repair")
+            self.assertTrue(MODULE.check_wheel_regression(project, base, "HEAD", project)["passed"])
+            test.write_text(source)
+            git("commit", "-qam", "Only assert the pin")
+            result = MODULE.check_wheel_regression(project, base, "HEAD", project)
+            self.assertFalse(result["passed"])
+            self.assertEqual(result["samePinOldBehavior"]["exitCode"], 0)
 
     def test_streamed_tool_argument_fragments_are_reassembled(self):
         collected = {}
@@ -145,7 +190,23 @@ class TranslationTests(unittest.TestCase):
             proxy.shutdown(); proxy.server_close(); fake.shutdown(); fake.server_close()
             temp.cleanup()
 
-    def _proxy_round_trip(self, unsafe_path, no_partial_content=False):
+    def test_exhausted_read_budget_sends_no_tools_and_rejects_an_unsolicited_call(self):
+        previous = [{"name": "Read", "file": "README.md"} for _ in range(3)]
+        response, proxy, fake, temp = self._proxy_round_trip(False, previous=previous)
+        try:
+            self.assertTrue(proxy.calls[-1]["repeatedReadBudgetEnded"])
+            self.assertEqual(fake.requests[-1]["tools"], [])
+            self.assertEqual(proxy.used_tools, previous)
+            self.assertEqual(proxy.provider_responses[-1]["forwardedAnthropicToolCallCount"], 0)
+        finally:
+            response.connection.close()
+            proxy.shutdown()
+            proxy.server_close()
+            fake.shutdown()
+            fake.server_close()
+            temp.cleanup()
+
+    def _proxy_round_trip(self, unsafe_path, no_partial_content=False, previous=()):
         temp = tempfile.TemporaryDirectory(prefix="guard-chat-translation-")
         root = Path(temp.name)
         project = root / "project"
@@ -168,6 +229,7 @@ class TranslationTests(unittest.TestCase):
         proxy.calls, proxy.used_tools, proxy.upstream_errors, proxy.provider_responses = [], [], [], []
         proxy.model = MODULE.QWEN_MODEL
         proxy.ollama_url = f"http://127.0.0.1:{fake.server_port}"
+        proxy.used_tools = list(previous)
         threading.Thread(target=proxy.serve_forever, daemon=True).start()
         body = {
             "model": "claude-opus-5-5", "max_tokens": 4096,

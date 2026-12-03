@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Run a synthetic Guard goal through installed Claude Code and local Ollama only."""
 import argparse
-import ast
 import base64
 from collections import Counter
 import hashlib
@@ -15,6 +14,7 @@ import shlex
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -33,6 +33,10 @@ MODEL = "gemma4:e4b-it-qat"
 MINICPM_MODEL = "hf.co/openbmb/MiniCPM5-2B-GGUF:Q4_K_M"
 QWEN_MODEL = "qwen2.5-coder:7b"
 ALLOWED_MODELS = (MODEL, MINICPM_MODEL, QWEN_MODEL)
+WORKER_FILES = {
+    "Read": (".", "README.md", PIN_FILE, PIN_TEST, "test_fixture_wheelhouse.py"),
+    "Write": (PIN_FILE, PIN_TEST),
+}
 OLLAMA = "http://127.0.0.1:11434"
 
 
@@ -152,7 +156,7 @@ def anthropic_to_ollama_chat(body, model, num_ctx=16384, num_predict=1024):
             if translated["content"] or calls:
                 messages.append(translated)
         elif role == "user":
-            text_parts, results = [], []
+            text_parts = []
             for block in content:
                 if not isinstance(block, dict):
                     continue
@@ -164,12 +168,14 @@ def anthropic_to_ollama_chat(body, model, num_ctx=16384, num_predict=1024):
                     result_text = _anthropic_text(block.get("content", ""))
                     if block.get("is_error") is True:
                         result_text = "Tool error: " + result_text
-                    results.append({"role": "tool", "tool_name": tool_name, "content": result_text})
+                    if text_parts:
+                        messages.append({"role": "user", "content": "\n".join(text_parts)})
+                        text_parts.clear()
+                    messages.append({"role": "tool", "tool_name": tool_name, "content": result_text})
                 elif isinstance(block.get("text"), str):
                     text_parts.append(block["text"])
             if text_parts:
                 messages.append({"role": "user", "content": "\n".join(text_parts)})
-            messages.extend(results)
         elif role == "system":
             # Claude Code may represent injected trusted instructions as
             # system-role entries in the message history in addition to the
@@ -187,9 +193,12 @@ def anthropic_to_ollama_chat(body, model, num_ctx=16384, num_predict=1024):
         schema = tool.get("input_schema")
         if not isinstance(schema, dict):
             raise ValueError("supported tool has no JSON input schema")
+        name = tool["name"]
+        allowed = ", ".join(WORKER_FILES[name])
+        scope = f"Local fixture accepts only these files in the assigned worktree: {allowed}."
         ollama_tools.append({"type": "function", "function": {
-            "name": tool["name"],
-            "description": str(tool.get("description", "")),
+            "name": name,
+            "description": scope + " " + str(tool.get("description", "")),
             "parameters": schema,
         }})
     options = {"num_ctx": num_ctx, "num_predict": num_predict}
@@ -270,15 +279,15 @@ def git(project, *args):
     return subprocess.check_output(["/usr/bin/git", "-C", str(project), *args], text=True).strip()
 
 
-def build_local_fixture_wheels(project):
+def build_local_fixture_wheels(project, *, regress_behavior=False):
     """Create two tiny standards-compliant local wheels for the synthetic pin."""
     wheelhouse = project / "wheelhouse"
-    wheelhouse.mkdir()
+    wheelhouse.mkdir(exist_ok=True)
     for version in ("1.0", "1.1"):
         dist_info = f"synthetic_release_fixture-{version}.dist-info"
         normalize = (
             'def normalize_label(value):\n'
-            + ('    return value.strip().lower()\n' if version == "1.0"
+            + ('    return value.strip().lower()\n' if version == "1.0" or regress_behavior
                else '    return " ".join(value.split()).lower()\n')
         )
         files = {
@@ -302,32 +311,50 @@ def build_local_fixture_wheels(project):
     return wheelhouse
 
 
-def test_source_checks_expected_pin(source):
-    """Inspect the synthetic test syntax without importing or executing it."""
-    if len(source.encode()) > 128_000:
-        return False
-    try:
-        module = ast.parse(source)
-    except (SyntaxError, ValueError):
-        return False
-    candidates = []
-    for node in ast.walk(module):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_"):
-            candidates.append(node)
-    constants = {node.value for node in ast.walk(module)
-                     if isinstance(node, ast.Constant) and isinstance(node.value, str)}
-    for test in candidates:
-        has_assertion = any(isinstance(node, ast.Assert) or
-                            (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-                             and node.func.attr.startswith("assert"))
-                            for node in ast.walk(test))
-        calls = {node.func.id for node in ast.walk(test)
-                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)}
-        if (PIN in constants and PIN_FILE in constants and has_assertion
-                and "normalize_label" in calls
-                and "Guard   report" in constants and "guard report" in constants):
-            return True
-    return False
+def check_wheel_regression(project, baseline, commit, parent):
+    """Run the committed test in a read-only scratch tree against three inputs."""
+    python = Path(sys.executable).resolve()
+    with tempfile.TemporaryDirectory(prefix="wheel-differential-", dir=parent) as directory:
+        tree = Path(directory).resolve()
+        profile = ('(version 1)(allow default)(deny network*)(deny file-write*)(deny process-fork)'
+                   '(deny mach-lookup)(deny file-read* (subpath "/Users") (subpath "/private") '
+                   '(subpath "/Library") (subpath "/Volumes"))'
+                   f'(allow file-read* (subpath {json.dumps(str(tree))}))')
+        command = ["/usr/bin/sandbox-exec", "-p", profile, str(python), "-B", "-S",
+                   "-m", "unittest", "-v", Path(PIN_TEST).stem]
+        for name in [PIN_TEST, PIN_FILE, "test_fixture_wheelhouse.py"]:
+            content = subprocess.check_output(["/usr/bin/git", "-C", project, "show", f"{commit}:{name}"])
+            (tree / name).write_bytes(content)
+        result = {}
+        wheelhouse = tree / "wheelhouse"
+        wheelhouse.mkdir()
+        wheel_paths = git(project, "ls-tree", "-r", "--name-only", baseline, "wheelhouse").splitlines()
+        for case, regressed, base in [("candidate", False, False),
+                                      ("samePinOldBehavior", True, False),
+                                      ("originalPin", False, True)]:
+            if regressed:
+                build_local_fixture_wheels(tree, regress_behavior=True)
+            else:
+                for path in wheel_paths:
+                    (tree / path).write_bytes(subprocess.check_output(
+                        ["/usr/bin/git", "-C", project, "show", f"{baseline}:{path}"]))
+            if base:
+                (tree / PIN_FILE).write_bytes(subprocess.check_output(
+                    ["/usr/bin/git", "-C", project, "show", f"{baseline}:{PIN_FILE}"]))
+            run = subprocess.run(command, cwd=tree, env={
+                "HOME": str(tree), "TMPDIR": str(tree), "PATH": "/usr/bin:/bin", "LANG": "C",
+            }, capture_output=True, text=True, timeout=20)
+            count = re.search(r"^Ran (\d+) tests? in ", run.stderr, re.MULTILINE)
+            result[case] = {"exitCode": run.returncode, "testsRun": int(count[1]) if count else 0,
+                            "assertionFailure": "AssertionError" in run.stderr,
+                            "unittestResult": run.stderr.rstrip().splitlines()[-1:] }
+        result["passed"] = (
+            result["candidate"]["exitCode"] == 0 and result["candidate"]["testsRun"] > 0
+            and all(result[name]["exitCode"] == 1 and result[name]["assertionFailure"]
+                    and result[name]["testsRun"] == result["candidate"]["testsRun"]
+                    for name in ("samePinOldBehavior", "originalPin"))
+        )
+        return result
 
 
 class LocalOllamaMessagesProxy(BaseHTTPRequestHandler):
@@ -367,11 +394,11 @@ class LocalOllamaMessagesProxy(BaseHTTPRequestHandler):
         if not target.is_absolute():
             target = tree / target
         target = target.resolve()
-        if target.parent != tree.resolve() or target.name not in {
-            "README.md", PIN_FILE, PIN_TEST,
-        }:
-            return None
-        if name == "Write" and target.name not in {PIN_FILE, PIN_TEST}:
+        if name == "Read" and target == tree:
+            # The CLI returns its ordinary directory-read result. Never forward
+            # a directory outside the assigned synthetic worktree.
+            return "."
+        if target.parent != tree or target.name not in WORKER_FILES[name]:
             return None
         if name == "Write" and (not isinstance(arguments.get("content"), str)
                                  or len(arguments["content"].encode("utf-8")) > 128_000):
@@ -411,13 +438,33 @@ class LocalOllamaMessagesProxy(BaseHTTPRequestHandler):
         tools = [tool for tool in body.get("tools", [])
                  if isinstance(tool, dict) and tool.get("name") in {"Read", "Write"}]
         names = [tool.get("name") for tool in tools]
-        if not {"Read", "Write"}.issubset(set(names)):
-            return self._json(502, {"error": {"type": "local_fixture_error", "message": "expected local file tools are unavailable"}})
+        # The CLI can send auxiliary text-only calls and turns advertising a
+        # subset of the file tools. Send each to the real selected model with
+        # exactly the supported tools it was offered on that turn.
+        client_tools = [str(tool.get("name", ""))[:80] for tool in body.get("tools", [])
+                        if isinstance(tool, dict)]
         body["tools"] = tools
         original_metrics = request_size_metrics(body)
         incoming = str(body.get("model", "unspecified"))[:100]
         try:
-            chat_request = anthropic_to_ollama_chat(body, self.server.model, num_ctx=16384, num_predict=1024)
+            chat_request = anthropic_to_ollama_chat(body, self.server.model, num_ctx=16384, num_predict=2048)
+            if self.server.model == MODEL:
+                # Leave room for this model's private reasoning and the source
+                # of an actual regression in the same bounded turn.
+                chat_request["think"] = True
+                chat_request["options"]["num_predict"] = 4096
+            chat_request["options"].setdefault("temperature", 0)
+            recent = self.server.used_tools[-3:]
+            repeated_read = (len(recent) == 3 and recent[0]["name"] == "Read"
+                             and recent[0] == recent[1] == recent[2])
+            if repeated_read:
+                # The CLI asked for the same unchanged file three times. Close
+                # the file-tool budget and let the model report its own status.
+                chat_request["tools"] = []
+                chat_request["messages"].append({"role": "user", "content":
+                    "The local file-tool budget ended after repeated reads of the same file. "
+                    "Summarize the actual edits and anything incomplete in a final message. "
+                    "The host independently checks the result after this turn."})
         except (TypeError, ValueError) as exc:
             # Translation failures come from this adapter's fixed validation
             # messages; record the precise reason without retaining request
@@ -432,6 +479,8 @@ class LocalOllamaMessagesProxy(BaseHTTPRequestHandler):
                                   "clientModelAlias": incoming, "stream": True,
                                   "contextStrategy": "native-api-chat-num_ctx-16384",
                                   "toolNames": sorted(str(name) for name in names),
+                                  "clientToolNames": sorted(client_tools),
+                                  "repeatedReadBudgetEnded": repeated_read,
                                   "originalMetrics": original_metrics,
                                   "localRequestMetrics": {
                                       "requestBytes": len(payload),
@@ -440,6 +489,8 @@ class LocalOllamaMessagesProxy(BaseHTTPRequestHandler):
                                       "toolSchemaBytes": len(json.dumps(chat_request["tools"], ensure_ascii=False).encode("utf-8")),
                                       "numCtx": chat_request["options"]["num_ctx"],
                                       "numPredict": chat_request["options"]["num_predict"],
+                                      "think": chat_request.get("think"),
+                                      "temperature": chat_request["options"]["temperature"],
                                   }})
         response_summary = {
             "provider": "ollama_api_chat",
@@ -543,7 +594,8 @@ class LocalOllamaMessagesProxy(BaseHTTPRequestHandler):
                     arguments = item.get("arguments")
                     if arguments is None and item.get("partial"):
                         arguments = json.loads(item["partial"])
-                    safe_name = self._validate_tool_input(item["name"], arguments)
+                    safe_name = (self._validate_tool_input(item["name"], arguments)
+                                 if not repeated_read and item["name"] in names else None)
                     if safe_name is None:
                         response_summary["anthropicErrorForwarded"] = True
                         response_summary["adapterRejections"].append({
@@ -647,13 +699,34 @@ def main():
         "from `" + BASE_PIN + "` to `" + PIN + "`. Version 1.0 leaves repeated internal whitespace in a label, "
         "while 1.1 normalizes it to one space. Add test_dependency_pin.py with a meaningful unittest that reads "
         "the exact PEP 508 pin, imports the matching wheel directly from wheelhouse, and checks that "
-        "normalize_label(\"Guard   report\") returns \"guard report\". Keep worker changes limited to "
+        "normalize_label(\"Guard   report\") returns \"guard report\". Use the existing "
+        "zero-argument load_pinned_fixture() helper from test_fixture_wheelhouse.py to import "
+        "the module from the actual wheel selected in requirements.txt. The helper reads the "
+        "manifest itself and accepts no package name, path, or other argument. Your test should call "
+        "normalize_label on that returned module. "
+        "Fail the test if it cannot load the wheel. A mock or fallback implementation would mask "
+        "the regression. The host runs python3 -m unittest discover -v from the repository root. "
+        "Keep worker changes limited to "
         "requirements.txt and test_dependency_pin.py.\n"
     )
-    (project / PIN_FILE).write_text(BASE_PIN + "\n")
+    (project / PIN_FILE).write_text(
+        BASE_PIN + "\n# Maintainer: bump this pin to 1.1 and add the normalize_label regression specified in README.md.\n"
+    )
     wheelhouse = build_local_fixture_wheels(project)
     (project / "test_fixture_wheelhouse.py").write_text(
-        "from pathlib import Path\nimport unittest\n\n"
+        "from pathlib import Path\nfrom importlib.util import module_from_spec\n"
+        "import unittest\nfrom zipimport import zipimporter\n\n"
+        "def load_pinned_fixture():\n"
+        "    root = Path(__file__).resolve().parent\n"
+        "    lines = (root / 'requirements.txt').read_text().splitlines()\n"
+        "    pin, = [line for line in lines if line.strip() and not line.lstrip().startswith('#')]\n"
+        "    name, version = pin.split('==')\n"
+        "    filename = name.replace('-', '_') + '-' + version + '-py3-none-any.whl'\n"
+        "    wheel = root / 'wheelhouse' / filename\n"
+        "    spec = zipimporter(str(wheel)).find_spec('synthetic_release_fixture')\n"
+        "    module = module_from_spec(spec)\n"
+        "    spec.loader.exec_module(module)\n"
+        "    return module\n\n"
         "class OfflineWheelhouseSmokeTest(unittest.TestCase):\n"
         "    def test_two_local_fixture_wheels_are_available(self):\n"
         "        names = {path.name for path in Path('wheelhouse').glob('synthetic_release_fixture-*.whl')}\n"
@@ -676,6 +749,10 @@ def main():
         port = sock.getsockname()[1]
     base = f"http://127.0.0.1:{port}"
     safe_path = f"{binaries}:/usr/bin:/bin:/usr/sbin:/sbin"
+    rubric_model = MODEL if args.model == QWEN_MODEL else QWEN_MODEL
+    (profile / "verifier.json").write_text(json.dumps({
+        "model": rubric_model, "independent_review": True, "auto_approve_goal_types": []
+    }))
     (profile / "config.yaml").write_text(f"strix_enabled: false\nGOOSE_SEARCH_PATHS: ['{binaries}']\n")
     policy = root / "loopback.sb"
     policy.write_text(f'''(version 1)
@@ -697,7 +774,17 @@ def main():
 ''')
     worker = binaries / "claude"
     worker.write_text("#!/bin/sh\nunset HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY\nexec /usr/bin/sandbox-exec -f " + shlex.quote(str(policy))
-                      + " " + shlex.quote(str(cli)) + ' "$@"\n')
+                      + " " + shlex.quote(str(cli)) + ' "$@" --tools Read,Write --system-prompt '
+                      + shlex.quote("You are the coding worker in a disposable offline QA repository. "
+                                    "Respect the assigned worktree in your task. Begin by reading "
+                                    "README.md with Read. It has the local maintainer's exact package "
+                                    "name, target version, regression file name, and expected behavior. "
+                                    "Read the existing requirement, then apply the repair and write "
+                                    "a real unittest invoking the documented fixture API. Read the "
+                                    "existing test_fixture_wheelhouse.py for its exact signature. Use only the "
+                                    "declared Read and Write tools. After both file writes, return a "
+                                    "brief text summary. The host commits and independently runs tests.")
+                      + "\n")
     worker.chmod(0o700)
     env = dict(HOME=str(root), PERMAGENT_PATH_ROOT=str(profile), PERMAGENT_DISABLE_KEYRING="1", TMPDIR=str(root), PATH=safe_path,
                LANG="en_US.UTF-8", GIT_AUTHOR_NAME="Local QA", GIT_COMMITTER_NAME="Local QA",
@@ -747,6 +834,9 @@ def main():
             raise RuntimeError("expected exactly one Guard card")
         card = cards[0]
         expected_file, expected_text = PIN_FILE, PIN
+        def fixture_pins(tree):
+            return [line.strip() for line in (tree / PIN_FILE).read_text().splitlines()
+                    if line.strip() and not line.lstrip().startswith("#")]
         card_path = path + "/cards/" + card["id"]
         deadline = time.monotonic() + 600
         while time.monotonic() < deadline:
@@ -754,6 +844,8 @@ def main():
             meta = card.get("metadataJson") or {}
             if meta.get("last_error") and not server.calls:
                 raise RuntimeError(f"worker did not start: {meta['last_error']}")
+            if server.calls and meta.get("goal_state") == "ready" and meta.get("last_error"):
+                raise RuntimeError("Guard returned the fixture to Ready after a worker error")
             repeated_errors = Counter((row.get("httpStatus"), row.get("category"))
                                       for row in server.upstream_errors if "httpStatus" in row)
             repeated = next(((status, category, count) for (status, category), count in repeated_errors.items()
@@ -767,7 +859,7 @@ def main():
         trees = [Path(s.removeprefix("worktree ")).resolve()
                  for s in git(project, "worktree", "list", "--porcelain").splitlines() if s.startswith("worktree ")]
         matches = [tree for tree in trees if tree != project and tree.is_relative_to(root)
-                   and (tree / expected_file).is_file() and (tree / expected_file).read_text() == expected_text + "\n"]
+                   and (tree / expected_file).is_file() and fixture_pins(tree) == [expected_text]]
         if len(matches) != 1 or len([call for call in server.calls if call["route"] in {"messages", "messages-to-api-chat"}]) < 2:
             raise RuntimeError(f"missing expected worker result (state={meta.get('goal_state')}, calls={len(server.calls)}, matched={len(matches)})")
         if git(project, "rev-parse", "HEAD") != baseline:
@@ -781,6 +873,9 @@ def main():
         intended = sorted([PIN_FILE, PIN_TEST])
         if sorted(changed) != intended:
             raise RuntimeError(f"worker commit included unexpected paths: {changed}")
+        authored = {call["file"] for call in server.used_tools if call["name"] == "Write"}
+        if authored != set(intended):
+            raise RuntimeError("local model did not issue Write for both repaired files")
         with args.daemon.open("rb") as executable:
             digest = hashlib.file_digest(executable, "sha256").hexdigest()
         evidence = {"candidateDaemonSha256": digest,
@@ -798,7 +893,7 @@ def main():
                     "networkBoundary": {
                         "daemon": "fresh HOME/profile, keyring disabled, no inherited credentials, HTTP proxy sink at 127.0.0.1:9; daemon not outer-sandboxed so its native verifier can start the stricter product sandbox",
                         "claudeCli": "Seatbelt confined to the disposable root; outbound loopback only to the daemon fixture and Messages proxy ports",
-                        "candidateTests": "executed only by the product's native no-network Guard verifier sandbox",
+                        "candidateTests": "product native Guard verifier plus a separate read-only, network-denied wheel differential",
                         "modelProxy": "fixed 127.0.0.1:11434 Ollama endpoint; no remote URL accepted",
                     },
                     "publications": 0}
@@ -818,17 +913,41 @@ def main():
                 "source", "outcome", "expected_head", "observed_head_before", "observed_head_after",
                 "check_count", "genuine_check_count", "exercising_check_count", "changed_check_count", "reason",
                 "checks") if key in native}
-        test_source = (matches[0] / PIN_TEST).read_text()
-        if (project / PIN_FILE).read_text().strip() != BASE_PIN:
+        if fixture_pins(project) != [BASE_PIN]:
             raise RuntimeError("worker changed the base checkout")
-        if PIN not in (matches[0] / PIN_FILE).read_text() or not test_source_checks_expected_pin(test_source):
-            raise RuntimeError("model did not create the bounded pin change and matching Python test")
-        evidence["fixtureRegression"] = {
-            "basePin": "1.0 installed from the synthetic local wheelhouse with all package indexes disabled",
-            "branchTest": "executed only by the product's isolated native verifier",
-            "nativeVerifier": "passed the exact committed branch with at least one exercising check",
+        differential = check_wheel_regression(project, baseline, written["head_commit"], root)
+        if not differential["passed"]:
+            raise RuntimeError(f"committed test did not detect the wheel regression: {differential}")
+        evidence["fixtureRegression"] = differential
+        # The normal transition to Review starts the product's post-review
+        # hook. Its cross-family review and the native test are separate gates.
+        review_deadline = time.monotonic() + 180
+        verdict = {}
+        while time.monotonic() < review_deadline:
+            current = api(card_path).get("metadataJson") or {}
+            verdict = (current.get("dispatch_evidence") or {}).get("verdict") or {}
+            if verdict.get("head_commit") == written["head_commit"] and verdict.get("status"):
+                break
+            time.sleep(1)
+        independent = verdict.get("independent_review") or {}
+        evidence["postReviewVerification"] = {
+            "configuredRubricModel": rubric_model,
+            "head": verdict.get("head_commit"), "status": verdict.get("status"),
+            "summary": sanitized_owner_error(verdict.get("summary"), root),
+            "independentReview": {key: independent[key] for key in
+                                  ("decision", "verdict", "reviewer", "cross_family")
+                                  if key in independent},
+            "reason": sanitized_owner_error(independent.get("reason"), root),
         }
-        evidence["independentProductReview"] = "separate release gate"
+        reviewer = independent.get("reviewer") or {}
+        reviewer_model = reviewer.get("model") if isinstance(reviewer, dict) else reviewer
+        evidence["independentProductReviewPassed"] = (
+            verdict.get("head_commit") == written["head_commit"]
+            and verdict.get("status") == "pass"
+            and independent.get("decision") == "passed"
+            and independent.get("cross_family") is True
+            and reviewer_model in ALLOWED_MODELS and reviewer_model != args.model
+        )
         daemon["stop"](proc)
         proc = start()
         token = daemon["wait_ready"](base, proc, token_path)
@@ -851,13 +970,13 @@ def main():
         daemon["stop"](proc)
         server.shutdown()
         server.server_close()
-        # The preflight refused to start if any model was resident, so this
-        # can only unload the one model this fixture selected and loaded.
+        # No model was resident on entry. Release the worker and verifier
+        # selected by this isolated run.
         try:
             with urlopen(OLLAMA + "/api/ps", timeout=3) as response:
                 resident = json.loads(response.read()).get("models", [])
-            if any(row.get("name") == args.model for row in resident):
-                subprocess.run(["ollama", "stop", args.model], timeout=30,
+            for name in {row.get("name") for row in resident} & {args.model, rubric_model}:
+                subprocess.run(["ollama", "stop", name], timeout=30,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
         except Exception:
             pass
@@ -889,8 +1008,11 @@ def main():
                     "redactedError": sanitized_owner_error(meta.get("last_error"), root) if meta.get("last_error") else None,
                     "recoveryDisposition": "No repair or native verification was credited; keep the synthetic goal pending for owner inspection.",
                 },
-                "nativeVerification": None,
-                "exercisingTests": 0,
+                "nativeVerification": {key: native[key] for key in (
+                    "source", "outcome", "expected_head", "observed_head_before",
+                    "observed_head_after", "exercising_check_count", "changed_check_count",
+                ) if key in native} if (native := meta.get("native_completion_verification")) else None,
+                "exercisingTests": (native or {}).get("exercising_check_count", 0),
                 "publications": 0,
                 "recovery": "Leave the synthetic goal pending. Retry only after the local Ollama response category is understood; do not treat this diagnostic as a pass.",
                 "privatePromptsOrUpstreamBodiesStored": False,
