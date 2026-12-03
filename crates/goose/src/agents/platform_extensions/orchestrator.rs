@@ -37617,11 +37617,22 @@ fn guard_native_check_command(worktree: &std::path::Path) -> Option<&'static str
     if worktree.join("go.mod").is_file() {
         return Some("GOPROXY=off GOSUMDB=off go test ./...");
     }
-    if worktree.join("package.json").is_file() {
-        let package: serde_json::Value = serde_json::from_slice(
-            &std::fs::read(worktree.join("package.json")).ok()?,
-        )
-        .ok()?;
+    let package_path = worktree.join("package.json");
+    if let Ok(metadata) = std::fs::symlink_metadata(&package_path) {
+        // This runs before the test sandbox. The private checkout has no child
+        // processes yet. Read only a regular tracked manifest of bounded size.
+        const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
+        if !metadata.is_file() || metadata.len() > MAX_MANIFEST_BYTES {
+            return None;
+        }
+        use std::io::Read;
+        let file = std::fs::File::open(package_path).ok()?;
+        let mut bytes = Vec::new();
+        file.take(MAX_MANIFEST_BYTES + 1).read_to_end(&mut bytes).ok()?;
+        if bytes.len() as u64 > MAX_MANIFEST_BYTES {
+            return None;
+        }
+        let package: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
         if package.pointer("/scripts/test").and_then(|value| value.as_str()).is_some() {
             return Some("npm --offline test --silent");
         }
@@ -53992,6 +54003,22 @@ mod tests {
         assert_eq!(guard_native_check_command(dir.path()), Some("python3 -m unittest discover -v"));
         std::fs::remove_file(dir.path().join("test_local.py")).unwrap();
         assert_eq!(guard_native_check_command(dir.path()), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn guard_native_test_command_rejects_linked_or_oversized_package_manifest() {
+        let checkout = tempfile::tempdir().unwrap();
+        let external = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(external.path(), r#"{"scripts":{"test":"fixture"}}"#).unwrap();
+        let manifest = checkout.path().join("package.json");
+        std::os::unix::fs::symlink(external.path(), &manifest).unwrap();
+        assert_eq!(guard_native_check_command(checkout.path()), None);
+        std::fs::remove_file(&manifest).unwrap();
+        let mut oversized = std::fs::File::create(&manifest).unwrap();
+        std::io::Write::write_all(&mut oversized, br#"{"scripts":{"test":"fixture"}}"#).unwrap();
+        oversized.set_len(1024 * 1024 + 1).unwrap();
+        assert_eq!(guard_native_check_command(checkout.path()), None);
     }
 
     #[test]
