@@ -1,0 +1,23 @@
+{
+  "present": {
+    "helperSha256": "c3cac1d49f42ec0fc0de665482b539bc6a2d8559864f81e5248b6c40ab44bf27",
+    "protocol": 2,
+    "mode": "Source list only. The disposable background app looped a zero-filled PCM buffer; no tap or microphone was opened.",
+    "exitStatus": 0,
+    "selectedAudioProcesses": 1,
+    "unselectedAudioProcesses": 27,
+    "selectedProcessesAllOwnedByFixture": true,
+    "fixturePidSelected": true,
+    "passed": true
+  },
+  "absent": {
+    "helperSha256": "c3cac1d49f42ec0fc0de665482b539bc6a2d8559864f81e5248b6c40ab44bf27",
+    "protocol": 2,
+    "mode": "source list only, no audio tap or microphone",
+    "selectedAppAbsent": true,
+    "exitStatus": 1,
+    "summary": [
+      "ERROR source no running audio process of synthetic absent bundle could be verified"
+    ]
+  }
+}

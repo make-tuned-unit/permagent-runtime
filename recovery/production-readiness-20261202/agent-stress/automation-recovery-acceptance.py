@@ -8,10 +8,8 @@ disposable isolated profile and a loopback-only deterministic provider:
   2. Three-strike auto-pause circuit breaker -> Decision Inbox unblock item +
      in-app Notification routed over GET /events -> owner approval + Run Now
      retry -> persisted reply.
-  3. Truthful dead-letter UX check: confirms GET /api/job-health exposes the
-     read-only dead_letters summary and POST /api/job-health/acknowledge
-     refuses dead-letters (HTTP 409), while recording that production code has
-     no retry/replay/clear route for dead-lettered effect_outbox entries.
+  3. Empty dead-letter queue readback and rejection of a bulk acknowledgement.
+     Individual recovery with an undelivered approved note has a separate fixture.
   4. Skill proposal creation via two ordinary Chat turns invoking a built-in
      read-only tool -> GET /permagent/skills/proposals -> owner approval via
      POST /permagent/skills -> persisted active skill.
@@ -861,14 +859,8 @@ def run_acceptance(daemon: Path, dylibs: Path, root: Path) -> dict:
             "deadLetterRecovery": {
                 "jobHealthDeadLettersSurface": dead_letters_summary,
                 "acknowledgeDeadLettersRefusedHttpStatus": dl_ack_status,
-                "automatedRetryOrClearSupported": False,
-                "truthfulAssessment": (
-                    "Production code surfaces effect_outbox dead letters read-only via "
-                    "GET /api/job-health (dead_letters) and a one-time effect_dead_letter "
-                    "briefing on 0->nonzero transition, and explicitly rejects acknowledging "
-                    "dead-letters with HTTP 409. No HTTP route, CLI command, or Automate UI "
-                    "action exists to retry, replay, or clear dead-lettered effect_outbox rows."
-                ),
+                "queueSizeAtCheck": 0,
+                "individualRecoveryFixture": "dead-letter-recovery.py",
             },
             "skillProposalAcceptance": {
                 "chatSessionId": chat_session_id,

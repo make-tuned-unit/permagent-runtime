@@ -118,5 +118,42 @@
     ]
   },
   "unitTestsPassed": 11,
-  "scope": "Clean disposable HOME and Library directory on this Apple Silicon Mac; two separate Chrome profiles; downloaded packages and weights. Both ranks used the verified installed environment. Real hardware peers and notarized installation remain outstanding."
+  "scope": "Clean disposable HOME and Library directory on this Apple Silicon Mac; two separate Chrome profiles; downloaded packages and weights. Both ranks used the verified installed environment. Real hardware peers and notarized installation remain outstanding.",
+  "setupHelpLayout": {
+    "before": [
+      {
+        "viewportWidth": 1280,
+        "documentWidth": 1280,
+        "setupCommandOverflowPx": 25
+      },
+      {
+        "viewportWidth": 390,
+        "documentWidth": 390,
+        "setupCommandOverflowPx": 31
+      },
+      {
+        "viewportWidth": 320,
+        "documentWidth": 320,
+        "setupCommandOverflowPx": 101
+      }
+    ],
+    "after": [
+      {
+        "viewportWidth": 1280,
+        "documentWidth": 1280,
+        "setupCommandOverflowPx": 0
+      },
+      {
+        "viewportWidth": 390,
+        "documentWidth": 390,
+        "setupCommandOverflowPx": 0
+      },
+      {
+        "viewportWidth": 320,
+        "documentWidth": 320,
+        "setupCommandOverflowPx": 0
+      }
+    ],
+    "selectedRank1CommandVisible": true
+  }
 }

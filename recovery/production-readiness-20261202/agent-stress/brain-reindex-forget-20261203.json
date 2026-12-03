@@ -1,17 +1,17 @@
 {
   "ok": true,
-  "candidateSha256": "50de62a89077a74be391408aacb2547021186a43829a89abe3dbf012a791371c",
+  "candidateSha256": "2428b456b2737c8f303a741ac5da90fa91bd9a7319b7f982af9671bf3e284994",
   "sources": {
     "codeMap": "permagent.code",
     "worktreeDoc": "permagent.reader",
     "projectNote": "permagent.note"
   },
   "keys": {
-    "alphaCode": "code:01a23ce1-7229-7680-adb7-b6aa9c4f568b:map",
-    "alphaDoc": "doc:01a23ce1-7229-7680-adb7-b6aa9c4f568b:README.md",
-    "alphaNote": "note:01a23ce1-7229-7680-adb7-b6aa9c4f568b:01a23ce1-784c-7a10-97ef-4ae8bcbdce53",
-    "betaDoc": "doc:01a23ce1-724b-7323-a0ea-f3f22ef98365:README.md",
-    "betaNote": "note:01a23ce1-724b-7323-a0ea-f3f22ef98365:01a23ce1-786e-7530-9c34-0d17863aac29"
+    "alphaCode": "code:01a23d19-2945-7bb0-a20c-d5d2f645b96a:map",
+    "alphaDoc": "doc:01a23d19-2945-7bb0-a20c-d5d2f645b96a:README.md",
+    "alphaNote": "note:01a23d19-2945-7bb0-a20c-d5d2f645b96a:01a23d19-2aa9-7be2-ac0f-77ffa30670ec",
+    "betaDoc": "doc:01a23d19-294a-74b3-8719-41433605699b:README.md",
+    "betaNote": "note:01a23d19-294a-74b3-8719-41433605699b:01a23d19-2ab1-73e0-bc08-b7a02de2757a"
   },
   "invariants": {
     "multiSourceIndexedAndSearchable": true,
