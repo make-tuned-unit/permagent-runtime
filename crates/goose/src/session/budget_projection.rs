@@ -47,6 +47,9 @@ pub struct CapTriplet {
 #[serde(rename_all = "camelCase")]
 pub struct BudgetScopeProjection {
     pub cap: CapTriplet,
+    /// Start-confirmed external workers whose provider usage bypasses the local ledger.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unmetered_external_workers: u32,
     pub settled_usd: Option<f64>,
     pub held_usd: Option<f64>,
     pub unknown_usd: Option<f64>,
@@ -55,6 +58,10 @@ pub struct BudgetScopeProjection {
     pub band: Option<ProjectionBand>,
     pub completeness: ProjectionCompleteness,
     pub error: Option<String>,
+}
+
+fn is_zero(count: &u32) -> bool {
+    *count == 0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -134,6 +141,7 @@ struct ScopeAggregate {
     held_usd: f64,
     unknown_usd: f64,
     unpriced_calls: u32,
+    unmetered_external_workers: u32,
     active_reservations: bool,
     invalid_error: Option<String>,
 }
@@ -190,6 +198,7 @@ impl BudgetScopeProjection {
     fn unknown(cap: CapTriplet, error: impl Into<String>) -> Self {
         Self {
             cap,
+            unmetered_external_workers: 0,
             settled_usd: None,
             held_usd: None,
             unknown_usd: None,
@@ -247,6 +256,8 @@ fn summary_from_sql(
     } else {
         None
     };
+    let external_name = format!("{prefix}_external_workers");
+    let external_workers: i64 = row.try_get(external_name.as_str())?;
     let unpriced_name = format!("{prefix}_unpriced_calls");
     let unpriced_calls: i64 = row.try_get(unpriced_name.as_str())?;
     let active_name = format!("{prefix}_active_reservations");
@@ -258,6 +269,7 @@ fn summary_from_sql(
         settled_usd: row.try_get(settled_name.as_str())?,
         held_usd: row.try_get(held_name.as_str())?,
         unknown_usd: row.try_get(unknown_name.as_str())?,
+        unmetered_external_workers: u32::try_from(external_workers).unwrap_or(u32::MAX),
         unpriced_calls: u32::try_from(unpriced_calls).unwrap_or(u32::MAX),
         active_reservations: active_reservations > 0,
         invalid_error,
@@ -334,6 +346,8 @@ impl BudgetProjection {
                  WHERE r.state IN ('pending', 'unknown')
              )
              SELECT
+               (SELECT COUNT(*) FROM unmetered_external_goal_workers w WHERE w.task_id=?2) AS task_external_workers,
+               (SELECT COUNT(*) FROM unmetered_external_goal_workers w JOIN session_tree t ON t.id=w.session_id) AS session_external_workers,
                (SELECT total(CASE WHEN cost_usd IS NOT NULL AND cost_usd >= 0
                                   AND cost_usd = cost_usd THEN cost_usd ELSE 0.0 END)
                   FROM task_ledger) AS task_settled,
@@ -647,13 +661,17 @@ fn scope_from_aggregate(cap: CapTriplet, summary: &ScopeAggregate) -> BudgetScop
     }
     BudgetScopeProjection {
         cap,
+        unmetered_external_workers: summary.unmetered_external_workers,
         settled_usd: Some(summary.settled_usd),
         held_usd: Some(summary.held_usd),
         unknown_usd: Some(summary.unknown_usd),
         effective_used_usd: Some(used),
-        remaining_usd: Some((hard - used).max(0.0)),
+        remaining_usd: (summary.unmetered_external_workers == 0).then_some((hard - used).max(0.0)),
         band: Some(band),
-        completeness: if summary.unknown_usd > 0.0 || summary.unpriced_calls > 0 {
+        completeness: if summary.unknown_usd > 0.0
+            || summary.unpriced_calls > 0
+            || summary.unmetered_external_workers > 0
+        {
             ProjectionCompleteness::Partial
         } else {
             ProjectionCompleteness::Complete
@@ -999,6 +1017,102 @@ mod tests {
         assert_eq!(json["provenance"]["asOf"], "2026-09-05T00:00:00Z");
         let round_trip: BudgetProjection = serde_json::from_value(json).unwrap();
         assert_eq!(round_trip, projection);
+    }
+
+    #[tokio::test]
+    async fn opaque_external_worker_keeps_measured_zero_and_mixed_rollups_distinct() {
+        use crate::config::GooseMode;
+        use crate::session::SessionType;
+        let tmp = tempfile::tempdir().unwrap();
+        let manager = SessionManager::new(tmp.path().to_path_buf());
+        let root = manager
+            .create_session(
+                tmp.path().into(),
+                "owner".into(),
+                SessionType::User,
+                GooseMode::Auto,
+            )
+            .await
+            .unwrap();
+        let task = manager.begin_budget_task(&root.id).await.unwrap();
+        let child = manager
+            .create_session_with_parent(
+                Some(&root.id),
+                tmp.path().into(),
+                "external".into(),
+                SessionType::SubAgent,
+                GooseMode::Auto,
+            )
+            .await
+            .unwrap();
+        let unrelated = manager
+            .create_session(
+                tmp.path().into(),
+                "measured zero".into(),
+                SessionType::User,
+                GooseMode::Auto,
+            )
+            .await
+            .unwrap();
+        manager.begin_budget_task(&unrelated.id).await.unwrap();
+        let pool = manager.pool_clone().await.unwrap();
+        let goal = crate::cards::create_card(
+            &pool,
+            crate::cards::CreateCard {
+                project_id: crate::projects::PERSONAL_PROJECT_ID.into(),
+                title: "Cost fixture".into(),
+                description: None,
+                card_type: Some("goal".into()),
+                column_id: None,
+                created_by: None,
+                metadata_json: None,
+            },
+        )
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO goal_execution_bindings(goal_id,project_id,authority) VALUES (?,?,'legacy_unverified')")
+            .bind(&goal.id).bind(&goal.project_id).execute(&pool).await.unwrap();
+        sqlx::query(r#"UPDATE sessions SET extension_data=json_set(extension_data,'$."budget_task.v1"',?) WHERE id=?"#)
+            .bind(&task).bind(&child.id).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO goal_attempts(attempt_id,goal_id,ordinal,claim_id,lifecycle_id,worker_key,worker_session_id,execution_kind,execution_state)
+            VALUES('opaque',?,1,'fixture-claim','fixture-run','subscription',?,'external','prepared')")
+            .bind(&goal.id).bind(&child.id).execute(&pool).await.unwrap();
+        for id in [&root.id, &unrelated.id] {
+            sqlx::query("INSERT INTO cost_ledger(call_id,ts,session_id,cost_tier,cost_usd) VALUES(?, '2026-01-01T00:00:00Z',?,'local_free',0)")
+                .bind(id).bind(id).execute(&pool).await.unwrap();
+        }
+        let before = BudgetProjection::query(&manager, &root.id, config())
+            .await
+            .unwrap();
+        assert_eq!(
+            before.session.completeness,
+            ProjectionCompleteness::Complete
+        );
+        sqlx::query("UPDATE goal_attempts SET execution_state='started',started_at=CURRENT_TIMESTAMP WHERE attempt_id='opaque'").execute(&pool).await.unwrap();
+        let own = manager.cost_by_parent_session(&child.id).await.unwrap();
+        assert!(own.own_unmetered_external_worker);
+        assert_eq!(own.own, 0.0);
+        sqlx::query("INSERT INTO cost_ledger(call_id,ts,session_id,task_id,cost_tier,cost_usd) VALUES('recorded-host-check','2026-01-01T00:00:00Z',?,?,'paid_api',0.25)")
+            .bind(&child.id).bind(&task).execute(&pool).await.unwrap();
+        let rollup = manager.cost_by_parent_session(&root.id).await.unwrap();
+        assert_eq!(rollup.children_total, 0.25);
+        assert!(!rollup.own_unmetered_external_worker);
+        assert!(rollup.per_child[0].unmetered_external_worker);
+        let mixed = BudgetProjection::query(&manager, &root.id, config())
+            .await
+            .unwrap();
+        for scope in [&mixed.session, &mixed.task] {
+            assert_eq!(scope.unmetered_external_workers, 1);
+            assert_eq!(scope.completeness, ProjectionCompleteness::Partial);
+            assert_eq!(scope.settled_usd, Some(0.25));
+            assert_eq!(scope.remaining_usd, None);
+        }
+        let clean = BudgetProjection::query(&manager, &unrelated.id, config())
+            .await
+            .unwrap();
+        assert_eq!(clean.session.settled_usd, Some(0.0));
+        assert_eq!(clean.session.unmetered_external_workers, 0);
+        assert_eq!(clean.session.completeness, ProjectionCompleteness::Complete);
     }
 
     #[tokio::test]

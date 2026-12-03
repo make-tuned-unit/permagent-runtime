@@ -250,13 +250,17 @@ export function CostStatusline() {
       .getSessionCost(rollupSessionId)
       .then((cost) => {
         if (cancelled) return;
-        if (cost.perChild.length === 0) {
+        if (cost.perChild.length === 0 && !cost.ownUnmeteredExternalWorker) {
           setSubagents(null);
           return;
         }
         setSubagents({
           sessionId: rollupSessionId,
-          value: { count: cost.perChild.length, totalUsd: cost.childrenTotal },
+          value: {
+            count: cost.perChild.length, totalUsd: cost.childrenTotal,
+            ownUnmetered: cost.ownUnmeteredExternalWorker,
+            unmeteredChildren: cost.perChild.filter(child => child.unmeteredExternalWorker).length,
+          },
         });
       })
       .catch(() => {

@@ -597,8 +597,9 @@ export interface TokenState {
 /** Parent + direct-child cost rollup from GET /api/sessions/{id}/cost. */
 export interface SessionCostRollup {
   own: number;
+  ownUnmeteredExternalWorker?: boolean;
   childrenTotal: number;
-  perChild: Array<{ sessionId: string; costUsd: number }>;
+  perChild: Array<{ sessionId: string; costUsd: number; unmeteredExternalWorker?: boolean }>;
 }
 
 export interface Skill {
@@ -1770,6 +1771,7 @@ export interface BudgetCapTriplet {
 }
 
 export interface BudgetScopeProjection {
+  unmeteredExternalWorkers?: number;
   cap: BudgetCapTriplet;
   settledUsd: number | null;
   heldUsd: number | null;

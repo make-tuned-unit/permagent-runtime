@@ -74,6 +74,8 @@ function parseScope(value: unknown): BudgetScopeProjection | null {
   const scope = record(value);
   if (!scope) return null;
   const cap = parseCap(scope.cap);
+  const unmetered = scope.unmeteredExternalWorkers ?? 0;
+  if (typeof unmetered !== 'number' || !Number.isSafeInteger(unmetered) || unmetered < 0) return null;
   const settledUsd = finiteOrNull(scope.settledUsd);
   const heldUsd = finiteOrNull(scope.heldUsd);
   const unknownUsd = finiteOrNull(scope.unknownUsd);
@@ -86,6 +88,7 @@ function parseScope(value: unknown): BudgetScopeProjection | null {
     || effectiveUsedUsd === undefined || remainingUsd === undefined || parsedBand === undefined
     || !parsedCompleteness || error === undefined) return null;
   return {
+    ...(unmetered > 0 ? { unmeteredExternalWorkers: unmetered } : {}),
     cap, settledUsd, heldUsd, unknownUsd, effectiveUsedUsd, remainingUsd,
     band: parsedBand, completeness: parsedCompleteness, error,
   };
@@ -181,6 +184,8 @@ export function fmtTokens(n: number): string {
  * `incl. N subagents $X`.
  */
 export interface SubagentCostIncl {
+  ownUnmetered?: boolean;
+  unmeteredChildren?: number;
   count: number;
   totalUsd: number;
 }
@@ -267,6 +272,7 @@ function hasUnconfirmedHolds(scope: BudgetScopeProjection): boolean {
  * calls priced by estimate; with no holds, "partial" can only mean the latter.
  */
 function unconfirmedRemainingReason(scope: BudgetScopeProjection): string {
+  if (scope.unmeteredExternalWorkers) return 'external worker usage is unreported';
   if (hasUnconfirmedHolds(scope)) {
     return `${fmtUsd(scope.unknownUsd!)} is held for calls whose charge could not be confirmed`;
   }
@@ -334,11 +340,13 @@ export function formatBudgetDetail(budget: BudgetProjection): string {
     // "settled" includes calls priced by estimate (no published price), so it
     // is never called "priced"; when the scope is partial with no unconfirmed
     // holds, estimated prices are the only reason the daemon gives for that.
-    const settledNote = scope.completeness === 'partial' && !hasUnconfirmedHolds(scope)
+    const settledNote = scope.completeness === 'partial' && !scope.unmeteredExternalWorkers && !hasUnconfirmedHolds(scope)
       ? ' (some calls used estimated prices)'
       : '';
     return [
-      `${name} spent ${usd(scope.effectiveUsedUsd)}`,
+      scope.unmeteredExternalWorkers
+        ? `${name} total unknown · ${usd(scope.effectiveUsedUsd)} recorded · external worker usage unreported`
+        : `${name} spent ${usd(scope.effectiveUsedUsd)}`,
       `  settled ${usd(scope.settledUsd)}${settledNote}`,
       `  unconfirmed (held for calls whose charge could not be confirmed) ${usd(scope.unknownUsd)}`,
       `  pending (reserved for calls in progress) ${usd(scope.heldUsd)}`,
@@ -383,6 +391,12 @@ function appendSubagentSegment(
   const n = subagents.count;
   const label = n === 1 ? 'subagent' : 'subagents';
   const dollars = fmtUsd(subagents.totalUsd);
+  if (subagents.unmeteredChildren) {
+    const subtotal = subagents.totalUsd > 0 ? ` · ${dollars} recorded` : '';
+    segments.push(`${n} ${label} · usage incomplete${subtotal}`);
+    aria.push(`${subagents.unmeteredChildren} external subagent sessions have unreported usage`);
+    return;
+  }
   const seg = `incl. ${n} ${label} ${dollars}`;
   segments.push(seg);
   aria.push(seg);
@@ -398,6 +412,22 @@ function appendSubagentSegment(
  * source.
  */
 export function formatCostMeter(
+  tokens: TokenState | null,
+  coding: CodingSpend | null = null,
+  subagents: SubagentCostIncl | null = null,
+  harnessHydration: CodingHarnessHydration = 'initial',
+): CostMeterModel {
+  const meter = formatRecordedCost(tokens, coding, subagents, harnessHydration);
+  if (!subagents?.ownUnmetered && !subagents?.unmeteredChildren && !coding?.budget?.session.unmeteredExternalWorkers) return meter;
+  const tracked = meter.cost.startsWith('$') || meter.cost.startsWith('~$') ? [`${meter.cost} recorded`] : [];
+  return {
+    cost: 'Total unknown',
+    segments: [...tracked, 'external worker usage unreported', ...meter.segments],
+    ariaLabel: `Total unknown. External worker usage unreported. ${meter.ariaLabel}`,
+  };
+}
+
+function formatRecordedCost(
   tokens: TokenState | null,
   coding: CodingSpend | null = null,
   subagents: SubagentCostIncl | null = null,

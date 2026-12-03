@@ -85,6 +85,18 @@ function budgetProjection(overrides: Record<string, unknown> = {}) {
 }
 
 describe('formatters', () => {
+  it('distinguishes unreported external usage from a measured zero and preserves tracked spend', () => {
+    const measured = formatCostMeter(null, null, { count: 0, totalUsd: 0 });
+    expect(measured.cost).toBe('$0.00');
+    const opaque = formatCostMeter(null, null, { count: 0, totalUsd: 0, ownUnmetered: true });
+    expect(opaque.cost).toBe('Total unknown');
+    const mixed = formatCostMeter(tokenState({ accumulatedCostUsd: 0.5 }), null,
+      { count: 2, totalUsd: 0.25, unmeteredChildren: 1 });
+    expect(mixed.cost).toBe('Total unknown');
+    expect(mixed.segments).toContain('$0.50 recorded');
+    expect(mixed.segments).toContain('2 subagents · usage incomplete · $0.25 recorded');
+  });
+
   it('formats USD as cents, with sub-cent precision', () => {
     expect(fmtUsd(0)).toBe('$0.00');
     expect(fmtUsd(0.42)).toBe('$0.42');

@@ -65,6 +65,17 @@ pub(crate) async fn apply_schema(pool: &Pool<Sqlite>) -> Result<()> {
     )
     .execute(&mut *tx)
     .await?;
+    // External CLIs execute provider calls outside CostRouter. Local ledger
+    // rows (including a genuine measured zero) cannot account for that
+    // separate execution. Count only a process the native journal started.
+    sqlx::query(r#"CREATE VIEW IF NOT EXISTS unmetered_external_goal_workers AS
+        SELECT a.worker_session_id AS session_id,
+               COALESCE(b.task_id, CASE WHEN json_valid(s.extension_data)
+                   THEN json_extract(s.extension_data, '$."budget_task.v1"') END) AS task_id
+        FROM goal_attempts a JOIN sessions s ON s.id=a.worker_session_id
+        JOIN goal_execution_bindings b ON b.goal_id=a.goal_id
+        WHERE a.execution_kind='external' AND a.started_at IS NOT NULL"#)
+        .execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(())
 }

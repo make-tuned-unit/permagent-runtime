@@ -890,6 +890,8 @@ enum ReservationRequest {
 pub struct ChildSessionCost {
     pub session_id: String,
     pub cost_usd: f64,
+    #[serde(default)]
+    pub unmetered_external_worker: bool,
 }
 
 /// Parent-session cost rollup: this session's own spend plus every direct
@@ -899,6 +901,8 @@ pub struct ChildSessionCost {
 #[serde(rename_all = "camelCase")]
 pub struct ParentSessionCost {
     pub own: f64,
+    #[serde(default)]
+    pub own_unmetered_external_worker: bool,
     pub children_total: f64,
     pub per_child: Vec<ChildSessionCost>,
 }
@@ -5678,51 +5682,38 @@ impl SessionStorage {
     async fn cost_by_parent_session(&self, parent_id: &str) -> Result<ParentSessionCost> {
         let pool = self.pool().await?;
 
-        // Own spend: prefer the O(1) session rollup; fall back to a ledger SUM
-        // so a session that somehow lost its rollup columns still answers.
-        let own: f64 = sqlx::query_scalar(
-            "SELECT COALESCE(
-                (SELECT accumulated_cost_usd FROM sessions WHERE id = ?),
-                (SELECT SUM(cost_usd) FROM cost_ledger WHERE session_id = ?),
-                0.0
-             )",
+        let rows: Vec<(String, f64, bool)> = sqlx::query_as(
+            "SELECT s.id, COALESCE(s.accumulated_cost_usd,
+                    (SELECT SUM(l.cost_usd) FROM cost_ledger l WHERE l.session_id=s.id), 0.0),
+                    EXISTS(SELECT 1 FROM unmetered_external_goal_workers w WHERE w.session_id=s.id)
+             FROM sessions s WHERE s.id=? OR s.parent_session_id=? ORDER BY s.created_at, s.id",
         )
         .bind(parent_id)
-        .bind(parent_id)
-        .fetch_one(pool)
-        .await?;
-
-        let rows: Vec<(String, f64)> = sqlx::query_as(
-            "SELECT id,
-                    COALESCE(
-                        accumulated_cost_usd,
-                        (SELECT SUM(cost_usd) FROM cost_ledger WHERE session_id = sessions.id),
-                        0.0
-                    ) AS cost_usd
-             FROM sessions
-             WHERE parent_session_id = ?
-             ORDER BY created_at ASC, id ASC",
-        )
         .bind(parent_id)
         .fetch_all(pool)
         .await?;
-
-        let per_child: Vec<ChildSessionCost> = rows
-            .into_iter()
-            .map(|(session_id, cost_usd)| ChildSessionCost {
-                session_id,
-                cost_usd,
-            })
-            .collect();
-        let children_total = per_child.iter().map(|c| c.cost_usd).sum();
-
+        let mut own = 0.0;
+        let mut own_unmetered_external_worker = false;
+        let mut per_child = Vec::new();
+        for (session_id, cost_usd, unmetered_external_worker) in rows {
+            if session_id == parent_id {
+                own = cost_usd;
+                own_unmetered_external_worker = unmetered_external_worker;
+            } else {
+                per_child.push(ChildSessionCost {
+                    session_id,
+                    cost_usd,
+                    unmetered_external_worker,
+                });
+            }
+        }
         Ok(ParentSessionCost {
             own,
-            children_total,
+            own_unmetered_external_worker,
+            children_total: per_child.iter().map(|child| child.cost_usd).sum(),
             per_child,
         })
     }
-
     async fn get_conversation(&self, session_id: &str) -> Result<Conversation> {
         let pool = self.pool().await?;
         let rows = sqlx::query_as::<_, (String, String, i64, Option<String>, Option<String>)>(
