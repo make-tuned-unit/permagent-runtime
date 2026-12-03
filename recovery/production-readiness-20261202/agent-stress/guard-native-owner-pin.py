@@ -78,6 +78,20 @@ def snapshot(db, goal):
         return {"binding": bind, "attempts": attempts, "candidates": candidates, "immutableReceipts": receipts, "providerCalls": calls}
 
 
+def rendered_worker_prompt(db, session_id):
+    with sqlite3.connect(f"file:{db}?mode=ro", uri=True) as conn:
+        row = conn.execute("SELECT content_json FROM messages WHERE session_id=? AND role='user' "
+                           "ORDER BY created_timestamp, id LIMIT 1", (session_id,)).fetchone()
+    if not row:
+        return {}
+    text = "\n".join(block["text"] for block in json.loads(row[0]) if block.get("type") == "text")
+    return {"sha256": hashlib.sha256(text.encode()).hexdigest(),
+            "hostCheckpoints": "The host checkpoints the changes locally" in text,
+            "confinedWorktree": "Use the provided file tools in this worktree." in text,
+            "genericCommitDirective": "Commit your work in this worktree" in text,
+            "genericPublishDirective": "performs the push itself" in text}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--daemon", type=Path, required=True)
@@ -197,6 +211,8 @@ def main():
             time.sleep(2)
         receipt.update(journal=current, goalState=meta.get("goal_state"), lastError=meta.get("last_error"), verdict=verdict,
                        noTrunkChange=fixture.git(project, "rev-parse","HEAD") == baseline)
+        prompt_contract = rendered_worker_prompt(db, current["attempts"][0]["worker_session_id"]) if current["attempts"] else {}
+        receipt["renderedWorkerPrompt"] = prompt_contract
         if evidence.get("head_commit") and fixture.PIN_TEST in fixture.git(project, "diff","--name-only",baseline,evidence["head_commit"]).splitlines():
             receipt["independentFixtureDifferential"] = fixture.check_wheel_regression(project, baseline, evidence["head_commit"], root)
         independent = verdict.get("independent_review") or {}
@@ -217,6 +233,8 @@ def main():
             and len(current["attempts"]) == 1 and current["attempts"][0]["execution_kind"] == "internal"
             and current["binding"]["contractDigestMatches"] and current["binding"]["authority"] == "native"
             and receipt["noTrunkChange"] and receipt["afterRestart"]["sameJournal"] and receipt["afterRestart"]["retainedVerdict"]
+            and prompt_contract.get("hostCheckpoints") and prompt_contract.get("confinedWorktree")
+            and not prompt_contract["genericCommitDirective"] and not prompt_contract["genericPublishDirective"]
             and receipt.get("independentFixtureDifferential",{}).get("passed")
             and head == current["immutableReceipts"][-1]["candidate_head"] == current["candidates"][-1]["candidate_head"]
             and verdict.get("status") == "pass" and independent.get("decision") == "passed"
