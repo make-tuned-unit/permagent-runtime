@@ -11864,6 +11864,7 @@ pub(crate) async fn dispatch_goal_fn(
             }
             let model_override = resolved.map(|(rm, _)| rm);
             Box::new(goal_engine::InternalSubagentEngine {
+                passive_advisory: native_passive,
                 session_manager: context.session_manager.clone(),
                 provider,
                 extensions,

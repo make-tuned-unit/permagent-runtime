@@ -160,6 +160,32 @@ pub(crate) fn worker_task_body(instructions: &str, code_map: &str, lean: bool) -
     }
 }
 
+/// Assemble the actual in-process prompt. The passive editor has confined
+/// file tools and a host checkpoint. Its owner-bound instructions already
+/// describe the applicable check and completion contract.
+fn internal_worker_prompt(
+    instructions: &str,
+    worktree: &Path,
+    environment: &str,
+    code_map: &str,
+    lean: bool,
+    concise_override: Option<&str>,
+    passive_advisory: bool,
+) -> String {
+    if passive_advisory {
+        return format!(
+            "EXECUTION DIRECTORY: {}. Use the provided file tools in this worktree.\n\n{}",
+            worktree.display(), instructions
+        );
+    }
+    scoped_worker_prompt(
+        &worker_task_body(instructions, code_map, lean),
+        worktree,
+        environment,
+        concise_override,
+    )
+}
+
 const WORKER_CONCISE_ENV: &str = "PERMAGENT_WORKER_CONCISE_V1";
 const WORKER_CONCISE_INSTRUCTION: &str = "Keep planning and progress narration concise. State the next action and why it is needed once; do not repeat unchanged plans, task text, or observations. During repair, address the supplied supported findings first and reuse prior evidence when it still applies to the current candidate. Preserve necessary code, tool arguments, diagnostics, and test evidence in full. Investigate any unresolved issue and complete the required checks; brevity is not a reason to skip work or claim success.";
 
@@ -1298,6 +1324,7 @@ pub trait GoalEngine: Send + Sync {
 /// Runs the goal as an in-process subagent on the parent session's provider.
 /// Behaviour is identical to the pre-refactor `dispatch_goal` body.
 pub struct InternalSubagentEngine {
+    pub passive_advisory: bool,
     pub session_manager: Arc<SessionManager>,
     pub provider: Arc<dyn Provider>,
     pub extensions: Vec<ExtensionConfig>,
@@ -1613,16 +1640,24 @@ impl InternalSubagentEngine {
         .with_compact_worker_profile(self.compact_worker_profile)
         .with_lean_worker_profile(self.lean_worker_profile);
 
-        let code_map = if self.lean_worker_profile {
+        let code_map = if self.lean_worker_profile || self.passive_advisory {
             String::new()
         } else {
             worktree_code_map_section(&task, &work_dir).await
         };
-        let worker_prompt = scoped_worker_prompt(
-            &worker_task_body(&task.instructions, &code_map, self.lean_worker_profile),
+        let environment_brief = if self.passive_advisory {
+            String::new()
+        } else {
+            worker_environment_brief(&task, &environment, &work_dir).await
+        };
+        let worker_prompt = internal_worker_prompt(
+            &task.instructions,
             &work_dir,
-            &worker_environment_brief(&task, &environment, &work_dir).await,
+            &environment_brief,
+            &code_map,
+            self.lean_worker_profile,
             std::env::var(WORKER_CONCISE_ENV).ok().as_deref(),
+            self.passive_advisory,
         );
         let recipe = Recipe::builder()
             .version("1.0.0")
@@ -5509,6 +5544,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn assembled_passive_prompt_preserves_host_completion_and_ordinary_workers_commit() {
+        let instructions = "The host checkpoints the changes locally and runs the configured checks.";
+        let worktree = Path::new("/work/fixture");
+        for lean in [false, true] {
+            let render = |passive| internal_worker_prompt(
+                instructions, worktree, "GENERAL INSTALL INSTRUCTIONS", "GENERAL MAP", lean, Some("1"), passive
+            );
+            let passive = render(true);
+            assert!(passive.ends_with(instructions) && passive.contains("/work/fixture"));
+            assert!(!passive.contains("commit") && !passive.contains("push"));
+            assert!(!passive.contains("GENERAL") && !passive.contains("Read anywhere"));
+            let ordinary = render(false);
+            assert!(ordinary.contains(COMMIT_ONLY_BRIEF));
+            assert!(ordinary.contains("GENERAL INSTALL INSTRUCTIONS"));
+            assert!(ordinary.contains(WORKER_CONCISE_INSTRUCTION));
+        }
+    }
+
     /// Lane Y9: the internal worker's prompt must NAME its worktree as the
     /// only writable root, so the boundary the write jail enforces is stated
     /// before it is hit. Pins the path interpolation and the "only" wording —
@@ -7398,6 +7452,7 @@ mod tests {
         let manager = Arc::new(SessionManager::new(tmp.path().join("sessions")));
 
         let engine = InternalSubagentEngine {
+            passive_advisory: false,
             session_manager: manager.clone(),
             provider: Arc::new(UnregisteredProvider {
                 model_config: crate::model::ModelConfig::new("y3-test-model").unwrap(),
@@ -7559,6 +7614,7 @@ mod tests {
         let start_signal = CancellationToken::new();
         let generation = crate::cost_router::inventory::decision_generation();
         let engine = InternalSubagentEngine {
+            passive_advisory: false,
             session_manager: manager,
             provider: Arc::new(UnregisteredProvider {
                 model_config: crate::model::ModelConfig::new("y3-test-model").unwrap(),
