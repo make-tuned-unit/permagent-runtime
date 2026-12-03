@@ -422,12 +422,16 @@
       "miniCpmBounded": "response length and stream timeout",
       "miniCpmWithDiscovery": "repeated tool discovery, timed out",
       "qwenFocused": "printed tool-shaped JSON as text, no actual tool run",
-      "gemmaFocused": "Gemma 4 E4B QAT called series and forecast in both focused sessions, reported the saved seven-step ETS result and the 40-of-180 refusal; the positive answer and single row survived restart."
+      "gemmaFocused": "Gemma 4 E4B QAT called series and forecast in both focused sessions, reported the saved seven-step ETS result and the 40-of-180 refusal; the positive answer and single row survived restart.",
+      "gemmaFocusedRepeat": "Returned the saved forecast and correct refusal, but skipped the requested forecast call on the short series.",
+      "gemmaStockDiscovery": "Estimated 36,350 prompt tokens for a 32,768-token session with 33 extensions and 175 catalog tools; no calls or rows."
     },
     "report": "agent-stress/forecaster-local-e2e.md",
     "deterministicReceipt": "agent-stress/forecaster-deterministic-final-20261202.json",
     "focusedModelReceipt": "agent-stress/forecaster-gemma-focused-20261203.json",
-    "priorQwenFocusedReceipt": "agent-stress/forecaster-qwen-focused-20261202.json"
+    "priorQwenFocusedReceipt": "agent-stress/forecaster-qwen-focused-20261202.json",
+    "focusedRepeatReceipt": "agent-stress/forecaster-gemma-repeat-20261203.json",
+    "stockDiscoveryReceipt": "agent-stress/forecaster-gemma-default-discovery-20261203.json"
   },
   "surfaceCoverage": {
     "inventory": "endpoint-inventory.json",
@@ -483,12 +487,35 @@
     "scope": "Previously admitted synthetic action, synthetic analytics and shifted calendar dates."
   },
   "guardRealLocalWorker": {
-    "provider": "qwen2.5-coder:7b",
-    "actualCLILaunched": true,
-    "localProviderRequests": 2,
-    "modelToolsExecuted": 0,
-    "verifiedPatch": false,
-    "receipt": "agent-stress/guard-local-qwen-e2e-v6.json"
+    "provider": "gemma4:e4b-it-qat",
+    "worker": "installed Claude Code using a bounded local tool adapter and a synthetic two-file fixture",
+    "modelAuthoredRepair": true,
+    "nativeVerifiedExactCommit": true,
+    "wheelTestRejectedOriginalPinAndOriginalBehavior": true,
+    "nativeReceiptAndBudgetPersistedAfterRestart": true,
+    "receipt": "agent-stress/guard-gemma-model-authored-20261203.json",
+    "previousQwenAttempt": "agent-stress/guard-local-qwen-e2e-v6.json",
+    "checkpointBoundRubric": "agent-stress/guard-gemma-review-20261203.json",
+    "ownerScopedControl": "agent-stress/guard-gemma-owner-scope-control-20261203.json",
+    "finalOwnerScopedRun": {
+      "normalDaemonSha256": "50de62a89077a74be391408aacb2547021186a43829a89abe3dbf012a791371c",
+      "workerBudget": "two writes declared before dispatch",
+      "modelFinalTextMatchedPersistedWorkerSummary": true,
+      "workerHead": "b819385330c39941d95c9e1948d557a8b7da52b6",
+      "nativeVerifiedExactCommit": true,
+      "reviewerRanOwnerDeclaredCheck": "passed",
+      "rubricModel": "qwen2.5-coder:7b",
+      "rubric": {
+        "intent_match": "pass",
+        "evidence_attached": "fail",
+        "checks_support": "pass",
+        "path_discipline": "pass"
+      },
+      "independentApprovalInvoked": false,
+      "afterRestart": "Review with retained refusal",
+      "receipt": "agent-stress/guard-gemma-reviewed-candidate-20261203.json",
+      "ordinaryRetries": "agent-stress/guard-gemma-review-worker-refusals-20261203.json"
+    }
   },
   "signingPreflight": {
     "matchingInstalledDeveloperIdIdentityLocallyAvailable": true,
@@ -524,13 +551,23 @@
       "configuration value",
       "attachment bytes"
     ],
-    "receipt": "agent-stress/whole-profile-recovery.json"
+    "receipt": "agent-stress/whole-profile-recovery.json",
+    "subsequentVerifiedDaemonSha256": [
+      "5aaa72fa6892687dfa7043599a0f39fdb18aa231a5aa46f563a1b2f1a4244692",
+      "50de62a89077a74be391408aacb2547021186a43829a89abe3dbf012a791371c"
+    ]
   },
   "handoffNativeRegressions": {
     "corePassed": 110,
     "daemonPassed": 52,
     "additionalBackupRegressionPassed": 1,
     "failed": 0,
-    "receipt": "agent-stress/native-regressions-20261203.json"
+    "receipt": "agent-stress/native-regressions-20261203.json",
+    "finalNormalDaemonSha256": "50de62a89077a74be391408aacb2547021186a43829a89abe3dbf012a791371c",
+    "supplementalCheckpointChecks": {
+      "passed": 8,
+      "failed": 1,
+      "failure": "stale-evidence auto-land trunk-tip assertion"
+    }
   }
 }

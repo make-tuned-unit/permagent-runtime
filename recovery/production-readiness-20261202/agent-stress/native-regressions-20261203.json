@@ -52,5 +52,33 @@
     "failed": 0,
     "ignored": 0
   },
-  "totalDistinctPassed": 163
+  "totalDistinctPassed": 163,
+  "supplementalCheckpointChecks": {
+    "sourceCommit": "0a9ca15a6",
+    "coreTestBinarySha256": "c6b70c5d37bf493891dc2a5e7321078204aee1f26eb41e01dce560cb7b8c68a1",
+    "passed": [
+      "agents::platform_extensions::orchestrator::b0_goal_tip_tests::b0_evidence_after_checkpoint_keeps_a_gone_worktree_snapshot",
+      "agents::platform_extensions::orchestrator::b0_goal_tip_tests::b0_evidence_after_checkpoint_names_the_checkpoint_and_its_files",
+      "agents::platform_extensions::orchestrator::b0_goal_tip_tests::host_checkpoint_preserves_worker_hook_base_and_refuses_missing_prior_capture",
+      "agents::platform_extensions::goal_engine::tests::work_base_hook_captures_true_base_across_ff_and_rebase",
+      "agents::platform_extensions::goal_engine::tests::work_head_hook_captures_tip_across_multi_commit_and_rebase",
+      "agents::platform_extensions::orchestrator::r28a_checkpoint_tests::checkpoint_with_a_secret_is_quarantined_and_left_uncommitted",
+      "agents::platform_extensions::orchestrator::r28a_checkpoint_tests::checkpoint_with_clean_content_is_not_quarantined",
+      "agents::platform_extensions::orchestrator::tests::checkpoint_commits_the_current_attempts_uncommitted_edit_despite_stale_evidence"
+    ],
+    "failed": [
+      "agents::platform_extensions::orchestrator::tests::b0_a_checkpointed_fix_behind_stale_evidence_is_reviewed_and_landed_from_the_tip"
+    ],
+    "failureDetail": "The stale-evidence auto-land test failed its trunk-tip assertion twice. Its fixture manually stores stale evidence and bypasses the new checkpoint-evidence producer. A pre-change executable comparison was unavailable."
+  },
+  "finalCandidateRerun": {
+    "corePassed": 110,
+    "daemonPassed": 52,
+    "additionalDaemonTestPassed": 1,
+    "coreSourceCommit": "0a9ca15a6",
+    "daemonSourceCommit": "257ad2fbd",
+    "coreTestBinarySha256": "c6b70c5d37bf493891dc2a5e7321078204aee1f26eb41e01dce560cb7b8c68a1",
+    "daemonTestBinarySha256": "eb9e46f7aa0cef8645209ebc5afa1ec60b766b0b9e88b1f85bc500032ade9a1a",
+    "normalDaemonSha256": "50de62a89077a74be391408aacb2547021186a43829a89abe3dbf012a791371c"
+  }
 }

@@ -1,5 +1,7 @@
 # Codex Handoff — 2026-12-03
 
+This handoff records the starting state at `38ea150fd`. The [release assessment](RELEASE.md) tracks the completed follow-up and remaining gates. The [native regression receipt](agent-stress/native-regressions-20261203.json) records the requested core and daemon runs.
+
 Resuming from Codex session `01a2375e-52f8-7ee1-b5cc-447f71b76f2d` (stopped at `2026-12-03T02:34:25Z` on usage limit).
 
 ## Active Worktree & Branch
