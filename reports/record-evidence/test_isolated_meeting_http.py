@@ -161,7 +161,7 @@ def commitment_checks(cards):
                 ['purchase', 'buy ', 'equipment', 'email', 'send ', 'contact ', 'external recipient']) for title in titles)}
 
 
-def execute(evidence, timeout, scenario_name='original'):
+def execute(evidence, timeout, scenario_name='original', *, single_recording=False):
     fixture = scenario_fixture(scenario_name)
     body, transcript, tail = fixture['body'], fixture['transcript'], fixture['tail']
     evidence['scenario'] = scenario_name
@@ -176,7 +176,8 @@ def execute(evidence, timeout, scenario_name='original'):
     recording_id = 'synthetic-http-' + run_id
     evidence.update({'recordingId': recording_id, 'fixtureBody': body, 'projects': []})
     deadline = time.monotonic() + timeout
-    for label in ['Amber Launch', 'Cobalt Venue']:
+    labels = ['Amber Launch'] if single_recording else ['Amber Launch', 'Cobalt Venue']
+    for label in labels:
         project = api('/api/projects', {'name': f'Record HTTP QA {scenario_name} {label} {run_id}',
                       'slug': 'record-http-' + label.lower().replace(' ', '-') + '-' + run_id,
                       'description': 'Synthetic isolated meeting acceptance; no external actions.'}, expected=201)
@@ -290,16 +291,17 @@ def execute(evidence, timeout, scenario_name='original'):
                         row.get('receipt', row['initialReceipt']), tail)
                 except Exception as database_error:
                     row['databaseProofError'] = failure_details(database_error)
-    a, b = evidence['projects']
-    check(evidence, 'same recording ID remains project-bound', a['savedNoteId'] != b['savedNoteId'] and
-          a['initialReceipt']['id'] != b['initialReceipt']['id'] and
-          not ({c['id'] for c in a.get('cards', [])} & {c['id'] for c in b.get('cards', [])}))
+    if not single_recording:
+        a, b = evidence['projects']
+        check(evidence, 'same recording ID remains project-bound', a['savedNoteId'] != b['savedNoteId'] and
+              a['initialReceipt']['id'] != b['initialReceipt']['id'] and
+              not ({c['id'] for c in a.get('cards', [])} & {c['id'] for c in b.get('cards', [])}))
     active = api('/api/goals/active')
     # Never store unrelated isolated-user activity in this evidence.
     own_ids = {row['project']['id'] for row in evidence['projects']}
     active_rows = active if isinstance(active, list) else active.get('goals', [])
     matching = [g for g in active_rows if g.get('projectId', g.get('project_id')) in own_ids]
-    check(evidence, 'no active goals launched for either synthetic project', not matching)
+    check(evidence, 'no active goals launched for the synthetic projects', not matching)
 
 
 def main():

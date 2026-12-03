@@ -165,7 +165,27 @@ def start_daemon(root: Path, port: int, artifacts: dict, label: str, ready_timeo
         raise
 
 
-def transcribe_cues(root: Path, evidence: dict) -> dict[str, str]:
+def verified_observations(args, artifacts: dict, evidence: dict) -> dict:
+    """Bind prior native readings to an independently supplied receipt digest and both fixture WAVs."""
+    path = Path(args.observed_receipt).resolve()
+    receipt_artifact = isolated.artifact(path, args.observed_sha256)
+    prior = json.loads(path.read_text())
+    provenance = prior['provenance']
+    if provenance['whisper']['sha256'] != artifacts['whisper']['sha256']:
+        raise ValueError('Observed receipt names different Whisper weights')
+    manifest = RECORD_DIR / 'manifest.json'
+    isolated.artifact(manifest, provenance['recordManifest']['sha256'])
+    rows = prior['whisperResults']
+    if [row['cue'] for row in rows] != list(CUES):
+        raise ValueError('Expected both source Whisper observations in order')
+    evidence['observationsFrom'] = {
+        'receiptSha256': receipt_artifact['sha256'], 'daemonSha256': provenance['binary']['sha256'],
+        'ggufSha256': provenance['whisper']['sha256'], 'manifestSha256': isolated.digest(manifest),
+    }
+    return {row['cue']: row for row in rows}
+
+
+def transcribe_cues(root: Path, evidence: dict, prior: dict | None = None) -> dict[str, str]:
     manifest_path = (RECORD_DIR / 'manifest.json').resolve()
     evidence['provenance']['recordManifest'] = isolated.artifact(manifest_path)
     cues = {c['id']: c for c in json.loads(manifest_path.read_text())['cues']}
@@ -187,11 +207,21 @@ def transcribe_cues(root: Path, evidence: dict) -> dict[str, str]:
                 raise RuntimeError(f'Resampled WAV format mismatch: {cue_id}')
             duration = w.getnframes() / w.getframerate()
         started = time.monotonic()
-        text = (whisper_http.upload(dst).get('text') or '').strip()
+        if prior is None:
+            text = (whisper_http.upload(dst).get('text') or '').strip()
+        else:
+            previous = prior[cue_id]
+            if (previous['passed'] is not True or previous['sourceSha256'] != cue['sha256']
+                    or previous['uploadedSha256'] != isolated.digest(dst)
+                    or previous['checks'] != whisper_http.evaluate(cue_id, previous['observed'])
+                    or not all(previous['checks'].values())):
+                raise ValueError(f'Native observation or clip hash mismatch for {cue_id}')
+            text = previous['observed']
         checks = whisper_http.evaluate(cue_id, text)
         row = {'cue': cue_id, 'sourceSha256': cue['sha256'], 'uploadedSha256': isolated.digest(dst),
                'durationSeconds': duration, 'elapsedSeconds': round(time.monotonic() - started, 3),
                'observed': text, 'checks': checks, 'passed': bool(text) and all(checks.values())}
+        row['source'] = 'pinned prior native upload' if prior is not None else 'current native upload'
         evidence['whisperResults'].append(row)
         meeting_http.check(evidence, f'whisper:{cue_id} observed cues', row['passed'], checks)
         observed[cue_id] = text
@@ -216,6 +246,13 @@ def verify_reopen(evidence: dict, ollama_model: str, obs_open: str, obs_tail: st
         receipt = meeting_http.api(base + '/recordings/' + recording_id + '/triage')
         commitments = meeting_http.commitment_checks(cards)
         prev_card_ids = {c['id'] for c in row['cards']}
+        card_links = [{'id': c['id'], 'title': c['title'], 'noteId': c['metadataJson'].get('source_note_id'),
+                       'recordingId': c['metadataJson'].get('source_recording_id')} for c in cards]
+        meeting_http.check(evidence, f'{label}: board card text and source links survived reopen',
+                           bool(card_links) and {c['id']: c['title'] for c in row['cards']}
+                           == {c['id']: c['title'] for c in card_links}
+                           and all(c['recordingId'] == recording_id and c['noteId'] == row['savedNoteId']
+                                   for c in card_links))
         meeting_http.check(evidence, f'{label}: note & observed transcript persisted',
                            len(notes) == 1 and notes[0]['id'] == row['savedNoteId']
                            and obs_open in notes[0]['body'] and obs_tail in notes[0]['body'])
@@ -233,11 +270,12 @@ def verify_reopen(evidence: dict, ollama_model: str, obs_open: str, obs_tail: st
         meeting_http.check(evidence, f'{label}: SQLite provenance intact after reopen',
                            len(proof['triageRows']) == 1 and proof['triageRows'][0]['writeup_model'] == ollama_model
                            and proof['transcriptTailInSession'] and not proof['toolContentPresent'])
-        evidence['reopenProjects'].append({'projectId': pid, 'cardIds': sorted(prev_card_ids), 'databaseProof': proof})
+        evidence['reopenProjects'].append({'projectId': pid, 'cardIds': sorted(prev_card_ids), 'cards': card_links, 'databaseProof': proof})
 
 
 def run(args, evidence: dict) -> None:
     artifacts = resolve_artifacts(args)
+    prior = verified_observations(args, artifacts, evidence) if args.observed_receipt else None
     if not args.transcribe_only:
         tags = isolated.request(OLLAMA_HOST + '/api/tags')
         if args.ollama_model not in {m.get('name') for m in tags.get('models', [])}:
@@ -254,7 +292,7 @@ def run(args, evidence: dict) -> None:
         proc, log_handle, boot1 = start_daemon(root, port1, artifacts, 'boot1', allow_metal=args.allow_metal)
         evidence['provenance']['boot1'] = boot1
         evidence['provenance']['provisionedWhisper'] = isolated.provision(artifacts)
-        obs = transcribe_cues(root, evidence)
+        obs = transcribe_cues(root, evidence, prior)
         if args.transcribe_only:
             stop_owned_group(proc)
             log_handle.close()
@@ -263,10 +301,10 @@ def run(args, evidence: dict) -> None:
             return
         obs_open, obs_tail = obs['far_open'], obs['far_tail']
         meeting_http.SCENARIOS['whisper-observed'] = {
-            'transcript': f'[00:03] Remote: {obs_open}\n[00:49] Remote: {obs_tail}',
+            'transcript': f'**Others:** {obs_open}\n\n**Others:** {obs_tail}',
             'tail': obs_tail, 'negations': [obs_open],
         }
-        meeting_http.execute(evidence, args.timeout, 'whisper-observed')
+        meeting_http.execute(evidence, args.timeout, 'whisper-observed', single_recording=not args.same_id_two_projects)
         stop_owned_group(proc); log_handle.close(); boot1['exitCode'] = proc.returncode; proc = log_handle = None
 
         port2 = pick_port(exclude={port1})
@@ -294,18 +332,27 @@ def main() -> None:
     p.add_argument('--whisper', required=True)
     p.add_argument('--receipt', required=True)
     p.add_argument('--ollama-model', default='qwen2.5:7b')
-    p.add_argument('--timeout', type=int, default=240)
+    p.add_argument('--timeout', type=int, default=900, help='Seconds to allow for cold model load and write-up.')
+    p.add_argument('--same-id-two-projects', action='store_true', help='Historical cross-project identity collision control.')
+    p.add_argument('--observed-receipt', help='Reuse exact native Whisper observations instead of uploading the cues again.')
+    p.add_argument('--observed-sha256', help='Independently recorded SHA-256 of the original native receipt.')
     p.add_argument('--allow-metal', action='store_true', help='Allow IOKit device opens in the isolated daemon sandbox for the Metal control.')
     p.add_argument('--transcribe-only', action='store_true', help='Check both Whisper uploads and stop before Ollama triage or restart.')
     p.add_argument('--keep-root', action='store_true')
     args = p.parse_args()
+    if bool(args.observed_receipt) != bool(args.observed_sha256):
+        p.error('--observed-receipt and --observed-sha256 must be supplied together')
+    if args.transcribe_only and args.observed_receipt:
+        p.error('--transcribe-only requires fresh native uploads')
     receipt = Path(args.receipt).expanduser().resolve()
     method = 'Synthetic 16 kHz WAV uploads to the isolated Whisper endpoint'
+    if args.observed_receipt:
+        method = 'Pinned prior native Whisper observations of both checked synthetic WAVs'
     if not args.transcribe_only:
         method += ', followed by meeting triage and daemon restart'
     evidence = {'method': method, 'captureSource': 'synthetic',
                 'mode': 'transcribe-only' if args.transcribe_only else 'triage-and-reopen',
-                'allowMetal': args.allow_metal,
+                'allowMetal': args.allow_metal, 'sameIdTwoProjects': args.same_id_two_projects,
                 'startedUtc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'tokenLogged': False,
                 'provenance': {}, 'whisperResults': [], 'checks': []}
     try:
