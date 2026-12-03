@@ -1,0 +1,35 @@
+{
+  "source": "a179e42c7",
+  "fixture": "Read-only backup of a real external worker goal in a disposable profile. The recorded worker session had zero native cost-ledger rows. The isolated daemons used disconnected providers, paused projects and the same recorded session identity.",
+  "before": {
+    "daemonSha256": "2428b456b2737c8f303a741ac5da90fa91bd9a7319b7f982af9671bf3e284994",
+    "ledgerRows": 0,
+    "GET /api/sessions/{worker}/cost": {
+      "own": 0.0,
+      "childrenTotal": -0.0,
+      "perChild": []
+    }
+  },
+  "after": {
+    "daemonSha256": "9cfc6bbaeb90b1fe7930421afd540b35803f449abf264154c5f151b4a501eb22",
+    "ledgerRows": 0,
+    "GET /api/sessions/{worker}/cost": {
+      "own": 0.0,
+      "ownUnmeteredExternalWorker": true,
+      "childrenTotal": -0.0,
+      "perChild": []
+    }
+  },
+  "tests": {
+    "frontend": {
+      "passed": 32,
+      "failed": 0,
+      "files": [
+        "costMeter.test.ts",
+        "CostStatusline.test.tsx"
+      ]
+    }
+  },
+  "behavior": "Build shows Total unknown and the tracked subtotal when an external worker ran outside CostRouter. A session with fully measured zero charges can still show zero. The open-balance projection withholds remaining spend for partially measured scopes.",
+  "ordinaryBoard": "A fresh owner-authored standalone Board goal can still use an external subscription worker. Native host checks can bind its checkpoint for human Review. An observed worker start is evidence of an opaque provider route and does not establish a provider cost or native contributor provenance."
+}
