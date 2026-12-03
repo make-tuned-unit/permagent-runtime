@@ -16,19 +16,21 @@ The bounded MiniCPM5 run used the same candidate, a 16,384-token per-session con
 
 These are failed model-authored acceptances. They do not establish model quality or that either model can produce the answer reliably.
 
+One additional bounded run used the same MiniCPM5 build, this time retaining the actual advertised `Extension Manager` discovery extension alongside Forecast in ordinary Auto mode. Granite 4.2 3B was not installed, so this already-installed tool-capable 2.52B Q4 model was used without downloads. The session requested 16,384 tokens and the model reports 131,072 trained context; while resident, `ollama ps` reported a 32,768-token runner context. The isolated daemon log shows five `extensionmanager__find_tools` and two `extensionmanager__search_available_extensions` calls, with counted prompt tokens growing from 11,510 to 23,055. It did not reach `forecaster_series` or `forecaster_forecast`, and no terminal Chat event arrived within 240 seconds. The harness stopped the model and `ollama ps` was empty afterward. This is a failed Auto-mode model acceptance and also leaves a context-size mismatch to investigate; no model-authored forecast was produced. The receipt [forecaster-minicpm-autodiscovery-20261202.json](forecaster-minicpm-autodiscovery-20261202.json) labels the runner/log observations as reconstructed; raw provider prompt bodies were not retained.
+
 ## Advertised tool-discovery and deterministic product check
 
 The product’s ordinary interactive session was `goose_mode=auto`, `session_type=user`. Source inspection explains why an early attempt sent only three `platform__*` tools to Ollama: Auto chat intentionally tiers tools. Keeping only Forecast hid the `Extension Manager` discovery tools; `/agent/tools` returns the available catalog, not necessarily the smaller set in each provider request. The correct ordinary path retains `Extension Manager` and Forecast, then discovers and enables deferred tools.
 
-A bounded in-process loopback Ollama-protocol fixture exercised that actual product path without loading any model. In each Auto-mode session it requested only tools advertised in that step:
+A bounded in-process loopback Ollama-protocol fixture exercised that actual product path without loading any model. Its updated fixture parses the series ID from the real `forecaster_series` tool result; it does not inject a preselected ID. In each Auto-mode session it requested only tools advertised in that step:
 
 1. `extensionmanager__find_tools` returned the deferred Forecaster tool names.
 2. `extensionmanager__enable_tools` enabled the exact listed `forecaster_series` and `forecaster_forecast` schemas.
 3. The provider then advertised and called `forecaster_series` followed by `forecaster_forecast` with the UUID returned by the series listing.
 
-For the 210-point synthetic series, the daemon created a seven-step ETS forecast row; the tool output reported point `677`, 80% range `678–679`, and ETS, with 8/8 backtest wins and MASE 0.144. The deterministic assistant response quoted the actual tool output and explicitly says it is not model-authored. For the 40-point series, the actual tool refused (`40 of 180 points`) and wrote no forecast row. The positive session text and forecast receipt remained readable after the fixture daemon restarted; the short-history session was read before restart, not re-read afterward.
+For the 210-point synthetic series, the daemon created a seven-step ETS forecast row; the tool output reported point `677`, 80% range `678–679`, and ETS, with 8/8 backtest wins and MASE 0.144. The deterministic assistant response quoted the actual tool output and explicitly says it is not model-authored. For the 40-point series, the actual tool refused (`40 of 180 points`) and wrote no forecast row. The positive session text and forecast receipt remained readable after the fixture daemon restarted. The complete machine receipt is [forecaster-deterministic-final-20261202.json](forecaster-deterministic-final-20261202.json); it records successful advertised discovery and enable, exact list-ID-to-forecast handoff, short-history refusal without a forecast row, and persisted positive-session result after daemon restart.
 
-This is product dispatch/persistence coverage only; it is not a substitute for the failed model-authored check. The completed disposable run is at `/private/tmp/permagent-forecaster-runs/forecaster-7m2onjds`. Its standalone JSON was overwritten by a later safety preflight that stopped when `/private/tmp` fell below the harness’s 1 GiB reserve. The evidence JSON [forecaster-discovery-reconstructed-20261202.json](forecaster-discovery-reconstructed-20261202.json) was reconstructed from that completed run’s isolated SQLite messages, series, and forecast rows plus daemon access logs. The concise provider tool-name stages were observed in the successful fixture output; the raw request bodies were not retained and are omitted. The later aborted attempt is preserved as [forecaster-discovery-disk-preflight-20261202.json](forecaster-discovery-disk-preflight-20261202.json); it did not start a daemon or model.
+This is deterministic product dispatch/persistence coverage only; it does not substitute for the failed model-authored check. The earlier reconstructed receipt is retained as historical evidence; the new full machine receipt supersedes it for reproducibility and acceptance details. The later disk preflight receipt remains an aborted run that did not start a daemon or model.
 
 ## Reproduction
 
@@ -39,8 +41,8 @@ python3 recovery/production-readiness-20261202/agent-stress/forecaster-local-e2e
   --daemon /private/tmp/permagent-agent-validation/permagentd \
   --launcher /private/tmp/permagent-agent-validation/launch \
   --expected-sha256 5581a906c946eb030377d0aacd0446dbe223d6bef60736173c7e566b84cdefc3 \
-  --output recovery/production-readiness-20261202/agent-stress/forecaster-minicpm-bounded-20261202.json \
-  --cases both --model hf.co/openbmb/MiniCPM5-2B-GGUF:Q4_K_M
+  --output recovery/production-readiness-20261202/agent-stress/forecaster-minicpm-autodiscovery-20261202.json \
+  --cases forecast-only --model hf.co/openbmb/MiniCPM5-2B-GGUF:Q4_K_M
 ```
 
 Deterministic advertised-tool check (no inference):
@@ -50,7 +52,7 @@ python3 recovery/production-readiness-20261202/agent-stress/forecaster-local-e2e
   --daemon /private/tmp/permagent-agent-validation/permagentd \
   --launcher /private/tmp/permagent-agent-validation/launch \
   --expected-sha256 5581a906c946eb030377d0aacd0446dbe223d6bef60736173c7e566b84cdefc3 \
-  --output recovery/production-readiness-20261202/agent-stress/forecaster-discovery-final-20261202.json \
+  --output recovery/production-readiness-20261202/agent-stress/forecaster-deterministic-final-20261202.json \
   --cases both --deterministic-fixture
 ```
 

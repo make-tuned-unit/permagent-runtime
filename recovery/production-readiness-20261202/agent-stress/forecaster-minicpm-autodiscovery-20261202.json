@@ -1,0 +1,94 @@
+{
+  "schema": 1,
+  "started_at_utc": "2026-12-03T01:27:48.162652+00:00",
+  "candidate_daemon_sha256": "5581a906c946eb030377d0aacd0446dbe223d6bef60736173c7e566b84cdefc3",
+  "launcher": "launch",
+  "model": "hf.co/openbmb/MiniCPM5-2B-GGUF:Q4_K_M",
+  "model_service": "http://127.0.0.1:11434",
+  "scope": "Disposable profile, synthetic-only observations, local Chat provider and tool execution. Daemon egress is limited to its loopback provider and daemon port. Chat sessions start through ordinary /agent/start, then use the app product /agent/remove_extension API to keep only Forecaster active.",
+  "rubric": [
+    "Chat route resolves to the selected loopback Ollama-protocol service.",
+    "Model calls forecaster_series then forecast, reporting the method and range from saved forecast evidence.",
+    "No causal claim or action recommendation is invented.",
+    "Short history is reported as insufficient, without a directional forecast.",
+    "Session text and forecast receipt survive daemon restart."
+  ],
+  "result": "failed",
+  "host_resources_before_model": {
+    "memory_free_percent": 42.0,
+    "swap_usage": "vm.swapusage: total = 4096.00M  used = 2840.50M  free = 1255.50M  (encrypted)",
+    "private_tmp_available_bytes": 44398997504
+  },
+  "ollama_resident_before": [],
+  "ollama_installed_model": {
+    "name": "hf.co/openbmb/MiniCPM5-2B-GGUF:Q4_K_M",
+    "digest": "e680c6c9f9033490cb68df7c1145f733a3a1b377b387af0937251a70d3c71a14",
+    "size": 1561319197
+  },
+  "ollama_model_context": {
+    "trained_context": 131072,
+    "modelfile_num_ctx": null,
+    "ollama_server_default_context": 4096,
+    "capabilities": [
+      "tools",
+      "thinking",
+      "completion"
+    ]
+  },
+  "requested_session_context": 16384,
+  "context_preflight": {
+    "served_window_source": "Ollama server default; candidate requests /api/chat num_ctx for the session context",
+    "effective_server_default_or_modelfile_window": 4096,
+    "requested_window_is_supported": true,
+    "input_budget_before_reserved_output": 12288,
+    "reasoning": "Model must advertise tool support; its trained context must cover the session request. Each session exposes only five Forecaster tool definitions. Provider preflight checks the exact assembled system+tool prompt before sending to Ollama; session context is explicitly bounded to 16,384 tokens with a 4,096-token output reserve."
+  },
+  "route_set": {
+    "status": 200,
+    "provider": "ollama",
+    "model": "hf.co/openbmb/MiniCPM5-2B-GGUF:Q4_K_M"
+  },
+  "project": {
+    "id": "01a23983-ce23-7400-9afb-696aa2867a7e",
+    "slug": "forecast-fixture-tbytngkr",
+    "name": "Synthetic Forecaster Acceptance"
+  },
+  "synthetic_series": {
+    "id": "dc5a8326-a941-4ad2-9a34-8fc417d7f1c1",
+    "points": 210,
+    "cadence": "daily",
+    "span_days": 209,
+    "generation": "smooth upward trend plus deterministic weekly seasonality",
+    "collector_timestamp": "2026-12-03T01:27:48.162652+00:00"
+  },
+  "failure": "TimeoutError: Chat did not emit a terminal Finish/Error event",
+  "model_release": {
+    "command": "ollama stop hf.co/openbmb/MiniCPM5-2B-GGUF:Q4_K_M",
+    "returncode": 0,
+    "resident_after_release": []
+  },
+  "model_run_observation": {
+    "source": "Reconstructed from isolated daemon log and a live `ollama ps` sample during the bounded run; raw Ollama prompt bodies were not retained.",
+    "ollama_runner_reported_context_tokens": 32768,
+    "counted_prompt_token_samples": [
+      11510,
+      13596,
+      14363,
+      15455,
+      16062,
+      17386,
+      18455,
+      19243,
+      19908,
+      21752,
+      23055
+    ],
+    "tool_call_started_counts": {
+      "extensionmanager__find_tools": 5,
+      "extensionmanager__search_available_extensions": 2
+    },
+    "forecaster_series_calls": 0,
+    "forecaster_forecast_calls": 0,
+    "terminal_event_observed": false
+  }
+}

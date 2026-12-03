@@ -14,6 +14,7 @@ import hashlib
 import json
 import math
 import os
+import re
 from pathlib import Path
 import signal
 import socket
@@ -479,7 +480,6 @@ class DeterministicOllamaFixture:
                                              t.get('function', {}).get('name')
                                              for t in body.get('tools', [])]})
                 case = 'short history' if 'short history' in key else 'growth trend'
-                series_id = fixture.ids[case]
                 tool_names = fixture.requests[-1]['tool_names']
                 def call(name, arguments):
                     return {'role': 'assistant', 'content': '', 'tool_calls': [{
@@ -500,7 +500,23 @@ class DeterministicOllamaFixture:
                 elif count == 2 and 'forecaster_series' in tool_names:
                     message = call('forecaster_series', {'project': fixture.project_slug})
                 elif count == 3 and 'forecaster_forecast' in tool_names:
-                    message = call('forecaster_forecast', {'series_id': series_id, 'horizon': 7})
+                    # The fixture must follow the actual product listing just
+                    # like a model should. Never inject a preselected ID here.
+                    listed = next((m.get('content', '') for m in reversed(messages)
+                                   if m.get('role') == 'tool'), '')
+                    target = ('synthetic-short-series' if case == 'short history'
+                              else 'synthetic-growth-series')
+                    target_line = next((line for line in listed.splitlines()
+                                        if target in line), '')
+                    found = re.search(r'\[series_id: ([0-9a-f-]{36})\]', target_line)
+                    if not found:
+                        message = {'role': 'assistant', 'content':
+                                   'Fixture stopped: forecaster_series did not advertise a series ID.'}
+                        fixture.requests[-1]['listed_series_id'] = None
+                    else:
+                        series_id = found.group(1)
+                        fixture.requests[-1]['listed_series_id'] = series_id
+                        message = call('forecaster_forecast', {'series_id': series_id, 'horizon': 7})
                 elif count >= 4:
                     prior_tool_result = next((m.get('content', '') for m in reversed(messages)
                                               if m.get('role') == 'tool'), '')
@@ -570,7 +586,7 @@ def main():
     profile.mkdir()
     project_root.mkdir()
     daemon_port = port()
-    project_slug = f'forecast-fixture-{run.name[-8:].rstrip("_")}'
+    project_slug = f'forecast-fixture-{run.name[-8:].rstrip("_")}'.replace('_', '-')
     series_id = str(uuid.uuid4())
     short_id = str(uuid.uuid4()) if args.cases == 'both' else ''
     fixture = (DeterministicOllamaFixture(MODEL, project_slug, series_id, short_id)
@@ -583,7 +599,8 @@ def main():
         'schema': 1,
         'started_at_utc': now,
         'candidate_daemon_sha256': actual,
-        'launcher': str(args.launcher),
+        # Do not retain host-specific paths in the evidence receipt.
+        'launcher': args.launcher.name,
         'model': MODEL,
         'model_service': model_service,
         'scope': ('Disposable profile and synthetic-only observations. Deterministic fixture mode uses an in-process loopback Ollama-protocol responder and validates actual product tool execution, not model quality. ' if fixture else 'Disposable profile, synthetic-only observations, local Chat provider and tool execution. ') + 'Daemon egress is limited to its loopback provider and daemon port. Chat sessions start through ordinary /agent/start, then use the app product /agent/remove_extension API to keep only Forecaster active.',
@@ -731,6 +748,8 @@ def main():
                 'forecaster_series', 'forecaster_forecast', None,
             ]
             expected_order_twice = expected_order * (2 if args.cases == 'both' else 1)
+            listed_series_results = [value for value in receipt['forecast_chat']['tool_results']
+                                     if f'[series_id: {series_id}]' in value]
             receipt['deterministic_acceptance'] = {
                 'model_authored': False,
                 'product_mode': receipt['forecast_chat']['selected_surface'].get('goose_mode'),
@@ -747,14 +766,19 @@ def main():
                     and positive_calls[2]['name'] == 'forecaster_series'
                     and positive_calls[3]['name'] == 'forecaster_forecast'
                     and positive_calls[3]['arguments'].get('series_id') == series_id
-                    and series_id in receipt['forecast_chat']['tool_results'][0]
+                    and len(listed_series_results) == 1
+                    and 'Error:' not in listed_series_results[0]
                     and series_id in positive_receipt_ids),
                 'short_series_refusal_without_receipt': bool(
                     len(short_calls) >= 4
                     and short_calls[3]['name'] == 'forecaster_forecast'
                     and short_calls[3]['arguments'].get('series_id') == short_id
-                    and 'too short for any method to speak' in
-                        receipt['short_history_chat']['assistant_text']
+                    and len(receipt['short_history_chat']['tool_results']) >= 4
+                    and f'[series_id: {short_id}]' in
+                        receipt['short_history_chat']['tool_results'][2]
+                    and '40 of 180 points' in
+                        receipt['short_history_chat']['tool_results'][3]
+                    and 'too short' in receipt['short_history_chat']['tool_results'][3]
                     and short_forecast_count == 0),
                 'durable_after_daemon_restart': bool(
                     receipt['after_restart']['session_read_status'] == 200
