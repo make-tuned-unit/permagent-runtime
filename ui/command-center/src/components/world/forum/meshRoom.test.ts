@@ -612,6 +612,71 @@ describe('MeshRoomController', () => {
     host.leave(); guest.leave();
   });
 
+  it.each(['rank0', 'rank1'] as const)('cancels a running job when %s withdraws between model steps', async withdrawing => {
+    const { host, guest, hostPc, guestPc, hostCompute, guestCompute } = await setupComputeRoomPair();
+    const cancelHost = vi.fn();
+    const cancelGuest = vi.fn();
+    const signals: AbortSignal[] = [];
+    let atBarrier = false;
+    let resume!: () => void;
+    const barrier = new Promise<void>(resolve => { resume = resolve; });
+    const rank0 = splitExecutor('rank0', {
+      cancel: cancelHost,
+      runRank0: async ({ transport, signal }) => {
+        signals.push(signal);
+        await transport.sendActivation(activation(0, 'prefill', 0));
+        expect(await transport.receiveToken(signal)).toEqual({ sequence: 0, tokenId: 42 });
+        if (withdrawing === 'rank0') {
+          atBarrier = true;
+          await barrier;
+        }
+        await transport.sendActivation(activation(1, 'decode', 1));
+        return { answer: 'late answer', generatedTokens: 1 };
+      },
+    });
+    const rank1 = splitExecutor('rank1', {
+      cancel: cancelGuest,
+      runRank1: async ({ transport, signal }) => {
+        signals.push(signal);
+        expect(await transport.receiveActivation(signal)).toMatchObject({ sequence: 0, returnToken: true });
+        if (withdrawing === 'rank1') {
+          atBarrier = true;
+          await barrier;
+        }
+        await transport.sendToken({ sequence: 0, tokenId: 42 });
+        await transport.receiveActivation(signal);
+        return { generatedTokens: 1 };
+      },
+    });
+    host.configureSplitExecutor(rank0);
+    guest.configureSplitExecutor(rank1);
+    await host.startSplitJob('withdraw during an accepted job');
+    await exchangePackets(hostPc.channel, guestPc.channel);
+    hostPc.channel.sent.length = 0;
+    guestPc.channel.sent.length = 0;
+    const jobId = guest.getSnapshot().splitJob.jobId!;
+    await guest.acceptSplitJob(jobId);
+    await exchangePackets(hostPc.channel, guestPc.channel);
+    expect(atBarrier).toBe(true);
+    expect([host, guest].map(room => room.getSnapshot().splitJob.phase)).toEqual(['running', 'running']);
+
+    // exchangePackets starts reading at index zero. Drop already delivered frames
+    // before resuming so a duplicate handshake cannot cancel the job for us.
+    hostPc.channel.sent.length = 0;
+    guestPc.channel.sent.length = 0;
+    (withdrawing === 'rank0' ? hostCompute : guestCompute).withdraw();
+    resume();
+    await exchangePackets(hostPc.channel, guestPc.channel);
+    const packets = [...hostPc.channel.sent, ...guestPc.channel.sent].map(packet => JSON.parse(packet));
+    expect(packets).toContainEqual(expect.objectContaining({ type: 'split-end', jobId, reason: 'rejected' }));
+    expect(packets.some(packet => ['split-activation', 'split-token'].includes(packet.type))).toBe(false);
+    for (const room of [host, guest]) expect(room.getSnapshot().splitJob).toMatchObject({ jobId, phase: 'cancelled', answer: null });
+    expect(signals.map(signal => signal.aborted)).toEqual([true, true]);
+    expect(cancelHost).toHaveBeenCalledWith(jobId);
+    expect(cancelGuest).toHaveBeenCalledWith(jobId);
+    host.leave(); guest.leave();
+  });
+
   it('fails and cancels an active job orderly when a malformed activation frame arrives', async () => {
     const { host, guest, hostPc, guestPc } = await setupComputeRoomPair();
     const rank0 = splitExecutor('rank0', { runRank0: async ({ signal }) => new Promise((_resolve, reject) => {
