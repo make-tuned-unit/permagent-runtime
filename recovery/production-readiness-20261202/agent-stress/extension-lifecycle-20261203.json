@@ -1,0 +1,15 @@
+{
+  "daemonSha256": "50de62a89077a74be391408aacb2547021186a43829a89abe3dbf012a791371c",
+  "scope": "isolated daemon, stdio MCP, file-backed disposable credential",
+  "listedTools": [
+    "releaseqareader__read_fixture"
+  ],
+  "usableAfterRestart": true,
+  "afterRevocation": {
+    "ok": false,
+    "toolCount": 0,
+    "tools": [],
+    "error": "invalid config: Failed to fetch secret 'RELEASE_QA_READER_TOKEN' from config: Configuration value not found: RELEASE_QA_READER_TOKEN"
+  },
+  "removedAfterSecondRestart": true
+}
