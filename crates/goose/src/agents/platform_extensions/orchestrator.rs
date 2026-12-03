@@ -12577,8 +12577,8 @@ pub(crate) async fn dispatch_goal_fn(
                     // solution. Re-read it from the worktree once the
                     // checkpoint has committed, so the evidence persisted
                     // below describes the branch as it now is.
-                    let ev = if checkpoint == WorkerCheckpoint::Committed {
-                        evidence_after_checkpoint(ev).await
+                    let ev = if let WorkerCheckpoint::Committed(commit) = &checkpoint {
+                        evidence_after_checkpoint(ev, commit).await
                     } else {
                         ev
                     };
@@ -12593,7 +12593,7 @@ pub(crate) async fn dispatch_goal_fn(
                     let zero_progress_signal = ev.commits.is_empty()
                         && ev.files_changed == 0
                         && !ev.diff_errored
-                        && checkpoint != WorkerCheckpoint::Committed;
+                        && !matches!(checkpoint, WorkerCheckpoint::Committed(_));
                     match serde_json::to_value(&ev) {
                         Ok(v) => {
                             if let Err(e) = cards::set_goal_dispatch_evidence(
@@ -12623,7 +12623,7 @@ pub(crate) async fn dispatch_goal_fn(
                     // result — re-point the just-persisted evidence at the
                     // commit the review and landing will act on, so a human
                     // approval lands the same commit a headless one would.
-                    if checkpoint == WorkerCheckpoint::Committed {
+                    if matches!(checkpoint, WorkerCheckpoint::Committed(_)) {
                         align_goal_evidence_with_branch_tip(&tracker_pool, &tracker_card_id).await;
                     }
                     // dagK Q2 ("Worker's plan"): a sibling of the evidence
@@ -12676,7 +12676,7 @@ pub(crate) async fn dispatch_goal_fn(
                         true
                     };
                     let zero_progress = goal_transition::attempt_made_zero_progress(
-                        !ev.commits.is_empty() || checkpoint == WorkerCheckpoint::Committed,
+                        !ev.commits.is_empty() || matches!(checkpoint, WorkerCheckpoint::Committed(_)),
                         ev.files_changed != 0,
                         verify_ran,
                     );
@@ -12915,7 +12915,7 @@ async fn unfinished_attempt_made_progress(
 ) -> Option<bool> {
     if matches!(
         checkpoint,
-        WorkerCheckpoint::Committed | WorkerCheckpoint::Quarantined { .. }
+        WorkerCheckpoint::Committed(_) | WorkerCheckpoint::Quarantined { .. }
     ) || session_had_successful_verify(pool, Some(attempt_session_id)).await
     {
         return Some(true);
@@ -27073,7 +27073,7 @@ async fn handle_goal_timeout_for_attempt_stopping_worker(
              uncommitted in {worktree}, worktree kept for a human",
             goal_transition::QUARANTINED_WORK_MARKER
         ),
-        WorkerCheckpoint::Nothing | WorkerCheckpoint::Committed => salvage_note,
+        WorkerCheckpoint::Nothing | WorkerCheckpoint::Committed(_) => salvage_note,
     };
 
     let exhaustion = goal_transition::BudgetExhaustion::Wallclock {
@@ -29890,7 +29890,7 @@ async fn settle_user_cancelled_attempt(
              {worktree}, worktree kept for a human",
             goal_transition::QUARANTINED_WORK_MARKER
         ),
-        WorkerCheckpoint::Nothing | WorkerCheckpoint::Committed => String::new(),
+        WorkerCheckpoint::Nothing | WorkerCheckpoint::Committed(_) => String::new(),
     };
     // The shutdown park's prefix, so every reader that tells "stopped by the
     // run" from "ran out of its own time" reads this one right too.
@@ -34306,6 +34306,8 @@ async fn git_commit_as_harness(worktree: &std::path::Path, message: &str) -> Res
 /// Result of a successful [`checkpoint_uncommitted_changes_in`] call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CheckpointCommit {
+    /// The full HEAD observed by the daemon before it staged this checkpoint.
+    parent: String,
     /// The checkpoint commit's sha. When `quarantined_reason` is `Some`, this
     /// commit was soft-reset away right after being scanned — the sha is no
     /// longer reachable from any ref (kept only for the log line/audit
@@ -34438,12 +34440,14 @@ pub(crate) async fn checkpoint_uncommitted_changes_in(
     if let Some(scan_reason) = scan_verdict {
         git_in_worktree(worktree, &["reset", "--soft", &pre_commit_head]).await?;
         return Ok(Some(CheckpointCommit {
+            parent: pre_commit_head,
             sha,
             files,
             quarantined_reason: Some(scan_reason),
         }));
     }
     Ok(Some(CheckpointCommit {
+        parent: pre_commit_head,
         sha,
         files,
         quarantined_reason: None,
@@ -34719,7 +34723,7 @@ enum WorkerCheckpoint {
     /// (already logged).
     Nothing,
     /// A clean checkpoint commit now holds the work on the goal branch.
-    Committed,
+    Committed(CheckpointCommit),
     /// The credential guard flagged the changes: nothing was committed and
     /// they are still sitting, uncommitted, in `worktree` — which must be
     /// kept, not reaped.
@@ -34961,7 +34965,7 @@ async fn checkpoint_uncommitted_worker_changes(
     // What the caller gets back — decided by the scan verdict alone; a
     // failure to write the audit row below never changes what git holds.
     let result = match &commit.quarantined_reason {
-        None => WorkerCheckpoint::Committed,
+        None => WorkerCheckpoint::Committed(commit.clone()),
         Some(scan_reason) => WorkerCheckpoint::Quarantined {
             reason: scan_reason.clone(),
             worktree: worktree.clone(),
@@ -36387,7 +36391,8 @@ mod b0_goal_tip_tests {
             .await
             .unwrap()
             .expect("the uncommitted edit must be checkpointed");
-        let after = evidence_after_checkpoint(before).await;
+        let after = evidence_after_checkpoint(before.clone(), &commit).await;
+        assert_eq!(after.work_base_commit.as_deref(), Some(baseline.as_str()));
 
         assert_eq!(after.head_commit.as_deref(), Some(commit.sha.as_str()));
         assert_eq!(after.commits.len(), 1, "{:?}", after.commits);
@@ -36400,6 +36405,38 @@ mod b0_goal_tip_tests {
         );
         assert_eq!(after.worker_plan.as_deref(), Some("plan"));
         assert!(!after.diff_errored);
+
+        git(root, &["commit", "--allow-empty", "-m", "another writer moved HEAD"]);
+        let drifted = evidence_after_checkpoint(before, &commit).await;
+        assert!(drifted.work_base_commit.is_none());
+    }
+
+    #[tokio::test]
+    async fn host_checkpoint_preserves_worker_hook_base_and_refuses_missing_prior_capture() {
+        for captured in [true, false] {
+            let dir = seeded_repo();
+            let root = dir.path();
+            let dispatch = git(root, &["rev-parse", "HEAD"]);
+            git(root, &["commit", "--allow-empty", "-m", "intervening change"]);
+            let worker_base = git(root, &["rev-parse", "HEAD"]);
+            let hooks = goal_engine::install_work_base_hooks(root).await.unwrap();
+            let hooks_option = format!("core.hooksPath={}", hooks.display());
+            let mut args = Vec::new();
+            if captured {
+                args.extend(["-c", hooks_option.as_str()]);
+            }
+            args.extend(["commit", "--allow-empty", "-m", "first worker commit"]);
+            git(root, &args);
+            std::fs::write(root.join("result.txt"), "checkpoint me").unwrap();
+            let before = goal_engine::collect_evidence(root, &dispatch, String::new()).await;
+            let checkpoint = checkpoint_uncommitted_changes_in(root, "worker_finished")
+                .await
+                .unwrap()
+                .expect("the daemon checkpointed the pending edit");
+            let after = evidence_after_checkpoint(before, &checkpoint).await;
+            assert_eq!(after.head_commit, Some(checkpoint.sha));
+            assert_eq!(after.work_base_commit, captured.then_some(worker_base));
+        }
     }
 
     /// With nothing checkpointed the evidence is left alone.
@@ -36412,7 +36449,13 @@ mod b0_goal_tip_tests {
             worker_summary: "s".to_string(),
             ..Default::default()
         };
-        let kept = evidence_after_checkpoint(ev).await;
+        let commit = CheckpointCommit {
+            parent: "abc".into(),
+            sha: "def".into(),
+            files: 1,
+            quarantined_reason: None,
+        };
+        let kept = evidence_after_checkpoint(ev, &commit).await;
         assert_eq!(kept.head_commit.as_deref(), Some("abc"));
         assert_eq!(kept.worker_summary, "s");
     }
@@ -50254,7 +50297,10 @@ fn parse_numstat_totals(raw: &str) -> (u32, u32, u32) {
 /// own environment, never for the harness's checkpoint commit. Falls back to
 /// `ev` unchanged when the worktree is gone. The worker's summary and plan
 /// are carried over.
-async fn evidence_after_checkpoint(mut ev: goal_engine::GoalEvidence) -> goal_engine::GoalEvidence {
+async fn evidence_after_checkpoint(
+    mut ev: goal_engine::GoalEvidence,
+    checkpoint: &CheckpointCommit,
+) -> goal_engine::GoalEvidence {
     let worktree = std::path::PathBuf::from(&ev.worktree_path);
     if ev.baseline_commit.trim().is_empty() || !worktree.is_dir() {
         return ev;
@@ -50267,6 +50313,26 @@ async fn evidence_after_checkpoint(mut ev: goal_engine::GoalEvidence) -> goal_en
     .await;
     fresh.worker_plan = ev.worker_plan.take();
     if let Some(head) = worktree_head_commit(&worktree).await {
+        // A model can edit the files and leave the first commit to the daemon.
+        // The worker's hooks never ran in that case. Bind only the parent we
+        // observed live, for this exact, accepted, single-parent checkpoint.
+        // Any earlier unobserved work, branch drift or failed observation keeps
+        // the range unproven. A worker-hook anchor is already authoritative.
+        if fresh.work_base_commit.is_none()
+            && fresh.head_commit.as_deref() == Some(checkpoint.sha.as_str())
+            && checkpoint.quarantined_reason.is_none()
+            && !ev.diff_errored
+            && !fresh.diff_errored
+            && ev.commits.is_empty()
+            && ev.baseline_commit == checkpoint.parent
+            && ev.head_commit.as_deref() == Some(checkpoint.parent.as_str())
+            && head == checkpoint.sha
+            && git_in_worktree(&worktree, &["show", "-s", "--format=%P", &checkpoint.sha])
+                .await
+                .is_ok_and(|parents| parents == checkpoint.parent)
+        {
+            fresh.work_base_commit = Some(checkpoint.parent.clone());
+        }
         let stale = match fresh.head_commit.as_deref() {
             None => true,
             Some(recorded) => {
@@ -71437,7 +71503,12 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         // Work its teardown checkpoint committed, or found and quarantined
         // uncommitted, is progress even with no commit of its own.
         for checkpoint in [
-            WorkerCheckpoint::Committed,
+            WorkerCheckpoint::Committed(CheckpointCommit {
+                parent: "base".into(),
+                sha: "head".into(),
+                files: 1,
+                quarantined_reason: None,
+            }),
             WorkerCheckpoint::Quarantined {
                 reason: "looks like a key".to_string(),
                 worktree: current.to_string_lossy().into_owned(),
@@ -90962,7 +91033,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
 
         let result =
             checkpoint_uncommitted_worker_changes(&pool, &card.id, None, "test_reason").await;
-        assert_eq!(result, WorkerCheckpoint::Committed);
+        assert!(matches!(result, WorkerCheckpoint::Committed(_)));
 
         assert_eq!(
             r20b_git(root, &["show", "HEAD:sitemap.xml"]),
@@ -91777,7 +91848,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             TIMEOUT_HANDLER_CHECKPOINT_REASON,
         )
         .await;
-        assert_eq!(result, WorkerCheckpoint::Committed);
+        assert!(matches!(result, WorkerCheckpoint::Committed(_)));
 
         assert_eq!(
             r20b_git(&current, &["status", "--porcelain"]),

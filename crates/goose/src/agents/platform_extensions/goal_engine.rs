@@ -647,8 +647,9 @@ pub struct GoalEvidence {
     /// `work_base_commit..head_commit` is exactly the worker's own work — correct
     /// for N commits and robust to fast-forward/rebase after dispatch. The
     /// dispatch `baseline_commit` is a stale project-root snapshot and must NOT
-    /// be used to anchor verification. `None` when the hook did not fire (the
-    /// verifier then records Uncertain rather than diffing a possibly-stale base).
+    /// be used on its own to anchor verification. If the daemon made the
+    /// attempt's first commit, teardown can supply its directly observed,
+    /// verified checkpoint parent. Without either observation this is `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_base_commit: Option<String>,
     /// Commits the worker produced (`baseline..HEAD`), newest first, as
@@ -4231,8 +4232,8 @@ pub(crate) async fn collect_evidence(
     // work_base..stale-head. The hook captures the tip in the worktree's own
     // commit context, the same way work_base is captured, so work_base..head is
     // exactly the worker's commits for N commits. Fall back to `rev-parse HEAD`
-    // only when the hook did not fire (work_base is then also absent and the
-    // verifier records Uncertain regardless).
+    // only when the hook did not fire. A later first-commit checkpoint may
+    // supply its observed parent at teardown; this collection never infers it.
     let head_commit = match read_work_head(worktree).await {
         Some(h) => Some(h),
         // R47 (A44): record the FULL sha, matching what the post-commit hook
