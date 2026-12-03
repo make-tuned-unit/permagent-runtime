@@ -6,7 +6,7 @@
   "build": {
     "frontendDist": "../../command-center/dist",
     "devUrl": "http://localhost:5273",
-    "beforeBuildCommand": "cd ../command-center && npm run build",
+    "beforeBuildCommand": "cd ../command-center && npm run build:desktop",
     "beforeDevCommand": "cd ../command-center && npm run dev"
   },
   "app": {
@@ -68,7 +68,7 @@
       "binaries/permagent"
     ],
     "resources": {
-      "../../command-center/dist/": "ui/",
+      "../../command-center/dist-browser/": "ui/",
       "resources/mcp-runtime/": "mcp-runtime/",
       "resources/whisper/": "whisper/",
       "../../../scripts/mesh-stage/runner.py": "mesh-stage/runner.py",

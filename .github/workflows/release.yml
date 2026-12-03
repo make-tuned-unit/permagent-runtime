@@ -261,7 +261,8 @@ jobs:
           done
           test -x ui/desktop/src-tauri/resources/mcp-runtime/node || { echo "::error::mcp-runtime node binary missing"; exit 1; }
           test -f ui/desktop/src-tauri/resources/whisper/whisper-base-q8_0.gguf || { echo "::error::whisper model missing"; exit 1; }
-          test -f ui/command-center/dist/index.html || { echo "::error::frontend dist missing"; exit 1; }
+          test -f ui/command-center/dist/index.html || { echo "::error::native frontend missing"; exit 1; }
+          test -f ui/command-center/dist-browser/index.html || { echo "::error::browser companion missing"; exit 1; }
           helper=ui/desktop/src-tauri/audiocap/permagent-audiocap
           test -x "$helper" || { echo "::error::meeting recorder helper missing"; exit 1; }
           helper_protocol="$("$helper" --protocol)"

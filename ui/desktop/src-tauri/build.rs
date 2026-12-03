@@ -4,16 +4,15 @@ mod runtime_target;
 
 use std::{env, fs, path::Path};
 
-// A cached web build uses /ui/; the native custom protocol serves dist at /.
-// Validate the known Vite-emitted script/link format even when beforeBuild is skipped.
-fn validate_native_assets() {
-    if env::var_os("CARGO_FEATURE_CUSTOM_PROTOCOL").is_none() {
-        return;
-    }
-    let dist = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../command-center/dist");
+// Verify both entry points when using freshly built or previously staged assets.
+fn validate_assets(directory: &str, browser: bool) {
+    let dist = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../command-center")
+        .join(directory);
     let index = dist.join("index.html");
     println!("cargo:rerun-if-changed={}", index.display());
-    let html = fs::read_to_string(&index).expect("native frontend index.html is missing");
+    let html = fs::read_to_string(&index)
+        .unwrap_or_else(|e| panic!("cannot read {}: {e}", index.display()));
     for tag in html.split('<') {
         let attribute = if tag.starts_with("script ") {
             "src"
@@ -34,11 +33,17 @@ fn validate_native_assets() {
             continue;
         }
         let path = value.split(['?', '#']).next().unwrap_or(value);
-        assert!(
-            !path.starts_with("/ui/"),
-            "native frontend has web-base asset {value}; rebuild with TAURI_ENV_PLATFORM=darwin"
-        );
-        let relative = Path::new(path.trim_start_matches('/'));
+        let relative = if browser {
+            Path::new(path.strip_prefix("/ui/").unwrap_or_else(|| {
+                panic!("browser asset {value} resolves outside /ui/; rebuild the desktop assets")
+            }))
+        } else {
+            assert!(
+                !path.starts_with("/ui/"),
+                "native asset {value} uses the browser base"
+            );
+            Path::new(path.trim_start_matches('/'))
+        };
         assert!(
             relative.components().all(|component| matches!(
                 component,
@@ -84,6 +89,9 @@ fn main() {
             "review frontend API target must match native target during the build"
         );
     }
-    validate_native_assets();
+    if env::var_os("CARGO_FEATURE_CUSTOM_PROTOCOL").is_some() {
+        validate_assets("dist", false);
+        validate_assets("dist-browser", true);
+    }
     tauri_build::build()
 }

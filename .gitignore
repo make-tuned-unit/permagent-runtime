@@ -100,6 +100,7 @@ graph.kz
 
 # Build artifacts
 ui/command-center/dist/
+ui/command-center/dist-browser/
 ui/command-center/coverage/
 
 .claude/worktrees/

@@ -5,7 +5,7 @@
   "scripts": {
     "tauri": "tauri",
     "dev": "tauri dev",
-    "build:ui": "cd ../command-center && npm ci && npm run build",
+    "build:ui": "cd ../command-center && npm ci && npm run build:desktop",
     "build:daemon": "cd ../.. && cargo build --release --bin permagentd",
     "build:sidecar": "scripts/copy-sidecar.sh",
     "build:cli": "cd ../.. && cargo build --release -p permagent-cli --bin permagent",
