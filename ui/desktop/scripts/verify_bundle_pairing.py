@@ -26,7 +26,9 @@ class AppAssets(HTMLParser):
             self.scripts.append(attrs["src"])
 
 
-def verify(bundle, previous=None):
+def verify(bundle, previous=None, rollback=False):
+    if rollback and (previous is None or previous.resolve() == bundle.resolve()):
+        raise ValueError('Rollback needs two different application bundles')
     bundle = bundle.resolve()
     with tempfile.TemporaryDirectory(prefix="permagent-release-") as directory:
         root = Path(directory).resolve()
@@ -54,7 +56,11 @@ def verify(bundle, previous=None):
 
         paired_token = None
         project_id = None
-        for launch, source in enumerate([previous or bundle, bundle]):
+        revisions = [previous or bundle, bundle]
+        candidate_project = None
+        if rollback:
+            revisions.append(previous)
+        for launch, source in enumerate(revisions):
             binary = source.resolve() / "Contents/MacOS/permagentd"
             if not binary.is_file():
                 raise RuntimeError("Bundled daemon is missing")
@@ -104,6 +110,14 @@ def verify(bundle, previous=None):
                     project = json.loads(request("/api/projects/" + project_id, paired_token))
                     if project["name"] != "Release smoke workspace":
                         raise RuntimeError("Paired browser could not recover its saved project")
+                    if rollback and launch == 1:
+                        candidate_project = json.loads(request("/api/projects", paired_token, {
+                            "name": "Candidate-created workspace",
+                        }))["id"]
+                    if rollback and launch == 2:
+                        recovered = json.loads(request("/api/projects/" + candidate_project, paired_token))
+                        if recovered["name"] != "Candidate-created workspace":
+                            raise RuntimeError("Previous build could not read data created on the candidate")
                 finally:
                     if daemon.poll() is None:
                         os.killpg(daemon.pid, signal.SIGTERM)
@@ -112,6 +126,8 @@ def verify(bundle, previous=None):
                         except subprocess.TimeoutExpired:
                             os.killpg(daemon.pid, signal.SIGKILL)
                             daemon.wait()
+        if rollback:
+            print("Previous daemon recovered the same pairing and both revisions' projects after rollback.")
         print("Bundled browser assets loaded. One-time pairing and saved project survived relaunch.")
 
 
@@ -120,5 +136,7 @@ if __name__ == "__main__":
     parser.add_argument("bundle", type=Path)
     parser.add_argument("--previous-app", type=Path,
                         help="Seed the disposable profile using an earlier application bundle.")
+    parser.add_argument("--rollback", action="store_true",
+                        help="Relaunch the previous daemon and read projects created on both revisions.")
     options = parser.parse_args()
-    verify(options.bundle, options.previous_app)
+    verify(options.bundle, options.previous_app, options.rollback)

@@ -1,0 +1,88 @@
+{
+  "date": "2026-12-03",
+  "phone": {
+    "model": "iPhone 14 Pro Max",
+    "os": "27.3",
+    "transport": "localNetwork",
+    "developerMode": "enabled",
+    "developerServices": true,
+    "paired": true,
+    "sourceRevision": "5b8d3f60930650e2d0bb2a7623a6f29ef79f07a6",
+    "fixtureBundleIdentifier": "ai.permagent.qa.companion",
+    "version": "1.31.0",
+    "sha256": "0005c4d4e42ec0cf0e18a0b307c769c2dacf73fb83347531289f400799103aca",
+    "signature": "Apple Development, pre-existing wildcard profile registered for this device, fixture-only default keychain access group",
+    "handsetOnly": true,
+    "appGroups": [],
+    "sharedWatchRelayStarted": false,
+    "shareExtensionEmbedded": false,
+    "installedPreviously": false,
+    "installed": true,
+    "launchReceipt": "success",
+    "launchedProcessIdentifierReturned": true,
+    "hubClaimConsumed": false,
+    "hubPairingRelaunch": "SpringBoard denied launch with FBSOpenApplicationErrorDomain 7 while device locked",
+    "watch": "unavailable"
+  },
+  "desktop": {
+    "reviewVersion": "1.31.0 debug",
+    "signature": "Developer ID Application, local hardened-runtime seal, timestamp=none",
+    "gatekeeper": "rejected: Unnotarized Developer ID",
+    "previous": {
+      "nestedExecutableCount": 6,
+      "binarySha256": {
+        "permagent-app": "1c8fb99c3b11ca0393df2a1fcaa637a9483f3a609c333ed2b48ba279fd8697a3",
+        "permagentd": "ea5ba34445fb02fc5d12bd581f9d50db3635fc44855c6a147a6f30cee04d888e"
+      },
+      "deepStrictVerification": true,
+      "hardenedRuntime": true,
+      "timestamped": false
+    },
+    "signedCandidate": {
+      "nestedExecutableCount": 6,
+      "binarySha256": {
+        "permagent-app": "7bf084a491d91dae6a0adbecdadcf23cb8376e3140151e2db6efebc7a31b06e5",
+        "permagentd": "f92396a92873c5d6e7665bd8ddbcccba59b0ccd2aa00e484b139c560bd9ef09f"
+      },
+      "deepStrictVerification": true,
+      "hardenedRuntime": true,
+      "timestamped": false
+    },
+    "signedBundleDaemonRollback": {
+      "sequence": [
+        "previous",
+        "candidate",
+        "previous"
+      ],
+      "pairingRetained": true,
+      "previousProjectReadOnCandidate": true,
+      "bothProjectsReadAfterRollback": true,
+      "priorAndCandidateExecutablesDiffer": true
+    },
+    "terminal": {
+      "nativeWindowOpened": true,
+      "hideShowInterruption": true,
+      "sameLiveShellPidBeforeDetachAfterInterruptionAfterRedockAfterReopen": true,
+      "shellWorkingDirectoryRetained": true,
+      "historyTabOpened": true,
+      "importedTranscriptInHistory": [
+        "Identify this disposable terminal fixture.",
+        "The signed review opened the isolated workspace."
+      ]
+    },
+    "baselineBrowser": [
+      {
+        "page": "/page-1",
+        "status": 200,
+        "elapsedMs": 373,
+        "stateAfter": "hidden false active true"
+      },
+      {
+        "page": "/page-2",
+        "status": 504,
+        "elapsedMs": 8007,
+        "stateAfter": "hidden true active false"
+      }
+    ]
+  }
+}
