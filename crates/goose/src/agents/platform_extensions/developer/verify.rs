@@ -4187,7 +4187,7 @@ fn guard_completion_sandbox_profile(
     }
     Some(format!(
         "(version 1)(allow default)\
-         (deny network-outbound)(deny network-inbound)(deny network-bind)(deny network-listen)\
+         (deny network-outbound)(deny network-inbound)(deny network-bind)\
          {deny_homes}\
          (allow file-read* (subpath {worktree}))\
          (allow file-read* (subpath {common}))\
@@ -16239,8 +16239,48 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
         assert!(!run(&external).success());
         assert!(!git_file.exists() && !external.exists());
         assert!(profile.contains("(deny network-outbound)"));
+        assert!(profile.contains("(deny network-inbound)"));
+        assert!(profile.contains("(deny network-bind)"));
+        assert!(!profile.contains("network-listen"));
         assert!(profile.contains("com.apple.securityd"));
         assert!(profile.contains("com.apple.securityd.xpc"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn guard_completion_profile_parses_and_rejects_loopback_bind() {
+        let scratch = tempfile::tempdir().unwrap();
+        let repo = scratch.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        let init = std::process::Command::new("git")
+            .args(["init", repo.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(init.status.success());
+        let profile = guard_completion_sandbox_profile(&repo, scratch.path(), &[]).unwrap();
+        let profile_path = scratch.path().join("guard.sb");
+        std::fs::write(&profile_path, profile).unwrap();
+        let sandbox = super::super::shell::network_sandbox_launcher().unwrap();
+        let parse = std::process::Command::new(sandbox)
+            .arg("-f")
+            .arg(&profile_path)
+            .arg("/usr/bin/true")
+            .status()
+            .expect("sandbox-exec should launch");
+        assert!(parse.success(), "actual Guard profile must parse on this macOS host");
+
+        let bind = std::process::Command::new(sandbox)
+            .arg("-f")
+            .arg(&profile_path)
+            .arg("python3")
+            .arg("-c")
+            .arg("import socket,sys; s=socket.socket();\ntry: s.bind(('127.0.0.1',0))\nexcept OSError: sys.exit(0)\nsys.exit(1)")
+            .env("PATH", "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")
+            .env("HOME", scratch.path())
+            .env("TMPDIR", scratch.path())
+            .status()
+            .expect("Python loopback-bind probe should launch");
+        assert!(bind.success(), "Guard profile must deny loopback socket binding");
     }
 
     #[cfg(not(target_os = "macos"))]
