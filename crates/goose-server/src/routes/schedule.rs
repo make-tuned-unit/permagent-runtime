@@ -126,6 +126,9 @@ pub struct InspectRecipe {
     description: String,
     /// Extension names the recipe enables (empty = the session defaults).
     extensions: Vec<String>,
+    extensions_inherited: bool,
+    model_route: Option<permagent::scheduler::ScheduledModelRoute>,
+    model_route_error: Option<String>,
     /// The first part of the recipe's instructions (or prompt), for a glance.
     instructions_preview: Option<String>,
 }
@@ -148,7 +151,15 @@ fn inspect_recipe(source: &str) -> Option<InspectRecipe> {
                 .collect::<String>()
         })
         .filter(|text| !text.trim().is_empty());
+    let route = permagent::scheduler::scheduled_model_route(&recipe);
+    let (model_route, model_route_error) = match route {
+        Ok(route) => (Some(route), None),
+        Err(error) => (None, Some(error.to_string())),
+    };
     Some(InspectRecipe {
+        extensions_inherited: recipe.extensions.is_none(),
+        model_route,
+        model_route_error,
         title: recipe.title,
         description: recipe.description,
         extensions: recipe

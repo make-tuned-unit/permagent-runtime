@@ -117,6 +117,9 @@ interface InspectResponse {
     description: string;
     extensions: string[];
     instructionsPreview?: string | null;
+    extensionsInherited?: boolean;
+    modelRoute?: { provider: string; model: string; inheritsProvider: boolean; inheritsModel: boolean } | null;
+    modelRouteError?: string | null;
   } | null;
   nextRuns: string[];
 }
@@ -1749,7 +1752,13 @@ job, onRunNow, onPause, onUnpause, onDelete, onKill, onResetToDefault, onOpenLas
       {inspect?.recipe && (
         <div data-testid="automation-can-use" style={{ marginBottom: space.xl, fontSize: textSize.caption, color: colors.textMuted }}>
           <span style={{ fontWeight: 600, color: colors.text }}>Can use: </span>
-          {inspect.recipe.extensions.length > 0 ? inspect.recipe.extensions.join(', ') : "the session's default tools"}
+          {inspect.recipe.extensions.length > 0 ? inspect.recipe.extensions.join(', ') : inspect.recipe.extensionsInherited === false ? 'None' : "the session's default tools"}
+          {inspect.recipe.modelRoute && <div>
+            <strong>Model </strong>{inspect.recipe.modelRoute.provider} / {inspect.recipe.modelRoute.model}
+            {' · '}{inspect.recipe.modelRoute.inheritsProvider && inspect.recipe.modelRoute.inheritsModel ? 'App defaults'
+              : !inspect.recipe.modelRoute.inheritsProvider && !inspect.recipe.modelRoute.inheritsModel ? 'Recipe settings' : 'Recipe and app settings'}
+          </div>}
+          {inspect.recipe.modelRouteError && <div role="status">Model route unavailable. {inspect.recipe.modelRouteError}</div>}
         </div>
       )}
       <div style={{ display: 'flex', gap: space.md, flexWrap: 'wrap' }}>

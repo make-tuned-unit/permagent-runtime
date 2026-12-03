@@ -81,6 +81,12 @@ use tracing::{debug, error, info, instrument, warn};
 // `GOOSE_MAX_TURNS` for the rare legitimately-long autonomous run.
 const DEFAULT_MAX_TURNS: u32 = 50;
 
+pub(crate) fn configured_max_turns() -> u32 {
+    Config::global()
+        .get_param::<u32>("GOOSE_MAX_TURNS")
+        .unwrap_or(DEFAULT_MAX_TURNS)
+}
+
 /// Lean goal workers: most text-only replies answered with
 /// [`LEAN_TEXT_ONLY_NUDGE`] before the session may end without any change.
 const LEAN_TEXT_ONLY_NUDGE_LIMIT: u32 = 3;
@@ -4096,11 +4102,7 @@ impl Agent {
                 yield AgentEvent::Message(notice);
             }
             let mut turns_taken = 0u32;
-            let max_turns = session_config.max_turns.unwrap_or_else(|| {
-                Config::global()
-                    .get_param::<u32>("GOOSE_MAX_TURNS")
-                    .unwrap_or(DEFAULT_MAX_TURNS)
-            });
+            let max_turns = session_config.max_turns.unwrap_or_else(configured_max_turns);
             let mut turn_budget = crate::after_turn::WorkerTurnBudget::new(
                 max_turns,
                 turn_backstop,

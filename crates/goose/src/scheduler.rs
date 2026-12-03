@@ -3469,6 +3469,38 @@ async fn persist_scheduled_extension_scope(
     Ok(())
 }
 
+/// The provider/model that an approved recipe will actually use at its next run.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduledModelRoute {
+    pub provider: String,
+    pub model: String,
+    pub inherits_provider: bool,
+    pub inherits_model: bool,
+}
+
+pub fn scheduled_model_route(recipe: &Recipe) -> Result<ScheduledModelRoute> {
+    let settings = recipe.settings.as_ref();
+    let configured_provider = settings.and_then(|s| s.goose_provider.as_deref());
+    let configured_model = settings.and_then(|s| s.goose_model.as_deref());
+    let config = Config::global();
+    let provider = match configured_provider {
+        Some(value) => value.trim().to_owned(),
+        None => config.get_goose_provider()?,
+    };
+    let model = match configured_model {
+        Some(value) => value.trim().to_owned(),
+        None => config.get_goose_model()?,
+    };
+    anyhow::ensure!(!provider.is_empty() && !model.is_empty(), "Scheduled recipes require a nonempty provider and model. Check recipe settings and the app's model settings.");
+    Ok(ScheduledModelRoute {
+        provider,
+        model,
+        inherits_provider: configured_provider.is_none(),
+        inherits_model: configured_model.is_none(),
+    })
+}
+
 /// Build the agent for a headless scheduled-recipe run.
 ///
 /// Scheduled jobs have NO approver: no terminal prompt exists and nobody is
@@ -3729,11 +3761,24 @@ async fn execute_job_inner(
         agent.set_persona(p.clone()).await;
     }
 
-    let config = Config::global();
-    let provider_name = config.get_goose_provider()?;
-    let model_name = config.get_goose_model()?;
-    let model_config =
+    let route = scheduled_model_route(&recipe)?;
+    let provider_name = route.provider;
+    let model_name = route.model;
+    let mut model_config =
         crate::model::ModelConfig::new(&model_name)?.with_canonical_limits(&provider_name);
+    if let Some(temperature) = recipe.settings.as_ref().and_then(|s| s.temperature) {
+        model_config = model_config.with_temperature(Some(temperature));
+    }
+    let requested_turns = recipe.settings.as_ref().and_then(|s| s.max_turns);
+    anyhow::ensure!(
+        requested_turns != Some(0),
+        "Recipe settings.max_turns must be positive."
+    );
+    let max_turns = requested_turns.map(|n| {
+        u32::try_from(n)
+            .unwrap_or(u32::MAX)
+            .min(crate::agents::configured_max_turns())
+    });
 
     let session = agent
         .config
@@ -3744,6 +3789,16 @@ async fn execute_job_inner(
             SessionType::Scheduled,
             agent.config.goose_mode,
         )
+        .await?;
+
+    // Pin the actual recipe before the first provider request. Tool budgeting
+    // can distinguish an inherited scope from an explicit (even empty) one.
+    agent
+        .config
+        .session_manager
+        .update(&session.id)
+        .recipe(Some(recipe.clone()))
+        .apply()
         .await?;
 
     // One scheduled RUN is one budget task, and it must be declared here.
@@ -3869,6 +3924,12 @@ async fn execute_job_inner(
     let prompt_text: String = render_scheduled_prompt(raw_prompt, &params, &job.id)?;
     let prompt_text = prompt_text.as_str();
 
+    agent
+        .extend_system_prompt(
+            "scheduled_run_history".to_owned(),
+            "This is a scheduled run. The scheduler automatically saves your final answer to this run's history. Answer directly when the recipe supplies the inputs.".to_owned(),
+        )
+        .await;
     let user_message = Message::user().with_text(prompt_text);
     let mut conversation = Conversation::new_unvalidated(vec![user_message.clone()]);
 
@@ -3931,7 +3992,7 @@ async fn execute_job_inner(
     let session_config = SessionConfig {
         id: session.id.clone(),
         schedule_id: Some(job.id.clone()),
-        max_turns: None,
+        max_turns,
         retry_config: None,
     };
 
@@ -4556,6 +4617,46 @@ mod tests {
     use std::time::Instant;
     use tempfile::tempdir;
     use tokio::time::{sleep, Duration};
+
+    #[test]
+    fn scheduled_model_route_uses_recipe_settings_or_current_app_defaults() {
+        let root = tempdir().unwrap();
+        let _env = isolated_env(
+            root.path(),
+            &[
+                ("GOOSE_PROVIDER", Some("owner-provider")),
+                ("GOOSE_MODEL", Some("owner-model")),
+            ],
+        );
+        let parse = |settings: &str| -> Recipe {
+            serde_yaml::from_str(&format!(
+                "version: '1'\ntitle: Route\ndescription: test\nprompt: run\n{settings}"
+            ))
+            .unwrap()
+        };
+        let inherited = scheduled_model_route(&parse("")).unwrap();
+        assert_eq!(
+            (inherited.provider.as_str(), inherited.model.as_str()),
+            ("owner-provider", "owner-model")
+        );
+        assert!(inherited.inherits_provider && inherited.inherits_model);
+        let declared = scheduled_model_route(&parse(
+            "settings: {goose_provider: fixture, goose_model: explicit}",
+        ))
+        .unwrap();
+        assert_eq!(
+            (declared.provider.as_str(), declared.model.as_str()),
+            ("fixture", "explicit")
+        );
+        assert!(!declared.inherits_provider && !declared.inherits_model);
+        let mixed = scheduled_model_route(&parse("settings: {goose_model: different}")).unwrap();
+        assert_eq!(
+            (mixed.provider.as_str(), mixed.model.as_str()),
+            ("owner-provider", "different")
+        );
+        assert!(mixed.inherits_provider && !mixed.inherits_model);
+        assert!(scheduled_model_route(&parse("settings: {goose_model: '  '}")).is_err());
+    }
 
     fn create_test_recipe(dir: &Path, name: &str) -> PathBuf {
         let recipe_path = dir.join(format!("{}.yaml", name));

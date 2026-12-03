@@ -1207,6 +1207,35 @@ impl Agent {
                     has_recipe,
                     tier_cfg.override_flag,
                 );
+                // Inherited recipe tools are optional schemas. An explicit recipe
+                // extension set (including an empty set) is always kept verbatim.
+                let inherited_recipe = session.recipe.as_ref().filter(|recipe| {
+                    session.session_type == SessionType::Scheduled
+                        && recipe.extensions.is_none()
+                        && tier_cfg.use_default_allowlist
+                        && tier_cfg.override_flag != Some(false)
+                });
+                let context_limit =
+                    if tier_cfg.use_default_allowlist && (applies || inherited_recipe.is_some()) {
+                        let provider = self.provider().await?;
+                        let model = provider.get_model_config();
+                        Some(
+                            provider
+                                .request_context_window(&model)
+                                .await
+                                .map_or(model.context_limit(), |served| {
+                                    served.min(model.context_limit())
+                                }),
+                        )
+                    } else {
+                        None
+                    };
+                let mut applies = applies;
+                if let (Some(_), Some(limit)) = (inherited_recipe, context_limit) {
+                    applies =
+                        crate::agents::tool_tiering::inherited_schedule_over_budget(&tools, limit)
+                            .await;
+                }
                 crate::agents::tool_tiering::set_active(session_id, applies);
                 if applies {
                     // Annotations (read-only etc.) for the whole catalog, so a
@@ -1221,21 +1250,13 @@ impl Agent {
                         tier_cfg,
                     )
                     .await;
-                    if tier_cfg.use_default_allowlist {
-                        let provider = self.provider().await?;
-                        let model_config = provider.get_model_config();
-                        let context_limit = provider
-                            .request_context_window(&model_config)
-                            .await
-                            .map_or(model_config.context_limit(), |served| {
-                                served.min(model_config.context_limit())
-                            });
+                    if let Some(limit) = context_limit {
+                        let task = tier_cfg.request_text.as_deref().or_else(|| {
+                            inherited_recipe
+                                .and_then(|r| r.prompt.as_deref().or(r.instructions.as_deref()))
+                        });
                         crate::agents::tool_tiering::fit_default_core(
-                            session_id,
-                            &mut plan,
-                            &tools,
-                            context_limit,
-                            tier_cfg.request_text.as_deref(),
+                            session_id, &mut plan, &tools, limit, task,
                         )
                         .await;
                     }

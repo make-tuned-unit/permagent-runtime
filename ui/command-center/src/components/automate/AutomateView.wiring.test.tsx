@@ -97,7 +97,8 @@ beforeEach(() => {
     if (url === '/schedule/digest-mailer/inspect') {
       return {
         sessionId: null, processStartTime: null, runningDurationSeconds: null,
-        recipe: { title: 'Digest mailer', description: 'x', extensions: ['gmail', 'developer'], instructionsPreview: 'Read mail…' },
+        recipe: { title: 'Digest mailer', description: 'x', extensions: ['gmail', 'developer'], instructionsPreview: 'Read mail…',
+          modelRoute: { provider: 'ollama', model: 'digest-local', inheritsProvider: false, inheritsModel: false } },
         nextRuns: ['2026-09-29T09:00:00Z', '2026-09-30T09:00:00Z', '2026-10-01T09:00:00Z'],
       };
     }
@@ -413,6 +414,8 @@ it('A7: the detail panel consumes /schedule/{id}/inspect — next runs and what 
   const canUse = container.querySelector('[data-testid="automation-can-use"]')!;
   expect(canUse.textContent).toContain('Can use:');
   expect(canUse.textContent).toContain('gmail, developer');
+  expect(container.textContent).toContain('ollama / digest-local');
+  expect(container.textContent).toContain('Recipe settings');
 });
 
 it('R5: "Agents at work" never says "all resting" while a schedule the daemon says is running is on screen', async () => {

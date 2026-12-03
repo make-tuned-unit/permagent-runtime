@@ -467,6 +467,15 @@ pub async fn plan_for(
     }
 }
 
+pub async fn inherited_schedule_over_budget(tools: &[Tool], context_limit: usize) -> bool {
+    DISCOVERY_CORE[..2]
+        .iter()
+        .all(|name| tools.iter().any(|tool| tool.name.as_ref() == *name))
+        && super::reply_parts::counted_prompt_tokens(&[], &[], tools)
+            .await
+            .is_some_and(|tokens| tokens > context_limit / 3)
+}
+
 /// Keep space for instructions, history, tool results and the answer. Count the
 /// actual default core here, not every schema returned by the catalog endpoint.
 /// Explicitly enabled tools and owner-pinned external extensions are preserved.
@@ -917,6 +926,18 @@ mod tests {
             ["forecaster_series"]
         );
         assert!(matching_builtins(&tools, &plan, "A simple greeting").is_empty());
+    }
+
+    #[tokio::test]
+    async fn inherited_schedule_reduces_tools_only_with_discovery_and_real_pressure() {
+        let tools = vec![
+            tool("extensionmanager__find_tools", "Find", 1),
+            tool("extensionmanager__enable_tools", "Enable", 1),
+            tool("read", "Read", 6000),
+        ];
+        assert!(inherited_schedule_over_budget(&tools, 128).await);
+        assert!(!inherited_schedule_over_budget(&tools, 100_000).await);
+        assert!(!inherited_schedule_over_budget(&tools[1..], 128).await);
     }
 
     #[tokio::test]
