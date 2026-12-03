@@ -1233,21 +1233,15 @@ pub const TOUR_COMPLETED_KEY: &str = "tour_completed";
 /// The Phase-2-v1 lesson set, in tour order.
 pub const V1_TOUR_LESSONS: &[&str] = &["reader", "brain", "scheduler", "persona"];
 
-/// Find a feature's descriptor by id across tools, workers, and surfaces.
+/// Resolve a feature identifier or its displayed name to the canonical descriptor.
 pub fn find_descriptor(id: &str) -> Option<FeatureDescriptor> {
-    if let Some(d) = WORKER_DESCRIPTORS.iter().find(|d| d.id == id) {
-        return Some(*d);
-    }
-    if let Some(d) = SURFACE_DESCRIPTORS.iter().find(|d| d.id == id) {
-        return Some(*d);
-    }
-    if let Some(d) = GUARD_DESCRIPTORS.iter().find(|d| d.id == id) {
-        return Some(*d);
-    }
-    PLATFORM_EXTENSIONS
-        .values()
-        .find(|def| def.name == id)
-        .map(|def| def.descriptor())
+    let id = id.trim();
+    let descriptors = || {
+        WORKER_DESCRIPTORS.iter().chain(SURFACE_DESCRIPTORS).chain(GUARD_DESCRIPTORS)
+            .copied().chain(PLATFORM_EXTENSIONS.values().map(|def| def.descriptor()))
+    };
+    descriptors().find(|d| d.id.eq_ignore_ascii_case(id))
+        .or_else(|| descriptors().find(|d| d.display_name.eq_ignore_ascii_case(id)))
 }
 
 /// Render a feature's teaching steps into agent-facing lesson text. Returns
@@ -1952,6 +1946,14 @@ mod tests {
             assert!(lesson.contains("# Lesson:"));
             assert!(lesson.contains("Step 1"));
         }
+    }
+
+    #[test]
+    fn displayed_lesson_name_resolves_to_the_canonical_feature() {
+        assert_eq!(find_descriptor("  Brain  ").unwrap().id, "brain");
+        let inbox = find_descriptor("decision_inbox").unwrap();
+        assert_eq!(find_descriptor(inbox.display_name).unwrap().id, inbox.id);
+        assert!(find_descriptor("brain bookshop").is_none());
     }
 
     #[test]
