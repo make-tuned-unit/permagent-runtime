@@ -56,7 +56,7 @@ import {
 } from './scheduleHealth';
 import { LearnedList } from './LearnedList';
 import { JobHealthStrip } from './JobHealthStrip';
-import { summarizeHealth, type JobHealthDigest } from './jobHealthModel';
+import { summarizeHealth, type DeadLetterEntry, type JobHealthDigest } from './jobHealthModel';
 import { SECTION_NAV_OFFSET } from './SectionNav';
 import { Chip } from '../common/Chip';
 import { cardAttrs } from '../common/Card';
@@ -469,6 +469,9 @@ export function AutomateView() {
   });
   /** `/api/job-health`; null until it answers (or when it cannot). */
   const [health, setHealth] = useState<JobHealthDigest | null>(null);
+  const [retryNoteBusy, setRetryNoteBusy] = useState<string | null>(null);
+  const [retryNoteMessage, setRetryNoteMessage] = useState<string | null>(null);
+  const retryNoteLock = useRef(false);
   const [healthLoaded, setHealthLoaded] = useState(false);
   const [clearFailuresBusy, setClearFailuresBusy] = useState(false);
   const [clearFailuresError, setClearFailuresError] = useState<string | null>(null);
@@ -735,6 +738,27 @@ export function AutomateView() {
       if (mountedRef.current) setClearFailuresBusy(false);
     }
   }, [healthSummary, fetchHealth]);
+  const retryNote = useCallback(async (entry: DeadLetterEntry) => {
+    if (!entry.retry_revision || retryNoteLock.current) return;
+    retryNoteLock.current = true;
+    setRetryNoteBusy(entry.id);
+    setRetryNoteMessage(null);
+    try {
+      await apiFetch(`/api/job-health/dead-letters/${encodeURIComponent(entry.id)}/retry`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ revision: entry.retry_revision }),
+      });
+      if (mountedRef.current) setRetryNoteMessage(`One filing attempt queued for “${entry.headline}”.`);
+    } catch (err) {
+      if (mountedRef.current) setRetryNoteMessage(err instanceof Error ? err.message : 'The retry could not be queued.');
+    } finally {
+      retryNoteLock.current = false;
+      if (mountedRef.current) {
+        setRetryNoteBusy(null);
+        await fetchHealth();
+      }
+    }
+  }, [fetchHealth]);
   const jobIds = useMemo(() => new Set(jobs.map(j => j.id)), [jobs]);
 
   // ── Action state tracking (in-button feedback) ──
@@ -962,6 +986,10 @@ export function AutomateView() {
             strip's own absence, not a spinner). */}
         <JobHealthStrip
           summary={healthSummary}
+          deadEntries={health?.dead_letters?.entries}
+          onRetryNote={retryNote}
+          retryBusy={retryNoteBusy}
+          retryMessage={retryNoteMessage}
           onClear={clearStaleFailures}
           clearBusy={clearFailuresBusy}
           clearError={clearFailuresError}

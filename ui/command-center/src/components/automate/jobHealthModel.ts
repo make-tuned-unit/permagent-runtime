@@ -32,11 +32,23 @@ export interface JobHealthRow {
   detail?: string | null;
 }
 
+export interface DeadLetterEntry {
+  id: string;
+  decision_id?: string | null;
+  kind: string;
+  headline: string;
+  attempts: number;
+  updated_at: string;
+  last_error: string;
+  recovery_detail: string;
+  retry_revision?: string | null;
+}
+
 export interface JobHealthDigest {
   generated_at?: string;
   all_green?: boolean;
   jobs?: JobHealthRow[];
-  dead_letters?: { dead: number; pending: number; oldest_dead_at?: string | null };
+  dead_letters?: { dead: number; pending: number; oldest_dead_at?: string | null; entries?: DeadLetterEntry[] };
   /** Present instead of `jobs` when the runtime database is unavailable. */
   error?: string;
   acknowledged_failures?: Array<{ id: string; failure_id: string }>;

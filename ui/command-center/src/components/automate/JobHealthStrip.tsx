@@ -7,7 +7,7 @@ import type { CSSProperties } from 'react';
 import { font, radius, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { withAlpha } from '../dashboard/decisions/format';
-import type { HealthProblem, HealthSummary } from './jobHealthModel';
+import type { DeadLetterEntry, HealthProblem, HealthSummary } from './jobHealthModel';
 
 const KIND_WORD: Record<HealthProblem['kind'], string> = {
   failing: 'Failing',
@@ -17,7 +17,7 @@ const KIND_WORD: Record<HealthProblem['kind'], string> = {
   dead_letters: 'Undelivered',
 };
 
-export function JobHealthStrip({ summary, onOpen, canOpen, onClear, clearBusy, clearError }: {
+export function JobHealthStrip({ summary, onOpen, canOpen, onClear, clearBusy, clearError, deadEntries, onRetryNote, retryBusy, retryMessage }: {
   summary: HealthSummary | null;
   /** Open a schedule's detail. */
   onOpen?: (id: string) => void;
@@ -27,6 +27,10 @@ export function JobHealthStrip({ summary, onOpen, canOpen, onClear, clearBusy, c
   onClear?: () => void;
   clearBusy?: boolean;
   clearError?: string | null;
+  deadEntries?: DeadLetterEntry[];
+  onRetryNote?: (entry: DeadLetterEntry) => void;
+  retryBusy?: string | null;
+  retryMessage?: string | null;
 }) {
   const { colors } = useTheme();
   if (!summary) return null;
@@ -89,6 +93,26 @@ export function JobHealthStrip({ summary, onOpen, canOpen, onClear, clearBusy, c
           {clearBusy ? 'Saving…' : 'Clear stale failures'}
         </button>
       )}
+      {!!deadEntries?.length && (
+        <details style={{ width: '100%', color: colors.text, fontSize: textSize.caption }}>
+          <summary>Undelivered effect details ({deadEntries.length})</summary>
+          <ul style={{ paddingLeft: space.xxl }}>
+            {deadEntries.map(entry => (
+              <li key={entry.id} style={{ marginTop: space.md, overflowWrap: 'anywhere' }}>
+                <strong>{entry.headline}</strong> · {entry.kind} · {entry.attempts} attempts · <time dateTime={entry.updated_at}>{new Date(entry.updated_at).toLocaleString()}</time>
+                <div>{entry.last_error || 'The worker did not record an error message.'}</div>
+                <div>{entry.recovery_detail}</div>
+                {entry.decision_id && <div>Decision <code>{entry.decision_id}</code></div>}
+                {entry.retry_revision && onRetryNote && (
+                  <button type="button" className="pa-btn pa-btn--composite" disabled={!!retryBusy}
+                    onClick={() => onRetryNote(entry)}>{retryBusy === entry.id ? 'Queueing…' : 'Retry filing this note once'}</button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {retryMessage && <span role="status" style={{ width: '100%', fontSize: textSize.caption }}>{retryMessage}</span>}
       {clearError && <span role="alert" style={{ width: '100%', color: colors.danger, fontSize: textSize.micro }}>{clearError}</span>}
     </div>
   );

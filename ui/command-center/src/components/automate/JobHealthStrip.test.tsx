@@ -101,3 +101,18 @@ it('offers Clear only for a completed failure with a stable occurrence id', () =
   act(() => root.render(<JobHealthStrip summary={syntheticOnly} onClear={onClear} />));
   expect(container.querySelector('[data-testid="clear-stale-failures"]')).toBeNull();
 });
+
+it('names failed effects and offers an individual retry only with a server-issued revision', () => {
+  const summary = summarizeHealth({ jobs: [], dead_letters: { dead: 2, pending: 0 } }, []);
+  const eligible = { id: 'note', decision_id: 'decision-1', kind: 'file_to_project', headline: 'File approved note', attempts: 5,
+    updated_at: '2026-12-03T12:00:00Z', last_error: 'Database was locked', recovery_detail: 'Retry this approved note once.', retry_revision: 'a'.repeat(64) };
+  const orphan = { ...eligible, id: 'old', headline: 'Deleted decision', retry_revision: null, recovery_detail: 'Create a new proposal.' };
+  const retry = vi.fn();
+  act(() => root.render(<JobHealthStrip summary={summary} deadEntries={[eligible, orphan]} onRetryNote={retry} />));
+  const details = container.querySelector('details')!;
+  expect(details.textContent).toContain('Database was locked');
+  expect(details.textContent).toContain('Create a new proposal.');
+  expect(details.querySelectorAll('button')).toHaveLength(1);
+  act(() => details.querySelector('button')!.click());
+  expect(retry).toHaveBeenCalledWith(eligible);
+});
