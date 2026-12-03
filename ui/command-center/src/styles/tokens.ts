@@ -1988,13 +1988,8 @@ export function setReduceTransparency(v: boolean) { _set('permagent-reduce-trans
 
 // Increase contrast (step A9)
 //
-// Two sources, either one turns it on: `prefers-contrast: more` (WebKit has
-// it since 14.1 — whether it fires inside WKWebView when the macOS setting is
-// on is unverified, spec §8 item 11) and the native
-// `NSWorkspace.accessibilityDisplayShouldIncreaseContrast`, pushed in through
-// `setNativeIncreaseContrast` by the same bridge as Reduce Transparency once
-// the Rust side reads it (proposed; not in this branch). No in-app override:
-// unlike motion and transparency there is no Settings toggle for it yet.
+// Either the browser media query or the native NSWorkspace preference enables
+// the higher-contrast text, borders and focus rings.
 let _nativeIncreaseContrast = false;
 
 /** Called by the native bridge. Notifies theme listeners so colours re-derive. */

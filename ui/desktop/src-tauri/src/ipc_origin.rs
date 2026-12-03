@@ -54,13 +54,12 @@ use url::Url;
 pub const REJECTION: &str = "This page is not allowed to call Permagent commands.";
 
 /// The float is an app-origin webview, so origin checks alone would give it
-/// every app command. Its UI only needs the native Reduce Transparency read;
+/// every app command. Its UI reads the two native display preferences;
 /// event listeners and window movement use Tauri plugins constrained by its
 /// capability. Keep this exact-label, exact-command exception deliberately
-/// small. `increase_contrast` currently has no native command and is not
-/// granted here.
+/// small.
 const FLOAT_WINDOW_LABEL: &str = "henry-float";
-const FLOAT_APP_COMMANDS: &[&str] = &["reduce_transparency"];
+const FLOAT_APP_COMMANDS: &[&str] = &["reduce_transparency", "increase_contrast"];
 
 /// Whether a custom application command is available to a window label.
 /// All non-float windows retain the existing app-origin command surface.
@@ -596,13 +595,13 @@ mod tests {
     }
 
     #[test]
-    fn float_label_has_only_its_native_preference_read() {
+    fn float_label_has_only_its_native_display_preference_reads() {
         assert!(command_allowed_for_label(
             "henry-float",
             "reduce_transparency"
         ));
+        assert!(command_allowed_for_label("henry-float", "increase_contrast"));
         for inert_command_name in [
-            "increase_contrast",
             "get_daemon_token",
             "spawn_pty_session",
             "make_window_transparent_cmd",

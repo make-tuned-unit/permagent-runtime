@@ -454,6 +454,7 @@ fn main() {
             haptic_success,
             raise_chat_above_main,
             accessibility::reduce_transparency,
+            accessibility::increase_contrast,
             chrome::reinset_traffic_lights,
             chrome::make_window_transparent_cmd,
             // Apple Calendar via EventKit — the grant path the Home Calendar

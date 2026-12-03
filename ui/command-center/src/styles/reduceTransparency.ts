@@ -54,22 +54,11 @@ export function initReduceTransparencyBridge(): void {
     )
     .catch(() => { /* no event bus — the startup read above still applies */ });
 
-  // Increase Contrast start-up read (R1-M6), the same fail-soft shape as the
-  // Reduce Transparency read above.
-  // TODO(native): `increase_contrast` is not a Rust command yet — it belongs
-  // in src-tauri/src/accessibility.rs beside `reduce_transparency` (see the
-  // native-glass proposal). Until then this rejects and is ignored, and
-  // `prefers-contrast: more` is the only source.
   import('@tauri-apps/api/core')
     .then(({ invoke }) => invoke<boolean>('increase_contrast'))
     .then(v => setNativeIncreaseContrast(Boolean(v)))
-    .catch(() => { /* command absent or not in Tauri */ });
+    .catch(() => { /* browser media query remains available */ });
 
-  // Increase Contrast (A9). The web half of the same pattern, ready for the
-  // native half (an `increase_contrast` command and an
-  // `accessibility-increase-contrast` event in accessibility.rs — proposed,
-  // not in this branch). Until then no such event arrives, and
-  // `prefers-contrast: more` is the only source.
   import('@tauri-apps/api/event')
     .then(({ listen }) =>
       listen<boolean>('accessibility-increase-contrast', e => {
