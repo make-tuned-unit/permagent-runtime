@@ -30,7 +30,7 @@ The seventh-step database values were 677.366275 for the point, 678.287198 for p
 
 A repeat on the rebuilt daemon `177f9e40` again saved one seven-step forecast, reported the exact numbers, and preserved them across restart. Its short-history reply gave the correct 40-versus-180 refusal using only the listing. Gemma skipped the requested forecast call, so the strict dispatch rubric failed on the repeat. [Rebuilt candidate receipt](forecaster-gemma-repeat-20261203.json)
 
-The run used a temporary profile with the Forecaster tools explicitly allowed. It covers two synthetic series on one machine. The earlier default-discovery failures remain in the record.
+The run used a temporary profile with the Forecaster tools explicitly allowed. It covers two synthetic series on one machine. An additional Auto-discovery run on the rebuilt daemon retained all 33 stock session extensions and the default tool allowlist. Its catalog contained 175 tools. The daemon counted 36,350 prompt tokens for the initial request in a 32,768-token session and reported an oversized prompt after compaction. Chat ended with zero tool calls and zero forecast rows. The same harness reproduces this case with `--cases forecast-only --default-discovery --model gemma4:e4b-it-qat`. [Stock Auto-discovery receipt](forecaster-gemma-default-discovery-20261203.json)
 
 ```sh
 python3 recovery/production-readiness-20261202/agent-stress/forecaster-local-e2e.py \

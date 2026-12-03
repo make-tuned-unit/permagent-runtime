@@ -35,6 +35,7 @@ REQUESTED_CONTEXT = 16384
 MODEL_PROVIDER = 'ollama'
 USE_DETERMINISTIC_FIXTURE = False
 FOCUSED_REAL_CHAT = False
+DEFAULT_DISCOVERY = False
 
 
 def sha(path: Path) -> str:
@@ -156,7 +157,7 @@ def clean_env(profile: Path, ollama_host: str = OLLAMA) -> dict[str, str]:
         'GOOSE_TELEMETRY_ENABLED': 'false',
         'GIT_CONFIG_NOSYSTEM': '1',
     })
-    if FOCUSED_REAL_CHAT and MODEL == 'gemma4:e4b-it-qat':
+    if (FOCUSED_REAL_CHAT or DEFAULT_DISCOVERY) and MODEL == 'gemma4:e4b-it-qat':
         env['PERMAGENT_REASONING_EFFORT'] = 'none'
     return env
 
@@ -320,7 +321,7 @@ def one_chat(base: str, token: str, project: dict, prompt: str, profile: Path):
         # In auto-mode chat, Forecast's schemas are only sent after this
         # extension manager finds and enables their exact names.
         keep = {'forecast'} if FOCUSED_REAL_CHAT else {'forecast', 'Extension Manager'}
-        if name in keep:
+        if DEFAULT_DISCOVERY or name in keep:
             continue
         remove_status, remove_result = request(base, '/agent/remove_extension', token, 'POST',
                                                {'session_id': sid, 'name': name})
@@ -341,7 +342,7 @@ def one_chat(base: str, token: str, project: dict, prompt: str, profile: Path):
     unrelated_tools = [name for name in tool_names if not name.startswith('forecaster_')]
     tool_bytes = len(json.dumps(tools, ensure_ascii=False))
     tool_token_upper = (tool_bytes + 2) // 3
-    if tool_token_upper + 4096 + 2048 > REQUESTED_CONTEXT:
+    if not DEFAULT_DISCOVERY and tool_token_upper + 4096 + 2048 > REQUESTED_CONTEXT:
         raise RuntimeError(f'conservative tool/system headroom check failed: '
                            f'toolUpper={tool_token_upper}, outputReserve=4096, '
                            f'systemReserve=2048, context={REQUESTED_CONTEXT}')
@@ -353,6 +354,8 @@ def one_chat(base: str, token: str, project: dict, prompt: str, profile: Path):
     saved_extensions = json.loads(saved[0]).get('enabled_extensions.v0', {}).get('extensions', [])
     saved_names = [item.get('name') for item in saved_extensions]
     expected_extensions = {'forecast'} if FOCUSED_REAL_CHAT else {'forecast', 'Extension Manager'}
+    if DEFAULT_DISCOVERY:
+        expected_extensions = set(extensions_before)
     if set(saved_names) != expected_extensions:
         raise RuntimeError(f'per-session extension removal did not persist: {saved_names}')
     status, route = request(base, f'/config/chat-route/{urllib.parse.quote(sid)}', token)
@@ -384,7 +387,8 @@ def one_chat(base: str, token: str, project: dict, prompt: str, profile: Path):
         'goose_mode': session_state.get('goose_mode'),
         'session_type': session_state.get('session_type'),
         'provider_preflight': 'Before send, candidate Ollama preflight checks the assembled system+tools against this session context; if it refuses, no model inference is sent.',
-        'conservative_budget': {'context': REQUESTED_CONTEXT, 'tool_upper_estimate': tool_token_upper,
+        'conservative_budget': None if DEFAULT_DISCOVERY else {
+                                'context': REQUESTED_CONTEXT, 'tool_upper_estimate': tool_token_upper,
                                 'system_reserve': 2048, 'output_reserve': 4096,
                                 'preflight_headroom': REQUESTED_CONTEXT - tool_token_upper - 2048 - 4096},
     }
@@ -564,6 +568,7 @@ class DeterministicOllamaFixture:
 
 
 def main():
+    global DEFAULT_DISCOVERY, REQUESTED_CONTEXT
     global MODEL, MODEL_PROVIDER, USE_DETERMINISTIC_FIXTURE, FOCUSED_REAL_CHAT
     parser = argparse.ArgumentParser()
     parser.add_argument('--daemon', type=Path, required=True)
@@ -574,6 +579,8 @@ def main():
     parser.add_argument('--model', default=MODEL)
     parser.add_argument('--deterministic-fixture', action='store_true',
                         help='Use an in-process loopback Ollama protocol fixture; no model inference.')
+    parser.add_argument('--default-discovery', action='store_true',
+                        help='Keep the unmodified session extension inventory and default Chat tool allowlist.')
     parser.add_argument('--focused-real-chat', action='store_true',
                         help='In the disposable profile, allowlist only Forecaster Chat tools and remove every other extension, including Extension Manager.')
     args = parser.parse_args()
@@ -581,6 +588,11 @@ def main():
     MODEL_PROVIDER = 'ollama'
     USE_DETERMINISTIC_FIXTURE = args.deterministic_fixture
     FOCUSED_REAL_CHAT = args.focused_real_chat
+    DEFAULT_DISCOVERY = args.default_discovery
+    if DEFAULT_DISCOVERY:
+        if FOCUSED_REAL_CHAT or args.deterministic_fixture or args.cases != 'forecast-only':
+            parser.error('--default-discovery runs one positive case with the installed model and stock extensions')
+        REQUESTED_CONTEXT = 32768
     if FOCUSED_REAL_CHAT and args.deterministic_fixture:
         parser.error('--focused-real-chat requires a real local model, not --deterministic-fixture')
     if args.deterministic_fixture:
@@ -624,6 +636,8 @@ def main():
         ],
         'result': 'running',
     }
+    if DEFAULT_DISCOVERY:
+        receipt['scope'] = 'Ordinary Auto Chat with every stock session extension retained and the default tool allowlist. Isolated synthetic-only series; loopback provider.'
     proc = log = None
     owns_model_window = False
     try:
@@ -657,6 +671,8 @@ def main():
             'input_budget_before_reserved_output': REQUESTED_CONTEXT - 4096,
             'reasoning': 'Model must advertise tool support; its trained context must cover the session request. Each session exposes only five Forecaster tool definitions. Provider preflight checks the exact assembled system+tool prompt before sending to Ollama; session context is explicitly bounded to 16,384 tokens with a 4,096-token output reserve.'
         }
+        if DEFAULT_DISCOVERY:
+            receipt['context_preflight']['reasoning'] = 'All session extensions remain enabled. The catalog size includes deferred tools. The product preflight checks the actual provider prompt against the 32,768-token window.'
         proc, log, base, token, policy = start_daemon(args.launcher, profile, run,
                                                        daemon_port, model_service)
         if FOCUSED_REAL_CHAT:
@@ -830,6 +846,31 @@ def main():
             'forecast_count': persisted_rows[0],
             'latest_forecast_made_at': persisted_rows[1],
         }
+        if DEFAULT_DISCOVERY:
+            names = [call['name'] for call in receipt['forecast_chat']['tool_calls']]
+            answer = receipt['forecast_chat']['assistant_text'].lower()
+            matches = receipt['forecast_receipts']
+            default = {
+                'stock_extensions_retained': not session_surface['extensions_removed_via_product_api'],
+                'called_discovery_and_enable': {'extensionmanager__find_tools', 'extensionmanager__enable_tools'}.issubset(names),
+                'called_list_and_forecast': {'forecaster_series', 'forecaster_forecast'}.issubset(names),
+                'answer_matches_saved_result': len(matches) == 1 and matches[0]['horizon'] == 7
+                    and matches[0]['method'].lower() in answer and all(str(round(value)) in answer for value in (
+                    matches[0]['point'][-1], matches[0]['quantiles']['p10'][-1], matches[0]['quantiles']['p90'][-1])),
+                'durable_after_restart': status == 200 and receipt['after_restart']['assistant_text_matches']
+                    and persisted_rows[0] == 1,
+            }
+            default['passed'] = all(default.values())
+            receipt['default_discovery_acceptance'] = default
+            log_text = (run / 'daemon.log').read_text(errors='replace')
+            receipt['default_provider_preflight'] = {
+                'source': 'isolated daemon log',
+                'counted_prompt_tokens': [int(value) for value in re.findall(
+                    r'counted_prompt_tokens: Some\((\d+)\)', log_text)],
+                'oversize_after_compaction': 'Context limit exceeded after compaction' in log_text,
+            }
+            if not default['passed']:
+                receipt['result'] = 'completed_with_failed_acceptance'
         if FOCUSED_REAL_CHAT:
             focused = receipt['focused_chat_acceptance']
             focused['durable_after_daemon_restart'] = (
