@@ -4,6 +4,7 @@ import { TextArea, TextField } from '../../common/Field';
 import { useTheme } from '../../../styles/useTheme';
 import type { MeshLinkDiagnostics, MeshRoomController } from './meshRoom';
 import { VerifiedRoomTextSession } from './verifiedRoomText';
+import { MESH_SPLIT_LIMITS, MESH_SPLIT_MODEL, type MeshSplitRole } from '../../../services/meshSplitExecutor';
 
 function LinkLatency({ room }: { room: MeshRoomController }) {
   const { colors } = useTheme();
@@ -90,10 +91,24 @@ export function VerifiedRoomText({ room }: { room: MeshRoomController }) {
   const roomSnapshot = useSyncExternalStore(room.subscribe, room.getSnapshot, room.getSnapshot);
   const [draft, setDraft] = useState('');
   const [status, setStatus] = useState('');
+  const [splitPrompt, setSplitPrompt] = useState('');
+  const [splitAvailability, setSplitAvailability] = useState<{ available: boolean; reason: string; role?: MeshSplitRole }>({
+    available: false, reason: 'Checking the pinned local runner…',
+  });
+  const [splitActionError, setSplitActionError] = useState('');
 
   useEffect(() => { session.refresh(); setStatus(''); }, [session, roomSnapshot]);
   useEffect(() => () => session.dispose(), [session]);
   useEffect(() => { setDraft(''); }, [snapshot.roomId, snapshot.peerAgentId, snapshot.active]);
+  useEffect(() => {
+    let active = true;
+    if (!snapshot.active || typeof room.getSplitAvailability !== 'function') {
+      setSplitAvailability({ available: false, reason: 'A pinned local split runner is not connected.' });
+      return () => { active = false; };
+    }
+    void room.getSplitAvailability().then(result => { if (active) setSplitAvailability(result); });
+    return () => { active = false; };
+  }, [room, snapshot.active, roomSnapshot.trust, roomSnapshot.peerPresent, roomSnapshot.splitJob.phase]);
 
   const send = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -139,6 +154,54 @@ export function VerifiedRoomText({ room }: { room: MeshRoomController }) {
         {status}
       </p>
       <small>Messages stay in this session. Each message can use up to 2,000 bytes.</small>
+      <section aria-label="Two-device split inference" className="verified-room-split-inference">
+        {roomSnapshot.splitJob.phase === 'offered' && roomSnapshot.splitJob.jobId && <div>
+          <h4>Shared model · SmolLM2 135M</h4>
+          <p>A verified peer requests this device’s split stage. This Mac processes model activations and returns token IDs; the initiating Mac keeps its prompt.</p>
+          <Button type="button" colors={colors} size="small" variant="primary" flashSuccess={false}
+            onClick={() => { setSplitActionError(''); void room.acceptSplitJob(roomSnapshot.splitJob.jobId!).catch(error => setSplitActionError(error instanceof Error ? error.message : String(error))); }}>Accept and process prompt</Button>{' '}
+          <Button type="button" colors={colors} size="small" flashSuccess={false}
+            onClick={() => room.rejectSplitJob(roomSnapshot.splitJob.jobId!)}>Decline</Button>
+        </div>}
+        {roomSnapshot.splitJob.phase !== 'offered' && <details open={['waiting-peer', 'running', 'complete', 'cancelled', 'error'].includes(roomSnapshot.splitJob.phase)}>
+          <summary>Shared model · SmolLM2 135M</summary>
+          <p>Your Mac keeps the prompt. The other Mac receives model activations and returns token IDs.</p>
+          {!splitAvailability.available && <p role="status">Unavailable: {splitAvailability.reason}</p>}
+          {roomSnapshot.splitJob.role === 'rank0' && roomSnapshot.splitJob.phase === 'waiting-peer' && <div>
+            <p>{roomSnapshot.splitJob.message}</p>
+            <Button type="button" colors={colors} size="small" flashSuccess={false}
+              onClick={() => room.cancelSplitJob()}>Cancel request</Button>
+          </div>}
+          {roomSnapshot.splitJob.phase === 'running' && <div>
+            <p>{roomSnapshot.splitJob.message}</p>
+            <Button type="button" colors={colors} size="small" flashSuccess={false}
+              onClick={() => room.cancelSplitJob()}>Cancel split job</Button>
+          </div>}
+          {roomSnapshot.splitJob.phase === 'complete' && <div>
+            {roomSnapshot.splitJob.answer && <div aria-label="Model response" style={{ margin: '1rem 0', fontSize: '1.05em', lineHeight: 1.5 }}>
+              <strong>Model response</strong>
+              <p style={{ margin: '0.4rem 0 0' }}>{roomSnapshot.splitJob.answer}</p>
+            </div>}
+          </div>}
+          {roomSnapshot.splitJob.phase === 'error' && <p role="alert">{roomSnapshot.splitJob.message}</p>}
+          {roomSnapshot.splitJob.phase === 'cancelled' && <p role="status">{roomSnapshot.splitJob.message}</p>}
+          {splitActionError && <p role="alert">{splitActionError}</p>}
+          {splitAvailability.available && splitAvailability.role === 'rank0' && !['waiting-peer', 'running'].includes(roomSnapshot.splitJob.phase) && <form onSubmit={event => {
+            event.preventDefault(); setSplitActionError('');
+            void room.startSplitJob(splitPrompt).then(() => setSplitPrompt('')).catch(error => setSplitActionError(error instanceof Error ? error.message : String(error)));
+          }}>
+            <TextArea label="Prompt to share" value={splitPrompt} onChange={event => setSplitPrompt(event.currentTarget.value)} rows={3} maxLength={4_096} />
+            <Button type="submit" colors={colors} size="small" variant="primary" flashSuccess={false}
+              disabled={!splitPrompt.trim()}>Send to peer</Button>
+          </form>}
+          {splitAvailability.available && splitAvailability.role === 'rank1' && roomSnapshot.splitJob.phase === 'idle' && <p>This device is ready to process a peer-approved prompt as the second stage.</p>}
+          <details>
+            <summary>Model and request limits</summary>
+            <p>Optional research model, separate from usual Chat. Each Mac runs 15 consecutive layers. Maximum {MESH_SPLIT_LIMITS.maxPromptTokens} input tokens, {MESH_SPLIT_LIMITS.maxOutputTokens} output tokens, eight activation positions per message, one job per room, and a two-minute request lifetime.</p>
+            <small>Model: {MESH_SPLIT_MODEL.modelId}@{MESH_SPLIT_MODEL.revision}. Manifest SHA-256: <code style={{ overflowWrap: 'anywhere' }}>{MESH_SPLIT_MODEL.manifestSha256}</code>. BF16 activations, hidden size {MESH_SPLIT_MODEL.hiddenSize}, {MESH_SPLIT_MODEL.activationBytesPerPosition} bytes per position.</small>
+          </details>
+        </details>}
+      </section>
       <LinkLatency key={snapshot.roomId} room={room} />
     </section>
   );

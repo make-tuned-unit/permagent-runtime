@@ -9,10 +9,10 @@ import {
 
 function binding(expiresAt = 10_000): VerifiedRoomBinding {
   return {
-    local: { agentId: 'local-agent', deviceKeyId: 'local-device', groupId: 'group-a', scopes: ['presence'] },
-    peer: { agentId: 'verified-peer', deviceKeyId: 'peer-device', groupId: 'group-a', scopes: ['presence'] },
+    local: { agentId: 'local-agent', deviceKeyId: 'local-device', groupId: 'group-a', scopes: ['presence'], computeConsentExpiresAt: null },
+    peer: { agentId: 'verified-peer', deviceKeyId: 'peer-device', groupId: 'group-a', scopes: ['presence'], computeConsentExpiresAt: null },
     peerAgentId: 'verified-peer', peerDeviceKeyId: 'peer-device', groupId: 'group-a',
-    roomId: 'room-one', sessionId: 'room-one', scopes: ['presence'], expiresAt,
+    roomId: 'room-one', sessionId: 'room-one', scopes: ['presence'], expiresAt, membershipEpoch: 1,
     localDtlsFingerprint: 'AA:AA', remoteDtlsFingerprint: 'BB:BB',
     pinAssurance: 'out-of-band-confirmed',
     assurance: 'group-admin-approved device presence; local owner/issuer keys pinned; hardware not attested',

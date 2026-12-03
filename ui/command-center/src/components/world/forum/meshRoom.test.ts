@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MESH_SIGNAL_PROTOCOL, MeshRoomController, MESH_SIGNAL_TTL_MS, turnIceConfiguration } from './meshRoom';
 import {
-  createMembershipArtifacts, createOwnerRosterAttestation, exportPublicJwk, fingerprintPublicJwk, generateDeviceKeyPair,
+  createMembershipArtifacts, createOwnerRosterAttestation, deviceComputeConsentPayload, exportPublicJwk, fingerprintPublicJwk, generateDeviceKeyPair, signGroupPayload,
   VerifiedAgentGroupService, type AgentGroupClaims, type PinnedGroup,
   type VerificationChallenge,
 } from '../../../services/verifiedAgentGroup';
+import { MESH_SPLIT_LIMITS, MESH_SPLIT_MODEL, type MeshSplitActivationFrame, type MeshSplitExecutor } from '../../../services/meshSplitExecutor';
 
 const candidateSdp = 'v=0\r\na=candidate:1 1 udp 1 192.168.1.2 5000 typ host\r\n';
 const fpA = `01:${'02:'.repeat(30)}03`;
@@ -63,7 +64,7 @@ class FakePeerConnection extends EventTarget {
 }
 
 const rtc = (pc: FakePeerConnection) => new MeshRoomController(() => pc as unknown as RTCPeerConnection, () => 10_000);
-async function verifiedPair() {
+async function verifiedPair(compute = false) {
   const owner = await generateDeviceKeyPair();
   const issuer = await generateDeviceKeyPair();
   const devices = [await generateDeviceKeyPair(), await generateDeviceKeyPair()];
@@ -75,13 +76,14 @@ async function verifiedPair() {
   const deviceIds = await Promise.all(deviceJwks.map(jwk => fingerprintPublicJwk(jwk)));
   const claims: AgentGroupClaims[] = devices.map((_, index) => ({
     agentId: `fixture-agent-${index}`, ownerKeyId, issuerKeyId, deviceKeyId: deviceIds[index],
-    groupId: 'fixture-group', membershipEpoch: 1, expiresAt: Date.now() + 50_000, scopes: ['presence'],
+    groupId: 'fixture-group', membershipEpoch: 1, expiresAt: Date.now() + 50_000,
+    scopes: compute ? ['presence', 'compute'] : ['presence'],
   }));
   const artifacts = await Promise.all(claims.map(item => createMembershipArtifacts({
     claims: item, ownerPrivateKey: owner.privateKey, issuerPrivateKey: issuer.privateKey,
   })));
   const group: PinnedGroup = { groupId: 'fixture-group', membershipEpoch: 1, members: claims.map(item => ({
-    agentId: item.agentId, ownerKeyId, deviceKeyId: item.deviceKeyId, scopes: ['presence'], revoked: false,
+    agentId: item.agentId, ownerKeyId, deviceKeyId: item.deviceKeyId, scopes: [...item.scopes], revoked: false,
   })) };
   const makeService = () => new VerifiedAgentGroupService(
     new Map([[issuerKeyId, issuer.publicKey]]), new Map([[ownerKeyId, owner.publicKey]]),
@@ -97,6 +99,79 @@ async function exchangePackets(first: FakeChannel, second: FakeChannel, rounds =
     while (secondRead < second.sent.length) first.receive(second.sent[secondRead++]);
     await new Promise(resolve => setTimeout(resolve, 0));
   }
+}
+async function flushRoomMessages() { await new Promise(resolve => setTimeout(resolve, 0)); }
+function computeAuthorization(fixture: Awaited<ReturnType<typeof verifiedPair>>, index: number) {
+  const claims = fixture.claims[index];
+  let consentExpiresAt: number | null = null;
+  let localEligible = true;
+  let peerEligible = true;
+  return {
+    computeConsentProvider: async (challenge: VerificationChallenge) => {
+      const expiresAt = Math.min(Date.now() + 30_000, claims.expiresAt, challenge.expiresAt);
+      consentExpiresAt = expiresAt;
+      return {
+        challengeId: challenge.challengeId, membershipEpoch: claims.membershipEpoch, expiresAt,
+        signature: await signGroupPayload(fixture.devices[index].privateKey,
+          deviceComputeConsentPayload(claims, challenge, expiresAt)),
+      };
+    },
+    currentComputeAuthorizationProvider: async () => ({
+      groupId: claims.groupId, membershipEpoch: claims.membershipEpoch,
+      localDeviceKeyId: claims.deviceKeyId, localComputeEligible: localEligible,
+      peerDeviceKeyId: fixture.claims[1 - index].deviceKeyId, peerComputeEligible: peerEligible,
+      localComputeConsentExpiresAt: consentExpiresAt,
+    }),
+    withdraw: () => { localEligible = false; consentExpiresAt = null; },
+  };
+}
+function splitExecutor(role: 'rank0' | 'rank1', impl: Partial<MeshSplitExecutor> = {}): MeshSplitExecutor {
+  const description = {
+    model: { modelId: MESH_SPLIT_MODEL.modelId, revision: MESH_SPLIT_MODEL.revision, manifestSha256: MESH_SPLIT_MODEL.manifestSha256 },
+    role, capacity: { ...MESH_SPLIT_LIMITS },
+  };
+  return {
+    describe: async () => description,
+    runRank0: async () => ({ answer: '', generatedTokens: 0 }),
+    runRank1: async () => ({ generatedTokens: 0 }),
+    cancel: () => undefined,
+    ...impl,
+  };
+}
+function activation(sequence: number, phase: 'prefill' | 'decode', positionStart: number, finalPrefill = phase === 'prefill'): MeshSplitActivationFrame {
+  return {
+    sequence, phase, positionStart, positionCount: 1,
+    finalPrefill, returnToken: phase === 'decode' || finalPrefill,
+    dtype: 'bfloat16', hiddenSize: 576, bytes: new Uint8Array(1_152),
+  };
+}
+async function setupComputeRoomPair() {
+  const fixture = await verifiedPair(true);
+  const hostPc = new FakePeerConnection(sdpFor(fpA));
+  const guestPc = new FakePeerConnection(sdpFor(fpB), true);
+  const host = rtc(hostPc); const guest = rtc(guestPc);
+  const ownerRosterProvider = async (challenge: VerificationChallenge) => ({
+    service: fixture.makeService(), invitation: fixture.artifacts[0].invitation, grant: fixture.artifacts[0].grant,
+    attestation: await createOwnerRosterAttestation(fixture.owner.privateKey, challenge, fixture.group),
+  });
+  const hostCompute = computeAuthorization(fixture, 0);
+  const guestCompute = computeAuthorization(fixture, 1);
+  host.configureVerifiedIdentity({
+    service: fixture.makeService(), groupId: 'fixture-group', invitation: fixture.artifacts[0].invitation,
+    grant: fixture.artifacts[0].grant, devicePrivateKey: fixture.devices[0].privateKey,
+    peerDeviceKeyId: fixture.deviceIds[1], pinAssurance: 'founder-created', ownerRosterProvider,
+    ...hostCompute,
+  });
+  guest.configureVerifiedIdentity({
+    service: fixture.makeService(), groupId: 'fixture-group', invitation: fixture.artifacts[1].invitation,
+    grant: fixture.artifacts[1].grant, devicePrivateKey: fixture.devices[1].privateKey,
+    peerDeviceKeyId: fixture.deviceIds[0], pinAssurance: 'out-of-band-confirmed',
+    ...guestCompute,
+  });
+  const offer = await host.host(); const answer = await guest.join(offer); await host.acceptAnswer(answer); hostPc.channel.open();
+  await exchangePackets(hostPc.channel, guestPc.channel);
+  hostPc.channel.sent.length = 0; guestPc.channel.sent.length = 0;
+  return { fixture, host, guest, hostPc, guestPc, hostCompute, guestCompute };
 }
 const signal = (roomId: string, type: 'offer' | 'answer', expiresAt = 10_000 + MESH_SIGNAL_TTL_MS) => JSON.stringify({
   protocol: MESH_SIGNAL_PROTOCOL, version: 1, roomId, createdAt: 10_000,
@@ -204,6 +279,7 @@ describe('MeshRoomController', () => {
     await Promise.resolve();
     pc.channel.open();
     pc.channel.receive(JSON.stringify({ v: 1, type: 'hello', roomId: offer.roomId }));
+    await flushRoomMessages();
     expect(room.getSnapshot().phase).toBe('connected');
     resolveRemote();
     await applying;
@@ -254,6 +330,7 @@ describe('MeshRoomController', () => {
     expect(JSON.parse(pc.channel.sent[0])).toMatchObject({ type: 'hello', v: 1 });
     const roomId = room.getSnapshot().roomId;
     pc.channel.receive(JSON.stringify({ v: 1, type: 'hello', roomId }));
+    await flushRoomMessages();
     expect(room.getSnapshot()).toMatchObject({ phase: 'connected', peerPresent: true });
     pc.channel.close();
     expect(room.getSnapshot()).toMatchObject({ phase: 'disconnected', peerPresent: false });
@@ -264,6 +341,7 @@ describe('MeshRoomController', () => {
     const pcs = [pc, next]; const room = new MeshRoomController(() => pcs.shift() as unknown as RTCPeerConnection, () => 10_000);
     await room.host(); pc.channel.open();
     pc.channel.receive(JSON.stringify({ v: 1, type: 'hello', roomId: room.getSnapshot().roomId }));
+    await flushRoomMessages();
     expect(room.getSnapshot().peerPresent).toBe(true);
     pc.disconnect();
     expect(room.getSnapshot()).toMatchObject({ phase: 'disconnected', peerPresent: false, signal: '' });
@@ -282,6 +360,7 @@ describe('MeshRoomController', () => {
     const pc = new FakePeerConnection(); const room = rtc(pc);
     await room.host(); pc.channel.open();
     pc.channel.receive(JSON.stringify({ v: 1, type: 'hello', roomId: room.getSnapshot().roomId }));
+    await flushRoomMessages();
     pc.channel.error();
     expect(room.getSnapshot()).toMatchObject({ phase: 'disconnected', peerPresent: false });
     expect(room.getSnapshot().message).toMatch(/^Connection ended/);
@@ -296,6 +375,7 @@ describe('MeshRoomController', () => {
     expect(hostOffer.roomId).not.toBe(otherOffer.roomId);
     otherPc.channel.open();
     otherPc.channel.receive(JSON.stringify({ v: 1, type: 'hello', roomId: otherOffer.roomId }));
+    await flushRoomMessages();
     expect(otherRoom.getSnapshot().peerPresent).toBe(true);
     hostRoom.leave();
     expect(hostRoom.getSnapshot().phase).toBe('idle');
@@ -316,16 +396,19 @@ describe('MeshRoomController', () => {
     // Exchange only the bounded hello/location protocol on the fake channels.
     for (const packet of guestPc.channel.sent) hostPc.channel.receive(packet);
     for (const packet of hostPc.channel.sent) guestPc.channel.receive(packet);
+    await flushRoomMessages();
     expect(host.getSnapshot()).toMatchObject({ peerPresent: true, location: 'agora', peerLocation: 'agora', signal: '' });
     expect(guest.getSnapshot()).toMatchObject({ peerPresent: true, location: 'agora', peerLocation: 'agora', signal: '' });
 
     host.setLocation('forum');
     guestPc.channel.receive(hostPc.channel.sent[hostPc.channel.sent.length - 1]);
+    await flushRoomMessages();
     expect(host.getSnapshot()).toMatchObject({ location: 'forum', peerLocation: 'agora' });
     expect(guest.getSnapshot()).toMatchObject({ location: 'agora', peerLocation: 'forum' });
 
     guest.setLocation('forum');
     hostPc.channel.receive(guestPc.channel.sent[guestPc.channel.sent.length - 1]);
+    await flushRoomMessages();
     expect(host.getSnapshot()).toMatchObject({ location: 'forum', peerLocation: 'forum' });
     expect(guest.getSnapshot()).toMatchObject({ location: 'forum', peerLocation: 'forum' });
 
@@ -361,6 +444,7 @@ describe('MeshRoomController', () => {
     await host.acceptAnswer(answer);
     hostPc.channel.open();
     await exchangePackets(hostPc.channel, guestPc.channel);
+    hostPc.channel.sent.length = 0; guestPc.channel.sent.length = 0;
     expect(host.getSnapshot()).toMatchObject({ trust: 'verified', peerAgent: 'fixture-agent-1', peerScopes: ['presence'] });
     expect(guest.getSnapshot()).toMatchObject({ trust: 'verified', peerAgent: 'fixture-agent-0', peerScopes: ['presence'] });
     expect(ownerRosterProvider).toHaveBeenCalledTimes(1);
@@ -401,11 +485,171 @@ describe('MeshRoomController', () => {
     guest.subscribeVerifiedText(message => received.push(`${message.senderAgentId}:${message.body}`));
     host.publishVerifiedText('hello over verified room');
     guestPc.channel.receive(hostPc.channel.sent[hostPc.channel.sent.length - 1]);
+    await flushRoomMessages();
     expect(received).toEqual(['fixture-agent-0:hello over verified room']);
 
     host.leave(); guest.leave();
     expect(host.getSnapshot()).toMatchObject({ phase: 'idle', trust: 'guest', peerAgent: null, peerScopes: [] });
     expect(host.getVerifiedPeerBinding()).toBeNull();
+  });
+
+  it('keeps split inference unavailable without an app runner and sends no prompt or completion', async () => {
+    const { host, guest, hostPc } = await setupComputeRoomPair();
+    expect(host.getVerifiedComputeBinding()).not.toBeNull();
+    expect(guest.getVerifiedComputeBinding()).not.toBeNull();
+    expect(await host.getSplitAvailability()).toMatchObject({ available: false, reason: expect.stringContaining('No local split runner') });
+    await expect(host.startSplitJob('user-selected test prompt')).rejects.toThrow(/No local split runner/);
+    expect(hostPc.channel.sent.some(packet => packet.includes('split-offer'))).toBe(false);
+    expect(host.getSnapshot().splitJob.phase).not.toBe('complete');
+    host.leave(); guest.leave();
+  });
+
+  it('runs one bounded, user-accepted two-rank exchange through the pinned executor seam', async () => {
+    const { host, guest, hostPc, guestPc } = await setupComputeRoomPair();
+    const rank0 = splitExecutor('rank0', {
+      runRank0: async ({ job, prompt, transport, signal }) => {
+        expect(prompt).toBe('Summarize the public test input.');
+        expect(job).toMatchObject({ layerStart: 0, layerEndExclusive: 15, maxPromptTokens: 512, maxOutputTokens: 64 });
+        await transport.sendActivation(activation(0, 'prefill', 0, false));
+        await transport.sendActivation(activation(1, 'prefill', 1, false));
+        await transport.sendActivation(activation(2, 'prefill', 2, false));
+        await transport.sendActivation(activation(3, 'prefill', 3, true));
+        const first = await transport.receiveToken(signal);
+        expect(first).toEqual({ sequence: 3, tokenId: 42 });
+        await transport.sendActivation(activation(4, 'decode', 4));
+        const second = await transport.receiveToken(signal);
+        expect(second).toEqual({ sequence: 4, tokenId: 7 });
+        return { answer: 'fixture tokens 42 7', generatedTokens: 2 };
+      },
+    });
+    const rank1 = splitExecutor('rank1', {
+      runRank1: async ({ job, transport, signal }) => {
+        expect(job).toMatchObject({ layerStart: 15, layerEndExclusive: 30 });
+        const prefillChunk = await transport.receiveActivation(signal);
+        expect(prefillChunk).toMatchObject({ phase: 'prefill', finalPrefill: false, returnToken: false });
+        expect(await transport.receiveActivation(signal)).toMatchObject({ sequence: 1, finalPrefill: false, returnToken: false });
+        expect(await transport.receiveActivation(signal)).toMatchObject({ sequence: 2, finalPrefill: false, returnToken: false });
+        const finalPrefill = await transport.receiveActivation(signal);
+        expect(finalPrefill).toMatchObject({ sequence: 3, phase: 'prefill', finalPrefill: true, returnToken: true, bytes: expect.any(Uint8Array) });
+        await transport.sendToken({ sequence: 3, tokenId: 42 });
+        const decode = await transport.receiveActivation(signal);
+        expect(decode).toMatchObject({ sequence: 4, phase: 'decode', positionStart: 4, returnToken: true });
+        await transport.sendToken({ sequence: 4, tokenId: 7 });
+        expect(await transport.receiveActivation(signal)).toBeNull();
+        return { generatedTokens: 2 };
+      },
+    });
+    host.configureSplitExecutor(rank0); guest.configureSplitExecutor(rank1);
+    await host.startSplitJob('Summarize the public test input.');
+    await exchangePackets(hostPc.channel, guestPc.channel);
+    hostPc.channel.sent.length = 0; guestPc.channel.sent.length = 0;
+    expect(guest.getSnapshot().splitJob.phase).toBe('offered');
+    const offerId = guest.getSnapshot().splitJob.jobId!;
+    await guest.acceptSplitJob(offerId);
+    await exchangePackets(hostPc.channel, guestPc.channel, 60);
+    expect(host.getSnapshot().splitJob).toMatchObject({ phase: 'complete', role: 'rank0', answer: 'fixture tokens 42 7' });
+    expect(guest.getSnapshot().splitJob.phase).toBe('complete');
+    expect(guest.getSnapshot().splitJob.message).toContain('released its request cache');
+    expect(host.getSnapshot().splitJob.message).toContain('completed on the two pinned stages');
+    host.leave(); guest.leave();
+  });
+
+  it('stops both local stages when either device disconnects during an accepted job', async () => {
+    const { host, guest, hostPc, guestPc } = await setupComputeRoomPair();
+    const cancelled = vi.fn();
+    const rank0 = splitExecutor('rank0', {
+      runRank0: async ({ prompt, transport, signal }) => {
+        expect(prompt).toBe('cancel me');
+        await transport.sendActivation(activation(0, 'prefill', 0));
+        await transport.receiveToken(signal);
+        return { answer: 'must not be published', generatedTokens: 1 };
+      }, cancel: cancelled,
+    });
+    const rank1 = splitExecutor('rank1', {
+      runRank1: async ({ transport, signal }) => {
+        await transport.receiveActivation(signal);
+        return { generatedTokens: 0 };
+      }, cancel: cancelled,
+    });
+    host.configureSplitExecutor(rank0); guest.configureSplitExecutor(rank1);
+    await host.startSplitJob('cancel me');
+    await exchangePackets(hostPc.channel, guestPc.channel);
+    hostPc.channel.sent.length = 0; guestPc.channel.sent.length = 0;
+    await guest.acceptSplitJob(guest.getSnapshot().splitJob.jobId!);
+    await exchangePackets(hostPc.channel, guestPc.channel, 20);
+    guest.leave();
+    host.leave();
+    expect(cancelled).toHaveBeenCalledTimes(2);
+    expect(host.getSnapshot().splitJob.answer).toBeNull();
+    expect(host.getSnapshot().splitJob.phase).not.toBe('complete');
+    expect(guest.getSnapshot().phase).toBe('idle');
+  });
+
+  it('rechecks durable consent after acceptance and sends no activation after a second-tab withdrawal', async () => {
+    const { host, guest, hostPc, guestPc, hostCompute } = await setupComputeRoomPair();
+    const rank0 = splitExecutor('rank0', {
+      runRank0: async ({ transport, signal }) => {
+        await transport.sendActivation(activation(0, 'prefill', 0));
+        await transport.receiveToken(signal);
+        return { answer: 'must not be published', generatedTokens: 1 };
+      },
+    });
+    const rank1 = splitExecutor('rank1', { runRank1: async ({ transport, signal }) => {
+      await transport.receiveActivation(signal); return { generatedTokens: 0 };
+    } });
+    host.configureSplitExecutor(rank0); guest.configureSplitExecutor(rank1);
+    await host.startSplitJob('withdrawing in another tab');
+    await exchangePackets(hostPc.channel, guestPc.channel);
+    hostPc.channel.sent.length = 0; guestPc.channel.sent.length = 0;
+    await guest.acceptSplitJob(guest.getSnapshot().splitJob.jobId!);
+    hostCompute.withdraw();
+    await exchangePackets(hostPc.channel, guestPc.channel, 30);
+    expect(hostPc.channel.sent.some(packet => packet.includes('split-activation'))).toBe(false);
+    expect(host.getSnapshot().splitJob.phase).not.toBe('complete');
+    expect(host.getSnapshot().splitJob.answer).toBeNull();
+    expect(host.getSnapshot().splitJob.message).toContain('changed in another tab');
+    expect(guest.getSnapshot().splitJob.phase).not.toBe('complete');
+    host.leave(); guest.leave();
+  });
+
+  it('fails and cancels an active job orderly when a malformed activation frame arrives', async () => {
+    const { host, guest, hostPc, guestPc } = await setupComputeRoomPair();
+    const rank0 = splitExecutor('rank0', { runRank0: async ({ signal }) => new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+    }) });
+    const cancel = vi.fn();
+    const rank1 = splitExecutor('rank1', {
+      runRank1: async ({ transport, signal }) => {
+        await transport.receiveActivation(signal);
+        return { generatedTokens: 0 };
+      }, cancel,
+    });
+    host.configureSplitExecutor(rank0); guest.configureSplitExecutor(rank1);
+    await host.startSplitJob('malformed frame fixture');
+    await exchangePackets(hostPc.channel, guestPc.channel);
+    hostPc.channel.sent.length = 0; guestPc.channel.sent.length = 0;
+    const jobId = guest.getSnapshot().splitJob.jobId!;
+    await guest.acceptSplitJob(jobId);
+    await exchangePackets(hostPc.channel, guestPc.channel, 20);
+    hostPc.channel.sent.length = 0; guestPc.channel.sent.length = 0;
+    const binding = host.getVerifiedComputeBinding()!;
+    hostPc.channel.sent.push(JSON.stringify({
+      v: 1, type: 'split-activation', roomId: binding.roomId, sessionId: binding.sessionId, jobId,
+      binding: {
+        groupId: binding.groupId, membershipEpoch: binding.membershipEpoch,
+        initiatorDeviceKeyId: binding.local.deviceKeyId, responderDeviceKeyId: binding.peer.deviceKeyId,
+        initiatorDtlsFingerprint: binding.localDtlsFingerprint, responderDtlsFingerprint: binding.remoteDtlsFingerprint,
+      },
+      frame: { sequence: 0, phase: 'prefill', positionStart: 0, positionCount: 9, finalPrefill: true,
+        returnToken: true, dtype: 'bfloat16', hiddenSize: 576 },
+      payload: 'AA==',
+    }));
+    await exchangePackets(hostPc.channel, guestPc.channel, 20);
+    expect(guest.getSnapshot().splitJob.phase).toBe('error');
+    expect(guest.getSnapshot().splitJob.message).toContain('malformed');
+    expect(cancel).toHaveBeenCalled();
+    expect(host.getSnapshot().splitJob.phase).toBe('error');
+    host.leave(); guest.leave();
   });
 
   it('fails closed when two stale non-owner profiles reconnect without a live owner attestation', async () => {
@@ -491,6 +735,7 @@ describe('MeshRoomController', () => {
     const pc = new FakePeerConnection(); const room = rtc(pc);
     await room.host(); pc.channel.open();
     pc.channel.receive(JSON.stringify({ v: 1, type: 'hello', roomId: room.getSnapshot().roomId, url: 'https://example.test' }));
+    await flushRoomMessages();
     expect(pc.channel.closed).toBe(true);
     expect(room.getSnapshot().peerPresent).toBe(false);
     room.leave();
@@ -502,6 +747,7 @@ describe('MeshRoomController', () => {
     const roomId = room.getSnapshot().roomId;
     pc.channel.receive(JSON.stringify({ v: 1, type: 'hello', roomId }));
     pc.channel.receive(JSON.stringify({ v: 1, type: 'location', location: 'home' }));
+    await flushRoomMessages();
     expect(pc.channel.closed).toBe(true);
     expect(room.getSnapshot()).toMatchObject({ phase: 'disconnected', peerPresent: false, peerLocation: null });
   });

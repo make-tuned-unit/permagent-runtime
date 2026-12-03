@@ -33,7 +33,7 @@ it('closes the session as soon as the host hides the Agora controls', () => {
 
 it('uses Disconnect for the session action and explains that forum return is separate', () => {
   vi.spyOn(room, 'getSnapshot').mockReturnValue({
-    phase: 'connected', peerPresent: true, roomId: 'room', location: 'agora', peerLocation: 'agora', signal: '', message: 'Friend is present in this Agora.', trust: 'guest', peerAgent: null, peerScopes: [], icePath: 'unknown',
+    phase: 'connected', peerPresent: true, roomId: 'room', location: 'agora', peerLocation: 'agora', signal: '', message: 'Friend is present in this Agora.', trust: 'guest', peerAgent: null, peerScopes: [], icePath: 'unknown', splitJob: { phase: 'unavailable', jobId: null, role: null, peerAgentId: null, answer: null, message: '' },
   });
   const view = mount(true);
   expect(view.textContent).toContain('Choose where to meet');
@@ -42,7 +42,7 @@ it('uses Disconnect for the session action and explains that forum return is sep
 
 it.each(['disconnected', 'error'] as const)('offers Start again after terminal %s and returns to Agora without reconnecting', phase => {
   vi.spyOn(room, 'getSnapshot').mockReturnValue({
-    phase, peerPresent: false, roomId: '', location: 'forum', peerLocation: null, signal: '', message: phase === 'error' ? 'Could not connect.' : 'Connection ended.', trust: 'guest', peerAgent: null, peerScopes: [], icePath: 'unknown',
+    phase, peerPresent: false, roomId: '', location: 'forum', peerLocation: null, signal: '', message: phase === 'error' ? 'Could not connect.' : 'Connection ended.', trust: 'guest', peerAgent: null, peerScopes: [], icePath: 'unknown', splitJob: { phase: 'unavailable', jobId: null, role: null, peerAgentId: null, answer: null, message: '' },
   });
   const leave = vi.spyOn(room, 'leave').mockImplementation(() => {});
   const onReturnToAgora = vi.fn();
@@ -118,7 +118,7 @@ it('keeps optional TURN credentials masked and applies them only in the local ro
 
 it('shows an explicit local Join action for a friend in the Forum', () => {
   vi.spyOn(room, 'getSnapshot').mockReturnValue({
-    phase: 'connected', peerPresent: true, roomId: 'room', location: 'agora', peerLocation: 'forum', signal: '', message: 'Friend is in the Forum.', trust: 'guest', peerAgent: null, peerScopes: [], icePath: 'unknown',
+    phase: 'connected', peerPresent: true, roomId: 'room', location: 'agora', peerLocation: 'forum', signal: '', message: 'Friend is in the Forum.', trust: 'guest', peerAgent: null, peerScopes: [], icePath: 'unknown', splitJob: { phase: 'unavailable', jobId: null, role: null, peerAgentId: null, answer: null, message: '' },
   });
   const setLocation = vi.spyOn(room, 'setLocation');
   const onEnterForum = vi.fn();

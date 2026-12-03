@@ -16,12 +16,20 @@ import {
   type OwnerRosterAttestation,
   type DeviceComputeConsentProof,
 } from '../../../services/verifiedAgentGroup';
+import {
+  MESH_SPLIT_LIMITS, MESH_SPLIT_MODEL, isPinnedMeshSplitExecutor,
+  type MeshSplitActivationFrame, type MeshSplitEndReason, type MeshSplitExecutionResult,
+  type MeshSplitExecutor, type MeshSplitJob, type MeshSplitRole, type MeshSplitTokenFrame,
+  type MeshSplitTransport,
+} from '../../../services/meshSplitExecutor';
 
 export const MESH_SIGNAL_PROTOCOL = 'permagent-mesh-presence';
 export const MESH_SIGNAL_TTL_MS = 5 * 60_000;
 export const MESH_SIGNAL_MAX_CHARS = 64_000;
 const MESH_CHANNEL = 'permagent-mesh-presence-v1';
 const MAX_CANDIDATES = 64;
+const MAX_QUEUED_ROOM_MESSAGES = 132; // 64 prefill chunks + 64 decode activations/tokens + bounded control packets.
+const MAX_ROOM_BUFFERED_BYTES = 1_000_000;
 const HELLO = (roomId: string) => JSON.stringify({ v: 1, type: 'hello', roomId });
 const LOCATION = (location: MeshRoomLocation) => JSON.stringify({ v: 1, type: 'location', location });
 
@@ -48,6 +56,16 @@ export interface MeshRoomSnapshot {
   peerAgent: string | null;
   peerScopes: string[];
   icePath: MeshIcePath;
+  splitJob: MeshSplitJobSnapshot;
+}
+export type MeshSplitJobPhase = 'unavailable' | 'idle' | 'checking' | 'offered' | 'waiting-peer' | 'running' | 'complete' | 'cancelled' | 'error';
+export interface MeshSplitJobSnapshot {
+  phase: MeshSplitJobPhase;
+  jobId: string | null;
+  role: MeshSplitRole | null;
+  peerAgentId: string | null;
+  answer: string | null;
+  message: string;
 }
 type SignalDescription = { type: 'offer' | 'answer'; sdp: string };
 type MeshSignal = {
@@ -59,7 +77,8 @@ type MeshSignal = {
   description: SignalDescription;
 };
 
-const IDLE: MeshRoomSnapshot = { phase: 'idle', peerPresent: false, roomId: null, location: 'agora', peerLocation: null, signal: '', message: '', trust: 'guest', peerAgent: null, peerScopes: [], icePath: 'unknown' };
+const IDLE_SPLIT: MeshSplitJobSnapshot = { phase: 'unavailable', jobId: null, role: null, peerAgentId: null, answer: null, message: 'A pinned local split runner is not connected.' };
+const IDLE: MeshRoomSnapshot = { phase: 'idle', peerPresent: false, roomId: null, location: 'agora', peerLocation: null, signal: '', message: '', trust: 'guest', peerAgent: null, peerScopes: [], icePath: 'unknown', splitJob: IDLE_SPLIT };
 
 export interface MeshTurnInput {
   url: string;
@@ -117,11 +136,23 @@ export interface MeshVerifiedIdentity {
     attestation: OwnerRosterAttestation;
   }>;
   computeConsentProvider?: (challenge: VerificationChallenge) => Promise<DeviceComputeConsentProof | undefined>;
+  /** Reads the current durable local roster and opt-in (not a tab-local cache). */
+  currentComputeAuthorizationProvider?: () => Promise<LocalMeshComputeAuthorization | null>;
+}
+
+export interface LocalMeshComputeAuthorization {
+  groupId: string;
+  membershipEpoch: number;
+  localDeviceKeyId: string;
+  localComputeEligible: boolean;
+  peerDeviceKeyId: string;
+  peerComputeEligible: boolean;
+  localComputeConsentExpiresAt: number | null;
 }
 
 export interface VerifiedRoomBinding {
-  local: { agentId: string; deviceKeyId: string; groupId: string; scopes: readonly string[] };
-  peer: { agentId: string; deviceKeyId: string; groupId: string; scopes: readonly string[] };
+  local: { agentId: string; deviceKeyId: string; groupId: string; scopes: readonly string[]; computeConsentExpiresAt: number | null };
+  peer: { agentId: string; deviceKeyId: string; groupId: string; scopes: readonly string[]; computeConsentExpiresAt: number | null };
   pinAssurance: 'founder-created' | 'out-of-band-confirmed';
   peerAgentId: string;
   peerDeviceKeyId: string;
@@ -132,7 +163,77 @@ export interface VerifiedRoomBinding {
   expiresAt: number;
   localDtlsFingerprint: string;
   remoteDtlsFingerprint: string;
+  membershipEpoch: number;
   assurance: 'group-admin-approved device presence; local owner/issuer keys pinned; hardware not attested';
+}
+
+interface ActiveMeshSplitJob {
+  job: MeshSplitJob;
+  role: MeshSplitRole;
+  executor: MeshSplitExecutor;
+  bindingKey: string;
+  controller: AbortController;
+  prompt?: string;
+  transport: MeshSplitTransport;
+  nextSendSequence: number;
+  nextReceiveSequence: number;
+  nextTokenCount: number;
+  pendingTokenSequence: number | null;
+  nextActivationPosition: number;
+  sawFinalPrefill: boolean;
+  inbox: Array<{ type: 'activation'; frame: MeshSplitActivationFrame } | { type: 'token'; frame: MeshSplitTokenFrame } | { type: 'end'; reason: MeshSplitEndReason }>;
+  inboxWaiters: Array<(item: ActiveMeshSplitJob['inbox'][number]) => void>;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
+interface SplitBindingTag {
+  groupId: string;
+  membershipEpoch: number;
+  initiatorDeviceKeyId: string;
+  responderDeviceKeyId: string;
+  initiatorDtlsFingerprint: string;
+  responderDtlsFingerprint: string;
+}
+
+function stableBindingKey(binding: VerifiedRoomBinding): string {
+  return [binding.groupId, binding.roomId, binding.sessionId, binding.membershipEpoch,
+    ...[binding.local.deviceKeyId, binding.peer.deviceKeyId].sort(),
+    ...[binding.localDtlsFingerprint, binding.remoteDtlsFingerprint].sort()].join('\u0000');
+}
+
+function splitBindingTag(binding: VerifiedRoomBinding, initiator: boolean): SplitBindingTag {
+  return {
+    groupId: binding.groupId, membershipEpoch: binding.membershipEpoch,
+    initiatorDeviceKeyId: initiator ? binding.local.deviceKeyId : binding.peer.deviceKeyId,
+    responderDeviceKeyId: initiator ? binding.peer.deviceKeyId : binding.local.deviceKeyId,
+    initiatorDtlsFingerprint: initiator ? binding.localDtlsFingerprint : binding.remoteDtlsFingerprint,
+    responderDtlsFingerprint: initiator ? binding.remoteDtlsFingerprint : binding.localDtlsFingerprint,
+  };
+}
+
+function bindingTagMatches(binding: VerifiedRoomBinding, tag: unknown, localIsInitiator = false): tag is SplitBindingTag {
+  if (!tag || typeof tag !== 'object') return false;
+  const received = tag as SplitBindingTag;
+  const expected = splitBindingTag(binding, localIsInitiator);
+  return received.groupId === expected.groupId && received.membershipEpoch === expected.membershipEpoch
+    && received.initiatorDeviceKeyId === expected.initiatorDeviceKeyId
+    && received.responderDeviceKeyId === expected.responderDeviceKeyId
+    && received.initiatorDtlsFingerprint === expected.initiatorDtlsFingerprint
+    && received.responderDtlsFingerprint === expected.responderDtlsFingerprint;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  for (let index = 0; index < bytes.length; index += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(index, Math.min(bytes.length, index + 0x8000)));
+  }
+  return btoa(binary);
+}
+
+function base64ToBytes(value: string): Uint8Array {
+  if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value)) throw new Error('Invalid activation encoding.');
+  const binary = atob(value);
+  return Uint8Array.from(binary, character => character.charCodeAt(0));
 }
 
 export interface VerifiedRoomText {
@@ -262,8 +363,12 @@ export class MeshRoomController {
   private verifiedIdentity: MeshVerifiedIdentity | null = null;
   private issuedChallenges = new Map<string, VerificationChallenge>();
   private verifiedPresence: VerifiedAgentPresence | null = null;
+  private localComputeConsentExpiresAt: number | null = null;
   private textListeners = new Set<(message: VerifiedRoomText) => void>();
   private turnConfiguration: RTCConfiguration | null = null;
+  private splitExecutor: MeshSplitExecutor | null = null;
+  private activeSplitJob: ActiveMeshSplitJob | null = null;
+  private usedSplitJobIds = new Set<string>();
 
   constructor(
     private readonly makePeerConnection: (configuration: RTCConfiguration) => RTCPeerConnection = configuration => new RTCPeerConnection(configuration),
@@ -300,7 +405,20 @@ export class MeshRoomController {
     this.verifiedIdentity = identity;
     this.issuedChallenges.clear();
     this.verifiedPresence = null;
+    this.localComputeConsentExpiresAt = null;
+    this.cancelSplitJob('rejected', 'Verified device identity changed; split work was stopped.');
     this.publish({ ...this.snapshot, trust: 'guest', peerAgent: null, peerScopes: [], message: '' });
+  }
+
+  /** Attach the application-owned local runner. Null keeps split jobs unavailable. */
+  configureSplitExecutor(executor: MeshSplitExecutor | null): void {
+    if (executor !== this.splitExecutor) this.cancelSplitJob('cancelled', 'The local split runner changed; the job was stopped.');
+    this.splitExecutor = executor;
+    if (!executor && !this.activeSplitJob) {
+      this.publish({ ...this.snapshot, splitJob: { ...IDLE_SPLIT, message: 'A pinned local split runner is not connected.' } });
+    } else if (executor && !this.activeSplitJob) {
+      this.publish({ ...this.snapshot, splitJob: { ...IDLE_SPLIT, phase: 'idle', message: 'Local runner is available. A verified compute session is required.' } });
+    }
   }
 
   /** Returns a current process-local authorization binding, never a persisted badge. */
@@ -322,18 +440,154 @@ export class MeshRoomController {
         local: {
           agentId: identity.invitation.agentId, deviceKeyId: identity.invitation.deviceKeyId,
           groupId: identity.invitation.groupId, scopes: [...identity.invitation.scopes],
+          computeConsentExpiresAt: this.localComputeConsentExpiresAt,
         },
         peer: {
           agentId: presence.agentId, deviceKeyId: presence.deviceKeyId,
           groupId: presence.groupId, scopes: [...presence.scopes],
+          computeConsentExpiresAt: presence.computeConsentExpiresAt,
         },
         pinAssurance: identity.pinAssurance,
         peerAgentId: presence.agentId, peerDeviceKeyId: presence.deviceKeyId, groupId: presence.groupId,
         roomId, sessionId: roomId, scopes: [...presence.scopes], expiresAt: presence.expiresAt,
+        membershipEpoch: presence.membershipEpoch,
         ...fingerprints,
         assurance: 'group-admin-approved device presence; local owner/issuer keys pinned; hardware not attested',
       };
     } catch { return null; }
+  }
+
+  /** A current bilateral compute grant plus signed local opt-in, not presence alone. */
+  getVerifiedComputeBinding(): VerifiedRoomBinding | null {
+    const binding = this.getVerifiedPeerBinding();
+    const identity = this.verifiedIdentity;
+    const presence = this.verifiedPresence;
+    const now = this.now();
+    if (!binding || !identity || !presence || !Number.isFinite(now)
+      || !identity.currentComputeAuthorizationProvider
+      || identity.invitation.membershipEpoch !== presence.membershipEpoch
+      || !binding.local.scopes.includes('compute') || !binding.peer.scopes.includes('compute')
+      || binding.local.computeConsentExpiresAt === null || binding.local.computeConsentExpiresAt <= now
+      || binding.peer.computeConsentExpiresAt === null || binding.peer.computeConsentExpiresAt <= now
+      || !identity.service.isComputeAuthorized(presence, {
+        audience: VERIFIED_AUDIENCE, groupId: identity.groupId, roomId: binding.roomId,
+        sessionId: binding.sessionId, localDtlsFingerprint: binding.localDtlsFingerprint,
+        remoteDtlsFingerprint: binding.remoteDtlsFingerprint, now,
+      })) return null;
+    return {
+      ...binding,
+      expiresAt: Math.min(binding.expiresAt, identity.invitation.expiresAt,
+        binding.local.computeConsentExpiresAt, binding.peer.computeConsentExpiresAt),
+    };
+  }
+
+  /** Report runner and bilateral authorization state without sending any data. */
+  async getSplitAvailability(): Promise<{ available: boolean; reason: string; role?: MeshSplitRole }> {
+    const binding = this.getVerifiedComputeBinding();
+    if (!binding) return { available: false, reason: 'Both enrolled devices need current owner compute eligibility and signed local opt-in.' };
+    try { await this.assertLocalComputeAuthorization(binding); }
+    catch (error) { return { available: false, reason: actionableError(error) }; }
+    const executor = this.splitExecutor;
+    if (!executor) return { available: false, reason: 'No local split runner is connected on this device.' };
+    try {
+      const description = await executor.describe();
+      if (!description || !isPinnedMeshSplitExecutor(description, description.role)) {
+        return { available: false, reason: `The local runner does not report a pinned ${MESH_SPLIT_MODEL.modelId} stage and required capacity.` };
+      }
+      try { await this.assertLocalComputeAuthorization(binding); }
+      catch { return { available: false, reason: 'The current local membership or compute consent changed while checking the runner.' }; }
+      return { available: true, role: description.role, reason: `${description.role} stage is ready for a bounded, user-selected prompt.` };
+    } catch (error) {
+      return { available: false, reason: actionableError(error) };
+    }
+  }
+
+  /** Start rank 0 with a fresh plain prompt only; no Chat transcript is accepted by this API. */
+  async startSplitJob(prompt: string): Promise<void> {
+    if (this.activeSplitJob) throw new Error('A split job is already active in this room.');
+    const value = prompt.trim();
+    if (!value) throw new Error('Enter a prompt for the local split model.');
+    if (new TextEncoder().encode(value).byteLength > 4_096) throw new Error('This fixture accepts at most 4,096 UTF-8 prompt bytes; the runner enforces the 512-token limit.');
+    const binding = this.getVerifiedComputeBinding();
+    if (!binding || this.snapshot.trust !== 'verified' || !this.snapshot.peerPresent) {
+      throw new Error('A current verified room with compute eligibility and opt-in on both devices is required.');
+    }
+    await this.assertLocalComputeAuthorization(binding);
+    const executor = this.splitExecutor;
+    if (!executor) throw new Error('No local split runner is connected on this device.');
+    const description = await executor.describe();
+    const current = this.getVerifiedComputeBinding();
+    if (!current || stableBindingKey(current) !== stableBindingKey(binding)) throw new Error('The verified compute session changed while checking the local runner.');
+    await this.assertLocalComputeAuthorization(current);
+    if (!isPinnedMeshSplitExecutor(description, 'rank0')) {
+      throw new Error(`This device does not have the pinned ${MESH_SPLIT_MODEL.modelId} rank 0 stage available.`);
+    }
+    if (this.usedSplitJobIds.size >= 32) throw new Error('This room has reached its bounded split-job limit. Reconnect before another job.');
+    const jobId = crypto.randomUUID();
+    const expiresAt = Math.min(this.now() + MESH_SPLIT_LIMITS.jobTtlMs, current.expiresAt);
+    const job: MeshSplitJob = {
+      jobId, model: MESH_SPLIT_MODEL, role: 'rank0', layerStart: 0, layerEndExclusive: 15,
+      maxPromptTokens: MESH_SPLIT_LIMITS.maxPromptTokens, maxOutputTokens: MESH_SPLIT_LIMITS.maxOutputTokens,
+      chunkPositions: MESH_SPLIT_LIMITS.maxChunkPositions, maxActivationBytes: MESH_SPLIT_LIMITS.maxActivationBytes,
+      expiresAt,
+    };
+    const active = this.createActiveSplitJob(job, 'rank0', executor, binding, value);
+    this.usedSplitJobIds.add(jobId);
+    this.activeSplitJob = active;
+    this.publish({ ...this.snapshot, splitJob: {
+      phase: 'waiting-peer', jobId, role: 'rank0', peerAgentId: current.peer.agentId, answer: null,
+      message: 'Waiting for the verified peer to accept. The prompt stays on this device until they accept.',
+    } });
+    try {
+      this.sendSplitPacket(active, 'split-offer', {
+        binding: splitBindingTag(current, true), job: {
+          jobId, model: MESH_SPLIT_MODEL, maxPromptTokens: job.maxPromptTokens,
+          maxOutputTokens: job.maxOutputTokens, chunkPositions: job.chunkPositions,
+          maxActivationBytes: job.maxActivationBytes, expiresAt,
+          dataScope: 'user-selected-plain-prompt-only-no-chat-history',
+        },
+      });
+      active.timer = setTimeout(() => this.finishSplitJob(active, 'expired', 'The split request expired before the peer accepted.'), Math.max(0, expiresAt - this.now()));
+    } catch (error) {
+      this.finishSplitJob(active, 'failed', actionableError(error));
+      throw error;
+    }
+  }
+
+  /** Explicitly accept the current remote rank-0 offer. */
+  async acceptSplitJob(jobId: string): Promise<void> {
+    const active = this.activeSplitJob;
+    if (!active || active.job.jobId !== jobId || active.role !== 'rank1'
+      || this.snapshot.splitJob.phase !== 'offered') throw new Error('That split request is no longer available.');
+    this.assertSplitCurrent(active);
+    await this.assertLocalComputeAuthorization(this.getVerifiedComputeBinding()!, active);
+    if (active.job.expiresAt <= this.now()) throw new Error('That split request expired. Ask the peer to send it again.');
+    const description = await active.executor.describe();
+    this.assertSplitCurrent(active);
+    await this.assertLocalComputeAuthorization(this.getVerifiedComputeBinding()!, active);
+    if (!isPinnedMeshSplitExecutor(description, 'rank1')) throw new Error('The local rank 1 runner is no longer available for the pinned model.');
+    this.publish({ ...this.snapshot, splitJob: { ...this.snapshot.splitJob, phase: 'running', message: 'Starting the pinned rank 1 stage for this accepted prompt.' } });
+    this.sendSplitPacket(active, 'split-decision', {
+      binding: splitBindingTag(this.getVerifiedComputeBinding()!, false), decision: 'accept',
+    });
+    void this.runSplitRank1(active);
+  }
+
+  rejectSplitJob(jobId: string): void {
+    const active = this.activeSplitJob;
+    if (!active || active.job.jobId !== jobId || active.role !== 'rank1') return;
+    try { this.sendSplitPacket(active, 'split-decision', {
+      binding: splitBindingTag(this.getVerifiedComputeBinding()!, false), decision: 'reject',
+    }); } catch { /* peer may already be gone */ }
+    this.finishSplitJob(active, 'rejected', 'You declined the split request. No prompt was sent.');
+  }
+
+  /** Cancel locally and notify the peer; both runners must release stage cache/KV state. */
+  cancelSplitJob(reason: MeshSplitEndReason = 'cancelled', message = 'The split job was cancelled.') {
+    const active = this.activeSplitJob;
+    if (!active) return;
+    this.sendSplitTerminal(active, reason);
+    this.finishSplitJob(active, reason, message);
   }
 
   /** Read browser-provided stats for the selected ICE pair. No traffic is sent. */
@@ -549,13 +803,15 @@ export class MeshRoomController {
   }
 
   leave() {
+    this.cancelSplitJob('cancelled', 'The room ended; split work was stopped.');
     this.clearExpiry();
     this.activeExpiresAt = null;
     const channel = this.channel;
     const pc = this.pc;
     this.channel = null; this.pc = null; this.helloSent = false;
     this.verifiedHandshakeStarted = false;
-    this.issuedChallenges.clear(); this.verifiedPresence = null;
+    this.issuedChallenges.clear(); this.verifiedPresence = null; this.localComputeConsentExpiresAt = null;
+    this.usedSplitJobIds.clear();
     this.turnConfiguration = null;
     try { channel?.close(); } catch { /* already closed */ }
     try { pc?.close(); } catch { /* already closed */ }
@@ -566,16 +822,38 @@ export class MeshRoomController {
     if (pc !== this.pc || channel.label !== MESH_CHANNEL || this.channel) { channel.close(); return; }
     this.channel = channel;
     channel.onopen = () => this.sendHello(channel, roomId);
-    channel.onmessage = event => { void this.handleMessage(pc, channel, roomId, event.data); };
+    let messageQueue: Promise<void> = Promise.resolve();
+    let queuedMessageCount = 0;
+    channel.onmessage = event => {
+      if (this.channel !== channel) return;
+      if (queuedMessageCount >= MAX_QUEUED_ROOM_MESSAGES) {
+        this.cancelSplitJob('failed', 'The peer sent too many queued room packets; split work was stopped.');
+        channel.close();
+        return;
+      }
+      queuedMessageCount++;
+      messageQueue = messageQueue.then(async () => {
+        try { await this.handleMessage(pc, channel, roomId, event.data); }
+        catch (error) {
+          const active = this.activeSplitJob;
+          if (active) {
+            this.sendSplitTerminal(active, 'failed');
+            this.finishSplitJob(active, 'failed', `Split packet or local consent check failed: ${actionableError(error)}`);
+          } else if (this.channel === channel) channel.close();
+        } finally { queuedMessageCount = Math.max(0, queuedMessageCount - 1); }
+      });
+    };
     channel.onclose = () => {
       if (this.channel !== channel) return;
       this.clearExpiry();
       this.activeExpiresAt = null;
+      this.cancelSplitJob('cancelled', 'The verified room disconnected; split work was stopped.');
       this.channel = null;
       const oldPc = this.pc;
       this.pc = null;
       this.helloSent = false;
-      this.issuedChallenges.clear(); this.verifiedPresence = null;
+      this.issuedChallenges.clear(); this.verifiedPresence = null; this.localComputeConsentExpiresAt = null;
+      this.usedSplitJobIds.clear();
       this.verifiedHandshakeStarted = false;
       try { oldPc?.close(); } catch { /* already closed */ }
       this.publish({ ...this.snapshot, phase: 'disconnected', peerPresent: false, peerLocation: null, roomId, signal: '', trust: 'guest', peerAgent: null, peerScopes: [], message: 'The friend left or the direct connection closed.' });
@@ -664,7 +942,398 @@ export class MeshRoomController {
       this.invalidateVerifiedPeer('The other device changed or revoked its group membership. Reconnect and verify the current membership.');
       return;
     }
+    if (typeof message.type === 'string' && message.type.startsWith('split-')) {
+      await this.handleSplitMessage(pc, channel, roomId, message, keys);
+      return;
+    }
     channel.close();
+  }
+
+  private async handleSplitMessage(
+    pc: RTCPeerConnection, channel: RTCDataChannel, roomId: string,
+    message: Record<string, unknown>, keys: string,
+  ) {
+    if (this.pc !== pc || this.channel !== channel || this.snapshot.roomId !== roomId) return;
+    if (message.type === 'split-offer' && keys === 'binding,job,jobId,roomId,sessionId,type,v'
+      && message.roomId === roomId && message.sessionId === roomId) {
+      await this.receiveSplitOffer(message);
+      return;
+    }
+    const active = this.activeSplitJob;
+    if (!active || message.jobId !== active.job.jobId || message.sessionId !== roomId) { channel.close(); return; }
+    try { this.assertSplitCurrent(active); } catch { this.finishSplitJob(active, 'rejected', 'Verified compute authorization changed; the split job stopped.'); return; }
+    if (message.type === 'split-decision' && keys === 'binding,decision,jobId,roomId,sessionId,type,v'
+      && bindingTagMatches(this.getVerifiedComputeBinding()!, message.binding, true)
+      && active.role === 'rank0' && this.snapshot.splitJob.phase === 'waiting-peer') {
+      if (message.decision === 'reject') {
+        this.finishSplitJob(active, 'rejected', 'The peer declined. The prompt was not sent.');
+      } else if (message.decision === 'accept' && active.prompt !== undefined) {
+        this.publish({ ...this.snapshot, splitJob: { ...this.snapshot.splitJob, phase: 'running', message: 'The peer accepted. Sending bounded activations to its pinned rank 1 stage.' } });
+        void this.runSplitRank0(active);
+      } else channel.close();
+      return;
+    }
+    if (message.type === 'split-activation' && keys === 'binding,frame,jobId,payload,roomId,sessionId,type,v'
+      && active.role === 'rank1' && message.payload && typeof message.payload === 'string'
+      && bindingTagMatches(this.getVerifiedComputeBinding()!, message.binding)) {
+      try { await this.assertLocalComputeAuthorization(this.getVerifiedComputeBinding()!, active); }
+      catch { return; }
+      const frameObject = message.frame as Omit<MeshSplitActivationFrame, 'bytes'>;
+      if (!frameObject || typeof frameObject !== 'object'
+        || Object.keys(frameObject).sort().join(',') !== 'dtype,finalPrefill,hiddenSize,phase,positionCount,positionStart,returnToken,sequence') {
+        channel.close(); return;
+      }
+      const frame = { ...frameObject, bytes: base64ToBytes(message.payload) } as MeshSplitActivationFrame;
+      this.validateActivationFrame(active, frame);
+      if (frame.sequence !== active.nextReceiveSequence) { channel.close(); return; }
+      active.nextReceiveSequence++;
+      active.nextActivationPosition += frame.positionCount;
+      if (frame.returnToken) active.pendingTokenSequence = frame.sequence;
+      this.deliverSplitInbox(active, { type: 'activation', frame });
+      return;
+    }
+    if (message.type === 'split-token' && keys === 'binding,frame,jobId,roomId,sessionId,type,v'
+      && active.role === 'rank0' && bindingTagMatches(this.getVerifiedComputeBinding()!, message.binding, true)) {
+      try { await this.assertLocalComputeAuthorization(this.getVerifiedComputeBinding()!, active); }
+      catch { return; }
+      const frame = message.frame as MeshSplitTokenFrame;
+      this.validateTokenFrame(frame);
+      if (!frame || Object.keys(frame).sort().join(',') !== 'sequence,tokenId'
+        || frame.sequence !== active.pendingTokenSequence || active.nextTokenCount >= active.job.maxOutputTokens) { channel.close(); return; }
+      active.pendingTokenSequence = null;
+      active.nextTokenCount++;
+      this.deliverSplitInbox(active, { type: 'token', frame });
+      return;
+    }
+    if (message.type === 'split-end' && keys === 'binding,jobId,reason,roomId,sessionId,type,v'
+      && bindingTagMatches(this.getVerifiedComputeBinding()!, message.binding, active.role === 'rank0')
+      && ['complete', 'cancelled', 'rejected', 'expired', 'failed'].includes(String(message.reason))) {
+      const reason = message.reason as MeshSplitEndReason;
+      if (reason === 'complete' && active.role === 'rank1') {
+        this.deliverSplitInbox(active, { type: 'end', reason });
+      } else {
+        this.deliverSplitInbox(active, { type: 'end', reason });
+        this.finishSplitJob(active, reason, reason === 'complete' ? 'The peer completed its split stage.' : `The peer ended the split job (${reason}).`);
+      }
+      return;
+    }
+    channel.close();
+  }
+
+  private async receiveSplitOffer(message: Record<string, unknown>) {
+    const binding = this.getVerifiedComputeBinding();
+    const rawJob = message.job;
+    if (!binding || this.snapshot.trust !== 'verified' || !this.snapshot.peerPresent
+      || !bindingTagMatches(binding, message.binding) || this.activeSplitJob || !this.splitExecutor
+      || !rawJob || typeof rawJob !== 'object' || Array.isArray(rawJob)) {
+      this.rejectIncomingSplitOffer(message, 'This device is not available for that verified compute request.');
+      return;
+    }
+    try { await this.assertLocalComputeAuthorization(binding); }
+    catch { this.rejectIncomingSplitOffer(message, 'Local compute consent or the current roster changed. Reconnect after restoring owner authorization.'); return; }
+    const offer = rawJob as Record<string, unknown>;
+    const allowedKeys = 'chunkPositions,dataScope,expiresAt,jobId,maxActivationBytes,maxOutputTokens,maxPromptTokens,model';
+    if (Object.keys(offer).sort().join(',') !== allowedKeys
+      || typeof offer.jobId !== 'string' || offer.jobId !== message.jobId || offer.jobId.length > 64
+      || this.usedSplitJobIds.has(offer.jobId) || this.usedSplitJobIds.size >= 32
+      || offer.dataScope !== 'user-selected-plain-prompt-only-no-chat-history'
+      || offer.maxPromptTokens !== MESH_SPLIT_LIMITS.maxPromptTokens
+      || offer.maxOutputTokens !== MESH_SPLIT_LIMITS.maxOutputTokens
+      || offer.chunkPositions !== MESH_SPLIT_LIMITS.maxChunkPositions
+      || offer.maxActivationBytes !== MESH_SPLIT_LIMITS.maxActivationBytes
+      || !Number.isFinite(offer.expiresAt) || (offer.expiresAt as number) <= this.now()
+      || (offer.expiresAt as number) > Math.min(this.now() + MESH_SPLIT_LIMITS.jobTtlMs, binding.expiresAt)
+      || !this.isPinnedModel(offer.model)) {
+      this.rejectIncomingSplitOffer(message, 'The split request is malformed, expired, replayed, or exceeds the fixed local limits.');
+      return;
+    }
+    let description;
+    try { description = await this.splitExecutor.describe(); } catch { description = null; }
+    const current = this.getVerifiedComputeBinding();
+    if (!current || stableBindingKey(current) !== stableBindingKey(binding)
+      || !isPinnedMeshSplitExecutor(description, 'rank1')) {
+      this.rejectIncomingSplitOffer(message, 'The pinned local rank 1 runner is unavailable or the verified session changed.');
+      return;
+    }
+    try { await this.assertLocalComputeAuthorization(current); }
+    catch { this.rejectIncomingSplitOffer(message, 'Local compute consent or the current roster changed. Reconnect after restoring owner authorization.'); return; }
+    const job: MeshSplitJob = {
+      jobId: offer.jobId, model: MESH_SPLIT_MODEL, role: 'rank1', layerStart: 15, layerEndExclusive: 30,
+      maxPromptTokens: MESH_SPLIT_LIMITS.maxPromptTokens, maxOutputTokens: MESH_SPLIT_LIMITS.maxOutputTokens,
+      chunkPositions: MESH_SPLIT_LIMITS.maxChunkPositions, maxActivationBytes: MESH_SPLIT_LIMITS.maxActivationBytes,
+      expiresAt: offer.expiresAt as number,
+    };
+    const active = this.createActiveSplitJob(job, 'rank1', this.splitExecutor, current);
+    this.activeSplitJob = active;
+    this.usedSplitJobIds.add(job.jobId);
+    active.timer = setTimeout(() => this.finishSplitJob(active, 'expired', 'The peer request expired before it was accepted.'), Math.max(0, job.expiresAt - this.now()));
+    this.publish({ ...this.snapshot, splitJob: {
+      phase: 'offered', jobId: job.jobId, role: 'rank1', peerAgentId: current.peer.agentId, answer: null,
+      message: `Verified peer requests a 512-token, 64-output-token split using the pinned 135M model. Accept to send the user-selected prompt as hidden-state activations; no Chat history is included.`,
+    } });
+  }
+
+  private rejectIncomingSplitOffer(message: Record<string, unknown>, reason: string) {
+    const binding = this.getVerifiedPeerBinding();
+    const channel = this.channel;
+    if (!binding || !channel || channel.readyState !== 'open' || typeof message.job !== 'object' || !message.job) return;
+    const jobId = (message.job as Record<string, unknown>).jobId;
+    if (typeof jobId !== 'string') return;
+    try {
+      channel.send(JSON.stringify({ v: 1, type: 'split-decision', roomId: binding.roomId, sessionId: binding.sessionId,
+        jobId, binding: splitBindingTag(binding, false), decision: 'reject' }));
+    } catch { /* the sender will time out */ }
+    if (!this.splitExecutor) this.publish({ ...this.snapshot, splitJob: { ...this.snapshot.splitJob, phase: 'unavailable', message: reason } });
+  }
+
+  private isPinnedModel(value: unknown): boolean {
+    if (!value || typeof value !== 'object') return false;
+    const pin = value as Record<string, unknown>;
+    return pin.modelId === MESH_SPLIT_MODEL.modelId && pin.revision === MESH_SPLIT_MODEL.revision
+      && pin.manifestSha256 === MESH_SPLIT_MODEL.manifestSha256;
+  }
+
+  private createActiveSplitJob(
+    job: MeshSplitJob, role: MeshSplitRole, executor: MeshSplitExecutor,
+    binding: VerifiedRoomBinding, prompt?: string,
+  ): ActiveMeshSplitJob {
+    const active: ActiveMeshSplitJob = {
+      job, role, executor, bindingKey: stableBindingKey(binding), controller: new AbortController(),
+      ...(prompt !== undefined ? { prompt } : {}),
+      transport: undefined as unknown as MeshSplitTransport,
+      nextSendSequence: 0, nextReceiveSequence: 0, nextActivationPosition: 0,
+      nextTokenCount: 0, pendingTokenSequence: null,
+      sawFinalPrefill: false,
+      inbox: [], inboxWaiters: [], timer: null,
+    };
+    active.transport = {
+      sendActivation: async frame => {
+        this.assertSplitCurrent(active);
+        await this.assertLocalComputeAuthorization(this.getVerifiedComputeBinding()!, active);
+        this.assertSplitCurrent(active);
+        if (role !== 'rank0') throw new Error('Only rank 0 can send hidden-state activations.');
+        this.validateActivationFrame(active, frame);
+        if (frame.sequence !== active.nextSendSequence) throw new Error('Rank 0 sent an out-of-order activation frame.');
+        active.nextSendSequence++;
+        if (frame.returnToken) active.pendingTokenSequence = frame.sequence;
+        this.sendSplitPacket(active, 'split-activation', {
+          binding: splitBindingTag(this.getVerifiedComputeBinding()!, true),
+          frame: { ...frame, bytes: undefined }, payload: bytesToBase64(frame.bytes),
+        });
+        active.nextActivationPosition += frame.positionCount;
+      },
+      receiveActivation: async signal => {
+        this.assertSplitCurrent(active);
+        await this.assertLocalComputeAuthorization(this.getVerifiedComputeBinding()!, active);
+        if (role !== 'rank1') throw new Error('Only rank 1 receives hidden-state activations.');
+        const item = await this.waitSplitInbox(active, signal);
+        this.assertSplitCurrent(active);
+        await this.assertLocalComputeAuthorization(this.getVerifiedComputeBinding()!, active);
+        if (item.type === 'end') {
+          if (item.reason === 'complete') return null;
+          throw new Error(`Peer ended the split stage (${item.reason}).`);
+        }
+        if (item.type !== 'activation') throw new Error('Received an unexpected split-stage token.');
+        return item.frame;
+      },
+      sendToken: async frame => {
+        this.assertSplitCurrent(active);
+        await this.assertLocalComputeAuthorization(this.getVerifiedComputeBinding()!, active);
+        this.assertSplitCurrent(active);
+        if (role !== 'rank1') throw new Error('Only rank 1 can return generated token IDs.');
+      this.validateTokenFrame(frame);
+        if (frame.sequence !== active.pendingTokenSequence || active.nextTokenCount >= active.job.maxOutputTokens) throw new Error('Rank 1 returned a token without a matching generation request.');
+        active.pendingTokenSequence = null;
+        active.nextTokenCount++;
+        this.sendSplitPacket(active, 'split-token', {
+          binding: splitBindingTag(this.getVerifiedComputeBinding()!, false), frame,
+        });
+      },
+      receiveToken: async signal => {
+        this.assertSplitCurrent(active);
+        await this.assertLocalComputeAuthorization(this.getVerifiedComputeBinding()!, active);
+        if (role !== 'rank0') throw new Error('Only rank 0 receives generated token IDs.');
+        const item = await this.waitSplitInbox(active, signal);
+        this.assertSplitCurrent(active);
+        await this.assertLocalComputeAuthorization(this.getVerifiedComputeBinding()!, active);
+        if (item.type !== 'token') throw new Error('Received an unexpected split-stage frame.');
+        return item.frame;
+      },
+    };
+    return active;
+  }
+
+  private assertSplitCurrent(active: ActiveMeshSplitJob) {
+    if (this.activeSplitJob !== active || active.controller.signal.aborted) throw new Error('The split job is no longer active.');
+    const binding = this.getVerifiedComputeBinding();
+    if (!binding || stableBindingKey(binding) !== active.bindingKey || active.job.expiresAt <= this.now()) {
+      this.finishSplitJob(active, 'rejected', 'Membership, compute consent, or the verified room changed; split work stopped.');
+      throw new Error('The verified compute authorization changed.');
+    }
+    if (!this.channel || this.channel.readyState !== 'open') {
+      this.finishSplitJob(active, 'cancelled', 'The verified room disconnected; split work stopped.');
+      throw new Error('The verified room disconnected.');
+    }
+  }
+
+  private async assertLocalComputeAuthorization(expected: VerifiedRoomBinding, active?: ActiveMeshSplitJob): Promise<void> {
+    const identity = this.verifiedIdentity;
+    if (!identity?.currentComputeAuthorizationProvider) {
+      throw new Error('This app cannot recheck the current local compute consent. Reconnect after configuring a trusted local runner.');
+    }
+    let stored: LocalMeshComputeAuthorization | null;
+    try { stored = await identity.currentComputeAuthorizationProvider(); }
+    catch { stored = null; }
+    if (active && (this.activeSplitJob !== active || active.controller.signal.aborted)) {
+      throw new Error('The split job ended while checking current local consent.');
+    }
+    const binding = this.getVerifiedComputeBinding();
+    const valid = !!stored && !!binding && stableBindingKey(binding) === stableBindingKey(expected)
+      && stored.groupId === binding.groupId && stored.membershipEpoch === binding.membershipEpoch
+      && stored.localDeviceKeyId === binding.local.deviceKeyId
+      && stored.peerDeviceKeyId === binding.peer.deviceKeyId
+      && stored.localComputeEligible === true && stored.peerComputeEligible === true
+      && stored.localComputeConsentExpiresAt === binding.local.computeConsentExpiresAt
+      && Number.isFinite(stored.localComputeConsentExpiresAt)
+      && (stored.localComputeConsentExpiresAt as number) > this.now();
+    if (!valid) {
+      if (active && this.activeSplitJob === active) this.cancelSplitJob('rejected', 'Current local membership or compute opt-in changed in another tab; split work stopped. Reconnect after both devices are authorized.');
+      throw new Error('Current local membership or compute opt-in is no longer valid. Reconnect after both devices are authorized.');
+    }
+  }
+
+  private validateActivationFrame(active: ActiveMeshSplitJob, frame: MeshSplitActivationFrame) {
+    if (!frame || !Number.isInteger(frame.sequence) || frame.sequence < 0
+      || !Number.isInteger(frame.positionStart) || frame.positionStart < 0
+      || !Number.isInteger(frame.positionCount) || frame.positionCount < 1
+      || frame.positionCount > active.job.chunkPositions
+      || frame.dtype !== MESH_SPLIT_MODEL.activationDtype || frame.hiddenSize !== MESH_SPLIT_MODEL.hiddenSize
+      || !(frame.bytes instanceof Uint8Array)
+      || frame.bytes.byteLength !== frame.positionCount * MESH_SPLIT_MODEL.activationBytesPerPosition
+      || frame.bytes.byteLength > active.job.maxActivationBytes
+      || typeof frame.finalPrefill !== 'boolean' || typeof frame.returnToken !== 'boolean'
+      || (frame.phase === 'prefill' && frame.returnToken !== frame.finalPrefill)
+      || (frame.phase === 'decode' && (frame.positionCount !== 1 || frame.finalPrefill || !frame.returnToken))
+      || (frame.phase !== 'prefill' && frame.phase !== 'decode')
+      || frame.positionStart !== active.nextActivationPosition
+      || active.nextActivationPosition + frame.positionCount > active.job.maxPromptTokens + active.job.maxOutputTokens
+      || (frame.phase === 'prefill' && active.sawFinalPrefill)
+      || (frame.phase === 'decode' && !active.sawFinalPrefill)) {
+      throw new Error('The stage returned a malformed or out-of-order BF16 activation frame.');
+    }
+    if (frame.phase === 'prefill' && frame.finalPrefill) active.sawFinalPrefill = true;
+  }
+
+  private validateTokenFrame(frame: MeshSplitTokenFrame) {
+    if (!frame || !Number.isInteger(frame.sequence) || frame.sequence < 0
+      || !Number.isInteger(frame.tokenId) || frame.tokenId < 0 || frame.tokenId > 1_000_000) {
+      throw new Error('Rank 1 returned an invalid or over-budget token ID.');
+    }
+  }
+
+  private sendSplitPacket(active: ActiveMeshSplitJob, type: string, fields: Record<string, unknown>) {
+    this.assertSplitCurrent(active);
+    const binding = this.getVerifiedComputeBinding();
+    const channel = this.channel;
+    if (!binding || !channel || channel.readyState !== 'open') throw new Error('The verified room is not available.');
+    const packet = JSON.stringify({ v: 1, type, roomId: binding.roomId, sessionId: binding.sessionId,
+      jobId: active.job.jobId, ...fields });
+    if (packet.length > MAX_PROOF_CHARS) throw new Error('The split packet exceeds the local size limit.');
+    const packetBytes = new TextEncoder().encode(packet).byteLength;
+    if (channel.bufferedAmount + packetBytes > MAX_ROOM_BUFFERED_BYTES) throw new Error('The verified room transport is at its bounded queue limit; cancel or retry after it drains.');
+    channel.send(packet);
+  }
+
+  private sendSplitTerminal(active: ActiveMeshSplitJob, reason: MeshSplitEndReason) {
+    if (this.activeSplitJob !== active) return;
+    try {
+      this.sendSplitPacket(active, 'split-end', {
+        binding: splitBindingTag(this.getVerifiedComputeBinding()!, active.role === 'rank0'), reason,
+      });
+    } catch { /* disconnect/withdrawal still aborts local work and closes its runner */ }
+  }
+
+  private waitSplitInbox(active: ActiveMeshSplitJob, signal: AbortSignal): Promise<ActiveMeshSplitJob['inbox'][number]> {
+    if (signal.aborted || active.controller.signal.aborted) return Promise.reject(new Error('The split job was cancelled.'));
+    const queued = active.inbox.shift();
+    if (queued) return Promise.resolve(queued);
+    return new Promise((resolve, reject) => {
+      const waiter = (item: ActiveMeshSplitJob['inbox'][number]) => { signal.removeEventListener('abort', abort); resolve(item); };
+      const abort = () => {
+        const index = active.inboxWaiters.indexOf(waiter);
+        if (index >= 0) active.inboxWaiters.splice(index, 1);
+        reject(new Error('The split job was cancelled.'));
+      };
+      active.inboxWaiters.push(waiter);
+      signal.addEventListener('abort', abort, { once: true });
+      active.controller.signal.addEventListener('abort', abort, { once: true });
+    });
+  }
+
+  private deliverSplitInbox(active: ActiveMeshSplitJob, item: ActiveMeshSplitJob['inbox'][number]) {
+    if (this.activeSplitJob !== active) return;
+    const waiter = active.inboxWaiters.shift();
+    if (waiter) waiter(item); else active.inbox.push(item);
+  }
+
+  private async runSplitRank0(active: ActiveMeshSplitJob) {
+    if (active.role !== 'rank0' || active.prompt === undefined) return;
+    try {
+      this.assertSplitCurrent(active);
+      await this.assertLocalComputeAuthorization(this.getVerifiedComputeBinding()!, active);
+      this.assertSplitCurrent(active);
+      const result: MeshSplitExecutionResult = await active.executor.runRank0({
+        job: active.job, prompt: active.prompt, transport: active.transport, signal: active.controller.signal,
+      });
+      this.assertSplitCurrent(active);
+      if (typeof result.answer !== 'string' || !Number.isInteger(result.generatedTokens)
+        || result.generatedTokens < 0 || result.generatedTokens > active.job.maxOutputTokens) {
+        throw new Error('The local rank 0 runner returned an invalid result.');
+      }
+      this.sendSplitTerminal(active, 'complete');
+      this.finishSplitJob(active, 'complete', 'Split inference completed on the two pinned stages.', result.answer);
+    } catch (error) {
+      if (this.activeSplitJob === active) {
+        this.sendSplitTerminal(active, 'failed');
+        this.finishSplitJob(active, 'failed', actionableError(error));
+      }
+    }
+  }
+
+  private async runSplitRank1(active: ActiveMeshSplitJob) {
+    try {
+      this.assertSplitCurrent(active);
+      await this.assertLocalComputeAuthorization(this.getVerifiedComputeBinding()!, active);
+      this.assertSplitCurrent(active);
+      const result = await active.executor.runRank1({ job: active.job, transport: active.transport, signal: active.controller.signal });
+      this.assertSplitCurrent(active);
+      if (!Number.isInteger(result.generatedTokens) || result.generatedTokens < 0 || result.generatedTokens > active.job.maxOutputTokens) {
+        throw new Error('The local rank 1 runner returned an invalid result.');
+      }
+      this.finishSplitJob(active, 'complete', 'Rank 1 finished and released its request cache.');
+    } catch (error) {
+      if (this.activeSplitJob === active) {
+        this.sendSplitTerminal(active, 'failed');
+        this.finishSplitJob(active, 'failed', actionableError(error));
+      }
+    }
+  }
+
+  private finishSplitJob(active: ActiveMeshSplitJob, reason: MeshSplitEndReason, message: string, answer?: string) {
+    if (this.activeSplitJob !== active) return;
+    this.activeSplitJob = null;
+    if (active.timer) clearTimeout(active.timer);
+    active.timer = null;
+    active.controller.abort();
+    for (const waiter of active.inboxWaiters.splice(0)) waiter({ type: 'end', reason });
+    try { void active.executor.cancel(active.job.jobId); } catch { /* local cleanup is best effort */ }
+    const phase: MeshSplitJobPhase = reason === 'complete' ? 'complete'
+      : reason === 'cancelled' ? 'cancelled'
+        : reason === 'rejected' ? 'cancelled' : 'error';
+    this.publish({ ...this.snapshot, splitJob: {
+      phase, jobId: active.job.jobId, role: active.role, peerAgentId: this.snapshot.peerAgent,
+      answer: answer ?? null, message,
+    } });
   }
 
   private acceptVerifiedText(roomId: string, message: Record<string, unknown>) {
@@ -707,6 +1376,14 @@ export class MeshRoomController {
       ownerRosterAttestation = current.attestation;
     }
     const computeConsent = await identity.computeConsentProvider?.(challenge);
+    if (this.pc !== pc || this.channel !== channel || this.snapshot.roomId !== roomId || this.verifiedIdentity !== identity) return;
+    this.localComputeConsentExpiresAt = computeConsent
+      && computeConsent.challengeId === challenge.challengeId
+      && computeConsent.membershipEpoch === identity.invitation.membershipEpoch
+      && Number.isFinite(computeConsent.expiresAt) && computeConsent.expiresAt > this.now()
+      && computeConsent.expiresAt <= identity.invitation.expiresAt
+      ? computeConsent.expiresAt : null;
+    this.publish({ ...this.snapshot, splitJob: this.snapshot.splitJob });
     const signature = await signGroupPayload(identity.devicePrivateKey, deviceChallengePayload(identity.invitation, challenge));
     const evidence: VerifiedPeerEvidence = {
       challenge, invitation: identity.invitation, grant: identity.grant,
@@ -782,6 +1459,8 @@ export class MeshRoomController {
 
   private invalidateVerifiedPeer(message: string) {
     this.verifiedPresence = null;
+    this.localComputeConsentExpiresAt = null;
+    this.cancelSplitJob('rejected', 'Verified membership changed; split work was stopped.');
     this.issuedChallenges.clear();
     this.publish({ ...this.snapshot, trust: 'failed', peerAgent: null, peerScopes: [], message });
   }
@@ -809,12 +1488,14 @@ export class MeshRoomController {
   }
 
   private dropConnection(message: string) {
+    this.cancelSplitJob('cancelled', 'The verified room disconnected; split work was stopped.');
     const channel = this.channel; const pc = this.pc;
     const roomId = this.snapshot.roomId;
     this.clearExpiry(); this.activeExpiresAt = null;
     this.channel = null; this.pc = null; this.helloSent = false;
     this.verifiedHandshakeStarted = false;
-    this.issuedChallenges.clear(); this.verifiedPresence = null;
+    this.issuedChallenges.clear(); this.verifiedPresence = null; this.localComputeConsentExpiresAt = null;
+    this.usedSplitJobIds.clear();
     this.turnConfiguration = null;
     try { channel?.close(); } catch { /* already closed */ }
     try { pc?.close(); } catch { /* already closed */ }
@@ -833,13 +1514,15 @@ export class MeshRoomController {
   private clearExpiry() { if (this.expiryTimer) clearTimeout(this.expiryTimer); this.expiryTimer = null; }
 
   private fail(error: unknown) {
+    this.cancelSplitJob('cancelled', 'The verified room ended; split work was stopped.');
     const message = actionableError(error);
     this.clearExpiry();
     this.activeExpiresAt = null;
     const channel = this.channel; const pc = this.pc;
     this.channel = null; this.pc = null; this.helloSent = false;
     this.verifiedHandshakeStarted = false;
-    this.issuedChallenges.clear(); this.verifiedPresence = null;
+    this.issuedChallenges.clear(); this.verifiedPresence = null; this.localComputeConsentExpiresAt = null;
+    this.usedSplitJobIds.clear();
     this.turnConfiguration = null;
     try { channel?.close(); } catch { /* already closed */ }
     try { pc?.close(); } catch { /* already closed */ }

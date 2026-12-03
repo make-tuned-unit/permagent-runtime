@@ -82,7 +82,7 @@ it('speaks of a single peer in the singular', () => {
 
 it('renders a second occupant only while a validated room peer is present', () => {
   vi.spyOn(room, 'getSnapshot').mockReturnValue({
-    phase: 'connected', peerPresent: true, roomId: 'room', location: 'agora', peerLocation: 'agora', signal: '', message: 'Friend is present in this Agora.', trust: 'guest', peerAgent: null, peerScopes: [], icePath: 'unknown',
+    phase: 'connected', peerPresent: true, roomId: 'room', location: 'agora', peerLocation: 'agora', signal: '', message: 'Friend is present in this Agora.', trust: 'guest', peerAgent: null, peerScopes: [], icePath: 'unknown', splitJob: { phase: 'unavailable', jobId: null, role: null, peerAgentId: null, answer: null, message: '' },
   });
   expect(render().textContent).toContain('Friend');
 });
@@ -90,7 +90,7 @@ it('renders a second occupant only while a validated room peer is present', () =
 it('keeps one mounted Agora occupant visible when a second Agora is cleared', () => {
   const first = new MeshRoomController(); const second = new MeshRoomController();
   vi.spyOn(first, 'getSnapshot').mockReturnValue({
-    phase: 'connected', peerPresent: true, roomId: 'first-room', location: 'agora', peerLocation: 'agora', signal: '', message: 'Friend is present in this Agora.', trust: 'guest', peerAgent: null, peerScopes: [], icePath: 'unknown',
+    phase: 'connected', peerPresent: true, roomId: 'first-room', location: 'agora', peerLocation: 'agora', signal: '', message: 'Friend is present in this Agora.', trust: 'guest', peerAgent: null, peerScopes: [], icePath: 'unknown', splitJob: { phase: 'unavailable', jobId: null, role: null, peerAgentId: null, answer: null, message: '' },
   });
   const view = render([first, second]);
   expect(view.textContent?.match(/Friend/g)).toHaveLength(1);
@@ -101,7 +101,7 @@ it('keeps one mounted Agora occupant visible when a second Agora is cleared', ()
 
 it('renders the Forum friend figure only when both friends selected Forum', () => {
   vi.spyOn(room, 'getSnapshot').mockReturnValue({
-    phase: 'connected', peerPresent: true, roomId: 'room', location: 'forum', peerLocation: 'forum', signal: '', message: 'Friend is in the Forum.', trust: 'guest', peerAgent: null, peerScopes: [], icePath: 'unknown',
+    phase: 'connected', peerPresent: true, roomId: 'room', location: 'forum', peerLocation: 'forum', signal: '', message: 'Friend is in the Forum.', trust: 'guest', peerAgent: null, peerScopes: [], icePath: 'unknown', splitJob: { phase: 'unavailable', jobId: null, role: null, peerAgentId: null, answer: null, message: '' },
   });
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
   act(() => root!.render(<ForumPeerPresence room={room} compact />));
