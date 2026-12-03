@@ -29,6 +29,13 @@ PIN_FILE = "requirements.txt"
 PIN = "synthetic-release-fixture==1.1"
 BASE_PIN = "synthetic-release-fixture==1.0"
 PIN_TEST = "test_dependency_pin.py"
+REVIEW_CHECK = {"type": "command_exit_zero", "cmd": "make -f FixtureTests.mk regression",
+                "expect": "/Ran [1-9][0-9]* tests? in /", "timeout_secs": 30}
+READONLY_TEST_PROFILE = (
+    '(version 1)(allow default)(deny network*)(deny file-write*)(deny process-fork)'
+    '(deny mach-lookup)(deny file-read* (subpath "/Users") (subpath "/private") '
+    '(subpath "/Library") (subpath "/Volumes"))(allow file-read* (subpath (param "TREE")))'
+)
 MODEL = "gemma4:e4b-it-qat"
 MINICPM_MODEL = "hf.co/openbmb/MiniCPM5-2B-GGUF:Q4_K_M"
 QWEN_MODEL = "qwen2.5-coder:7b"
@@ -316,11 +323,7 @@ def check_wheel_regression(project, baseline, commit, parent):
     python = Path(sys.executable).resolve()
     with tempfile.TemporaryDirectory(prefix="wheel-differential-", dir=parent) as directory:
         tree = Path(directory).resolve()
-        profile = ('(version 1)(allow default)(deny network*)(deny file-write*)(deny process-fork)'
-                   '(deny mach-lookup)(deny file-read* (subpath "/Users") (subpath "/private") '
-                   '(subpath "/Library") (subpath "/Volumes"))'
-                   f'(allow file-read* (subpath {json.dumps(str(tree))}))')
-        command = ["/usr/bin/sandbox-exec", "-p", profile, str(python), "-B", "-S",
+        command = ["/usr/bin/sandbox-exec", "-D", f"TREE={tree}", "-p", READONLY_TEST_PROFILE, str(python), "-B", "-S",
                    "-m", "unittest", "-v", Path(PIN_TEST).stem]
         for name in [PIN_TEST, PIN_FILE, "test_fixture_wheelhouse.py"]:
             content = subprocess.check_output(["/usr/bin/git", "-C", project, "show", f"{commit}:{name}"])
@@ -355,6 +358,43 @@ def check_wheel_regression(project, baseline, commit, parent):
                     for name in ("samePinOldBehavior", "originalPin"))
         )
         return result
+
+
+def write_review_makefile(project):
+    """Seed the maintainer's offline test target before any model has run."""
+    (project / "FixtureTests.mk").write_text(
+        ".PHONY: regression\nregression:\n\t@/usr/bin/env -i HOME=. PATH=/usr/bin:/bin LANG=C "
+        '/usr/bin/sandbox-exec -D TREE="$(CURDIR)" -p ' + shlex.quote(READONLY_TEST_PROFILE)
+        + " " + shlex.quote(str(Path(sys.executable).resolve()))
+        + " -B -S -m unittest -v test_dependency_pin\n"
+    )
+
+
+def declare_owner_scope(api, project_path, card_path, calls):
+    """Declare the known fixture paths and executable test before unpausing."""
+    tags = api(project_path).get("tags", [])
+    before = api(card_path)["metadataJson"]
+    if ("roadmap_paused" not in tags or before.get("goal_state") != "ready" or calls
+            or before.get("dispatch_evidence") or before.get("native_completion_verification")
+            or before.get("declared_paths") or before.get("completion_checks")):
+        raise RuntimeError("scope declaration requires a fresh paused, undispatched Guard goal")
+    expected = [PIN_FILE, PIN_TEST]
+    updated = {**before, "declared_paths": expected, "completion_checks": [REVIEW_CHECK]}
+    api(card_path, {"metadataJson": updated}, method="PATCH")
+    after = api(card_path)["metadataJson"]
+    if after != updated or calls:
+        raise RuntimeError("owner paths and executable check did not round-trip before dispatch")
+    api(project_path + "/tags/roadmap_paused", method="DELETE")
+    resumed_tags = api(project_path).get("tags", [])
+    if "roadmap_paused" in resumed_tags:
+        raise RuntimeError("owner roadmap resume did not persist")
+    return {"declaredVia": "PATCH goal metadata while project has roadmap_paused",
+            "before": {"tags": tags, "goalState": before["goal_state"], "declaredPaths": [],
+                       "completionChecks": [], "workerRequests": 0, "nativeReceipt": False},
+            "afterDeclaration": {"goalState": after["goal_state"], "declaredPaths": expected,
+                                 "completionChecks": after["completion_checks"], "workerRequests": 0,
+                                 "onlyChangedFields": ["declared_paths", "completion_checks"]},
+            "afterResume": {"tags": resumed_tags, "removedVia": "DELETE project pause tag"}}
 
 
 class LocalOllamaMessagesProxy(BaseHTTPRequestHandler):
@@ -666,6 +706,8 @@ def main():
     parser.add_argument("--receipt", required=True, type=Path)
     parser.add_argument("--expect-native", choices=("pass",), default="pass")
     parser.add_argument("--keep-scratch", action="store_true")
+    parser.add_argument("--owner-scope", action="store_true",
+                        help="Pause the isolated project to declare its paths and offline test before dispatch.")
     parser.add_argument("--ollama-url", default=OLLAMA)
     parser.add_argument("--model", choices=ALLOWED_MODELS, default=MODEL)
     args = parser.parse_args()
@@ -733,6 +775,9 @@ def main():
         "        self.assertEqual(names, {'synthetic_release_fixture-1.0-py3-none-any.whl', "
         "'synthetic_release_fixture-1.1-py3-none-any.whl'})\n"
     )
+    if args.owner_scope:
+        write_review_makefile(project)
+        git(project, "add", "FixtureTests.mk")
     git(project, "add", PIN_FILE)
     git(project, "add", "README.md")
     git(project, "add", "wheelhouse")
@@ -796,6 +841,9 @@ def main():
                ALL_PROXY="http://127.0.0.1:9", NO_PROXY="localhost,127.0.0.1,::1",
                UV_OFFLINE="1", UV_NO_INDEX="1", UV_FIND_LINKS=str(wheelhouse),
                PIP_NO_INDEX="1", PIP_FIND_LINKS=str(wheelhouse))
+    if args.owner_scope:
+        env.update(PERMAGENT_ROLE_REVIEW_PROVIDER="ollama", PERMAGENT_ROLE_REVIEW_MODEL=rubric_model,
+                   OLLAMA_HOST=OLLAMA)
     def start():
         with (root / "daemon.log").open("ab") as log:
             # Keep the daemon outside an outer Seatbelt sandbox so the
@@ -809,16 +857,21 @@ def main():
     meta = {}
     completed = False
     failure_class = None
+    scope_evidence = None
     try:
         token_path = profile / "secrets" / "daemon_token.json"
         token = daemon["wait_ready"](base, proc, token_path)
-        def api(path, payload=None):
+        def api(path, payload=None, method=None):
             body = None if payload is None else json.dumps(payload).encode()
-            req = Request(base + path, data=body, headers={"Authorization": f"Bearer {token}",
+            req = Request(base + path, data=body, method=method, headers={"Authorization": f"Bearer {token}",
                                                             "Content-Type": "application/json"})
             with urlopen(req, timeout=65) as response:
-                return json.load(response)
-        project_row = api("/api/projects", {"name": "Release check", "slug": "release-check", "rootPath": str(project)})
+                raw = response.read()
+                return json.loads(raw) if raw else None
+        options = {"name": "Release check", "slug": "release-check", "rootPath": str(project)}
+        if args.owner_scope:
+            options["tags"] = ["roadmap_paused"]
+        project_row = api("/api/projects", options)
         path = f'/api/projects/{project_row["id"]}'
         report = {"version": "2.1.0", "runs": [{"tool": {"driver": {"name": "synthetic-pin-review"}},
                   "results": [{"ruleId": "OSV-2026-SYNTHETIC-PIN", "level": "error",
@@ -838,6 +891,8 @@ def main():
             return [line.strip() for line in (tree / PIN_FILE).read_text().splitlines()
                     if line.strip() and not line.lstrip().startswith("#")]
         card_path = path + "/cards/" + card["id"]
+        if args.owner_scope:
+            scope_evidence = declare_owner_scope(api, path, card_path, server.calls)
         deadline = time.monotonic() + 600
         while time.monotonic() < deadline:
             card = api(card_path)
@@ -898,6 +953,8 @@ def main():
                         "modelProxy": "fixed 127.0.0.1:11434 Ollama endpoint; no remote URL accepted",
                     },
                     "publications": 0}
+        if scope_evidence:
+            evidence["predispatchOwnerScope"] = scope_evidence
         native = meta.get("native_completion_verification")
         if args.expect_native:
             if not native or native.get("expected_head") != written["head_commit"] or not native.get("attempt_id"):
@@ -942,6 +999,16 @@ def main():
                                   if key in independent},
             "reason": sanitized_owner_error(independent.get("reason"), root),
         }
+        if scope_evidence:
+            evidence["reviewCheckResults"] = verdict.get("check_results", [])
+            evidence["configuredIndependentReviewRoute"] = {"provider": "ollama", "model": rubric_model}
+            rows = [row for row in evidence["reviewCheckResults"]
+                    if row.get("check_index") == 0 and row.get("type") == "command_exit_zero"]
+            evidence["declaredReviewCheckPassed"] = (
+                len(rows) == 1 and rows[0].get("status") == "pass" and not rows[0].get("lint")
+                and rows[0].get("evidence", {}).get("exit_code") == 0
+                and rows[0].get("evidence", {}).get("expect_matched") is True
+            )
         reviewer = independent.get("reviewer") or {}
         reviewer_model = reviewer.get("model") if isinstance(reviewer, dict) else reviewer
         evidence["independentProductReviewPassed"] = (
@@ -950,6 +1017,7 @@ def main():
             and independent.get("decision") == "passed"
             and independent.get("cross_family") is True
             and reviewer_model in ALLOWED_MODELS and reviewer_model != args.model
+            and isinstance(reviewer, dict) and reviewer.get("provider") == "ollama"
         )
         daemon["stop"](proc)
         proc = start()
@@ -965,9 +1033,15 @@ def main():
             raise RuntimeError("goal lost the native verification receipt on restart")
         if (reopened.get("metadataJson") or {}).get("budget_task_id") != card["id"]:
             raise RuntimeError("goal lost its durable budget on restart")
+        if scope_evidence:
+            evidence["ownerScopedReviewPassed"] = bool(
+                evidence["declaredReviewCheckPassed"] and evidence["independentProductReviewPassed"]
+                and evidence["workBaseCommit"] == baseline and evidence["postReviewVerdictRetained"]
+            )
         args.receipt.write_text(json.dumps(evidence, indent=2) + "\n")
         print(json.dumps(evidence, indent=2))
         completed = True
+        return 1 if scope_evidence and not evidence["ownerScopedReviewPassed"] else 0
     except KeyboardInterrupt:
         failure_class = "interrupted"
         raise
@@ -1025,6 +1099,8 @@ def main():
                 "recovery": "Leave the synthetic goal pending. Retry only after the local Ollama response category is understood; do not treat this diagnostic as a pass.",
                 "privatePromptsOrUpstreamBodiesStored": False,
             }
+            if scope_evidence:
+                failure_evidence["predispatchOwnerScope"] = scope_evidence
             args.receipt.parent.mkdir(parents=True, exist_ok=True)
             args.receipt.write_text(json.dumps(failure_evidence, indent=2) + "\n")
             print(json.dumps(failure_evidence, indent=2))
@@ -1035,4 +1111,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
