@@ -401,5 +401,26 @@
         "systemAccessibilityPreferenceChanged": false
       }
     }
+  },
+  "nativeDisplayReadback": {
+    "source": "isolated Developer ID debug shell with read-only frontend reporting probe",
+    "macOSGetters": {
+      "reduceTransparency": false,
+      "increaseContrast": false
+    },
+    "tauriIpcGetters": {
+      "reduceTransparency": false,
+      "increaseContrast": false
+    },
+    "renderedHtmlDataset": {
+      "reduceTransparency": false,
+      "increaseContrast": false
+    },
+    "systemPreferencesChanged": false,
+    "macOSLiveTransitionObserved": false,
+    "bundleIdentifier": "ai.permagent.record-review-20261007",
+    "qaVersion": "1.30.0",
+    "cdHash": "3513deda62c577938646e593130cb8a8c346f322",
+    "shellSha256": "f0c1cbb5292b01afee8a6f24c97fadf3f910248bb5b7ef2c178dadeba278be2c"
   }
 }
