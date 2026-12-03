@@ -1,0 +1,93 @@
+{
+  "candidate_daemon_sha256": "9cfc6bbaeb90b1fe7930421afd540b35803f449abf264154c5f151b4a501eb22",
+  "model": "gemma4:e4b-it-qat",
+  "scope": "Ordinary Auto Chat with every stock session extension retained and the default tool allowlist. Isolated synthetic-only series; loopback provider.",
+  "route_set": {
+    "status": 200,
+    "provider": "ollama",
+    "model": "gemma4:e4b-it-qat"
+  },
+  "positive_owner_request": "In project forecast-fixture-jjwkaso1, use the bound daily growth series to make a seven-step forecast. First list the series and use the growth series ID. In your final message, give me the day-seven point, lower and upper 80% bounds and method returned by the forecast tool. I need the figures in the answer. Do not create or bind a series or recommend an action.",
+  "short_owner_request": "In forecast-fixture-jjwkaso1, try a seven-step forecast for the daily short-history series. Use the forecast tool with the ID returned by the series listing. If the tool refuses, tell me how many observations it found and how many it needs. Do not give a direction.",
+  "after_restart": {
+    "session_read_status": 200,
+    "assistant_text_matches": true,
+    "forecast_count": 0,
+    "latest_forecast_made_at": null
+  },
+  "default_discovery_acceptance": {
+    "stock_extensions_retained": true,
+    "stock_schemas_or_real_discovery": true,
+    "called_list_and_forecast": true,
+    "answer_matches_saved_result": false,
+    "durable_after_restart": false,
+    "correct_series_from_listing": true,
+    "short_history_no_row": true,
+    "short_series_tool_refusal": true,
+    "short_user_answer": true,
+    "passed": false
+  },
+  "default_provider_preflight": {
+    "source": "isolated daemon log",
+    "counted_prompt_tokens": [
+      18484,
+      18849,
+      19129,
+      18905,
+      19300,
+      19583
+    ],
+    "oversize_after_compaction": false
+  },
+  "forecast_receipts": [],
+  "forecast_chat": {
+    "session_id": "20261203_1",
+    "tool_calls": [
+      {
+        "name": "forecaster_series",
+        "arguments": {
+          "project": "forecast-fixture-jjwkaso1"
+        }
+      },
+      {
+        "name": "forecaster_forecast",
+        "arguments": {
+          "horizon": 7,
+          "project": "forecast-fixture-jjwkaso1",
+          "series_id": "63b6058c-aa27-4a89-9c5e-08c6c2bbf8d7",
+          "series_name": "Synthetic fixture \u00b7 weekly growth trend | synthetic-growth-series \u00b7 npm downloads (daily)"
+        }
+      }
+    ],
+    "tool_results": [
+      "- Synthetic fixture \u00b7 weekly growth trend | synthetic-growth-series \u00b7 npm downloads (daily) [series_id: 63b6058c-aa27-4a89-9c5e-08c6c2bbf8d7]: 210 points over 209 days \u2014 forecastable\n- Synthetic fixture \u00b7 short history | synthetic-short-series \u00b7 npm downloads (daily) [series_id: e0801d72-9fbd-4974-bf83-4f87b349a07d]: 40 of 180 points \u2014 too short to forecast; the baseline is all this can say\n\n1 of 2 series are long enough and fresh enough to forecast.",
+      "No forecast: No series in this project exactly matches the supplied target. Check the project listing."
+    ],
+    "assistant_text": "Aria notes that the forecast for the daily growth series in project `forecast-fixture-jjwkaso1` returned no forecast. I should double-check the series name and ID I used to ensure they match the available data correctly."
+  },
+  "short_history_chat": {
+    "session_id": "20261203_2",
+    "tool_calls": [
+      {
+        "name": "forecaster_series",
+        "arguments": {
+          "project": "forecast-fixture-jjwkaso1"
+        }
+      },
+      {
+        "name": "forecaster_forecast",
+        "arguments": {
+          "horizon": 7,
+          "project": "forecast-fixture-jjwkaso1",
+          "series_id": "e0801d72-9fbd-4974-bf83-4f87b349a07d"
+        }
+      }
+    ],
+    "tool_results": [
+      "- Synthetic fixture \u00b7 weekly growth trend | synthetic-growth-series \u00b7 npm downloads (daily) [series_id: 63b6058c-aa27-4a89-9c5e-08c6c2bbf8d7]: 210 points over 209 days \u2014 forecastable\n- Synthetic fixture \u00b7 short history | synthetic-short-series \u00b7 npm downloads (daily) [series_id: e0801d72-9fbd-4974-bf83-4f87b349a07d]: 40 of 180 points \u2014 too short to forecast; the baseline is all this can say\n\n1 of 2 series are long enough and fresh enough to forecast.",
+      "No forecast for e0801d72-9fbd-4974-bf83-4f87b349a07d: 40 of 180 points \u2014 too short for any method to speak. Do not describe a direction for this series."
+    ],
+    "assistant_text": "The series found 40 observations, but it requires 180 observations to perform a forecast. Since the tool refused, I have not provided a direction."
+  },
+  "assessment": "The exact earlier UUID wording found the correct short target and received the 40/180 refusal. For the long target, the model gave its correct UUID plus the entire displayed name/source/cadence string. The resolver rejected that ID/name pair, no growth forecast was written, and the answer reported the refusal. Compare with the passing explicitly named run on the same binary."
+}
