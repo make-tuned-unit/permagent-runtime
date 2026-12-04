@@ -64,3 +64,5 @@ block2 = "0.6"
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
+
+[workspace]

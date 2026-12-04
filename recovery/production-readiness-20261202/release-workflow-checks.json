@@ -769,6 +769,17 @@
       "crossFamilyReviewFailClosed": "worker model family unknown; cannot pick an independent reviewer (worker route ollama/gemma4:e4b-it-qat)",
       "noTrunkChange": true,
       "passed": false
+    },
+    "releaseBundleVerification": {
+      "sourceRevision": "ad52cc33f",
+      "bundle": "ui/desktop/src-tauri/target/release/bundle/macos/Permagent.app",
+      "dmg": "ui/desktop/src-tauri/target/release/bundle/dmg/Permagent_1.31.0_aarch64.dmg",
+      "audiocapSelfTestChecks": 302,
+      "sherpaOnnxVersion": "1.13.4",
+      "bundleLoaderPassed": true,
+      "codesignDeepStrictAdHoc": true,
+      "pairingSmokePassed": true,
+      "previousAppUpgradeAndRollbackPassed": true
     }
   }
 }
