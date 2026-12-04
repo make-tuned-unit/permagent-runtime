@@ -3010,9 +3010,11 @@ fn cargo_target_selector(path: &Path, manifest: &Path) -> Option<Vec<String>> {
     }
 }
 
-/// Node checks: run whichever of `build` then `test` scripts exist, via the
-/// package manager the lockfile implies. The `npm init` placeholder test script
-/// is NOT a real check (see [`is_placeholder_test`]).
+/// Node checks: prefer lightweight `typecheck` (or `tsc --noEmit` on Next.js
+/// repos where `build` is `next build`, which writes ~1.2 GB of `.next/` and
+/// often requires production secrets/network), otherwise run `build`, then
+/// `test` via the package manager the lockfile implies. The `npm init`
+/// placeholder test script is NOT a real check (see [`is_placeholder_test`]).
 fn node_checks(dir: &Path) -> Result<DetectOutcome, String> {
     let pm = detect_node_package_manager(dir);
     let scripts = read_package_scripts(dir);
@@ -3023,17 +3025,35 @@ fn node_checks(dir: &Path) -> Result<DetectOutcome, String> {
             Check::direct(pm, &["run", script])
         }
     };
+    let run_tsc = || {
+        if node_manager_uses_corepack(pm) {
+            Check::direct("corepack", &[pm, "exec", "tsc", "--noEmit"])
+        } else if pm == "npm" {
+            Check::direct("npx", &["tsc", "--noEmit"])
+        } else {
+            Check::direct(pm, &["exec", "tsc", "--noEmit"])
+        }
+    };
     let mut checks = Vec::new();
-    if scripts.contains_key("build") {
+    let heavy_next_build = scripts
+        .get("build")
+        .is_some_and(|cmd| is_heavy_next_build(cmd));
+    let placeholder_test = scripts
+        .get("test")
+        .is_some_and(|cmd| is_placeholder_test(cmd));
+    let has_real_test = scripts.contains_key("test") && !placeholder_test;
+
+    if scripts.contains_key("typecheck") {
+        checks.push(run_script("typecheck"));
+    } else if heavy_next_build && dir.join("tsconfig.json").is_file() {
+        checks.push(run_tsc());
+    } else if scripts.contains_key("build") && (!heavy_next_build || !has_real_test) {
         checks.push(run_script("build"));
     }
     // A real `test` script is a check; the `npm init` placeholder ("no test
     // specified" && exit 1) is not — running it always FAILs, which on a fresh
     // scaffold would trap the loop chasing a phantom failure.
-    let placeholder_test = scripts
-        .get("test")
-        .is_some_and(|cmd| is_placeholder_test(cmd));
-    if scripts.contains_key("test") && !placeholder_test {
+    if has_real_test {
         checks.push(run_script("test"));
     }
     if !checks.is_empty() {
@@ -3051,6 +3071,14 @@ fn node_checks(dir: &Path) -> Result<DetectOutcome, String> {
         "package.json defines no `build` or `test` script for {pm}. Pass an explicit \
          `command` (e.g. \"{pm} run <script>\")."
     ))
+}
+
+/// Detect heavy Next.js production builds (`next build`) that write gigabytes
+/// of `.next/` artifacts and frequently require production secrets or network
+/// (e.g. `next/font/google`) unavailable in isolated goal worktrees.
+fn is_heavy_next_build(script: &str) -> bool {
+    let s = script.to_ascii_lowercase();
+    s.contains("next build")
 }
 
 /// The `npm init` default test script — `echo "Error: no test specified" && exit 1`.
@@ -3442,6 +3470,38 @@ pub(crate) fn environment_block_reason_with(
         return Some(
             "the test runner stopped before running any test: its plugins or configuration could \
              not load here"
+                .to_string(),
+        );
+    }
+    if let Some(reason) = missing_build_env_or_offline_font_fetch(output) {
+        return Some(reason);
+    }
+    None
+}
+
+/// Detect environment-only build failures in isolated worktrees: offline
+/// `next/font/google` DNS errors or missing production runtime secrets
+/// (e.g. `DATABASE_URL` / Supabase keys required at Next.js build time).
+fn missing_build_env_or_offline_font_fetch(output: &str) -> Option<String> {
+    let lower = output.to_ascii_lowercase();
+    if (lower.contains("next/font") || lower.contains("google fonts") || lower.contains("fonts.googleapis.com"))
+        && (lower.contains("failed to fetch")
+            || lower.contains("enotfound")
+            || lower.contains("eai_again")
+            || lower.contains("network"))
+    {
+        return Some(
+            "build failed fetching external Google Fonts in an offline worktree (environment, not a code error)"
+                .to_string(),
+        );
+    }
+    if lower.contains("missing required environment variable")
+        || lower.contains("database_url is not set")
+        || lower.contains("database_url is required")
+        || lower.contains("supabase_url") && lower.contains("required")
+    {
+        return Some(
+            "build failed because a required runtime/production environment variable is absent in this isolated worktree"
                 .to_string(),
         );
     }
@@ -19999,5 +20059,62 @@ ERROR tests/test_directive_code.py::test_code_block_dedent - sphinx.errors.Ex...
             "group member {pid} survived the cap kill"
         );
         assert!(output_cap_reason(32 * 1024 * 1024).starts_with("output exceeded 32 MiB"));
+    }
+
+    #[test]
+    fn node_checks_prefers_typecheck_or_tsc_over_heavy_next_build() {
+        // 1. Next.js repo with explicit `typecheck` + `next build` + `test` -> `typecheck` + `test`.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("package.json"),
+            r#"{"scripts":{"typecheck":"tsc --noEmit","build":"next build","test":"vitest run"}}"#,
+        )
+        .unwrap();
+        let DetectOutcome::Checks(checks) = node_checks(dir.path()).unwrap() else {
+            panic!("expected checks");
+        };
+        let cmds: Vec<String> = checks.iter().map(|c| c.label.clone()).collect();
+        assert_eq!(cmds, vec!["npm run typecheck", "npm run test"]);
+
+        // 2. Next.js repo without `typecheck`, with `tsconfig.json` -> `npx tsc --noEmit` + `test`.
+        let dir2 = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir2.path().join("package.json"),
+            r#"{"scripts":{"build":"node scripts/prep.mjs && next build --webpack","test":"vitest run"}}"#,
+        )
+        .unwrap();
+        std::fs::write(dir2.path().join("tsconfig.json"), "{}").unwrap();
+        let DetectOutcome::Checks(checks2) = node_checks(dir2.path()).unwrap() else {
+            panic!("expected checks");
+        };
+        let cmds2: Vec<String> = checks2.iter().map(|c| c.label.clone()).collect();
+        assert_eq!(cmds2, vec!["npx tsc --noEmit", "npm run test"]);
+
+        // 3. Regular Vite repo keeps `build` + `test`.
+        let dir3 = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir3.path().join("package.json"),
+            r#"{"scripts":{"build":"vite build","test":"vitest run"}}"#,
+        )
+        .unwrap();
+        let DetectOutcome::Checks(checks3) = node_checks(dir3.path()).unwrap() else {
+            panic!("expected checks");
+        };
+        let cmds3: Vec<String> = checks3.iter().map(|c| c.label.clone()).collect();
+        assert_eq!(cmds3, vec!["npm run build", "npm run test"]);
+    }
+
+    #[test]
+    fn environment_block_classifies_offline_next_fonts_and_missing_prod_env() {
+        let facts = EnvironmentFacts {
+            bootstrap_failed: &|_| false,
+            diff_touches_module: &|_| false,
+        };
+        let font_err = "next/font/google: Failed to fetch `Inter` from Google Fonts (ENOTFOUND fonts.googleapis.com)";
+        assert!(environment_block_reason_with(Some(1), font_err, Some("next"), None, &facts)
+            .is_some());
+        let env_err = "Error: DATABASE_URL is not set";
+        assert!(environment_block_reason_with(Some(1), env_err, Some("next"), None, &facts)
+            .is_some());
     }
 }
