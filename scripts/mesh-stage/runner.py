@@ -49,6 +49,14 @@ class Stage:
         if manifest_sha256(manifest) != MANIFEST:
             raise ValueError("The installed weights do not match the supported stage manifest.")
         self.model, _, _ = load_rank_stage(rank, model_dir, manifest)
+        self.head_argmax = None
+        if rank == 1:
+            @mx.compile
+            def _head_argmax(last_hidden):
+                normed = self.model.model.norm(last_hidden)
+                logits = self.model.model.embed_tokens.as_linear(normed)
+                return mx.argmax(logits[0, -1])
+            self.head_argmax = _head_argmax
         self.pin = dict(modelId=MODEL_ID, revision=MODEL_REVISION, manifestSha256=MANIFEST)
         self.description = dict(role=f"rank{rank}", model=self.pin, capacity=CAPACITY)
         self.tokenizer = None
@@ -191,21 +199,27 @@ class Stage:
             # Force the last layer and all KV updates before acknowledging the frame.
             mx.eval(hidden)
             return {"accepted": True}
-        hidden = self.model.model.norm(hidden[:, -1:, :])
-        logits = self.model.model.embed_tokens.as_linear(hidden)
-        token = int(mx.argmax(logits[0, -1]).item())
+        if self.head_argmax is not None:
+            token = int(self.head_argmax(hidden[:, -1:, :]).item())
+        else:
+            hidden = self.model.model.norm(hidden[:, -1:, :])
+            logits = self.model.model.embed_tokens.as_linear(hidden)
+            token = int(mx.argmax(logits[0, -1]).item())
         job["tokens"] += 1
         job["prefilled"] = True
         return {"tokenId": token, "sequence": frame["sequence"]}
 
 
 class StageHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
     def log_message(self, *_):
         pass
 
     def setup(self):
         super().setup()
         self.connection.settimeout(3)
+        self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
 
     def reply(self, code, value=None, *, cors=False):
         body = b"" if value is None else json.dumps(value, separators=(",", ":")).encode()
@@ -216,9 +230,12 @@ class StageHandler(BaseHTTPRequestHandler):
             self.send_header("Access-Control-Allow-Methods", "POST, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "authorization, content-type")
             self.send_header("Access-Control-Allow-Private-Network", "true")
+            self.send_header("Access-Control-Max-Age", "600")
         self.send_header("Content-Type", "application/json")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(body)))
+        if code >= 400:
+            self.close_connection = True
         self.end_headers()
         if body:
             self.wfile.write(body)

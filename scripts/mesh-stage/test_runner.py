@@ -21,6 +21,7 @@ def idle():
     stage.pin = dict(modelId="example", revision="1", manifestSha256="x")
     stage.description = {"model": stage.pin, "role": "rank1"}
     stage.model = EmptyModel()
+    stage.head_argmax = None
     stage.job = None
     stage.used = {}
     return stage
@@ -81,6 +82,21 @@ class OriginTest(unittest.TestCase):
                     if code == 200:
                         self.assertEqual(json.loads(response.read())["role"], "rank1")
                     client.close()
+
+                # Persistent HTTP/1.1 keep-alive reuses one socket across CORS preflight + multiple POSTs.
+                client = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=2)
+                headers = {"Origin": server.origin, "Authorization": "Bearer test-token", "Content-Type": "application/json"}
+                client.request("OPTIONS", "/describe", b"", {"Origin": server.origin})
+                opt = client.getresponse()
+                opt.read()
+                self.assertEqual(opt.status, 204)
+                self.assertEqual(opt.getheader("Access-Control-Max-Age"), "600")
+                for _ in range(3):
+                    client.request("POST", "/describe", b"{}", headers)
+                    resp = client.getresponse()
+                    self.assertEqual(resp.status, 200)
+                    self.assertEqual(json.loads(resp.read())["role"], "rank1")
+                client.close()
             finally:
                 server.shutdown()
                 thread.join(timeout=2)
