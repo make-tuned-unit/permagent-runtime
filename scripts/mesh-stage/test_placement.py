@@ -10,6 +10,7 @@ from placement import (
     plan_group_placement,
 )
 from pipeline_stage import required_weight_keys, resolve_shard_files
+from shard_download import select_shards_for_slice
 
 
 GIB = 1024 ** 3
@@ -127,6 +128,34 @@ class PipelineStageShardTests(unittest.TestCase):
             (d / "model.safetensors.index.json").write_text(json.dumps(index))
             r1_shards = resolve_shard_files(d, {"model.layers.1.weight"})
             self.assertEqual(list(r1_shards.keys()), [d / "model-00002-of-00003.safetensors"])
+
+    def test_shard_download_selects_only_tail_shards_for_m1(self):
+        # Simulate a 4-shard 64-layer 27B model: shards 1-2 hold layers 0..31, shards 3-4 hold layers 32..63 + norm + lm_head
+        weight_map = {"model.embed_tokens.weight": "model-00001-of-00004.safetensors"}
+        for i in range(64):
+            shard_idx = (i // 16) + 1
+            weight_map[f"model.layers.{i}.self_attn.q_proj.weight"] = f"model-0000{shard_idx}-of-00004.safetensors"
+        weight_map["model.norm.weight"] = "model-00004-of-00004.safetensors"
+        weight_map["lm_head.weight"] = "model-00004-of-00004.safetensors"
+
+        cfg = {"tie_word_embeddings": False}
+        # M1 tail rank (layers 40..64) only needs shards 3 and 4 (skipping shards 1 and 2!)
+        m1_shards = select_shards_for_slice(
+            {"weight_map": weight_map}, cfg, 40, 64, is_first=False, is_last=True
+        )
+        self.assertEqual(m1_shards, [
+            "model-00003-of-00004.safetensors",
+            "model-00004-of-00004.safetensors",
+        ])
+        # M4 front rank (layers 0..40) needs shards 1, 2, 3 (skipping shard 4!)
+        m4_shards = select_shards_for_slice(
+            {"weight_map": weight_map}, cfg, 0, 40, is_first=True, is_last=False
+        )
+        self.assertEqual(m4_shards, [
+            "model-00001-of-00004.safetensors",
+            "model-00002-of-00004.safetensors",
+            "model-00003-of-00004.safetensors",
+        ])
 
 
 if __name__ == "__main__":
