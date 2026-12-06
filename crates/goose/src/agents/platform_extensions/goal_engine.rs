@@ -3955,6 +3955,29 @@ async fn is_marked_no_push(worktree: &Path) -> bool {
             .exists()
 }
 
+/// G3: allow opting out of automatic `refs/heads/goal/<run_id>` pushes so
+/// failed or WIP goal attempts do not trigger GitHub Actions CI or Vercel
+/// preview deploys on remote-linked repos.
+pub(crate) fn goal_push_disabled_by_env() -> bool {
+    goal_push_disabled_with(|key| std::env::var(key).ok())
+}
+
+fn goal_push_disabled_with(get: impl Fn(&str) -> Option<String>) -> bool {
+    if let Some(v) = get("PERMAGENT_NO_PUSH") {
+        let s = v.trim().to_ascii_lowercase();
+        if matches!(s.as_str(), "1" | "true" | "yes" | "on") {
+            return true;
+        }
+    }
+    if let Some(v) = get("PERMAGENT_GOAL_AUTO_PUSH") {
+        let s = v.trim().to_ascii_lowercase();
+        if matches!(s.as_str(), "0" | "false" | "no" | "off") {
+            return true;
+        }
+    }
+    false
+}
+
 /// #522 — the Permagent-owned push: after `scan_committed_changes` passes,
 /// push the worker's commits to the run's `goal/<run_id>` branch on `origin`.
 /// NEVER to main: work used to land on `origin/main` before completion checks
@@ -3967,6 +3990,13 @@ async fn is_marked_no_push(worktree: &Path) -> bool {
 /// A worktree left on any branch other than the run's own (see
 /// [`resolve_push_branch`]) is refused outright — no fallback name, no push.
 pub(crate) async fn push_clean_work(worktree: &Path, baseline: &str) {
+    if goal_push_disabled_by_env() {
+        tracing::info!(
+            worktree = %worktree.display(),
+            "goal auto-push disabled by PERMAGENT_NO_PUSH / PERMAGENT_GOAL_AUTO_PUSH; leaving commits local"
+        );
+        return;
+    }
     if is_marked_no_push(worktree).await {
         tracing::info!(
             worktree = %worktree.display(),
@@ -7843,6 +7873,16 @@ mod tests {
         let goal_ref = "refs/heads/goal/secfix-nopush";
         let tip = String::from_utf8(git(&repo, &["ls-remote", "origin", goal_ref]).stdout).unwrap();
         assert!(tip.trim().is_empty(), "a security fix must not be pushed: {tip}");
+    }
+
+    #[test]
+    fn goal_push_opt_out_env_flags_are_honored() {
+        assert!(!goal_push_disabled_with(|_| None));
+        assert!(goal_push_disabled_with(|k| (k == "PERMAGENT_NO_PUSH").then(|| "1".into())));
+        assert!(goal_push_disabled_with(|k| (k == "PERMAGENT_NO_PUSH").then(|| "true".into())));
+        assert!(goal_push_disabled_with(|k| (k == "PERMAGENT_GOAL_AUTO_PUSH").then(|| "0".into())));
+        assert!(goal_push_disabled_with(|k| (k == "PERMAGENT_GOAL_AUTO_PUSH").then(|| "false".into())));
+        assert!(!goal_push_disabled_with(|k| (k == "PERMAGENT_GOAL_AUTO_PUSH").then(|| "1".into())));
     }
 
     /// After a clean scan, Permagent's own push (no blocking env) publishes

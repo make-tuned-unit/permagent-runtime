@@ -3817,25 +3817,50 @@ fn split_dir(path: &str) -> (&str, &str) {
 }
 
 /// The tests beside a touched source file `foo.jsx`: `foo*.test.*` and
-/// `foo*.spec.*` in its directory, and `foo*` in a `__tests__` directory
-/// next to it. Pure; sorted.
+/// `foo*.spec.*` in its directory, `foo*` in an adjacent `__tests__` directory,
+/// and mirrored `test/` / `tests/` / `src/__tests__/` layouts (e.g.
+/// `packages/core/src/orders.ts` → `packages/core/test/orders.test.ts` and
+/// `src/lib/care.ts` → `src/__tests__/lib/care.test.ts`). Pure; sorted.
 fn js_sibling_tests(source: &str, tree_files: &[String]) -> Vec<String> {
     let (dir, name) = split_dir(source);
     let stem = name.split('.').next().unwrap_or(name);
     if stem.is_empty() {
         return Vec::new();
     }
-    let tests_dir = if dir.is_empty() {
-        "__tests__".to_string()
+    let mut candidate_dirs: BTreeSet<String> = BTreeSet::new();
+    candidate_dirs.insert(dir.to_string());
+    if dir.is_empty() {
+        candidate_dirs.insert("__tests__".to_string());
     } else {
-        format!("{dir}/__tests__")
-    };
+        candidate_dirs.insert(format!("{dir}/__tests__"));
+    }
+    if dir == "src" {
+        candidate_dirs.insert("test".to_string());
+        candidate_dirs.insert("tests".to_string());
+        candidate_dirs.insert("src/__tests__".to_string());
+    } else if let Some(rest) = dir.strip_prefix("src/") {
+        candidate_dirs.insert(format!("test/{rest}"));
+        candidate_dirs.insert(format!("tests/{rest}"));
+        candidate_dirs.insert("test".to_string());
+        candidate_dirs.insert("tests".to_string());
+        candidate_dirs.insert(format!("src/__tests__/{rest}"));
+    } else if let Some(prefix) = dir.strip_suffix("/src") {
+        candidate_dirs.insert(format!("{prefix}/test"));
+        candidate_dirs.insert(format!("{prefix}/tests"));
+        candidate_dirs.insert(format!("{prefix}/src/__tests__"));
+    } else if let Some((prefix, rest)) = dir.split_once("/src/") {
+        candidate_dirs.insert(format!("{prefix}/test/{rest}"));
+        candidate_dirs.insert(format!("{prefix}/tests/{rest}"));
+        candidate_dirs.insert(format!("{prefix}/test"));
+        candidate_dirs.insert(format!("{prefix}/tests"));
+        candidate_dirs.insert(format!("{prefix}/src/__tests__/{rest}"));
+    }
     let mut out: Vec<String> = tree_files
         .iter()
         .filter(|f| is_js_test_file(f))
         .filter(|f| {
             let (fdir, fname) = split_dir(f);
-            (fdir == dir || fdir == tests_dir) && fname != name && fname.starts_with(stem)
+            candidate_dirs.contains(fdir) && fname != name && fname.starts_with(stem)
         })
         .cloned()
         .collect();
@@ -6501,6 +6526,33 @@ test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; 
         let (capped, total) = js_selection(&many, &many);
         assert_eq!(capped.len(), JS_TOUCHED_MAX_FILES);
         assert_eq!(total, 20);
+    }
+
+    #[test]
+    fn js_selection_finds_monorepo_package_test_and_src_mirror_layouts() {
+        let tree: Vec<String> = [
+            "packages/core/src/services/orders.ts",
+            "packages/core/test/orders.test.ts",
+            "packages/core/test/unrelated.test.ts",
+            "src/lib/care.ts",
+            "src/__tests__/lib/care.test.ts",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let changed = vec![
+            "packages/core/src/services/orders.ts".to_string(),
+            "src/lib/care.ts".to_string(),
+        ];
+        let (files, total) = js_selection(&changed, &tree);
+        assert_eq!(
+            files,
+            vec![
+                "packages/core/test/orders.test.ts",
+                "src/__tests__/lib/care.test.ts",
+            ]
+        );
+        assert_eq!(total, 2);
     }
 
     const H5_VITEST_REPORT: &str = r#"{

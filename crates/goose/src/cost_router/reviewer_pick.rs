@@ -149,14 +149,24 @@ impl ReviewerSelection {
 }
 
 /// The family a (provider, model) pair belongs to. The knowledge base is the
-/// authority; when it has no row the PROVIDER id stands in, because the vendor
-/// is the coarse family and an unknown model from a different vendor is still
-/// independent. Lowercased so the comparison is case-insensitive.
+/// authority; when it has no row the PROVIDER id stands in, normalized across
+/// known declarative provider aliases (e.g. `custom_deepseek` → `deepseek`)
+/// so reviewer independence never treats two spellings of the same vendor as
+/// distinct families. Lowercased so the comparison is case-insensitive.
 pub fn family_of(provider: &str, model: &str) -> String {
     match lookup_model(provider, model) {
         Some(k) => k.family.to_ascii_lowercase(),
-        None => provider.trim().to_ascii_lowercase(),
+        None => normalize_provider_family(provider, model),
     }
+}
+
+fn normalize_provider_family(provider: &str, model: &str) -> String {
+    let p = provider.trim().to_ascii_lowercase();
+    let m = model.trim().to_ascii_lowercase();
+    if p == "custom_deepseek" || p == "deepseek" || m.starts_with("deepseek-") {
+        return "deepseek".to_string();
+    }
+    p
 }
 
 /// Complete native contributor history, or history whose completeness/families
@@ -1856,5 +1866,13 @@ mod review_pin_strict_tests {
         );
         assert!(pick.priced);
         assert_eq!(pick.output_usd_per_mtok, 0.60);
+    }
+
+    #[test]
+    fn family_of_unifies_custom_deepseek_and_deepseek_aliases() {
+        assert_eq!(family_of("custom_deepseek", "deepseek-reasoner"), "deepseek");
+        assert_eq!(family_of("deepseek", "deepseek-chat"), "deepseek");
+        assert_eq!(family_of("custom_deepseek", "deepseek-chat"), "deepseek");
+        assert_eq!(family_of("openrouter", "deepseek-reasoner"), "deepseek");
     }
 }
