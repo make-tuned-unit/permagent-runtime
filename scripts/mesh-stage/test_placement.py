@@ -11,6 +11,7 @@ from placement import (
 )
 from pipeline_stage import required_weight_keys, resolve_shard_files
 from shard_download import select_shards_for_slice
+from tb_launch import build_two_mac_plan
 
 
 GIB = 1024 ** 3
@@ -156,6 +157,18 @@ class PipelineStageShardTests(unittest.TestCase):
             "model-00002-of-00004.safetensors",
             "model-00003-of-00004.safetensors",
         ])
+
+    def test_tb_launch_builds_asymmetric_qwen27b_plan_for_thunderbolt_and_wifi(self):
+        tb_plan = build_two_mac_plan(QWEN_27B_4BIT_SPEC, rtt_ms=0.2)
+        self.assertTrue(tb_plan.feasible)
+        self.assertEqual(tb_plan.replicas[0].wire_policy.activation_dtype, "bfloat16")
+        s0, s1 = tb_plan.replicas[0].stages
+        self.assertEqual((s0.layer_start, s1.layer_end), (0, 64))
+        self.assertGreater(s0.layer_end - s0.layer_start, s1.layer_end - s1.layer_start)
+
+        wifi_plan = build_two_mac_plan(QWEN_27B_4BIT_SPEC, rtt_ms=14.0)
+        self.assertTrue(wifi_plan.feasible)
+        self.assertEqual(wifi_plan.replicas[0].wire_policy.activation_dtype, "int8")
 
 
 if __name__ == "__main__":
