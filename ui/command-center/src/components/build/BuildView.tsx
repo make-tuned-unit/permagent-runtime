@@ -153,8 +153,19 @@ export function BuildView() {
     // the program name in the tab label.
     const display = agent.split(' ')[0] || agent;
     const label = `${project.slug} · ${display}`;
-    terminalRef.current?.createProjectTab(project.rootPath, label, agent);
-  }, []);
+    if (terminalRef.current) {
+      terminalRef.current.createProjectTab(project.rootPath, label, agent);
+      return;
+    }
+    // Terminal pane is hidden (unmounted): queue via pendingTerminalLaunch so
+    // the effect above unhides buildTerminalHidden and creates the tab on mount.
+    setPendingTerminalLaunch({
+      id: `launch-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      rootPath: project.rootPath,
+      label,
+      command: agent,
+    });
+  }, [setPendingTerminalLaunch]);
 
   const openInBrowser = useBrowserNavigate();
   const handleVisitSite = useCallback((url: string) => {

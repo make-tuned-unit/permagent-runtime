@@ -218,9 +218,19 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
     }
   }, [isStreaming]);
 
+  const [fileError, setFileError] = useState<string | null>(null);
+
   const addFiles = useCallback((files: File[]) => {
     if (closeFrozenRef.current || (!detached && useCommandCenter.getState().chatWindowOpen)) return;
     const valid = files.filter(f => f.size <= MAX_FILE_SIZE);
+    const oversized = files.filter(f => f.size > MAX_FILE_SIZE);
+    if (oversized.length > 0) {
+      const names = oversized.map(f => f.name).join(', ');
+      setFileError(`Skipped ${names} — files must be 50 MB or smaller.`);
+    } else if (valid.length > 0) {
+      setFileError(null);
+    }
+    if (valid.length === 0) return;
     const next = [...latestDraft.current.files, ...valid];
     draftRevision.current += 1;
     latestDraft.current = { ...latestDraft.current, files: next };
@@ -373,6 +383,16 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
           {pendingFiles.map((f, i) => (
             <AttachmentChip key={`${f.name}-${i}`} filename={f.name} onRemove={() => removeFile(i)} />
           ))}
+        </div>
+      )}
+      {fileError && (
+        <div
+          role="alert"
+          data-testid="chat-file-error"
+          className="mb-2 text-pa-micro"
+          style={{ fontFamily: font.body, color: colors.warning }}
+        >
+          {fileError}
         </div>
       )}
       {stopFailed && (

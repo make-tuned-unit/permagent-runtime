@@ -63,11 +63,23 @@ function GatewayRow({ gateway, onChanged }: { gateway: GatewayStatusInfo; onChan
   const { colors } = useTheme();
   const [confirmStop, setConfirmStop] = useState(false);
   const [confirmUnpair, setConfirmUnpair] = useState<{ platform: string; userId: string } | null>(null);
+  const [startError, setStartError] = useState<string | null>(null);
 
   const stop = async () => {
     await api.stopGateway(gateway.gateway_type);
     onChanged();
     setConfirmStop(false);
+  };
+  const start = async () => {
+    setStartError(null);
+    try {
+      await api.restartGateway(gateway.gateway_type);
+      onChanged();
+      return true;
+    } catch (err) {
+      setStartError(err instanceof Error ? err.message : "Couldn't start it.");
+      return false;
+    }
   };
   const unpair = async () => {
     if (!confirmUnpair) return;
@@ -88,7 +100,7 @@ function GatewayRow({ gateway, onChanged }: { gateway: GatewayStatusInfo; onChan
         detail={gateway.configured
           ? `${gateway.paired_users.length} paired user${gateway.paired_users.length === 1 ? '' : 's'}`
           : 'No bot connected yet.'}
-        trailing={gateway.running && (
+        trailing={gateway.running ? (
           <Button size="small"
             colors={colors}
             onClick={() => setConfirmStop(true)}
@@ -100,8 +112,25 @@ function GatewayRow({ gateway, onChanged }: { gateway: GatewayStatusInfo; onChan
           >
             Stop
           </Button>
-        )}
+        ) : gateway.configured ? (
+          <Button size="small"
+            colors={colors}
+            onClick={start}
+            style={{
+              '--pa-btn-bg': colors.cyanSoft, '--pa-btn-fg': colors.accentText, '--pa-btn-border': colors.borderHi,
+              '--pa-btn-border-hover': colors.cyan, '--pa-btn-bg-hover': colors.cyanSoft,
+              fontFamily: font.body,
+            } as CSSProperties}
+          >
+            Start
+          </Button>
+        ) : null}
       />
+      {startError && (
+        <div role="alert" style={{ fontSize: textSize.caption, color: colors.danger, marginTop: space.xs }}>
+          {startError}
+        </div>
+      )}
       {gateway.paired_users.length > 0 && (
         <div style={{ marginTop: space.sm, marginLeft: space.xxl, display: 'flex', flexDirection: 'column', gap: space.xs }}>
           {gateway.paired_users.map(u => (

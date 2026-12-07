@@ -142,8 +142,8 @@ export function SecondaryButton({ children, onClick, disabled, style = {} }: {
 }
 
 // ── GhostLink ──────────────────────────────────────────────────────────
-export function GhostLink({ children, onClick, style = {}, ariaLabel }: {
-  children: ReactNode; onClick?: () => unknown; style?: CSSProperties; ariaLabel?: string;
+export function GhostLink({ children, onClick, style = {}, ariaLabel, disabled }: {
+  children: ReactNode; onClick?: () => unknown; style?: CSSProperties; ariaLabel?: string; disabled?: boolean;
 }) {
   const { colors } = useTheme();
   return (
@@ -152,6 +152,7 @@ export function GhostLink({ children, onClick, style = {}, ariaLabel }: {
       variant="bare"
       type="button"
       onClick={onClick}
+      disabled={disabled}
       aria-label={ariaLabel}
       flashSuccess={false}
       style={{

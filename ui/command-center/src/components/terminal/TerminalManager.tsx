@@ -21,6 +21,7 @@ import {
 } from './terminalReattach';
 import { createClaimSet } from '../../lib/claimSet';
 import { useCommandCenter } from '../../lib/store';
+import { useWorkspaceVisible } from '../../lib/workspaceVisibility';
 import { ProviderModelPicker } from '../settings/ProviderModelPicker';
 import {
   CHROME_GEOM,
@@ -548,8 +549,11 @@ export const TerminalManager = forwardRef<TerminalManagerHandle, TerminalManager
     } catch (err) { console.error('[terminal] pop-out failed:', err); return false; }
   }, [detached]);
 
+  const workspaceVisible = useWorkspaceVisible();
   useEffect(() => {
+    if (!workspaceVisible) return;
     const handler = (e: KeyboardEvent) => {
+      if (!detached && !rootRef.current?.contains(document.activeElement)) return;
       if (e.metaKey || e.ctrlKey) {
         if (e.key === 't') {
           e.preventDefault();
@@ -562,7 +566,7 @@ export const TerminalManager = forwardRef<TerminalManagerHandle, TerminalManager
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [handleNewTab, handleCloseTab]);
+  }, [workspaceVisible, detached, handleNewTab, handleCloseTab]);
 
   /** Trailing glyphs: ink only on the shared glass plane (D2/D3). */
   const railIcon = (hover: string, padX: number): CSSProperties => ({

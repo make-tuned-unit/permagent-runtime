@@ -128,6 +128,7 @@ function TodoRow({
   const { colors } = useTheme();
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [rescheduleError, setRescheduleError] = useState(false);
   const openCardOnBoard = useCommandCenter(s => s.openCardOnBoard);
   const overdue = bucket === 'overdue';
 
@@ -135,8 +136,16 @@ function TodoRow({
 
   const reschedule = async (value: string) => {
     setBusy(true);
-    try { await todos.setDueDate(todo, value || null); }
-    finally { setBusy(false); setEditing(false); }
+    setRescheduleError(false);
+    try {
+      await todos.setDueDate(todo, value || null);
+      setEditing(false);
+    } catch {
+      setRescheduleError(true);
+      setEditing(false);
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -223,7 +232,7 @@ function TodoRow({
                 type="button"
                 data-testid="todo-row-due"
                 className="pa-hover-underline"
-                onClick={() => setEditing(true)}
+                onClick={() => { setRescheduleError(false); setEditing(true); }}
                 style={{
                   '--pa-btn-bg': 'transparent',
                   '--pa-btn-fg': overdue ? colors.danger : colors.textMuted,
@@ -242,6 +251,11 @@ function TodoRow({
                 } as CSSProperties}
               >{relativeDueLabel(todo.dueDate, today)}</Button>
             </Tooltip>
+          )}
+          {rescheduleError && (
+            <span role="alert" style={{ fontSize: textSize.micro, color: colors.danger, whiteSpace: 'nowrap' }}>
+              Couldn't save date
+            </span>
           )}
         </div>
       </div>

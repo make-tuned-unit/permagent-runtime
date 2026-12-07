@@ -93,17 +93,13 @@ function IncidentsStrip() {
 
   const resolve = async (id: string) => {
     setBusy(id);
-    let resolved = true;
     try {
       await api.resolveIncident(id);
       setIncidents(prev => (prev ?? []).filter(i => i.id !== id));
-    } catch {
-      // Leave the row; the next load retells the truth. `false` is what keeps
-      // the button from ticking over an incident that is still open.
-      resolved = false;
+      return true;
+    } finally {
+      setBusy(null);
     }
-    setBusy(null);
-    return resolved;
   };
 
   if (!incidents || incidents.length === 0) return null;

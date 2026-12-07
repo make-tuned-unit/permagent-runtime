@@ -611,7 +611,7 @@ interface CommandCenterStore {
   refreshIdentity: () => Promise<void>;
   switchToSession: (sessionId: string) => Promise<void>;
   deleteSession: (sessionId: string) => Promise<void>;
-  renameSession: (sessionId: string, name: string) => Promise<void>;
+  renameSession: (sessionId: string, name: string) => Promise<boolean>;
 
   // --- Skills state ---
   skills: SkillState[];
@@ -637,11 +637,11 @@ interface CommandCenterStore {
   proposals: SkillProposal[];
   /** Resolves `false` when the skill was not created — see `deleteSkill`. */
   saveSkillProposal: () => Promise<boolean>;
-  dismissSkillProposal: () => void;
+  dismissSkillProposal: () => Promise<void>;
   loadProposals: () => Promise<void>;
   /** Resolves `false` when the skill was not created — see `deleteSkill`. */
   saveProposal: (proposal: SkillProposal) => Promise<boolean>;
-  dismissProposal: (argumentShapeHash: string) => void;
+  dismissProposal: (argumentShapeHash: string) => Promise<void>;
 
   // --- Sessions state ---
   sessions: SessionState[];
@@ -2574,8 +2574,10 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         { method: 'PUT', body: JSON.stringify({ name }) },
       );
       await get().loadSessions();
+      return true;
     } catch (e) {
       console.error('Failed to rename session:', e);
+      return false;
     }
   },
 
@@ -2660,12 +2662,17 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       return false;
     }
   },
-  dismissSkillProposal: () => {
+  dismissSkillProposal: async () => {
     const proposal = get().pendingSkillProposal;
-    if (proposal) {
-      api.dismissSkillProposal(proposal.argument_shape_hash).catch(() => {});
-    }
+    if (!proposal) return;
     set({ pendingSkillProposal: null });
+    try {
+      await api.dismissSkillProposal(proposal.argument_shape_hash);
+    } catch (e) {
+      // Restore the banner if persistence failed so it doesn't vanish and resurrect.
+      set({ pendingSkillProposal: proposal });
+      throw e;
+    }
   },
   loadProposals: async () => {
     const requestGeneration = ++proposalsLoadGeneration;
@@ -2726,13 +2733,21 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       return false;
     }
   },
-  dismissProposal: (argumentShapeHash: string) => {
-    api.dismissSkillProposal(argumentShapeHash).catch(() => {});
+  dismissProposal: async (argumentShapeHash: string) => {
+    const prevProposals = get().proposals;
+    const prevPending = get().pendingSkillProposal;
     set(s => ({
       proposals: s.proposals.filter(p => p.argument_shape_hash !== argumentShapeHash),
       pendingSkillProposal: s.pendingSkillProposal?.argument_shape_hash === argumentShapeHash
         ? null : s.pendingSkillProposal,
     }));
+    try {
+      await api.dismissSkillProposal(argumentShapeHash);
+    } catch (e) {
+      // Roll back on failure and propagate so Button's shake + toast alerts the user.
+      set({ proposals: prevProposals, pendingSkillProposal: prevPending });
+      throw e;
+    }
   },
 
   // Sessions

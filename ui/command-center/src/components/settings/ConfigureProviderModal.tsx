@@ -65,6 +65,7 @@ export function ConfigureProviderModal({
   const [modelsError, setModelsError] = useState(false);
   const [reloadModels, setReloadModels] = useState(0);
   const [saving, setSaving] = useState(false);
+  const [removing, setRemoving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [setAsDefault, setSetAsDefault] = useState(!provider.isDefault);
   const [testing, setTesting] = useState(false);
@@ -246,14 +247,19 @@ export function ConfigureProviderModal({
   };
 
   const handleRemoveKey = async () => {
-    if (!secretKey) return false;
+    if (!secretKey || removing || saving || testing) return false;
+    setRemoving(true);
+    setError(null);
     try {
       await api.removeConfig(secretKey.name, true);
+      await api.reloadConfig().catch(() => {});
       onClose();
       return true;
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to remove key');
       return false;
+    } finally {
+      setRemoving(false);
     }
   };
 
@@ -275,7 +281,7 @@ export function ConfigureProviderModal({
             colors={colors}
             variant="ghostOn"
             onClick={handleTest}
-            disabled={testing || saving}
+            disabled={testing || saving || removing}
             style={{
               '--pa-btn-border': alpha(colors.cyan, 0.302),
               '--pa-btn-border-hover': alpha(colors.cyan, 0.302),
@@ -293,13 +299,14 @@ export function ConfigureProviderModal({
               variant="bare"
               className="hover:underline"
               onClick={handleRemoveKey}
+              disabled={removing || saving || testing}
               style={{
                 '--pa-btn-fg': colors.danger,
                 '--pa-btn-bg-hover': 'transparent',
                 '--pa-btn-pad': '0',
               } as CSSProperties}
             >
-              Remove key
+              {removing ? 'Removing…' : 'Remove key'}
             </Button>
           )}
         </div>

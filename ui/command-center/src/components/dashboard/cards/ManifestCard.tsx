@@ -146,9 +146,6 @@ export function ManifestCard({ manifest }: Props) {
       setPhase('loading');
       await fetchData();
       return true;
-    } catch {
-      // Leave the input open so the user can retry.
-      return false;
     } finally {
       setConfigBusy(false);
     }

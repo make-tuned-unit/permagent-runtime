@@ -49,7 +49,7 @@ export function RoleRoutingPrompt({ variant = 'banner' }: { variant?: RoleRoutin
 
   if (variant === 'compact') {
     return (
-      <span style={{ display: 'inline-flex', alignItems: 'center' }}>
+      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
         <span style={{ color: colors.textDim, margin: '0 7px' }} aria-hidden="true">·</span>
         <Button size="legacy"
           colors={colors}
@@ -69,6 +69,11 @@ export function RoleRoutingPrompt({ variant = 'banner' }: { variant?: RoleRoutin
         >
           {applying ? 'Applying…' : 'Apply recommended routing'}
         </Button>
+        {error && (
+          <span role="alert" style={{ color: colors.danger, fontFamily: font.body, fontSize: textSize.micro }}>
+            {error}
+          </span>
+        )}
       </span>
     );
   }

@@ -83,8 +83,10 @@ export function PronunciationSection() {
     try {
       await api.dismissUnknownWord(w);
       await reload();
+      return true;
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not dismiss that word');
+      return false;
     }
   };
 

@@ -234,11 +234,13 @@ function PersonaPanel() {
     setNewTrait('');
   };
   const handleSave = async () => {
-    if (!dirty) return;
+    if (!dirty) return false;
     // Only clear dirty when the daemon actually persisted the edits (#167 —
-    // clearing unconditionally made a failed save look successful).
+    // clearing unconditionally made a failed save look successful). Return
+    // `ok` so SaveButton never flashes a green checkmark on failure.
     const ok = await save({ first_name: name, opening_greeting: greeting, tone, traits, voice_id: voiceId });
     if (ok) setDirty(false);
+    return ok;
   };
 
   if (loading) return <div style={{ color: colors.textDim, fontSize: textSize.small }}>Loading persona...</div>;
@@ -2087,6 +2089,7 @@ export function DevicesPanel() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
   const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
+  const [deviceActionError, setDeviceActionError] = useState<string | null>(null);
   const loadDevices = useCallback(() => {
     api.listDevices()
       .then(list => { setDevices(list); setDevicesFailed(false); })
@@ -2210,6 +2213,11 @@ export function DevicesPanel() {
 
       {/* #628: the device registry — named companions, last-seen, revocation. */}
       <Section title="Paired devices" sub="Every companion has its own key. Revoking one locks out that device only — nothing else re-pairs.">
+        {deviceActionError && (
+          <div role="alert" data-testid="device-action-error" style={{ fontSize: textSize.caption, color: colors.danger, padding: '4px 0 8px' }}>
+            {deviceActionError}
+          </div>
+        )}
         {devices === null && (
           <div data-testid="devices-status" style={{ fontSize: textSize.caption, color: colors.textDim, padding: '6px 0' }}>
             {devicesFailed ? 'Device list unavailable — is the daemon reachable?' : 'Loading devices…'}
@@ -2255,19 +2263,24 @@ export function DevicesPanel() {
                   onClick={() => {
                     const name = editName.trim();
                     if (!name) return false;
+                    setDeviceActionError(null);
                     return api.renameDevice(d.id, name)
                       .then(() => { setEditingId(null); loadDevices(); return true; })
-                      .catch(() => { setEditingId(null); return false; });
+                      .catch((e) => {
+                        // Keep the editor open with the user's draft so they can retry.
+                        setDeviceActionError(e instanceof Error ? `Couldn't rename device: ${e.message}` : "Couldn't rename device. Try again.");
+                        return false;
+                      });
                   }}
                 >Save</Button>
-                <Button size="regular" colors={colors} style={ghost(colors)} onClick={() => setEditingId(null)}>Cancel</Button>
+                <Button size="regular" colors={colors} style={ghost(colors)} onClick={() => { setEditingId(null); setDeviceActionError(null); }}>Cancel</Button>
               </div>
             ) : !d.revoked && (
               <div style={{ display: 'flex', alignItems: 'center', gap: space.sm }}>
                 <Button size="regular"
                   colors={colors}
                   style={ghost(colors)}
-                  onClick={() => { setEditingId(d.id); setEditName(d.name); setConfirmRevokeId(null); }}
+                  onClick={() => { setEditingId(d.id); setEditName(d.name); setConfirmRevokeId(null); setDeviceActionError(null); }}
                 >Rename</Button>
                 <Tooltip content="This device stops authenticating immediately. Pair it again to restore access.">
                 <Button size="regular"
@@ -2286,10 +2299,15 @@ export function DevicesPanel() {
                   // The first press only arms the confirmation — nothing is
                   // in flight, so it returns nothing and nothing ticks.
                   onClick={() => {
-                    if (confirmRevokeId !== d.id) { setConfirmRevokeId(d.id); return; }
+                    if (confirmRevokeId !== d.id) { setConfirmRevokeId(d.id); setDeviceActionError(null); return; }
+                    setDeviceActionError(null);
                     return api.revokeDevice(d.id)
                       .then(() => { setConfirmRevokeId(null); loadDevices(); return true; })
-                      .catch(() => { setConfirmRevokeId(null); return false; });
+                      .catch((e) => {
+                        setConfirmRevokeId(null);
+                        setDeviceActionError(e instanceof Error ? `Couldn't revoke device: ${e.message}` : "Couldn't revoke device. Try again.");
+                        return false;
+                      });
                   }}
                 >{confirmRevokeId === d.id ? 'Confirm revoke' : 'Revoke'}</Button>
                 </Tooltip>

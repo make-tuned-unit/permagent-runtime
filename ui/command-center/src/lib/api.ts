@@ -2763,8 +2763,9 @@ export const api = {
       method: 'DELETE',
     }),
 
-  // Skills CRUD
-  getSkills: () => apiFetch<Skill[]>('/permagent/skills').catch(() => [] as Skill[]),
+  // Skills CRUD — never silently swallow into `[]`; callers distinguish an
+  // empty library from a daemon/network failure.
+  getSkills: () => apiFetch<Skill[]>('/permagent/skills'),
 
   createSkill: (skill: {
     name: string;
@@ -2799,7 +2800,7 @@ export const api = {
     apiFetch<void>('/permagent/skills/dismiss', {
       method: 'POST',
       body: JSON.stringify({ argumentShapeHash }),
-    }).catch(() => {}),
+    }),
 
   getSkillProposals: () => apiFetch<Array<{
     toolUsed: string;
@@ -2808,7 +2809,7 @@ export const api = {
     description: string;
     sourceTaskIds: string[];
     sourceSessionIds: string[];
-  }>>('/permagent/skills/proposals').catch(() => []),
+  }>>('/permagent/skills/proposals'),
 
   // Workspaces
   getWorkspaces: () =>
@@ -3627,6 +3628,11 @@ export const api = {
 
   stopGateway: (gatewayType: string) =>
     apiFetch<void>('/gateway/stop', {
+      method: 'POST',
+      body: JSON.stringify({ gateway_type: gatewayType }),
+    }),
+  restartGateway: (gatewayType: string) =>
+    apiFetch<void>('/gateway/restart', {
       method: 'POST',
       body: JSON.stringify({ gateway_type: gatewayType }),
     }),

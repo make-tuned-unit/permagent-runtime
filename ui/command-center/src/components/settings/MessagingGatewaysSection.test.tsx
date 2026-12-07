@@ -13,6 +13,7 @@ const allowed = vi.hoisted(() => ({
   getGatewayStatus: vi.fn(),
   startGateway: vi.fn(),
   stopGateway: vi.fn(),
+  restartGateway: vi.fn(),
   unpairGatewayUser: vi.fn(),
   getTunnelInfo: vi.fn(),
 }));
@@ -104,5 +105,31 @@ describe('MessagingGatewaysSection', () => {
     await mount();
     expect(container.textContent).toContain('Running');
     expect(container.textContent).toContain('https://abc.trycloudflare.com');
+  });
+
+  it('offers Start on a stopped configured gateway and restarts it via /gateway/restart', async () => {
+    allowed.getGatewayStatus.mockResolvedValue([{
+      gateway_type: 'telegram', running: false, configured: true,
+      paired_users: [{ platform: 'telegram', user_id: 'u1', display_name: 'Alex Rivera', session_id: 's1', paired_at: 0 }],
+      info: {},
+    }]);
+    allowed.restartGateway.mockResolvedValueOnce(undefined);
+    await mount();
+    expect(container.textContent).toContain('Stopped');
+    const startBtn = Array.from(container.querySelectorAll('button')).find(b => b.textContent === 'Start') as HTMLButtonElement;
+    expect(startBtn).toBeTruthy();
+    await act(async () => { startBtn.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+    expect(allowed.restartGateway).toHaveBeenCalledWith('telegram');
+  });
+
+  it('shows an error alert when restarting a stopped gateway fails', async () => {
+    allowed.getGatewayStatus.mockResolvedValue([{
+      gateway_type: 'telegram', running: false, configured: true, paired_users: [], info: {},
+    }]);
+    allowed.restartGateway.mockRejectedValueOnce(new Error('Token revoked'));
+    await mount();
+    const startBtn = Array.from(container.querySelectorAll('button')).find(b => b.textContent === 'Start') as HTMLButtonElement;
+    await act(async () => { startBtn.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('Token revoked');
   });
 });

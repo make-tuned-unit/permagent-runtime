@@ -611,12 +611,7 @@ function DetachButton() {
         colors={colors}
         onClick={async () => {
           if (!isTauri()) return true;
-          try {
-            await createChatWindow(theme);
-          } catch {
-            /* createChatWindow restores the dock and its unsent draft */
-            return false;
-          }
+          await createChatWindow(theme);
           return true;
         }}
         aria-label="Open chat in its own window"

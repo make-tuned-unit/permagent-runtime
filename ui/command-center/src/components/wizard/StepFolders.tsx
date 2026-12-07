@@ -99,16 +99,36 @@ export function StepFolders({ agentName, onNext }: Props) {
   };
 
   const save = async (paths: string[]) => {
+    if (saving) return;
     setSaving(true);
     setSaveError('');
     try {
       await api.upsertConfig('dev_roots', paths);
       onNext();
     } catch (e) {
-      // Never advance on a failed write.
+      // Never advance on a failed write when the user asked to save folders.
       setSaveError(e instanceof Error ? e.message : String(e));
       setSaving(false);
     }
+  };
+
+  // Skipping must never trap the user when daemon config writes are failing —
+  // the error copy explicitly promises "or skip and set it in Settings."
+  const skip = async () => {
+    if (saving) return;
+    if (saveError) {
+      onNext();
+      return;
+    }
+    setSaving(true);
+    try {
+      await api.upsertConfig('dev_roots', []);
+    } catch (e) {
+      console.warn('dev_roots skip write failed; continuing wizard:', safeWizardError(e, 'skip write failed'));
+    } finally {
+      setSaving(false);
+    }
+    onNext();
   };
 
   const selected = candidates.filter(c => chosen.has(c));
@@ -122,7 +142,7 @@ export function StepFolders({ agentName, onNext }: Props) {
       why={`Optional. Tell ${agentName} which folders hold your projects so it works in the right place.`}
       primary={{ label, pending: saving, pendingLabel: 'Saving…', disabled: selected.length === 0 }}
       onPrimary={() => save(selected)}
-      secondary={<GhostLink onClick={() => save([])}>I don't write code — skip</GhostLink>}
+      secondary={<GhostLink onClick={() => { void skip(); }} disabled={saving}>I don't write code — skip</GhostLink>}
     >
       {loading && <StatusLine tone="info">Looking for code folders under your home folder…</StatusLine>}
 

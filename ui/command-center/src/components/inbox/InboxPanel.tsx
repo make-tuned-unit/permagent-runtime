@@ -177,7 +177,7 @@ export function InboxPanel({ embedded = false }: { embedded?: boolean } = {}) {
   // into a row message rather than rethrowing, so without this the button that
   // triggered it would tick "done" over the top of "Could not route …".
   const sendTo = useCallback(async (file: InboxFile, destination: RouteDestination, projectId?: string) => {
-    if (needsProject(destination) && !projectId) return; // picker enforces this; belt-and-braces
+    if (needsProject(destination) && !projectId) return false; // picker enforces this; belt-and-braces
     const key = resultKey(file.id, destination);
     setBusyId(file.id);
     // Clear only THIS destination's prior result — a Brain retry must not
@@ -195,10 +195,12 @@ export function InboxPanel({ embedded = false }: { embedded?: boolean } = {}) {
           preview: resp.summary ? { text: resp.summary, description: file.filename } : null,
         });
       }
+      return true;
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       const dest = (DESTINATION_LABEL[destination] ?? destination);
       setResults(r => ({ ...r, [key]: { ok: false, text: `Could not send ${file.filename} to ${dest}: ${msg}` } }));
+      return false;
     } finally {
       setBusyId(null);
     }

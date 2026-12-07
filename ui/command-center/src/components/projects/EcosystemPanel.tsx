@@ -65,22 +65,16 @@ export function EcosystemPanel({ project }: { project: Project }) {
   useEffect(() => { load(); }, [load]);
 
   const dismiss = async (itemId: string) => {
-    try {
-      await apiFetch(
-        `/api/projects/${encodeURIComponent(project.id)}/intel/${encodeURIComponent(itemId)}`,
-        { method: 'DELETE' },
-      );
-      setIntel(current => ({
-        competitors: current.competitors.filter(item => item.id !== itemId),
-        partners: current.partners.filter(item => item.id !== itemId),
-        ecosystem: current.ecosystem.filter(item => item.id !== itemId),
-      }));
-      return true;
-    } catch {
-      // Keep the item visible when the server did not confirm deletion — and
-      // resolve `false` so the dismiss button cannot tick over a failed DELETE.
-      return false;
-    }
+    await apiFetch(
+      `/api/projects/${encodeURIComponent(project.id)}/intel/${encodeURIComponent(itemId)}`,
+      { method: 'DELETE' },
+    );
+    setIntel(current => ({
+      competitors: current.competitors.filter(item => item.id !== itemId),
+      partners: current.partners.filter(item => item.id !== itemId),
+      ecosystem: current.ecosystem.filter(item => item.id !== itemId),
+    }));
+    return true;
   };
 
   // Run it, don't hand the user a prompt (2026-07-27 ruling): the button sends

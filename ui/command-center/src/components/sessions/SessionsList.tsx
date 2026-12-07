@@ -170,9 +170,12 @@ function EditableName({ value, editing, onStartEdit, onStopEditing, onSave }: {
   editing: boolean;
   onStartEdit: () => void;
   onStopEditing: () => void;
-  onSave: (name: string) => void;
+  onSave: (name: string) => Promise<boolean | void> | boolean | void;
 }) {
+  const { colors } = useTheme();
   const [draft, setDraft] = useState(value);
+  const [saveError, setSaveError] = useState(false);
+  const savingRef = useRef(false);
   const inputRef = useRef<HTMLInputElement>(null);
   // R3: the label is shown in full (SessionsList passes { maxChars: Infinity
   // }), wrapped to 2 lines instead of cut — so the ONLY case that still needs
@@ -194,16 +197,35 @@ function EditableName({ value, editing, onStartEdit, onStopEditing, onSave }: {
   useEffect(() => {
     if (editing && !wasEditingRef.current) {
       setDraft(valueRef.current);
+      setSaveError(false);
       inputRef.current?.focus();
       inputRef.current?.select();
     }
     wasEditingRef.current = editing;
   }, [editing]);
 
-  const commit = () => {
+  const commit = async () => {
+    if (savingRef.current) return;
     const trimmed = draft.trim();
-    if (trimmed && trimmed !== value) onSave(trimmed);
-    onStopEditing();
+    if (!trimmed || trimmed === value) {
+      setSaveError(false);
+      onStopEditing();
+      return;
+    }
+    savingRef.current = true;
+    setSaveError(false);
+    try {
+      const ok = await onSave(trimmed);
+      if (ok === false) {
+        setSaveError(true);
+        return;
+      }
+      onStopEditing();
+    } catch {
+      setSaveError(true);
+    } finally {
+      savingRef.current = false;
+    }
   };
 
   if (!editing) {
@@ -234,29 +256,35 @@ function EditableName({ value, editing, onStartEdit, onStopEditing, onSave }: {
   // global ring hard on its edge) — Finder's rename is a bordered field too —
   // instead of a bare input with a cyan underline. Handlers unchanged.
   return (
-    <TextField
-      ref={inputRef}
-      value={draft}
-      onChange={e => setDraft(e.target.value)}
-      onBlur={commit}
-      onKeyDown={e => {
-        // R3: keys that drive an IME composition (Enter commits it, Escape
-        // cancels it) are the composition's, not the rename's — the chat
-        // composer's guard. Escape is still stopped either way (below).
-        const composing = e.nativeEvent.isComposing || e.keyCode === 229;
-        if (e.key === 'Enter' && !composing) commit();
-        if (e.key === 'Escape') {
-          // C5: cancel ONLY the rename — without stopPropagation the overlay's
-          // window-level Escape handler also fires and closes the whole
-          // surface on the same keypress (the confirmDelete guard is the
-          // sibling pattern; editing state lives here, so stop the event).
-          e.stopPropagation();
-          if (!composing) onStopEditing();
-        }
-      }}
-      onClick={e => e.stopPropagation()}
-      style={{ width: '100%' }}
-    />
+    <div onClick={e => e.stopPropagation()} style={{ width: '100%' }}>
+      <TextField
+        ref={inputRef}
+        value={draft}
+        onChange={e => { setDraft(e.target.value); if (saveError) setSaveError(false); }}
+        onBlur={() => { void commit(); }}
+        onKeyDown={e => {
+          // R3: keys that drive an IME composition (Enter commits it, Escape
+          // cancels it) are the composition's, not the rename's — the chat
+          // composer's guard. Escape is still stopped either way (below).
+          const composing = e.nativeEvent.isComposing || e.keyCode === 229;
+          if (e.key === 'Enter' && !composing) { e.preventDefault(); void commit(); }
+          if (e.key === 'Escape') {
+            // C5: cancel ONLY the rename — without stopPropagation the overlay's
+            // window-level Escape handler also fires and closes the whole
+            // surface on the same keypress (the confirmDelete guard is the
+            // sibling pattern; editing state lives here, so stop the event).
+            e.stopPropagation();
+            if (!composing) { setSaveError(false); onStopEditing(); }
+          }
+        }}
+        style={{ width: '100%' }}
+      />
+      {saveError && (
+        <div role="alert" style={{ fontSize: textSize.micro, color: colors.danger, marginTop: 2 }}>
+          Couldn't rename session. Press Enter to retry or Esc to cancel.
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -368,8 +396,8 @@ export function SessionsList({ onClose }: { onClose?: () => void } = {}) {
     return () => window.removeEventListener('keydown', h);
   }, [onClose, confirmDelete]);
 
-  // Resolves `false` on failure so the Button contract never ticks on one: a
-  // create that threw must not look like a create that landed.
+  // Rethrow on failure so the Button contract shakes + toasts instead of
+  // silently doing nothing or flashing a success tick.
   const handleNewSession = async () => {
     try {
       const session = await api.createSession();
@@ -379,7 +407,7 @@ export function SessionsList({ onClose }: { onClose?: () => void } = {}) {
       return true;
     } catch (e) {
       console.error('Failed to create session:', e);
-      return false;
+      throw e;
     }
   };
 
@@ -408,8 +436,10 @@ export function SessionsList({ onClose }: { onClose?: () => void } = {}) {
       const { sessionId: forkedId } = await api.forkSession(sessionId);
       await loadSessions();
       await handleSelect(forkedId);
+      return true;
     } catch (e) {
       console.error('Failed to fork session:', e);
+      throw e;
     } finally {
       setForking(null);
     }
@@ -738,7 +768,7 @@ export function SessionsList({ onClose }: { onClose?: () => void } = {}) {
                     colors={colors}
                     size="regular"
                     disabled={forking === s.id}
-                    onClick={(e) => { e.stopPropagation(); handleFork(s.id); }}
+                    onClick={(e) => { e.stopPropagation(); return handleFork(s.id); }}
                     label="Fork session"
                     data-testid="session-row-fork"
                     style={{ '--pa-btn-fg-hover': colors.accentText } as CSSProperties}

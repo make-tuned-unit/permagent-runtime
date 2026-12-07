@@ -1,5 +1,6 @@
 import { useState, useCallback, useRef, useEffect, useId, useImperativeHandle, forwardRef, type CSSProperties } from 'react';
 import { useCommandCenter } from '../../lib/store';
+import { useWorkspaceVisible } from '../../lib/workspaceVisibility';
 import { QuickStartHint } from './QuickStartHint';
 import { SEARCH_TEMPLATE_KEY, DUCKDUCKGO_SEARCH, GOOGLE_SEARCH, getSearchTemplate, resolveAddress } from './addressInput';
 import { concentric, duration, ease, font, radius, space, textSize } from '../../styles/tokens';
@@ -1367,25 +1368,34 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
     }
   };
 
-  // Keyboard shortcuts
+  // Keyboard shortcuts — scoped to the visible workspace and focused browser
+  // pane (or a detached browser window) so Cmd+T/W/L/R never collide with the
+  // adjacent Terminal pane or fire from a hidden workspace.
+  const workspaceVisible = useWorkspaceVisible();
   useEffect(() => {
+    if (!workspaceVisible) return;
     const handler = (e: KeyboardEvent) => {
+      const inPane = detached || Boolean(rootRef.current?.contains(document.activeElement));
       if (e.metaKey || e.ctrlKey) {
         switch (e.key) {
           case 't':
+            if (!inPane) break;
             e.preventDefault();
             handleNewTab();
             break;
           case 'w':
+            if (!inPane) break;
             e.preventDefault();
             handleCloseTab(activeTabIdRef.current);
             break;
           case 'l':
+            if (!inPane) break;
             e.preventDefault();
             urlInputRef.current?.focus();
             urlInputRef.current?.select();
             break;
           case 'r':
+            if (!inPane) break;
             e.preventDefault();
             handleReload();
             break;
@@ -1421,7 +1431,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [handleNewTab, handleCloseTab, handleReload, handleZoom]);
+  }, [workspaceVisible, detached, handleNewTab, handleCloseTab, handleReload, handleZoom]);
 
   const protocol = activeTab?.url ? getUrlProtocol(activeTab.url) : 'other';
 
@@ -1451,7 +1461,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
 
   const popOutActive = useCallback(async () => {
     const tab = tabsRef.current.find(t => t.id === activeTabIdRef.current);
-    if (!tab || detached) return;
+    if (!tab || detached) return false;
     try {
       const { createPaneWindow } = await import('../../lib/paneWindows');
       const label = await createPaneWindow('browser', tab);
@@ -1465,7 +1475,8 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
         setActiveTabId(replacement.id);
         return [replacement];
       });
-    } catch (err) { console.error('[browser] pop-out failed:', err); }
+      return true;
+    } catch (err) { console.error('[browser] pop-out failed:', err); return false; }
   }, [detached]);
 
   return (

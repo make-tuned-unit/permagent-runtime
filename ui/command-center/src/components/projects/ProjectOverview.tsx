@@ -174,9 +174,11 @@ function SummaryPanel({ project, onProjectUpdated }: {
       await saveProjectSummary(project.id, { description: draftDescription.trim(), brief: draftBrief });
       setEditing(false);
       onProjectUpdated?.();
+      return true;
     } catch (e) {
       // Keep the draft on screen — a failed save must not eat the user's text.
       setSaveError(e instanceof Error ? e.message : 'Save failed');
+      return false;
     } finally {
       setSaving(false);
     }
@@ -545,8 +547,10 @@ export function LinksPanel({ project, onProjectUpdated, title = 'Links' }: {
       });
       setEditing(false);
       onProjectUpdated?.();
+      return true;
     } catch (e) {
       setSaveError(e instanceof Error ? e.message : 'Save failed');
+      return false;
     } finally {
       setSaving(false);
     }

@@ -76,7 +76,7 @@ beforeEach(() => {
     loadSessions: vi.fn(),
     switchToSession: vi.fn(() => Promise.resolve()),
     deleteSession: vi.fn(() => Promise.resolve()),
-    renameSession: vi.fn(() => Promise.resolve()),
+    renameSession: vi.fn(() => Promise.resolve(true)),
     openChatDock: vi.fn(),
     setActivePanel: vi.fn(),
     openGoalDetail: vi.fn(),

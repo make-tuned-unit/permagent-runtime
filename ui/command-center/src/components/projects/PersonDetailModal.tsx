@@ -569,7 +569,7 @@ export function PersonDetailModal({
     // Unreachable from the directory — the control that sets `confirming` is
     // only rendered when a project scope exists. Belt-and-braces so a future
     // caller cannot turn a null scope into a request to `/api/projects/null/...`.
-    if (!projectId) return;
+    if (!projectId) return false;
     setRemoving(true);
     setError(null);
     try {
@@ -579,9 +579,11 @@ export function PersonDetailModal({
       );
       bumpPeople();
       onClose();
+      return true;
     } catch {
       setError("Couldn't remove this person from the project. Please try again.");
       setRemoving(false);
+      return false;
     }
   };
 
@@ -594,7 +596,7 @@ export function PersonDetailModal({
   };
 
   const undoMerge = async () => {
-    if (!mergeReport) return;
+    if (!mergeReport) return false;
     setUndoing(true);
     setUndoError(null);
     try {
@@ -604,9 +606,11 @@ export function PersonDetailModal({
       );
       setUndoReport(report);
       bumpPeople();
+      return true;
     } catch (e) {
       const err = e as Error & { status?: number };
       setUndoError(`Couldn't undo: ${err.status ? `${err.status} ` : ''}${err.message || 'request failed'}`);
+      return false;
     } finally {
       setUndoing(false);
     }
@@ -622,10 +626,12 @@ export function PersonDetailModal({
       );
       bumpPeople();
       setDeletedReport(report);
+      return true;
     } catch (e) {
       const err = e as Error & { status?: number };
       setDeleteError(`Couldn't delete ${view.display_name}: ${err.status ? `${err.status} ` : ''}${err.message || 'request failed'}`);
       setDeleting(false);
+      return false;
     }
   };
 
