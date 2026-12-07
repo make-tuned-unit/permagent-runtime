@@ -31,14 +31,15 @@ use futures::future::BoxFuture;
 use rmcp::model::Tool;
 
 const ANTHROPIC_PROVIDER_NAME: &str = "anthropic";
-pub const ANTHROPIC_DEFAULT_MODEL: &str = "claude-sonnet-5";
-const ANTHROPIC_DEFAULT_FAST_MODEL: &str = "claude-haiku-4-5";
+pub const ANTHROPIC_DEFAULT_MODEL: &str = "claude-sonnet-5-5";
+const ANTHROPIC_DEFAULT_FAST_MODEL: &str = "claude-haiku-5-5";
 const ANTHROPIC_KNOWN_MODELS: &[&str] = &[
     // Frontier / current generation
-    "claude-haiku-5-5",
-    "claude-fable-5-1",
+    "claude-fable-5-2",
     "claude-opus-5-5",
     "claude-sonnet-5-5",
+    "claude-haiku-5-5",
+    "claude-fable-5-1",
     "claude-fable-5",
     "claude-opus-4-8",
     "claude-sonnet-5",
@@ -460,8 +461,8 @@ mod haiku_55_tests {
             .find(|m| m.name == "claude-haiku-5-5")
             .unwrap();
         assert_eq!(model.context_limit, 1_000_000);
-        assert_eq!(metadata.default_model, "claude-sonnet-5");
-        assert_eq!(ANTHROPIC_DEFAULT_FAST_MODEL, "claude-haiku-4-5");
+        assert_eq!(metadata.default_model, "claude-sonnet-5-5");
+        assert_eq!(ANTHROPIC_DEFAULT_FAST_MODEL, "claude-haiku-5-5");
         let config = ModelConfig {
             model_name: "claude-haiku-5-5".to_string(),
             ..Default::default()

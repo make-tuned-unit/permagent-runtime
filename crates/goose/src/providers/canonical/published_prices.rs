@@ -202,23 +202,152 @@ pub const PUBLISHED: &[Published] = &[
         output: 131_072,
         reasoning: true,
     },
+    // MiniMax `MiniMax-M4` (launched 2026-12-03, flagship multimodal reasoning,
+    // 1M context, thinking always on): $0.80 in, $3.10 out, $0.05 cache read.
+    Published {
+        provider: "minimax",
+        model: "MiniMax-M4",
+        read_on: "2026-12-07",
+        pricing: Pricing {
+            input: Some(0.80),
+            output: Some(3.10),
+            cache_read: Some(0.05),
+            cache_write: None,
+        },
+        context: 1_000_000,
+        output: 131_072,
+        reasoning: true,
+    },
     // MiniMax `MiniMax-M3.1-Flash`, https://platform.minimax.io/docs/guides/pricing-paygo
-    // (verified 2026-10-21): $0.15 in, $0.60 out, $0.015 cache read, no cache
-    // write listed. The registry has `MiniMax-M3` (correct: $0.30 / $1.20 /
-    // $0.06 for prompts up to 512K) but no Flash row. Limits ASSUMED (the
-    // MiniMax-M2.7 row's 204,800 / 131,072): not confirmed for Flash.
+    // (verified 2026-10-21; 1M context confirmed 2026-12-07): $0.15 in, $0.60 out,
+    // $0.015 cache read, no cache write listed.
     Published {
         provider: "minimax",
         model: "MiniMax-M3.1-Flash",
-        read_on: "2026-10-21",
+        read_on: "2026-12-07",
         pricing: Pricing {
             input: Some(0.15),
             output: Some(0.60),
             cache_read: Some(0.015),
             cache_write: None,
         },
-        context: 204_800,
+        context: 1_000_000,
         output: 131_072,
+        reasoning: true,
+    },
+    // Anthropic `claude-fable-5-2` (Dec 2026 flagship, 1M context).
+    Published {
+        provider: "anthropic",
+        model: "claude-fable-5-2",
+        read_on: "2026-12-07",
+        pricing: Pricing {
+            input: Some(10.0),
+            output: Some(50.0),
+            cache_read: Some(0.25),
+            cache_write: Some(12.50),
+        },
+        context: 1_000_000,
+        output: 128_000,
+        reasoning: true,
+    },
+    // OpenAI GPT-6.2 / GPT-6.1 family (Dec 2026 list pricing).
+    Published {
+        provider: "openai",
+        model: "gpt-6.2-astra",
+        read_on: "2026-12-07",
+        pricing: Pricing {
+            input: Some(10.0),
+            output: Some(50.0),
+            cache_read: Some(1.0),
+            cache_write: None,
+        },
+        context: 1_050_000,
+        output: 128_000,
+        reasoning: true,
+    },
+    Published {
+        provider: "openai",
+        model: "gpt-6.2-sol",
+        read_on: "2026-12-07",
+        pricing: Pricing {
+            input: Some(2.0),
+            output: Some(10.0),
+            cache_read: Some(0.20),
+            cache_write: None,
+        },
+        context: 1_000_000,
+        output: 128_000,
+        reasoning: true,
+    },
+    Published {
+        provider: "openai",
+        model: "gpt-6.1-terra",
+        read_on: "2026-12-07",
+        pricing: Pricing {
+            input: Some(1.0),
+            output: Some(5.0),
+            cache_read: Some(0.10),
+            cache_write: None,
+        },
+        context: 1_000_000,
+        output: 128_000,
+        reasoning: true,
+    },
+    // Google Gemini 4 & 3.8/3.5 lineup (Dec 2026 standard paid tier, <=200k).
+    Published {
+        provider: "google",
+        model: "gemini-4-carbon",
+        read_on: "2026-12-07",
+        pricing: Pricing {
+            input: Some(4.0),
+            output: Some(20.0),
+            cache_read: Some(0.20),
+            cache_write: None,
+        },
+        context: 1_048_576,
+        output: 65_536,
+        reasoning: true,
+    },
+    Published {
+        provider: "google",
+        model: "gemini-4-argon",
+        read_on: "2026-12-07",
+        pricing: Pricing {
+            input: Some(4.0),
+            output: Some(20.0),
+            cache_read: Some(0.20),
+            cache_write: None,
+        },
+        context: 1_048_576,
+        output: 65_536,
+        reasoning: true,
+    },
+    Published {
+        provider: "google",
+        model: "gemini-4-neon",
+        read_on: "2026-12-07",
+        pricing: Pricing {
+            input: Some(3.0),
+            output: Some(15.0),
+            cache_read: Some(0.20),
+            cache_write: None,
+        },
+        context: 1_048_576,
+        output: 65_536,
+        reasoning: true,
+    },
+    Published {
+        provider: "google",
+        model: "gemini-4-hydrogen",
+        read_on: "2026-12-07",
+        pricing: Pricing {
+            input: Some(1.50),
+            output: Some(7.50),
+            cache_read: Some(0.10),
+            cache_write: None,
+        },
+        context: 1_048_576,
+        output: 65_536,
         reasoning: true,
     },
     // OpenAI GPT Image 2.6 (Flare and Sunburst), the image models the `media`

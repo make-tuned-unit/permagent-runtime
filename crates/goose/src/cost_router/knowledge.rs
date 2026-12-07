@@ -364,7 +364,35 @@ pub static KNOWN_MODELS: &[ModelKnowledge] = &[
         context_window: 256_000,
         is_local: false,
     },
-    // ── MiniMax — pricing agrees with the canonical table (0.30+1.20) ────────
+    // ── MiniMax — M4 (Dec 2026 flagship), M3.1-Flash, and legacy M2.5 ────────
+    ModelKnowledge {
+        provider: "minimax",
+        model: "MiniMax-M4",
+        display_name: "MiniMax M4",
+        family: "minimax",
+        // Launched 2026-12-03: 1M context, $0.80/$3.10 per 1M ($0.05 cache read),
+        // natively multimodal inputs, thinking always on.
+        edit_format_reliability: 0.945,
+        orchestration_strength: 0.85,
+        input_usd_per_mtok: 0.80,
+        output_usd_per_mtok: 3.10,
+        cache_support: true,
+        context_window: 1_000_000,
+        is_local: false,
+    },
+    ModelKnowledge {
+        provider: "minimax",
+        model: "MiniMax-M3.1-Flash",
+        display_name: "MiniMax M3.1 Flash",
+        family: "minimax",
+        edit_format_reliability: 0.920,
+        orchestration_strength: 0.78,
+        input_usd_per_mtok: 0.15,
+        output_usd_per_mtok: 0.60,
+        cache_support: true,
+        context_window: 1_000_000,
+        is_local: false,
+    },
     ModelKnowledge {
         provider: "minimax",
         model: "MiniMax-M2.5",

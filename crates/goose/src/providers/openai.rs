@@ -43,10 +43,13 @@ const OPEN_AI_PROVIDER_NAME: &str = "openai";
 const OPEN_AI_DEFAULT_BASE_PATH: &str = "v1/chat/completions";
 const OPEN_AI_DEFAULT_RESPONSES_PATH: &str = "v1/responses";
 const OPEN_AI_DEFAULT_MODELS_PATH: &str = "v1/models";
-pub const OPEN_AI_DEFAULT_MODEL: &str = "gpt-5.6-terra";
-pub const OPEN_AI_DEFAULT_FAST_MODEL: &str = "gpt-5.6-luna";
+pub const OPEN_AI_DEFAULT_MODEL: &str = "gpt-6.2-sol";
+pub const OPEN_AI_DEFAULT_FAST_MODEL: &str = "gpt-6-luna";
 pub const OPEN_AI_KNOWN_MODELS: &[(&str, usize)] = &[
-    // GPT-6 family (Sol / Luna / Astra capability tiers)
+    // GPT-6.2 / 6.1 / 6 family (Astra / Sol / Terra / Luna capability tiers)
+    ("gpt-6.2-astra", 1_050_000),
+    ("gpt-6.2-sol", 1_000_000),
+    ("gpt-6.1-terra", 1_000_000),
     ("gpt-6.1-sol", 1_000_000),
     ("gpt-6-sol", 1_000_000),
     ("gpt-6-luna", 1_000_000),
