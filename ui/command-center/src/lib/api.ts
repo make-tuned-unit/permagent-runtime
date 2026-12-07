@@ -7,6 +7,7 @@ import type { ProjectDocument, ProjectNote, ProjectMemory } from '../components/
 import type { ActivityEventName } from './emitActivity';
 import { getStreamToken } from './streamToken';
 import { BROWSER_UNPAIRED, noteAuthenticatedSuccess, recentlyAuthenticated, setDaemonTokenError } from './daemonAuth';
+import type { ModelRefreshReport, ModelRefreshResult } from './modelRefresh';
 
 /** How recently an authenticated success must have happened for a lone 401 to
  *  count as one route refusing, rather than the credential being dead. */
@@ -2644,15 +2645,17 @@ export const api = {
   getProviderModels: (name: string) =>
     apiFetch<string[]>(`/config/providers/${encodeURIComponent(name)}/models`),
 
-  /** Ask the daemon to re-fetch every provider's model list now. Resolves
-   *  `{ available: false }` on a 404: a daemon without the route (the refresh
-   *  endpoint ships separately from the stored-inventory read path). */
-  refreshProviderModels: async (): Promise<{ available: boolean }> => {
+  /** Ask the daemon to re-fetch every configured provider's model list now.
+   *  Resolves `{ available: false }` on a 404 (daemon without the route) and
+   *  `{ available: true, busy: true }` on a 409 (a pass is already running). */
+  refreshProviderModels: async (): Promise<ModelRefreshResult> => {
     try {
-      await apiFetch<unknown>('/config/models/refresh', { method: 'POST' });
-      return { available: true };
+      const report = await apiFetch<ModelRefreshReport>('/config/models/refresh', { method: 'POST' });
+      return { available: true, report };
     } catch (e) {
-      if ((e as { status?: number }).status === 404) return { available: false };
+      const status = (e as { status?: number }).status;
+      if (status === 404) return { available: false };
+      if (status === 409) return { available: true, busy: true };
       throw e;
     }
   },

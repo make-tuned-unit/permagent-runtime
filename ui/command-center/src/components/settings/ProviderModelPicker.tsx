@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
-import { FiCheck, FiChevronDown, FiLoader } from 'react-icons/fi';
+import { FiCheck, FiChevronDown, FiLoader, FiRefreshCw } from 'react-icons/fi';
 import { api } from '../../lib/api';
 import { useCommandCenter, type ProviderInfo } from '../../lib/store';
 import { font, radius, space, type as typeScale, transition } from '../../styles/tokens';
@@ -11,6 +11,7 @@ import { SearchField } from '../common/Field';
 import { ModelFreshness } from './ModelFreshness';
 import { catalogue, describeModel, matchesQuery, mergeModelLists, type ModelEntry } from './modelCatalog';
 import { isChatSelectableModel } from '../../lib/chatModelFilter';
+import { summarizeModelRefresh, type ModelRefreshFeedback } from '../../lib/modelRefresh';
 import { listenOutsideClick } from '../../lib/outsideClick';
 import { groupByVendor } from '../../lib/providerGroups';
 
@@ -55,6 +56,8 @@ export function ProviderModelPicker({ value, onChange, onUseSession, sessionActi
   const [modelErrors, setModelErrors] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState<string | null>(null);
   const [query, setQuery] = useState('');
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshFeedback, setRefreshFeedback] = useState<ModelRefreshFeedback | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -204,6 +207,25 @@ export function ProviderModelPicker({ value, onChange, onUseSession, sessionActi
     setExpanded(current => (current === provider.name ? null : provider.name));
   };
 
+  const handleRefresh = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    setRefreshFeedback(null);
+    try {
+      const result = await api.refreshProviderModels();
+      if (result.available && !result.busy) {
+        await loadProviders();
+        setModels({});
+        setModelErrors({});
+      }
+      setRefreshFeedback(summarizeModelRefresh(result));
+    } catch {
+      setRefreshFeedback({ text: "Couldn't check configured APIs.", tone: 'warning' });
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
   // With no override set the row above already prints what is in force (e.g.
   // "anthropic / claude-haiku-4-5 · from GOOSE_MODEL"), so the trigger names
   // the ACTION rather than repeating a blank. "Select a provider and model"
@@ -286,14 +308,53 @@ export function ProviderModelPicker({ value, onChange, onUseSession, sessionActi
       {/* C5: the Field primitive's SearchField (glyph prefix, rim, hover rim;
           the group draws the ring) — it was a hand-drawn group whose input
           suppressed its ring inline. Still inset, for the reason above. */}
-      <SearchField
-        autoFocus
-        value={query}
-        onChange={e => setQuery(e.target.value)}
-        placeholder="Search models…"
-        aria-label="Search providers or models"
-        style={{ margin: space.md, flexShrink: 0 }}
-      />
+      <div className="flex items-center" style={{ gap: space.sm, margin: space.md, flexShrink: 0 }}>
+        <SearchField
+          autoFocus
+          value={query}
+          onChange={e => setQuery(e.target.value)}
+          placeholder="Search models…"
+          aria-label="Search providers or models"
+          style={{ flex: 1, minWidth: 0 }}
+        />
+        <button
+          type="button"
+          data-testid="provider-model-picker-update"
+          aria-label="Update models from configured APIs"
+          title="Check each configured API for the latest models"
+          disabled={refreshing}
+          onClick={() => { void handleRefresh(); }}
+          className="pa-btn shrink-0"
+          style={{
+            '--pa-btn-fg': colors.text,
+            '--pa-btn-bg': 'transparent',
+            '--pa-btn-bg-hover': colors.surfaceHi,
+            '--pa-btn-border': colors.border,
+            '--pa-btn-pad': `0 ${space.md}px`,
+            '--pa-btn-radius': `${radius.md}px`,
+            gap: space.xs,
+            height: 30,
+            minHeight: 0,
+            fontFamily: font.body,
+            ...typeScale.micro,
+          } as CSSProperties}
+        >
+          <FiRefreshCw size={12} className={refreshing ? 'animate-spin' : ''} aria-hidden />
+          <span>{refreshing ? 'Checking…' : 'Update'}</span>
+        </button>
+      </div>
+      {(refreshing || refreshFeedback) && <div
+        role="status"
+        data-testid="provider-model-picker-update-status"
+        style={{
+          ...typeScale.micro,
+          fontFamily: font.body,
+          color: refreshFeedback?.tone === 'warning' ? colors.warning : colors.textDim,
+          padding: `0 ${space.lg}px ${space.sm}px`,
+        }}
+      >
+        {refreshing ? 'Checking configured APIs…' : refreshFeedback?.text}
+      </div>}
 
       <div role="menu" className="overflow-y-auto py-1" style={{ flex: 1, minHeight: 0 }}>
         {onUseSession && <button

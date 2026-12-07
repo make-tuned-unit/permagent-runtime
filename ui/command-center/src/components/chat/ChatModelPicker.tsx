@@ -1,12 +1,17 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
-import { FiCheck, FiChevronDown } from 'react-icons/fi';
+import { FiCheck, FiChevronDown, FiRefreshCw } from 'react-icons/fi';
 import { font, radius, space, z, type as typeScale } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { useGlass } from '../common/Glass';
 import { SearchField } from '../common/Field';
 import { listenOutsideClick } from '../../lib/outsideClick';
 import { buildChatModelList, type ChatModelRow } from '../../lib/chatModelRows';
+import {
+  summarizeModelRefresh,
+  type ModelRefreshFeedback,
+  type ModelRefreshResult,
+} from '../../lib/modelRefresh';
 import type { ProviderInfo } from '../../lib/store';
 
 const TRIGGER_HEIGHT = 26;
@@ -16,6 +21,7 @@ type Props = {
   providers: ProviderInfo[];
   active: { provider: string | null; model: string | null };
   onSelect: (row: ChatModelRow) => void;
+  onRefresh?: () => Promise<ModelRefreshResult>;
   'aria-label'?: string;
 };
 
@@ -24,12 +30,14 @@ type Props = {
  * Raw ids and provider ids are never shown. Keyboard: ArrowUp/Down move through
  * the options from the search field, Home/End jump, Enter picks, Esc closes.
  */
-export function ChatModelPicker({ providers, active, onSelect, 'aria-label': ariaLabel }: Props) {
+export function ChatModelPicker({ providers, active, onSelect, onRefresh, 'aria-label': ariaLabel }: Props) {
   const { colors } = useTheme();
   const glass = useGlass('glassHi');
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [cursor, setCursor] = useState(0);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshFeedback, setRefreshFeedback] = useState<ModelRefreshFeedback | null>(null);
   const [pos, setPos] = useState<{ left: number; top?: number; bottom?: number; width: number; maxHeight: number } | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -97,13 +105,32 @@ export function ChatModelPicker({ providers, active, onSelect, 'aria-label': ari
     onSelect(row);
   };
 
+  const handleRefresh = async () => {
+    if (!onRefresh || refreshing) return;
+    setRefreshing(true);
+    setRefreshFeedback(null);
+    try {
+      const result = await onRefresh();
+      setRefreshFeedback(summarizeModelRefresh(result));
+    } catch {
+      setRefreshFeedback({ text: "Couldn't check configured APIs.", tone: 'warning' });
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
   const onKeyDown = (e: React.KeyboardEvent) => {
     const last = options.length - 1;
     if (e.key === 'ArrowDown') { e.preventDefault(); setCursor(c => Math.min(last, c + 1)); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); setCursor(c => Math.max(0, c - 1)); }
     else if (e.key === 'Home') { e.preventDefault(); setCursor(0); }
     else if (e.key === 'End') { e.preventDefault(); setCursor(Math.max(0, last)); }
-    else if (e.key === 'Enter') { e.preventDefault(); const row = options[cursor]; if (row) choose(row); }
+    else if (e.key === 'Enter') {
+      if ((e.target as HTMLElement | null)?.tagName === 'BUTTON') return;
+      e.preventDefault();
+      const row = options[cursor];
+      if (row) choose(row);
+    }
     else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(true); }
   };
 
@@ -196,21 +223,60 @@ export function ChatModelPicker({ providers, active, onSelect, 'aria-label': ari
         borderRadius: radius.lg,
       }}
     >
-      <SearchField
-        autoFocus
-        value={query}
-        onChange={e => setQuery(e.target.value)}
-        placeholder="Search models"
-        role="combobox"
-        aria-expanded
-        aria-controls="chat-model-listbox"
-        aria-activedescendant={options.length ? optionId(cursor) : undefined}
-        aria-label="Search models"
-        style={{ margin: space.md, flexShrink: 0 }}
-      />
+      <div className="flex items-center" style={{ gap: space.sm, margin: space.md, flexShrink: 0 }}>
+        <SearchField
+          autoFocus
+          value={query}
+          onChange={e => setQuery(e.target.value)}
+          placeholder="Search models"
+          role="combobox"
+          aria-expanded
+          aria-controls="chat-model-listbox"
+          aria-activedescendant={options.length ? optionId(cursor) : undefined}
+          aria-label="Search models"
+          style={{ flex: 1, minWidth: 0 }}
+        />
+        {onRefresh && <button
+          type="button"
+          data-testid="model-picker-update"
+          aria-label="Update models from configured APIs"
+          title="Check each configured API for the latest models"
+          disabled={refreshing}
+          onClick={() => { void handleRefresh(); }}
+          className="pa-btn shrink-0"
+          style={{
+            '--pa-btn-fg': colors.text,
+            '--pa-btn-bg': 'transparent',
+            '--pa-btn-bg-hover': colors.surfaceHi,
+            '--pa-btn-border': colors.border,
+            '--pa-btn-pad': `0 ${space.md}px`,
+            '--pa-btn-radius': `${radius.md}px`,
+            gap: space.xs,
+            height: 30,
+            minHeight: 0,
+            fontFamily: font.body,
+            ...typeScale.micro,
+          } as CSSProperties}
+        >
+          <FiRefreshCw size={12} className={refreshing ? 'animate-spin' : ''} aria-hidden />
+          <span>{refreshing ? 'Checking…' : 'Update'}</span>
+        </button>}
+      </div>
       <div style={{ ...typeScale.micro, color: colors.textDim, padding: `0 ${space.lg}px ${space.sm}px` }}>
         Applies from your next message. New chats and your phone use it too.
       </div>
+      {(refreshing || refreshFeedback) && <div
+        role="status"
+        data-testid="model-picker-update-status"
+        style={{
+          ...typeScale.micro,
+          fontFamily: font.body,
+          color: refreshFeedback?.tone === 'warning' ? colors.warning : colors.textDim,
+          padding: `0 ${space.lg}px ${space.sm}px`,
+        }}
+      >
+        {refreshing ? 'Checking configured APIs…' : refreshFeedback?.text}
+      </div>}
 
       <div id="chat-model-listbox" role="listbox" aria-label="Models" className="overflow-y-auto" style={{ flex: 1, minHeight: 0 }}>
         {showPinned && <div role="group" aria-label="In use">

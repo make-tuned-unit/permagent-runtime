@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { api } from '../../lib/api';
 import { useCommandCenter, type ProviderInfo } from '../../lib/store';
 import { ChatModelPicker } from './ChatModelPicker';
 import type { ChatModelRow } from '../../lib/chatModelRows';
@@ -73,8 +74,22 @@ export function ModelPicker() {
     if (!ok) setSwitchError({ to: row.label, still: was });
   };
 
+  const handleRefresh = async () => {
+    const result = await api.refreshProviderModels();
+    if (result.available && !result.busy) {
+      await loadProviders();
+    }
+    return result;
+  };
+
   return <div>
-    <ChatModelPicker providers={providers} active={active} onSelect={row => void handleSelect(row)} aria-label="Choose chat model" />
+    <ChatModelPicker
+      providers={providers}
+      active={active}
+      onSelect={row => void handleSelect(row)}
+      onRefresh={handleRefresh}
+      aria-label="Choose chat model"
+    />
     {switchError && <div role="alert" className="text-right" style={{ fontSize: textSize.micro, color: colors.danger }}>Couldn't switch to {switchError.to}. Still using {switchError.still}.</div>}
   </div>;
 }

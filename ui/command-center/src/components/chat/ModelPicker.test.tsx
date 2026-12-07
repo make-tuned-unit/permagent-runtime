@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react-dom/test-utils';
+import { api } from '../../lib/api';
 import type { ProviderInfo } from '../../lib/store';
 import { filterConfiguredModels, ModelPicker } from './ModelPicker';
 
@@ -223,5 +224,53 @@ describe('ModelPicker', () => {
     state.setChatRoute.mockResolvedValue(false);
     await act(async () => { (document.body.querySelector('[role="option"]') as HTMLElement).click(); });
     expect(container.querySelector('[role="alert"]')!.textContent).toMatch(/Couldn't switch to GPT 5\.4\. Still using Claude Sonnet 5\.5\./);
+  });
+
+  it('Update button checks configured APIs, reloads providers, and reports new models', async () => {
+    const refreshSpy = vi.spyOn(api, 'refreshProviderModels').mockResolvedValueOnce({
+      available: true,
+      report: {
+        startedAt: '2026-12-07T12:00:00Z',
+        forced: true,
+        pricing: 'fresh',
+        providers: [
+          { provider: 'openai', status: 'stored', discovered: 5, new: 2, unpriced: [] },
+          { provider: 'anthropic', status: 'stored', discovered: 4, new: 0, unpriced: [] },
+        ],
+      },
+    });
+    state.loadProviders.mockResolvedValueOnce(undefined);
+    await open();
+
+    const btn = document.body.querySelector('[data-testid="model-picker-update"]') as HTMLButtonElement;
+    expect(btn).toBeTruthy();
+    expect(btn.textContent).toContain('Update');
+
+    await act(async () => { btn.click(); });
+    expect(refreshSpy).toHaveBeenCalledTimes(1);
+    expect(state.loadProviders).toHaveBeenCalledTimes(1);
+    expect(document.body.querySelector('[data-testid="model-picker-update-status"]')?.textContent)
+      .toBe('Added 2 new models from 2 APIs.');
+    // Popover stays open so the user can pick from the newly refreshed list.
+    expect(document.body.querySelector('[role="dialog"]')).toBeTruthy();
+    refreshSpy.mockRestore();
+  });
+
+  it('Update button handles 409 busy and network errors gracefully', async () => {
+    const refreshSpy = vi.spyOn(api, 'refreshProviderModels')
+      .mockResolvedValueOnce({ available: true, busy: true })
+      .mockRejectedValueOnce(new Error('offline'));
+    await open();
+
+    const btn = document.body.querySelector('[data-testid="model-picker-update"]') as HTMLButtonElement;
+    await act(async () => { btn.click(); });
+    expect(state.loadProviders).not.toHaveBeenCalled();
+    expect(document.body.querySelector('[data-testid="model-picker-update-status"]')?.textContent)
+      .toBe('Already checking configured APIs…');
+
+    await act(async () => { btn.click(); });
+    expect(document.body.querySelector('[data-testid="model-picker-update-status"]')?.textContent)
+      .toBe("Couldn't check configured APIs.");
+    refreshSpy.mockRestore();
   });
 });

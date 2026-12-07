@@ -7,8 +7,11 @@ import type { ProviderInfo } from '../../lib/store';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-const { getProviderModels } = vi.hoisted(() => ({ getProviderModels: vi.fn() }));
-vi.mock('../../lib/api', () => ({ api: { getProviderModels } }));
+const { getProviderModels, refreshProviderModels } = vi.hoisted(() => ({
+  getProviderModels: vi.fn(),
+  refreshProviderModels: vi.fn(),
+}));
+vi.mock('../../lib/api', () => ({ api: { getProviderModels, refreshProviderModels } }));
 const state = vi.hoisted(() => ({ providers: [] as ProviderInfo[], loadProviders: vi.fn() }));
 vi.mock('../../lib/store', () => ({ useCommandCenter: (selector: (s: typeof state) => unknown) => selector(state) }));
 
@@ -18,7 +21,19 @@ let root: Root; let host: HTMLDivElement;
 beforeEach(() => {
   host = document.createElement('div'); document.body.appendChild(host); root = createRoot(host);
   state.providers = [provider('anthropic', ['known-model']), provider('openai', ['gpt-5'])];
+  state.loadProviders.mockReset().mockResolvedValue(undefined);
   getProviderModels.mockReset().mockResolvedValue(['fetched-model']);
+  refreshProviderModels.mockReset().mockResolvedValue({
+    available: true,
+    report: {
+      startedAt: '2026-12-07T12:00:00Z',
+      forced: true,
+      pricing: 'fresh',
+      providers: [
+        { provider: 'anthropic', status: 'stored', discovered: 2, new: 1, unpriced: [] },
+      ],
+    },
+  });
 });
 afterEach(() => { act(() => root.unmount()); host.remove(); });
 
@@ -70,6 +85,26 @@ describe('ProviderModelPicker', () => {
     await act(async () => { root.render(<ProviderModelPicker value={{ provider: 'anthropic', model: 'claude-sonnet-5' }} onChange={vi.fn()} />); });
     await act(async () => { (host.querySelector('button[aria-haspopup]') as HTMLButtonElement).click(); });
     expect(document.body.textContent).toContain('claude-sonnet-5');
+  });
+
+  it('Update button refreshes configured APIs, reloads providers, and re-fetches expanded provider models', async () => {
+    getProviderModels
+      .mockResolvedValueOnce(['claude-sonnet-5'])
+      .mockResolvedValueOnce(['claude-sonnet-5', 'claude-fable-5-2']);
+    await act(async () => { root.render(<ProviderModelPicker value={{ provider: 'anthropic', model: 'claude-sonnet-5' }} onChange={vi.fn()} />); });
+    await act(async () => { (host.querySelector('button[aria-haspopup]') as HTMLButtonElement).click(); });
+    expect(getProviderModels).toHaveBeenCalledTimes(1);
+
+    const btn = document.body.querySelector('[data-testid="provider-model-picker-update"]') as HTMLButtonElement;
+    expect(btn).toBeTruthy();
+    await act(async () => { btn.click(); });
+
+    expect(refreshProviderModels).toHaveBeenCalledTimes(1);
+    expect(state.loadProviders).toHaveBeenCalledTimes(1);
+    expect(getProviderModels).toHaveBeenCalledTimes(2);
+    expect(document.body.textContent).toContain('claude-fable-5-2');
+    expect(document.body.querySelector('[data-testid="provider-model-picker-update-status"]')?.textContent)
+      .toBe('Added 1 new model from 1 API.');
   });
 });
 
