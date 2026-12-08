@@ -157,6 +157,66 @@ pub fn select_balanced_seat(
     })
 }
 
+/// Load 24-hour chargeable spend per provider from `cost_ledger` and open
+/// circuit breakers from [`super::provider_circuit`] so dynamic seat selection
+/// spreads usage across configured providers and skips unavailable ones.
+/// Fails open (empty spend map) if `cost_ledger` does not exist yet.
+pub async fn load_provider_usage_balance(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    session_id: Option<&str>,
+    known_providers: &[&str],
+) -> ProviderUsageBalance {
+    let mut balance = ProviderUsageBalance::default();
+    let cutoff = (chrono::Utc::now() - chrono::Duration::hours(24)).to_rfc3339();
+    if let Ok(rows) = sqlx::query_as::<_, (String, f64)>(
+        "SELECT provider, COALESCE(SUM(cost_usd), 0.0) \
+         FROM cost_ledger \
+         WHERE is_chargeable = 1 AND provider IS NOT NULL AND ts >= ? \
+         GROUP BY provider",
+    )
+    .bind(&cutoff)
+    .fetch_all(pool)
+    .await
+    {
+        for (provider, spend) in rows {
+            if spend.is_finite() && spend >= 0.0 {
+                balance.recent_spend_usd.insert(provider, spend);
+            }
+        }
+    }
+    if let Some(sid) = session_id {
+        for provider in known_providers {
+            if super::provider_circuit::is_open(sid, provider) {
+                balance.excluded_providers.insert((*provider).to_string());
+            }
+        }
+    }
+    balance
+}
+
+/// Apply [`select_balanced_seat`] over the live configured, available models
+/// captured in an [`super::inventory::InventorySnapshot`].
+pub fn select_balanced_seat_from_snapshot(
+    role: WorkflowRole,
+    snapshot: &super::inventory::InventorySnapshot,
+    balance: &ProviderUsageBalance,
+    avoid_family: Option<&str>,
+) -> Option<BalancedSeatPick> {
+    let candidates: Vec<super::knowledge::ModelKnowledge> = snapshot
+        .candidates()
+        .iter()
+        .filter(|c| {
+            c.configured
+                && c.adapter_registered
+                && c.authenticated != Some(false)
+                && c.model_enforceable
+                && matches!(c.availability, super::inventory::Availability::Available)
+        })
+        .filter_map(|c| super::knowledge::lookup(&c.provider_id, &c.requested_model).copied())
+        .collect();
+    select_balanced_seat(role, &candidates, balance, avoid_family)
+}
+
 /// File extensions that mark a path as pure content / static web / docs.
 const CONTENT_WEB_EXTENSIONS: &[&str] = &["md", "mdx", "html", "htm", "css", "txt", "xml", "svg"];
 
@@ -1084,5 +1144,57 @@ mod tests {
         .unwrap();
         assert_ne!(rev.family, "deepseek");
         assert_ne!(rev.provider, "minimax");
+    }
+
+    #[tokio::test]
+    async fn load_provider_usage_balance_reads_24h_ledger_and_open_circuits() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE cost_ledger (
+                call_id TEXT PRIMARY KEY,
+                ts TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                provider TEXT,
+                model TEXT,
+                cost_usd REAL NOT NULL DEFAULT 0,
+                is_chargeable INTEGER NOT NULL DEFAULT 1
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let now = chrono::Utc::now().to_rfc3339();
+        let old = (chrono::Utc::now() - chrono::Duration::hours(48)).to_rfc3339();
+        sqlx::query(
+            "INSERT INTO cost_ledger (call_id, ts, session_id, provider, model, cost_usd, is_chargeable)
+             VALUES ('c1', ?, 's1', 'anthropic', 'claude-sonnet-5-5', 1.25, 1),
+                    ('c2', ?, 's1', 'anthropic', 'claude-sonnet-5-5', 9.99, 1),
+                    ('c3', ?, 's1', 'minimax', 'MiniMax-M4', 0.15, 1)",
+        )
+        .bind(&now)
+        .bind(&old)
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let sid = "balance-test-session-circuit";
+        crate::cost_router::provider_circuit::open(sid, "moonshot", "billing");
+
+        let bal = load_provider_usage_balance(
+            &pool,
+            Some(sid),
+            &["anthropic", "minimax", "moonshot"],
+        )
+        .await;
+        assert!((bal.recent_spend_usd["anthropic"] - 1.25).abs() < 1e-6);
+        assert!((bal.recent_spend_usd["minimax"] - 0.15).abs() < 1e-6);
+        assert!(bal.excluded_providers.contains("moonshot"));
+        assert!(!bal.excluded_providers.contains("minimax"));
     }
 }

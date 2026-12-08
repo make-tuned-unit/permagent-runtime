@@ -86,8 +86,9 @@ pub mod worker_escalation;
 
 pub use assess::{
     assess_goal, classify_task_domain, default_worker_tier_for_goal, goal_meets_local_bar,
-    select_balanced_seat, task_routing_plan, Assessment, BalancedSeatPick, ProviderUsageBalance,
-    TaskDomain, TaskRoutingPlan,
+    load_provider_usage_balance, select_balanced_seat, select_balanced_seat_from_snapshot,
+    task_routing_plan, Assessment, BalancedSeatPick, ProviderUsageBalance, TaskDomain,
+    TaskRoutingPlan,
 };
 pub use authorized_attempts::{
     attempt_is_authorized, authorized_attempts, with_authorized_attempts,

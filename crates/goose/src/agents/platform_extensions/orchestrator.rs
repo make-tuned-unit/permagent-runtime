@@ -10584,16 +10584,53 @@ pub(crate) async fn dispatch_goal_fn(
                 // (free text can only lower the tier; only structure and
                 // explicit tags can raise it), refined into a concrete
                 // `WorkflowRole` directly rather than an abstract `Tier`.
+                let plan = crate::cost_router::task_routing_plan(
+                    &card.title,
+                    &card.description,
+                    &card.metadata_json,
+                );
                 let (assessed_role, assessed_reason) =
                     crate::cost_router::default_worker_tier_for_goal(
                         &card.title,
                         &card.description,
                         &card.metadata_json,
                     );
-                if let Some(hit) = resolve_snapshot_route(assessed_role) {
+                if let Some(mut hit) = resolve_snapshot_route(assessed_role) {
+                    // When no hand-pin or pack-pin locked this role (pure
+                    // Derived routing), apply objective usage-balanced
+                    // selection over the live snapshot so spend spreads across
+                    // configured providers without vendor bias.
+                    if matches!(hit.1, crate::cost_router::RoleSource::Derived) {
+                        let provider_names: Vec<&str> = decision_snapshot
+                            .candidates()
+                            .iter()
+                            .map(|c| c.provider_id.as_str())
+                            .collect();
+                        let balance = crate::cost_router::load_provider_usage_balance(
+                            &pool,
+                            Some(card_id),
+                            &provider_names,
+                        )
+                        .await;
+                        if let Some(balanced) =
+                            crate::cost_router::select_balanced_seat_from_snapshot(
+                                assessed_role,
+                                decision_snapshot,
+                                &balance,
+                                None,
+                            )
+                        {
+                            hit.0 = crate::cost_router::RoleModel {
+                                provider: balanced.provider,
+                                model: balanced.model,
+                            };
+                        }
+                    }
                     tracing::info!(
                         target: "permagentd::brain",
                         card_id,
+                        task_domain = ?plan.domain,
+                        verify_scope = plan.verify_scope,
                         tier = crate::cost_router::tier_for_workflow_role(assessed_role).as_str(),
                         routing_choice = assessed_role.as_str(),
                         reason = assessed_reason,
@@ -16736,12 +16773,32 @@ impl OrchestratorClient {
 
         // All external worker activity is deliberately after commit and goes
         // through the shared eligibility/nudge seam.
-        if no_push {
-            for card_id in &materialized.created_ids {
+        for card_id in &materialized.created_ids {
+            let mut patch = serde_json::Map::new();
+            if no_push {
+                patch.insert("no_push".to_string(), serde_json::Value::Bool(true));
+            }
+            if let Ok(Some(card)) = crate::cards::get_card(&pool, card_id).await {
+                let plan = crate::cost_router::task_routing_plan(
+                    &card.title,
+                    &card.description,
+                    &card.metadata_json,
+                );
+                if let Ok(domain_val) = serde_json::to_value(plan.domain) {
+                    patch.insert("task_domain".to_string(), domain_val);
+                }
+                if card.metadata_json.get("verify_scope").is_none() {
+                    patch.insert(
+                        "verify_scope".to_string(),
+                        serde_json::Value::String(plan.verify_scope.to_string()),
+                    );
+                }
+            }
+            if !patch.is_empty() {
                 crate::cards::merge_card_metadata(
                     &pool,
                     card_id,
-                    serde_json::json!({ "no_push": true }),
+                    serde_json::Value::Object(patch),
                     false,
                 )
                 .await?;
