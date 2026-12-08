@@ -3536,10 +3536,15 @@ impl ProjectManagerClient {
                 directory, optionally running a command. This is your native way to launch
                 a project and run interactive tools inside it.
 
-                Use this — NOT a one-shot shell — whenever the user asks to "launch project X",
-                "open a terminal in Y", "start Claude Code in the grocery-saver project", "run
-                the dev server for Z", or similar. To start Claude Code, pass command="claude".
-                For an interactive shell with no command, omit `command`.
+                Use this — NOT a one-shot shell — ONLY when the user explicitly asks to "launch
+                project X", "open a terminal in Y", "start Claude Code in the grocery-saver
+                project", "run the dev server for Z", or similar. To start Claude Code, pass
+                command="claude". For an interactive shell with no command, omit `command`.
+
+                Do NOT use `project_launch` for ordinary coding, testing, or bug-fix tasks
+                (even if the user says "use the coding harness"): use Permagent's built-in
+                orchestrator (`decompose_roadmap`/`create_roadmap`/`delegate`) or developer
+                tools (`read`/`edit`/`write`/`shell`) instead.
 
                 Resolve the project name with project_resolve first if you only have a spoken
                 name. The project must have a root_path set.

@@ -81,7 +81,9 @@ impl HarnessWatchClient {
                  started by project_launch, `sup-…` ids) that are live or ended in the last 30 \
                  minutes, with project, start time, last output age and whether one is waiting \
                  on the user. Use this first when the user asks how the work in their terminals \
-                 is going. Read-only; never changes a goal."
+                 is going. Read-only; never changes a goal. Do NOT tight-loop poll this tool \
+                 across consecutive turns waiting for a background session to finish — check \
+                 once and report status to the user."
                     .to_string(),
                 empty.clone(),
             ),

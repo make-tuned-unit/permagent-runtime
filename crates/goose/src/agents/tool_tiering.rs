@@ -257,8 +257,7 @@ pub fn tiering_applies(
         return false;
     }
     match platform {
-        GoosePlatform::GooseDesktop => true,
-        GoosePlatform::GooseCli => override_flag == Some(true),
+        GoosePlatform::GooseDesktop | GoosePlatform::GooseCli => true,
     }
 }
 
@@ -1017,8 +1016,17 @@ mod tests {
         }
         assert!(!tiering_applies(u, &d, true, false, false, false, None));
         assert!(!tiering_applies(u, &d, false, true, false, false, None));
-        // CLI only when configured.
-        assert!(!tiering_applies(u, &cli, false, false, false, false, None));
+        // CLI is tiered by default too, and can be opted out via override_flag = Some(false).
+        assert!(tiering_applies(u, &cli, false, false, false, false, None));
+        assert!(!tiering_applies(
+            u,
+            &cli,
+            false,
+            false,
+            false,
+            false,
+            Some(false)
+        ));
         assert!(tiering_applies(
             u,
             &cli,

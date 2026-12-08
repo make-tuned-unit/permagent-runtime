@@ -344,13 +344,18 @@ pub fn shell_activation_in(layout: &EnvLayout, working_dir: &Path) -> Option<Act
 pub const SCRATCH_ENV: &str = "PERMAGENT_SCRATCH";
 
 fn with_scratch_env(activation: &mut Activation, layout: &EnvLayout, run_id: &str) {
+    let dir = layout.scratch_dir(run_id);
+    let tools_dir = dir.join("tools");
+    let tools_dir_str = tools_dir.display().to_string();
+    // Recreate them if something removed them: a missing directory would turn
+    // the first `> $PERMAGENT_SCRATCH/x.py` or dynamic tool write into a failed call.
+    let _ = fs::create_dir_all(&tools_dir);
+    if !activation.path_prepend.iter().any(|p| p == &tools_dir_str) {
+        activation.path_prepend.push(tools_dir_str);
+    }
     if activation.env.iter().any(|(k, _)| k == SCRATCH_ENV) {
         return;
     }
-    let dir = layout.scratch_dir(run_id);
-    // Recreate it if something removed it: a missing directory would turn the
-    // first `> $PERMAGENT_SCRATCH/x.py` into a failed call.
-    let _ = fs::create_dir_all(&dir);
     activation
         .env
         .push((SCRATCH_ENV.to_string(), dir.display().to_string()));
@@ -6613,8 +6618,12 @@ impl EnvironmentReport {
             "\n- Scratch directory, outside the worktree: {} — already created, and set as \
              ${} in every shell command. It is the one place besides the worktree you may \
              write. Put reproduction scripts, throwaway tests and notes here (for example \
-             `${}/repro.py`), never in the repository.",
+             `${}/repro.py`), never in the repository. For multi-step repo inspection, \
+             batch validation, or custom codemods, write a short executable helper script \
+             into `${}/tools/` (already on PATH) and run it in one turn instead of many \
+             sequential shell/read calls.",
             self.scratch_dir.display(),
+            SCRATCH_ENV,
             SCRATCH_ENV,
             SCRATCH_ENV
         ));
@@ -8475,7 +8484,11 @@ mod tests {
         let path = &env.iter().find(|(k, _)| k == "PATH").unwrap().1;
         let venv_bin = layout.venv_dir("act-1").join("bin").display().to_string();
         let npm_bin = worktree.join("node_modules/.bin").display().to_string();
-        assert_eq!(path, &format!("{venv_bin}:{npm_bin}:/usr/bin:/bin"));
+        let scratch_tools = layout.scratch_dir("act-1").join("tools").display().to_string();
+        assert_eq!(
+            path,
+            &format!("{venv_bin}:{npm_bin}:{scratch_tools}:/usr/bin:/bin")
+        );
         let get = |key: &str| env.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
         assert_eq!(
             get("VIRTUAL_ENV"),
@@ -8498,7 +8511,14 @@ mod tests {
             .join(super::super::goal_engine::GOAL_WORKTREES_DIR)
             .join("never-bootstrapped");
         let activation = shell_activation_in(&layout, &bare).unwrap();
-        assert!(activation.path_prepend.is_empty());
+        assert_eq!(
+            activation.path_prepend,
+            vec![layout
+                .scratch_dir("never-bootstrapped")
+                .join("tools")
+                .display()
+                .to_string()]
+        );
         assert!(activation
             .env
             .contains(&("PYTHONNOUSERSITE".into(), "1".into())));
@@ -8528,11 +8548,29 @@ mod tests {
             Path::new(&scratch).is_dir(),
             "the directory exists before first use"
         );
+        let tools_dir = Path::new(&scratch).join("tools");
+        let tools_dir_str = tools_dir.display().to_string();
+        assert!(
+            tools_dir.is_dir(),
+            "ephemeral tools directory exists before first use"
+        );
+        assert!(
+            activation.path_prepend.contains(&tools_dir_str),
+            "ephemeral tools directory is prepended to PATH"
+        );
         // Set once, even when the activation already carries it.
         let mut again = activation.clone();
         with_scratch_env(&mut again, &layout, "scr-1");
         assert_eq!(
             again.env.iter().filter(|(k, _)| k == SCRATCH_ENV).count(),
+            1
+        );
+        assert_eq!(
+            again
+                .path_prepend
+                .iter()
+                .filter(|p| *p == &tools_dir_str)
+                .count(),
             1
         );
         // The env brief names the variable.

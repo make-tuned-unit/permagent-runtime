@@ -3950,7 +3950,13 @@ async fn mark_goal_no_push(
     };
     let pool = manager.pool_clone().await.map_err(|e| e.to_string())?;
     if let Some(card) = crate::cards::get_card(&pool, goal).await? {
-        if crate::security_autopatch::is_security_goal(&card.metadata_json)
+        let explicit_no_push = card
+            .metadata_json
+            .get("no_push")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if explicit_no_push
+            || crate::security_autopatch::is_security_goal(&card.metadata_json)
             || crate::goal_attempts::passive_advisory_task(&pool, goal)
                 .await
                 .map_err(|e| e.to_string())?

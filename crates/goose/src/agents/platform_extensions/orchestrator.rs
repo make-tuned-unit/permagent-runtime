@@ -948,6 +948,12 @@ struct CreateRoadmapParams {
     /// The Decision Inbox choice created by decompose_roadmap and answered by
     /// the user. A hash without this answered decision is not consent.
     approval_decision_id: String,
+    /// When true, mark every created goal's worktree as local-only (`no_push`)
+    /// so completed work stays in the isolated goal worktree/branch and is
+    /// never pushed to a git remote. Use this whenever the user says not to
+    /// push to origin.
+    #[serde(default)]
+    no_push: Option<bool>,
 }
 
 /// The project metadata key holding the latest roadmap proposal proof. The
@@ -16495,6 +16501,10 @@ impl OrchestratorClient {
         let goals_json = extract_string(&args, "goals_json")?;
         let submitted_proposal_hash = extract_string(&args, "proposal_hash")?;
         let approval_decision_id = extract_string(&args, "approval_decision_id")?;
+        let no_push = args
+            .get("no_push")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
 
         let mut goals: Vec<goal_state::ProposedGoal> =
             serde_json::from_str(&goals_json).map_err(|e| format!("Invalid goals JSON: {}", e))?;
@@ -16726,6 +16736,17 @@ impl OrchestratorClient {
 
         // All external worker activity is deliberately after commit and goes
         // through the shared eligibility/nudge seam.
+        if no_push {
+            for card_id in &materialized.created_ids {
+                crate::cards::merge_card_metadata(
+                    &pool,
+                    card_id,
+                    serde_json::json!({ "no_push": true }),
+                    false,
+                )
+                .await?;
+            }
+        }
         for card_id in &materialized.created_ids {
             crate::events::emit(crate::events::goal_state_changed(
                 card_id,
@@ -18303,7 +18324,9 @@ impl OrchestratorClient {
                  proposals are refused. \
                  Each goal's mechanically-verifiable acceptance_criteria are compiled into \
                  enforced completion checks at dispatch (source 'spec-acceptance'). \
-                 Root goals (no dependencies) are auto-dispatched to workers."
+                 Root goals (no dependencies) are auto-dispatched to workers. \
+                 Pass no_push=true whenever the user asked not to push to a git remote \
+                 so goals still run in isolated local worktrees without pushing."
                     .to_string(),
                 schema::<CreateRoadmapParams>(),
             ),
