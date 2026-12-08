@@ -84,7 +84,11 @@ pub mod tier;
 pub mod tool_signals;
 pub mod worker_escalation;
 
-pub use assess::{assess_goal, default_worker_tier_for_goal, goal_meets_local_bar, Assessment};
+pub use assess::{
+    assess_goal, classify_task_domain, default_worker_tier_for_goal, goal_meets_local_bar,
+    select_balanced_seat, task_routing_plan, Assessment, BalancedSeatPick, ProviderUsageBalance,
+    TaskDomain, TaskRoutingPlan,
+};
 pub use authorized_attempts::{
     attempt_is_authorized, authorized_attempts, with_authorized_attempts,
     with_authorized_attempts_opt,

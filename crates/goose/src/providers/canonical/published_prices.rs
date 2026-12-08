@@ -350,6 +350,36 @@ pub const PUBLISHED: &[Published] = &[
         output: 65_536,
         reasoning: true,
     },
+    // Moonshot Kimi K3.1 Pro (Dec 2026, 1M context, flat pricing): $2/$10,
+    // $0.20 cache read; highspeed tier $4/$20, $0.40 cache read.
+    Published {
+        provider: "moonshot",
+        model: "kimi-k3.1-pro",
+        read_on: "2026-12-08",
+        pricing: Pricing {
+            input: Some(2.00),
+            output: Some(10.00),
+            cache_read: Some(0.20),
+            cache_write: Some(2.00),
+        },
+        context: 1_048_576,
+        output: 131_072,
+        reasoning: true,
+    },
+    Published {
+        provider: "moonshot",
+        model: "kimi-k3.1-pro-highspeed",
+        read_on: "2026-12-08",
+        pricing: Pricing {
+            input: Some(4.00),
+            output: Some(20.00),
+            cache_read: Some(0.40),
+            cache_write: Some(4.00),
+        },
+        context: 1_048_576,
+        output: 131_072,
+        reasoning: true,
+    },
     // OpenAI GPT Image 2.6 (Flare and Sunburst), the image models the `media`
     // extension's `generate_image` calls. https://developers.openai.com/api/docs/pricing
     // (Images table) and the model pages, read 2026-11-17: text input $5.00,

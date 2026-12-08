@@ -186,7 +186,7 @@ pub static KNOWN_MODELS: &[ModelKnowledge] = &[
         model: "claude-sonnet-5-5",
         display_name: "Claude Sonnet 5.5",
         family: "anthropic",
-        edit_format_reliability: 0.980,
+        edit_format_reliability: 0.982,
         orchestration_strength: 0.87,
         input_usd_per_mtok: 2.00,
         output_usd_per_mtok: 10.00,
@@ -491,7 +491,20 @@ pub static KNOWN_MODELS: &[ModelKnowledge] = &[
         context_window: 1_000_000,
         is_local: false,
     },
-    // ── Moonshot / Kimi — pricing agrees with the canonical table (0.60+3.00) ─
+    // ── Moonshot / Kimi — pricing agrees with the canonical table ───────────
+    ModelKnowledge {
+        provider: "moonshot",
+        model: "kimi-k3.1-pro",
+        display_name: "Kimi K3.1 Pro",
+        family: "moonshot",
+        edit_format_reliability: 0.976,
+        orchestration_strength: 0.90,
+        input_usd_per_mtok: 2.00,
+        output_usd_per_mtok: 10.00,
+        cache_support: true,
+        context_window: 1_048_576,
+        is_local: false,
+    },
     ModelKnowledge {
         provider: "moonshot",
         model: "kimi-k2.5",
