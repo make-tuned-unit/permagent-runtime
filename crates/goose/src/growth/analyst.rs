@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 pub const MODEL_KEY: &str = "growth_analyst_model";
 /// The strongest model available today (owner decision §12.2).
-pub const DEFAULT_ANALYST_MODEL: &str = "anthropic/claude-opus-5-5";
+pub const DEFAULT_ANALYST_MODEL: &str = "anthropic/claude-fable-5-2";
 pub const CAP_KEY: &str = "growth_review_cap_usd";
 pub const DEFAULT_CAP_USD: f64 = 1.0;
 /// The analyst's output allowance. A reply carries the diagnosis notes and up
@@ -298,7 +298,7 @@ mod tests {
     #[test]
     fn the_default_is_the_strongest_model_when_its_provider_is_connected() {
         let route = resolve_route(None, |p| p == "anthropic", main_route()).unwrap();
-        assert_eq!(route.route.to_string(), "anthropic/claude-opus-5-5");
+        assert_eq!(route.route.to_string(), "anthropic/claude-fable-5-2");
         assert_eq!(route.requested, DEFAULT_ANALYST_MODEL);
         assert!(route.fallback.is_none());
     }
@@ -310,7 +310,7 @@ mod tests {
         let route = resolve_route(None, |p| p == "openai", main_route()).unwrap();
         assert_eq!(route.route.to_string(), "openai/gpt-6-mini");
         let why = route.fallback.expect("a fallback is recorded");
-        assert!(why.contains("anthropic/claude-opus-5-5"), "{why}");
+        assert!(why.contains("anthropic/claude-fable-5-2"), "{why}");
         assert!(why.contains("anthropic is not connected"), "{why}");
         assert!(why.contains("openai/gpt-6-mini"), "{why}");
 

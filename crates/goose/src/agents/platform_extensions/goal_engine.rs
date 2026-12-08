@@ -2406,10 +2406,14 @@ pub(crate) async fn create_goal_worktree(
     baseline: &str,
     run_id: &str,
 ) -> Result<PathBuf, String> {
-    let base_dir = repo
-        .parent()
-        .unwrap_or(repo)
-        .join(".permagent-goal-worktrees");
+    let base_dir = goal_worktrees_dir(repo);
+    if let Err(e) = std::fs::create_dir_all(&base_dir) {
+        return Err(format!(
+            "Failed to create goal worktree directory {}: {}",
+            base_dir.display(),
+            e
+        ));
+    }
     let dest = base_dir.join(run_id);
 
     // D2: `git worktree add -b` creates the branch before it fails on an
@@ -2427,6 +2431,8 @@ pub(crate) async fn create_goal_worktree(
     cmd.kill_on_drop(true);
     cmd.arg("-C")
         .arg(repo)
+        .arg("-c")
+        .arg("core.fsmonitor=false")
         .arg("worktree")
         .arg("add")
         .arg("-b")
@@ -3066,12 +3072,38 @@ async fn read_work_head(worktree: &Path) -> Option<String> {
     }
 }
 
-/// Directory (under the repo's parent) holding every goal worktree, keyed by
-/// run id. Single source of truth for both creation and reaping (#504).
+/// Detect macOS iCloud Drive / CloudStorage paths where creating git worktrees
+/// triggers FileProvider `ECANCELED` / `mmap canceled` errors and 100s+ stalls.
+fn is_cloud_synced_path(path: &Path) -> bool {
+    let check = |p: &Path| {
+        let s = p.to_string_lossy();
+        s.contains("/Library/Mobile Documents/")
+            || s.contains("/Library/CloudStorage/")
+            || s.contains("/Documents - ")
+    };
+    if check(path) {
+        return true;
+    }
+    path.canonicalize().ok().is_some_and(|c| check(&c))
+}
+
+/// Directory holding every goal worktree, keyed by run id. Single source of
+/// truth for both creation and reaping (#504).
+///
+/// Normally `<repo_parent>/.permagent-goal-worktrees`. When `repo` lives inside
+/// a cloud-synced folder (e.g. macOS iCloud Drive), place the worktree base on
+/// fast local disk (`~/.permagent/worktrees/.permagent-goal-worktrees`) while
+/// preserving the `.permagent-goal-worktrees/<run_id>` path contract used by
+/// `write_jail` and `session_manager`.
 pub(crate) const GOAL_WORKTREES_DIR: &str = ".permagent-goal-worktrees";
 
-/// `<repo_parent>/.permagent-goal-worktrees`, mirroring [`create_goal_worktree`].
 fn goal_worktrees_dir(repo: &Path) -> PathBuf {
+    if is_cloud_synced_path(repo) {
+        let local_root = dirs::home_dir()
+            .map(|h| h.join(".permagent").join("worktrees"))
+            .unwrap_or_else(|| std::env::temp_dir().join("permagent-worktrees"));
+        return local_root.join(GOAL_WORKTREES_DIR);
+    }
     repo.parent().unwrap_or(repo).join(GOAL_WORKTREES_DIR)
 }
 
@@ -7030,6 +7062,39 @@ mod tests {
                 err
             ),
             Ok(_) => panic!("dispatch without a baseline must fail, not run in the project root"),
+        }
+    }
+
+    #[test]
+    fn cloud_synced_repo_places_goal_worktrees_on_local_disk() {
+        let local_repo = Path::new("/Users/tester/Developer/my-app");
+        assert!(!is_cloud_synced_path(local_repo));
+        assert_eq!(
+            goal_worktrees_dir(local_repo),
+            PathBuf::from("/Users/tester/Developer/.permagent-goal-worktrees")
+        );
+
+        for cloud_repo in [
+            Path::new("/Users/tester/Library/Mobile Documents/com~apple~CloudDocs/dev/app"),
+            Path::new("/Users/tester/Library/CloudStorage/OneDrive/dev/app"),
+            Path::new("/Users/tester/Documents/Documents - Mac mini/dev/grocery-saver"),
+        ] {
+            assert!(
+                is_cloud_synced_path(cloud_repo),
+                "expected cloud-synced detection for {}",
+                cloud_repo.display()
+            );
+            let dir = goal_worktrees_dir(cloud_repo);
+            assert!(
+                dir.ends_with(GOAL_WORKTREES_DIR),
+                "expected .permagent-goal-worktrees suffix, got {}",
+                dir.display()
+            );
+            assert!(
+                !is_cloud_synced_path(&dir),
+                "offloaded worktree dir must be on local disk: {}",
+                dir.display()
+            );
         }
     }
 

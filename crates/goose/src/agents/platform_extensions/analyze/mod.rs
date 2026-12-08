@@ -401,16 +401,34 @@ impl AnalyzeClient {
                  pass the project explicitly."
                     .to_string()
             })?;
-        let dir_str = dir.to_string_lossy();
+        let canonical_dir = dir.canonicalize().unwrap_or_else(|_| dir.clone());
+        let dir_str = dir.to_string_lossy().trim_end_matches('/').to_string();
+        let canonical_dir_str = canonical_dir
+            .to_string_lossy()
+            .trim_end_matches('/')
+            .to_string();
         let mut candidates: Vec<crate::projects::Project> =
             crate::projects::list_projects(pool, None)
                 .await?
                 .into_iter()
                 .filter(|p| {
-                    p.root_path.as_deref().is_some_and(|root| {
-                        let root = root.trim_end_matches('/');
-                        !root.is_empty()
-                            && (dir_str == root || dir_str.starts_with(&format!("{root}/")))
+                    p.root_path.as_deref().is_some_and(|raw_root| {
+                        let matches_root = |candidate_dir: &str, root: &str| {
+                            let root = root.trim_end_matches('/');
+                            !root.is_empty()
+                                && (candidate_dir == root
+                                    || candidate_dir.starts_with(&format!("{root}/")))
+                        };
+                        if matches_root(&dir_str, raw_root)
+                            || matches_root(&canonical_dir_str, raw_root)
+                        {
+                            return true;
+                        }
+                        Path::new(raw_root).canonicalize().ok().is_some_and(|canon| {
+                            let canon_str = canon.to_string_lossy();
+                            matches_root(&dir_str, &canon_str)
+                                || matches_root(&canonical_dir_str, &canon_str)
+                        })
                     })
                 })
                 .collect();

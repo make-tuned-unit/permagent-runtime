@@ -3600,22 +3600,29 @@ impl AccountedFastCompletion {
         manager: Arc<SessionManager>,
         name: &str,
     ) -> Result<Session> {
-        if let Some(session) = manager
+        let session = match manager
             .list_sessions_by_types(&[SessionType::Hidden])
             .await?
             .into_iter()
             .find(|session| session.name == name)
         {
+            Some(existing) => existing,
+            None => {
+                manager
+                    .create_session(
+                        std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")),
+                        name.to_string(),
+                        SessionType::Hidden,
+                        GooseMode::Auto,
+                    )
+                    .await?
+            }
+        };
+        if crate::session::session_manager::budget_task_id(&session.extension_data).is_some() {
             return Ok(session);
         }
-        manager
-            .create_session(
-                std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")),
-                name.to_string(),
-                SessionType::Hidden,
-                GooseMode::Auto,
-            )
-            .await
+        manager.begin_budget_task(&session.id).await?;
+        manager.get_session(&session.id, false).await
     }
 
     /// Run a fast/full completion through the shared reservation and Spectral
@@ -7390,6 +7397,63 @@ mod tests {
         let (selected, served) = run_with_policy(FastModelPolicy::UseProviderFastModel).await;
         assert_eq!(selected, ["provider-small-model"]);
         assert_eq!(served, "provider-small-model");
+    }
+
+    #[tokio::test]
+    async fn ensure_background_session_attaches_durable_budget_task_for_new_and_legacy_sessions() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let manager = Arc::new(SessionManager::new(dir.path().to_path_buf()));
+
+        // Case 1: brand-new hidden session gets a durable budget_task_id.
+        let created = AccountedFastCompletion::ensure_background_session(
+            Arc::clone(&manager),
+            "growth-review:test-new",
+        )
+        .await
+        .unwrap();
+        let first_task_id =
+            crate::session::session_manager::budget_task_id(&created.extension_data);
+        assert!(
+            first_task_id.is_some(),
+            "new background session must have a durable budget_task_id"
+        );
+
+        // Calling again reuses the existing session and keeps the same budget_task_id.
+        let reused = AccountedFastCompletion::ensure_background_session(
+            Arc::clone(&manager),
+            "growth-review:test-new",
+        )
+        .await
+        .unwrap();
+        assert_eq!(reused.id, created.id);
+        assert_eq!(
+            crate::session::session_manager::budget_task_id(&reused.extension_data),
+            first_task_id
+        );
+
+        // Case 2: pre-existing legacy hidden session without a budget_task_id gets backfilled.
+        let legacy = manager
+            .create_session(
+                dir.path().to_path_buf(),
+                "growth-review:test-legacy".to_string(),
+                SessionType::Hidden,
+                GooseMode::Auto,
+            )
+            .await
+            .unwrap();
+        assert!(crate::session::session_manager::budget_task_id(&legacy.extension_data).is_none());
+
+        let repaired = AccountedFastCompletion::ensure_background_session(
+            Arc::clone(&manager),
+            "growth-review:test-legacy",
+        )
+        .await
+        .unwrap();
+        assert_eq!(repaired.id, legacy.id);
+        assert!(
+            crate::session::session_manager::budget_task_id(&repaired.extension_data).is_some(),
+            "legacy hidden session must be backfilled with a durable budget_task_id"
+        );
     }
 
     #[tokio::test]

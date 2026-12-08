@@ -1099,11 +1099,24 @@ async fn resolve_decompose_project(
 
 /// Whether `project`'s `root_path` contains `dir` — the containment rule
 /// `AnalyzeClient::project_for_working_dir` uses (the root itself, or a path
-/// under it; a trailing `/` on the root is ignored).
+/// under it; a trailing `/` on the root is ignored). Also checks the
+/// canonicalized `root_path` so symlinked project roots (e.g. macOS iCloud
+/// `~/Documents/dev/foo` -> `~/Documents/Documents - ...`) match a canonical
+/// `working_dir`.
 fn project_root_contains(project: &crate::projects::Project, dir: &str) -> bool {
-    project.root_path.as_deref().is_some_and(|root| {
-        let root = root.trim_end_matches('/');
-        !root.is_empty() && (dir == root || dir.starts_with(&format!("{root}/")))
+    let dir = dir.trim_end_matches('/');
+    project.root_path.as_deref().is_some_and(|raw_root| {
+        let matches_root = |root: &str| {
+            let root = root.trim_end_matches('/');
+            !root.is_empty() && (dir == root || dir.starts_with(&format!("{root}/")))
+        };
+        if matches_root(raw_root) {
+            return true;
+        }
+        std::path::Path::new(raw_root)
+            .canonicalize()
+            .ok()
+            .is_some_and(|canon| matches_root(&canon.to_string_lossy()))
     })
 }
 
@@ -108015,4 +108028,44 @@ mod scratch_root_tests {
         assert!(out.status.success(), "scratch repo needs a baseline commit");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn project_root_contains_matches_symlinked_root_to_canonical_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real_root = tmp.path().join("Documents - Mac mini").join("dev").join("app");
+        let sub_dir = real_root.join("frontend");
+        std::fs::create_dir_all(&sub_dir).unwrap();
+        let link_root = tmp.path().join("dev-app-link");
+        std::os::unix::fs::symlink(&real_root, &link_root).unwrap();
+
+        let project = crate::projects::Project {
+            id: "p1".to_string(),
+            user_id: "u1".to_string(),
+            slug: "app".to_string(),
+            name: "App".to_string(),
+            description: String::new(),
+            status: "active".to_string(),
+            root_path: Some(link_root.to_string_lossy().to_string()),
+            site_url: None,
+            repo_url: None,
+            notes: String::new(),
+            metadata_json: serde_json::json!({}),
+            graph_entity_id: None,
+            tags: vec![],
+            created_at: String::new(),
+            updated_at: String::new(),
+            last_opened_at: String::new(),
+        };
+
+        let canon_root = real_root.canonicalize().unwrap();
+        let canon_sub = sub_dir.canonicalize().unwrap();
+        assert!(super::project_root_contains(
+            &project,
+            &canon_root.to_string_lossy()
+        ));
+        assert!(super::project_root_contains(
+            &project,
+            &canon_sub.to_string_lossy()
+        ));
+    }
 }
