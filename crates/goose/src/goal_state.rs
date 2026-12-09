@@ -230,12 +230,26 @@ pub struct WorkerCandidate {
 /// 1. Filter by available == true
 /// 2. Filter by capability: worker.tool_kinds covers every required kind
 ///    (workers with empty tool_kinds match everything)
-/// 3. Sort by cost_tier: local_free > subscription > paid_api
+/// 3. Sort by cost_tier: local_free > subscription > cheap_api > paid_api
 /// 4. Within same tier: fewest active_sessions wins
-/// 5. Final tie-break: alphabetical by key (deterministic)
+/// 5. Within same active_sessions: fewest recent dispatches (24h) wins
+/// 6. Final tie-break: alphabetical by key (deterministic)
 pub fn select_best_worker(
     candidates: &[WorkerCandidate],
     required_kinds: &[String],
+) -> Result<String, String> {
+    let empty = std::collections::HashMap::new();
+    select_best_worker_with_usage(candidates, required_kinds, &empty)
+}
+
+/// Same as [`select_best_worker`], breaking equal-tier / equal-active-load ties
+/// by fewest dispatches in the last 24 hours so configured subscription CLIs
+/// (`antigravity`, `claude_code`, `codex`, `cursor`, etc.) share work evenly
+/// instead of always picking the alphabetically first key.
+pub fn select_best_worker_with_usage(
+    candidates: &[WorkerCandidate],
+    required_kinds: &[String],
+    recent_dispatches: &std::collections::HashMap<String, usize>,
 ) -> Result<String, String> {
     let mut eligible: Vec<&WorkerCandidate> = candidates
         .iter()
@@ -261,13 +275,16 @@ pub fn select_best_worker(
         );
     }
 
-    // Sort by: cost_tier rank, then active_sessions, then key (deterministic)
+    // Sort by: cost_tier rank, active_sessions, 24h recent dispatches, then key
     eligible.sort_by(|a, b| {
         let tier_a = cost_tier_rank(&a.cost_tier);
         let tier_b = cost_tier_rank(&b.cost_tier);
+        let recent_a = recent_dispatches.get(&a.key).copied().unwrap_or(0);
+        let recent_b = recent_dispatches.get(&b.key).copied().unwrap_or(0);
         tier_a
             .cmp(&tier_b)
             .then(a.active_sessions.cmp(&b.active_sessions))
+            .then(recent_a.cmp(&recent_b))
             .then(a.key.cmp(&b.key))
     });
 
@@ -1123,6 +1140,46 @@ mod tests {
             result.contains("\"Real\""),
             "Should extract the fenced JSON, not the prose braces: {}",
             result
+        );
+    }
+
+    #[test]
+    fn select_best_worker_with_usage_balances_subscription_clis() {
+        let mk = |key: &str| WorkerCandidate {
+            key: key.to_string(),
+            available: true,
+            tool_kinds: vec!["code_edit".to_string(), "shell".to_string()],
+            cost_tier: "subscription".to_string(),
+            active_sessions: 0,
+        };
+        let candidates = vec![
+            mk("antigravity"),
+            mk("claude_code"),
+            mk("codex"),
+            mk("cursor"),
+        ];
+        let req = vec!["code_edit".to_string()];
+
+        // Equal 0 dispatches -> deterministic alphabetical ("antigravity")
+        let mut recent = std::collections::HashMap::new();
+        assert_eq!(
+            select_best_worker_with_usage(&candidates, &req, &recent).unwrap(),
+            "antigravity"
+        );
+
+        // After antigravity and claude_code have been used, codex wins
+        recent.insert("antigravity".to_string(), 2);
+        recent.insert("claude_code".to_string(), 1);
+        assert_eq!(
+            select_best_worker_with_usage(&candidates, &req, &recent).unwrap(),
+            "codex"
+        );
+
+        // After codex is used too, cursor wins
+        recent.insert("codex".to_string(), 1);
+        assert_eq!(
+            select_best_worker_with_usage(&candidates, &req, &recent).unwrap(),
+            "cursor"
         );
     }
 }

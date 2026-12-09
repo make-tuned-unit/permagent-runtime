@@ -605,6 +605,8 @@ impl WorkerEngineKind {
                 let is_claude = name.contains("claude");
                 let is_codex = name.contains("codex");
                 let is_cursor = name.contains("cursor-agent") || name == "cursor";
+                let is_antigravity =
+                    name == "agy" || name.ends_with("/agy") || name.contains("antigravity");
                 let has_unattended_bypass = args
                     .iter()
                     .any(|arg| arg == "--dangerously-skip-permissions" || arg == "--force");
@@ -633,13 +635,19 @@ impl WorkerEngineKind {
                     .any(|pair| pair[0] == "--sandbox" && pair[1].eq_ignore_ascii_case("enabled"));
                 let has_cursor_review = args.iter().any(|arg| arg == "--auto-review");
                 let has_codex_review = args.iter().any(|arg| arg == "--approve-for-me");
+                let has_agy_sandbox = args.iter().any(|arg| arg == "--sandbox");
+                let has_agy_bounded_mode = args.windows(2).any(|pair| {
+                    pair[0] == "--mode"
+                        && (pair[1].eq_ignore_ascii_case("accept-edits")
+                            || pair[1].eq_ignore_ascii_case("auto"))
+                });
 
                 WorkerCapabilities {
                     // ExternalCliEngine does not pass a role model to the
                     // child; a model-looking arg in a free-form template is
                     // not enough to prove an override contract.
                     supports_model_override: false,
-                    supports_streaming: is_claude || is_codex || is_cursor,
+                    supports_streaming: is_claude || is_codex || is_cursor || is_antigravity,
                     supports_steering: is_claude,
                     supports_cancellation: true,
                     // Codex CLI 0.173's --approve-for-me flag itself selects
@@ -647,7 +655,8 @@ impl WorkerEngineKind {
                     // `-s` cannot be combined with it, so keep reporting both
                     // guarantees for the default invocation.
                     supports_sandbox: (is_codex && (has_codex_sandbox || has_codex_review))
-                        || (is_cursor && has_cursor_sandbox),
+                        || (is_cursor && has_cursor_sandbox)
+                        || (is_antigravity && has_agy_sandbox),
                     // Claude's bypass flag and Cursor's force flag explicitly
                     // defeat approval gates. Codex is credited only when its
                     // invocation names the bounded review/approval policy,
@@ -657,12 +666,13 @@ impl WorkerEngineKind {
                             || (is_codex
                                 && (has_codex_review
                                     || args.iter().any(|arg| arg.contains("approval_policy="))))
-                            || (is_cursor && has_cursor_review)),
+                            || (is_cursor && has_cursor_review)
+                            || (is_antigravity && has_agy_bounded_mode)),
                     // The goal-context bridge is per-invocation and currently
                     // implemented only for Claude. Codex's global config and
                     // Cursor's unsupported path must not be advertised.
                     supports_mcp: is_claude,
-                    supports_cli_tools: is_claude || is_codex || is_cursor,
+                    supports_cli_tools: is_claude || is_codex || is_cursor || is_antigravity,
                 }
             }
             // The supervised launcher composes permission-prompt-tool and a
@@ -983,6 +993,42 @@ pub fn default_roster() -> HashMap<String, WorkerPersona> {
                     "--output-format".to_string(),
                     "text".to_string(),
                     "{prompt}".to_string(),
+                ],
+            },
+            ..Default::default()
+        },
+    );
+
+    roster.insert(
+        "antigravity".to_string(),
+        WorkerPersona {
+            first_name: "Antigravity".to_string(),
+            role: "Autonomous coding agent — implements a goal end to end in an isolated git \
+                   worktree using the Antigravity CLI"
+                .to_string(),
+            tool_kinds: vec![
+                "code_edit".to_string(),
+                "shell".to_string(),
+                "git".to_string(),
+            ],
+            availability_check: "bin_exists:agy".to_string(),
+            cost_tier: "subscription".to_string(),
+            provider: Some("google".to_string()),
+            cli_identity: Some("agy".to_string()),
+            engine: WorkerEngineKind::ExternalCli {
+                bin: "agy".to_string(),
+                // Flags verified against `agy --help` (Antigravity CLI):
+                // `-p` runs a single prompt non-interactively; `--mode accept-edits`
+                // and `--sandbox` keep unattended execution bounded without
+                // `--dangerously-skip-permissions`.
+                args: vec![
+                    "-p".to_string(),
+                    "{prompt}".to_string(),
+                    "--mode".to_string(),
+                    "accept-edits".to_string(),
+                    "--sandbox".to_string(),
+                    "--output-format".to_string(),
+                    "text".to_string(),
                 ],
             },
             ..Default::default()
@@ -1890,6 +1936,7 @@ workers:
         assert_eq!(
             keys,
             vec![
+                "antigravity",
                 "claude_code",
                 "codex",
                 "cursor",
@@ -2046,14 +2093,15 @@ workers:
             "the engine-pending librarian must be excluded from selection"
         );
 
-        // claude_code and codex are both subscription/code-capable; the
-        // deterministic alphabetical tie-break picks claude_code.
+        // antigravity, claude_code, codex, and cursor are all subscription/code-capable;
+        // with equal zero load and zero recent dispatches, the deterministic alphabetical
+        // tie-break picks antigravity.
         let chosen =
             select_best_worker(&candidates, &["code_edit".to_string(), "shell".to_string()])
                 .expect("a code worker should be selected");
         assert_eq!(
-            chosen, "claude_code",
-            "expected the Claude Code reference worker"
+            chosen, "antigravity",
+            "expected the first alphabetical subscription code worker"
         );
     }
 
@@ -2111,6 +2159,15 @@ workers:
         assert!(cursor.supports_permission_gates);
         assert!(cursor.supports_sandbox);
 
+        let antigravity = roster["antigravity"].capabilities();
+        assert!(antigravity.supports_permission_gates);
+        assert!(antigravity.supports_sandbox);
+        assert!(antigravity.supports_streaming);
+        assert!(antigravity.supports_cli_tools);
+        assert_eq!(roster["antigravity"].cli_identity.as_deref(), Some("agy"));
+        assert_eq!(roster["antigravity"].availability_check, "bin_exists:agy");
+        assert_eq!(roster["antigravity"].cost_tier, "subscription");
+
         let internal = roster["permagent"].capabilities();
         assert!(internal.supports_model_override);
         assert!(internal.supports_permission_gates);
@@ -2125,7 +2182,7 @@ workers:
     #[test]
     fn default_external_workers_never_enable_blanket_permission_bypass() {
         let roster = default_roster();
-        for key in ["claude_code", "cursor"] {
+        for key in ["antigravity", "claude_code", "cursor"] {
             let WorkerEngineKind::ExternalCli { args, .. } = &roster[key].engine else {
                 panic!("{key} must use an external CLI engine")
             };

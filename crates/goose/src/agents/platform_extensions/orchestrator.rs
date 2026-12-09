@@ -9461,8 +9461,21 @@ pub(crate) async fn select_worker_detailed(
         })
         .cloned()
         .collect();
-    let worker_key = goal_state::select_best_worker(&candidates, &ordinary_required_kinds)?;
-    let snapshot = build_capability_snapshot(&worker_key, &required_kinds, &candidates);
+    let recent_dispatches = cards::recent_worker_dispatches_24h(pool)
+        .await
+        .unwrap_or_default();
+    let worker_key = goal_state::select_best_worker_with_usage(
+        &candidates,
+        &ordinary_required_kinds,
+        &recent_dispatches,
+    )?;
+    let mut snapshot = build_capability_snapshot(&worker_key, &required_kinds, &candidates);
+    if let Some(obj) = snapshot.as_object_mut() {
+        obj.insert(
+            "recent_dispatches_24h".to_string(),
+            serde_json::json!(recent_dispatches),
+        );
+    }
     let snapshot = attach_worker_capabilities(snapshot, &config, &worker_key);
     Ok(WorkerSelection {
         worker_key,

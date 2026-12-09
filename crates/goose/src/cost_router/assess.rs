@@ -235,6 +235,87 @@ fn is_content_web_path(path: &str) -> bool {
         .is_some_and(|ext| CONTENT_WEB_EXTENSIONS.contains(&ext))
 }
 
+fn extract_explicit_paths(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in text.split_whitespace() {
+        let token = raw.trim_matches(|c: char| {
+            matches!(
+                c,
+                '`' | '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';' | ':' | '.'
+            )
+        });
+        if token.is_empty()
+            || token.starts_with("http://")
+            || token.starts_with("https://")
+            || token.starts_with('-')
+        {
+            continue;
+        }
+        let looks_like_path = token.contains('/')
+            && token
+                .rsplit('/')
+                .next()
+                .is_some_and(|leaf| leaf.contains('.') && leaf.len() > 2);
+        let looks_like_named_file = !token.contains('/')
+            && std::path::Path::new(token)
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|ext| {
+                    let ext = ext.to_ascii_lowercase();
+                    CONTENT_WEB_EXTENSIONS.contains(&ext.as_str())
+                        || matches!(
+                            ext.as_str(),
+                            "rs" | "ts" | "tsx" | "js" | "jsx" | "py" | "go" | "rb" | "java"
+                                | "kt" | "swift" | "sql" | "toml" | "yaml" | "yml" | "json"
+                        )
+                });
+        if (looks_like_path || looks_like_named_file) && !out.iter().any(|p| p == token) {
+            out.push(token.to_string());
+        }
+    }
+    out
+}
+
+fn collect_goal_paths(
+    title: &str,
+    description: &str,
+    metadata: &serde_json::Value,
+) -> Vec<String> {
+    fn push_unique(paths: &mut Vec<String>, s: &str) {
+        let trimmed = s.trim();
+        if !trimmed.is_empty() && !paths.iter().any(|p| p == trimmed) {
+            paths.push(trimmed.to_string());
+        }
+    }
+
+    let mut paths: Vec<String> = Vec::new();
+
+    for key in ["paths", "scope_paths", "write_scope", "files", "target_files"] {
+        if let Some(arr) = metadata.get(key).and_then(serde_json::Value::as_array) {
+            for item in arr.iter().filter_map(serde_json::Value::as_str) {
+                push_unique(&mut paths, item);
+            }
+        }
+    }
+    if let Some(arr) = metadata
+        .pointer("/roadmap_planning/planner_complexity_signals/named_files")
+        .and_then(serde_json::Value::as_array)
+    {
+        for item in arr.iter().filter_map(serde_json::Value::as_str) {
+            push_unique(&mut paths, item);
+        }
+    }
+    if paths.is_empty() {
+        for p in extract_explicit_paths(title) {
+            push_unique(&mut paths, &p);
+        }
+        for p in extract_explicit_paths(description) {
+            push_unique(&mut paths, &p);
+        }
+    }
+    paths
+}
+
 /// Deterministic, zero-LLM domain classifier. Follows the same no-self-promotion
 /// rule as [`assess_goal`]: free text can only route DOWN; promoting to
 /// [`TaskDomain::HighStakes`] requires breadth (`> MANY_FILES` or
@@ -244,11 +325,7 @@ pub fn classify_task_domain(
     description: &str,
     metadata: &serde_json::Value,
 ) -> TaskDomain {
-    let paths: Vec<&str> = metadata
-        .get("paths")
-        .and_then(serde_json::Value::as_array)
-        .map(|arr| arr.iter().filter_map(serde_json::Value::as_str).collect())
-        .unwrap_or_default();
+    let paths = collect_goal_paths(title, description, metadata);
     let criteria = metadata
         .get("acceptance_criteria")
         .and_then(serde_json::Value::as_array)
@@ -1196,5 +1273,37 @@ mod tests {
         assert!((bal.recent_spend_usd["minimax"] - 0.15).abs() < 1e-6);
         assert!(bal.excluded_providers.contains("moonshot"));
         assert!(!bal.excluded_providers.contains("minimax"));
+    }
+
+    #[test]
+    fn classify_task_domain_extracts_html_path_from_title_and_planner_signals() {
+        // Real goal text from Haiku dispatch test where metadata["paths"] was absent
+        let title = "Add FAQPage JSON-LD schema to website/index.html";
+        let desc = "Edit ONLY website/index.html to add a valid JSON-LD FAQPage block and verify with node -e.";
+        let meta = serde_json::json!({
+            "tags": ["code_edit"],
+            "roadmap_planning": {
+                "planner_complexity_signals": {
+                    "named_files": ["website/index.html"]
+                }
+            }
+        });
+        let plan = task_routing_plan(title, desc, &meta);
+        assert_eq!(plan.domain, TaskDomain::ContentAndWeb);
+        assert_eq!(plan.verify_scope, "docs");
+        assert_eq!(plan.worker_role, WorkflowRole::Mechanical);
+
+        // Even with completely empty metadata, extracting website/index.html from title/desc works
+        let bare_plan = task_routing_plan(title, desc, &serde_json::json!({}));
+        assert_eq!(bare_plan.domain, TaskDomain::ContentAndWeb);
+        assert_eq!(bare_plan.verify_scope, "docs");
+
+        // Mixed HTML + Rust source stays StandardCode
+        let mixed_plan = task_routing_plan(
+            "Update website/index.html and crates/goose/src/main.rs",
+            "",
+            &serde_json::json!({}),
+        );
+        assert_eq!(mixed_plan.domain, TaskDomain::StandardCode);
     }
 }

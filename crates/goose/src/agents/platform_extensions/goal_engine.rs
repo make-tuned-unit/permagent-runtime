@@ -2427,27 +2427,49 @@ pub(crate) async fn create_goal_worktree(
     .await
     .is_some();
 
-    let mut cmd = Command::new("git");
-    cmd.kill_on_drop(true);
-    cmd.arg("-C")
-        .arg(repo)
-        .arg("-c")
-        .arg("core.fsmonitor=false")
-        .arg("worktree")
-        .arg("add")
-        .arg("-b")
-        .arg(goal_branch_name(run_id))
-        .arg(&dest)
-        .arg(baseline)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    configure_subprocess(&mut cmd);
+    // Before touching git on a cloud-synced repo (iCloud Drive / CloudStorage),
+    // detect evicted `.git` stubs, trigger hydration (`brctl download`), pause
+    // and poll until local, and alert the user if it is waiting or times out.
+    if is_cloud_synced_path(repo) {
+        ensure_cloud_git_hydrated(repo, baseline, false).await?;
+    }
 
-    let output = cmd
-        .output()
-        .await
-        .map_err(|e| format!("Failed to run `git worktree add`: {}", e))?;
+    let run_worktree_add = || async {
+        let mut cmd = Command::new("git");
+        cmd.kill_on_drop(true);
+        cmd.arg("-C")
+            .arg(repo)
+            .arg("-c")
+            .arg("core.fsmonitor=false")
+            .arg("worktree")
+            .arg("add")
+            .arg("-b")
+            .arg(goal_branch_name(run_id))
+            .arg(&dest)
+            .arg(baseline)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        configure_subprocess(&mut cmd);
+        cmd.output()
+            .await
+            .map_err(|e| format!("Failed to run `git worktree add`: {}", e))
+    };
+
+    let mut output = run_worktree_add().await?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+        if is_cloud_hydration_error(&stderr) {
+            ensure_cloud_git_hydrated(repo, baseline, true).await?;
+            // Clean up any partial directory or branch left by the failed first attempt.
+            let _ = std::fs::remove_dir_all(&dest);
+            if !branch_preexisted {
+                let branch = goal_branch_name(run_id);
+                let _ = crate::steward::hygiene::git_checked(repo, &["branch", "-D", &branch]).await;
+            }
+            output = run_worktree_add().await?;
+        }
+    }
     if !output.status.success() {
         if !branch_preexisted {
             use crate::steward::hygiene::git_checked;
@@ -3085,6 +3107,161 @@ fn is_cloud_synced_path(path: &Path) -> bool {
         return true;
     }
     path.canonicalize().ok().is_some_and(|c| check(&c))
+}
+
+/// Detect git stderr messages caused by macOS iCloud Drive / FileProvider
+/// evicting `.git/objects/pack/*.pack` or other repository files to the cloud.
+fn is_cloud_hydration_error(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    lower.contains("mmap failed")
+        || lower.contains("operation canceled")
+        || lower.contains("dataless")
+        || lower.contains("resource deadlock avoided")
+}
+
+/// Inspect `<repo>/.git` (and `.git/objects/pack`) for cloud-evicted entries:
+/// `.icloud` placeholder files or Unix sparse/dataless files (`st_blocks == 0 && st_size > 0`).
+fn find_cloud_evicted_git_entries(repo: &Path) -> Vec<PathBuf> {
+    let git_dir = repo.join(".git");
+    let mut evicted = Vec::new();
+    let dirs_to_scan = [git_dir.clone(), git_dir.join("objects").join("pack")];
+
+    for dir in dirs_to_scan {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            if name.to_string_lossy().ends_with(".icloud") {
+                evicted.push(path);
+                continue;
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if let Ok(meta) = entry.metadata() {
+                    if meta.is_file() && meta.size() > 0 && meta.blocks() == 0 {
+                        evicted.push(path);
+                    }
+                }
+            }
+        }
+    }
+    evicted
+}
+
+/// Request macOS iCloud hydration (`brctl download`) for a repository's `.git`
+/// directory, then pause and poll until evicted files are downloaded locally.
+/// Alerts the user on stderr and logs when waiting or if hydration times out.
+async fn ensure_cloud_git_hydrated(
+    repo: &Path,
+    baseline: &str,
+    force: bool,
+) -> Result<(), String> {
+    let evicted = find_cloud_evicted_git_entries(repo);
+    if evicted.is_empty() && !force {
+        return Ok(());
+    }
+
+    let timeout_secs: u64 = std::env::var("PERMAGENT_CLOUD_HYDRATION_TIMEOUT_SECS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(90);
+
+    let msg = format!(
+        "[permagent] Cloud-synced repository '{}' has {} evicted .git file(s); \
+         requesting iCloud download and waiting up to {}s for local hydration...",
+        repo.display(),
+        evicted.len().max(1),
+        timeout_secs
+    );
+    tracing::warn!(target: "permagentd::brain", "{msg}");
+    eprintln!("{msg}");
+
+    // Trigger macOS iCloud download on `.git`, `.git/objects/pack`, and any
+    // specific evicted entries. Best-effort: non-macOS systems skip `brctl`.
+    let git_dir = repo.join(".git");
+    let mut targets = vec![git_dir.clone(), git_dir.join("objects").join("pack")];
+    targets.extend(evicted.iter().take(10).cloned());
+    for target in &targets {
+        if target.exists() {
+            let mut brctl = Command::new("brctl");
+            brctl
+                .arg("download")
+                .arg(target)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            configure_subprocess(&mut brctl);
+            let _ = brctl.status().await;
+        }
+    }
+
+    let started = std::time::Instant::now();
+    let deadline = started + Duration::from_secs(timeout_secs);
+    let mut last_alert = started;
+
+    loop {
+        let remaining = find_cloud_evicted_git_entries(repo);
+        let baseline_ok = crate::steward::hygiene::git_checked(
+            repo,
+            &["cat-file", "-e", &format!("{baseline}^{{commit}}")],
+        )
+        .await
+        .is_some();
+
+        if remaining.is_empty() && baseline_ok {
+            let elapsed = started.elapsed().as_secs();
+            let done_msg = format!(
+                "[permagent] Cloud-synced .git hydrated for '{}' after {}s; resuming worktree creation.",
+                repo.display(),
+                elapsed
+            );
+            tracing::info!(target: "permagentd::brain", "{done_msg}");
+            eprintln!("{done_msg}");
+            return Ok(());
+        }
+
+        if std::time::Instant::now() >= deadline {
+            let sample: Vec<String> = remaining
+                .iter()
+                .take(3)
+                .map(|p| p.display().to_string())
+                .collect();
+            let alert = format!(
+                "ALERT: Cloud-synced repository '{}' is still waiting on iCloud hydration after {}s \
+                 ({} evicted .git file(s){}). Right-click the folder in Finder → 'Keep Downloaded' \
+                 (or run `brctl download \"{}/.git\"`) and retry.",
+                repo.display(),
+                timeout_secs,
+                remaining.len(),
+                if sample.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {}", sample.join(", "))
+                },
+                repo.display()
+            );
+            tracing::error!(target: "permagentd::brain", "{alert}");
+            eprintln!("[permagent] {alert}");
+            return Err(alert);
+        }
+
+        if last_alert.elapsed() >= Duration::from_secs(10) {
+            let wait_msg = format!(
+                "[permagent] Still waiting for iCloud to hydrate '{}' ({}s elapsed, {} evicted file(s) remaining)...",
+                repo.display(),
+                started.elapsed().as_secs(),
+                remaining.len()
+            );
+            tracing::warn!(target: "permagentd::brain", "{wait_msg}");
+            eprintln!("{wait_msg}");
+            last_alert = std::time::Instant::now();
+        }
+
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
 }
 
 /// Directory holding every goal worktree, keyed by run id. Single source of
@@ -7102,6 +7279,24 @@ mod tests {
                 dir.display()
             );
         }
+    }
+
+    #[test]
+    fn cloud_hydration_helpers_detect_evicted_git_packs_and_mmap_errors() {
+        assert!(is_cloud_hydration_error("fatal: mmap failed: Operation canceled"));
+        assert!(is_cloud_hydration_error("error: dataless file cannot be read"));
+        assert!(!is_cloud_hydration_error("fatal: invalid reference: nope"));
+
+        let tmp = tempfile::tempdir().unwrap();
+        let pack_dir = tmp.path().join(".git").join("objects").join("pack");
+        std::fs::create_dir_all(&pack_dir).unwrap();
+        std::fs::write(pack_dir.join("pack-real.pack"), b"non-empty-local-data").unwrap();
+        assert!(find_cloud_evicted_git_entries(tmp.path()).is_empty());
+
+        let stub = pack_dir.join(".pack-abc123.pack.icloud");
+        std::fs::write(&stub, b"stub").unwrap();
+        let evicted = find_cloud_evicted_git_entries(tmp.path());
+        assert_eq!(evicted, vec![stub]);
     }
 
     /// Defect 2: the engine runs the CLI in an isolated worktree off the
