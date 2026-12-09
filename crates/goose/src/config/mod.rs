@@ -21,6 +21,7 @@ pub mod signup_openrouter;
 pub mod signup_tetrate;
 pub mod voice_model;
 pub mod worker_probe;
+pub mod worker_quota;
 use std::collections::HashMap;
 
 pub use crate::agents::ExtensionConfig;
