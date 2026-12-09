@@ -482,6 +482,7 @@ mod tests {
         assert!(asks && !approved);
     }
 
+    #[allow(dead_code)]
     fn rmcp_tool_response(text: &str) -> crate::conversation::message::MessageContent {
         crate::conversation::message::MessageContent::tool_response(
             "t1".to_string(),

@@ -5740,6 +5740,7 @@ esac
     /// diff empty: the latest tip (the fix plus the worker's regression test)
     /// is the candidate, judged with the same judge; the landed truth (exit
     /// 1) is unchanged, and the hidden test file the worker also created is
+    ///
     /// left out exactly as it would be from a landed diff.
     #[test]
     fn an_empty_landed_diff_judges_the_latest_unlanded_goal_attempt() {

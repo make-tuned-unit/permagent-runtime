@@ -757,7 +757,7 @@ mod tests {
                    planner=minimax/MiniMax-M2.5 worker=openai/gpt-5.4-mini \
                    reviewer=minimax/MiniMax-M2.5 planner_fallbacks=2\n";
         let seed = kept_run(&runs, "gpt54mini-django__django-11880-5-0", log);
-        let found = discover_run_dirs(&runs, &[task.spec.id.clone()], &[]).unwrap();
+        let found = discover_run_dirs(&runs, std::slice::from_ref(&task.spec.id), &[]).unwrap();
         assert_eq!(found.len(), 1);
         let prior = serde_json::json!({"tiers": [{"tier": "gpt54mini", "provider": "openai",
             "model": "gpt-5.4-mini", "pinned_packs": false, "tasks": [

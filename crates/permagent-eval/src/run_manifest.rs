@@ -340,7 +340,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("rej.json");
         fs::write(&path, rej.to_string()).unwrap();
-        let merged = merge_report_rows(&base, &[path.clone()]).unwrap();
+        let merged = merge_report_rows(&base, std::slice::from_ref(&path)).unwrap();
         assert_eq!(merged["a"]["solved"], true);
         assert_eq!(merged["b"]["oracle"], "fail");
     }

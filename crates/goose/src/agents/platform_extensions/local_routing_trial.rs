@@ -5,6 +5,8 @@
 //! The preflight is read-only and reports why the current inventory is not ready.
 
 use std::collections::BTreeSet;
+#[cfg(test)]
+use std::future::Future;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;

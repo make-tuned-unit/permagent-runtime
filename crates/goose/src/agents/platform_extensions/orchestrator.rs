@@ -40684,10 +40684,7 @@ async fn hand_salvaged_work_to_review_unverified(
 /// daemon, or headless without auto-land configured) — move InProgress →
 /// Review, mint (or reuse) the ordinary `approve_review` decision, and stop.
 /// Never auto-landed from here.
-#[expect(
-    dead_code,
-    reason = "legacy human-review hand-off, no caller on this tip"
-)]
+#[allow(dead_code)]
 async fn hand_to_review_for_a_human(
     pool: &sqlx::Pool<sqlx::Sqlite>,
     card: &cards::Card,

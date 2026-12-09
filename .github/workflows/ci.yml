@@ -176,6 +176,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p ui/command-center/dist
+          touch ui/command-center/dist/index.html
           cd ui/desktop/src-tauri
           mkdir -p binaries resources/mcp-runtime resources/whisper
           # Read the sidecar list out of tauri.conf.json rather than repeating

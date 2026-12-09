@@ -79,9 +79,8 @@ impl<T> Drop for AbortOnDrop<T> {
 
 #[derive(Debug)]
 enum WorkerFootprintStop {
-    ThresholdExceeded {
-        observed_bytes: u64,
-    },
+    #[allow(dead_code)]
+    ThresholdExceeded { observed_bytes: u64 },
     MonitorFailed {
         message: String,
         observed_bytes: u64,

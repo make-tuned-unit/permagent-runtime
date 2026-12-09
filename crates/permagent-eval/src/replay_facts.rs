@@ -2159,7 +2159,7 @@ mod tests {
     /// current version for the exact seed still load, and another seed's do not.
     #[test]
     fn facts_cached_under_an_earlier_version_are_refused() {
-        assert!(FACTS_VERSION >= 2);
+        const { assert!(FACTS_VERSION >= 2) };
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(FACTS_FILE);
         let write = |facts: &ReplayFacts| {

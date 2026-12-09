@@ -3029,7 +3029,7 @@ mod tests {
         };
         say("s1", "git log -3 --oneline && git status");
         say("s2", "git log --all -p -- src/a.py");
-        drop(say);
+        let _ = say;
         drop(conn);
 
         let run = RunDirRef {

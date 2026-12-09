@@ -8507,8 +8507,6 @@ mod tests {
         );
     }
 
-    use super::*;
-
     #[tokio::test]
     async fn successful_first_byte_retry_keeps_the_original_shared_hold_unknown() {
         use crate::agents::reply_parts::{record_provider_usage, ProviderInvocationContext};
@@ -9572,7 +9570,7 @@ mod tests {
         ]);
         let directory = tempfile::tempdir()?;
         let manager = Arc::new(SessionManager::new(directory.path().to_path_buf()));
-        let mut agent = Agent::with_config(AgentRunnerConfig::new(
+        let agent = Agent::with_config(AgentRunnerConfig::new(
             Arc::clone(&manager),
             PermissionManager::instance(),
             None,
@@ -9670,7 +9668,7 @@ mod tests {
         ]);
         let directory = tempfile::tempdir()?;
         let manager = Arc::new(SessionManager::new(directory.path().to_path_buf()));
-        let mut agent = Agent::with_config(AgentRunnerConfig::new(
+        let agent = Agent::with_config(AgentRunnerConfig::new(
             Arc::clone(&manager),
             PermissionManager::instance(),
             None,
@@ -9746,7 +9744,7 @@ mod tests {
     async fn assistant_text_command_error_does_not_emit_success_outcome() -> anyhow::Result<()> {
         let directory = tempfile::tempdir()?;
         let manager = Arc::new(SessionManager::new(directory.path().to_path_buf()));
-        let mut agent = Agent::with_config(AgentRunnerConfig::new(
+        let agent = Agent::with_config(AgentRunnerConfig::new(
             Arc::clone(&manager),
             PermissionManager::instance(),
             None,
@@ -9807,7 +9805,7 @@ mod tests {
     ) -> anyhow::Result<()> {
         let directory = tempfile::tempdir()?;
         let manager = Arc::new(SessionManager::new(directory.path().to_path_buf()));
-        let mut agent = Agent::with_config(AgentRunnerConfig::new(
+        let agent = Agent::with_config(AgentRunnerConfig::new(
             Arc::clone(&manager),
             PermissionManager::instance(),
             None,
