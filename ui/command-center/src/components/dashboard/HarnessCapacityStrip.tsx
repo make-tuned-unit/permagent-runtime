@@ -72,7 +72,7 @@ export function HarnessCapacityStripView({
         padding: `${space.xs}px ${space.sm}px`,
         borderRadius: radius.md,
         border: `1px solid ${colors.border}`,
-        background: colors.bgSecondary,
+        background: colors.surface,
       }}
     >
       <span
@@ -98,7 +98,7 @@ export function HarnessCapacityStripView({
         const status: QuotaStatus = q?.status ?? 'unknown';
         const dotColor =
           status === 'rate_limited'
-            ? colors.error
+            ? colors.danger
             : status === 'near_limit'
               ? colors.warning
               : colors.success;
@@ -119,10 +119,10 @@ export function HarnessCapacityStripView({
               gap: space.sm,
               padding: `3px ${space.sm}px`,
               borderRadius: radius.sm,
-              background: colors.bgPrimary,
+              background: colors.bg,
               border: `1px solid ${colors.border}`,
               fontSize: textSize.caption,
-              color: colors.textPrimary,
+              color: colors.text,
               ...tabularNums,
             }}
           >
@@ -159,7 +159,7 @@ export function HarnessCapacityStripView({
                 />
               </span>
             )}
-            <span style={{ color: status === 'rate_limited' ? colors.error : colors.textMuted }}>
+            <span style={{ color: status === 'rate_limited' ? colors.danger : colors.textMuted }}>
               {detail}
             </span>
           </div>
