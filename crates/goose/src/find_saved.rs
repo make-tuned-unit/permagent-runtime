@@ -574,6 +574,7 @@ mod tests {
         };
         let broken = async { Err::<Vec<Hit>, _>("db locked".to_string()) };
         let started = std::time::Instant::now();
+        #[allow(clippy::type_complexity)]
         let sources: Vec<(
             Kind,
             std::pin::Pin<Box<dyn Future<Output = Result<Vec<Hit>, String>>>>,

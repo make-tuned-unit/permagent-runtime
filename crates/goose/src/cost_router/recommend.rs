@@ -3714,8 +3714,11 @@ diff --git a/src/api.rs b/src/api.rs\n\
         )
         .await;
         let model = "qwen2.5:7b".to_string();
-        let result =
-            discover_ollama_tool_support_async(Some(endpoint.clone()), &[model.clone()]).await;
+        let result = discover_ollama_tool_support_async(
+            Some(endpoint.clone()),
+            std::slice::from_ref(&model),
+        )
+        .await;
         let request = server.await.unwrap();
         let request_text = String::from_utf8(request).unwrap();
         assert!(request_text.starts_with("POST /api/show HTTP/1.1\r\n"));

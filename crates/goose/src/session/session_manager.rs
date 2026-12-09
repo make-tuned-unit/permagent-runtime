@@ -7314,7 +7314,7 @@ mod tests {
     /// One id from the generator, in its own `BEGIN IMMEDIATE` transaction.
     async fn mint_id(pool: &Pool<Sqlite>, day: &str) -> String {
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-        let id = next_session_id(&mut *tx, day).await.unwrap();
+        let id = next_session_id(&mut tx, day).await.unwrap();
         tx.commit().await.unwrap();
         id
     }

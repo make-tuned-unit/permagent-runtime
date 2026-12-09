@@ -727,7 +727,9 @@ mod off_tests {
 
     #[test]
     fn the_default_build_never_passes_even_a_perfect_quote() {
-        assert!(!PASS_ENABLED);
+        const {
+            assert!(!PASS_ENABLED);
+        }
         let mut m = Message::user()
             .with_text("please send the draft to Sam")
             .with_owner_typed();

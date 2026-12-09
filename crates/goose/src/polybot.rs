@@ -1479,8 +1479,7 @@ mod tests {
             crate::decisions::ACTOR_HENRY,
         )
         .await
-        .err()
-        .expect("the chat relay must not approve a Tier-2 card");
+        .expect_err("the chat relay must not approve a Tier-2 card");
         assert!(matches!(err, crate::decisions::AnswerError::Forbidden(_)));
     }
 

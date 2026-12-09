@@ -4285,7 +4285,10 @@ mod tests {
                 .find(END)
                 .expect("roster extra has one closing marker")
                 + END.len();
-            stable[start..end].to_string()
+            stable
+                .get(start..end)
+                .expect("roster block bounds")
+                .to_string()
         }
         struct RestoreInventory(crate::cost_router::inventory::SnapshotStateForTest);
         impl Drop for RestoreInventory {

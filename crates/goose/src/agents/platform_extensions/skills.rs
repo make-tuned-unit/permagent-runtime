@@ -678,7 +678,7 @@ mod tests {
             "Second sentence is dropped. ".repeat(40)
         );
         let one_long_sentence = "x".repeat(900);
-        let sources = vec![
+        let sources = [
             index_source("zeta", &long, "/store/skills/zeta"),
             index_source("alpha", &one_long_sentence, "/store/skills/alpha"),
             index_source(

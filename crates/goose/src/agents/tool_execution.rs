@@ -1488,7 +1488,7 @@ mod tests {
                 tmp.path().to_path_buf(),
                 "nested executor policy test".into(),
                 SessionType::User,
-                mode.clone(),
+                mode,
             )
             .await
             .unwrap();

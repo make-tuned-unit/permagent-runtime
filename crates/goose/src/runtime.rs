@@ -119,7 +119,9 @@ mod tests {
     /// (a stack overflow is not a panic, so libtest cannot catch it).
     #[test]
     fn a_spawned_task_survives_recursion_deeper_than_the_old_two_mib_stack() {
-        assert!(DEPTH * FRAME_BYTES > 2 * MIB);
+        const {
+            assert!(DEPTH * FRAME_BYTES > 2 * MIB);
+        }
         let runtime =
             build_runtime_with_stack(parse_stack_mib(None) * MIB).expect("the runtime builds");
         let frames = runtime.block_on(async {

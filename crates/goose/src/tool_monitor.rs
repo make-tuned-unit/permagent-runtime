@@ -2315,7 +2315,11 @@ mod tests {
 
         let repeated = ev("extensionmanager__enable_tools", args.clone(), 2, false);
         assert_eq!(
-            assess_tool_call(&[first.clone()], "extensionmanager__enable_tools", &args),
+            assess_tool_call(
+                std::slice::from_ref(&first),
+                "extensionmanager__enable_tools",
+                &args,
+            ),
             LoopAction::Pass,
             "one exact repeat lets the handler report that the tool is already available"
         );

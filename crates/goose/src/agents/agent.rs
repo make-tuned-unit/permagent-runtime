@@ -8882,7 +8882,7 @@ mod tests {
         let started = tokio::time::Instant::now();
         let item = bounded.next().await.expect("one error item");
         assert!(started.elapsed() >= std::time::Duration::from_millis(100));
-        let error = item.err().expect("an error, not a message");
+        let error = item.expect_err("an error, not a message");
         assert!(
             error.to_string().contains(RUN_WALL_CALL_CANCELLED),
             "{error}"

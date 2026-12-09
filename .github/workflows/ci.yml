@@ -175,8 +175,8 @@ jobs:
       - name: Stage placeholder bundle inputs
         run: |
           set -euo pipefail
-          mkdir -p ui/command-center/dist
-          touch ui/command-center/dist/index.html
+          mkdir -p ui/command-center/dist ui/command-center/dist-browser
+          touch ui/command-center/dist/index.html ui/command-center/dist-browser/index.html
           cd ui/desktop/src-tauri
           mkdir -p binaries resources/mcp-runtime resources/whisper
           # Read the sidecar list out of tauri.conf.json rather than repeating

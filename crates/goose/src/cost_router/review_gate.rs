@@ -5971,8 +5971,10 @@ mod tests {
         );
 
         // A label taken from this run's own record is one too.
-        let mut facts = FindingTreeFacts::default();
-        facts.record_tokens = record_tokens(&["check `scratch_probe_label` passed".to_string()]);
+        let facts = FindingTreeFacts {
+            record_tokens: record_tokens(&["check `scratch_probe_label` passed".to_string()]),
+            ..Default::default()
+        };
         let finding = aq_finding("`scratch_probe_label` proves nothing", "", "");
         let check = &check_findings(&[finding], AQ_SQRT_DIFF, &facts)[0];
         assert_eq!(check.status, FindingStatus::Unsupported, "{check:?}");

@@ -1091,11 +1091,15 @@ mod tests {
 
     #[test]
     fn x4_candidates_come_from_the_log_and_feed_the_landing_rule() {
-        let mut pass = CandidateAcceptance::default();
-        pass.outcome = Some(LandingTier::Pass);
-        let mut unverified = CandidateAcceptance::default();
-        unverified.outcome = Some(LandingTier::Unverified);
-        unverified.score = Some(1.0);
+        let pass = CandidateAcceptance {
+            outcome: Some(LandingTier::Pass),
+            ..Default::default()
+        };
+        let unverified = CandidateAcceptance {
+            outcome: Some(LandingTier::Unverified),
+            score: Some(1.0),
+            ..Default::default()
+        };
         let meta = json!({
             "candidate_log": [
                 {"attempt": 1, "session": "s1", "tip": "aaa", "standing": "verified_pass",
@@ -1147,9 +1151,11 @@ mod tests {
         assert_eq!(summary_basis_text(&json!({})), None);
         let landed = json!({ACCEPTANCE_LANDING_METADATA_KEY: {"basis": "filter_pass"}});
         assert_eq!(summary_basis_text(&landed).as_deref(), Some("filter_pass"));
-        let mut failed = CandidateAcceptance::default();
-        failed.outcome = Some(LandingTier::Fail);
-        failed.reasons = vec!["no_newly_failing_tests: t::new".into()];
+        let failed = CandidateAcceptance {
+            outcome: Some(LandingTier::Fail),
+            reasons: vec!["no_newly_failing_tests: t::new".into()],
+            ..Default::default()
+        };
         let meta = json!({"candidate_log": [
             {"attempt": 1, "tip": "aaa", "acceptance": failed.to_value()}
         ]});
@@ -1471,9 +1477,11 @@ mod tests {
             "unverified_penalised(1)"
         );
         // An un-penalised unverified candidate beats it whatever the scores.
-        let mut clean = CandidateAcceptance::default();
-        clean.outcome = Some(LandingTier::Unverified);
-        clean.score = Some(0.5);
+        let clean = CandidateAcceptance {
+            outcome: Some(LandingTier::Unverified),
+            score: Some(0.5),
+            ..Default::default()
+        };
         let found =
             candidates_from_log(&json!({"candidate_log": [log(&record, 1), log(&clean, 2)]}));
         assert_eq!(

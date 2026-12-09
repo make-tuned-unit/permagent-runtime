@@ -238,7 +238,7 @@ export function ChatModelPicker({ providers, active, onSelect, onRefresh, 'aria-
           style={{ flex: 1, minWidth: 0 }}
         />
         {onRefresh && <Button
-          size="sm"
+          size="small"
           colors={colors}
           variant="ghost"
           type="button"

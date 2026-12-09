@@ -3731,11 +3731,13 @@ mod tests {
         let start = brief
             .find(heading)
             .unwrap_or_else(|| panic!("missing section {heading:?}"));
-        let rest = &brief[start + heading.len()..];
+        let rest = brief
+            .get(start + heading.len()..)
+            .expect("heading slice within brief");
         let end = rest
             .find("\n## ")
             .map_or(brief.len(), |i| start + heading.len() + i);
-        &brief[start..end]
+        brief.get(start..end).expect("section slice within brief")
     }
 
     /// The bold names that open a bullet, in order.

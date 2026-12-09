@@ -2190,6 +2190,7 @@ mod tests {
         let still = Some(STILL_FAILS_DIFFERENTLY_WHY);
         let completes = Some(COMPLETES_AT_SEED_FAILS_WITH_CHANGE_WHY);
         // (shape, seed ok, seed output, tip ok, tip output, status, why)
+        #[allow(clippy::type_complexity)]
         let table: [(&str, bool, &str, bool, &str, &str, Option<&str>); 8] = [
             ("a", false, assertion, true, "slugify ok", "differs", None),
             (

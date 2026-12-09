@@ -416,6 +416,7 @@ pub async fn execute_bash(
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn execute_program(
     program: WorkerProgram,
     code: String,
@@ -456,6 +457,7 @@ async fn execute_program(
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn execute_with_command(
     program: WorkerProgram,
     code: String,
@@ -486,6 +488,7 @@ async fn execute_with_command(
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn execute_with_command_and_footprint_limit(
     program: WorkerProgram,
     code: String,

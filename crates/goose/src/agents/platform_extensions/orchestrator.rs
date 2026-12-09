@@ -66094,10 +66094,12 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     #[test]
     fn ad_reviewer_call_passes_keep_requested_model() {
         let source = include_str!("orchestrator.rs");
-        let start = source.find("async fn call_reviewer_provider(").unwrap();
-        let end = start + source[start..].find("match completion {").unwrap();
-        assert!(source[start..end].contains("FastModelPolicy::KeepRequestedModel"));
-        assert!(!source[start..end].contains("FastModelPolicy::UseProviderFastModel"));
+        let (_, after_fn) = source
+            .split_once("async fn call_reviewer_provider(")
+            .unwrap();
+        let (body, _) = after_fn.split_once("match completion {").unwrap();
+        assert!(body.contains("FastModelPolicy::KeepRequestedModel"));
+        assert!(!body.contains("FastModelPolicy::UseProviderFastModel"));
     }
 
     /// AC5: only a genuine pass whose check discriminated makes a
@@ -73738,11 +73740,14 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             }),
             SilentWorkerVerdict::Abort(_)
         ));
-        assert!(
-            WORKER_SILENT_ABORT_SECS > crate::providers::stream_budget::DEFAULT_FIRST_BYTE_SECS
-                && WORKER_SILENT_ABORT_SECS > crate::providers::stream_budget::DEFAULT_STALL_SECS,
-            "the abort window sits above the provider's own liveness bounds"
-        );
+        const {
+            assert!(
+                WORKER_SILENT_ABORT_SECS > crate::providers::stream_budget::DEFAULT_FIRST_BYTE_SECS
+                    && WORKER_SILENT_ABORT_SECS
+                        > crate::providers::stream_budget::DEFAULT_STALL_SECS,
+                "the abort window sits above the provider's own liveness bounds"
+            );
+        }
     }
 
     /// AH2b: a silent worker (any tier) with a stale pending reservation is
@@ -75253,7 +75258,9 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             DEFAULT_HEADLESS_COMPLETION_INFLIGHT_SECS,
             DEFAULT_REVIEWER_GATE_TOTAL_BUDGET_SECS + SALVAGE_TIME_BOX.as_secs()
         );
-        assert!(DEFAULT_HEADLESS_COMPLETION_INFLIGHT_SECS > 180);
+        const {
+            assert!(DEFAULT_HEADLESS_COMPLETION_INFLIGHT_SECS > 180);
+        }
     }
 
     /// Y6: `PERMAGENT_HEADLESS_MAX_REDISPATCH` parses the way its siblings do —
@@ -95176,7 +95183,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             .find("BEGIN_ENTRY_POINTS\n")
             .expect("the section is attached");
         let end = out.find("\nEND_ENTRY_POINTS").expect("and closed");
-        let section = &out[start..end];
+        let section = out.get(start..end).expect("valid entry points slice");
         assert!(
             section.contains("pkg/similar.py:5 def run(self): — references `min_lines` [NOT changed by this diff]"),
             "{section}"
@@ -97277,7 +97284,12 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         assert!(own.seed_is_root, "the fixture's seed is its root commit");
 
         let fine = vec![
-            format!("git show {}:src/lib.rs", &baseline[..7]),
+            format!(
+                "git show {}:src/lib.rs",
+                baseline
+                    .get(..7)
+                    .expect("baseline sha has at least 7 bytes")
+            ),
             "git diff HEAD~1 -- src/lib.rs".to_string(),
             format!("git show {head}"),
         ];
@@ -99078,9 +99090,10 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     /// an earlier tip does not drop it, and the bound never drops the best.
     #[test]
     fn s4_every_attempt_tip_is_retained_as_a_landing_candidate() {
-        let mut tips = Vec::new();
-        tips.push(s_tip("a1", "c1", TipStanding::Checkpoint));
-        tips.push(s_tip("a2", "c2", TipStanding::VerifiedPass));
+        let mut tips = vec![
+            s_tip("a1", "c1", TipStanding::Checkpoint),
+            s_tip("a2", "c2", TipStanding::VerifiedPass),
+        ];
         tips = with_attempt_tip(tips, s_tip("a3", "c3", TipStanding::Checkpoint), false);
         assert_eq!(
             tips.iter().map(|t| t.commit.as_str()).collect::<Vec<_>>(),
@@ -100370,7 +100383,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             let execute_name = advertised_tool("execute_typescript");
             let code = match turn % 3 {
                 0 => format!("async function run() {{ const result = await Developer.write({{ path: {path}, content: {content} }}); if (result.status !== 'completed') throw new Error('write failed'); return 'write complete'; }}"),
-                1 => format!("async function run() {{ const result = await Developer.verify({{ command: 'cargo test --offline', path: '.', timeout_secs: 10, scope: 'integration', risk: 'low', changed_paths: ['acceptance.dat'], acceptance_criteria: ['acceptance.dat contains bounded-e2e'] }}); if (result.status !== 'completed') throw new Error('verify failed'); return result; }}"),
+                1 => "async function run() { const result = await Developer.verify({ command: 'cargo test --offline', path: '.', timeout_secs: 10, scope: 'integration', risk: 'low', changed_paths: ['acceptance.dat'], acceptance_criteria: ['acceptance.dat contains bounded-e2e'] }); if (result.status !== 'completed') throw new Error('verify failed'); return result; }".to_string(),
                 _ => String::new(),
             };
             if turn % 3 == 2 {
@@ -100702,6 +100715,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         .await;
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn run_scripted_local_dag_dispatch_mode(
         code_mode: bool,
         laya_shadow: bool,
@@ -100720,8 +100734,10 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         let _routing_cache_restore = crate::cost_router::derived::RoutingCacheTestGuard::new();
 
         let tmp = tempfile::tempdir().unwrap();
-        let mut ollama_state = TrialOllamaState::default();
-        ollama_state.code_mode = code_mode;
+        let ollama_state = TrialOllamaState {
+            code_mode,
+            ..Default::default()
+        };
         let (laya_url, laya_server) = if laya_shadow || laya_trial || laya_applied {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
@@ -102599,16 +102615,16 @@ mod r65a_tests {
         .unwrap();
         assert!(result.0.contains("VERDICT: APPROVE"));
         let expected_contract = serde_json::to_string(contract).unwrap();
-        let prompts = prompts.lock().unwrap();
-        assert_eq!(prompts.len(), 2);
-        for prompt in prompts.iter() {
-            assert!(prompt.contains(&expected_contract));
-            assert!(prompt.contains(&format!("BEGIN_REVIEWED_HEAD\n{head}\nEND_REVIEWED_HEAD")));
+        {
+            let prompts = prompts.lock().unwrap();
+            assert_eq!(prompts.len(), 2);
+            for prompt in prompts.iter() {
+                assert!(prompt.contains(&expected_contract));
+                assert!(prompt.contains(&format!("BEGIN_REVIEWED_HEAD\n{head}\nEND_REVIEWED_HEAD")));
+            }
+            assert!(prompts[0].contains("input = parsed"));
+            assert!(prompts[1].contains("input = parsed"));
         }
-        assert!(prompts[0].contains("input = parsed"));
-        assert!(prompts[1].contains("input = parsed"));
-
-        drop(prompts);
         let mut continuation_calls = 0;
         let failure = complete_review_context_protocol(
             request.into(),
@@ -104764,7 +104780,9 @@ mod r65a_tests {
                 "the reservation prices the cap the request carries"
             );
         }
-        assert!(PLANNER_ROUTINE_REASONING_OUTPUT_TOKENS < PLANNER_MAX_OUTPUT_TOKENS);
+        const {
+            assert!(PLANNER_ROUTINE_REASONING_OUTPUT_TOKENS < PLANNER_MAX_OUTPUT_TOKENS);
+        }
     }
 
     /// 2026-09-29: the repair round runs once per planner, then the ranking
@@ -106529,11 +106547,12 @@ mod v1_verification_binding_tests {
                     \x20        self.append_stream(node)\n";
         let prompt = crate::cost_router::build_review_prompt("task", diff, "verify output", &[]);
         let out = with_touched_symbol_evidence(prompt, root, diff).await;
-        let start = out
-            .find("BEGIN_TOUCHED_SYMBOLS\n")
+        let (_, after_begin) = out
+            .split_once("BEGIN_TOUCHED_SYMBOLS\n")
             .expect("the touched-symbol section is attached");
-        let end = out.find("\nEND_TOUCHED_SYMBOLS").expect("and closed");
-        let section = &out[start + "BEGIN_TOUCHED_SYMBOLS\n".len()..end];
+        let (section, _) = after_begin
+            .split_once("\nEND_TOUCHED_SYMBOLS")
+            .expect("and closed");
         assert!(section.contains("symbol `min_lines`"), "{section}");
         assert!(
             section.contains("pylint/checkers/similar.py:3:"),
@@ -106552,6 +106571,9 @@ mod v1_verification_binding_tests {
             "the test line that uses it: {section}"
         );
         assert!(section.chars().count() <= REVIEW_TOUCHED_SYMBOLS_BUDGET_CHARS);
+        let end = out
+            .find("\nEND_TOUCHED_SYMBOLS")
+            .expect("the touched-symbol section is closed");
         let closing = out
             .find("Review this change and output the labeled verdict block.")
             .expect("the closing instruction stays");

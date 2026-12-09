@@ -303,6 +303,7 @@ fn mark_code_mode_execution(mut result: CallToolResult, execution_id: &str) -> C
     result
 }
 
+#[allow(clippy::too_many_arguments)]
 fn create_tool_callback(
     parent_context: &ToolCallContext,
     parent_request_id: String,

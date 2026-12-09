@@ -1222,6 +1222,7 @@ mod tests {
         assert_eq!(*count.lock().unwrap(), 2);
 
         let pool = manager.pool_clone().await.unwrap();
+        #[allow(clippy::type_complexity)]
         let attempts: Vec<(
             i64,
             Option<i64>,

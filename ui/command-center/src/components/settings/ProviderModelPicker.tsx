@@ -318,7 +318,7 @@ export function ProviderModelPicker({ value, onChange, onUseSession, sessionActi
           style={{ flex: 1, minWidth: 0 }}
         />
         <Button
-          size="sm"
+          size="small"
           colors={colors}
           variant="ghost"
           type="button"

@@ -632,7 +632,7 @@ mod tests {
         let spec = format_messages(&[m]);
         let call = &spec[0]["parts"][0]["functionCall"];
         assert_eq!(call["name"], "card_due_list");
-        assert!(call.get("args").map_or(true, |a| a.is_object()), "{call}");
+        assert!(call.get("args").is_none_or(|a| a.is_object()), "{call}");
     }
 
     use super::*;

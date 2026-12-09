@@ -213,12 +213,13 @@ fn settings_view_pane_labels() -> Vec<String> {
         manifest_dir().join("../../ui/command-center/src/components/settings/SettingsView.tsx");
     let source = std::fs::read_to_string(&view)
         .unwrap_or_else(|e| panic!("cannot read {}: {e}", view.display()));
-    let start = source
-        .find("const CATEGORIES = [")
+    let (_, block) = source
+        .split_once("const CATEGORIES = [")
         .expect("SettingsView.tsx no longer has a CATEGORIES block; update this test");
-    let block = &source[start..];
-    let end = block.find("\n];").expect("CATEGORIES block is not closed");
-    block[..end]
+    let (block, _) = block
+        .split_once("\n];")
+        .expect("CATEGORIES block is not closed");
+    block
         .split("label: '")
         .skip(1)
         .filter_map(|rest| rest.split('\'').next().map(String::from))

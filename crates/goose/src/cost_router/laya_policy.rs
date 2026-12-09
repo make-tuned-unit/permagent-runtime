@@ -1240,7 +1240,7 @@ mod tests {
             AdapterLocality::Local,
         );
         let pinned = [("ollama", "pinned-local")];
-        let before = build_with_pins(&[configured.clone()], &pinned);
+        let before = build_with_pins(std::slice::from_ref(&configured), &pinned);
         let mut unconfigured = configured;
         unconfigured.configured = false;
         let after = build_with_pins(&[unconfigured], &pinned);

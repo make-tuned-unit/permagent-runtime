@@ -2927,6 +2927,7 @@ mod tests {
     /// A trunk on `main` and `goal/<session>` holding one commit per
     /// `(path, bytes)` batch in `commits`, the way a worker plus its
     /// teardown checkpoint leave it. Returns (repo, trunk head, branch tip).
+    #[allow(clippy::type_complexity)]
     fn repo_with_goal_branch(
         session: &str,
         commits: &[(&str, Vec<(&str, Vec<u8>)>)],
@@ -3302,7 +3303,9 @@ mod tests {
         let not_listed = section.find("Not something to make pass").unwrap();
         assert!(remains < not_listed, "{section}");
         assert!(
-            section[not_listed..].contains("env-m4-missing-tool"),
+            section
+                .get(not_listed..)
+                .is_some_and(|tail| tail.contains("env-m4-missing-tool")),
             "{section}"
         );
 

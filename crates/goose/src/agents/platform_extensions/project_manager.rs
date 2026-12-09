@@ -4493,7 +4493,9 @@ mod tests {
         let by_prefix = text_of(
             &call(
                 "project_note_read",
-                serde_json::json!({"note_id": &newest[..newest.len() - 2]}),
+                serde_json::json!({
+                    "note_id": newest.get(..newest.len() - 2).expect("note id prefix")
+                }),
             )
             .await,
         );

@@ -56,7 +56,7 @@ async fn master_and_device_answers_record_the_admitting_principal() {
 
     let state = permagent_daemon::state::AppState::new(true).await.unwrap();
     let master_token = state.daemon_token.clone().unwrap();
-    let (device_token, device) = state.device_registry.pair("Audit test device");
+    let (device_token, device) = state.device_registry.pair("Audit test device").unwrap();
     let pool = state.session_manager().pool_clone().await.unwrap();
     let app = permagent_daemon::routes::configure(state);
 

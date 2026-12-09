@@ -317,7 +317,7 @@ mod tests {
 
         // Just over: only the oldest recent-activity line goes.
         let out = fit_volatile(fixture(), full.len() - 1);
-        assert!(out.len() <= full.len() - 1, "{} bytes", out.len());
+        assert!(out.len() < full.len(), "{} bytes", out.len());
         assert!(out.ends_with(TRUNCATED_MARKER));
         assert!(!out.contains("event 05"), "oldest activity cut first");
         assert!(out.contains("event 00") && out.contains("memory 02"));

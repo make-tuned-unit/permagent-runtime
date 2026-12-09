@@ -1142,14 +1142,14 @@ mod tests {
         );
         let orphan = mutation.clone();
         assert!(has_unreconciled_orphaned_mutation(
-            &[orphan.clone()],
+            std::slice::from_ref(&orphan),
             &valid_scopes
         ));
         assert!(!has_unreconciled_orphaned_mutation(
             &[orphan.clone(), verifier.clone()],
             &valid_scopes,
         ));
-        assert_unreconciled_everywhere(&messages, &[orphan.clone()]);
+        assert_unreconciled_everywhere(&messages, std::slice::from_ref(&orphan));
 
         verifier.verify_result = None;
         assert!(has_unreconciled_orphaned_mutation(
