@@ -297,7 +297,10 @@ async fn a_copy_test_is_admitted_by_the_review_then_sent_started_verified_and_fi
         .iter()
         .find(|a| a["title"] == "Make the blog indexable and linked")
         .unwrap_or_else(|| panic!("the analyst card is kept: {board}"));
-    assert_eq!(analyst_card["evidenceStatus"], "unverified", "{analyst_card}");
+    assert_eq!(
+        analyst_card["evidenceStatus"], "unverified",
+        "{analyst_card}"
+    );
     let id = copy["identity"]["id"].as_str().unwrap().to_string();
     let base = format!("/api/projects/{}/growth-actions/{id}", project.id);
 
@@ -415,7 +418,10 @@ async fn an_analyst_action_is_never_admitted_so_verify_and_done_stay_409() {
         "outcomeMetric": null, "targetMetric": null, "targetDir": null
     }]});
 
-    for (label, reply) in [("unknown fact", unknown_fact), ("valid review", valid_review)] {
+    for (label, reply) in [
+        ("unknown fact", unknown_fact),
+        ("valid review", valid_review),
+    ] {
         let (board, calls) = review_with_selector(&app, &project.id, reply).await;
         assert_eq!(board["lastReview"]["outcome"], "ok", "{label}: {board}");
         assert!(
@@ -425,7 +431,10 @@ async fn an_analyst_action_is_never_admitted_so_verify_and_done_stay_409() {
         let actions = board["actions"].as_array().unwrap();
         assert_eq!(actions.len(), 1, "{label}: only the analyst card: {board}");
         let card = &actions[0];
-        assert_eq!(card["title"], "Make the blog indexable and linked", "{label}");
+        assert_eq!(
+            card["title"], "Make the blog indexable and linked",
+            "{label}"
+        );
         assert_eq!(card["evidenceStatus"], "unverified", "{label}: {card}");
         assert!(
             actions
@@ -445,7 +454,11 @@ async fn an_analyst_action_is_never_admitted_so_verify_and_done_stay_409() {
             ))
             .await
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::CONFLICT, "{label}: Verify must be refused");
+        assert_eq!(
+            resp.status(),
+            StatusCode::CONFLICT,
+            "{label}: Verify must be refused"
+        );
 
         let resp = app
             .clone()
@@ -458,10 +471,17 @@ async fn an_analyst_action_is_never_admitted_so_verify_and_done_stay_409() {
             ))
             .await
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::CONFLICT, "{label}: Done must be refused");
+        assert_eq!(
+            resp.status(),
+            StatusCode::CONFLICT,
+            "{label}: Done must be refused"
+        );
     }
     // No receipt was minted for anything on this project.
-    let project = projects::get_project(&pool, &project.id).await.unwrap().unwrap();
+    let project = projects::get_project(&pool, &project.id)
+        .await
+        .unwrap()
+        .unwrap();
     assert!(
         !project.metadata_json["growth_actions"]["prose"]
             .to_string()

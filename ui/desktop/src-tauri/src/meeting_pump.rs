@@ -197,9 +197,14 @@ pub enum PostOutcome {
 pub enum PumpStep {
     Done(TranscribeReply),
     /// Send the same upload again after `delay_ms`.
-    Retry { delay_ms: u64 },
+    Retry {
+        delay_ms: u64,
+    },
     /// Give the chunk to the backfill list; send nothing for `rest_ms`.
-    Backfill { reason: &'static str, rest_ms: u64 },
+    Backfill {
+        reason: &'static str,
+        rest_ms: u64,
+    },
 }
 
 /// The wait before try `attempt + 1` of a chunk the daemon was too busy for.
@@ -253,7 +258,10 @@ pub trait ChunkPoster {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChunkResult {
     Transcribed(TranscribeReply),
-    Backfill { reason: &'static str, rest_ms: u64 },
+    Backfill {
+        reason: &'static str,
+        rest_ms: u64,
+    },
     /// `wait` said to stop (the meeting is over and the drain time is up).
     Abandoned,
 }
@@ -352,12 +360,10 @@ impl ChunkPoster for DaemonPoster {
         };
         let status = response.status().as_u16();
         match status {
-            200..=299 => {
-                match tauri::async_runtime::block_on(response.json::<TranscribeReply>()) {
-                    Ok(reply) => PostOutcome::Transcribed(reply),
-                    Err(_) => PostOutcome::Rejected(status),
-                }
-            }
+            200..=299 => match tauri::async_runtime::block_on(response.json::<TranscribeReply>()) {
+                Ok(reply) => PostOutcome::Transcribed(reply),
+                Err(_) => PostOutcome::Rejected(status),
+            },
             429 => PostOutcome::Busy,
             503 => PostOutcome::NotSetUp,
             401 | 403 => PostOutcome::Unauthorized,
@@ -428,12 +434,21 @@ mod tests {
         let wav = encode_wav(&[0.0, 1.0, -1.0, 0.5, 2.0, -3.0, f32::NAN]);
         assert_eq!(wav.len(), 44 + 14);
         assert_eq!(&wav[0..4], b"RIFF");
-        assert_eq!(u32::from_le_bytes([wav[4], wav[5], wav[6], wav[7]]), 36 + 14);
+        assert_eq!(
+            u32::from_le_bytes([wav[4], wav[5], wav[6], wav[7]]),
+            36 + 14
+        );
         assert_eq!(&wav[8..16], b"WAVEfmt ");
         assert_eq!(u16::from_le_bytes([wav[20], wav[21]]), 1, "PCM");
         assert_eq!(u16::from_le_bytes([wav[22], wav[23]]), 1, "mono");
-        assert_eq!(u32::from_le_bytes([wav[24], wav[25], wav[26], wav[27]]), 16_000);
-        assert_eq!(u32::from_le_bytes([wav[28], wav[29], wav[30], wav[31]]), 32_000);
+        assert_eq!(
+            u32::from_le_bytes([wav[24], wav[25], wav[26], wav[27]]),
+            16_000
+        );
+        assert_eq!(
+            u32::from_le_bytes([wav[28], wav[29], wav[30], wav[31]]),
+            32_000
+        );
         assert_eq!(u16::from_le_bytes([wav[32], wav[33]]), 2);
         assert_eq!(u16::from_le_bytes([wav[34], wav[35]]), 16);
         assert_eq!(&wav[36..40], b"data");
@@ -449,7 +464,11 @@ mod tests {
 
     #[test]
     fn multipart_puts_options_first_without_file_names_and_the_audio_last() {
-        let body = multipart_body("B", &[("meetingId", "rec-1"), ("offsetMs", "61500")], b"WAV!");
+        let body = multipart_body(
+            "B",
+            &[("meetingId", "rec-1"), ("offsetMs", "61500")],
+            b"WAV!",
+        );
         let expected = "--B\r\nContent-Disposition: form-data; name=\"meetingId\"\r\n\r\nrec-1\r\n\
                         --B\r\nContent-Disposition: form-data; name=\"offsetMs\"\r\n\r\n61500\r\n\
                         --B\r\nContent-Disposition: form-data; name=\"file\"; \
@@ -474,7 +493,10 @@ mod tests {
         settings.vocabulary = Some(r#"{"names":["Ana Silva"]}"#.into());
         let fields = upload(0).fields(&settings);
         assert_eq!(fields[4], ("language", "auto".to_string()));
-        assert_eq!(fields[5], ("vocabulary", r#"{"names":["Ana Silva"]}"#.to_string()));
+        assert_eq!(
+            fields[5],
+            ("vocabulary", r#"{"names":["Ana Silva"]}"#.to_string())
+        );
     }
 
     #[test]
@@ -495,7 +517,8 @@ mod tests {
         let seen = poster.seen.borrow();
         assert_eq!(seen.len(), 4);
         assert!(
-            seen.iter().all(|sent| *sent == (61_500, Track::Them, upload.wav.len())),
+            seen.iter()
+                .all(|sent| *sent == (61_500, Track::Them, upload.wav.len())),
             "every try carried the first try's offset, track and audio: {seen:?}"
         );
         assert_eq!(waits, vec![500, 1_000, 2_000]);
@@ -575,7 +598,11 @@ mod tests {
             (PostOutcome::Rejected(400), "rejected", 0),
             // A 200 whose body could not be read.
             (PostOutcome::Rejected(200), "rejected", 0),
-            (PostOutcome::Unauthorized, "unauthorized", UNREACHABLE_REST_MS),
+            (
+                PostOutcome::Unauthorized,
+                "unauthorized",
+                UNREACHABLE_REST_MS,
+            ),
         ] {
             let poster = ScriptedPoster::new(vec![outcome]);
             let result = deliver(&poster, &upload(0), &settings(), &mut |_| true);

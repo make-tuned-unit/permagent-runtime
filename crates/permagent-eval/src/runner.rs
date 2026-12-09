@@ -230,7 +230,10 @@ fn checkpoint_capture_requested(envs: &[(String, String)]) -> bool {
         .map(|(_, v)| v.clone());
     let value = from_invocation.or_else(|| std::env::var("PERMAGENT_CHECKPOINT_CAPTURE").ok());
     matches!(
-        value.as_deref().map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        value
+            .as_deref()
+            .map(|v| v.trim().to_ascii_lowercase())
+            .as_deref(),
         Some("observable_triggers") | Some("observable_plus_audit")
     )
 }
@@ -417,7 +420,10 @@ pub fn run_task(task: &Task, tier: &Tier, cfg: &RunConfig, deps: &Deps<'_>) -> R
     // strips. Capture off (the default) adds nothing. Needs `--keep`, like
     // every other kept artefact.
     if checkpoint_capture_requested(&inv.envs)
-        && !inv.envs.iter().any(|(k, _)| k == "PERMAGENT_CHECKPOINT_DIR")
+        && !inv
+            .envs
+            .iter()
+            .any(|(k, _)| k == "PERMAGENT_CHECKPOINT_DIR")
     {
         inv.envs.push((
             "PERMAGENT_CHECKPOINT_DIR".to_string(),
@@ -979,7 +985,7 @@ pub fn parse_df_available_kib(output: &str) -> Option<u64> {
     let idx = header
         .iter()
         .position(|c| c.eq_ignore_ascii_case("Available") || c.eq_ignore_ascii_case("Avail"))?;
-    let row: Vec<&str> = lines.last()?.split_whitespace().collect();
+    let row: Vec<&str> = lines.next_back()?.split_whitespace().collect();
     row.get(idx)?.parse().ok()
 }
 
@@ -1410,7 +1416,8 @@ fn command_line_mentions_dir(args: &str, dir: &str) -> bool {
         return false;
     }
     args.match_indices(dir).any(|(at, _)| {
-        args[at + dir.len()..]
+        args.get(at + dir.len()..)
+            .unwrap_or("")
             .chars()
             .next()
             .is_none_or(|next| !(next.is_alphanumeric() || next == '-' || next == '_'))
@@ -1455,6 +1462,7 @@ fn sweep_orphans(run_dir: &Path) -> u32 {
         return 0;
     };
     let dir = run_dir.to_string_lossy();
+    #[allow(unused_mut)]
     let mut victims = orphans_in_ps_output(
         &String::from_utf8_lossy(&out.stdout),
         &dir,
@@ -2584,7 +2592,8 @@ mod tests {
                 self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 self.observed_governor_env.lock().unwrap().push((
                     inv.env("PERMAGENT_SPEND_GOVERNOR_DB").map(str::to_string),
-                    inv.env("PERMAGENT_SPEND_RUN_CEILING_USD").map(str::to_string),
+                    inv.env("PERMAGENT_SPEND_RUN_CEILING_USD")
+                        .map(str::to_string),
                 ));
                 fs::write(log_path, "SPEND_GOVERNOR_STOP: provider ceiling reached\n")?;
                 Ok(HarnessRun {
@@ -2596,10 +2605,7 @@ mod tests {
             }
         }
 
-        for (oracle_exit, expected) in [
-            (1, OracleOutcome::Errored),
-            (0, OracleOutcome::Pass),
-        ] {
+        for (oracle_exit, expected) in [(1, OracleOutcome::Errored), (0, OracleOutcome::Pass)] {
             let temp = tempfile::tempdir().unwrap();
             let tasks: Vec<Task> = ["stopped", "must-not-launch"]
                 .iter()
@@ -2615,9 +2621,7 @@ mod tests {
                 permagent_bin: "permagent".into(),
                 runs_root: temp.path().join("runs"),
                 arm_unset: vec!["PERMAGENT_SPEND_GOVERNOR_DB".into()],
-                arm_env: vec![
-                    ("PERMAGENT_SPEND_RUN_CEILING_USD".into(), "999".into()),
-                ],
+                arm_env: vec![("PERMAGENT_SPEND_RUN_CEILING_USD".into(), "999".into())],
                 spend_governor_env: vec![
                     (
                         "PERMAGENT_SPEND_GOVERNOR_DB".into(),
@@ -2654,7 +2658,10 @@ mod tests {
                 .is_some_and(|text| text.contains("SPEND_GOVERNOR_STOP:")));
             assert_eq!(results[1].oracle, OracleOutcome::NotRun);
             assert_eq!(budget.spent_usd, 0.17);
-            assert!(budget.take_stop_message().unwrap().contains("after 1 tasks"));
+            assert!(budget
+                .take_stop_message()
+                .unwrap()
+                .contains("after 1 tasks"));
             assert_eq!(
                 harness.observed_governor_env.lock().unwrap().as_slice(),
                 &[(
@@ -2668,7 +2675,11 @@ mod tests {
             assert_eq!(aggregate.total_cost_usd, Some(0.17));
             assert_eq!(
                 aggregate.solved,
-                if expected == OracleOutcome::Pass { 1 } else { 0 }
+                if expected == OracleOutcome::Pass {
+                    1
+                } else {
+                    0
+                }
             );
         }
     }
@@ -3318,14 +3329,21 @@ mod tests {
             inv.envs.push((name.into(), value.into()));
         }
         let mut explicit = Command::new(&inv.program);
-        apply_env_policy(&mut explicit, &inv, [OsString::from("PERMAGENT_REVIEW_PIN_STRICT")]);
+        apply_env_policy(
+            &mut explicit,
+            &inv,
+            [OsString::from("PERMAGENT_REVIEW_PIN_STRICT")],
+        );
         let envs = env_map(&explicit);
         for (name, value) in [
             ("PERMAGENT_REVIEW_PIN_STRICT", "1"),
             ("PERMAGENT_SHELL_DEFAULT_TIMEOUT_SECS", "900"),
             ("PERMAGENT_RETAIN_REQUEST_LOGS", "0"),
         ] {
-            assert_eq!(envs.get(std::ffi::OsStr::new(name)), Some(&Some(OsString::from(value))));
+            assert_eq!(
+                envs.get(std::ffi::OsStr::new(name)),
+                Some(&Some(OsString::from(value)))
+            );
         }
     }
 
@@ -4655,13 +4673,24 @@ mod tests {
         let mut slept = Vec::new();
         let result = disk_floor_gate(&task, &cfg, &mut |d| slept.push(d))
             .expect("missing measurement must not admit a task");
-        assert_eq!(slept, vec![Duration::from_secs(60), Duration::from_secs(30)]);
+        assert_eq!(
+            slept,
+            vec![Duration::from_secs(60), Duration::from_secs(30)]
+        );
         assert_eq!(result.oracle, OracleOutcome::InfraError);
         assert!(!result.oracle.attempted());
-        assert_eq!(result.infra_reason.as_deref(),
-            Some("local disk floor: free space unavailable, floor 12"));
-        let disabled = RunConfig { min_free_local_gib: 0.0, ..cfg };
-        assert!(disk_floor_gate(&task, &disabled, &mut |_| panic!("disabled gate must not wait")).is_none());
+        assert_eq!(
+            result.infra_reason.as_deref(),
+            Some("local disk floor: free space unavailable, floor 12")
+        );
+        let disabled = RunConfig {
+            min_free_local_gib: 0.0,
+            ..cfg
+        };
+        assert!(disk_floor_gate(&task, &disabled, &mut |_| panic!(
+            "disabled gate must not wait"
+        ))
+        .is_none());
     }
 
     #[test]
@@ -4750,13 +4779,18 @@ mod g5b_checkpoint_env_tests {
     use super::checkpoint_capture_requested;
 
     fn env(value: &str) -> Vec<(String, String)> {
-        vec![("PERMAGENT_CHECKPOINT_CAPTURE".to_string(), value.to_string())]
+        vec![(
+            "PERMAGENT_CHECKPOINT_CAPTURE".to_string(),
+            value.to_string(),
+        )]
     }
 
     #[test]
     fn only_the_two_capture_modes_request_a_checkpoint_dir() {
         assert!(checkpoint_capture_requested(&env("observable_triggers")));
-        assert!(checkpoint_capture_requested(&env(" Observable_Plus_Audit ")));
+        assert!(checkpoint_capture_requested(&env(
+            " Observable_Plus_Audit "
+        )));
         for off in ["off", "", "on", "true", "audit_sample"] {
             assert!(!checkpoint_capture_requested(&env(off)), "{off:?}");
         }
@@ -4765,7 +4799,10 @@ mod g5b_checkpoint_env_tests {
     #[test]
     fn the_last_write_in_the_invocation_wins() {
         let mut envs = env("observable_triggers");
-        envs.push(("PERMAGENT_CHECKPOINT_CAPTURE".to_string(), "off".to_string()));
+        envs.push((
+            "PERMAGENT_CHECKPOINT_CAPTURE".to_string(),
+            "off".to_string(),
+        ));
         assert!(!checkpoint_capture_requested(&envs));
     }
 }

@@ -411,9 +411,12 @@ pub fn nearest_surface(key: &str) -> &'static str {
         "Settings → Models"
     } else if k.contains("voice") || k.contains("tts") || k.contains("speech") {
         "Settings → Persona"
-    } else if k.contains("watcher") || k.contains("news") {
-        "Settings → Agents"
-    } else if k.contains("librarian") || k.contains("brain") || k.contains("memory") {
+    } else if k.contains("watcher")
+        || k.contains("news")
+        || k.contains("librarian")
+        || k.contains("brain")
+        || k.contains("memory")
+    {
         "Settings → Agents"
     } else if k.contains("extension") || k.contains("mcp") {
         "Settings → Tools"

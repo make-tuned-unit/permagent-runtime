@@ -341,14 +341,7 @@ pub const SECRET_DIRS: &[&str] = &["secrets"];
 
 /// Directory names that only ever hold credentials. A scan target with one of
 /// them anywhere in its path is refused outright.
-const SECRET_CONTAINERS: &[&str] = &[
-    ".ssh",
-    ".aws",
-    ".gnupg",
-    ".kube",
-    ".docker",
-    ".permagent",
-];
+const SECRET_CONTAINERS: &[&str] = &[".ssh", ".aws", ".gnupg", ".kube", ".docker", ".permagent"];
 
 /// Names that make a scan target itself secret material when they are its
 /// final component (`<repo>/secrets`, `~/credentials`). A project merely named

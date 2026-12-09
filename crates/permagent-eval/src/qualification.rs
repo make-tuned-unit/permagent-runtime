@@ -568,7 +568,8 @@ pub fn build_run_qualification_record(
     }
     if binary.git_sha.is_none() {
         missing.push(
-            "binary.git_sha: executable version did not report an explicit source revision".to_string(),
+            "binary.git_sha: executable version did not report an explicit source revision"
+                .to_string(),
         );
     }
 

@@ -193,7 +193,10 @@ mod tests {
             integration_status_label("slack", true, true),
             "token stored; delivery untested"
         );
-        assert_eq!(integration_status_label("gmail", true, true), "legacy credential stored");
+        assert_eq!(
+            integration_status_label("gmail", true, true),
+            "legacy credential stored"
+        );
     }
 
     #[tokio::test]

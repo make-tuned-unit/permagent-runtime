@@ -187,7 +187,8 @@ fn contains_word(haystack: &str, needle: &str) -> bool {
         }
         let before = i.checked_sub(1).and_then(|j| bytes.get(j));
         let after = bytes.get(i + needle.len());
-        !before.is_some_and(u8::is_ascii_alphanumeric) && !after.is_some_and(u8::is_ascii_alphanumeric)
+        !before.is_some_and(u8::is_ascii_alphanumeric)
+            && !after.is_some_and(u8::is_ascii_alphanumeric)
     })
 }
 
@@ -687,7 +688,11 @@ pub fn scheduler_rollup(jobs: &[crate::scheduler::ScheduledJob]) -> SchedulerRol
         if !job.paused && job.consecutive_failures >= FAILING_AFTER {
             out.failing_jobs += 1;
             out.max_active_failures = out.max_active_failures.max(job.consecutive_failures);
-            out.failing_class = job.last_error.as_deref().map(classify_error).or(out.failing_class);
+            out.failing_class = job
+                .last_error
+                .as_deref()
+                .map(classify_error)
+                .or(out.failing_class);
         }
         if job.paused && job.pause_episode.is_some() {
             out.auto_paused_jobs += 1;
@@ -769,10 +774,12 @@ pub async fn apply_schema(pool: &Pool<Sqlite>) -> anyhow::Result<()> {
         let _ = sqlx::query(stmt).execute(pool).await;
     }
     // Stamped once, the first time the table exists: the start of tracking.
-    sqlx::query("INSERT OR IGNORE INTO agent_health_meta (key, value) VALUES ('tracking_started_at', ?)")
-        .bind(Utc::now().to_rfc3339())
-        .execute(pool)
-        .await?;
+    sqlx::query(
+        "INSERT OR IGNORE INTO agent_health_meta (key, value) VALUES ('tracking_started_at', ?)",
+    )
+    .bind(Utc::now().to_rfc3339())
+    .execute(pool)
+    .await?;
     Ok(())
 }
 
@@ -783,10 +790,11 @@ pub async fn record(pool: &Pool<Sqlite>, agent_id: &str, outcome: Outcome) {
 
 pub async fn record_at(pool: &Pool<Sqlite>, agent_id: &str, outcome: Outcome, now: DateTime<Utc>) {
     let ts = now.to_rfc3339();
-    let result = match &outcome {
-        Outcome::Produced { artifact } => {
-            sqlx::query(
-                "INSERT INTO agent_health
+    let result =
+        match &outcome {
+            Outcome::Produced { artifact } => {
+                sqlx::query(
+                    "INSERT INTO agent_health
                     (agent_id, last_attempt_at, last_success_at, last_artifact,
                      consecutive_failures, updated_at)
                  VALUES (?1, ?2, ?2, ?3, 0, ?2)
@@ -795,15 +803,14 @@ pub async fn record_at(pool: &Pool<Sqlite>, agent_id: &str, outcome: Outcome, no
                     consecutive_failures = 0, failing_since = NULL,
                     last_error_class = NULL, last_error_at = NULL,
                     paused_at = NULL, paused_reason = NULL, updated_at = ?2",
-            )
-            .bind(agent_id)
-            .bind(&ts)
-            .bind(*artifact)
-            .execute(pool)
-            .await
-        }
-        Outcome::NothingDue => {
-            sqlx::query(
+                )
+                .bind(agent_id)
+                .bind(&ts)
+                .bind(*artifact)
+                .execute(pool)
+                .await
+            }
+            Outcome::NothingDue => sqlx::query(
                 "INSERT INTO agent_health (agent_id, last_attempt_at, last_checked_at, updated_at)
                  VALUES (?1, ?2, ?2, ?2)
                  ON CONFLICT(agent_id) DO UPDATE SET
@@ -812,26 +819,25 @@ pub async fn record_at(pool: &Pool<Sqlite>, agent_id: &str, outcome: Outcome, no
             .bind(agent_id)
             .bind(&ts)
             .execute(pool)
-            .await
-        }
-        Outcome::CleanPass => {
-            sqlx::query(
-                "INSERT INTO agent_health (agent_id, last_attempt_at, last_idle_at, updated_at)
+            .await,
+            Outcome::CleanPass => {
+                sqlx::query(
+                    "INSERT INTO agent_health (agent_id, last_attempt_at, last_idle_at, updated_at)
                  VALUES (?1, ?2, ?2, ?2)
                  ON CONFLICT(agent_id) DO UPDATE SET
                     last_attempt_at = ?2, last_idle_at = ?2,
                     consecutive_failures = 0, failing_since = NULL,
                     last_error_class = NULL, last_error_at = NULL,
                     paused_at = NULL, paused_reason = NULL, updated_at = ?2",
-            )
-            .bind(agent_id)
-            .bind(&ts)
-            .execute(pool)
-            .await
-        }
-        Outcome::Failed { class } => {
-            sqlx::query(
-                "INSERT INTO agent_health
+                )
+                .bind(agent_id)
+                .bind(&ts)
+                .execute(pool)
+                .await
+            }
+            Outcome::Failed { class } => {
+                sqlx::query(
+                    "INSERT INTO agent_health
                     (agent_id, last_attempt_at, last_error_class, last_error_at,
                      failing_since, consecutive_failures, updated_at)
                  VALUES (?1, ?2, ?3, ?2, ?2, 1, ?2)
@@ -839,14 +845,14 @@ pub async fn record_at(pool: &Pool<Sqlite>, agent_id: &str, outcome: Outcome, no
                     last_attempt_at = ?2, last_error_class = ?3, last_error_at = ?2,
                     failing_since = COALESCE(failing_since, ?2),
                     consecutive_failures = consecutive_failures + 1, updated_at = ?2",
-            )
-            .bind(agent_id)
-            .bind(&ts)
-            .bind(class.as_str())
-            .execute(pool)
-            .await
-        }
-    };
+                )
+                .bind(agent_id)
+                .bind(&ts)
+                .bind(class.as_str())
+                .execute(pool)
+                .await
+            }
+        };
     if let Err(e) = result {
         tracing::debug!(target: "agent_health", agent = agent_id, "health record dropped: {e}");
     }
@@ -884,8 +890,7 @@ pub async fn clear_paused(pool: &Pool<Sqlite>, agent_id: &str) {
     .await;
 }
 
-static GLOBAL_RECORDING: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+static GLOBAL_RECORDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Switch on [`record_global`]. Off by default so a unit test that reaches a
 /// call site without a pool in hand can never open the owner's real database;
@@ -912,13 +917,15 @@ pub fn record_global(agent_id: &'static str, outcome: Outcome) {
 
 /// When health tracking began on this install.
 pub async fn tracking_started_at(pool: &Pool<Sqlite>) -> Option<DateTime<Utc>> {
-    sqlx::query_scalar::<_, String>("SELECT value FROM agent_health_meta WHERE key = 'tracking_started_at'")
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten()
-        .and_then(|v| DateTime::parse_from_rfc3339(&v).ok())
-        .map(|d| d.with_timezone(&Utc))
+    sqlx::query_scalar::<_, String>(
+        "SELECT value FROM agent_health_meta WHERE key = 'tracking_started_at'",
+    )
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+    .and_then(|v| DateTime::parse_from_rfc3339(&v).ok())
+    .map(|d| d.with_timezone(&Utc))
 }
 
 /// Note that an agent's switch is on (`true`) or off (`false`). Turning it on
@@ -972,7 +979,9 @@ pub async fn enabled_since(pool: &Pool<Sqlite>) -> HashMap<String, DateTime<Utc>
         .filter_map(|r| {
             let key: String = r.get("key");
             let value: String = r.get("value");
-            let at = DateTime::parse_from_rfc3339(&value).ok()?.with_timezone(&Utc);
+            let at = DateTime::parse_from_rfc3339(&value)
+                .ok()?
+                .with_timezone(&Utc);
             Some((key.strip_prefix("enabled_at:")?.to_string(), at))
         })
         .collect()
@@ -1029,7 +1038,12 @@ pub struct NoticeItem {
 impl NoticeItem {
     /// `agent:state:class`. One key per agent problem.
     pub fn key(&self) -> String {
-        format!("{}:{}:{}", self.agent_id, self.state.as_str(), self.class_key)
+        format!(
+            "{}:{}:{}",
+            self.agent_id,
+            self.state.as_str(),
+            self.class_key
+        )
     }
 }
 
@@ -1131,11 +1145,7 @@ pub fn build_notice(mut items: Vec<NoticeItem>) -> Option<Notice> {
 /// set never repeats, and one agent recovering does not re-announce the
 /// others). A set that only shrank is stored silently, so a recurrence later is
 /// news again. `local_day` is `YYYY-MM-DD`.
-pub async fn should_send(
-    pool: &Pool<Sqlite>,
-    notice: Option<&Notice>,
-    local_day: &str,
-) -> bool {
+pub async fn should_send(pool: &Pool<Sqlite>, notice: Option<&Notice>, local_day: &str) -> bool {
     let stored = sqlx::query("SELECT signature, sent_on FROM agent_health_notice WHERE id = 1")
         .fetch_optional(pool)
         .await
@@ -1254,12 +1264,13 @@ pub async fn plan_tick(
     if should_send(pool, Some(&notice), local_day).await {
         return TickAction::Send(notice);
     }
-    let resurfaced_on: Option<String> =
-        sqlx::query_scalar("SELECT resurfaced_on FROM agent_health_notice WHERE id = 1 AND pending = 1")
-            .fetch_optional(pool)
-            .await
-            .ok()
-            .flatten();
+    let resurfaced_on: Option<String> = sqlx::query_scalar(
+        "SELECT resurfaced_on FROM agent_health_notice WHERE id = 1 AND pending = 1",
+    )
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
     if resurfaced_on.is_none() {
         return TickAction::Idle; // nothing pending
     }
@@ -1523,7 +1534,10 @@ mod tests {
         let rows = load_all(&pool).await;
         assert_eq!(rows["forecaster"].consecutive_failures, 2);
         assert!(rows["forecaster"].last_checked_at.is_some());
-        assert!(rows["forecaster"].last_idle_at.is_none(), "a check is not a clean pass");
+        assert!(
+            rows["forecaster"].last_idle_at.is_none(),
+            "a check is not a clean pass"
+        );
     }
 
     #[tokio::test]
@@ -1791,7 +1805,10 @@ mod tests {
         overlay_briefing_backlog(&mut row, Some(now - Duration::days(20)), now);
         let view = build_view(BRIEFINGS_ID, &row, ON, now);
         assert_eq!(view.state, HealthState::Failing);
-        assert_eq!(view.last_error_label.as_deref(), Some("briefings are piling up unread"));
+        assert_eq!(
+            view.last_error_label.as_deref(),
+            Some("briefings are piling up unread")
+        );
 
         let mut read_lately = row_ok(2);
         overlay_briefing_backlog(&mut read_lately, Some(now - Duration::days(20)), now);
@@ -1816,7 +1833,10 @@ mod tests {
             consecutive_failures: 1,
             ..row.clone()
         };
-        assert_eq!(derive_state(&failed_once, ON, WEEK, at(NOW)), HealthState::Failing);
+        assert_eq!(
+            derive_state(&failed_once, ON, WEEK, at(NOW)),
+            HealthState::Failing
+        );
         // A check does not rescue an agent that produced long ago.
         let stale = HealthRow {
             last_checked_at: Some(NOW.to_string()),
@@ -1829,7 +1849,10 @@ mod tests {
             checked_counts: true,
             ..Default::default()
         };
-        assert_eq!(derive_state_ctx(&stale, ON, &ctx, at(NOW)), HealthState::Healthy);
+        assert_eq!(
+            derive_state_ctx(&stale, ON, &ctx, at(NOW)),
+            HealthState::Healthy
+        );
         assert!(checked_counts_for_liveness("playbook"));
         assert!(!checked_counts_for_liveness("watcher_nudges"));
     }
@@ -1857,7 +1880,10 @@ mod tests {
             tracking_started: Some(at("2026-01-01T00:00:00Z")),
             ..Default::default()
         };
-        assert_eq!(derive_state_ctx(&empty, ON, &none, at(NOW)), HealthState::NeverRun);
+        assert_eq!(
+            derive_state_ctx(&empty, ON, &none, at(NOW)),
+            HealthState::NeverRun
+        );
         // Late is in the notice; never-run is not.
         let late = build_view_with(
             "librarian",
@@ -1914,14 +1940,21 @@ mod tests {
         );
         assert_eq!(failing.state, HealthState::Failing);
         let row = worse_of(healthy.clone(), failing.clone());
-        assert_eq!(row.state, HealthState::Failing, "insights placing a note must not hide dead nudges");
+        assert_eq!(
+            row.state,
+            HealthState::Failing,
+            "insights placing a note must not hide dead nudges"
+        );
         assert_eq!(worse_of(failing, healthy).state, HealthState::Failing);
     }
 
     #[test]
     fn status_codes_match_as_words_not_as_substrings() {
         assert_eq!(classify_error("listen on :40130 failed"), ErrorClass::Other);
-        assert_eq!(classify_error("gmail returned 401 Unauthorized"), ErrorClass::AuthExpired);
+        assert_eq!(
+            classify_error("gmail returned 401 Unauthorized"),
+            ErrorClass::AuthExpired
+        );
         assert_eq!(classify_error("http 401"), ErrorClass::AuthExpired);
         assert_eq!(classify_error("id 4010-aa"), ErrorClass::Other);
     }
@@ -1947,15 +1980,28 @@ mod tests {
     fn the_notice_links_to_a_worker_before_a_pipeline() {
         // B1: "briefings" sorts before every worker id and used to be the link.
         let items = vec![
-            notice_item("briefings", "Briefings", &view_with(HealthState::Failing, Some("x"), 3)).unwrap(),
-            notice_item("council", "Council", &view_with(HealthState::Failing, Some("y"), 3)).unwrap(),
+            notice_item(
+                "briefings",
+                "Briefings",
+                &view_with(HealthState::Failing, Some("x"), 3),
+            )
+            .unwrap(),
+            notice_item(
+                "council",
+                "Council",
+                &view_with(HealthState::Failing, Some("y"), 3),
+            )
+            .unwrap(),
         ];
         let n = build_notice(items).unwrap();
         assert_eq!(n.items[0].agent_id, "briefings");
         assert_eq!(n.subject(), "council");
-        let only = build_notice(vec![
-            notice_item("briefings", "Briefings", &view_with(HealthState::Failing, Some("x"), 3)).unwrap(),
-        ])
+        let only = build_notice(vec![notice_item(
+            "briefings",
+            "Briefings",
+            &view_with(HealthState::Failing, Some("x"), 3),
+        )
+        .unwrap()])
         .unwrap();
         assert_eq!(only.subject(), "briefings");
     }
@@ -1978,7 +2024,10 @@ mod tests {
         let n = one_notice();
 
         // 03:00 local: quiet hours hold it, nothing is stored.
-        assert_eq!(plan_tick(&pool, Some(n.clone()), 3, "2026-11-24").await, TickAction::Idle);
+        assert_eq!(
+            plan_tick(&pool, Some(n.clone()), 3, "2026-11-24").await,
+            TickAction::Idle
+        );
         assert!(pending_notice(&pool).await.is_none());
 
         // 09:00: new content, send.
@@ -1987,12 +2036,17 @@ mod tests {
             TickAction::Send(n.clone())
         );
         mark_sent(&pool, &n, "2026-11-24").await;
-        let p = pending_notice(&pool).await.expect("pending until a client acknowledges");
+        let p = pending_notice(&pool)
+            .await
+            .expect("pending until a client acknowledges");
         assert_eq!(p.subject, "council");
         assert!(p.body.contains("refused: over budget"));
 
         // Same day, 10:00: nothing more.
-        assert_eq!(plan_tick(&pool, Some(n.clone()), 10, "2026-11-24").await, TickAction::Idle);
+        assert_eq!(
+            plan_tick(&pool, Some(n.clone()), 10, "2026-11-24").await,
+            TickAction::Idle
+        );
 
         // The app was closed all day: next day the same notice is re-surfaced,
         // not suppressed as "already announced".
@@ -2001,12 +2055,18 @@ mod tests {
             TickAction::Resurface(p.clone())
         );
         mark_resurfaced(&pool, "2026-11-25").await;
-        assert_eq!(plan_tick(&pool, Some(n.clone()), 11, "2026-11-25").await, TickAction::Idle);
+        assert_eq!(
+            plan_tick(&pool, Some(n.clone()), 11, "2026-11-25").await,
+            TickAction::Idle
+        );
 
         // A client acknowledges: no more re-surfacing for the unchanged set.
         ack_pending(&pool).await;
         assert!(pending_notice(&pool).await.is_none());
-        assert_eq!(plan_tick(&pool, Some(n), 9, "2026-11-26").await, TickAction::Idle);
+        assert_eq!(
+            plan_tick(&pool, Some(n), 9, "2026-11-26").await,
+            TickAction::Idle
+        );
     }
 
     #[tokio::test]
@@ -2015,7 +2075,10 @@ mod tests {
         let n = one_notice();
         mark_sent(&pool, &n, "2026-11-24").await;
         assert!(pending_notice(&pool).await.is_some());
-        assert_eq!(plan_tick(&pool, None, 9, "2026-11-25").await, TickAction::Idle);
+        assert_eq!(
+            plan_tick(&pool, None, 9, "2026-11-25").await,
+            TickAction::Idle
+        );
         assert!(pending_notice(&pool).await.is_none());
     }
 
@@ -2028,11 +2091,18 @@ mod tests {
         stamp_enabled(&pool, "librarian", true).await;
         let first = enabled_since(&pool).await["librarian"];
         stamp_enabled(&pool, "librarian", true).await;
-        assert_eq!(enabled_since(&pool).await["librarian"], first, "stamped once");
+        assert_eq!(
+            enabled_since(&pool).await["librarian"],
+            first,
+            "stamped once"
+        );
         stamp_enabled(&pool, "librarian", false).await;
         assert!(!enabled_since(&pool).await.contains_key("librarian"));
         stamp_enabled(&pool, "librarian", true).await;
-        assert!(enabled_since(&pool).await.contains_key("librarian"), "a fresh baseline");
+        assert!(
+            enabled_since(&pool).await.contains_key("librarian"),
+            "a fresh baseline"
+        );
     }
 
     /// R5: a database created by the first v64 build has the older table
@@ -2056,10 +2126,18 @@ mod tests {
         for _ in 0..5 {
             assert_eq!(sync_enabled(&pool, &desired).await, 0);
         }
-        assert_eq!(changes(pool.clone()).await, after_first, "no row was touched");
+        assert_eq!(
+            changes(pool.clone()).await,
+            after_first,
+            "no row was touched"
+        );
 
         // A real change writes exactly that change.
-        let flipped = [("librarian", false), ("council", false), ("concierge", true)];
+        let flipped = [
+            ("librarian", false),
+            ("council", false),
+            ("concierge", true),
+        ];
         assert_eq!(sync_enabled(&pool, &flipped).await, 1);
         assert!(!enabled_since(&pool).await.contains_key("librarian"));
     }
@@ -2085,7 +2163,10 @@ mod tests {
         }
         // The old shape cannot record a check or hold a pending notice.
         record(&pool, "playbook", Outcome::NothingDue).await;
-        assert!(load_all(&pool).await.is_empty(), "the old shape drops the write");
+        assert!(
+            load_all(&pool).await.is_empty(),
+            "the old shape drops the write"
+        );
 
         apply_schema(&pool).await.unwrap();
         apply_schema(&pool).await.unwrap(); // idempotent
@@ -2100,7 +2181,10 @@ mod tests {
     #[tokio::test]
     async fn a_mark_that_cannot_persist_says_so() {
         let pool = pool().await;
-        sqlx::query("DROP TABLE agent_health_notice").execute(&pool).await.unwrap();
+        sqlx::query("DROP TABLE agent_health_notice")
+            .execute(&pool)
+            .await
+            .unwrap();
         assert!(!mark_sent(&pool, &one_notice(), "2026-11-24").await);
     }
 
@@ -2109,8 +2193,18 @@ mod tests {
     #[tokio::test]
     async fn a_resurfaced_notice_drops_an_agent_that_recovered() {
         let pool = pool().await;
-        let council = notice_item("council", "Council", &view_with(HealthState::Failing, Some("refused: over budget"), 3)).unwrap();
-        let strix = notice_item("strix", "Guard", &view_with(HealthState::Failing, Some("the scan did not finish"), 2)).unwrap();
+        let council = notice_item(
+            "council",
+            "Council",
+            &view_with(HealthState::Failing, Some("refused: over budget"), 3),
+        )
+        .unwrap();
+        let strix = notice_item(
+            "strix",
+            "Guard",
+            &view_with(HealthState::Failing, Some("the scan did not finish"), 2),
+        )
+        .unwrap();
         let both = build_notice(vec![council.clone(), strix]).unwrap();
         assert!(mark_sent(&pool, &both, "2026-11-24").await);
         assert!(pending_notice(&pool).await.unwrap().body.contains("Guard"));
@@ -2124,7 +2218,10 @@ mod tests {
         assert_eq!(p.title, "Council stopped working");
         assert!(!p.body.contains("Guard"), "{}", p.body);
         let stored = pending_notice(&pool).await.unwrap();
-        assert!(!stored.body.contains("Guard"), "the launch fetch must not name it either");
+        assert!(
+            !stored.body.contains("Guard"),
+            "the launch fetch must not name it either"
+        );
     }
 
     #[test]

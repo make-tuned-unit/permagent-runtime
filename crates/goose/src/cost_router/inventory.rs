@@ -549,7 +549,9 @@ fn pin_authorizes_coding_spend(label: &str) -> bool {
             | "pack_mechanical"
             | "pack_local"
             | "pack_review"
-    ) || WorkflowRole::all().iter().any(|role| role.as_str() == label)
+    ) || WorkflowRole::all()
+        .iter()
+        .any(|role| role.as_str() == label)
 }
 
 #[derive(Default)]
@@ -2327,11 +2329,31 @@ fn configured_awareness_pins(read: &dyn Fn(&str) -> Option<String>) -> Vec<PinIn
             crate::config::voice_model::VOICE_PROVIDER_KEY,
             crate::config::voice_model::VOICE_MODEL_KEY,
         ),
-        ("pack_edit", "PERMAGENT_PACK_EDIT_PROVIDER", "PERMAGENT_PACK_EDIT_MODEL"),
-        ("pack_hard", "PERMAGENT_PACK_HARD_PROVIDER", "PERMAGENT_PACK_HARD_MODEL"),
-        ("pack_mechanical", "PERMAGENT_PACK_MECHANICAL_PROVIDER", "PERMAGENT_PACK_MECHANICAL_MODEL"),
-        ("pack_local", "PERMAGENT_PACK_LOCAL_PROVIDER", "PERMAGENT_PACK_LOCAL_MODEL"),
-        ("pack_review", "PERMAGENT_PACK_REVIEW_PROVIDER", "PERMAGENT_PACK_REVIEW_MODEL"),
+        (
+            "pack_edit",
+            "PERMAGENT_PACK_EDIT_PROVIDER",
+            "PERMAGENT_PACK_EDIT_MODEL",
+        ),
+        (
+            "pack_hard",
+            "PERMAGENT_PACK_HARD_PROVIDER",
+            "PERMAGENT_PACK_HARD_MODEL",
+        ),
+        (
+            "pack_mechanical",
+            "PERMAGENT_PACK_MECHANICAL_PROVIDER",
+            "PERMAGENT_PACK_MECHANICAL_MODEL",
+        ),
+        (
+            "pack_local",
+            "PERMAGENT_PACK_LOCAL_PROVIDER",
+            "PERMAGENT_PACK_LOCAL_MODEL",
+        ),
+        (
+            "pack_review",
+            "PERMAGENT_PACK_REVIEW_PROVIDER",
+            "PERMAGENT_PACK_REVIEW_MODEL",
+        ),
     ];
     let non_empty = |key: &str| {
         read(key)
@@ -2453,7 +2475,9 @@ async fn gather_inputs_with(probe_local: bool, probe_tool_support: bool) -> Inve
         }
     }
     pins.extend(auxiliary_role_pins(&super::role_map::read_config_scalar));
-    pins.extend(configured_awareness_pins(&super::role_map::read_config_scalar));
+    pins.extend(configured_awareness_pins(
+        &super::role_map::read_config_scalar,
+    ));
     let cfg = crate::config::Config::global();
     let configured_session = match (
         cfg.get_param::<String>("GOOSE_PROVIDER"),
@@ -3245,11 +3269,10 @@ mod tests {
 
         let restore = Restore(capture_snapshot_state_for_test());
         assert!(
-            std::env::var_os("PERMAGENT_PATH_ROOT")
-                .is_some_and(|root| {
-                    std::path::Path::new(&crate::config::Config::global().path())
-                        .starts_with(std::path::PathBuf::from(root))
-                }),
+            std::env::var_os("PERMAGENT_PATH_ROOT").is_some_and(|root| {
+                std::path::Path::new(&crate::config::Config::global().path())
+                    .starts_with(std::path::PathBuf::from(root))
+            }),
             "test config must be isolated under a temporary root"
         );
         let now = Utc::now();
@@ -3305,11 +3328,10 @@ mod tests {
         }
         let restore = Restore(capture_snapshot_state_for_test());
         assert!(
-            std::env::var_os("PERMAGENT_PATH_ROOT")
-                .is_some_and(|root| {
-                    std::path::Path::new(&crate::config::Config::global().path())
-                        .starts_with(std::path::PathBuf::from(root))
-                }),
+            std::env::var_os("PERMAGENT_PATH_ROOT").is_some_and(|root| {
+                std::path::Path::new(&crate::config::Config::global().path())
+                    .starts_with(std::path::PathBuf::from(root))
+            }),
             "test config must be isolated under a temporary root"
         );
         let now = Utc::now();
@@ -3512,7 +3534,9 @@ mod tests {
             .find("custom_deepseek_alias", "deepseek-flash")
             .expect("same endpoint does not erase a configured alias route");
         assert_ne!(canonical.candidate_id, pinned_alias.candidate_id);
-        assert!(snapshot.pinned_providers().contains("custom_deepseek_alias"));
+        assert!(snapshot
+            .pinned_providers()
+            .contains("custom_deepseek_alias"));
         assert!(!snapshot.pinned_providers().contains("custom_deepseek"));
 
         let constraints = EligibilityConstraints {

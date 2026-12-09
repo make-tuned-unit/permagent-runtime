@@ -188,10 +188,7 @@ pub(crate) async fn insert_original_binding_tx(
 }
 
 /// Only the passive-import creation transaction issues this standalone task.
-pub async fn passive_advisory_task(
-    pool: &Pool<Sqlite>,
-    goal: &str,
-) -> Result<Option<String>> {
+pub async fn passive_advisory_task(pool: &Pool<Sqlite>, goal: &str) -> Result<Option<String>> {
     Ok(sqlx::query_scalar(
         "SELECT task_id FROM goal_execution_bindings WHERE goal_id=? AND task_id=goal_id
          AND authority='native' AND json_extract(contract_json,'$.source')='owner_selected_passive_advisory'",

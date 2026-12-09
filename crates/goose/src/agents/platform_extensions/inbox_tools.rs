@@ -845,7 +845,9 @@ mod tests {
             .await
             .unwrap();
         let project = crate::projects::PERSONAL_PROJECT_ID;
-        crate::cards::seed_goal_columns(&pool, project).await.unwrap();
+        crate::cards::seed_goal_columns(&pool, project)
+            .await
+            .unwrap();
         let review = crate::cards::get_goal_column(&pool, project, "review")
             .await
             .unwrap()

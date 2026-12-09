@@ -129,7 +129,10 @@ async fn correct_stale_pane_names() {
         let existing = match brain.get_memory_by_key(fix.key).await {
             Ok(found) => found.map(|m| m.content),
             Err(e) => {
-                tracing::warn!("onboarding seed: could not read '{}': {e}; will retry", fix.key);
+                tracing::warn!(
+                    "onboarding seed: could not read '{}': {e}; will retry",
+                    fix.key
+                );
                 return;
             }
         };
@@ -143,12 +146,17 @@ async fn correct_stale_pane_names() {
             ..Default::default()
         };
         if let Err(e) = brain.remember_with(fix.key, fix.content, opts).await {
-            tracing::warn!("onboarding seed: failed to correct '{}': {e}; will retry", fix.key);
+            tracing::warn!(
+                "onboarding seed: failed to correct '{}': {e}; will retry",
+                fix.key
+            );
             return;
         }
     }
     if let Err(e) = Config::global().set_param(PANE_NAMES_MARKER, true) {
-        tracing::warn!("onboarding seed: corrected memories but failed to set {PANE_NAMES_MARKER}: {e}");
+        tracing::warn!(
+            "onboarding seed: corrected memories but failed to set {PANE_NAMES_MARKER}: {e}"
+        );
     }
 }
 

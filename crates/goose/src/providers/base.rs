@@ -850,7 +850,10 @@ pub fn normalize_endpoint(raw: &str, default_port: Option<u16>) -> Option<String
     };
     let url = url::Url::parse(&with_scheme).ok()?;
     let host = url.host_str()?.to_ascii_lowercase();
-    let port = url.port().or(default_port).or_else(|| url.port_or_known_default())?;
+    let port = url
+        .port()
+        .or(default_port)
+        .or_else(|| url.port_or_known_default())?;
     Some(format!("{}://{}:{}", url.scheme(), host, port))
 }
 
@@ -1469,7 +1472,8 @@ mod tests {
         assert_eq!(kept, vec!["zz-only-in-refreshed-snapshot".to_string()]);
 
         // Nothing known -> empty (the caller then returns the unfiltered list).
-        let empty = recommended_from_registry("openai", &all, false, &CanonicalModelRegistry::new());
+        let empty =
+            recommended_from_registry("openai", &all, false, &CanonicalModelRegistry::new());
         assert!(empty.is_empty());
     }
 

@@ -636,7 +636,10 @@ mod tests {
         let path = tmp.path().join("automation/disabled_starters.json");
 
         record_starter_deletion_at("e2e-20261117T070553Z", &path).unwrap();
-        assert!(!path.exists(), "a user schedule leaves no starter tombstone");
+        assert!(
+            !path.exists(),
+            "a user schedule leaves no starter tombstone"
+        );
     }
 
     #[test]

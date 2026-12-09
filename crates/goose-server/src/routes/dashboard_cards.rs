@@ -767,11 +767,9 @@ async fn apple_calendar_cells() -> Result<Vec<CardCell>, &'static str> {
         Ok(Ok(o)) if o.status.success() => String::from_utf8_lossy(&o.stdout).to_string(),
         Ok(Ok(_)) => return Err("Grant Calendar access to see events"),
         Ok(Err(_)) => return Err("Calendar could not be started"),
-        Err(_) => {
-            return Err(
-                "Calendar did not answer in time; it may be waiting for permission or still loading",
-            )
-        }
+        Err(_) => return Err(
+            "Calendar did not answer in time; it may be waiting for permission or still loading",
+        ),
     };
     Ok(parse_calendar_output(&output))
 }

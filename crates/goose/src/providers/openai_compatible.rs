@@ -200,7 +200,8 @@ fn check_context_length_exceeded(text: &str) -> bool {
     // A rejected *parameter* that merely names max_tokens ("Unsupported parameter: 'max_tokens'
     // ... Use 'max_completion_tokens'") is a request-shape error, not a context overflow;
     // misreading it burned retries as "context limit exceeded after compaction" (gate 6, 2026-10-14).
-    if text_lower.contains("unsupported parameter") || text_lower.contains("unsupported_parameter") {
+    if text_lower.contains("unsupported parameter") || text_lower.contains("unsupported_parameter")
+    {
         return false;
     }
     check_phrases
@@ -216,7 +217,9 @@ mod unsupported_parameter_tests {
     fn an_unsupported_max_tokens_parameter_is_not_a_context_overflow() {
         let msg = r#"{"error":{"message":"Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.","type":"invalid_request_error","param":"max_tokens","code":"unsupported_parameter"}}"#;
         assert!(!check_context_length_exceeded(msg));
-        assert!(check_context_length_exceeded("This model's maximum context length is 128000 tokens"));
+        assert!(check_context_length_exceeded(
+            "This model's maximum context length is 128000 tokens"
+        ));
     }
 }
 

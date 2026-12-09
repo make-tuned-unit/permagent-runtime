@@ -45,7 +45,7 @@
 //! plainly rather than retrying into the same wall.
 
 use super::recommend::WorkflowRole;
-use super::role_map::{RoleModel, model_key, provider_key};
+use super::role_map::{model_key, provider_key, RoleModel};
 use crate::providers::errors::ProviderError;
 
 /// Explicit operator override for the provider to fall back to.
@@ -934,6 +934,7 @@ const SPLIT_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_mil
 /// The split's default endpoint — the same default the user-config example
 /// `providers/declarative_examples/qwen38_split.example.json` gives
 /// `QWEN38_SPLIT_HOST` (no split ships as a bundled provider).
+#[allow(dead_code)]
 const SPLIT_DEFAULT_HOST: &str = "http://127.0.0.1:8081";
 
 /// GET `<OLLAMA_HOST>/api/tags`: `(Up, models)` on a 2xx, `(Down, [])` on any
@@ -2450,14 +2451,12 @@ mod tests {
             "headers": {"retry-after-ms": "56248"},
         }));
         assert_eq!(same_model_retry_delay(&long, false, 0), None);
-        assert!(
-            same_model_retry_delay(
-                &in_band(serde_json::json!({"code": "server_error"})),
-                false,
-                0
-            )
-            .is_some()
-        );
+        assert!(same_model_retry_delay(
+            &in_band(serde_json::json!({"code": "server_error"})),
+            false,
+            0
+        )
+        .is_some());
 
         // Already retried by the transport layer, or not ours to retry.
         for err in [
@@ -2530,7 +2529,7 @@ mod tests {
     #[test]
     fn coordinator_candidates_are_role_fit_and_general_ones_unchanged() {
         use crate::config::model_roles::{
-            CoordinatorEligibility, ModelRole, assess_harness_coordinator,
+            assess_harness_coordinator, CoordinatorEligibility, ModelRole,
         };
         let r = reader(&[
             ("PERMAGENT_ROLE_MECHANICAL_PROVIDER", "ollama"),
@@ -2569,11 +2568,9 @@ mod tests {
             .iter()
             .position(|e| *e == CoordinatorEligibility::HeuristicCandidate)
             .unwrap_or(ranks.len());
-        assert!(
-            ranks[first_heuristic..]
-                .iter()
-                .all(|e| *e == CoordinatorEligibility::HeuristicCandidate)
-        );
+        assert!(ranks[first_heuristic..]
+            .iter()
+            .all(|e| *e == CoordinatorEligibility::HeuristicCandidate));
         assert!(
             !coord.iter().any(|c| c.target.provider == "ollama"),
             "a below-floor model never takes the coordinator seat: {coord:?}"

@@ -194,7 +194,10 @@ async fn exercise(engine: &str, streaming: bool, responses: bool, native: bool) 
                     .await
                     .unwrap();
                 if matches!(engine, "openai" | "anthropic") {
-                    assert_eq!(usage.served_model_observed.as_deref(), Some("served-revision"));
+                    assert_eq!(
+                        usage.served_model_observed.as_deref(),
+                        Some("served-revision")
+                    );
                 }
             }
             _ => {
@@ -203,7 +206,10 @@ async fn exercise(engine: &str, streaming: bool, responses: bool, native: bool) 
                     .await
                     .unwrap();
                 if matches!(engine, "openai" | "anthropic") {
-                    assert_eq!(usage.served_model_observed.as_deref(), Some("served-revision"));
+                    assert_eq!(
+                        usage.served_model_observed.as_deref(),
+                        Some("served-revision")
+                    );
                 }
             }
         }
@@ -569,21 +575,25 @@ async fn minimax_anthropic_response_joins_served_identity_to_settled_attempt() {
         provenance: CallProvenance::default(),
         worker_binding: None,
     };
-    let (result, evidence) = crate::cost_router::authorized_attempts::with_reservation_attempts_evidence(
-        std::sync::Arc::clone(&manager),
-        invocation.invocation_id.clone(),
-        Some(1),
-        provider.complete(
-            &model,
-            &session.id,
-            "system",
-            &[Message::user().with_text("hello")],
-            &[],
-        ),
-    )
-    .await;
+    let (result, evidence) =
+        crate::cost_router::authorized_attempts::with_reservation_attempts_evidence(
+            std::sync::Arc::clone(&manager),
+            invocation.invocation_id.clone(),
+            Some(1),
+            provider.complete(
+                &model,
+                &session.id,
+                "system",
+                &[Message::user().with_text("hello")],
+                &[],
+            ),
+        )
+        .await;
     let (_message, usage) = result.expect("MiniMax-compatible call succeeds");
-    assert_eq!(usage.served_model_observed.as_deref(), Some("MiniMax-M2.7-served"));
+    assert_eq!(
+        usage.served_model_observed.as_deref(),
+        Some("MiniMax-M2.7-served")
+    );
     assert!(!evidence.may_have_unsettled_billable_attempts());
     crate::agents::reply_parts::record_provider_usage(
         std::sync::Arc::clone(&manager),
@@ -609,11 +619,14 @@ async fn minimax_anthropic_response_joins_served_identity_to_settled_attempt() {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(joined, (
-        "minimax".into(),
-        "MiniMax-M2.7".into(),
-        "returned".into(),
-        "MiniMax-M2.7".into(),
-        Some("MiniMax-M2.7-served".into()),
-    ));
+    assert_eq!(
+        joined,
+        (
+            "minimax".into(),
+            "MiniMax-M2.7".into(),
+            "returned".into(),
+            "MiniMax-M2.7".into(),
+            Some("MiniMax-M2.7-served".into()),
+        )
+    );
 }

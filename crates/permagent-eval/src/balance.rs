@@ -134,7 +134,14 @@ fn secret_from_keychain(name: &str) -> Result<String> {
         bail!("--use-keyring is only supported on macOS");
     }
     let out = std::process::Command::new("security")
-        .args(["find-generic-password", "-s", "permagent", "-a", "secrets", "-w"])
+        .args([
+            "find-generic-password",
+            "-s",
+            "permagent",
+            "-a",
+            "secrets",
+            "-w",
+        ])
         .output()
         .context("could not run the `security` tool")?;
     if !out.status.success() {
@@ -204,7 +211,8 @@ mod tests {
 
     #[test]
     fn numeric_amounts_and_empty_infos() {
-        let ok = r#"{"is_available":true,"balance_infos":[{"currency":"USD","total_balance":3.5}]}"#;
+        let ok =
+            r#"{"is_available":true,"balance_infos":[{"currency":"USD","total_balance":3.5}]}"#;
         assert_eq!(parse_deepseek(ok, "d", "t", "u").unwrap().total, 3.5);
         let empty = r#"{"is_available":false,"balance_infos":[]}"#;
         assert!(parse_deepseek(empty, "d", "t", "u").is_err());

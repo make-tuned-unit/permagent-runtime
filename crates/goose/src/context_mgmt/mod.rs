@@ -45,7 +45,9 @@ pub(crate) fn parse_force_compaction_after_turns(raw: Option<String>) -> Option<
         Ok(0) => None,
         Ok(n) => Some(n),
         Err(_) => {
-            warn!("ignoring {FORCE_COMPACTION_AFTER_TURNS_KEY}={raw:?}: must be a whole number >= 1");
+            warn!(
+                "ignoring {FORCE_COMPACTION_AFTER_TURNS_KEY}={raw:?}: must be a whole number >= 1"
+            );
             None
         }
     }
@@ -601,7 +603,7 @@ async fn do_compact(
                         ));
                     }
                 }
-                return Err(e.into());
+                return Err(e);
             }
         }
     }
@@ -621,9 +623,9 @@ fn text_only_compaction_summary(mut response: Message) -> Result<Message> {
         .into_iter()
         .filter(|content| matches!(content, MessageContent::Text(_)))
         .collect::<Vec<_>>();
-    let has_non_whitespace_text = text_content.iter().any(|content| {
-        matches!(content, MessageContent::Text(text) if !text.text.trim().is_empty())
-    });
+    let has_non_whitespace_text = text_content.iter().any(
+        |content| matches!(content, MessageContent::Text(text) if !text.text.trim().is_empty()),
+    );
     if !has_non_whitespace_text {
         anyhow::bail!("Compaction completion returned no usable text summary");
     }
@@ -1467,10 +1469,10 @@ mod tests {
                 )
                 .with_tool_response(
                     "provider-tool-call",
-                    Ok(CallToolResult::success(vec![
-                        RawContent::text("tool result must not become summary text")
-                            .no_annotation(),
-                    ])),
+                    Ok(CallToolResult::success(vec![RawContent::text(
+                        "tool result must not become summary text",
+                    )
+                    .no_annotation()])),
                 ),
             usage: Usage::new(Some(101), Some(37), Some(138)),
         };
@@ -1500,8 +1502,12 @@ mod tests {
             .expect("sanitized summary is in the compacted agent context");
         assert_eq!(summary.role, Role::User);
         assert_eq!(summary.content.len(), 2);
-        assert!(matches!(&summary.content[0], MessageContent::Text(text) if text.text == "Portable summary text"));
-        assert!(matches!(&summary.content[1], MessageContent::Text(text) if text.text == "\nAdditional retained summary text"));
+        assert!(
+            matches!(&summary.content[0], MessageContent::Text(text) if text.text == "Portable summary text")
+        );
+        assert!(
+            matches!(&summary.content[1], MessageContent::Text(text) if text.text == "\nAdditional retained summary text")
+        );
     }
 
     #[tokio::test]
@@ -1517,9 +1523,10 @@ mod tests {
             ),
             Message::assistant().with_tool_response(
                 "provider-tool-call",
-                Ok(CallToolResult::success(vec![
-                    RawContent::text("non-text result only").no_annotation(),
-                ])),
+                Ok(CallToolResult::success(vec![RawContent::text(
+                    "non-text result only",
+                )
+                .no_annotation()])),
             ),
         ];
 
@@ -1534,14 +1541,9 @@ mod tests {
             ]);
             let before = original.messages().clone();
 
-            let error = compact_messages_accounted(
-                "test-session",
-                &original,
-                false,
-                &completion,
-            )
-            .await
-            .expect_err("a compaction summary without meaningful text must fail closed");
+            let error = compact_messages_accounted("test-session", &original, false, &completion)
+                .await
+                .expect_err("a compaction summary without meaningful text must fail closed");
 
             assert!(
                 error.to_string().contains("no usable text summary"),

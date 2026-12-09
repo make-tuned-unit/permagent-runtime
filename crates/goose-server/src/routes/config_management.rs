@@ -550,7 +550,9 @@ pub struct ModelPriceTier {
     pub output: f64,
 }
 
-fn declared_model_price(model: &permagent::providers::base::ModelInfo) -> Option<ModelPriceDetails> {
+fn declared_model_price(
+    model: &permagent::providers::base::ModelInfo,
+) -> Option<ModelPriceDetails> {
     let currency = model.currency.as_deref();
     if currency.is_some_and(|currency| !matches!(currency, "$" | "USD")) {
         return None;
@@ -589,15 +591,30 @@ fn declared_model_context_limits(
 }
 
 /// Whether a provider runs on this machine or the local network.
-fn provider_is_local(name: &str, declarative: Option<&permagent::config::declarative_providers::DeclarativeProviderConfig>) -> bool {
-    if matches!(name, "ollama" | "lmstudio" | "lm_studio" | "llamaswap" | "llama_swap" | "local") {
+fn provider_is_local(
+    name: &str,
+    declarative: Option<&permagent::config::declarative_providers::DeclarativeProviderConfig>,
+) -> bool {
+    if matches!(
+        name,
+        "ollama" | "lmstudio" | "lm_studio" | "llamaswap" | "llama_swap" | "local"
+    ) {
         return true;
     }
-    let Some(config) = declarative else { return false };
-    if serde_json::to_value(&config.engine).ok().and_then(|v| v.as_str().map(str::to_string)).as_deref() == Some("ollama") {
+    let Some(config) = declarative else {
+        return false;
+    };
+    if serde_json::to_value(&config.engine)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .as_deref()
+        == Some("ollama")
+    {
         return true;
     }
-    let Some(host) = url_host(&config.base_url) else { return false };
+    let Some(host) = url_host(&config.base_url) else {
+        return false;
+    };
     host_is_local(&host)
 }
 
@@ -1252,7 +1269,11 @@ pub async fn providers() -> Result<Json<Vec<ProviderDetails>>, ErrorResponse> {
                         .into_iter()
                         .flat_map(|config| config.models.iter().map(|model| model.name.clone())),
                 )
-                .chain(snapshot.iter().flat_map(|s| s.models.iter().map(|m| m.id.clone())));
+                .chain(
+                    snapshot
+                        .iter()
+                        .flat_map(|s| s.models.iter().map(|m| m.id.clone())),
+                );
             for id in ids {
                 if let Some(model) = maybe_get_canonical_model(&grouping.vendor, &id) {
                     model_context_limits
@@ -1287,10 +1308,7 @@ pub async fn providers() -> Result<Json<Vec<ProviderDetails>>, ErrorResponse> {
                     })
                 });
                 if let Some(price) = price {
-                    model_prices.insert(
-                        id,
-                        price,
-                    );
+                    model_prices.insert(id, price);
                 }
             }
             let local = provider_is_local(&metadata.name, declarative.get(&metadata.name));
@@ -2860,10 +2878,12 @@ mod tests {
             "http://127.0.0.1:8000/v1",
             None,
         );
-        custom.models.push(permagent::providers::base::ModelInfo::new(
-            "self-hosted-private-model",
-            65_536,
-        ));
+        custom
+            .models
+            .push(permagent::providers::base::ModelInfo::new(
+                "self-hosted-private-model",
+                65_536,
+            ));
         let limits = declared_model_context_limits(&[], Some(&custom));
         assert_eq!(limits.get("self-hosted-private-model"), Some(&65_536));
         assert!(maybe_get_canonical_model("custom_private", "self-hosted-private-model").is_none());

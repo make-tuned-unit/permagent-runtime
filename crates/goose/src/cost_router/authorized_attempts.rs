@@ -28,8 +28,8 @@
 //! function that took the hold.
 
 use std::future::Future;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Arc;
 
 use crate::providers::errors::ProviderError;
 use crate::session::{CostReservationOutcome, SessionManager};
@@ -391,13 +391,20 @@ pub(crate) async fn record_provider_http_response(
             request_id,
         )
         .await
-        .map_err(|error| audit_stop_reason(format!("physical-attempt response update failed: {error:#}")))
+        .map_err(|error| {
+            audit_stop_reason(format!(
+                "physical-attempt response update failed: {error:#}"
+            ))
+        })
 }
 
 /// Finish transport metadata after the retry closure returns. Failure remains
 /// fail-closed at this dispatch seam; callers retain the reservation as
 /// unknown rather than treating missing attempt evidence as successful.
-pub(crate) async fn finish_provider_attempt(ordinal: u32, returned_response: bool) -> Result<(), String> {
+pub(crate) async fn finish_provider_attempt(
+    ordinal: u32,
+    returned_response: bool,
+) -> Result<(), String> {
     let Ok(authorization) = AUTHORIZED_ATTEMPTS.try_with(Arc::clone) else {
         return Ok(());
     };
@@ -617,7 +624,10 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let db_path = temp.path().join("governor.sqlite");
         let _env = env_lock::lock_env([
-            ("PERMAGENT_SPEND_GOVERNOR_DB", Some(db_path.to_str().unwrap())),
+            (
+                "PERMAGENT_SPEND_GOVERNOR_DB",
+                Some(db_path.to_str().unwrap()),
+            ),
             ("PERMAGENT_SPEND_SCOPE", Some("attempt-audit-test")),
             ("PERMAGENT_SPEND_RUN_ID", Some("run")),
             ("PERMAGENT_SPEND_RUN_CEILING_USD", Some("1")),

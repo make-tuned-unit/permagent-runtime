@@ -6,7 +6,10 @@ use sqlx::{Pool, Sqlite};
 
 /// Raw JSON here is exclusively the process-written receipt. The card can
 /// select a candidate, but cannot supply any of the attested check fields.
-async fn sealed_candidate(pool: &Pool<Sqlite>, card: &Card) -> Result<Option<(String, Option<String>)>, sqlx::Error> {
+async fn sealed_candidate(
+    pool: &Pool<Sqlite>,
+    card: &Card,
+) -> Result<Option<(String, Option<String>)>, sqlx::Error> {
     let meta = &card.metadata_json;
     // Bind the projection to the newest attempt. The exact head comes FROM
     // the native journal; agreeing SHA strings on a card do not identify it.

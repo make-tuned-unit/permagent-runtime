@@ -169,7 +169,10 @@ impl OwnerReviewControls {
     }
 
     fn current_reviewer(&self) -> Option<String> {
-        self.current_reviewer.lock().ok().and_then(|slot| slot.clone())
+        self.current_reviewer
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone())
     }
 
     /// The reviewer's child session, whose ledger rows are this job's spend.
@@ -180,7 +183,10 @@ impl OwnerReviewControls {
     }
 
     pub(crate) fn reviewer_session(&self) -> Option<String> {
-        self.reviewer_session.lock().ok().and_then(|slot| slot.clone())
+        self.reviewer_session
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone())
     }
 }
 
@@ -373,15 +379,14 @@ const JOB_SELECT: &str = "SELECT job_id, decision_id, goal_id, attempt_id, candi
      AS elapsed_secs FROM native_owner_review_jobs";
 
 /// A job by id.
-pub async fn load_job(
-    pool: &Pool<Sqlite>,
-    job_id: &str,
-) -> Result<Option<OwnerReviewJob>, String> {
-    let row = sqlx::query(sqlx::AssertSqlSafe(format!("{JOB_SELECT} WHERE job_id = ?")))
-        .bind(job_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| e.to_string())?;
+pub async fn load_job(pool: &Pool<Sqlite>, job_id: &str) -> Result<Option<OwnerReviewJob>, String> {
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "{JOB_SELECT} WHERE job_id = ?"
+    )))
+    .bind(job_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| e.to_string())?;
     Ok(row.as_ref().map(job_from_row))
 }
 
@@ -714,7 +719,10 @@ pub async fn request(
             decision.status
         )));
     }
-    let Some(goal_id) = decision.goal_id.clone().filter(|_| decision.kind == "approve_review")
+    let Some(goal_id) = decision
+        .goal_id
+        .clone()
+        .filter(|_| decision.kind == "approve_review")
     else {
         return Ok(RequestOutcome::Refused(
             "only a goal's approve_review starts an independent review".to_string(),
@@ -977,13 +985,12 @@ async fn save_reviewer_session(pool: &Pool<Sqlite>, job_id: &str, session: Optio
     let Some(session) = session else {
         return;
     };
-    let saved = sqlx::query(
-        "UPDATE native_owner_review_jobs SET reviewer_session_id = ? WHERE job_id = ?",
-    )
-    .bind(session)
-    .bind(job_id)
-    .execute(pool)
-    .await;
+    let saved =
+        sqlx::query("UPDATE native_owner_review_jobs SET reviewer_session_id = ? WHERE job_id = ?")
+            .bind(session)
+            .bind(job_id)
+            .execute(pool)
+            .await;
     if let Err(error) = saved {
         tracing::warn!(job_id, %error, "could not save the reviewer session");
     }
@@ -1120,7 +1127,16 @@ pub async fn run_job(pool: &Pool<Sqlite>, job_id: &str) -> Result<(), String> {
     let lineage = match pinned_lineage(pool, &job).await {
         Ok(lineage) => lineage,
         Err(reason) => {
-            return finish(pool, &job, STATE_FAILED, "candidate_changed", &reason, &[], None).await
+            return finish(
+                pool,
+                &job,
+                STATE_FAILED,
+                "candidate_changed",
+                &reason,
+                &[],
+                None,
+            )
+            .await
         }
     };
     let time_limit = Duration::from_secs(u64::try_from(job.time_limit_secs).unwrap_or(0));
@@ -1277,13 +1293,12 @@ async fn land(
     match landed {
         Ok(_) => {
             // The landing transaction already moved the job to `approved`.
-            let saved = sqlx::query(
-                "UPDATE native_owner_review_jobs SET record_json = ? WHERE job_id = ?",
-            )
-            .bind(record.to_string())
-            .bind(&job.job_id)
-            .execute(pool)
-            .await;
+            let saved =
+                sqlx::query("UPDATE native_owner_review_jobs SET record_json = ? WHERE job_id = ?")
+                    .bind(record.to_string())
+                    .bind(&job.job_id)
+                    .execute(pool)
+                    .await;
             if let Err(error) = saved {
                 tracing::warn!(job_id = %job.job_id, %error, "could not save the review record");
             }

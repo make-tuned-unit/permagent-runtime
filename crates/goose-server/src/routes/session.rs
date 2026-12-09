@@ -1063,7 +1063,10 @@ mod delete_route_tests {
         let state = AppState::new(true).await.unwrap();
         let session_id = chat_session(&state).await;
         let bus = state.get_or_create_event_bus(&session_id).await;
-        let token = bus.try_register_request("turn-1".to_string()).await.unwrap();
+        let token = bus
+            .try_register_request("turn-1".to_string())
+            .await
+            .unwrap();
         // The reply task: it ends a moment after its cancel, as a real one does.
         let ender = {
             let bus = Arc::clone(&bus);

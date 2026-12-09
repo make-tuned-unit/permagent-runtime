@@ -2926,8 +2926,7 @@ async fn handle_voice_socket(
         }
     } else {
         if recording {
-            match tokio::time::timeout(recv_poll_interval(recording_deadline), socket.recv())
-                .await
+            match tokio::time::timeout(recv_poll_interval(recording_deadline), socket.recv()).await
             {
                 Ok(result) => result,
                 Err(_) => {
@@ -4237,8 +4236,11 @@ async fn handle_voice_socket(
                     deferred_message = Some(Message::Text(
                         r#"{"type":"stop","end_reason":"max_turn"}"#.into(),
                     ));
-                    let keep =
-                        frame_bytes_within_budget(audio_buffer.len(), data.len(), capture_sample_budget);
+                    let keep = frame_bytes_within_budget(
+                        audio_buffer.len(),
+                        data.len(),
+                        capture_sample_budget,
+                    );
                     tracing::warn!(
                         target: "permagentd::voice",
                         event = "voice_capture_truncated",
@@ -7233,14 +7235,29 @@ mod tests {
         assert!(super::stop_grace_applies(&silence, Some(&opted), false));
         assert!(!super::stop_grace_applies(&silence, Some(&plain), false));
         assert!(!super::stop_grace_applies(&silence, None, false));
-        assert!(!super::stop_grace_applies(&silence, Some(&opted), true), "enrollment");
-        for end in [End::MaxTurn, End::UserTap, End::NoiseAbort, End::Barge, End::RouteChange] {
+        assert!(
+            !super::stop_grace_applies(&silence, Some(&opted), true),
+            "enrollment"
+        );
+        for end in [
+            End::MaxTurn,
+            End::UserTap,
+            End::NoiseAbort,
+            End::Barge,
+            End::RouteChange,
+        ] {
             let stop = automatic_stop_with_reason(2_000, true, end);
-            assert!(!super::stop_grace_applies(&stop, Some(&opted), false), "{end:?}");
+            assert!(
+                !super::stop_grace_applies(&stop, Some(&opted), false),
+                "{end:?}"
+            );
         }
         let mut tap = automatic_stop_with_reason(2_000, true, End::Silence);
         tap.trigger = Some(Trig::UserTap);
-        assert!(!super::stop_grace_applies(&tap, Some(&opted), false), "held button is final");
+        assert!(
+            !super::stop_grace_applies(&tap, Some(&opted), false),
+            "held button is final"
+        );
         let mut discard = automatic_stop_with_reason(2_000, true, End::Silence);
         discard.client_discard = Some(true);
         assert!(!super::stop_grace_applies(&discard, Some(&opted), false));
@@ -7288,7 +7305,10 @@ mod tests {
             Duration::from_millis(200)
         );
         let near = super::recv_poll_interval(Some(now + Duration::from_millis(80)));
-        assert!(near <= Duration::from_millis(80) && near >= Duration::from_millis(1), "{near:?}");
+        assert!(
+            near <= Duration::from_millis(80) && near >= Duration::from_millis(1),
+            "{near:?}"
+        );
         assert_eq!(
             super::recv_poll_interval(Some(now - Duration::from_secs(1))),
             Duration::from_millis(1)
@@ -7305,12 +7325,28 @@ mod tests {
         let hiss = near_silent_health(); // peak 0.0001
         let empty = super::CaptureHealth::default();
         // The synthetic stop the hub's own deadline sends, and the client's.
-        assert!(super::capture_cut_at_stop(false, Some(End::MaxTurn), &speech));
+        assert!(super::capture_cut_at_stop(
+            false,
+            Some(End::MaxTurn),
+            &speech
+        ));
         // Room noise at the cap is not a cut-off sentence.
-        assert!(!super::capture_cut_at_stop(false, Some(End::MaxTurn), &hiss));
-        assert!(!super::capture_cut_at_stop(false, Some(End::MaxTurn), &empty));
+        assert!(!super::capture_cut_at_stop(
+            false,
+            Some(End::MaxTurn),
+            &hiss
+        ));
+        assert!(!super::capture_cut_at_stop(
+            false,
+            Some(End::MaxTurn),
+            &empty
+        ));
         // An ordinary silence stop is never "cut".
-        assert!(!super::capture_cut_at_stop(false, Some(End::Silence), &speech));
+        assert!(!super::capture_cut_at_stop(
+            false,
+            Some(End::Silence),
+            &speech
+        ));
         assert!(!super::capture_cut_at_stop(false, None, &speech));
         // The budget tripping always counts.
         assert!(super::capture_cut_at_stop(true, Some(End::Silence), &hiss));
@@ -7352,7 +7388,10 @@ mod tests {
 
     #[test]
     fn a_cut_turn_tells_the_model_to_say_so() {
-        assert_eq!(super::transcript_for_model("hello there", false), "hello there");
+        assert_eq!(
+            super::transcript_for_model("hello there", false),
+            "hello there"
+        );
         let cut = super::transcript_for_model("hello there", true);
         assert!(cut.starts_with("hello there\n\n"));
         assert!(cut.contains("60 second limit") && cut.contains("cut off"));

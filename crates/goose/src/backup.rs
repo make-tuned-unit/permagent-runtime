@@ -815,7 +815,10 @@ mod tests {
                 assert!(oldest_age >= 7, "day {day} ({now}): no 7-day copy {kept:?}");
             }
             if day >= 35 {
-                assert!(oldest_age >= 28, "day {day} ({now}): no month-old copy {kept:?}");
+                assert!(
+                    oldest_age >= 28,
+                    "day {day} ({now}): no month-old copy {kept:?}"
+                );
             }
         }
         (tmp, start + chrono::Duration::days(days - 1))
@@ -841,7 +844,12 @@ mod tests {
     /// Coverage must not depend on where in the week/month backups started.
     #[test]
     fn coverage_holds_from_any_start_date() {
-        for start in [utc(2026, 1, 15), utc(2026, 2, 1), utc(2026, 3, 31), utc(2026, 12, 28)] {
+        for start in [
+            utc(2026, 1, 15),
+            utc(2026, 2, 1),
+            utc(2026, 3, 31),
+            utc(2026, 12, 28),
+        ] {
             simulate_daily_runs(start, 75);
         }
     }

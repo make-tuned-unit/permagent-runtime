@@ -3365,10 +3365,7 @@ pub async fn apply_cost_ledger_schema(pool: &Pool<Sqlite>) -> Result<()> {
         // `step_id`), so a leaf step's cost is the sum of its own rows. Nullable
         // with no DEFAULT: NULL = no step (every historical row, and any call
         // made outside a journaled step). Orthogonal to `call_purpose`.
-        (
-            "step_id",
-            "ALTER TABLE cost_ledger ADD COLUMN step_id TEXT",
-        ),
+        ("step_id", "ALTER TABLE cost_ledger ADD COLUMN step_id TEXT"),
         // G3c: the vendor time-of-day price factor folded into `cost_usd`
         // (e.g. 0.5 off-peak), so `cost_usd / price_factor` is the list-price
         // cost. Nullable with no DEFAULT: NULL = historical row (no factor
@@ -3703,7 +3700,6 @@ pub async fn apply_provider_attempts_schema(pool: &Pool<Sqlite>) -> Result<()> {
         .execute(pool).await?;
     Ok(())
 }
-
 
 /// Migrate an existing database to the cost-ledger schema (schema v28).
 ///

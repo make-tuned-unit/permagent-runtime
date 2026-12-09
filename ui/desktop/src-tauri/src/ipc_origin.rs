@@ -576,7 +576,10 @@ mod tests {
             "henry-float",
             "reduce_transparency"
         ));
-        assert!(command_allowed_for_label("henry-float", "increase_contrast"));
+        assert!(command_allowed_for_label(
+            "henry-float",
+            "increase_contrast"
+        ));
         for inert_command_name in [
             "get_daemon_token",
             "spawn_pty_session",

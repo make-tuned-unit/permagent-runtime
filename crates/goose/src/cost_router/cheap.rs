@@ -729,7 +729,7 @@ mod tests {
     fn end_to_end_cheap_path_then_tier_escalation() {
         // The full "cheapest but required path, escalate on failure" story:
         // start cheapest keyed → walk the cheap ladder → then the TIER ladder.
-        use crate::cost_router::tier::{Attempt, Next, Tier, next_after};
+        use crate::cost_router::tier::{next_after, Attempt, Next, Tier};
 
         let l = build_ladder(
             vec![cheap_a(), cheap_b()],

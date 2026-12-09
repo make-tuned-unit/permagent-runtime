@@ -1581,8 +1581,15 @@ pub(crate) async fn ensure_scratch_repo(dir: &std::path::Path) -> Result<(), Str
     for args in [
         vec!["init", "-q"],
         vec![
-            "-c", "user.name=Permagent", "-c", "user.email=permagent@localhost",
-            "commit", "-q", "--allow-empty", "-m", "Scratch workspace",
+            "-c",
+            "user.name=Permagent",
+            "-c",
+            "user.email=permagent@localhost",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "Scratch workspace",
         ],
     ] {
         let out = tokio::process::Command::new("git")
@@ -2232,7 +2239,7 @@ fn goal_conditionally_defers_external_auth(description: &str) -> bool {
             // A comma separates the uncertain prerequisite from the proposed
             // response. Requiring both sides prevents unrelated facts in one
             // sentence from satisfying the guard together.
-            let (condition, response) = sentence[conditional.len()..].split_once(',')?;
+            let (condition, response) = sentence.get(conditional.len()..)?.split_once(',')?;
             Some((
                 blocker_normalized_words(condition),
                 blocker_normalized_words(response),
@@ -6221,6 +6228,7 @@ impl OrchestratorClient {
     /// route is planning-complexity-gated ([`resolve_planner_route_gated`]);
     /// the decomposition resolves it once and reuses it for both the planner
     /// call and the roadmap receipt.
+    #[allow(dead_code)]
     async fn resolve_planner_route(
         &self,
         gate: Option<&crate::cost_router::capability_directory::PlannerGate>,
@@ -9785,13 +9793,22 @@ async fn recovery_worker_claim(
     card_id: &str,
     session: Option<&str>,
 ) -> Result<Option<String>, String> {
-    let native: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM goal_execution_bindings WHERE goal_id=? AND authority='native'")
-        .bind(card_id).fetch_one(pool).await.map_err(|e| e.to_string())?;
-    if native == 0 { return Ok(None); }
+    let native: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM goal_execution_bindings WHERE goal_id=? AND authority='native'",
+    )
+    .bind(card_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    if native == 0 {
+        return Ok(None);
+    }
     let session = session.ok_or("Native recovery requires an exact worker session")?;
     let claim: Option<String> = sqlx::query_scalar("SELECT a.claim_id FROM goal_attempts a JOIN cards c ON c.id=a.goal_id JOIN board_columns bc ON bc.id=c.column_id WHERE a.goal_id=? AND a.worker_session_id=? AND a.execution_state='started' AND bc.state_binding='in_progress' AND json_extract(c.metadata_json,'$.dispatch_claim_id')=a.claim_id")
         .bind(card_id).bind(session).fetch_optional(pool).await.map_err(|e| e.to_string())?;
-    claim.map(Some).ok_or_else(|| "Recovery worker no longer owns the native attempt".into())
+    claim
+        .map(Some)
+        .ok_or_else(|| "Recovery worker no longer owns the native attempt".into())
 }
 
 /// Native receipts are projected only by the exact-claim terminal observation.
@@ -9807,22 +9824,49 @@ async fn seal_recovery_worker(
     if let Some(claim) = claim {
         let session = session.ok_or("Native recovery requires an exact worker session")?;
         match crate::goal_candidates::observe_worker_terminal(
-            pool, card_id, claim, session, state, reason, ReceiptState::Failed,
-        ).await.map_err(|e| e.to_string())? {
+            pool,
+            card_id,
+            claim,
+            session,
+            state,
+            reason,
+            ReceiptState::Failed,
+        )
+        .await
+        .map_err(|e| e.to_string())?
+        {
             crate::goal_candidates::TerminalObservation::Sealed(_) => {}
             _ => return Err("Recovery terminal observation is stale or already sealed".into()),
         }
         return crate::goal_candidates::terminal_fence(pool, card_id, claim, session)
-            .await.map(Some).map_err(|e| e.to_string());
+            .await
+            .map(Some)
+            .map_err(|e| e.to_string());
     }
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(|e| e.to_string())?;
-    let native: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM goal_execution_bindings WHERE goal_id=? AND authority='native'")
-        .bind(card_id).fetch_one(&mut *tx).await.map_err(|e| e.to_string())?;
-    if native != 0 { return Err("Legacy recovery cannot stamp a native receipt".into()); }
-    let value: Option<String> = sqlx::query_scalar("SELECT json_extract(metadata_json,'$.execution_receipt') FROM cards WHERE id=?")
-        .bind(card_id).fetch_one(&mut *tx).await.map_err(|e| e.to_string())?;
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| e.to_string())?;
+    let native: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM goal_execution_bindings WHERE goal_id=? AND authority='native'",
+    )
+    .bind(card_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    if native != 0 {
+        return Err("Legacy recovery cannot stamp a native receipt".into());
+    }
+    let value: Option<String> = sqlx::query_scalar(
+        "SELECT json_extract(metadata_json,'$.execution_receipt') FROM cards WHERE id=?",
+    )
+    .bind(card_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
     if let Some(value) = value {
-        let mut receipt: ExecutionReceipt = serde_json::from_str(&value).map_err(|e| e.to_string())?;
+        let mut receipt: ExecutionReceipt =
+            serde_json::from_str(&value).map_err(|e| e.to_string())?;
         if session.is_some_and(|session| receipt.session_id != session) {
             return Err("Recovery receipt belongs to a replacement worker".into());
         }
@@ -10281,8 +10325,7 @@ pub(crate) async fn dispatch_goal_fn(
                 .get(key)
                 .is_some_and(|persona| probed_worker_available(probe_cache, key, persona))
         };
-        match crate::security_autopatch::pick_worker(available("claude_code"), available("codex"))
-        {
+        match crate::security_autopatch::pick_worker(available("claude_code"), available("codex")) {
             Some(key) => Some(key),
             None => {
                 return Err(
@@ -10544,7 +10587,7 @@ pub(crate) async fn dispatch_goal_fn(
         }
         let worker_role = worker_cfg.and_then(|w| w.routing_role());
         role = explicit_routing.as_ref().map(|rc| rc.tier).or(worker_role);
-        resolved = role.and_then(|r| resolve_snapshot_route(r));
+        resolved = role.and_then(&resolve_snapshot_route);
         routing_choice = explicit_routing.clone();
 
         // Verify-loop escalation override: an escalated re-dispatch runs
@@ -11809,7 +11852,7 @@ pub(crate) async fn dispatch_goal_fn(
             // honest reason — never only a `tracing` line. No-op for every
             // other role and whenever something DID resolve.
             let mut model_routing =
-                crate::cost_router::model_routing_receipt(role, resolved.as_ref(), &derived);
+                crate::cost_router::model_routing_receipt(role, resolved.as_ref(), derived);
             if let Some(trial) = local_trial_receipt.as_ref() {
                 if let Some(object) = model_routing.as_object_mut() {
                     object.insert(
@@ -11943,7 +11986,7 @@ pub(crate) async fn dispatch_goal_fn(
                 applied_route_generation: applied_laya_receipt
                     .as_ref()
                     .filter(|receipt| receipt.status == "applied")
-                    .and_then(|_| inventory_generation_for_dispatch),
+                    .and(inventory_generation_for_dispatch),
                 applied_route_receipt: applied_laya_receipt
                     .as_ref()
                     .filter(|receipt| receipt.status == "applied")
@@ -12451,7 +12494,9 @@ pub(crate) async fn dispatch_goal_fn(
                 crate::cost_router::worker_escalation::WORKER_ESCALATED_METADATA_KEY.to_string(),
                 applied.record(&session_id),
             );
-        }).await {
+        })
+        .await
+        {
             tracing::warn!("Failed to project started worker escalation: {error}");
         }
     }
@@ -12822,7 +12867,8 @@ pub(crate) async fn dispatch_goal_fn(
                         true
                     };
                     let zero_progress = goal_transition::attempt_made_zero_progress(
-                        !ev.commits.is_empty() || matches!(checkpoint, WorkerCheckpoint::Committed(_)),
+                        !ev.commits.is_empty()
+                            || matches!(checkpoint, WorkerCheckpoint::Committed(_)),
                         ev.files_changed != 0,
                         verify_ran,
                     );
@@ -21524,7 +21570,7 @@ fn review_in_flight_cancel_token(card_id: &str) -> CancellationToken {
         .lock()
         .ok()
         .and_then(|reviews| reviews.get(card_id).map(|entry| entry.cancel.clone()))
-        .unwrap_or_else(CancellationToken::new)
+        .unwrap_or_default()
 }
 
 /// Cancel the goal's running review, returning what it was doing.
@@ -24497,6 +24543,7 @@ fn write_scope_violation_finding(declared: &[String], violations: &[String]) -> 
 /// b31: whether, in `filters` mode, the acceptance filter has judged one of
 /// the goal's tips and not failed it (a pass, or an unverified tip that may
 /// land). Pure.
+#[allow(dead_code)]
 fn filter_judged_a_landable_tip(meta: &serde_json::Value) -> bool {
     super::acceptance_landing::filters_mode()
         && super::acceptance_landing::candidates_from_log(meta)
@@ -24573,7 +24620,8 @@ async fn independent_review_before_auto_land(
     let pinned_review_head = head_validation.as_ref().ok().cloned();
     let mut measured = match &head_validation {
         Ok(head) => Some(
-            goal_trunk_relative_diff_pinned(pool, card, &session_dir, false, Some(head.as_str())).await,
+            goal_trunk_relative_diff_pinned(pool, card, &session_dir, false, Some(head.as_str()))
+                .await,
         ),
         Err(_) => None,
     };
@@ -26294,7 +26342,7 @@ async fn review_checkpoint_before_redispatch(
             if let Some(handed) = Box::pin(hand_checkpoint_to_review_unverified(
                 pool,
                 SalvageReviewInput {
-                expected_attempt: None,
+                    expected_attempt: None,
                     card,
                     ahead: ahead.into(),
                     verify_note: &unverified_note,
@@ -26504,7 +26552,7 @@ async fn hand_checkpoint_to_review_unverified(
     match Box::pin(hand_salvaged_work_to_review_unverified(
         pool,
         SalvageReviewInput {
-                expected_attempt: None,
+            expected_attempt: None,
             card,
             verify_note: &note,
             calling_session_id: coordinator.as_deref(),
@@ -26690,8 +26738,14 @@ async fn park_refused_goal_for_attempt(
         return;
     }
     match goal_transition::park_goal_for_attempt(
-        pool, &card.id, decisions::ACTOR_SYSTEM, reason, expected_attempt,
-    ).await {
+        pool,
+        &card.id,
+        decisions::ACTOR_SYSTEM,
+        reason,
+        expected_attempt,
+    )
+    .await
+    {
         Ok(()) => open_refused_goal_unblock(pool, card, reason, cause).await,
         Err(error) => tracing::warn!(goal_id = %card.id, %error, "native attempt park refused"),
     }
@@ -27021,10 +27075,21 @@ async fn handle_goal_timeout_stopping_worker(
     park: goal_transition::TimeoutPark,
     stop_grace: std::time::Duration,
 ) -> Result<(), String> {
-    handle_goal_timeout_for_attempt_stopping_worker(pool, card_id, project_id, secs,
-        grace_deadline, calling_session_id, park, stop_grace, None).await
+    handle_goal_timeout_for_attempt_stopping_worker(
+        pool,
+        card_id,
+        project_id,
+        secs,
+        grace_deadline,
+        calling_session_id,
+        park,
+        stop_grace,
+        None,
+    )
+    .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn handle_goal_timeout_for_attempt(
     pool: &sqlx::Pool<sqlx::Sqlite>,
     card_id: &str,
@@ -27035,10 +27100,21 @@ async fn handle_goal_timeout_for_attempt(
     park: goal_transition::TimeoutPark,
     expected_attempt: Option<&crate::goal_candidates::ExpectedAttempt>,
 ) -> Result<(), String> {
-    handle_goal_timeout_for_attempt_stopping_worker(pool, card_id, project_id, secs,
-        grace_deadline, calling_session_id, park, WORKER_STOP_GRACE, expected_attempt).await
+    handle_goal_timeout_for_attempt_stopping_worker(
+        pool,
+        card_id,
+        project_id,
+        secs,
+        grace_deadline,
+        calling_session_id,
+        park,
+        WORKER_STOP_GRACE,
+        expected_attempt,
+    )
+    .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn handle_goal_timeout_for_attempt_stopping_worker(
     pool: &sqlx::Pool<sqlx::Sqlite>,
     card_id: &str,
@@ -27209,7 +27285,9 @@ async fn handle_goal_timeout_for_attempt_stopping_worker(
     // tracker takes over after the stop has had its teardown checkpoint taken
     // by the tracker, which owns the goal from there — parking it here too
     // would race that handler.
-    match stop_goal_worker_for_checkpoint_for_attempt(pool, card_id, stop_grace, expected_attempt).await {
+    match stop_goal_worker_for_checkpoint_for_attempt(pool, card_id, stop_grace, expected_attempt)
+        .await
+    {
         WorkerStop::HandedToTracker | WorkerStop::Settled => {
             tracing::info!(
                 target: "permagentd::brain",
@@ -29895,15 +29973,30 @@ async fn drain_reconcile_lost_worker(
         // Native terminal_reason/receipt are written only by the sealed journal
         // transaction below, never by a card-only display metadata update.
         checkpoint_uncommitted_worker_changes(
-            pool, card_id, Some(session_id), WORKER_LOST_ATTEMPT_END,
-        ).await;
+            pool,
+            card_id,
+            Some(session_id),
+            WORKER_LOST_ATTEMPT_END,
+        )
+        .await;
     } else {
-        Box::pin(checkpoint_lost_worker_attempt(pool, &card, Some(session_id))).await;
+        Box::pin(checkpoint_lost_worker_attempt(
+            pool,
+            &card,
+            Some(session_id),
+        ))
+        .await;
     }
     let expected = match seal_recovery_worker(
-        pool, card_id, Some(session_id), claim.as_deref(),
-        crate::goal_candidates::TerminalState::Lost, WORKER_LOST_ATTEMPT_END,
-    ).await {
+        pool,
+        card_id,
+        Some(session_id),
+        claim.as_deref(),
+        crate::goal_candidates::TerminalState::Lost,
+        WORKER_LOST_ATTEMPT_END,
+    )
+    .await
+    {
         Ok(expected) => expected,
         Err(error) => {
             tracing::warn!(%card_id, %error, "lost worker recovery was not sealed");
@@ -30114,9 +30207,14 @@ async fn settle_user_cancelled_attempt(
     )
     .await;
     let expected = seal_recovery_worker(
-        pool, card_id, session.as_deref(), claim.as_deref(),
-        crate::goal_candidates::TerminalState::Cancelled, CANCELLED_BY_USER_ATTEMPT_END,
-    ).await?;
+        pool,
+        card_id,
+        session.as_deref(),
+        claim.as_deref(),
+        crate::goal_candidates::TerminalState::Cancelled,
+        CANCELLED_BY_USER_ATTEMPT_END,
+    )
+    .await?;
     if claim.is_none() {
         if let Some(session) = session.as_deref() {
             record_last_attempt_end(pool, card_id, session, CANCELLED_BY_USER_ATTEMPT_END).await;
@@ -31089,8 +31187,9 @@ pub async fn run_end_salvage_sweep(
 
         // Lane S (S2/S3): a request for an escalated attempt cannot be served
         // any more; land the best existing tip instead, with the reason.
-        if state.as_deref() == Some("ready") && acceptance_escalation_pending(&card.metadata_json) {
-            if Box::pin(downgrade_escalation_to_best_tip(
+        if state.as_deref() == Some("ready")
+            && acceptance_escalation_pending(&card.metadata_json)
+            && Box::pin(downgrade_escalation_to_best_tip(
                 pool,
                 &card,
                 "the run is ending before the requested escalated attempt could be dispatched",
@@ -31098,10 +31197,9 @@ pub async fn run_end_salvage_sweep(
             ))
             .await
             .is_some()
-            {
-                landed += 1;
-                continue;
-            }
+        {
+            landed += 1;
+            continue;
         }
 
         let target_card = if state.as_deref() == Some("ready") {
@@ -31318,7 +31416,7 @@ fn landed_head_from_record(meta: &serde_json::Value) -> Option<String> {
     ]
     .into_iter()
     .flatten()
-    .filter(|record| landed(*record))
+    .filter(|record| landed(record))
     .find_map(|record| record.get("landed_head").and_then(|v| v.as_str()))
     .filter(|sha| !sha.trim().is_empty())
     .map(str::to_string)
@@ -32506,6 +32604,7 @@ async fn record_dropped_acceptance_criteria(
 /// A review approved the current attempt's tip: raise its standing (never
 /// lowers it). Best-effort; a card with no recorded tip for the attempt is
 /// left alone.
+#[allow(dead_code)]
 async fn raise_current_tip_standing(
     pool: &sqlx::Pool<sqlx::Sqlite>,
     card_id: &str,
@@ -36619,7 +36718,10 @@ mod b0_goal_tip_tests {
         assert_eq!(after.worker_plan.as_deref(), Some("plan"));
         assert!(!after.diff_errored);
 
-        git(root, &["commit", "--allow-empty", "-m", "another writer moved HEAD"]);
+        git(
+            root,
+            &["commit", "--allow-empty", "-m", "another writer moved HEAD"],
+        );
         let drifted = evidence_after_checkpoint(before, &commit).await;
         assert!(drifted.work_base_commit.is_none());
     }
@@ -36630,7 +36732,10 @@ mod b0_goal_tip_tests {
             let dir = seeded_repo();
             let root = dir.path();
             let dispatch = git(root, &["rev-parse", "HEAD"]);
-            git(root, &["commit", "--allow-empty", "-m", "intervening change"]);
+            git(
+                root,
+                &["commit", "--allow-empty", "-m", "intervening change"],
+            );
             let worker_base = git(root, &["rev-parse", "HEAD"]);
             let hooks = goal_engine::install_work_base_hooks(root).await.unwrap();
             let hooks_option = format!("core.hooksPath={}", hooks.display());
@@ -37865,7 +37970,10 @@ fn full_git_oid(value: &str) -> bool {
 
 fn native_exit_code_from_summary(summary: &str) -> Option<i64> {
     let tail = summary.split_once("exit ")?.1;
-    let digits = tail.chars().take_while(char::is_ascii_digit).collect::<String>();
+    let digits = tail
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect::<String>();
     (!digits.is_empty()).then(|| digits.parse().ok()).flatten()
 }
 
@@ -37889,12 +37997,18 @@ fn guard_native_check_command(worktree: &std::path::Path) -> Option<&'static str
         use std::io::Read;
         let file = std::fs::File::open(package_path).ok()?;
         let mut bytes = Vec::new();
-        file.take(MAX_MANIFEST_BYTES + 1).read_to_end(&mut bytes).ok()?;
+        file.take(MAX_MANIFEST_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .ok()?;
         if bytes.len() as u64 > MAX_MANIFEST_BYTES {
             return None;
         }
         let package: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-        if package.pointer("/scripts/test").and_then(|value| value.as_str()).is_some() {
+        if package
+            .pointer("/scripts/test")
+            .and_then(|value| value.as_str())
+            .is_some()
+        {
             return Some("npm --offline test --silent");
         }
     }
@@ -37903,7 +38017,10 @@ fn guard_native_check_command(worktree: &std::path::Path) -> Option<&'static str
     }
     if std::fs::read_dir(worktree).ok()?.flatten().any(|entry| {
         entry.file_name().to_string_lossy().starts_with("test_")
-            && entry.path().extension().is_some_and(|extension| extension == "py")
+            && entry
+                .path()
+                .extension()
+                .is_some_and(|extension| extension == "py")
     }) {
         return Some("python3 -m unittest discover -v");
     }
@@ -37997,20 +38114,30 @@ async fn run_native_completion_verify_at_head(
             started,
         );
     }
-    let scratch = match tempfile::Builder::new().prefix("permagent-guard-completion-").tempdir() {
+    let scratch = match tempfile::Builder::new()
+        .prefix("permagent-guard-completion-")
+        .tempdir()
+    {
         Ok(scratch) => scratch,
-        Err(error) => return refuse(receipt, format!("could not create disposable verification scratch: {error}"), started),
-    };
-    let before_head = match guard_git_in_worktree(worktree, &["rev-parse", "HEAD"], scratch.path()).await {
-        Ok(head) => head,
         Err(error) => {
             return refuse(
                 receipt,
-                format!("could not read the isolated worktree HEAD: {error}"),
+                format!("could not create disposable verification scratch: {error}"),
                 started,
             )
         }
     };
+    let before_head =
+        match guard_git_in_worktree(worktree, &["rev-parse", "HEAD"], scratch.path()).await {
+            Ok(head) => head,
+            Err(error) => {
+                return refuse(
+                    receipt,
+                    format!("could not read the isolated worktree HEAD: {error}"),
+                    started,
+                )
+            }
+        };
     receipt["observed_head_before"] = serde_json::json!(before_head);
     if before_head != expected_head {
         return refuse(
@@ -38052,14 +38179,30 @@ async fn run_native_completion_verify_at_head(
     {
         Ok(path) => match std::path::PathBuf::from(path).canonicalize() {
             Ok(path) => path,
-            Err(_) => return refuse(receipt, "could not resolve the source Git object directory".into(), started),
+            Err(_) => {
+                return refuse(
+                    receipt,
+                    "could not resolve the source Git object directory".into(),
+                    started,
+                )
+            }
         },
-        Err(_) => return refuse(receipt, "could not resolve the source Git object directory".into(), started),
+        Err(_) => {
+            return refuse(
+                receipt,
+                "could not resolve the source Git object directory".into(),
+                started,
+            )
+        }
     };
     let checkout = scratch.path().join("checkout");
     let template = scratch.path().join("empty-template");
     if let Err(error) = std::fs::create_dir(&template) {
-        return refuse(receipt, format!("could not prepare Git's empty safe template: {error}"), started);
+        return refuse(
+            receipt,
+            format!("could not prepare Git's empty safe template: {error}"),
+            started,
+        );
     }
     let safe_git_env = |cmd: &mut tokio::process::Command| {
         cmd.env_clear()
@@ -38072,7 +38215,8 @@ async fn run_native_completion_verify_at_head(
     };
     let clone_time = time_box.saturating_sub(started.elapsed());
     let mut clone = tokio::process::Command::new("/usr/bin/git");
-    clone.args(["clone", "--shared", "--no-checkout", "--template"])
+    clone
+        .args(["clone", "--shared", "--no-checkout", "--template"])
         .arg(&template)
         .arg(worktree)
         .arg(&checkout);
@@ -38080,43 +38224,115 @@ async fn run_native_completion_verify_at_head(
     clone.kill_on_drop(true);
     let cloned = match tokio::time::timeout(clone_time, clone.output()).await {
         Ok(Ok(output)) if output.status.success() => output,
-        Ok(Ok(_)) => return refuse(receipt, "could not create the disposable committed verification checkout".into(), started),
-        Ok(Err(error)) => return refuse(receipt, format!("could not create the disposable verification checkout: {error}"), started),
-        Err(_) => return refuse(receipt, "disposable verification checkout exceeded its time limit".into(), started),
+        Ok(Ok(_)) => {
+            return refuse(
+                receipt,
+                "could not create the disposable committed verification checkout".into(),
+                started,
+            )
+        }
+        Ok(Err(error)) => {
+            return refuse(
+                receipt,
+                format!("could not create the disposable verification checkout: {error}"),
+                started,
+            )
+        }
+        Err(_) => {
+            return refuse(
+                receipt,
+                "disposable verification checkout exceeded its time limit".into(),
+                started,
+            )
+        }
     };
     drop(cloned);
     let checkout_time = time_box.saturating_sub(started.elapsed());
     let mut checkout_cmd = tokio::process::Command::new("/usr/bin/git");
-    checkout_cmd.args(["-C"])
+    checkout_cmd
+        .args(["-C"])
         .arg(&checkout)
-        .args(["-c", "core.hooksPath=/dev/null", "-c", "core.autocrlf=false", "checkout", "--detach"])
+        .args([
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.autocrlf=false",
+            "checkout",
+            "--detach",
+        ])
         .arg(expected_head);
     safe_git_env(&mut checkout_cmd);
     checkout_cmd.kill_on_drop(true);
     match tokio::time::timeout(checkout_time, checkout_cmd.output()).await {
         Ok(Ok(output)) if output.status.success() => {}
-        Ok(Ok(_)) => return refuse(receipt, "could not check out the recorded commit in disposable scratch".into(), started),
-        Ok(Err(error)) => return refuse(receipt, format!("could not check out the recorded commit in disposable scratch: {error}"), started),
-        Err(_) => return refuse(receipt, "disposable verification checkout exceeded its time limit".into(), started),
+        Ok(Ok(_)) => {
+            return refuse(
+                receipt,
+                "could not check out the recorded commit in disposable scratch".into(),
+                started,
+            )
+        }
+        Ok(Err(error)) => {
+            return refuse(
+                receipt,
+                format!("could not check out the recorded commit in disposable scratch: {error}"),
+                started,
+            )
+        }
+        Err(_) => {
+            return refuse(
+                receipt,
+                "disposable verification checkout exceeded its time limit".into(),
+                started,
+            )
+        }
     }
-    let clone_head = match guard_git_in_worktree(&checkout, &["rev-parse", "HEAD"], scratch.path()).await {
-        Ok(head) => head,
-        Err(_) => return refuse(receipt, "could not verify disposable checkout HEAD".into(), started),
-    };
+    let clone_head =
+        match guard_git_in_worktree(&checkout, &["rev-parse", "HEAD"], scratch.path()).await {
+            Ok(head) => head,
+            Err(_) => {
+                return refuse(
+                    receipt,
+                    "could not verify disposable checkout HEAD".into(),
+                    started,
+                )
+            }
+        };
     if clone_head != expected_head {
-        return refuse(receipt, "disposable checkout did not resolve to the recorded commit".into(), started);
+        return refuse(
+            receipt,
+            "disposable checkout did not resolve to the recorded commit".into(),
+            started,
+        );
     }
-    let clone_status = match guard_git_in_worktree(&checkout, &["status", "--porcelain", "--untracked-files=all"], scratch.path()).await {
+    let clone_status = match guard_git_in_worktree(
+        &checkout,
+        &["status", "--porcelain", "--untracked-files=all"],
+        scratch.path(),
+    )
+    .await
+    {
         Ok(status) => status,
-        Err(_) => return refuse(receipt, "could not inspect disposable checkout before verification".into(), started),
+        Err(_) => {
+            return refuse(
+                receipt,
+                "could not inspect disposable checkout before verification".into(),
+                started,
+            )
+        }
     };
     if !clone_status.is_empty() {
-        return refuse(receipt, "disposable checkout was not clean before verification".into(), started);
+        return refuse(
+            receipt,
+            "disposable checkout was not clean before verification".into(),
+            started,
+        );
     }
     let Some(command) = guard_native_check_command(&checkout) else {
         return refuse(
             receipt,
-            "no supported server-selected offline test command is configured for this project".into(),
+            "no supported server-selected offline test command is configured for this project"
+                .into(),
             started,
         );
     };
@@ -38127,7 +38343,11 @@ async fn run_native_completion_verify_at_head(
     // project probing and the Guard-only constructor confines every child.
     let verify_time = time_box.saturating_sub(started.elapsed());
     if verify_time.is_zero() {
-        return refuse(receipt, "disposable checkout consumed the verification time budget".into(), started);
+        return refuse(
+            receipt,
+            "disposable checkout consumed the verification time budget".into(),
+            started,
+        );
     }
     let params = VerifyParams {
         command: Some(command.to_string()),
@@ -38141,8 +38361,11 @@ async fn run_native_completion_verify_at_head(
     };
     let run = tokio::time::timeout(
         verify_time,
-        VerifyTool::for_guard_completion(source_common.join("objects"))
-            .verify_with_cwd(params, Some(&checkout), None),
+        VerifyTool::for_guard_completion(source_common.join("objects")).verify_with_cwd(
+            params,
+            Some(&checkout),
+            None,
+        ),
     )
     .await;
     let result = match run {
@@ -38160,16 +38383,16 @@ async fn run_native_completion_verify_at_head(
     };
     let record =
         crate::agents::platform_extensions::developer::verify::verification_record(&result);
-    let observation = result
-        .structured_content
+    let observation = result.structured_content.as_ref().and_then(|value| {
+        serde_json::from_value::<
+            crate::agents::platform_extensions::developer::verify::VerificationObservation,
+        >(value.clone())
+        .ok()
+    });
+    if let Some(verdict) = observation
         .as_ref()
-        .and_then(|value| {
-            serde_json::from_value::<
-                crate::agents::platform_extensions::developer::verify::VerificationObservation,
-            >(value.clone())
-            .ok()
-        });
-    if let Some(verdict) = observation.as_ref().and_then(|value| value.verdict.as_deref()) {
+        .and_then(|value| value.verdict.as_deref())
+    {
         receipt["verification_verdict"] = serde_json::json!(verdict);
     }
     receipt["verification_error"] = serde_json::json!(result.is_error == Some(true));
@@ -38198,7 +38421,10 @@ async fn run_native_completion_verify_at_head(
         });
     let first_line = rendered_header.map(|line| {
         let mut line = line.to_string();
-        for path in [Some(scratch.path()), home.as_deref()].into_iter().flatten() {
+        for path in [Some(scratch.path()), home.as_deref()]
+            .into_iter()
+            .flatten()
+        {
             if let Some(path) = path.to_str() {
                 line = line.replace(path, "<private-path>");
             }
@@ -38248,16 +38474,17 @@ async fn run_native_completion_verify_at_head(
                 .collect(),
         );
     }
-    let after_head = match guard_git_in_worktree(&checkout, &["rev-parse", "HEAD"], scratch.path()).await {
-        Ok(head) => head,
-        Err(error) => {
-            return refuse(
-                receipt,
-                format!("could not re-read the isolated worktree HEAD: {error}"),
-                started,
-            )
-        }
-    };
+    let after_head =
+        match guard_git_in_worktree(&checkout, &["rev-parse", "HEAD"], scratch.path()).await {
+            Ok(head) => head,
+            Err(error) => {
+                return refuse(
+                    receipt,
+                    format!("could not re-read the isolated worktree HEAD: {error}"),
+                    started,
+                )
+            }
+        };
     receipt["observed_head_after"] = serde_json::json!(after_head);
     let after_status = match guard_git_in_worktree(
         &checkout,
@@ -38490,7 +38717,10 @@ async fn native_verify_committed_completion(
     if std::path::Path::new(&resolved.1).canonicalize().ok()? != worktree {
         return None;
     }
-    let git_scratch = tempfile::Builder::new().prefix("permagent-guard-git-").tempdir().ok()?;
+    let git_scratch = tempfile::Builder::new()
+        .prefix("permagent-guard-git-")
+        .tempdir()
+        .ok()?;
     // This must be the project's actual Git worktree, not a sibling checkout
     // supplied through goal metadata.
     let root_common = guard_git_in_worktree(
@@ -38551,8 +38781,16 @@ async fn native_verify_committed_completion(
                 == Some(expected_head.as_str())
             && prior.get("worktree_path").and_then(|v| v.as_str()) == Some(worktree.to_str()?)
             && (!prior_pass
-                || (prior.get("exercising_check_count").and_then(|v| v.as_u64()).unwrap_or(0) > 0
-                    && prior.get("changed_check_count").and_then(|v| v.as_u64()).unwrap_or(1) == 0));
+                || (prior
+                    .get("exercising_check_count")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0)
+                    > 0
+                    && prior
+                        .get("changed_check_count")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(1)
+                        == 0));
         if reusable {
             let reason = prior
                 .get("reason")
@@ -38650,10 +38888,7 @@ async fn persist_native_completion_receipt(
     let card_type: String = row.get("card_type");
     let column_id: String = row.get("column_id");
     let original_json: String = row.get("metadata_json");
-    if card_type != "goal"
-        || column_id != card.column_id
-        || column_id != attempt.column_id
-    {
+    if card_type != "goal" || column_id != card.column_id || column_id != attempt.column_id {
         return Ok(false);
     }
     let active_attempt: i64 = sqlx::query_scalar(
@@ -38679,7 +38914,9 @@ async fn persist_native_completion_receipt(
         != Some(attempt.worker_session_id.as_str())
         || current.get("dispatch_claim_id").and_then(|v| v.as_str())
             != Some(attempt.claim_id.as_str())
-        || current.pointer("/dispatch_evidence/head_commit").and_then(|v| v.as_str())
+        || current
+            .pointer("/dispatch_evidence/head_commit")
+            .and_then(|v| v.as_str())
             != Some(expected_head)
     {
         return Ok(false);
@@ -38704,8 +38941,8 @@ async fn persist_native_completion_receipt(
         }
     }
     metadata.insert("native_completion_verification".into(), receipt);
-    let updated_json = serde_json::to_string(&serde_json::Value::Object(metadata))
-        .map_err(|e| e.to_string())?;
+    let updated_json =
+        serde_json::to_string(&serde_json::Value::Object(metadata)).map_err(|e| e.to_string())?;
     let result = sqlx::query(
         "UPDATE cards SET metadata_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND card_type = 'goal' AND column_id = ? AND metadata_json = ? AND archived_at IS NULL",
     )
@@ -39381,7 +39618,7 @@ async fn maybe_salvage_committed_work_for_attempt(
             return Box::pin(salvage_environment_blocked(
                 pool,
                 SalvageReviewInput {
-                expected_attempt,
+                    expected_attempt,
                     card,
                     ahead: ahead.into(),
                     verify_note: &could_not_run,
@@ -40032,7 +40269,7 @@ async fn salvage_environment_blocked(
     Box::pin(hand_salvaged_work_to_review_unverified(
         pool,
         SalvageReviewInput {
-                expected_attempt: None,
+            expected_attempt: None,
             card,
             verify_note: &note,
             ..input
@@ -41337,10 +41574,13 @@ fn reviewer_model_config_with_cache_policy(
     {
         return config;
     }
-    config.request_params.get_or_insert_with(Default::default).insert(
-        crate::providers::formats::anthropic::REVIEWER_SYSTEM_CACHE_ONLY_PARAM.to_string(),
-        serde_json::json!(true),
-    );
+    config
+        .request_params
+        .get_or_insert_with(Default::default)
+        .insert(
+            crate::providers::formats::anthropic::REVIEWER_SYSTEM_CACHE_ONLY_PARAM.to_string(),
+            serde_json::json!(true),
+        );
     config
 }
 
@@ -41793,23 +42033,28 @@ async fn call_reviewer_provider_with_timeout_retry_and_system(
     native_policy: Option<&NativeReviewerPolicy>,
     retry_on_timeout: bool,
 ) -> ReviewCycleOutcome {
-    run_reviewer_call_cycle(call_timeout, budget, retry_on_timeout, move |attempt_timeout| {
-        let session = session.clone();
-        let system_prompt = system_prompt.clone();
-        async move {
-            call_reviewer_provider_checked(
-                session_id,
-                provider_id,
-                model_id,
-                session,
-                prompt,
-                attempt_timeout,
-                &system_prompt,
-                native_policy,
-            )
-            .await
-        }
-    })
+    run_reviewer_call_cycle(
+        call_timeout,
+        budget,
+        retry_on_timeout,
+        move |attempt_timeout| {
+            let session = session.clone();
+            let system_prompt = system_prompt.clone();
+            async move {
+                call_reviewer_provider_checked(
+                    session_id,
+                    provider_id,
+                    model_id,
+                    session,
+                    prompt,
+                    attempt_timeout,
+                    &system_prompt,
+                    native_policy,
+                )
+                .await
+            }
+        },
+    )
     .await
 }
 
@@ -43325,7 +43570,7 @@ fn credited_verification_after_last_edit(
 
 /// `credited_verification_after_last_edit` plus (Lane V1) the pass's
 /// verification record.
-#[allow(clippy::type_complexity)]
+#[allow(dead_code, clippy::type_complexity)]
 fn credited_verification_observation_after_last_edit(
     messages: &[crate::conversation::message::MessageContent],
     current_tree_hash: Option<&str>,
@@ -43782,7 +44027,9 @@ fn review_prompt_with_requested_context(base_prompt: &str, requested_context: &[
         base_prompt.to_string()
     } else {
         crate::cost_router::review_gate::with_review_data_section(
-            base_prompt, "REPOSITORY_CONTEXT", &requested_context.join("\n\n"),
+            base_prompt,
+            "REPOSITORY_CONTEXT",
+            &requested_context.join("\n\n"),
         )
     }
 }
@@ -43790,9 +44037,18 @@ fn review_prompt_with_requested_context(base_prompt: &str, requested_context: &[
 #[test]
 fn native_context_continuation_retains_harness_evidence_and_rung_addendum() {
     use crate::cost_router::review_gate::with_review_data_section;
-    let base = with_review_data_section("original task and pinned diff", "HOST_CHECKED_FINDINGS", "refuted finding");
-    let base = with_review_data_section(&base, "REQUESTED_EVIDENCE", "CHECK 1 PASS; not sufficient alone");
-    let base = with_review_data_section(&base, "WEAK_EVIDENCE", "changed behavior remains untested");
+    let base = with_review_data_section(
+        "original task and pinned diff",
+        "HOST_CHECKED_FINDINGS",
+        "refuted finding",
+    );
+    let base = with_review_data_section(
+        &base,
+        "REQUESTED_EVIDENCE",
+        "CHECK 1 PASS; not sufficient alone",
+    );
+    let base =
+        with_review_data_section(&base, "WEAK_EVIDENCE", "changed behavior remains untested");
     assert_eq!(review_prompt_with_requested_context(&base, &[]), base);
     let next = review_prompt_with_requested_context(&base, &["pinned source definition".into()]);
     assert!(next.starts_with(&base));
@@ -43821,22 +44077,37 @@ async fn complete_review_after_context_requests(
     native_policy: &NativeReviewerPolicy,
 ) -> Result<(String, u32, String), ReviewCycleOutcome> {
     let system_prompt = format!(
-        "{}\n\n{}", crate::cost_router::REVIEW_SYSTEM_PROMPT,
+        "{}\n\n{}",
+        crate::cost_router::REVIEW_SYSTEM_PROMPT,
         super::review_context::CONTEXT_REQUEST_SYSTEM_ADDENDUM,
     );
     complete_review_context_protocol(
-        first_message.as_concat_text(), first_attempts, worktree, reviewed_head, base_prompt,
+        first_message.as_concat_text(),
+        first_attempts,
+        worktree,
+        reviewed_head,
+        base_prompt,
         |prompt| {
             let session = session.clone();
             let system_prompt = system_prompt.clone();
             async move {
                 call_reviewer_provider_with_timeout_retry_and_system(
-                    session_id, provider_id, model_id, session, &prompt,
-                    call_timeout, budget, system_prompt, Some(native_policy), retry_on_timeout,
-                ).await
+                    session_id,
+                    provider_id,
+                    model_id,
+                    session,
+                    &prompt,
+                    call_timeout,
+                    budget,
+                    system_prompt,
+                    Some(native_policy),
+                    retry_on_timeout,
+                )
+                .await
             }
         },
-    ).await
+    )
+    .await
 }
 
 /// Preserve provider outcomes across the bounded repository-context protocol;
@@ -43856,7 +44127,9 @@ where
     let continuation_failure = std::sync::Mutex::new(None);
     let completed_attempts = std::sync::atomic::AtomicU32::new(first_attempts);
     let result = super::review_context::run_context_request_protocol(
-        first_response, worktree, reviewed_head,
+        first_response,
+        worktree,
+        reviewed_head,
         |items| review_prompt_with_requested_context(base_prompt, items),
         |prompt| {
             let future = call(prompt);
@@ -43865,12 +44138,15 @@ where
             async move {
                 match future.await {
                     ReviewCycleOutcome::Responded { message, attempts } => {
-                        completed_attempts.fetch_add(attempts, std::sync::atomic::Ordering::Relaxed);
+                        completed_attempts
+                            .fetch_add(attempts, std::sync::atomic::Ordering::Relaxed);
                         Ok((message.as_concat_text(), attempts))
                     }
                     mut failure => {
                         if let ReviewCycleOutcome::Errored { attempts, .. } = &mut failure {
-                            *attempts = attempts.saturating_add(completed_attempts.load(std::sync::atomic::Ordering::Relaxed));
+                            *attempts = attempts.saturating_add(
+                                completed_attempts.load(std::sync::atomic::Ordering::Relaxed),
+                            );
                         }
                         *continuation_failure.lock().unwrap() = Some(failure);
                         Err("review context continuation did not return a verdict".into())
@@ -43878,11 +44154,17 @@ where
                 }
             }
         },
-    ).await;
+    )
+    .await;
     match result {
-        Ok((response, extra_attempts, prompt)) =>
-            Ok((response, first_attempts.saturating_add(extra_attempts), prompt)),
-        Err(reason) => Err(continuation_failure.into_inner().unwrap()
+        Ok((response, extra_attempts, prompt)) => Ok((
+            response,
+            first_attempts.saturating_add(extra_attempts),
+            prompt,
+        )),
+        Err(reason) => Err(continuation_failure
+            .into_inner()
+            .unwrap()
             .unwrap_or(ReviewCycleOutcome::Other(reason))),
     }
 }
@@ -43996,6 +44278,7 @@ const SALVAGE_REVIEW_INCONCLUSIVE_LEAD: &str = "[salvage_review_inconclusive]";
 
 /// AS5 (pure): a salvage review's outcome, its refusal marked inconclusive
 /// when no supported objection stands against the work.
+#[allow(dead_code)]
 fn salvage_review_outcome(run: GoalReviewRun) -> ReviewerGateOutcome {
     let inconclusive = matches!(run.outcome, ReviewerGateOutcome::Refused { .. })
         && run.findings.is_empty()
@@ -44098,9 +44381,7 @@ fn owner_review_outcome(run: &GoalReviewRun) -> &'static str {
         }
         // The ladder's wording when no reviewer answered at all (an errored
         // or unservable rung whose escalation could not run either).
-        ReviewerGateOutcome::Refused { reason }
-            if reason.contains(OWNER_REVIEW_NOT_OBTAINED) =>
-        {
+        ReviewerGateOutcome::Refused { reason } if reason.contains(OWNER_REVIEW_NOT_OBTAINED) => {
             "unreachable"
         }
         ReviewerGateOutcome::Refused { .. } => "uncertain",
@@ -44301,7 +44582,7 @@ async fn review_goal_diff_with_cross_family_reviewer_inner<'a>(
     pool: &'a sqlx::Pool<sqlx::Sqlite>,
     card: &'a cards::Card,
     context_dir: &'a std::path::Path,
-    diff: String,
+    _diff: String,
     kind: &'a GoalReviewKind<'a>,
     calling_session_id: Option<&'a str>,
     target: GoalReviewTarget<'a>,
@@ -44427,10 +44708,13 @@ async fn review_goal_diff_with_cross_family_reviewer_inner<'a>(
         drop_unrunnable_review_criteria(card, criteria, &diff_for_prompt)
     };
     let task_spec = match kind {
-        GoalReviewKind::NoChange { .. } =>
-            no_change_review_task_spec(&card.title, &criteria, &review_metadata),
+        GoalReviewKind::NoChange { .. } => {
+            no_change_review_task_spec(&card.title, &criteria, &review_metadata)
+        }
         _ => goal_review_task_spec(
-            &card.title, &criteria, &review_metadata,
+            &card.title,
+            &criteria,
+            &review_metadata,
             matches!(kind, GoalReviewKind::Salvage { .. }),
             target.behavior_evidence_rule,
         ),
@@ -44628,7 +44912,7 @@ async fn review_goal_diff_with_cross_family_reviewer_inner<'a>(
     // Lane R62e (A61 miss 1): give the reviewer the callee definitions and
     // E7 call sites the diff alone does not show (gathered above, before the
     // reviewer assignment that also reads them).
-    let mut prompt = build_goal_review_prompt(
+    let prompt = build_goal_review_prompt(
         &task_spec,
         &diff_for_prompt,
         &verify_output_lead,
@@ -45198,7 +45482,7 @@ fn partial_review_diff(diff: &str, window: usize) -> PartialReviewDiff {
             left_out.push((path.clone(), *size));
         }
     }
-    left_out.sort_by(|a, b| b.1.cmp(&a.1));
+    left_out.sort_by_key(|a| std::cmp::Reverse(a.1));
     let mut diff = shown.join("\n");
     if !trailer.is_empty() {
         diff.push_str("\n\n");
@@ -45326,7 +45610,10 @@ fn interrupted_review_run(reviewer: &str, elapsed_secs: u64) -> GoalReviewRun {
 
 /// Everything one reviewer call needs besides which reviewer (O1/O2).
 fn goal_worker_model_from_session(session: &Session) -> Option<(String, String)> {
-    Some((session.provider_name.as_ref()?.clone(), session.model_config.as_ref()?.model_name.clone()))
+    Some((
+        session.provider_name.as_ref()?.clone(),
+        session.model_config.as_ref()?.model_name.clone(),
+    ))
 }
 
 struct ReviewCallContext<'a> {
@@ -45895,32 +46182,61 @@ async fn obtain_reviewer_round_inner(
         ReviewCycleOutcome::Responded { message, attempts } => {
             if let Some(policy) = ctx.native_policy {
                 match complete_review_after_context_requests(
-                    message, attempts, ctx.calling_session_id, provider, model,
-                    ctx.session.clone(), ctx.context_dir, ctx.reviewed_head,
-                    &prompt, retry_on_timeout, ctx.call_timeout, ctx.budget, policy,
-                ).await {
+                    message,
+                    attempts,
+                    ctx.calling_session_id,
+                    provider,
+                    model,
+                    ctx.session.clone(),
+                    ctx.context_dir,
+                    ctx.reviewed_head,
+                    &prompt,
+                    retry_on_timeout,
+                    ctx.call_timeout,
+                    ctx.budget,
+                    policy,
+                )
+                .await
+                {
                     Ok((text, attempts, context_prompt)) => {
                         prompt = context_prompt;
                         (text, attempts)
-                    },
-                    Err(ReviewCycleOutcome::Errored { reason, elapsed_secs, attempts }) => {
+                    }
+                    Err(ReviewCycleOutcome::Errored {
+                        reason,
+                        elapsed_secs,
+                        attempts,
+                    }) => {
                         return ReviewerCallResult::Round(attempt(
-                            ReviewRound::Errored { reason, elapsed_secs }, attempts, None,
+                            ReviewRound::Errored {
+                                reason,
+                                elapsed_secs,
+                            },
+                            attempts,
+                            None,
                         ));
                     }
                     Err(ReviewCycleOutcome::BudgetExhausted { remaining_secs }) => {
                         return ReviewerCallResult::Round(attempt(
-                            review_budget_exhausted_round(remaining_secs), attempts, None,
+                            review_budget_exhausted_round(remaining_secs),
+                            attempts,
+                            None,
                         ));
                     }
-                    Err(ReviewCycleOutcome::Unavailable(reason)) => return ReviewerCallResult::Unavailable(reason),
-                    Err(ReviewCycleOutcome::Other(reason)) => return ReviewerCallResult::Other(reason),
-                    Err(ReviewCycleOutcome::Responded { .. }) => unreachable!("context error cannot be a response"),
+                    Err(ReviewCycleOutcome::Unavailable(reason)) => {
+                        return ReviewerCallResult::Unavailable(reason)
+                    }
+                    Err(ReviewCycleOutcome::Other(reason)) => {
+                        return ReviewerCallResult::Other(reason)
+                    }
+                    Err(ReviewCycleOutcome::Responded { .. }) => {
+                        unreachable!("context error cannot be a response")
+                    }
                 }
             } else {
                 (message.as_concat_text(), attempts)
             }
-        },
+        }
         ReviewCycleOutcome::Errored {
             reason,
             elapsed_secs,
@@ -47389,6 +47705,7 @@ pub(crate) const REVIEW_NOT_COMPLETED_OUTCOME: &str = "review_not_completed";
 /// other concrete finding, the reviewer did not complete the required table:
 /// that is [`ReviewRound::CallSiteTableIncomplete`], read as UNCERTAIN, so the
 /// one objective escalation applies. An explicit MISSED stays REQUEST_CHANGES.
+#[allow(dead_code)]
 fn review_round_from_response(
     response_text: &str,
     changed_lines: usize,
@@ -48595,9 +48912,10 @@ pub(crate) async fn assign_delegate_reviewer(
     };
     let mut measured: Option<(String, std::path::PathBuf, ReviewDiffSource)> = None;
     if let (Some(pool), Some((card, is_worker))) = (pool, goal.as_ref()) {
-        measured = goal_trunk_relative_diff_pinned(pool, card, &session.working_dir, *is_worker, None)
-            .await
-            .unwrap_or_default();
+        measured =
+            goal_trunk_relative_diff_pinned(pool, card, &session.working_dir, *is_worker, None)
+                .await
+                .unwrap_or_default();
     }
     if measured.is_none() {
         if let Some(diff) = git_in_worktree(&session.working_dir, &["diff", "HEAD"])
@@ -48750,6 +49068,7 @@ fn recorded_goal_head(meta: &serde_json::Value) -> Option<String> {
 /// `dispatch_evidence.head_commit` written earlier, which named the baseline
 /// while the branch held a checkpointed fix. A landed goal still reads its
 /// `landing.landed_head`.
+#[allow(dead_code)]
 async fn goal_trunk_relative_diff(
     pool: &sqlx::Pool<sqlx::Sqlite>,
     card: &cards::Card,
@@ -48958,6 +49277,7 @@ async fn goal_trunk_relative_diff_pinned(
 /// Where a goal's trunk-relative diff is read (see [`goal_trunk_relative_diff`]).
 struct GoalDiffContext {
     /// The goal's worktree, when it still exists on disk.
+    #[allow(dead_code)]
     worktree: Option<std::path::PathBuf>,
     /// The directory git runs in: the worktree, else the trunk root, else
     /// the caller's session directory.
@@ -49083,6 +49403,7 @@ async fn measure_goal_diff_at(
 /// although the branch is commits ahead of trunk: an inconsistency the host
 /// resolves by measuring from the fork point, not one that costs an attempt.
 /// `None` when trunk is unknown, there is no merge base, or the range is empty.
+#[allow(dead_code)]
 async fn measure_goal_diff_from_fork_point(
     git_dir: &std::path::Path,
     head: &str,
@@ -49388,9 +49709,9 @@ async fn native_review_diff(
         }
         let summary = if added.is_none() || deleted.is_none() {
             match sizes.get(path.as_str()) {
-                Some(bytes) => format!(
-                    "# lockfile {path} (not shown): binary lockfile changed, {bytes} bytes"
-                ),
+                Some(bytes) => {
+                    format!("# lockfile {path} (not shown): binary lockfile changed, {bytes} bytes")
+                }
                 None => format!("# lockfile {path} (not shown): binary lockfile removed"),
             }
         } else {
@@ -49449,19 +49770,14 @@ fn lockfile_change_summary(path: &str, diff: &str) -> String {
     let mut integrity = 0usize;
     let mut hosts = std::collections::BTreeSet::new();
     for line in diff.lines() {
-        let (sign, body) = if let Some(body) = line
-            .strip_prefix('+')
-            .filter(|_| !line.starts_with("+++"))
-        {
-            ('+', body)
-        } else if let Some(body) = line
-            .strip_prefix('-')
-            .filter(|_| !line.starts_with("---"))
-        {
-            ('-', body)
-        } else {
-            continue;
-        };
+        let (sign, body) =
+            if let Some(body) = line.strip_prefix('+').filter(|_| !line.starts_with("+++")) {
+                ('+', body)
+            } else if let Some(body) = line.strip_prefix('-').filter(|_| !line.starts_with("---")) {
+                ('-', body)
+            } else {
+                continue;
+            };
         if sign == '+' {
             added += 1;
         } else {
@@ -49520,7 +49836,7 @@ pub fn diff_size_by_file(diff: &str) -> Vec<(String, usize)> {
             .to_string();
         sizes.push((path, block.chars().count()));
     }
-    sizes.sort_by(|a, b| b.1.cmp(&a.1));
+    sizes.sort_by_key(|a| std::cmp::Reverse(a.1));
     sizes
 }
 
@@ -50043,7 +50359,7 @@ fn parse_name_status(raw: &str) -> Vec<(String, String)> {
         .filter_map(|line| {
             let mut fields = line.split('\t');
             let status = fields.next()?.trim();
-            let path = fields.last()?.trim();
+            let path = fields.next_back()?.trim();
             (!status.is_empty() && !path.is_empty())
                 .then(|| (status.chars().take(1).collect::<String>(), path.to_string()))
         })
@@ -54297,23 +54613,50 @@ mod tests {
 
     #[test]
     fn native_exit_code_from_summary_reads_only_the_trusted_exit_marker() {
-        assert_eq!(native_exit_code_from_summary("check failed (exit 7)"), Some(7));
+        assert_eq!(
+            native_exit_code_from_summary("check failed (exit 7)"),
+            Some(7)
+        );
         assert_eq!(native_exit_code_from_summary("exit 0"), Some(0));
-        assert_eq!(native_exit_code_from_summary("test exit was unavailable"), None);
+        assert_eq!(
+            native_exit_code_from_summary("test exit was unavailable"),
+            None
+        );
         assert_eq!(native_exit_code_from_summary("exit -1"), None);
     }
 
     #[test]
     fn guard_native_test_command_selection_uses_only_fixed_offline_templates() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("Cargo.toml"), "[package]\nname='fixture'\nversion='0.1.0'\n").unwrap();
-        assert_eq!(guard_native_check_command(dir.path()), Some("cargo test --locked --offline"));
+        std::fs::write(
+            dir.path().join("Cargo.toml"),
+            "[package]\nname='fixture'\nversion='0.1.0'\n",
+        )
+        .unwrap();
+        assert_eq!(
+            guard_native_check_command(dir.path()),
+            Some("cargo test --locked --offline")
+        );
         std::fs::remove_file(dir.path().join("Cargo.toml")).unwrap();
-        std::fs::write(dir.path().join("package.json"), r#"{"scripts":{"test":"npm install"}}"#).unwrap();
-        assert_eq!(guard_native_check_command(dir.path()), Some("npm --offline test --silent"));
+        std::fs::write(
+            dir.path().join("package.json"),
+            r#"{"scripts":{"test":"npm install"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            guard_native_check_command(dir.path()),
+            Some("npm --offline test --silent")
+        );
         std::fs::remove_file(dir.path().join("package.json")).unwrap();
-        std::fs::write(dir.path().join("test_local.py"), "def test_fixture(): pass\n").unwrap();
-        assert_eq!(guard_native_check_command(dir.path()), Some("python3 -m unittest discover -v"));
+        std::fs::write(
+            dir.path().join("test_local.py"),
+            "def test_fixture(): pass\n",
+        )
+        .unwrap();
+        assert_eq!(
+            guard_native_check_command(dir.path()),
+            Some("python3 -m unittest discover -v")
+        );
         std::fs::remove_file(dir.path().join("test_local.py")).unwrap();
         assert_eq!(guard_native_check_command(dir.path()), None);
     }
@@ -54342,15 +54685,18 @@ mod tests {
         };
         let result = |vacuous_reason: Option<&str>| {
             let mut result = CallToolResult::success(vec![Content::text("PASS")]);
-            result.structured_content = Some(serde_json::to_value(VerificationObservation {
-                kind: VERIFICATION_OBSERVATION_KIND.into(),
-                command: Some("python3 -m unittest discover -v".into()),
-                verdict: Some("pass".into()),
-                evidence: Some("Ran 1 test".into()),
-                vacuous_reason: vacuous_reason.map(str::to_string),
-                record: None,
-                tree_hash_at_pass: None,
-            }).unwrap());
+            result.structured_content = Some(
+                serde_json::to_value(VerificationObservation {
+                    kind: VERIFICATION_OBSERVATION_KIND.into(),
+                    command: Some("python3 -m unittest discover -v".into()),
+                    verdict: Some("pass".into()),
+                    evidence: Some("Ran 1 test".into()),
+                    vacuous_reason: vacuous_reason.map(str::to_string),
+                    record: None,
+                    tree_hash_at_pass: None,
+                })
+                .unwrap(),
+            );
             result
         };
         let record = |class, definition_changed: Option<&str>| VerificationRecord {
@@ -55180,7 +55526,10 @@ mod tests {
         for (title, tags) in [
             ("older plain goal", vec![]),
             ("newer plain goal", vec![]),
-            ("Security fix: bland title", vec![crate::security_autopatch::GOAL_TAG.to_string()]),
+            (
+                "Security fix: bland title",
+                vec![crate::security_autopatch::GOAL_TAG.to_string()],
+            ),
         ] {
             let card = crate::goal_transition::insert_roadmap_goal(
                 &pool,
@@ -55250,12 +55599,22 @@ mod tests {
             sqlx::query("UPDATE cards SET metadata_json=json_set(metadata_json,'$.goal_state','in_progress') WHERE id=?")
                 .bind(&ids[*want]).execute(&pool).await.unwrap();
             assert!(
-                eligible_ready_goals(&pool, project).await.unwrap().is_empty()
-                    || eligible_ready_goals(&pool, project).await.unwrap().iter().all(|c| !ids.contains(&c.id) || c.id == ids[*want]),
+                eligible_ready_goals(&pool, project)
+                    .await
+                    .unwrap()
+                    .is_empty()
+                    || eligible_ready_goals(&pool, project)
+                        .await
+                        .unwrap()
+                        .iter()
+                        .all(|c| !ids.contains(&c.id) || c.id == ids[*want]),
                 "no second worker while one runs"
             );
             sqlx::query("UPDATE cards SET archived_at=datetime('now') WHERE id=?")
-                .bind(&ids[*want]).execute(&pool).await.unwrap();
+                .bind(&ids[*want])
+                .execute(&pool)
+                .await
+                .unwrap();
         }
     }
 
@@ -58977,7 +59336,10 @@ mod tests {
         let pool = test_pool().await;
         let card = setup_goal_in_state(&pool, "in_progress", 1).await;
         persist_card_meta(&pool, &card.id, |meta| {
-            meta.insert("worker_session_id".into(), serde_json::json!("native-verify-session"));
+            meta.insert(
+                "worker_session_id".into(),
+                serde_json::json!("native-verify-session"),
+            );
         })
         .await
         .unwrap();
@@ -58997,9 +59359,15 @@ mod tests {
             "outcome": "pass",
             "attempt_id": attempt.attempt_id.clone(),
         });
-        assert!(persist_native_completion_receipt(&pool, &current, &attempt, &head, receipt.clone())
-            .await
-            .unwrap());
+        assert!(persist_native_completion_receipt(
+            &pool,
+            &current,
+            &attempt,
+            &head,
+            receipt.clone()
+        )
+        .await
+        .unwrap());
 
         assert!(persist_native_completion_receipt(
             &pool,
@@ -59031,25 +59399,48 @@ mod tests {
 
         let mut stale_claim = attempt.clone();
         stale_claim.claim_id = "different-claim".into();
-        assert!(!persist_native_completion_receipt(&pool, &current, &stale_claim, &head, receipt.clone())
-            .await
-            .unwrap());
+        assert!(!persist_native_completion_receipt(
+            &pool,
+            &current,
+            &stale_claim,
+            &head,
+            receipt.clone()
+        )
+        .await
+        .unwrap());
         let mut stale_attempt = attempt.clone();
         stale_attempt.attempt_id = "different-attempt".into();
-        assert!(!persist_native_completion_receipt(&pool, &current, &stale_attempt, &head, receipt.clone())
-            .await
-            .unwrap());
-        assert!(!persist_native_completion_receipt(&pool, &current, &attempt, &"b".repeat(40), receipt.clone())
-            .await
-            .unwrap());
+        assert!(!persist_native_completion_receipt(
+            &pool,
+            &current,
+            &stale_attempt,
+            &head,
+            receipt.clone()
+        )
+        .await
+        .unwrap());
+        assert!(!persist_native_completion_receipt(
+            &pool,
+            &current,
+            &attempt,
+            &"b".repeat(40),
+            receipt.clone()
+        )
+        .await
+        .unwrap());
         let mut stale_column = attempt.clone();
         stale_column.column_id = "different-column".into();
-        assert!(!persist_native_completion_receipt(&pool, &current, &stale_column, &head, receipt)
-            .await
-            .unwrap());
+        assert!(
+            !persist_native_completion_receipt(&pool, &current, &stale_column, &head, receipt)
+                .await
+                .unwrap()
+        );
 
         let saved = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
-        assert_eq!(saved.metadata_json["native_completion_verification"]["attempt_id"], attempt.attempt_id);
+        assert_eq!(
+            saved.metadata_json["native_completion_verification"]["attempt_id"],
+            attempt.attempt_id
+        );
     }
 
     /// The column state and `last_error` of a goal.
@@ -59081,11 +59472,9 @@ mod tests {
             let card = setup_goal_in_state(&pool, "in_progress", 1).await;
             stamp_successful_verify(&pool, &card.id).await;
             let expected = g1_tracked_attempt(&pool, &card.id, &card.project_id, authority).await;
-            assert!(
-                !crate::goal_candidates::has_native_binding(&pool, &card.id)
-                    .await
-                    .unwrap()
-            );
+            assert!(!crate::goal_candidates::has_native_binding(&pool, &card.id)
+                .await
+                .unwrap());
 
             handle_goal_completion_for_attempt(
                 &pool,
@@ -59121,11 +59510,9 @@ mod tests {
             let card = setup_goal_in_state(&pool, "in_progress", 1).await;
             stamp_successful_verify(&pool, &card.id).await;
             let expected = g1_tracked_attempt(&pool, &card.id, &card.project_id, "native").await;
-            assert!(
-                crate::goal_candidates::has_native_binding(&pool, &card.id)
-                    .await
-                    .unwrap()
-            );
+            assert!(crate::goal_candidates::has_native_binding(&pool, &card.id)
+                .await
+                .unwrap());
 
             if timeout {
                 handle_goal_timeout_for_attempt(
@@ -61539,7 +61926,10 @@ mod tests {
             .await
             .unwrap();
         persist_card_meta(&pool, &card.id, |m| {
-            m.insert("worker_session_id".to_string(), serde_json::json!(session_id));
+            m.insert(
+                "worker_session_id".to_string(),
+                serde_json::json!(session_id),
+            );
         })
         .await
         .unwrap();
@@ -61626,7 +62016,10 @@ mod tests {
             stub: crate::native_owner_review::OwnerReviewStub,
         ) -> crate::native_owner_review::OwnerReviewJob {
             crate::native_owner_review::OWNER_REVIEW_STUB
-                .scope(stub, crate::native_owner_review::run_job(&self.pool, &job.job_id))
+                .scope(
+                    stub,
+                    crate::native_owner_review::run_job(&self.pool, &job.job_id),
+                )
                 .await
                 .unwrap();
             crate::native_owner_review::load_job(&self.pool, &job.job_id)
@@ -61716,7 +62109,11 @@ mod tests {
         let stub = owner_review_stub(&f.pool, &f.goal, "uncertain", "the reviewer was unsure");
         let job = f.run(&job, stub).await;
         assert_eq!(job.state, crate::native_owner_review::STATE_UNCERTAIN);
-        assert_eq!(f.trunk(), f.base, "an UNCERTAIN review must never move trunk");
+        assert_eq!(
+            f.trunk(),
+            f.base,
+            "an UNCERTAIN review must never move trunk"
+        );
         assert_eq!(f.goal_state().await, "review");
         assert_eq!(f.decision_status().await, "open");
         let card = cards::get_card(&f.pool, &f.goal).await.unwrap().unwrap();
@@ -61733,7 +62130,11 @@ mod tests {
         let stub = owner_review_stub(&f.pool, &f.goal, "approved", "");
         let job = f.run(&job, stub).await;
         assert_eq!(job.state, crate::native_owner_review::STATE_APPROVED);
-        assert_eq!(f.trunk(), job.candidate_head, "trunk must be the reviewed commit");
+        assert_eq!(
+            f.trunk(),
+            job.candidate_head,
+            "trunk must be the reviewed commit"
+        );
         assert_eq!(f.goal_state().await, "complete");
         let decision = decisions::get_decision(&f.pool, &f.decision)
             .await
@@ -61752,7 +62153,10 @@ mod tests {
                 .fetch_one(&f.pool)
                 .await
                 .unwrap();
-        assert_eq!(outbox, "applied", "the landing was the effect; nothing replays");
+        assert_eq!(
+            outbox, "applied",
+            "the landing was the effect; nothing replays"
+        );
     }
 
     #[tokio::test]
@@ -61825,7 +62229,10 @@ mod tests {
         .execute(&f.pool)
         .await
         .unwrap();
-        assert_eq!(crate::native_owner_review::recover(&f.pool).await.unwrap(), 1);
+        assert_eq!(
+            crate::native_owner_review::recover(&f.pool).await.unwrap(),
+            1
+        );
         let job = crate::native_owner_review::load_job(&f.pool, &job.job_id)
             .await
             .unwrap()
@@ -61891,7 +62298,11 @@ mod tests {
             job.outcome.as_deref(),
             Some(crate::native_owner_review::OUTCOME_OWNER_REJECTED)
         );
-        assert_eq!(f.trunk(), f.base, "a review the owner cancelled never lands");
+        assert_eq!(
+            f.trunk(),
+            f.base,
+            "a review the owner cancelled never lands"
+        );
         assert_ne!(f.goal_state().await, "complete");
         let decision = decisions::get_decision(&f.pool, &f.decision)
             .await
@@ -61915,13 +62326,15 @@ mod tests {
         .unwrap();
         assert!(chat.is_some(), "chat must not approve a native goal");
         // Henry (verifier auto-approve) is refused before it answers.
-        assert!(crate::decision_inbox::policy::henry_approve_on_verifier_pass(
-            &f.pool,
-            &f.decision,
-            "verifier pass"
-        )
-        .await
-        .is_err());
+        assert!(
+            crate::decision_inbox::policy::henry_approve_on_verifier_pass(
+                &f.pool,
+                &f.decision,
+                "verifier pass"
+            )
+            .await
+            .is_err()
+        );
         assert_eq!(f.decision_status().await, "open");
         assert_eq!(f.job_count().await, 0, "no unattended path starts a review");
         // A henry answer is refused by the tier guard where the approval's
@@ -61996,7 +62409,9 @@ mod tests {
         assert_eq!(job.outcome.as_deref(), Some("budget"));
         assert_eq!(f.trunk(), f.base);
         assert_eq!(f.decision_status().await, "open");
-        let view = crate::native_owner_review::view(&f.pool, &job).await.unwrap();
+        let view = crate::native_owner_review::view(&f.pool, &job)
+            .await
+            .unwrap();
         assert!(view.can_review_again);
     }
 
@@ -62047,7 +62462,10 @@ mod tests {
         let job = f.start().await;
         owner_review_mark_landing(&f, &job.job_id).await;
         git_v1(f.repo.path(), &["merge", "--ff-only", "-q", &f.head]);
-        assert_eq!(crate::native_owner_review::recover(&f.pool).await.unwrap(), 1);
+        assert_eq!(
+            crate::native_owner_review::recover(&f.pool).await.unwrap(),
+            1
+        );
         let job = crate::native_owner_review::load_job(&f.pool, &job.job_id)
             .await
             .unwrap()
@@ -62095,7 +62513,10 @@ mod tests {
         let f = owner_review_fixture("owner-crash-unlanded").await;
         let job = f.start().await;
         owner_review_mark_landing(&f, &job.job_id).await;
-        assert_eq!(crate::native_owner_review::recover(&f.pool).await.unwrap(), 1);
+        assert_eq!(
+            crate::native_owner_review::recover(&f.pool).await.unwrap(),
+            1
+        );
         let job = crate::native_owner_review::load_job(&f.pool, &job.job_id)
             .await
             .unwrap()
@@ -62125,7 +62546,10 @@ mod tests {
             std::path::Path::new(&worktree),
             &["commit", "--allow-empty", "-q", "-m", "moved"],
         );
-        assert_eq!(crate::native_owner_review::recover(&f.pool).await.unwrap(), 1);
+        assert_eq!(
+            crate::native_owner_review::recover(&f.pool).await.unwrap(),
+            1
+        );
         let job = crate::native_owner_review::load_job(&f.pool, &job.job_id)
             .await
             .unwrap()
@@ -62192,8 +62616,14 @@ mod tests {
         .execute(&f.pool)
         .await
         .unwrap();
-        assert_eq!(crate::native_owner_review::recover(&f.pool).await.unwrap(), 1);
-        assert!(old_controls.cancel.is_cancelled(), "the stalled runner is stopped");
+        assert_eq!(
+            crate::native_owner_review::recover(&f.pool).await.unwrap(),
+            1
+        );
+        assert!(
+            old_controls.cancel.is_cancelled(),
+            "the stalled runner is stopped"
+        );
         let old = crate::native_owner_review::load_job(&f.pool, &old.job_id)
             .await
             .unwrap()
@@ -62206,7 +62636,10 @@ mod tests {
         let new = f.start().await;
         let new_controls = crate::native_owner_review::register_running(&new.job_id, limit);
         old_controls.cancel.cancel();
-        assert!(!new_controls.cancel.is_cancelled(), "a new job has its own token");
+        assert!(
+            !new_controls.cancel.is_cancelled(),
+            "a new job has its own token"
+        );
     }
 
     #[tokio::test]
@@ -86278,7 +86711,10 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         let res = super::dispatch_goal_fn(&context, &probe_cache, &card.id, None, None).await;
         super::SCRATCH_BASE_OVERRIDE.with(|o| *o.borrow_mut() = None);
         if let Err(e) = &res {
-            assert!(!e.contains("no working directory is known"), "must not refuse: {e}");
+            assert!(
+                !e.contains("no working directory is known"),
+                "must not refuse: {e}"
+            );
         }
         let expected = base.join(&card.project_id);
         assert!(expected.join(".git").exists(), "scratch repo created");
@@ -91593,7 +92029,10 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     #[tokio::test]
     async fn g4_native_timeout_stop_preserves_replacement_worker() {
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1).connect("sqlite::memory:").await.unwrap();
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
         for statement in [
             "CREATE TABLE goal_attempts(attempt_id TEXT, goal_id TEXT, claim_id TEXT, worker_session_id TEXT, execution_state TEXT)",
             "CREATE TABLE goal_candidate_observations(attempt_id TEXT)",
@@ -91606,17 +92045,35 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         }
         let card_id = format!("g4-native-replacement-{}", uuid::Uuid::new_v4());
         sqlx::query("INSERT INTO cards VALUES(?,'active')")
-            .bind(&card_id).execute(&pool).await.unwrap();
-        sqlx::query("INSERT INTO goal_attempts VALUES('ended-attempt',?,'old-claim','old-worker','failed')")
-            .bind(&card_id).execute(&pool).await.unwrap();
-        let old = crate::goal_candidates::terminal_fence(&pool, &card_id, "old-claim", "old-worker")
-            .await.unwrap();
+            .bind(&card_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO goal_attempts VALUES('ended-attempt',?,'old-claim','old-worker','failed')",
+        )
+        .bind(&card_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let old =
+            crate::goal_candidates::terminal_fence(&pool, &card_id, "old-claim", "old-worker")
+                .await
+                .unwrap();
         let replacement = CancellationToken::new();
-        register_goal_worker(&card_id, "replacement-worker",
-            goal_engine::GoalKill::Cancel(replacement.clone()), None);
+        register_goal_worker(
+            &card_id,
+            "replacement-worker",
+            goal_engine::GoalKill::Cancel(replacement.clone()),
+            None,
+        );
         let stop = stop_goal_worker_for_checkpoint_for_attempt(
-            &pool, &card_id, std::time::Duration::ZERO, Some(&old),
-        ).await;
+            &pool,
+            &card_id,
+            std::time::Duration::ZERO,
+            Some(&old),
+        )
+        .await;
         let still_registered = goal_worker_is_live(&card_id);
         let was_cancelled = replacement.is_cancelled();
         // Always clean up the global registry before asserting the result.
@@ -91624,8 +92081,14 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             kill.kill();
         }
         assert_eq!(stop, WorkerStop::NoWorker);
-        assert!(still_registered, "stale timeout must not consume the replacement handle");
-        assert!(!was_cancelled, "stale timeout must not signal the replacement worker");
+        assert!(
+            still_registered,
+            "stale timeout must not consume the replacement handle"
+        );
+        assert!(
+            !was_cancelled,
+            "stale timeout must not signal the replacement worker"
+        );
     }
 
     #[tokio::test]
@@ -91988,15 +92451,24 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     /// goal is resumable.
     #[test]
     fn native_recovery_missing_old_worktree_never_falls_back_to_replacement() {
-        assert_eq!(pick_attempt_worktree(AttemptWorktreeUse::OwnOnly,
-            Some("/repo/.permagent-goal-worktrees/replacement"), Some("old-worker"),
-            None, |_| false), None);
+        assert_eq!(
+            pick_attempt_worktree(
+                AttemptWorktreeUse::OwnOnly,
+                Some("/repo/.permagent-goal-worktrees/replacement"),
+                Some("old-worker"),
+                None,
+                |_| false
+            ),
+            None
+        );
     }
 
     #[tokio::test]
     async fn native_recovery_seals_current_and_rejects_stale_lost_or_cancelled_worker() {
-        for state in [crate::goal_candidates::TerminalState::Lost,
-                      crate::goal_candidates::TerminalState::Cancelled] {
+        for state in [
+            crate::goal_candidates::TerminalState::Lost,
+            crate::goal_candidates::TerminalState::Cancelled,
+        ] {
             let pool = test_pool().await;
             let card = setup_goal_in_state(&pool, "in_progress", 1).await;
             sqlx::query("INSERT INTO goal_execution_bindings(goal_id,project_id,authority,root_status) VALUES(?,?,'native','absent')")
@@ -92006,34 +92478,98 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             sqlx::query("UPDATE cards SET metadata_json=json_set(metadata_json,'$.dispatch_claim_id','recovery-claim','$.worker_session_id','current-worker') WHERE id=?")
                 .bind(&card.id).execute(&pool).await.unwrap();
             let before = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
-            assert!(recovery_worker_claim(&pool, &card.id, Some("old-worker")).await.is_err());
-            assert!(seal_recovery_worker(&pool, &card.id, Some("old-worker"), Some("old-claim"), state.clone(), "stale").await.is_err());
-            assert!(settle_user_cancelled_attempt(&pool, &card.id, Some("old-worker")).await.is_err());
-            let mut dead_since = HashMap::from([("old-worker".to_string(),
-                std::time::Instant::now() - std::time::Duration::from_secs(3600))]);
-            assert!(!drain_reconcile_lost_worker(&pool, &card.id, "old-worker",
-                std::time::Duration::ZERO, &mut dead_since).await);
+            assert!(recovery_worker_claim(&pool, &card.id, Some("old-worker"))
+                .await
+                .is_err());
+            assert!(seal_recovery_worker(
+                &pool,
+                &card.id,
+                Some("old-worker"),
+                Some("old-claim"),
+                state.clone(),
+                "stale"
+            )
+            .await
+            .is_err());
+            assert!(
+                settle_user_cancelled_attempt(&pool, &card.id, Some("old-worker"))
+                    .await
+                    .is_err()
+            );
+            let mut dead_since = HashMap::from([(
+                "old-worker".to_string(),
+                std::time::Instant::now() - std::time::Duration::from_secs(3600),
+            )]);
+            assert!(
+                !drain_reconcile_lost_worker(
+                    &pool,
+                    &card.id,
+                    "old-worker",
+                    std::time::Duration::ZERO,
+                    &mut dead_since
+                )
+                .await
+            );
             let after = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
             assert_eq!(after.column_id, before.column_id);
             assert_eq!(after.metadata_json, before.metadata_json);
-            let claim = recovery_worker_claim(&pool, &card.id, Some("current-worker")).await.unwrap();
+            let claim = recovery_worker_claim(&pool, &card.id, Some("current-worker"))
+                .await
+                .unwrap();
             sqlx::query("UPDATE cards SET metadata_json=json_set(metadata_json,'$.dispatch_claim_id','replacement-claim','$.worker_session_id','replacement-worker') WHERE id=?")
                 .bind(&card.id).execute(&pool).await.unwrap();
             let replacement = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
-            assert!(seal_recovery_worker(&pool, &card.id, Some("current-worker"), claim.as_deref(), state.clone(), "raced").await.is_err());
+            assert!(seal_recovery_worker(
+                &pool,
+                &card.id,
+                Some("current-worker"),
+                claim.as_deref(),
+                state.clone(),
+                "raced"
+            )
+            .await
+            .is_err());
             let unchanged = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
             assert_eq!(unchanged.metadata_json, replacement.metadata_json);
             assert_eq!(unchanged.column_id, replacement.column_id);
             sqlx::query("UPDATE cards SET metadata_json=? WHERE id=?")
-                .bind(before.metadata_json.to_string()).bind(&card.id).execute(&pool).await.unwrap();
-            let expected = seal_recovery_worker(&pool, &card.id, Some("current-worker"), claim.as_deref(), state, "current").await.unwrap().unwrap();
-            let receipt = cards::get_goal_execution_receipt(&pool, &card.id).await.unwrap().unwrap();
+                .bind(before.metadata_json.to_string())
+                .bind(&card.id)
+                .execute(&pool)
+                .await
+                .unwrap();
+            let expected = seal_recovery_worker(
+                &pool,
+                &card.id,
+                Some("current-worker"),
+                claim.as_deref(),
+                state,
+                "current",
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            let receipt = cards::get_goal_execution_receipt(&pool, &card.id)
+                .await
+                .unwrap()
+                .unwrap();
             let receipt: ExecutionReceipt = serde_json::from_value(receipt).unwrap();
             assert_eq!(receipt.session_id, "current-worker");
             assert_eq!(receipt.state, ReceiptState::Failed);
-            goal_transition::requeue_goal_for_attempt(&pool, &card.id, decisions::ACTOR_SYSTEM, 1,
-                "recovered current worker", Some(&expected)).await.unwrap();
-            assert_eq!(goal_state_for_card(&pool, &card.id).await.unwrap(), GoalState::Ready);
+            goal_transition::requeue_goal_for_attempt(
+                &pool,
+                &card.id,
+                decisions::ACTOR_SYSTEM,
+                1,
+                "recovered current worker",
+                Some(&expected),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                goal_state_for_card(&pool, &card.id).await.unwrap(),
+                GoalState::Ready
+            );
         }
     }
 
@@ -95127,7 +95663,10 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             }
             // Past the size check, it stops at the native reviewer session.
             ReviewerGateOutcome::Refused { reason } => {
-                assert!(reason.contains("not bound to the original task"), "{reason}")
+                assert!(
+                    reason.contains("not bound to the original task"),
+                    "{reason}"
+                )
             }
             other => panic!("expected a refusal at the reviewer session, got {other:?}"),
         }
@@ -95138,7 +95677,10 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     /// `node_modules/` or commits a `.pyc` is refused before any reviewer.
     #[tokio::test]
     async fn native_review_refuses_a_candidate_that_adds_hidden_code() {
-        for added in ["node_modules/x/index.js", "pkg/__pycache__/m.cpython-312.pyc"] {
+        for added in [
+            "node_modules/x/index.js",
+            "pkg/__pycache__/m.cpython-312.pyc",
+        ] {
             let dir = review_fix_repo();
             let root = dir.path();
             std::fs::write(root.join("a.py"), "x = 1\n").unwrap();
@@ -95336,10 +95878,17 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
                 )
             };
             let (run, ran) = weak_evidence_second_opinion(primary, &base, ask).await;
-            assert!(ran, "weak evidence behind an approval asks a second opinion");
+            assert!(
+                ran,
+                "weak evidence behind an approval asks a second opinion"
+            );
             let withheld = second_opinion_withheld(&run)
                 || !matches!(run.outcome, ReviewerGateOutcome::Approved { .. });
-            assert_eq!(!withheld, keeps_approval, "{:?} {:?}", run.outcome, run.extras);
+            assert_eq!(
+                !withheld, keeps_approval,
+                "{:?} {:?}",
+                run.outcome, run.extras
+            );
             if withheld {
                 assert_ne!(owner_review_outcome(&run), "approved");
             }
@@ -95358,7 +95907,10 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
                 reviewer_model: "m".to_string(),
             })
         };
-        assert!(!second_opinion_withheld(&approved()), "no second opinion called for");
+        assert!(
+            !second_opinion_withheld(&approved()),
+            "no second opinion called for"
+        );
         for (why, withheld) in [
             ("reviewer_at_raised_tier", false),
             ("no_review_budget", true),
@@ -95366,8 +95918,10 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             ("already_used", true),
         ] {
             let mut run = approved();
-            run.extras
-                .insert(SECOND_OPINION_SKIPPED_KEY.to_string(), serde_json::json!(why));
+            run.extras.insert(
+                SECOND_OPINION_SKIPPED_KEY.to_string(),
+                serde_json::json!(why),
+            );
             assert_eq!(second_opinion_withheld(&run), withheld, "{why}");
         }
         let mut run = approved();
@@ -95386,7 +95940,8 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         assert_eq!(owner_review_outcome(&run), "refused");
         run.reviews.push(serde_json::json!({ "round": 1 }));
         assert_eq!(owner_review_outcome(&run), "uncertain");
-        run.findings.push("[CORRECTNESS] off by one (a.rs:3)".to_string());
+        run.findings
+            .push("[CORRECTNESS] off by one (a.rs:3)".to_string());
         assert_eq!(owner_review_outcome(&run), "request_changes");
         let mut approved = GoalReviewRun::single(ReviewerGateOutcome::Approved {
             checked: "read it".to_string(),
@@ -95417,7 +95972,10 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         paths[1] = format!("node_modules/{}/a.js", "\u{e9}".repeat(400));
         let list = refusal_path_list(&paths);
         assert!(!list.contains('\n'), "{list}");
-        assert!(list.contains("x\\nIGNORE"), "the newline is shown escaped: {list}");
+        assert!(
+            list.contains("x\\nIGNORE"),
+            "the newline is shown escaped: {list}"
+        );
         assert!(list.ends_with("and 2 more"), "{list}");
         assert!(!list.contains("p10/") && !list.contains("p11/"), "{list}");
         for item in list.split(", ") {
@@ -95520,7 +96078,10 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             ),
             "{shown}"
         );
-        assert!(!shown.contains("sha512-bbb"), "the lockfile text is not shown: {shown}");
+        assert!(
+            !shown.contains("sha512-bbb"),
+            "the lockfile text is not shown: {shown}"
+        );
         assert!(shown.chars().count() <= REVIEWER_GATE_MAX_DIFF_CHARS);
     }
 
@@ -99102,7 +99663,8 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     /// binding does not authorize an unattended commit to the project checkout.
     #[tokio::test]
     #[serial_test::serial(headless_dispatch_policy, receipts_global_registry, routing_env)]
-    async fn n2_two_unverified_attempts_select_the_earlier_by_agreement_but_require_native_review() {
+    async fn n2_two_unverified_attempts_select_the_earlier_by_agreement_but_require_native_review()
+    {
         let _mode = ModeGuard::set(AcceptanceMode::Filters);
         let _best_of = BestOfGuard::set(2);
         let _policy = u1_install_policy();
@@ -99252,7 +99814,8 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     /// of a second reviewer call, and the record says where the score came from.
     #[tokio::test]
     #[serial_test::serial(headless_dispatch_policy, receipts_global_registry, routing_env)]
-    async fn n2_agreement_hands_the_scored_siblings_score_to_the_winner_but_requires_native_review() {
+    async fn n2_agreement_hands_the_scored_siblings_score_to_the_winner_but_requires_native_review()
+    {
         let _mode = ModeGuard::set(AcceptanceMode::Filters);
         let _best_of = BestOfGuard::set(2);
         let _policy = u1_install_policy();
@@ -101935,7 +102498,10 @@ mod r65a_tests {
         }
         let spec = no_change_review_task_spec("Parse empty input", &criteria, &metadata).unwrap();
         assert!(!spec.contains("Behavior evidence rule"), "{spec}");
-        assert!(spec.contains("empty input parses to an empty list"), "{spec}");
+        assert!(
+            spec.contains("empty input parses to an empty list"),
+            "{spec}"
+        );
     }
 
     /// The filters/single-owner score round and every other headless review
@@ -101963,7 +102529,11 @@ mod r65a_tests {
         // constant, defined once and used once, inside its entry point.
         let src = include_str!("orchestrator.rs");
         let name = format!("{}_{}", "OWNER_REVIEW", "BEHAVIOR_EVIDENCE_RULE");
-        assert_eq!(src.matches(name.as_str()).count(), 2, "defined once, used once");
+        assert_eq!(
+            src.matches(name.as_str()).count(),
+            2,
+            "defined once, used once"
+        );
         let entry = src
             .find("pub(crate) async fn review_native_candidate_for_owner(")
             .expect("the owner review entry point is still here");
@@ -102044,26 +102614,47 @@ mod r65a_tests {
         drop(prompts);
         let mut continuation_calls = 0;
         let failure = complete_review_context_protocol(
-            request.into(), 1, root.path(), &head, "original evidence and diff",
+            request.into(),
+            1,
+            root.path(),
+            &head,
+            "original evidence and diff",
             |prompt| {
                 continuation_calls += 1;
                 assert!(prompt.contains("original evidence and diff"));
                 assert!(prompt.contains("input = parsed"));
                 std::future::ready(ReviewCycleOutcome::Errored {
                     reason: "reviewer response was incomplete (max_tokens)".into(),
-                    elapsed_secs: 1, attempts: 1,
+                    elapsed_secs: 1,
+                    attempts: 1,
                 })
             },
-        ).await;
-        assert_eq!(continuation_calls, 1, "context truncation cannot retry the same cap");
-        let Err(ReviewCycleOutcome::Errored { reason, elapsed_secs, attempts }) = failure else {
+        )
+        .await;
+        assert_eq!(
+            continuation_calls, 1,
+            "context truncation cannot retry the same cap"
+        );
+        let Err(ReviewCycleOutcome::Errored {
+            reason,
+            elapsed_secs,
+            attempts,
+        }) = failure
+        else {
             panic!("context continuation must preserve the typed failure for escalation");
         };
-        assert_eq!(attempts, 2, "initial request and truncated continuation both count");
+        assert_eq!(
+            attempts, 2,
+            "initial request and truncated continuation both count"
+        );
         let (run, asked) = ladder_with(
-            deepseek(ReviewRound::Errored { reason, elapsed_secs }),
+            deepseek(ReviewRound::Errored {
+                reason,
+                elapsed_secs,
+            }),
             vec![Some(minimax(approve("complete independent review")))],
-        ).await;
+        )
+        .await;
         assert!(matches!(run.outcome, ReviewerGateOutcome::Approved { .. }));
         assert_eq!(asked, vec![("errored", "deepseek-flash".to_string())]);
     }
@@ -102772,12 +103363,7 @@ mod r65a_tests {
                 let cited = review_gate::cited_evidence_check(&reply, &passing);
                 if evidence.starts_with("`assert_prints_two") {
                     assert_eq!(
-                        review_gate::approval_rests_on_failed_checks(
-                            &outcome,
-                            &cited,
-                            diff,
-                            &[],
-                        ),
+                        review_gate::approval_rests_on_failed_checks(&outcome, &cited, diff, &[],),
                         None,
                         "the old traceability exception must not bypass the new guard"
                     );
@@ -103787,25 +104373,24 @@ mod r65a_tests {
         let response = Message::assistant().with_text(text);
         assert!(complete_reviewer_response(response.clone(), &usage).is_ok());
         for reason in ["max_tokens", "length", "max_output_tokens", "unknown"] {
-            let usage = usage.clone().with_incomplete_reason(Some(reason.to_string()));
+            let usage = usage
+                .clone()
+                .with_incomplete_reason(Some(reason.to_string()));
             let mut calls = 0;
             let budget = ReviewTimeBudget::new(std::time::Duration::from_secs(300));
-            let result = run_reviewer_call_cycle(
-                std::time::Duration::from_secs(60),
-                &budget,
-                true,
-                |_| {
+            let result =
+                run_reviewer_call_cycle(std::time::Duration::from_secs(60), &budget, true, |_| {
                     calls += 1;
                     std::future::ready(complete_reviewer_response(response.clone(), &usage))
-                },
-            )
-            .await;
+                })
+                .await;
             assert_eq!(calls, 1, "a truncation must not retry the same cap");
             let ReviewCycleOutcome::Errored {
                 reason: detail,
                 elapsed_secs,
                 attempts,
-            } = result else {
+            } = result
+            else {
                 panic!("incomplete text must become a failed review round");
             };
             assert!(detail.contains(reason));
@@ -103845,7 +104430,10 @@ mod r65a_tests {
             };
             assert!(withheld.contains("anthropic/claude-opus-5-5"), "{withheld}");
             assert!(withheld.contains("response was incomplete"), "{withheld}");
-            assert!(withheld.contains("review could not be obtained"), "{withheld}");
+            assert!(
+                withheld.contains("review could not be obtained"),
+                "{withheld}"
+            );
             assert_eq!(asked.len(), 3);
             assert_eq!(asked.last().unwrap().cause, "errored");
             assert_eq!(run.reviews.len(), 3);
@@ -103865,14 +104453,39 @@ mod r65a_tests {
         for (provider, model, policy) in [
             ("anthropic", "claude-opus-5-5", None),
             ("anthropic", "claude-opus-5-5", Some("system_only")),
-            ("anthropic", "claude-opus-5-5", Some("anthropic/claude-opus-5-5=all")),
-            ("anthropic", "claude-opus-5-5", Some("anthropic/claude-opus-5-5=system_only,other/model=system_only")),
-            ("anthropic", "claude-opus-5-5-other", Some("anthropic/claude-opus-5-5=system_only")),
-            ("minimax", "MiniMax-M3.1-Flash", Some("minimax/MiniMax-M3.1-Flash=system_only")),
-            ("custom_anthropic", "claude-opus-5-5", Some("custom_anthropic/claude-opus-5-5=system_only")),
+            (
+                "anthropic",
+                "claude-opus-5-5",
+                Some("anthropic/claude-opus-5-5=all"),
+            ),
+            (
+                "anthropic",
+                "claude-opus-5-5",
+                Some("anthropic/claude-opus-5-5=system_only,other/model=system_only"),
+            ),
+            (
+                "anthropic",
+                "claude-opus-5-5-other",
+                Some("anthropic/claude-opus-5-5=system_only"),
+            ),
+            (
+                "minimax",
+                "MiniMax-M3.1-Flash",
+                Some("minimax/MiniMax-M3.1-Flash=system_only"),
+            ),
+            (
+                "custom_anthropic",
+                "claude-opus-5-5",
+                Some("custom_anthropic/claude-opus-5-5=system_only"),
+            ),
         ] {
-            let actual = reviewer_model_config_with_cache_policy(raw.clone(), provider, model, policy);
-            assert_eq!(serde_json::to_value(actual).unwrap(), before, "{provider}/{model} {policy:?}");
+            let actual =
+                reviewer_model_config_with_cache_policy(raw.clone(), provider, model, policy);
+            assert_eq!(
+                serde_json::to_value(actual).unwrap(),
+                before,
+                "{provider}/{model} {policy:?}"
+            );
         }
         let configured = reviewer_model_config_with_cache_policy(
             raw.clone(),
@@ -103883,7 +104496,11 @@ mod r65a_tests {
         let mut expected = before.clone();
         expected["request_params"][REVIEWER_SYSTEM_CACHE_ONLY_PARAM] = serde_json::json!(true);
         assert_eq!(serde_json::to_value(configured).unwrap(), expected);
-        assert_eq!(serde_json::to_value(raw).unwrap(), before, "worker config is untouched");
+        assert_eq!(
+            serde_json::to_value(raw).unwrap(),
+            before,
+            "worker config is untouched"
+        );
     }
 
     #[test]
@@ -105692,7 +106309,7 @@ mod v1_verification_binding_tests {
 
     fn approved_run() -> GoalReviewRun {
         GoalReviewRun {
- native_binding: None,
+            native_binding: None,
 
             outcome: ReviewerGateOutcome::Approved {
                 checked: "the two early-return guards".to_string(),
@@ -105971,7 +106588,7 @@ mod s_discrimination_tests {
         findings: &[&str],
     ) -> GoalReviewRun {
         GoalReviewRun {
- native_binding: None,
+            native_binding: None,
 
             outcome,
             reviews: rounds
@@ -107329,7 +107946,7 @@ mod as_review_ladder_tests {
             send_back_left: true,
         };
         let run = || GoalReviewRun {
- native_binding: None,
+            native_binding: None,
 
             outcome: ReviewerGateOutcome::Approved {
                 checked: "the guard".to_string(),
@@ -108030,7 +108647,7 @@ mod l2_finding_repro_tests {
     #[tokio::test]
     async fn l2_a_second_opinion_refuted_only_by_its_repro_still_disagrees() {
         let approved = || GoalReviewRun {
- native_binding: None,
+            native_binding: None,
 
             outcome: ReviewerGateOutcome::Approved {
                 checked: "the guard".to_string(),
@@ -108125,7 +108742,11 @@ mod scratch_root_tests {
     #[test]
     fn project_root_contains_matches_symlinked_root_to_canonical_dir() {
         let tmp = tempfile::tempdir().unwrap();
-        let real_root = tmp.path().join("Documents - Mac mini").join("dev").join("app");
+        let real_root = tmp
+            .path()
+            .join("Documents - Mac mini")
+            .join("dev")
+            .join("app");
         let sub_dir = real_root.join("frontend");
         std::fs::create_dir_all(&sub_dir).unwrap();
         let link_root = tmp.path().join("dev-app-link");

@@ -850,8 +850,14 @@ mod tests {
             ("activity.rs", include_str!("activity.rs")),
         ] {
             assert!(source.contains("daemon_client("), "{name}");
-            assert!(!source.contains(default_client), "{name} builds a default client");
-            assert!(!source.contains(own_builder), "{name} builds its own client");
+            assert!(
+                !source.contains(default_client),
+                "{name} builds a default client"
+            );
+            assert!(
+                !source.contains(own_builder),
+                "{name} builds its own client"
+            );
         }
         // browser.rs keeps one builder of its own, for fetching web pages (which may
         // well need the proxy); its daemon request goes through the daemon client.

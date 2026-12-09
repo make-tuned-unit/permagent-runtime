@@ -574,7 +574,11 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("cheap-a__b-1-1-0");
         fs::create_dir_all(dir.join("data").join("logs")).unwrap();
-        fs::write(dir.join("data").join("logs").join("step_journal.jsonl"), line).unwrap();
+        fs::write(
+            dir.join("data").join("logs").join("step_journal.jsonl"),
+            line,
+        )
+        .unwrap();
         let run = RunDirRef {
             tier: "cheap".into(),
             task_id: "a__b-1".into(),

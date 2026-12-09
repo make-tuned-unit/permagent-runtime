@@ -15,8 +15,8 @@
 //! line. [`reset`] closes that gap; [`crate::receipts::begin_run`] calls it
 //! alongside its own `Registry::reset()` so a fresh headless run always
 //! starts this receipt at a genuine zero, not an inherited one.
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 
 static DISPATCHES: AtomicU64 = AtomicU64::new(0);
 static CHEAPEST_CAPABLE: AtomicU64 = AtomicU64::new(0);
@@ -707,11 +707,9 @@ mod tests {
             100,
             0,
         );
-        assert!(
-            role_models()
-                .planner
-                .contains(&"rr-probe/plan-7d2".to_string())
-        );
+        assert!(role_models()
+            .planner
+            .contains(&"rr-probe/plan-7d2".to_string()));
         reset();
 
         // The line's exact shape, on a local value.

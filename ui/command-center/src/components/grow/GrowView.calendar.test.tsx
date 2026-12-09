@@ -117,7 +117,8 @@ describe('groupPostsByDay', () => {
 describe('calendar local-time scheduling', () => {
   it('round-trips the owner-entered wall time through the stored UTC instant', () => {
     const instant = fromDatetimeLocalValue('2026-08-19T10:30');
-    expect(instant).toBe('2026-08-19T13:30:00.000Z');
+    const expectedUtc = new Date(2026, 7, 19, 10, 30, 0, 0).toISOString();
+    expect(instant).toBe(expectedUtc);
     expect(toDatetimeLocalValue(instant)).toBe('2026-08-19T10:30');
   });
 });

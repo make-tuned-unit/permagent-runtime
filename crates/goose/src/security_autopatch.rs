@@ -373,13 +373,12 @@ pub fn gates_cleared_for(meta: &Value, head_commit: Option<&str>) -> bool {
         .source
         .as_deref()
         .is_some_and(|s| s.starts_with("local-sarif:"))
-        && g.gates.iter().any(|gate| {
-            gate.name == "re-check" && gate.status == GateStatus::Missing
-        })
-        && g.gates.iter().all(|gate| {
-            gate.name == "re-check"
-                || gate.status == GateStatus::Pass
-        });
+        && g.gates
+            .iter()
+            .any(|gate| gate.name == "re-check" && gate.status == GateStatus::Missing)
+        && g.gates
+            .iter()
+            .all(|gate| gate.name == "re-check" || gate.status == GateStatus::Pass);
     g.passed
         && !g.head_commit.is_empty()
         && head_commit.is_some_and(|h| h == g.head_commit)
@@ -408,7 +407,12 @@ pub async fn write_state(
 // ── Concurrency cap ────────────────────────────────────────────────────────
 
 /// Free worker slots, given the caps and what is already running.
-pub fn free_slots(per_project: usize, global: usize, running_project: usize, running_global: usize) -> usize {
+pub fn free_slots(
+    per_project: usize,
+    global: usize,
+    running_project: usize,
+    running_global: usize,
+) -> usize {
     per_project
         .saturating_sub(running_project)
         .min(global.saturating_sub(running_global))
@@ -443,13 +447,15 @@ pub async fn apply_caps(
         }
         q.fetch_one(pool)
     };
-    const RUNNING: &str = "SELECT COUNT(*) FROM cards WHERE card_type='goal' AND archived_at IS NULL \
+    const RUNNING: &str =
+        "SELECT COUNT(*) FROM cards WHERE card_type='goal' AND archived_at IS NULL \
         AND json_extract(metadata_json,'$.goal_state')='in_progress' \
         AND metadata_json LIKE '%\"security_fix\"%'";
     let running_global = count(RUNNING, None).await.unwrap_or(0).max(0) as usize;
     let running_project = {
         // `RUNNING` plus a project filter, as a second static string.
-        const P: &str = "SELECT COUNT(*) FROM cards WHERE card_type='goal' AND archived_at IS NULL \
+        const P: &str =
+            "SELECT COUNT(*) FROM cards WHERE card_type='goal' AND archived_at IS NULL \
             AND project_id=? AND json_extract(metadata_json,'$.goal_state')='in_progress' \
             AND metadata_json LIKE '%\"security_fix\"%'";
         count(P, Some(project_id)).await.unwrap_or(0).max(0) as usize
@@ -462,7 +468,12 @@ pub async fn apply_caps(
         .ok()
         .and_then(|v| v.trim().parse::<usize>().ok())
         .unwrap_or(DEFAULT_GLOBAL);
-    sec.truncate(free_slots(per_project, global, running_project, running_global));
+    sec.truncate(free_slots(
+        per_project,
+        global,
+        running_project,
+        running_global,
+    ));
     sec.extend(rest);
     sec
 }
@@ -473,8 +484,17 @@ pub async fn apply_caps(
 /// credentials. Anything else, including every Permagent and provider variable,
 /// is dropped.
 const GATE_ENV_ALLOW: &[&str] = &[
-    "PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR", "CARGO_HOME", "RUSTUP_HOME",
-    "RUSTUP_TOOLCHAIN", "NVM_DIR", "PYENV_ROOT",
+    "PATH",
+    "HOME",
+    "USER",
+    "LANG",
+    "LC_ALL",
+    "TMPDIR",
+    "CARGO_HOME",
+    "RUSTUP_HOME",
+    "RUSTUP_TOOLCHAIN",
+    "NVM_DIR",
+    "PYENV_ROOT",
 ];
 
 /// The minimal environment for running a branch's own code.
@@ -489,7 +509,12 @@ pub fn gate_env(vars: impl IntoIterator<Item = (String, String)>) -> Vec<(String
 /// new test look like it proves the fix. `None` when the command cannot be
 /// narrowed safely, which fails the gate closed.
 pub fn targeted_test_command(base_cmd: &str, files: &[String]) -> Option<String> {
-    if files.is_empty() || files.iter().any(|f| f.chars().any(|c| c.is_whitespace() || "'\"`$;&|<>()\\".contains(c))) {
+    if files.is_empty()
+        || files.iter().any(|f| {
+            f.chars()
+                .any(|c| c.is_whitespace() || "'\"`$;&|<>()\\".contains(c))
+        })
+    {
         return None;
     }
     let base = base_cmd.trim();
@@ -818,7 +843,10 @@ pub fn evaluate_gates(settings: &Settings, i: &GateInputs) -> GateReport {
         Some(r) if i.passive_advisory && !r.ran => gate(
             "re-check",
             GateStatus::Missing,
-            format!("{}; no active scanner was run, so the finding remains unconfirmed", r.detail),
+            format!(
+                "{}; no active scanner was run, so the finding remains unconfirmed",
+                r.detail
+            ),
         ),
         Some(r) => gate(
             "re-check",
@@ -942,7 +970,11 @@ pub fn ship_detail(
     for g in &report.gates {
         s.push_str(&format!("- {}: {}\n", g.name, g.detail));
     }
-    if state.source.as_deref().is_some_and(|s| s.starts_with("local-sarif:")) {
+    if state
+        .source
+        .as_deref()
+        .is_some_and(|s| s.starts_with("local-sarif:"))
+    {
         s.push_str("\nThe imported advisory has not been rechecked by a scanner. The local test and independent review passed, but the advisory remains unconfirmed; approving is an explicit owner decision to proceed. Approve starts the usual independent owner review before any landing. Decline archives it and it will not be offered again.");
     } else {
         s.push_str("\nApprove merges it into the project's main line through the usual landing path. Decline archives it and it will not be offered again.");
@@ -1260,11 +1292,31 @@ mod tests {
                 evaluated_at: "t".into(),
                 not_surgical: false,
                 gates: vec![
-                    GateResult { name: "tests".into(), status: GateStatus::Pass, detail: "ok".into() },
-                    GateResult { name: "new test".into(), status: GateStatus::Pass, detail: "ok".into() },
-                    GateResult { name: "re-check".into(), status: GateStatus::Missing, detail: "unconfirmed".into() },
-                    GateResult { name: "surgical".into(), status: GateStatus::Pass, detail: "ok".into() },
-                    GateResult { name: "independent review".into(), status: GateStatus::Pass, detail: "ok".into() },
+                    GateResult {
+                        name: "tests".into(),
+                        status: GateStatus::Pass,
+                        detail: "ok".into(),
+                    },
+                    GateResult {
+                        name: "new test".into(),
+                        status: GateStatus::Pass,
+                        detail: "ok".into(),
+                    },
+                    GateResult {
+                        name: "re-check".into(),
+                        status: GateStatus::Missing,
+                        detail: "unconfirmed".into(),
+                    },
+                    GateResult {
+                        name: "surgical".into(),
+                        status: GateStatus::Pass,
+                        detail: "ok".into(),
+                    },
+                    GateResult {
+                        name: "independent review".into(),
+                        status: GateStatus::Pass,
+                        detail: "ok".into(),
+                    },
                 ],
             }),
             stopped_reason: None,
@@ -1368,12 +1420,25 @@ mod tests {
     fn base_check_runs_only_the_new_tests() {
         let f = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(
-            targeted_test_command("cargo test", &f(&["tests/a_test.rs", "crates/x/tests/b.rs"])).unwrap(),
+            targeted_test_command(
+                "cargo test",
+                &f(&["tests/a_test.rs", "crates/x/tests/b.rs"])
+            )
+            .unwrap(),
             "cargo test --test a_test --test b"
         );
-        assert_eq!(targeted_test_command("npm test --silent", &f(&["src/a.test.ts"])).unwrap(), "npm test --silent -- src/a.test.ts");
-        assert_eq!(targeted_test_command("python -m pytest -q", &f(&["tests/test_a.py"])).unwrap(), "python -m pytest -q tests/test_a.py");
-        assert_eq!(targeted_test_command("node --test", &f(&["tests/a.test.js"])).unwrap(), "node --test tests/a.test.js");
+        assert_eq!(
+            targeted_test_command("npm test --silent", &f(&["src/a.test.ts"])).unwrap(),
+            "npm test --silent -- src/a.test.ts"
+        );
+        assert_eq!(
+            targeted_test_command("python -m pytest -q", &f(&["tests/test_a.py"])).unwrap(),
+            "python -m pytest -q tests/test_a.py"
+        );
+        assert_eq!(
+            targeted_test_command("node --test", &f(&["tests/a.test.js"])).unwrap(),
+            "node --test tests/a.test.js"
+        );
         // Cannot be narrowed: fail closed rather than run the whole suite.
         assert!(targeted_test_command("cargo test", &f(&["src/lib.rs"])).is_none());
         assert!(targeted_test_command("make check", &f(&["tests/a.rs"])).is_none());

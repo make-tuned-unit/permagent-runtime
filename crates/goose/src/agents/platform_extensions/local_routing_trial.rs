@@ -5,7 +5,6 @@
 //! The preflight is read-only and reports why the current inventory is not ready.
 
 use std::collections::BTreeSet;
-use std::future::Future;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -109,6 +108,7 @@ pub(crate) fn current_trial_permit() -> Option<TrialPermit> {
     ACTIVE_TRIAL_PERMIT.try_with(Clone::clone).ok()
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LocalTrialPreflight {
     pub status: String,
@@ -122,6 +122,7 @@ pub struct LocalTrialPreflight {
 /// Read-only readiness report for the built-in local trial fixture. It never
 /// modifies configuration or dispatches work. Two independently qualified
 /// self-hosted local candidates are required before an isolated runner may run.
+#[allow(dead_code)]
 pub async fn builtin_local_trial_preflight() -> LocalTrialPreflight {
     let snapshot = crate::cost_router::inventory::decision_snapshot().await;
     let view = qualified_local_view(&snapshot, WorkflowRole::Edit);
@@ -159,6 +160,7 @@ pub async fn builtin_local_trial_preflight() -> LocalTrialPreflight {
     }
 }
 
+#[allow(dead_code)]
 fn qualified_local_view(
     snapshot: &InventorySnapshot,
     role: WorkflowRole,

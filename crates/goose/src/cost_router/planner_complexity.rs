@@ -331,7 +331,7 @@ pub fn identifier_reference_paths(references: &[IdentifierReferences]) -> Vec<St
             }
         }
     }
-    counted.sort_by(|a, b| b.1.cmp(&a.1)); // stable: ties keep scan order
+    counted.sort_by_key(|b| std::cmp::Reverse(b.1)); // stable: ties keep scan order
     out.extend(counted.into_iter().map(|(f, _)| f));
     out.truncate(PLANNER_REFERENCE_PATHS_MAX);
     out
@@ -1764,16 +1764,14 @@ mod tests {
                 .min(PLANNER_REFERENCE_PATHS_MAX)
         );
         assert_eq!(v.identifier_reference_paths[0], "src/shipping/quote.ts");
-        assert!(
-            v.identifier_reference_paths
-                .iter()
-                .any(|p| p == "src/checkout/checkout.ts")
-        );
-        assert!(
-            v.identifier_reference_paths
-                .iter()
-                .all(|p| !p.starts_with('/'))
-        );
+        assert!(v
+            .identifier_reference_paths
+            .iter()
+            .any(|p| p == "src/checkout/checkout.ts"));
+        assert!(v
+            .identifier_reference_paths
+            .iter()
+            .all(|p| !p.starts_with('/')));
         assert_eq!(
             v.to_json()["identifier_reference_paths"][0],
             "src/shipping/quote.ts"
@@ -1825,10 +1823,9 @@ mod tests {
             v.named_test_files,
             vec!["tests/test_checkout.py".to_string()]
         );
-        assert!(
-            v.unresolved_named_files
-                .contains(&"src/ghost.py".to_string())
-        );
+        assert!(v
+            .unresolved_named_files
+            .contains(&"src/ghost.py".to_string()));
     }
 
     /// A widely-called identifier is not a signature change unless the

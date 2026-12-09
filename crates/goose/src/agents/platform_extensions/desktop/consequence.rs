@@ -46,7 +46,14 @@ fn has_phrase(toks: &[String], phrase: &[&str]) -> bool {
 
 const PURCHASE_WORDS: &[&str] = &["buy", "purchase", "pay", "checkout", "subscribe", "donate"];
 const DELETE_WORDS: &[&str] = &[
-    "delete", "remove", "erase", "trash", "discard", "destroy", "uninstall", "wipe",
+    "delete",
+    "remove",
+    "erase",
+    "trash",
+    "discard",
+    "destroy",
+    "uninstall",
+    "wipe",
 ];
 const SEND_WORDS: &[&str] = &[
     "send", "post", "publish", "tweet", "share", "forward", "reply",
@@ -81,9 +88,7 @@ pub fn quote_names_class(quote: &str, class: &str) -> bool {
                 || has_phrase(&t, &["move", "to", "trash"])
                 || has_phrase(&t, &["empty", "trash"])
         }
-        SEND => {
-            has_word(&t, SEND_WORDS) || has_phrase(&t, &["reply", "all"])
-        }
+        SEND => has_word(&t, SEND_WORDS) || has_phrase(&t, &["reply", "all"]),
         SUBMIT => {
             has_word(&t, SUBMIT_WORDS)
                 || has_word(&t, &["file", "sign"])
@@ -105,7 +110,8 @@ pub fn classify_label(label: &str) -> Option<&'static str> {
     if t.is_empty() {
         return None;
     }
-    if has_word(&t, PURCHASE_WORDS) || (has_word(&t, &["place", "complete", "submit", "confirm"]) && has_word(&t, &["order"]))
+    if has_word(&t, PURCHASE_WORDS)
+        || (has_word(&t, &["place", "complete", "submit", "confirm"]) && has_word(&t, &["order"]))
         || has_phrase(&t, &["order", "now"])
         || has_phrase(&t, &["check", "out"])
         || has_phrase(&t, &["add", "payment"])
@@ -122,8 +128,7 @@ pub fn classify_label(label: &str) -> Option<&'static str> {
     {
         return Some(DELETE);
     }
-    if has_word(&t, SEND_WORDS) || has_phrase(&t, &["reply", "all"])
-    {
+    if has_word(&t, SEND_WORDS) || has_phrase(&t, &["reply", "all"]) {
         return Some(SEND);
     }
     if has_word(&t, SUBMIT_WORDS)

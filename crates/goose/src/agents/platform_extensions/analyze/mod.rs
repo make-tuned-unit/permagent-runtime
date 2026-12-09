@@ -424,11 +424,14 @@ impl AnalyzeClient {
                         {
                             return true;
                         }
-                        Path::new(raw_root).canonicalize().ok().is_some_and(|canon| {
-                            let canon_str = canon.to_string_lossy();
-                            matches_root(&dir_str, &canon_str)
-                                || matches_root(&canonical_dir_str, &canon_str)
-                        })
+                        Path::new(raw_root)
+                            .canonicalize()
+                            .ok()
+                            .is_some_and(|canon| {
+                                let canon_str = canon.to_string_lossy();
+                                matches_root(&dir_str, &canon_str)
+                                    || matches_root(&canonical_dir_str, &canon_str)
+                            })
                     })
                 })
                 .collect();

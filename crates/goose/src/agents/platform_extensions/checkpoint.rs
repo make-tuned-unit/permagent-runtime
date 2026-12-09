@@ -1080,7 +1080,8 @@ pub fn checkpoint_id(identity: &Value, payload_hashes: &BTreeMap<String, String>
         "payloads": payload_hashes,
     });
     let text = serde_json::to_string(&canonical).unwrap_or_default();
-    format!("ckpt-{}", &sha256_hex(text.as_bytes())[..24])
+    let digest = sha256_hex(text.as_bytes());
+    format!("ckpt-{}", digest.get(..24).unwrap_or(&digest))
 }
 
 fn payload_hashes(payloads: &BTreeMap<String, PayloadEntry>) -> BTreeMap<String, String> {

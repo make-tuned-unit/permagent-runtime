@@ -280,7 +280,7 @@ function EditableName({ value, editing, onStartEdit, onStopEditing, onSave }: {
         style={{ width: '100%' }}
       />
       {saveError && (
-        <div role="alert" style={{ fontSize: textSize.micro, color: colors.danger, marginTop: 2 }}>
+        <div role="alert" style={{ fontSize: textSize.micro, color: colors.danger, marginTop: space.xxs }}>
           Couldn't rename session. Press Enter to retry or Esc to cancel.
         </div>
       )}

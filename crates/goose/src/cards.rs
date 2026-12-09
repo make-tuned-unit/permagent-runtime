@@ -888,7 +888,9 @@ pub async fn create_card(pool: &Pool<Sqlite>, input: CreateCard) -> Result<Card,
 }
 
 pub(crate) async fn announce_created_card(
-    pool: &Pool<Sqlite>, card: &Card, actor: &str,
+    pool: &Pool<Sqlite>,
+    card: &Card,
+    actor: &str,
 ) -> Result<(), String> {
     // Live push so a newly-created goal appears on the board / dashboard
     // without a reload. Non-goal cards don't drive the goal surfaces.
@@ -3716,7 +3718,9 @@ mod tests {
         let pool = test_pool().await;
         let goal = make_goal(&pool).await;
         let complete = get_goal_column(&pool, PERSONAL_PROJECT_ID, "complete")
-            .await.unwrap().unwrap();
+            .await
+            .unwrap()
+            .unwrap();
         let result = update_card(
             &pool,
             &goal.id,
@@ -3725,7 +3729,8 @@ mod tests {
                 column_id: Some(complete.id),
                 ..Default::default()
             },
-        ).await;
+        )
+        .await;
         assert!(result.is_err());
         let after = get_card(&pool, &goal.id).await.unwrap().unwrap();
         assert_eq!(after.title, goal.title);
@@ -3743,9 +3748,14 @@ mod tests {
             .create_if_missing(true)
             .journal_mode(SqliteJournalMode::Wal)
             .busy_timeout(Duration::from_secs(5));
-        let pool = SqlitePoolOptions::new().max_connections(3)
-            .connect_with(options).await.unwrap();
-        crate::session::spectral_schema::init_spectral_db(&pool).await.unwrap();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(3)
+            .connect_with(options)
+            .await
+            .unwrap();
+        crate::session::spectral_schema::init_spectral_db(&pool)
+            .await
+            .unwrap();
 
         for key in ["attempt_count", "program_receipts"] {
             let goal = make_goal(&pool).await;
@@ -3764,18 +3774,30 @@ mod tests {
             // the eventual protected-key check see the committed claim.
             let mut claim = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
             sqlx::query("UPDATE cards SET metadata_json = ? WHERE id = ?")
-                .bind(authoritative.to_string()).bind(&goal.id)
-                .execute(&mut *claim).await.unwrap();
-            let update = update_card(&pool, &goal.id, UpdateCard {
-                title: Some("must roll back".into()),
-                metadata_json: Some(stale),
-                ..Default::default()
-            });
+                .bind(authoritative.to_string())
+                .bind(&goal.id)
+                .execute(&mut *claim)
+                .await
+                .unwrap();
+            let update = update_card(
+                &pool,
+                &goal.id,
+                UpdateCard {
+                    title: Some("must roll back".into()),
+                    metadata_json: Some(stale),
+                    ..Default::default()
+                },
+            );
             tokio::pin!(update);
-            assert!(tokio::time::timeout(Duration::from_millis(100), &mut update).await.is_err());
+            assert!(
+                tokio::time::timeout(Duration::from_millis(100), &mut update)
+                    .await
+                    .is_err()
+            );
             claim.commit().await.unwrap();
             let result = tokio::time::timeout(Duration::from_secs(10), &mut update)
-                .await.expect("generic update must finish after the writer releases its lock");
+                .await
+                .expect("generic update must finish after the writer releases its lock");
             assert!(result.unwrap_err().contains(key));
             let after = get_card(&pool, &goal.id).await.unwrap().unwrap();
             assert_eq!(after.metadata_json, authoritative);
@@ -3790,13 +3812,20 @@ mod tests {
         let goal = make_goal(&pool).await;
         let mut metadata = goal.metadata_json.clone();
         metadata["worker_note"] = serde_json::json!("keep this note");
-        let updated = update_card(&pool, &goal.id, UpdateCard {
-            title: Some("Updated title".into()),
-            description: Some("Updated description".into()),
-            column_id: Some(goal.column_id.clone()),
-            metadata_json: Some(metadata.clone()),
-            ..Default::default()
-        }).await.unwrap().unwrap();
+        let updated = update_card(
+            &pool,
+            &goal.id,
+            UpdateCard {
+                title: Some("Updated title".into()),
+                description: Some("Updated description".into()),
+                column_id: Some(goal.column_id.clone()),
+                metadata_json: Some(metadata.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
         assert_eq!(updated.title, "Updated title");
         assert_eq!(updated.description, "Updated description");
         assert_eq!(updated.column_id, goal.column_id);

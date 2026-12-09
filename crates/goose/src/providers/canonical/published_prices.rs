@@ -671,8 +671,8 @@ pub fn display_price(provider: &str, model: &str) -> Option<DisplayPrice> {
             context_threshold: None,
         });
     }
-    if let Some(p) = published_pricing(&identity, model)
-        .or_else(|| published_pricing(endpoint_provider, model))
+    if let Some(p) =
+        published_pricing(&identity, model).or_else(|| published_pricing(endpoint_provider, model))
     {
         return Some(DisplayPrice {
             input: p.input?,
@@ -1185,7 +1185,10 @@ mod tests {
         let gateway_row = registry().get("openrouter", gateway_model).unwrap();
         assert_eq!(
             (gateway_price.input, gateway_price.output),
-            (gateway_row.cost.input.unwrap(), gateway_row.cost.output.unwrap())
+            (
+                gateway_row.cost.input.unwrap(),
+                gateway_row.cost.output.unwrap()
+            )
         );
         let groq = display_price("groq", "llama-3.3-70b-versatile")
             .expect("Groq's own catalog row carries the endpoint price");
@@ -1220,7 +1223,10 @@ mod tests {
             );
             checked += 1;
         }
-        assert!(checked > 100, "test should cover multiple vendors, got {checked}");
+        assert!(
+            checked > 100,
+            "test should cover multiple vendors, got {checked}"
+        );
     }
 
     #[test]
@@ -1327,7 +1333,10 @@ mod tests {
             assert_eq!(openai_cache_write_rate("openai", model, 4.0), Some(5.0));
         }
         assert_eq!(openai_cache_write_rate("openai", "gpt-5.5", 4.0), None);
-        assert_eq!(openai_cache_write_rate("openrouter", "gpt-6-sol", 4.0), None);
+        assert_eq!(
+            openai_cache_write_rate("openrouter", "gpt-6-sol", 4.0),
+            None
+        );
         assert_eq!(
             openai_cache_write_rate("openai-compatible", "gpt-6-sol", 4.0),
             None
@@ -1418,10 +1427,17 @@ mod tests {
             for provider in ["anthropic", "custom_anthropic_haiku55"] {
                 let upper = published_pricing_upper_bound(provider, "claude-haiku-5-5")
                     .unwrap_or_else(|| panic!("{provider} must price at the envelope"));
-                assert_eq!((upper.input, upper.output), (Some(0.50), Some(2.50)), "{provider}");
+                assert_eq!(
+                    (upper.input, upper.output),
+                    (Some(0.50), Some(2.50)),
+                    "{provider}"
+                );
                 let row = super::super::maybe_get_canonical_model(provider, "claude-haiku-5-5")
                     .unwrap_or_else(|| panic!("{provider} must resolve limits"));
-                assert!(row.limit.context > 0 && row.limit.output.is_some(), "{provider}");
+                assert!(
+                    row.limit.context > 0 && row.limit.output.is_some(),
+                    "{provider}"
+                );
             }
         });
         for (provider, model, input, output) in [
@@ -1430,13 +1446,22 @@ mod tests {
         ] {
             let p = super::super::maybe_get_pricing(provider, model)
                 .unwrap_or_else(|| panic!("{provider}/{model} must price"));
-            assert_eq!((p.input, p.output), (Some(input), Some(output)), "{provider}/{model}");
+            assert_eq!(
+                (p.input, p.output),
+                (Some(input), Some(output)),
+                "{provider}/{model}"
+            );
             let row = super::super::maybe_get_canonical_model(provider, model)
                 .unwrap_or_else(|| panic!("{provider}/{model} must resolve limits"));
-            assert!(row.limit.context > 0 && row.limit.output.is_some(), "{provider}/{model}");
+            assert!(
+                row.limit.context > 0 && row.limit.output.is_some(),
+                "{provider}/{model}"
+            );
         }
         // Never an unbounded synthesized row for an unpriced model.
-        assert!(super::super::maybe_get_canonical_model("deepseek", "deepseek-v9-imaginary").is_none());
+        assert!(
+            super::super::maybe_get_canonical_model("deepseek", "deepseek-v9-imaginary").is_none()
+        );
     }
 
     /// Batch 2's `every_published_limit_has_a_price_and_fits_its_window`, on

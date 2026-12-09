@@ -189,7 +189,7 @@ pub async fn list_recent_summaries_for_person(
          length(follow_up_note) > 300 AS follow_up_note_truncated, follow_up_done, \
          COUNT(*) OVER() AS total_count \
          FROM person_meetings WHERE entity_uuid = ? \
-         ORDER BY starts_at DESC, created_at DESC, id DESC LIMIT ?"
+         ORDER BY starts_at DESC, created_at DESC, id DESC LIMIT ?",
     )
     .bind(entity_uuid)
     .bind(limit)
@@ -1665,7 +1665,9 @@ mod tests {
         assert_eq!(recent.len(), 10);
         assert_eq!(recent.first().unwrap().title, "Fixture meeting 12");
         assert_eq!(recent.last().unwrap().title, "Fixture meeting 3");
-        assert!(recent.windows(2).all(|pair| pair[0].starts_at > pair[1].starts_at));
+        assert!(recent
+            .windows(2)
+            .all(|pair| pair[0].starts_at > pair[1].starts_at));
     }
 
     #[tokio::test]
@@ -1712,7 +1714,10 @@ mod tests {
 
         let later = HashMap::from([(person.entity_uuid.clone(), "2026-08-21T15:00:00Z".into())]);
         merge_last_contact(std::slice::from_mut(&mut person), &later);
-        assert_eq!(person.last_contact_at.as_deref(), Some("2026-08-21T15:00:00Z"));
+        assert_eq!(
+            person.last_contact_at.as_deref(),
+            Some("2026-08-21T15:00:00Z")
+        );
     }
 
     #[tokio::test]

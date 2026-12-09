@@ -159,9 +159,8 @@ mod tests {
                 }
             }
         }
-        let _restore_discovery = RestoreDiscoveredCache(
-            CACHE.read().map(|guard| guard.clone()).unwrap_or_default(),
-        );
+        let _restore_discovery =
+            RestoreDiscoveredCache(CACHE.read().map(|guard| guard.clone()).unwrap_or_default());
         let _restore = crate::cost_router::derived::RoutingCacheTestGuard::new();
         use chrono::Utc;
 

@@ -228,7 +228,11 @@ fn add_new_user_turn_refresh(
     if starts_new_user_turn {
         system_prompt = SystemPromptParts::new(
             system_prompt.stable_prefix().to_string(),
-            format!("{}\n\n{}", system_prompt.volatile_suffix(), NEW_USER_TURN_REFRESH),
+            format!(
+                "{}\n\n{}",
+                system_prompt.volatile_suffix(),
+                NEW_USER_TURN_REFRESH
+            ),
         );
     }
     system_prompt
@@ -1030,11 +1034,7 @@ fn tool_call_history_message(
 /// pre-stream history. The current request batch is intentionally not an input:
 /// unexecuted siblings are not progress.
 fn tool_inspection_history(committed: &[Message], pending: &[Message]) -> Vec<Message> {
-    committed
-        .iter()
-        .chain(pending.iter())
-        .cloned()
-        .collect()
+    committed.iter().chain(pending.iter()).cloned().collect()
 }
 
 /// What a tool-calling `response` adds to history, given `pending`, the turn's
@@ -2466,7 +2466,9 @@ impl Agent {
         let initial_messages = conversation.messages().clone();
 
         let mut tier_cfg = crate::agents::tool_tiering::TierConfig::from_global();
-        tier_cfg.request_text = initial_messages.iter().rev()
+        tier_cfg.request_text = initial_messages
+            .iter()
+            .rev()
             .find(|msg| msg.role == rmcp::model::Role::User && msg.metadata.user_turn_start)
             .map(|msg| msg.as_concat_text());
         let (tools, toolshim_tools, system_prompt) = self
@@ -2851,7 +2853,7 @@ impl Agent {
             };
         }
 
-        let goose_mode = self.current_goose_mode.lock().await.clone();
+        let goose_mode = *self.current_goose_mode.lock().await;
         let ctx = super::tool_execution::ToolCallContext::new(
             session.id.clone(),
             Some(session.working_dir.clone()),
@@ -3655,7 +3657,10 @@ impl Agent {
             .handle_confirmation_inner(request_id.clone(), confirmation)
             .await;
         if allows && !delivered {
-            crate::agents::platform_extensions::desktop::gate::forget_approval(session_id, &request_id);
+            crate::agents::platform_extensions::desktop::gate::forget_approval(
+                session_id,
+                &request_id,
+            );
         }
         delivered
     }
@@ -4844,7 +4849,7 @@ impl Agent {
                     Arc::clone(&tool_pair_provider),
                     false,
                 ).await;
-                let tool_pair_summarization_task = maybe_summarize_tool_pairs_accounted(
+                let _tool_pair_summarization_task = maybe_summarize_tool_pairs_accounted(
                     tool_pair_provider,
                     session_config.id.clone(),
                     conversation.clone(),
@@ -8417,8 +8422,14 @@ mod tests {
     fn new_user_turn_refresh_applies_only_at_human_turn_boundaries() {
         use crate::session::SessionType;
 
-        assert!(starts_new_budget_task(SessionType::User, "Please add a note"));
-        assert!(starts_new_budget_task(SessionType::Terminal, "Please add a note"));
+        assert!(starts_new_budget_task(
+            SessionType::User,
+            "Please add a note"
+        ));
+        assert!(starts_new_budget_task(
+            SessionType::Terminal,
+            "Please add a note"
+        ));
         for session_type in [
             SessionType::SubAgent,
             SessionType::Scheduled,
@@ -8434,10 +8445,17 @@ mod tests {
         let new_turn = add_new_user_turn_refresh(prompt.clone(), true);
         let internal = add_new_user_turn_refresh(prompt.clone(), false);
         assert_eq!(new_turn.stable_prefix(), stable);
-        assert!(new_turn.volatile_suffix().contains("Prior-turn tool errors or loop-guard messages"));
-        assert!(new_turn.volatile_suffix().contains("Current-turn safety and loop protections still apply"));
+        assert!(new_turn
+            .volatile_suffix()
+            .contains("Prior-turn tool errors or loop-guard messages"));
+        assert!(new_turn
+            .volatile_suffix()
+            .contains("Current-turn safety and loop protections still apply"));
         assert!(!internal.volatile_suffix().contains(NEW_USER_TURN_REFRESH));
-        assert_eq!(internal, prompt, "internal nudges must not receive the new-turn cue");
+        assert_eq!(
+            internal, prompt,
+            "internal nudges must not receive the new-turn cue"
+        );
     }
 
     #[test]
@@ -9072,7 +9090,8 @@ mod tests {
     /// carries it; agent-authored text and non-interactive sessions never do,
     /// even when the wire message arrived already marked.
     #[tokio::test]
-    async fn the_turn_boundary_follows_the_turn_and_owner_typed_only_a_human_submission() -> anyhow::Result<()> {
+    async fn the_turn_boundary_follows_the_turn_and_owner_typed_only_a_human_submission(
+    ) -> anyhow::Result<()> {
         use crate::session::session_manager::SessionType;
         let directory = tempfile::tempdir()?;
         let manager = Arc::new(SessionManager::new(directory.path().to_path_buf()));
@@ -9193,7 +9212,10 @@ mod tests {
                 let call = CallToolRequestParams::new("project_resolve")
                     .with_arguments(args.as_object().unwrap().clone());
                 manager
-                    .add_message(&session.id, &Message::assistant().with_tool_request(id, Ok(call)))
+                    .add_message(
+                        &session.id,
+                        &Message::assistant().with_tool_request(id, Ok(call)),
+                    )
                     .await?;
                 manager
                     .add_message(
@@ -9220,7 +9242,9 @@ mod tests {
                 retry_config: None,
             };
             let msg = Message::user().with_text("look it up again");
-            let mut reply = agent.reply_with_origin(msg, config, None, None, human).await?;
+            let mut reply = agent
+                .reply_with_origin(msg, config, None, None, human)
+                .await?;
             while let Some(event) = reply.next().await {
                 event?;
             }
@@ -9228,7 +9252,9 @@ mod tests {
             let messages = after.conversation.unwrap().messages().clone();
             let new_turn = messages
                 .iter()
-                .find(|m| m.role == rmcp::model::Role::User && m.as_concat_text() == "look it up again")
+                .find(|m| {
+                    m.role == rmcp::model::Role::User && m.as_concat_text() == "look it up again"
+                })
                 .expect("the new turn message");
             assert!(new_turn.metadata.user_turn_start, "{label}: boundary");
             assert_eq!(new_turn.metadata.owner_typed, human, "{label}: provenance");
@@ -9299,12 +9325,18 @@ mod tests {
             };
             // Exactly what the routes do with the client's declared origin.
             let msg = Message::user().with_text(text);
-            let mut reply = agent.reply_with_origin(msg, config, None, None, human).await?;
+            let mut reply = agent
+                .reply_with_origin(msg, config, None, None, human)
+                .await?;
             while let Some(event) = reply.next().await {
                 event?;
             }
             let stored = manager.get_session(&session.id, true).await?;
-            let messages = stored.conversation.expect("conversation").messages().clone();
+            let messages = stored
+                .conversation
+                .expect("conversation")
+                .messages()
+                .clone();
             let verdict = verify(
                 &session.id,
                 Some("send the draft to Sam"),
@@ -9315,7 +9347,11 @@ mod tests {
             if want_pass {
                 assert!(verdict.is_ok(), "typed text must count: {verdict:?}");
             } else {
-                assert_eq!(verdict, Err(Refusal::NotFound), "composed text must not count");
+                assert_eq!(
+                    verdict,
+                    Err(Refusal::NotFound),
+                    "composed text must not count"
+                );
             }
         }
         Ok(())
@@ -10496,10 +10532,12 @@ mod tests {
     #[test]
     fn exhausted_context_notice_names_only_safe_counts_and_action() {
         let detail = r#"untrusted body {"n_prompt_tokens":19460,"n_ctx":8192} secret"#;
-        let local = context_window_failure_text(&ProviderError::ContextLengthExceeded(detail.into()));
+        let local =
+            context_window_failure_text(&ProviderError::ContextLengthExceeded(detail.into()));
         assert!(local.contains("19460") && local.contains("8192-token"));
         assert!(local.contains("larger context window") && !local.contains("secret"));
-        let generic = context_window_failure_text(&ProviderError::ContextLengthExceeded("secret".into()));
+        let generic =
+            context_window_failure_text(&ProviderError::ContextLengthExceeded("secret".into()));
         assert!(generic.contains("available context window") && !generic.contains("secret"));
     }
 
@@ -11636,22 +11674,15 @@ mod tool_inspection_history_tests {
     use rmcp::model::{CallToolRequestParams, CallToolResult, Content};
     use serde_json::{json, Value};
 
-    fn completed_tool_call(
-        id: &str,
-        name: &str,
-        args: Value,
-        result: &str,
-    ) -> [Message; 2] {
+    fn completed_tool_call(id: &str, name: &str, args: Value, result: &str) -> [Message; 2] {
         let args = args.as_object().expect("fixture args are objects").clone();
         [
             Message::assistant().with_tool_request(
                 id,
                 Ok(CallToolRequestParams::new(name.to_string()).with_arguments(args)),
             ),
-            Message::user().with_tool_response(
-                id,
-                Ok(CallToolResult::success(vec![Content::text(result)])),
-            ),
+            Message::user()
+                .with_tool_response(id, Ok(CallToolResult::success(vec![Content::text(result)]))),
         ]
     }
 
@@ -11681,21 +11712,15 @@ mod tool_inspection_history_tests {
             "set_person_fields",
             json!({"person_id": "fixture-1", "role": "Synthetic QA contact"}),
         );
-        let history = tool_inspection_history(
-            &committed,
-            std::slice::from_ref(&unexecuted_sibling),
-        );
+        let history =
+            tool_inspection_history(&committed, std::slice::from_ref(&unexecuted_sibling));
         assert_eq!(
             reconstruct_window(&history).len(),
             1,
             "the incomplete sibling must not be reconstructed as a completed event"
         );
         assert_eq!(
-            assess_tool_call(
-                &reconstruct_window(&history),
-                "get_person",
-                &get_args
-            ),
+            assess_tool_call(&reconstruct_window(&history), "get_person", &get_args),
             LoopAction::Nudge(Signal::RepeatedCall),
             "an uncompleted sibling is not evidence of progress"
         );
@@ -11729,22 +11754,14 @@ mod tool_inspection_history_tests {
         let pending = completed_tool_call("get-2", "get_person", args.clone(), "Role: old");
         let history = tool_inspection_history(&committed, &pending);
         assert_eq!(
-            assess_tool_call(
-                &reconstruct_window(&history),
-                "get_person",
-                &args
-            ),
+            assess_tool_call(&reconstruct_window(&history), "get_person", &args),
             LoopAction::Escalate(Signal::RepeatedCall),
             "the existing third-identical-call escalation remains active"
         );
 
         let history = tool_inspection_history(&committed, &[]);
         assert_eq!(
-            assess_tool_call(
-                &reconstruct_window(&history),
-                "get_person",
-                &args
-            ),
+            assess_tool_call(&reconstruct_window(&history), "get_person", &args),
             LoopAction::Nudge(Signal::RepeatedCall),
             "the existing second-identical-call nudge remains active"
         );

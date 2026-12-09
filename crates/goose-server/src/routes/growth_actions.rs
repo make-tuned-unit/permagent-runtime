@@ -19,12 +19,12 @@
 //! spend a model call every time, and so the actions are stable enough to act
 //! on rather than reshuffling on every render.
 
+use crate::middleware::auth::AuthPrincipal;
 use crate::routes::analytics_attribution as attribution;
 use crate::routes::analytics_verify::Check;
 use crate::routes::growth_evidence::{self, EvidenceContext};
 use crate::routes::growth_source::{self, SourceEvidenceContext};
 use crate::routes::growth_verify;
-use crate::middleware::auth::AuthPrincipal;
 use crate::state::AppState;
 use axum::{
     extract::{Extension, Path, Query, State},
@@ -51,11 +51,9 @@ use permagent::growth::recommendation::{
 use permagent::growth::spend::{CallSpend, SpendMeter};
 use permagent::growth::store::{self as growth_store, ActionDetail, ActionSeed, OutcomeDetail};
 use permagent::growth::sweep::{self, Baseline};
-use permagent::owner_handoff::{
-    self, HandoffError, HandoffGoal, HandoffRequest, WorkerRouteCheck,
-};
 use permagent::growth::tracking::{self, TrackingRecord};
 use permagent::growth::two_step::{self, Phase as TwoStepPhase, TwoStep};
+use permagent::owner_handoff::{self, HandoffError, HandoffGoal, HandoffRequest, WorkerRouteCheck};
 use permagent::projects::{self, Project, UpdateProject};
 use permagent::providers::base::Usage;
 use permagent::session::SessionManager;
@@ -1000,7 +998,6 @@ pub struct AnalyticsSummary {
     pub period_days: u32,
 }
 
-
 /// Below this there is not enough signal to say anything grounded.
 pub const MIN_PAGEVIEWS: i64 = 20;
 
@@ -1758,12 +1755,12 @@ async fn board_action(
     let from_review = row.review_id.is_some();
     let evidence = match held_evidence {
         Some(e) if admitted => e,
-        Some(e) if from_review => format!(
-            "Not checked against the source; review it before acting. {e}"
-        ),
-        Some(e) => format!(
-            "Unverified legacy evidence; review the cited source before acting. {e}"
-        ),
+        Some(e) if from_review => {
+            format!("Not checked against the source; review it before acting. {e}")
+        }
+        Some(e) => {
+            format!("Unverified legacy evidence; review the cited source before acting. {e}")
+        }
         None if from_review => {
             "Not checked against the source; its evidence was not retained.".to_string()
         }
@@ -2864,9 +2861,10 @@ async fn review(pool: &Pool<Sqlite>, project: &Project, run: &ReviewRun<'_>, sea
                 // card could ever be sent, started, verified or finished.
                 match attempt {
                     Attempt::Answered { mut kept, reason } => {
-                        let admitted =
-                            admit_copy_hypothesis(project, &summary, route, seams, &meter, &mut notes)
-                                .await;
+                        let admitted = admit_copy_hypothesis(
+                            project, &summary, route, seams, &meter, &mut notes,
+                        )
+                        .await;
                         let reason = if admitted.is_empty() { reason } else { None };
                         kept.extend(admitted);
                         Attempt::Answered { kept, reason }
@@ -3242,7 +3240,11 @@ async fn admit_copy_hypothesis(
     let tokens = |t: Option<i64>| t.and_then(|t| i32::try_from(t).ok());
     meter.settle(
         hold,
-        &Usage::new(tokens(reply.input_tokens), tokens(reply.output_tokens), None),
+        &Usage::new(
+            tokens(reply.input_tokens),
+            tokens(reply.output_tokens),
+            None,
+        ),
     );
     let add = |total: Option<i64>, more: Option<i64>| match (total, more) {
         (Some(a), Some(b)) => Some(a + b),
@@ -3429,11 +3431,9 @@ fn has_current_implementation_admission(
     })
 }
 
-fn can_start_measurement(
-    action: &growth_store::GrowthActionRow,
-    cache: &ActionsCache,
-) -> bool {
-    verify_mode(action) == VerifyMode::Recheck || has_current_implementation_admission(cache, action)
+fn can_start_measurement(action: &growth_store::GrowthActionRow, cache: &ActionsCache) -> bool {
+    verify_mode(action) == VerifyMode::Recheck
+        || has_current_implementation_admission(cache, action)
 }
 
 /// Refuse to archive something nothing has happened to.
@@ -3931,7 +3931,7 @@ async fn verify_action(
              measurement. Evidence reviews do not predict a traffic change."
                 .to_string(),
         )
-        .into());
+            .into());
     }
 
     // A two-step action is verified one step at a time (`two_step`): step 1
@@ -5344,7 +5344,11 @@ fn copy_goal_completion_checks(
     }
     let original = payload.expected_text.as_str();
     let once = verified_source.is_some_and(|source| {
-        source.lines().filter(|line| line.contains(original)).count() == 1
+        source
+            .lines()
+            .filter(|line| line.contains(original))
+            .count()
+            == 1
     });
     if once && plain_copy_text(original) && !replacement.contains(original) {
         checks.push(serde_json::json!({
@@ -5453,8 +5457,7 @@ async fn send_action(
     // them could ever be given an independent reviewer; when that cannot be
     // known before dispatch, send it and say so.
     let candidates =
-        permagent::agents::platform_extensions::orchestrator::goal_worker_route_candidates()
-            .await;
+        permagent::agents::platform_extensions::orchestrator::goal_worker_route_candidates().await;
     let route_check = owner_handoff::check_worker_routes(&candidates);
     let unverifiable = match &route_check {
         WorkerRouteCheck::Unverifiable { provider, model } => {
@@ -6407,8 +6410,10 @@ mod tests {
             }],
             ..Default::default()
         };
-        assert!(!can_start_measurement(&action, &admitted),
-            "a review prerequisite is not an implementation, even with a supplied metric");
+        assert!(
+            !can_start_measurement(&action, &admitted),
+            "a review prerequisite is not an implementation, even with a supplied metric"
+        );
         let copy_hypothesis = ActionsCache {
             prose: vec![CachedProse {
                 admission_receipt: Some(growth_evidence::COPY_HYPOTHESIS_RECEIPT.into()),
@@ -6431,8 +6436,10 @@ mod tests {
 
         action.verified_at = Some("2026-08-11T14:00:00Z".into());
         assert!(can_start_measurement(&action, &ActionsCache::default()));
-        assert!(!has_current_implementation_admission(&admitted, &action),
-            "historical read-only recheck eligibility does not permit metric or status writes");
+        assert!(
+            !has_current_implementation_admission(&admitted, &action),
+            "historical read-only recheck eligibility does not permit metric or status writes"
+        );
     }
 
     /// Once the baseline is frozen the claim is fixed. Editing it afterwards
@@ -8016,7 +8023,10 @@ mod tests {
                 .as_deref()
                 .unwrap()
                 .starts_with("Not debated by the Council"));
-            assert!(row.impact_json.is_some(), "the scored impact is kept on the row");
+            assert!(
+                row.impact_json.is_some(),
+                "the scored impact is kept on the row"
+            );
         }
 
         /// Never start a call that could cross the cap: when even the

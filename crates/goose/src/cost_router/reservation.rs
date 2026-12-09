@@ -1193,11 +1193,23 @@ mod tests {
                 value.clone()
             }
         };
-        assert_eq!(shared_governor_prompt_bound_with(Some(30_000), env(None)), Some(30_000));
-        assert_eq!(shared_governor_prompt_bound_with(Some(30_000), env(Some("counted"))), Some(30_000));
-        assert_eq!(shared_governor_prompt_bound_with(Some(30_000), env(Some(" Window "))), None);
+        assert_eq!(
+            shared_governor_prompt_bound_with(Some(30_000), env(None)),
+            Some(30_000)
+        );
+        assert_eq!(
+            shared_governor_prompt_bound_with(Some(30_000), env(Some("counted"))),
+            Some(30_000)
+        );
+        assert_eq!(
+            shared_governor_prompt_bound_with(Some(30_000), env(Some(" Window "))),
+            None
+        );
         // Meaningless values keep the default rather than widening the hold.
-        assert_eq!(shared_governor_prompt_bound_with(Some(30_000), env(Some("maybe"))), Some(30_000));
+        assert_eq!(
+            shared_governor_prompt_bound_with(Some(30_000), env(Some("maybe"))),
+            Some(30_000)
+        );
         // An uncounted prompt is the whole window either way.
         assert_eq!(shared_governor_prompt_bound_with(None, env(None)), None);
     }

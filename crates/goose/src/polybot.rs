@@ -1414,12 +1414,11 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(decision.tier, 2);
-        let policy: i64 =
-            sqlx::query_scalar("SELECT tier FROM risk_policy WHERE action_class = ?")
-                .bind(START_ACTION_CLASS)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+        let policy: i64 = sqlx::query_scalar("SELECT tier FROM risk_policy WHERE action_class = ?")
+            .bind(START_ACTION_CLASS)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
         assert_eq!(policy, 2, "the policy row is pinned back to Tier 2");
     }
 
@@ -1428,7 +1427,10 @@ mod tests {
         let now = parse_timestamp("2026-11-17T12:00:00Z").unwrap();
         assert!(!start_request_expired("2026-11-16T12:00:01.000Z", now));
         assert!(start_request_expired("2026-11-16T11:59:59.000Z", now));
-        assert!(start_request_expired("not a time", now), "unreadable is expired");
+        assert!(
+            start_request_expired("not a time", now),
+            "unreadable is expired"
+        );
     }
 
     #[tokio::test]
@@ -1439,7 +1441,10 @@ mod tests {
 
         let first = request_start_approval_at(&pool, dir.path()).await.unwrap();
         let decision_id = match first {
-            StartRequest::Filed { decision_id, already_open: false } => decision_id,
+            StartRequest::Filed {
+                decision_id,
+                already_open: false,
+            } => decision_id,
             other => panic!("expected a new card, got {other:?}"),
         };
         let decision = crate::decisions::get_decision(&pool, &decision_id)
@@ -1556,7 +1561,10 @@ mod tests {
             .unwrap();
 
         match request_start_approval_at(&pool, dir.path()).await.unwrap() {
-            StartRequest::Filed { decision_id, already_open } => {
+            StartRequest::Filed {
+                decision_id,
+                already_open,
+            } => {
                 assert!(!already_open, "a stale card is not reused");
                 assert_ne!(decision_id, first);
             }

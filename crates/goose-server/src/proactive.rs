@@ -26,10 +26,10 @@
 //! restarts.
 
 use crate::state::AppState;
+use chrono::{DateTime, Local, Timelike, Utc};
 use permagent::agent_health::{
     classify_error, ErrorClass, Outcome as HealthOutcome, WATCHER_NUDGES_ID,
 };
-use chrono::{DateTime, Local, Timelike, Utc};
 use permagent::conversation::message::Message;
 use permagent::providers::base::Provider;
 use permagent::rss;
@@ -214,7 +214,10 @@ pub fn spawn(state: Arc<AppState>) {
             let (idx, message) = match reason(&agent_name, &candidates).await {
                 Reasoned::Silence => {
                     // The judge answered and chose silence: it works.
-                    permagent::agent_health::record_global(WATCHER_NUDGES_ID, HealthOutcome::CleanPass);
+                    permagent::agent_health::record_global(
+                        WATCHER_NUDGES_ID,
+                        HealthOutcome::CleanPass,
+                    );
                     continue; // the model judged nothing worth it
                 }
                 Reasoned::Pick(i, msg) => (i, msg),
@@ -581,7 +584,10 @@ async fn compute_news(
         .await
         .map_err(|e| fetch_failure_class(&e.to_string()))?;
     if !resp.status().is_success() {
-        return Err(fetch_failure_class(&format!("status {}", resp.status().as_u16())));
+        return Err(fetch_failure_class(&format!(
+            "status {}",
+            resp.status().as_u16()
+        )));
     }
     let body = resp
         .text()
@@ -870,8 +876,14 @@ mod tests {
     #[test]
     fn a_failed_news_fetch_is_classified_and_never_an_empty_result() {
         assert_eq!(fetch_failure_class("status 503"), ErrorClass::ProviderError);
-        assert_eq!(fetch_failure_class("operation timed out"), ErrorClass::Timeout);
-        assert_eq!(fetch_failure_class("tls handshake eof"), ErrorClass::Unreachable);
+        assert_eq!(
+            fetch_failure_class("operation timed out"),
+            ErrorClass::Timeout
+        );
+        assert_eq!(
+            fetch_failure_class("tls handshake eof"),
+            ErrorClass::Unreachable
+        );
     }
 
     /// R2: an empty Brain must not stop configured topics being fetched, and is
@@ -885,7 +897,10 @@ mod tests {
         assert!(no_subject_outcome(err).is_ok_and(|n| n.is_none()));
 
         let (agg, err) = brain_for_news(Err(()));
-        assert!(agg.is_empty(), "topics still proceed with an empty aggregate");
+        assert!(
+            agg.is_empty(),
+            "topics still proceed with an empty aggregate"
+        );
         assert_eq!(err, Some(ErrorClass::SourceUnreadable));
         assert!(matches!(
             no_subject_outcome(err),
@@ -909,7 +924,10 @@ mod tests {
     #[test]
     fn the_nudge_loop_records_under_its_own_id_not_the_insights_id() {
         assert_eq!(WATCHER_NUDGES_ID, "watcher_nudges");
-        assert_ne!(WATCHER_NUDGES_ID, permagent::agent_health::WATCHER_INSIGHTS_ID);
+        assert_ne!(
+            WATCHER_NUDGES_ID,
+            permagent::agent_health::WATCHER_INSIGHTS_ID
+        );
     }
 
     #[test]

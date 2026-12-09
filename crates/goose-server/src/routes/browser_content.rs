@@ -159,9 +159,14 @@ fn navigation_ack_matches(result: &BrowserNavigationResult, expected_url: &str) 
     result.ok
         && result.navigation_started
         && result.requested_url.as_deref() == Some(expected_url)
-        && result.webview_id.as_deref().is_some_and(|id| !id.is_empty())
+        && result
+            .webview_id
+            .as_deref()
+            .is_some_and(|id| !id.is_empty())
         && result.url.as_deref().is_some_and(is_allowed_web_url)
-        && result.navigation_generation.is_some_and(|generation| generation > 0)
+        && result
+            .navigation_generation
+            .is_some_and(|generation| generation > 0)
 }
 
 fn content_matches_expectation(page: &PageContent, expected: &BrowserReadExpectation) -> bool {
@@ -369,22 +374,37 @@ mod navigation_result_tests {
             navigation_generation: Some(2),
             error: None,
         };
-        assert!(navigation_ack_matches(&result, "https://appointments.test/"));
+        assert!(navigation_ack_matches(
+            &result,
+            "https://appointments.test/"
+        ));
         assert!(!navigation_ack_matches(&result, "https://different.test/"));
         assert!(!navigation_ack_matches(
-            &BrowserNavigationResult { navigation_started: false, ..result.clone() },
+            &BrowserNavigationResult {
+                navigation_started: false,
+                ..result.clone()
+            },
             "https://appointments.test/"
         ));
         assert!(!navigation_ack_matches(
-            &BrowserNavigationResult { webview_id: None, ..result.clone() },
+            &BrowserNavigationResult {
+                webview_id: None,
+                ..result.clone()
+            },
             "https://appointments.test/"
         ));
         assert!(!navigation_ack_matches(
-            &BrowserNavigationResult { navigation_generation: Some(0), ..result.clone() },
+            &BrowserNavigationResult {
+                navigation_generation: Some(0),
+                ..result.clone()
+            },
             "https://appointments.test/"
         ));
         assert!(!navigation_ack_matches(
-            &BrowserNavigationResult { ok: false, ..result },
+            &BrowserNavigationResult {
+                ok: false,
+                ..result
+            },
             "https://appointments.test/"
         ));
     }
@@ -425,20 +445,35 @@ mod navigation_result_tests {
             url: "https://tires.example.test/home".into(),
         };
         let page = PageContent {
-            title: "Tires".into(), url: expected.url.clone(), content: "Slots".into(),
-            status: "ok".into(), truncated: false,
+            title: "Tires".into(),
+            url: expected.url.clone(),
+            content: "Slots".into(),
+            status: "ok".into(),
+            truncated: false,
             webview_id: Some(expected.webview_id.clone()),
             navigation_generation: Some(expected.navigation_generation),
         };
         assert!(content_matches_expectation(&page, &expected));
         assert!(!content_matches_expectation(
-            &PageContent { webview_id: Some("other-view".into()), ..page.clone() }, &expected
+            &PageContent {
+                webview_id: Some("other-view".into()),
+                ..page.clone()
+            },
+            &expected
         ));
         assert!(!content_matches_expectation(
-            &PageContent { navigation_generation: Some(4), ..page.clone() }, &expected
+            &PageContent {
+                navigation_generation: Some(4),
+                ..page.clone()
+            },
+            &expected
         ));
         assert!(!content_matches_expectation(
-            &PageContent { url: "https://old.test/".into(), ..page }, &expected
+            &PageContent {
+                url: "https://old.test/".into(),
+                ..page
+            },
+            &expected
         ));
 
         let document = PageContent {
@@ -452,7 +487,10 @@ mod navigation_result_tests {
         };
         assert!(content_matches_expectation(&document, &expected));
         assert!(!content_matches_expectation(
-            &PageContent { webview_id: Some("other-view".into()), ..document.clone() },
+            &PageContent {
+                webview_id: Some("other-view".into()),
+                ..document.clone()
+            },
             &expected
         ));
 
@@ -470,7 +508,10 @@ mod navigation_result_tests {
 
     #[test]
     fn a_closed_desktop_is_not_reported_as_an_empty_or_successful_read() {
-        assert_eq!(browser_ui_attached(false).unwrap_err(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            browser_ui_attached(false).unwrap_err(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
         assert!(browser_ui_attached(true).is_ok());
     }
 
@@ -517,13 +558,9 @@ mod navigation_result_tests {
         })
         .unwrap();
         assert_eq!(
-            wait_for_navigation_ack(
-                rx,
-                "https://new.test/",
-                std::time::Duration::from_secs(1),
-            )
-            .await
-            .unwrap_err(),
+            wait_for_navigation_ack(rx, "https://new.test/", std::time::Duration::from_secs(1),)
+                .await
+                .unwrap_err(),
             StatusCode::BAD_GATEWAY
         );
     }
@@ -583,8 +620,8 @@ async fn navigate(
         url,
         deadline.saturating_duration_since(tokio::time::Instant::now()),
     )
-        .await
-        .map(Json)
+    .await
+    .map(Json)
 }
 
 /// The browser UI completes the matching navigation request after selecting
@@ -594,10 +631,7 @@ async fn complete_navigation(
     Path(request_id): Path<String>,
     Json(result): Json<BrowserNavigationResult>,
 ) -> StatusCode {
-    if state
-        .browser_navigation_bridge
-        .fulfill(&request_id, result)
-    {
+    if state.browser_navigation_bridge.fulfill(&request_id, result) {
         StatusCode::OK
     } else {
         StatusCode::NOT_FOUND
@@ -675,7 +709,10 @@ mod tests {
         let id = slot.id().to_string();
         assert!(bridge.is_pending(&id));
         drop(slot);
-        assert!(!bridge.is_pending(&id), "expired requests cannot start a tab");
+        assert!(
+            !bridge.is_pending(&id),
+            "expired requests cannot start a tab"
+        );
     }
 
     #[test]

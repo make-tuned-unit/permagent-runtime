@@ -88,9 +88,8 @@ impl DecisionJournal {
         let id = Uuid::now_v7().to_string();
         let ts = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
         // Fallback distributions are labelled by `is_fallback_distribution`.
-        let distribution_json = serde_json::to_string(
-            &envelope.shadow_distribution.clone().unwrap_or_default(),
-        )?;
+        let distribution_json =
+            serde_json::to_string(&envelope.shadow_distribution.clone().unwrap_or_default())?;
         let mapping_json = envelope
             .action_mapping
             .as_ref()
@@ -291,8 +290,8 @@ pub async fn apply_envelope_columns(pool: &Pool<Sqlite>) -> anyhow::Result<()> {
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 "ALTER TABLE decision_journal ADD COLUMN {name} {ty}"
             )))
-                .execute(pool)
-                .await?;
+            .execute(pool)
+            .await?;
         }
     }
     sqlx::query(

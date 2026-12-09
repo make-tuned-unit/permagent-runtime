@@ -41,7 +41,7 @@
 //!   built wheels out of the cache in about a second with no download and no
 //!   build. A fresh venv per attempt also keeps one attempt's `pip install`
 //!   from leaking into the next. Without `uv` the fallback is `python -m venv`
-//!   + pip with a shared wheel cache (no re-download or rebuild of wheels, but
+//!   and pip with a shared wheel cache (no re-download or rebuild of wheels, but
 //!   the install step itself runs again). Node: `node_modules` is copied out of
 //!   the cache with `cp -c` (an APFS copy-on-write clone on macOS, a plain
 //!   copy elsewhere), falling back to the lockfile install.
@@ -554,7 +554,7 @@ pub fn ecosystem_for_path(path: &str) -> Option<Ecosystem> {
             spec.markers
                 .iter()
                 .chain(spec.key_files.iter())
-                .any(|pattern| matches_pattern(*pattern))
+                .any(|pattern| matches_pattern(pattern))
         })
         .map(|spec| spec.ecosystem)
 }
@@ -728,7 +728,8 @@ pub fn cache_key(
         hasher.update(fs::read(dir.join(&name)).unwrap_or_default());
         hasher.update([0u8]);
     }
-    hex::encode(hasher.finalize())[..16].to_string()
+    let encoded = hex::encode(hasher.finalize());
+    encoded.get(..16).unwrap_or(&encoded).to_string()
 }
 
 // ── Commands, runner ──────────────────────────────────────────────────────
@@ -1160,13 +1161,13 @@ static DICT_KEY_RE: LazyLock<Regex> =
 /// The balanced `{…}` block starting at `start` (which must be a `{`).
 fn brace_block(text: &str, start: usize) -> Option<&str> {
     let mut depth = 0usize;
-    for (offset, c) in text[start..].char_indices() {
+    for (offset, c) in text.get(start..)?.char_indices() {
         match c {
             '{' => depth += 1,
             '}' => {
                 depth = depth.checked_sub(1)?;
                 if depth == 0 {
-                    return Some(&text[start..start + offset + 1]);
+                    return text.get(start..start + offset + 1);
                 }
             }
             _ => {}
@@ -2325,15 +2326,17 @@ fn scm_pretend_env(dir: &Path, marker: Option<(&str, &str)>) -> Vec<(String, Str
             parts.join(".")
         })
         .unwrap_or_else(|| SYNTH_VERSION.into());
+    static PACKAGE_NAME_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?m)(?:^name\s*=\s*|name\s*=\s*['"])([A-Za-z0-9_.-]+)"#)
+            .expect("static regex")
+    });
+    static NORMALIZE_NAME_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"[-_.]+").expect("static regex"));
     let mut names = BTreeSet::new();
     for file in ["pyproject.toml", "setup.cfg", "setup.py"] {
         if let Ok(text) = fs::read_to_string(dir.join(file)) {
             // A quoted literal or a config value, never a setup.py variable.
-            if let Some(capture) =
-                Regex::new(r#"(?m)(?:^name\s*=\s*|name\s*=\s*['"])([A-Za-z0-9_.-]+)"#)
-                    .expect("static regex")
-                    .captures(&text)
-            {
+            if let Some(capture) = PACKAGE_NAME_RE.captures(&text) {
                 names.insert(capture[1].to_string());
             }
         }
@@ -2345,10 +2348,7 @@ fn scm_pretend_env(dir: &Path, marker: Option<(&str, &str)>) -> Vec<(String, Str
     }
     let mut env = vec![("SETUPTOOLS_SCM_PRETEND_VERSION".into(), version.clone())];
     for name in names {
-        let normalized = Regex::new(r"[-_.]+")
-            .expect("static regex")
-            .replace_all(&name, "_")
-            .to_uppercase();
+        let normalized = NORMALIZE_NAME_RE.replace_all(&name, "_").to_uppercase();
         env.push((
             format!("SETUPTOOLS_SCM_PRETEND_VERSION_FOR_{normalized}"),
             version.clone(),
@@ -3586,6 +3586,7 @@ fn persist_successful_collection_repair(run_dir: &Path, pins: &[&str], succeeded
     };
     let Ok(lock) = fs::OpenOptions::new()
         .create(true)
+        .truncate(false)
         .read(true)
         .write(true)
         .open(entry.join(CACHED_COMPAT_CONSTRAINTS_LOCK))
@@ -4724,7 +4725,7 @@ pub fn readiness_from_marker(
     };
     let rest = rest.trim();
     let rest = match rest.rfind(" (see ") {
-        Some(at) if rest.ends_with(')') => &rest[..at],
+        Some(at) if rest.ends_with(')') => rest.get(..at).unwrap_or(rest),
         _ => rest,
     };
     let mut permanent: Vec<String> = Vec::new();
@@ -5242,7 +5243,7 @@ fn build_approval_held(output: &str) -> Option<Vec<String>> {
         let Some(at) = lower.find(heading) else {
             continue;
         };
-        for line in clean[at + heading.len()..].lines() {
+        for line in clean.get(at + heading.len()..).unwrap_or("").lines() {
             let line = line.trim_matches(decoration);
             let lower_line = line.to_ascii_lowercase();
             if line.is_empty() || lower_line.starts_with("help") || lower_line.starts_with("run ") {
@@ -6293,7 +6294,7 @@ pub fn cleanup_worker_env(
                  package-manager caches are kept for now"
             );
         } else {
-            package.sort_by(|a, b| b.2.cmp(&a.2));
+            package.sort_by_key(|a| std::cmp::Reverse(a.2));
             for (path, name, size) in &package {
                 if total <= max_bytes {
                     break;
@@ -8484,7 +8485,11 @@ mod tests {
         let path = &env.iter().find(|(k, _)| k == "PATH").unwrap().1;
         let venv_bin = layout.venv_dir("act-1").join("bin").display().to_string();
         let npm_bin = worktree.join("node_modules/.bin").display().to_string();
-        let scratch_tools = layout.scratch_dir("act-1").join("tools").display().to_string();
+        let scratch_tools = layout
+            .scratch_dir("act-1")
+            .join("tools")
+            .display()
+            .to_string();
         assert_eq!(
             path,
             &format!("{venv_bin}:{npm_bin}:{scratch_tools}:/usr/bin:/bin")

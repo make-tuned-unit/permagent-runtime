@@ -13,8 +13,8 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 use std::sync::{LazyLock, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
@@ -169,7 +169,12 @@ pub fn command_prefix(command: &str) -> String {
         if word.len() <= remaining {
             out.push_str(word);
         } else {
-            out.push_str(&word[..remaining]);
+            let end = word
+                .char_indices()
+                .take_while(|(i, c)| i + c.len_utf8() <= remaining)
+                .last()
+                .map_or(0, |(i, c)| i + c.len_utf8());
+            out.push_str(word.get(..end).unwrap_or(""));
             break;
         }
     }
@@ -285,10 +290,8 @@ fn count_starts(text: &str) -> (u64, u64) {
                     open.insert(id.to_string());
                 }
             }
-            Some("end") => {
-                if !open.remove(id) {
-                    ended_early.insert(id.to_string());
-                }
+            Some("end") if !open.remove(id) => {
+                ended_early.insert(id.to_string());
             }
             _ => {}
         }
@@ -323,7 +326,7 @@ fn append_jsonl<T: Serialize>(path: &Path, entry: &T) {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let line = serde_json::to_string(entry).map_err(|e| std::io::Error::other(e))?;
+        let line = serde_json::to_string(entry).map_err(std::io::Error::other)?;
         let mut file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -398,7 +401,8 @@ mod tests {
     }
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("shell-call-log-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("shell-call-log-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir.join(LOG_FILE)
     }

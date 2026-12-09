@@ -592,7 +592,7 @@ static BAD_FILE_RE: LazyLock<Regex> = LazyLock::new(|| {
 fn first_matching_line(output: &str) -> String {
     BAD_FILE_RE
         .find(output)
-        .and_then(|m| output[m.start()..].lines().next())
+        .and_then(|m| output.get(m.start()..).and_then(|s| s.lines().next()))
         .unwrap_or("")
         .trim()
         .chars()
@@ -608,7 +608,9 @@ pub fn classify_run(obs: &RunObservation, lang: Lang, dir: Option<&Path>) -> Run
         RunEnd::TimedOut => return RunClass::NoResult("it timed out".to_string()),
         RunEnd::Unavailable(why) => return RunClass::Environment(why.clone()),
         RunEnd::Exited(None) => {
-            return RunClass::NoResult("it terminated without a normal exit status (signal)".to_string());
+            return RunClass::NoResult(
+                "it terminated without a normal exit status (signal)".to_string(),
+            );
         }
         RunEnd::Exited(code) => *code,
     };
@@ -1497,6 +1499,7 @@ pub fn spawn_dispatch_reproducer(
     }))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_at_dispatch(
     goal_id: String,
     worktree: PathBuf,
@@ -1618,8 +1621,10 @@ async fn run_at_dispatch(
 pub async fn on_finalize(goal_id: &str, dir: &Path) {
     let pending = PENDING.lock().is_ok_and(|p| p.contains_key(goal_id));
     let current = reproducer_candidate_hash(dir);
-    if !pending && current.is_some() && generated_reproducer_for(goal_id)
-        .is_some_and(|record| record.candidate_content_hash == current)
+    if !pending
+        && current.is_some()
+        && generated_reproducer_for(goal_id)
+            .is_some_and(|record| record.candidate_content_hash == current)
     {
         return;
     }
@@ -1777,12 +1782,13 @@ pub async fn passes_at(goal_id: &str, dir: &Path, login_path: Option<&str>) -> O
     let (lang, command) = (Lang::from_snippet(record.lang)?, record.command.clone()?);
     let placed = restore_missing_recorded_file(dir, &record);
     let before = reproducer_candidate_hash(dir);
-    let observation = if before.is_some() && recorded_file_integrity_reason(&record, dir).is_none() {
+    let observation = if before.is_some() && recorded_file_integrity_reason(&record, dir).is_none()
+    {
         let observation =
             run_generated_reproducer(dir, &command, REPRODUCER_RUN_TIMEOUT_SECS, login_path).await;
         (recorded_file_integrity_reason(&record, dir).is_none()
             && before == reproducer_candidate_hash(dir))
-            .then_some(observation)
+        .then_some(observation)
     } else {
         None
     };
@@ -1920,7 +1926,10 @@ mod tests {
                     end: RunEnd::Exited(None),
                     output: output.to_string(),
                 };
-                assert!(matches!(classify_run(&observation, lang, None), RunClass::NoResult(_)));
+                assert!(matches!(
+                    classify_run(&observation, lang, None),
+                    RunClass::NoResult(_)
+                ));
             }
         }
     }
@@ -1929,7 +1938,10 @@ mod tests {
     async fn reproducer_signal_at_seed_cannot_validate_or_spend_another_generation() {
         let host = Scripted::new(
             vec![REPLY],
-            vec![RunObservation { end: RunEnd::Exited(None), output: SEED_FAIL.to_string() }],
+            vec![RunObservation {
+                end: RunEnd::Exited(None),
+                output: SEED_FAIL.to_string(),
+            }],
             vec![run(0, "1 passed")],
         );
         let result = generate_and_validate(&host, &inputs(), 2, None).await;
@@ -1938,26 +1950,43 @@ mod tests {
         assert_eq!(result.record.attempts, 1);
         assert_eq!(host.prompts.lock().unwrap().len(), 1);
         let tip = validate_at_tip(&host, &result.record, None).await;
-        assert!(matches!(reproducer_evidence(Some(&tip)), ReproducerEvidence::NotValidated(_)));
-        assert_eq!(host.tip_runs.lock().unwrap().len(), 1, "unvalidated seed must not run at tip");
+        assert!(matches!(
+            reproducer_evidence(Some(&tip)),
+            ReproducerEvidence::NotValidated(_)
+        ));
+        assert_eq!(
+            host.tip_runs.lock().unwrap().len(),
+            1,
+            "unvalidated seed must not run at tip"
+        );
     }
 
     #[tokio::test]
     async fn reproducer_signal_at_tip_clears_prior_pass_evidence() {
         let host = Scripted::new(
-            vec![REPLY], vec![run(1, SEED_FAIL)],
-            vec![run(0, "1 passed"), RunObservation {
-                end: RunEnd::Exited(None), output: "1 passed before termination".to_string(),
-            }],
+            vec![REPLY],
+            vec![run(1, SEED_FAIL)],
+            vec![
+                run(0, "1 passed"),
+                RunObservation {
+                    end: RunEnd::Exited(None),
+                    output: "1 passed before termination".to_string(),
+                },
+            ],
         );
-        let seed = generate_and_validate(&host, &inputs(), 2, None).await.record;
+        let seed = generate_and_validate(&host, &inputs(), 2, None)
+            .await
+            .record;
         let passing = validate_at_tip(&host, &seed, None).await;
         assert_eq!(passing.status, IssueReproducerStatus::Differs);
         let interrupted = validate_at_tip(&host, &passing, None).await;
         assert_eq!(interrupted.status, IssueReproducerStatus::NotRun);
         assert!(interrupted.current_output.is_empty());
         assert!(interrupted.why.as_deref().unwrap().contains("signal"));
-        assert!(matches!(reproducer_evidence(Some(&interrupted)), ReproducerEvidence::NotValidated(_)));
+        assert!(matches!(
+            reproducer_evidence(Some(&interrupted)),
+            ReproducerEvidence::NotValidated(_)
+        ));
     }
 
     #[test]
@@ -2190,7 +2219,10 @@ mod tests {
         assert!(rejected.baseline_output.is_empty());
         assert!(host.commands.lock().unwrap().is_empty());
         assert!(rejected.why.unwrap().contains("differs from the script"));
-        assert_eq!(std::fs::read_to_string(dir.path().join(file)).unwrap(), "assert False\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(file)).unwrap(),
+            "assert False\n"
+        );
     }
 
     #[cfg(unix)]
@@ -2284,21 +2316,36 @@ mod tests {
         git(&["init", "-q"]);
         std::fs::write(dir.path().join("value.txt"), "seed").unwrap();
         git(&["add", "value.txt"]);
-        git(&["-c", "user.name=Test", "-c", "user.email=test@example.invalid",
-            "-c", "commit.gpgsign=false", "commit", "-qm", "seed"]);
+        git(&[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "seed",
+        ]);
         let goal = format!("candidate-bound-{}", uuid::Uuid::new_v4());
         let mut record = IssueReproducerRecord::generated("");
         record.seed_validated = true;
         record.lang = Some(SnippetLang::Python);
         record.file = Some(".permagent-reproducer/check.py".into());
         record.command = Some("python3 .permagent-reproducer/check.py".into());
-        record.code = Some("from pathlib import Path\nassert Path('value.txt').read_text() == 'seed'\n".into());
+        record.code = Some(
+            "from pathlib import Path\nassert Path('value.txt').read_text() == 'seed'\n".into(),
+        );
         note_generated_reproducer(&goal, record.clone());
         assert_eq!(passes_at(&goal, dir.path(), None).await, Some(true));
-        record.code = Some("from pathlib import Path\nPath('value.txt').write_text('changed')\n".into());
+        record.code =
+            Some("from pathlib import Path\nPath('value.txt').write_text('changed')\n".into());
         note_generated_reproducer(&goal, record);
         assert_eq!(passes_at(&goal, dir.path(), None).await, None);
-        assert_eq!(std::fs::read_to_string(dir.path().join("value.txt")).unwrap(), "changed");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("value.txt")).unwrap(),
+            "changed"
+        );
     }
 
     #[tokio::test]

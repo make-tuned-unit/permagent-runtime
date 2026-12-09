@@ -411,32 +411,35 @@ impl<P: Provider> ProviderRetry for P {
                 return Err(refusal);
             }
             physical_attempts = physical_attempts.saturating_add(1);
-            let attempt_ordinal = match crate::cost_router::authorized_attempts::begin_provider_attempt(
-                self.get_name(),
-            )
-            .await
-            {
-                Ok(ordinal) => ordinal,
-                Err(reason) => {
-                    let error = ProviderError::NotSent(format!("{reason}; provider dispatch not started"));
-                    crate::cost_router::authorized_attempts::record_transport_failure(&error);
-                    return Err(error);
-                }
-            };
-            let operation_result = crate::cost_router::authorized_attempts::with_active_provider_attempt(
-                attempt_ordinal,
-                operation(),
-            )
-            .await;
+            let attempt_ordinal =
+                match crate::cost_router::authorized_attempts::begin_provider_attempt(
+                    self.get_name(),
+                )
+                .await
+                {
+                    Ok(ordinal) => ordinal,
+                    Err(reason) => {
+                        let error = ProviderError::NotSent(format!(
+                            "{reason}; provider dispatch not started"
+                        ));
+                        crate::cost_router::authorized_attempts::record_transport_failure(&error);
+                        return Err(error);
+                    }
+                };
+            let operation_result =
+                crate::cost_router::authorized_attempts::with_active_provider_attempt(
+                    attempt_ordinal,
+                    operation(),
+                )
+                .await;
             if let Err(reason) = crate::cost_router::authorized_attempts::finish_provider_attempt(
                 attempt_ordinal,
                 operation_result.is_ok(),
             )
             .await
             {
-                let error = ProviderError::ExecutionError(format!(
-                    "ambiguous physical attempt; {reason}"
-                ));
+                let error =
+                    ProviderError::ExecutionError(format!("ambiguous physical attempt; {reason}"));
                 crate::cost_router::authorized_attempts::record_transport_failure(&error);
                 return Err(error);
             }
@@ -687,18 +690,16 @@ mod tests {
     #[test]
     fn physical_attempt_audit_stops_are_terminal() {
         let config = RetryConfig::default();
-        let before_dispatch = ProviderError::NotSent(
-            "SPEND_GOVERNOR_STOP: physical-attempt audit failure".into(),
-        );
+        let before_dispatch =
+            ProviderError::NotSent("SPEND_GOVERNOR_STOP: physical-attempt audit failure".into());
         let after_dispatch = ProviderError::ExecutionError(
-            "ambiguous physical attempt; SPEND_GOVERNOR_STOP: physical-attempt audit failure".into(),
+            "ambiguous physical attempt; SPEND_GOVERNOR_STOP: physical-attempt audit failure"
+                .into(),
         );
         assert!(!should_retry(&before_dispatch, &config));
         assert!(!should_retry(&after_dispatch, &config));
-        let converted: ProviderError = anyhow::anyhow!(
-            "SPEND_GOVERNOR_STOP: physical-attempt response update failed"
-        )
-        .into();
+        let converted: ProviderError =
+            anyhow::anyhow!("SPEND_GOVERNOR_STOP: physical-attempt response update failed").into();
         assert!(matches!(converted, ProviderError::ExecutionError(_)));
         assert!(!should_retry(&converted, &config));
     }

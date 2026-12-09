@@ -317,7 +317,10 @@ mod tests {
         let msg = error_message(400, body);
         assert!(msg.contains("HTTP 400"), "{msg}");
         assert!(msg.contains("moderation_blocked"), "{msg}");
-        assert!(msg.contains("Your request was rejected by the safety system."), "{msg}");
+        assert!(
+            msg.contains("Your request was rejected by the safety system."),
+            "{msg}"
+        );
         assert!(error_message(502, "").contains("no error message"));
     }
 }

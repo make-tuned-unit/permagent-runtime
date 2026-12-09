@@ -68,9 +68,7 @@ pub fn reproducer_evidence_at_candidate(
     candidate_hash: Option<&str>,
 ) -> ReproducerEvidence {
     if let Some(record) = record {
-        if candidate_hash.is_none()
-            || record.candidate_content_hash.as_deref() != candidate_hash
-        {
+        if candidate_hash.is_none() || record.candidate_content_hash.as_deref() != candidate_hash {
             return ReproducerEvidence::NotValidated(
                 "the reproducer result is not bound to this candidate; a current check is required"
                     .into(),
@@ -171,7 +169,10 @@ mod tests {
             record.candidate_content_hash = Some("current-candidate".into());
             assert!(matches!(
                 reproducer_evidence_at_candidate(Some(&record), Some("current-candidate")),
-                ReproducerEvidence::Validated { passes_after: true, .. }
+                ReproducerEvidence::Validated {
+                    passes_after: true,
+                    ..
+                }
             ));
             assert!(matches!(
                 reproducer_evidence_at_candidate(Some(&record), None),

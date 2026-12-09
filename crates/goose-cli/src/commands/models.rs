@@ -80,8 +80,14 @@ fn print_summary(body: &serde_json::Value) {
         .cloned()
         .unwrap_or_default();
     for provider in &providers {
-        let name = provider.get("provider").and_then(|v| v.as_str()).unwrap_or("?");
-        let status = provider.get("status").and_then(|v| v.as_str()).unwrap_or("?");
+        let name = provider
+            .get("provider")
+            .and_then(|v| v.as_str())
+            .unwrap_or("?");
+        let status = provider
+            .get("status")
+            .and_then(|v| v.as_str())
+            .unwrap_or("?");
         if status == "skipped" {
             continue;
         }

@@ -35,6 +35,7 @@ struct PoolMember {
     attempt_key: String,
     diff: String,
     resolved: bool,
+    #[allow(dead_code)]
     source_dir: PathBuf,
     /// How many judged pool entries shared this normalised patch.
     weight: u32,
@@ -47,6 +48,7 @@ struct TaskPool {
     sources: BTreeMap<String, u32>,
 }
 
+#[allow(dead_code)]
 fn verdict_resolved(value: &Value) -> Option<bool> {
     if let Some(resolved) = value
         .get("candidate")
@@ -114,13 +116,16 @@ fn load_pool_from_dir(dir: &Path) -> Result<BTreeMap<String, Vec<PoolMember>>> {
                 continue;
             }
             any = true;
-            by_task.entry(task_id.clone()).or_default().push(PoolMember {
-                attempt_key: format!("{run_dir}\u{1f}{diff}"),
-                diff,
-                resolved,
-                source_dir: dir.to_path_buf(),
-                weight: 1,
-            });
+            by_task
+                .entry(task_id.clone())
+                .or_default()
+                .push(PoolMember {
+                    attempt_key: format!("{run_dir}\u{1f}{diff}"),
+                    diff,
+                    resolved,
+                    source_dir: dir.to_path_buf(),
+                    weight: 1,
+                });
         }
         if !any {
             eprintln!("selector-bench: no judged patch in {}", path.display());
@@ -495,7 +500,8 @@ mod tests {
     fn s4_one_attempt_rejudged_into_two_dirs_is_one_vote() {
         let a = tempfile::tempdir().unwrap();
         let b = tempfile::tempdir().unwrap();
-        let good = "diff --git a/foo.py b/foo.py\n--- a/foo.py\n+++ b/foo.py\n@@ -1 +1 @@\n-x\n+y\n";
+        let good =
+            "diff --git a/foo.py b/foo.py\n--- a/foo.py\n+++ b/foo.py\n@@ -1 +1 @@\n-x\n+y\n";
         let bad = "diff --git a/foo.py b/foo.py\n--- a/foo.py\n+++ b/foo.py\n@@ -1 +1 @@\n-x\n+z\n";
         // The same run's wrong patch re-judged into two verdict dirs must not outvote the good one.
         write_verdict(a.path(), "run-bad", "org__task-1", false, bad);
@@ -508,8 +514,10 @@ mod tests {
     #[test]
     fn s4_each_patch_is_paired_with_its_own_judgement() {
         let dir = tempfile::tempdir().unwrap();
-        let landed = "diff --git a/foo.py b/foo.py\n--- a/foo.py\n+++ b/foo.py\n@@ -1 +1 @@\n-x\n+z\n";
-        let cand = "diff --git a/foo.py b/foo.py\n--- a/foo.py\n+++ b/foo.py\n@@ -1 +1 @@\n-x\n+y\n";
+        let landed =
+            "diff --git a/foo.py b/foo.py\n--- a/foo.py\n+++ b/foo.py\n@@ -1 +1 @@\n-x\n+z\n";
+        let cand =
+            "diff --git a/foo.py b/foo.py\n--- a/foo.py\n+++ b/foo.py\n@@ -1 +1 @@\n-x\n+y\n";
         let json = json!({"instance_id": "org__task-1", "run_dir": "r1", "outcome": "unresolved",
             "candidate": {"resolved": true}});
         std::fs::write(dir.path().join("v.json"), json.to_string()).unwrap();

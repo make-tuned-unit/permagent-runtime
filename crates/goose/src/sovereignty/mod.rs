@@ -791,11 +791,17 @@ mod tests {
             /* sovereign */ true,
             /* capture */ false,
         );
-        assert!(!allowed, "a sovereign session must refuse cloud media generation");
+        assert!(
+            !allowed,
+            "a sovereign session must refuse cloud media generation"
+        );
         assert!(rec.blocked);
         assert_eq!(rec.session_id, "sess-media");
         assert_eq!(rec.content_hash, hash_str(prompt));
-        assert!(rec.prompt.is_none(), "the prompt is hashed, not stored, by default");
+        assert!(
+            rec.prompt.is_none(),
+            "the prompt is hashed, not stored, by default"
+        );
         record_egress_row(&pool, &rec).await.unwrap();
 
         let (allowed, rec) = plan_session_egress(
@@ -809,7 +815,11 @@ mod tests {
         );
         assert!(allowed);
         assert!(!rec.blocked);
-        assert_eq!(rec.prompt.as_deref(), Some(prompt), "capture on stores the prompt");
+        assert_eq!(
+            rec.prompt.as_deref(),
+            Some(prompt),
+            "capture on stores the prompt"
+        );
         record_egress_row(&pool, &rec).await.unwrap();
 
         let rows = recent_egress_rows(&pool, 10).await.unwrap();

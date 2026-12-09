@@ -433,20 +433,22 @@ pub fn acceptance_landing_decision_with_policy(
         (_, Some(_)) if escalation_available => LandingDecision::Escalate { index },
         // No reviewer score round: never lands. A candidate a reviewer scored
         // at the bar may land instead; otherwise nothing does.
-        _ if best.score.is_none() => match best_reviewed_at_bar(candidates, policy.unverified_land_score) {
-            Some((reviewed, score)) => LandingDecision::Land {
-                index: reviewed,
-                basis: LandingBasis::UnverifiedReviewed(score),
-            },
-            None if policy.unattended_best_effort && !best.penalised => LandingDecision::Land {
-                index,
-                basis: LandingBasis::UnverifiedBestEffort,
-            },
-            None => LandingDecision::Withhold {
-                index,
-                reason: WithholdReason::NotReviewed,
-            },
-        },
+        _ if best.score.is_none() => {
+            match best_reviewed_at_bar(candidates, policy.unverified_land_score) {
+                Some((reviewed, score)) => LandingDecision::Land {
+                    index: reviewed,
+                    basis: LandingBasis::UnverifiedReviewed(score),
+                },
+                None if policy.unattended_best_effort && !best.penalised => LandingDecision::Land {
+                    index,
+                    basis: LandingBasis::UnverifiedBestEffort,
+                },
+                None => LandingDecision::Withhold {
+                    index,
+                    reason: WithholdReason::NotReviewed,
+                },
+            }
+        }
         // X2c: the reviewer approved it; only the filters' penalty keeps it
         // below the bar, and no escalation is left.
         _ if policy.land_penalised
@@ -506,7 +508,10 @@ mod tests {
         // Default bar: 0.9 lands as unverified_reviewed.
         assert_eq!(
             acceptance_landing_decision_with_policy(&reviewed, false, LandingPolicy::default()),
-            LandingDecision::Land { index: 0, basis: LandingBasis::UnverifiedReviewed(0.9) }
+            LandingDecision::Land {
+                index: 0,
+                basis: LandingBasis::UnverifiedReviewed(0.9)
+            }
         );
         let strict = LandingPolicy::default().with_unverified_land_score(1.5);
         // Above the bar nothing lands on a score: escalate while possible...
@@ -517,17 +522,25 @@ mod tests {
         // ...then withhold rather than land.
         assert_eq!(
             acceptance_landing_decision_with_policy(&reviewed, false, strict),
-            LandingDecision::Withhold { index: 0, reason: WithholdReason::ReviewedBelowBar }
+            LandingDecision::Withhold {
+                index: 0,
+                reason: WithholdReason::ReviewedBelowBar
+            }
         );
         // A filter Pass still lands under any bar.
         let passed = [c(LandingTier::Pass, None, 1)];
         assert_eq!(
             acceptance_landing_decision_with_policy(&passed, false, strict),
-            LandingDecision::Land { index: 0, basis: LandingBasis::FilterPass }
+            LandingDecision::Land {
+                index: 0,
+                basis: LandingBasis::FilterPass
+            }
         );
         // Bad values never move the bar.
         assert_eq!(
-            LandingPolicy::default().with_unverified_land_score(-1.0).unverified_land_score,
+            LandingPolicy::default()
+                .with_unverified_land_score(-1.0)
+                .unverified_land_score,
             ACCEPTANCE_UNVERIFIED_LAND_SCORE
         );
     }

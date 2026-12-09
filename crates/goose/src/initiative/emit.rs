@@ -236,7 +236,10 @@ mod tests {
             decision.payload["draft"],
             serde_json::json!(setup_task_from_exemplars(&pattern().exemplars).unwrap())
         );
-        assert_eq!(decision.detail, "You've run `git status && git pull` 3 times this week.");
+        assert_eq!(
+            decision.detail,
+            "You've run `git status && git pull` 3 times this week."
+        );
         // No card was created on the inbox surface.
         let card_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cards")
             .fetch_one(&pool)

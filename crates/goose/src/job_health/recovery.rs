@@ -3,7 +3,7 @@
 use crate::decisions::{self, FileToProjectPayload};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use sqlx::{Executor, Row, Sqlite, SqlitePool, sqlite::SqliteRow};
+use sqlx::{sqlite::SqliteRow, Executor, Row, Sqlite, SqlitePool};
 
 const RETRY_AUDIT: &str = "effect_owner_retry_requested";
 
@@ -222,11 +222,9 @@ mod tests {
             .bind(&decision.id).execute(&pool).await.unwrap();
         let entry = details(&pool).await.unwrap().pop().unwrap();
         let revision = entry.retry_revision.unwrap();
-        assert!(
-            !retry_note(&pool, &entry.id, "stale", "owner")
-                .await
-                .unwrap()
-        );
+        assert!(!retry_note(&pool, &entry.id, "stale", "owner")
+            .await
+            .unwrap());
         let (a, b) = tokio::join!(
             retry_note(&pool, &entry.id, &revision, "owner"),
             retry_note(&pool, &entry.id, &revision, "owner")

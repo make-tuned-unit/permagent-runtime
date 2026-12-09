@@ -2056,7 +2056,8 @@ impl SessionManager {
             });
         };
         let evidence: ReservationExtension = serde_json::from_str(&json)?;
-        let outcome = self.storage
+        let outcome = self
+            .storage
             .reserve_provider_invocation_inner(
                 invocation_id,
                 &session_id,
@@ -2389,11 +2390,15 @@ impl SessionManager {
         // contents that could contain credentials or other sensitive values.
         let endpoint_host = endpoint_host.filter(|value| {
             value.len() <= 255
-                && value.bytes().all(|b| b.is_ascii_alphanumeric() || b".-:%".contains(&b))
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b".-:%".contains(&b))
         });
         let requested_model = requested_model.filter(|value| {
             value.len() <= 256
-                && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"._:/@+-".contains(&b))
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._:/@+-".contains(&b))
         });
         let request_id_hash = request_id
             .filter(|value| value.len() <= 1024)
@@ -2478,7 +2483,11 @@ impl SessionManager {
     ) -> Result<()> {
         let pool = self.storage.pool().await?;
         let now = Utc::now().to_rfc3339();
-        let outcome = if returned_response { "returned" } else { "provider_error" };
+        let outcome = if returned_response {
+            "returned"
+        } else {
+            "provider_error"
+        };
         let result = sqlx::query(
             "UPDATE provider_attempts
              SET outcome = ?, finished_at = ?
@@ -2672,9 +2681,7 @@ impl SessionManager {
     /// Compact activity projection for frequently polled dashboards. It keeps
     /// the session fields and exact message counts those views display while
     /// avoiding JSON parsing and project/goal lookups used by History.
-    pub async fn list_session_activity_summaries(
-        &self,
-    ) -> Result<Vec<SessionActivitySummary>> {
+    pub async fn list_session_activity_summaries(&self) -> Result<Vec<SessionActivitySummary>> {
         self.storage
             .list_session_activity_summaries(&Self::DEFAULT_LIST_TYPES)
             .await
@@ -3134,8 +3141,7 @@ pub struct SessionActivitySummary {
 }
 
 fn session_activity_query(type_count: usize) -> String {
-    let placeholders = std::iter::repeat("?")
-        .take(type_count)
+    let placeholders = std::iter::repeat_n("?", type_count)
         .collect::<Vec<_>>()
         .join(", ");
     format!(
@@ -3984,7 +3990,7 @@ impl SessionStorage {
         };
 
         let today = chrono::Utc::now().format("%Y%m%d").to_string();
-        let id = next_session_id(&mut *tx, &today).await?;
+        let id = next_session_id(&mut tx, &today).await?;
         let session = sqlx::query_as(
             r#"
                 INSERT INTO sessions (id, user_id, name, user_set_name, session_type, working_dir, extension_data, goose_mode, parent_session_id)
@@ -6118,12 +6124,12 @@ impl SessionStorage {
         if !exists {
             return Err(anyhow::anyhow!("Session not found"));
         }
-        if refuse_live_goal_worker && is_live_goal_worker(&mut *tx, session_id).await? {
+        if refuse_live_goal_worker && is_live_goal_worker(&mut tx, session_id).await? {
             return Err(live_goal_worker_refusal(session_id).into());
         }
 
-        let council_requests = table_exists(&mut *tx, "council_convene_requests").await?;
-        let council_parents = table_exists(&mut *tx, "council_weekly_parents").await?;
+        let council_requests = table_exists(&mut tx, "council_convene_requests").await?;
+        let council_parents = table_exists(&mut tx, "council_weekly_parents").await?;
         let mut doomed = vec![session_id.to_string()];
         let mut frontier = vec![session_id.to_string()];
         while let Some(parent) = frontier.pop() {
@@ -6138,8 +6144,7 @@ impl SessionStorage {
                 if doomed.contains(&child) || keep.contains(&child) {
                     continue;
                 }
-                if child_session_is_kept(&mut *tx, &child, council_requests, council_parents)
-                    .await?
+                if child_session_is_kept(&mut tx, &child, council_requests, council_parents).await?
                 {
                     continue;
                 }
@@ -6512,9 +6517,7 @@ mod tests {
             assert!(!mapped.to_string().contains("SPEND_GOVERNOR_STOP:"));
         }
 
-        let mapped = retry_reservation_extension_error(SpendGovernorError::Stop(
-            "hard cap".into(),
-        ));
+        let mapped = retry_reservation_extension_error(SpendGovernorError::Stop("hard cap".into()));
         assert!(mapped.downcast_ref::<SpendGovernorError>().is_some());
         assert!(mapped.to_string().contains("SPEND_GOVERNOR_STOP:"));
     }
@@ -7023,13 +7026,34 @@ mod tests {
 
         let gone = [
             ("SELECT COUNT(*) FROM sessions WHERE id = ?", chat.as_str()),
-            ("SELECT COUNT(*) FROM sessions WHERE id = ?", delegate.as_str()),
-            ("SELECT COUNT(*) FROM messages WHERE session_id = ?", chat.as_str()),
-            ("SELECT COUNT(*) FROM messages WHERE session_id = ?", delegate.as_str()),
-            ("SELECT COUNT(*) FROM tasks WHERE session_id = ?", chat.as_str()),
-            ("SELECT COUNT(*) FROM tasks WHERE session_id = ?", delegate.as_str()),
-            ("SELECT COUNT(*) FROM attachments WHERE session_id = ?", chat.as_str()),
-            ("SELECT COUNT(*) FROM chat_memory_outbox WHERE session_id = ?", chat.as_str()),
+            (
+                "SELECT COUNT(*) FROM sessions WHERE id = ?",
+                delegate.as_str(),
+            ),
+            (
+                "SELECT COUNT(*) FROM messages WHERE session_id = ?",
+                chat.as_str(),
+            ),
+            (
+                "SELECT COUNT(*) FROM messages WHERE session_id = ?",
+                delegate.as_str(),
+            ),
+            (
+                "SELECT COUNT(*) FROM tasks WHERE session_id = ?",
+                chat.as_str(),
+            ),
+            (
+                "SELECT COUNT(*) FROM tasks WHERE session_id = ?",
+                delegate.as_str(),
+            ),
+            (
+                "SELECT COUNT(*) FROM attachments WHERE session_id = ?",
+                chat.as_str(),
+            ),
+            (
+                "SELECT COUNT(*) FROM chat_memory_outbox WHERE session_id = ?",
+                chat.as_str(),
+            ),
             (DIGEST_ROWS, "task-chat"),
             (DIGEST_ROWS, "task-delegate"),
         ];
@@ -7039,14 +7063,32 @@ mod tests {
 
         let kept = [
             ("SELECT COUNT(*) FROM sessions WHERE id = ?", other.as_str()),
-            ("SELECT COUNT(*) FROM sessions WHERE id = ?", worker.as_str()),
-            ("SELECT COUNT(*) FROM tasks WHERE session_id = ?", other.as_str()),
-            ("SELECT COUNT(*) FROM attachments WHERE session_id = ?", other.as_str()),
+            (
+                "SELECT COUNT(*) FROM sessions WHERE id = ?",
+                worker.as_str(),
+            ),
+            (
+                "SELECT COUNT(*) FROM tasks WHERE session_id = ?",
+                other.as_str(),
+            ),
+            (
+                "SELECT COUNT(*) FROM attachments WHERE session_id = ?",
+                other.as_str(),
+            ),
             (DIGEST_ROWS, "task-other"),
             (DIGEST_ROWS, "budget-1"),
-            ("SELECT COUNT(*) FROM cost_ledger WHERE session_id = ?", chat.as_str()),
-            ("SELECT COUNT(*) FROM cost_ledger WHERE session_id = ?", delegate.as_str()),
-            ("SELECT COUNT(*) FROM cost_reservations WHERE session_id = ?", chat.as_str()),
+            (
+                "SELECT COUNT(*) FROM cost_ledger WHERE session_id = ?",
+                chat.as_str(),
+            ),
+            (
+                "SELECT COUNT(*) FROM cost_ledger WHERE session_id = ?",
+                delegate.as_str(),
+            ),
+            (
+                "SELECT COUNT(*) FROM cost_reservations WHERE session_id = ?",
+                chat.as_str(),
+            ),
             (
                 "SELECT COUNT(*) FROM chat_turn_wing_provenance WHERE session_id = ?",
                 chat.as_str(),
@@ -7072,10 +7114,19 @@ mod tests {
             assert_eq!(count_rows(&pool, sql, bind).await, 1, "{sql} [{bind}]");
         }
 
-        assert!(!own_file.exists(), "an upload only this chat named is removed");
+        assert!(
+            !own_file.exists(),
+            "an upload only this chat named is removed"
+        );
         assert!(!own_dir.exists(), "and so is its emptied directory");
-        assert!(shared_file.exists(), "an upload another session names stays");
-        assert!(outside.exists(), "a path outside the upload root is never removed");
+        assert!(
+            shared_file.exists(),
+            "an upload another session names stays"
+        );
+        assert!(
+            outside.exists(),
+            "a path outside the upload root is never removed"
+        );
 
         for check in [
             "PRAGMA foreign_key_check(tasks)",
@@ -7219,7 +7270,10 @@ mod tests {
         assert!(sm.session_delete_refusal(&worker).await.unwrap().is_some());
         let result = sm.delete_session_in(&worker, &uploads, &none, true).await;
         let error = result.unwrap_err();
-        assert!(error.downcast_ref::<SessionDeleteRefused>().is_some(), "{error:#}");
+        assert!(
+            error.downcast_ref::<SessionDeleteRefused>().is_some(),
+            "{error:#}"
+        );
         assert_eq!(count_rows(&pool, SESSION_ROWS, &worker).await, 1);
 
         exec_without_fks(
@@ -7488,7 +7542,10 @@ mod tests {
         let deleted = sm.delete_session_with_uploads_root(&chat, &uploads).await;
         deleted.unwrap();
 
-        assert!(fs::symlink_metadata(&link).is_err(), "the link itself is removed");
+        assert!(
+            fs::symlink_metadata(&link).is_err(),
+            "the link itself is removed"
+        );
         assert!(target.exists(), "what it pointed at is not");
     }
 
@@ -7551,7 +7608,10 @@ mod tests {
             &chat,
         )
         .await;
-        assert_eq!(tasks, 1, "the task delete rolls back with the failed delete");
+        assert_eq!(
+            tasks, 1,
+            "the task delete rolls back with the failed delete"
+        );
     }
 
     async fn cost_ledger_has_column(pool: &Pool<Sqlite>, col: &str) -> bool {
@@ -7985,8 +8045,12 @@ mod tests {
 
         let assert_pair_order = |messages: &[Message]| {
             assert_eq!(messages.len(), 2);
-            assert!(matches!(messages[0].content.first(), Some(MessageContent::ToolRequest(req)) if req.id == call_id));
-            assert!(matches!(messages[1].content.first(), Some(MessageContent::ToolResponse(resp)) if resp.id == call_id));
+            assert!(
+                matches!(messages[0].content.first(), Some(MessageContent::ToolRequest(req)) if req.id == call_id)
+            );
+            assert!(
+                matches!(messages[1].content.first(), Some(MessageContent::ToolResponse(resp)) if resp.id == call_id)
+            );
         };
 
         let loaded = sm.get_session(&session.id, true).await.unwrap();
@@ -8029,8 +8093,12 @@ mod tests {
         let loaded = sm.get_session(&session.id, true).await.unwrap();
         let messages = loaded.conversation.as_ref().unwrap().messages();
         assert_eq!(messages.len(), 2);
-        assert!(matches!(messages[0].content.first(), Some(MessageContent::Text(text)) if text.text == "compaction summary"));
-        assert!(matches!(messages[1].content.first(), Some(MessageContent::Text(text)) if text.text == "retained user context"));
+        assert!(
+            matches!(messages[0].content.first(), Some(MessageContent::Text(text)) if text.text == "compaction summary")
+        );
+        assert!(
+            matches!(messages[1].content.first(), Some(MessageContent::Text(text)) if text.text == "retained user context")
+        );
     }
 
     #[tokio::test]
@@ -8392,13 +8460,12 @@ mod tests {
         let sm = SessionManager::new(temp_dir.path().to_path_buf());
         let pool = sm.storage.pool().await.unwrap();
         let plan_sql = format!("EXPLAIN QUERY PLAN {}", session_activity_query(2));
-        let rows: Vec<(i64, i64, i64, String)> =
-            sqlx::query_as(sqlx::AssertSqlSafe(plan_sql))
-                .bind("user")
-                .bind("scheduled")
-                .fetch_all(pool)
-                .await
-                .unwrap();
+        let rows: Vec<(i64, i64, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(plan_sql))
+            .bind("user")
+            .bind("scheduled")
+            .fetch_all(pool)
+            .await
+            .unwrap();
         let details = rows
             .iter()
             .map(|(_, _, _, detail)| detail.as_str())
@@ -8501,7 +8568,11 @@ mod tests {
         assert_eq!(s.message_count, 1);
 
         let activity = sm.list_session_activity_summaries().await.unwrap();
-        assert_eq!(activity.len(), 2, "default activity types stay User + Scheduled");
+        assert_eq!(
+            activity.len(),
+            2,
+            "default activity types stay User + Scheduled"
+        );
         let activity_user = activity.iter().find(|s| s.id == user_session.id).unwrap();
         assert_eq!(activity_user.name, "User session");
         assert_eq!(activity_user.session_type, SessionType::User);
@@ -11738,7 +11809,10 @@ mod tests {
         task_id: &str,
         binding: &crate::goal_attempts::WorkerBinding,
         invocation_id: &str,
-    ) -> (String, crate::agents::reply_parts::ProviderInvocationContext) {
+    ) -> (
+        String,
+        crate::agents::reply_parts::ProviderInvocationContext,
+    ) {
         let config = reservation_config(5.0, 10.0, 25.0, 50.0);
         let reservation_id = match sm
             .reserve_provider_invocation_with_identity(
@@ -11812,14 +11886,26 @@ mod tests {
         let (reservation_id, invocation) =
             p1_paid_native_invocation(&sm, &session, &task_id, &binding, "p1-sent").await;
         let pool = sm.pool_clone().await.unwrap();
-        assert_eq!(p1_native_dispatch_state(&pool, "p1-sent").await, "not_started");
+        assert_eq!(
+            p1_native_dispatch_state(&pool, "p1-sent").await,
+            "not_started"
+        );
 
         let mark = crate::agents::reply_parts::mark_provider_dispatch_possible(&sm, &invocation)
             .await
             .unwrap();
-        assert!(matches!(mark, crate::agents::reply_parts::DispatchMark::Marked));
-        assert_eq!(p1_native_dispatch_state(&pool, "p1-sent").await, "started_possible");
-        assert_eq!(p1_hold_dispatch_state(&pool, &reservation_id).await, "started_possible");
+        assert!(matches!(
+            mark,
+            crate::agents::reply_parts::DispatchMark::Marked
+        ));
+        assert_eq!(
+            p1_native_dispatch_state(&pool, "p1-sent").await,
+            "started_possible"
+        );
+        assert_eq!(
+            p1_hold_dispatch_state(&pool, &reservation_id).await,
+            "started_possible"
+        );
     }
 
     /// P1: a call whose hold is no longer pending is never sent, and its
@@ -11831,16 +11917,25 @@ mod tests {
         let (session, task_id, binding) = native_started_worker(&sm, temp_dir.path()).await;
         let (reservation_id, invocation) =
             p1_paid_native_invocation(&sm, &session, &task_id, &binding, "p1-lapsed").await;
-        assert!(sm.release_provider_invocation(&reservation_id).await.unwrap());
+        assert!(sm
+            .release_provider_invocation(&reservation_id)
+            .await
+            .unwrap());
 
         let mark = crate::agents::reply_parts::mark_provider_dispatch_possible(&sm, &invocation)
             .await
             .unwrap();
-        assert!(matches!(mark, crate::agents::reply_parts::DispatchMark::ReservationInactive));
+        assert!(matches!(
+            mark,
+            crate::agents::reply_parts::DispatchMark::ReservationInactive
+        ));
         let pool = sm.pool_clone().await.unwrap();
         // Untouched (the turn's unsent guard records it not_sent), never
         // marked as possibly dispatched.
-        assert_eq!(p1_native_dispatch_state(&pool, "p1-lapsed").await, "not_started");
+        assert_eq!(
+            p1_native_dispatch_state(&pool, "p1-lapsed").await,
+            "not_started"
+        );
     }
 
     /// P1: a worker whose attempt is no longer active sends nothing: its
@@ -11862,10 +11957,19 @@ mod tests {
         let mark = crate::agents::reply_parts::mark_provider_dispatch_possible(&sm, &invocation)
             .await
             .unwrap();
-        assert!(matches!(mark, crate::agents::reply_parts::DispatchMark::NativeRefused(_)));
-        assert_eq!(p1_native_dispatch_state(&pool, "p1-inactive").await, "not_sent");
+        assert!(matches!(
+            mark,
+            crate::agents::reply_parts::DispatchMark::NativeRefused(_)
+        ));
+        assert_eq!(
+            p1_native_dispatch_state(&pool, "p1-inactive").await,
+            "not_sent"
+        );
         // The hold marked a moment earlier provably never left: released.
-        assert_eq!(p1_hold_dispatch_state(&pool, &reservation_id).await, "not_sent");
+        assert_eq!(
+            p1_hold_dispatch_state(&pool, &reservation_id).await,
+            "not_sent"
+        );
         let state: String =
             sqlx::query_scalar("SELECT state FROM cost_reservations WHERE reservation_id = ?")
                 .bind(&reservation_id)
@@ -11910,7 +12014,10 @@ mod tests {
         guard.disarm();
         drop(guard);
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        assert_eq!(p1_native_dispatch_state(&pool, "p1-marked").await, "started_possible");
+        assert_eq!(
+            p1_native_dispatch_state(&pool, "p1-marked").await,
+            "started_possible"
+        );
     }
 
     /// P1: an unpaid (local or subscription) worker call holds no money but
@@ -11938,8 +12045,14 @@ mod tests {
         let mark = crate::agents::reply_parts::mark_provider_dispatch_possible(&sm, &invocation)
             .await
             .unwrap();
-        assert!(matches!(mark, crate::agents::reply_parts::DispatchMark::Marked));
-        assert_eq!(p1_native_dispatch_state(&pool, "p1-local").await, "started_possible");
+        assert!(matches!(
+            mark,
+            crate::agents::reply_parts::DispatchMark::Marked
+        ));
+        assert_eq!(
+            p1_native_dispatch_state(&pool, "p1-local").await,
+            "started_possible"
+        );
     }
 
     #[tokio::test]

@@ -1966,12 +1966,8 @@ impl Scheduler {
                         (0, 0)
                     }
                 };
-                record_scheduler_health(
-                    &session_manager_for_task,
-                    health_outcome,
-                    auto_paused_now,
-                )
-                .await;
+                record_scheduler_health(&session_manager_for_task, health_outcome, auto_paused_now)
+                    .await;
 
                 // One-shot jobs are done the moment they fire — remove so they
                 // never re-run on restart (the durable "fire exactly once").

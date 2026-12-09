@@ -68,6 +68,7 @@ async fn ensure_table(pool: &Pool<Sqlite>) -> Result<()> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn record_started(
     manager: &SessionManager,
     session_id: &str,
@@ -316,10 +317,10 @@ fn unique_execution_scopes(
     }
     responses
         .into_iter()
-        .filter_map(|(parent, execution)| {
-            (request_counts.get(parent) == Some(&1) && execution_counts.get(execution) == Some(&1))
-                .then(|| (parent.to_owned(), execution.to_owned()))
+        .filter(|&(parent, execution)| {
+            request_counts.get(parent) == Some(&1) && execution_counts.get(execution) == Some(&1)
         })
+        .map(|(parent, execution)| (parent.to_owned(), execution.to_owned()))
         .collect::<HashSet<_>>()
 }
 
@@ -517,6 +518,7 @@ fn expand_contents_scoped(
     expanded
 }
 
+#[allow(dead_code)]
 pub(crate) fn expand_flat_contents(
     contents: &[MessageContent],
     events: &[NestedToolEvent],
@@ -576,6 +578,7 @@ pub(crate) fn expand_messages(messages: &[Message], events: &[NestedToolEvent]) 
     output
 }
 
+#[allow(dead_code)]
 pub(crate) fn expand_content_value(value: &Value, events: &[NestedToolEvent]) -> Value {
     let Ok(contents) = serde_json::from_value::<Vec<MessageContent>>(value.clone()) else {
         return value.clone();

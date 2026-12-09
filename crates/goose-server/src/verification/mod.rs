@@ -2645,7 +2645,9 @@ mod tests {
         let path = work.path().to_str().unwrap();
         let head = "a".repeat(40);
         let mut card = make_goal(&pool, path, json!({})).await;
-        assert!(guard_evidence::rubric_context(&pool, &card).await.is_empty());
+        assert!(guard_evidence::rubric_context(&pool, &card)
+            .await
+            .is_empty());
         card.metadata_json = json!({
             "security_fix": {}, "dispatch_claim_id": "claim", "worker_session_id": "session",
             "dispatch_evidence": {"head_commit": head, "worktree_path": path,
@@ -2663,7 +2665,9 @@ mod tests {
             "expected_head": head, "exercising_check_count": 12
         });
         let unbound = "does not confirm this dispatch commit";
-        assert!(guard_evidence::rubric_context(&pool, &card).await.contains(unbound));
+        assert!(guard_evidence::rubric_context(&pool, &card)
+            .await
+            .contains(unbound));
         sqlx::query("INSERT INTO goal_execution_bindings (goal_id,project_id,authority) VALUES (?,?,'native')")
             .bind(&card.id).bind(&card.project_id).execute(&pool).await.unwrap();
         sqlx::query("INSERT INTO goal_attempts (attempt_id,goal_id,ordinal,claim_id,lifecycle_id,worker_key,worker_session_id,worktree_path,execution_state) VALUES ('attempt',?,1,'claim','life','worker','session',?,'succeeded')")
@@ -2672,7 +2676,9 @@ mod tests {
         // attempt has no independently authenticated candidate.
         sqlx::query("INSERT INTO goal_candidate_observations (attempt_id,goal_id,worktree_path,substantive,provenance_state) VALUES ('attempt',?,?,0,'unverifiable')")
             .bind(&card.id).bind(path).execute(&pool).await.unwrap();
-        assert!(guard_evidence::rubric_context(&pool, &card).await.contains(unbound));
+        assert!(guard_evidence::rubric_context(&pool, &card)
+            .await
+            .contains(unbound));
         sqlx::query("UPDATE goal_candidate_observations SET candidate_head=?,substantive=1,provenance_state='verified' WHERE attempt_id='attempt'")
             .bind(&head).execute(&pool).await.unwrap();
         let attached = guard_evidence::rubric_context(&pool, &card).await;
@@ -2687,26 +2693,50 @@ mod tests {
             "observed_head_before":head,"observed_head_after":head,"exercising_check_count":1,"changed_check_count":0});
         written["observed_head_after"] = json!("b".repeat(40));
         sqlx::query("INSERT INTO goal_native_completion_receipts VALUES ('attempt',?,?)")
-            .bind(&head).bind(written.to_string()).execute(&pool).await.unwrap();
-        assert!(guard_evidence::rubric_context(&pool, &card).await.contains("test outcome is unverified"));
+            .bind(&head)
+            .bind(written.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(guard_evidence::rubric_context(&pool, &card)
+            .await
+            .contains("test outcome is unverified"));
         written["observed_head_after"] = json!(head);
-        sqlx::query("UPDATE goal_native_completion_receipts SET receipt_json=? WHERE attempt_id='attempt'")
-            .bind(written.to_string()).execute(&pool).await.unwrap();
+        sqlx::query(
+            "UPDATE goal_native_completion_receipts SET receipt_json=? WHERE attempt_id='attempt'",
+        )
+        .bind(written.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
         let observed = guard_evidence::rubric_context(&pool, &card).await;
         assert!(observed.contains(&format!("PASS on commit {head}, with 1 exercising check")));
         assert!(!observed.contains("arbitrary card command"));
-        let without_projection = card.metadata_json.as_object_mut().unwrap().remove("native_completion_verification").unwrap();
-        assert!(guard_evidence::rubric_context(&pool, &card).await.contains("Attached daemon-issued verification: PASS"));
+        let without_projection = card
+            .metadata_json
+            .as_object_mut()
+            .unwrap()
+            .remove("native_completion_verification")
+            .unwrap();
+        assert!(guard_evidence::rubric_context(&pool, &card)
+            .await
+            .contains("Attached daemon-issued verification: PASS"));
         card.metadata_json["native_completion_verification"] = without_projection;
         card.metadata_json["native_completion_verification"]["attempt_id"] = json!("older");
-        assert!(guard_evidence::rubric_context(&pool, &card).await.contains(unbound));
+        assert!(guard_evidence::rubric_context(&pool, &card)
+            .await
+            .contains(unbound));
         card.metadata_json["native_completion_verification"]["attempt_id"] = json!("attempt");
         card.metadata_json["dispatch_evidence"]["head_commit"] = json!("c".repeat(40));
-        assert!(guard_evidence::rubric_context(&pool, &card).await.contains(unbound));
+        assert!(guard_evidence::rubric_context(&pool, &card)
+            .await
+            .contains(unbound));
         card.metadata_json["dispatch_evidence"]["head_commit"] = json!(head);
         sqlx::query("INSERT INTO goal_attempts (attempt_id,goal_id,ordinal,claim_id,lifecycle_id,worker_key,execution_state) VALUES ('newer',?,2,'new-claim','life','worker','claimed')")
             .bind(&card.id).execute(&pool).await.unwrap();
-        assert!(guard_evidence::rubric_context(&pool, &card).await.contains(unbound));
+        assert!(guard_evidence::rubric_context(&pool, &card)
+            .await
+            .contains(unbound));
     }
 
     #[tokio::test]

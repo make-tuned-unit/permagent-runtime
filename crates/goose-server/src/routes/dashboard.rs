@@ -706,9 +706,8 @@ fn home_watcher_insight(
                 .into_iter()
                 .flatten()
                 .filter_map(move |insight| {
-                    let text = crate::watcher_insights::bound_insight_text(
-                        insight.get("text")?.as_str()?,
-                    );
+                    let text =
+                        crate::watcher_insights::bound_insight_text(insight.get("text")?.as_str()?);
                     let created_at = insight.get("created_at")?.as_str()?;
                     if text.is_empty() {
                         return None;
@@ -799,9 +798,7 @@ async fn get_insights(
     let watcher_metadata_valid = if watcher_project_read_failed {
         false
     } else {
-        watcher_metadata_is_valid(&pool)
-            .await
-            .unwrap_or(false)
+        watcher_metadata_is_valid(&pool).await.unwrap_or(false)
     };
     let projects: Vec<permagent::dashboard_insights::ProjectFact> = projects_raw
         .iter()
@@ -1009,8 +1006,14 @@ mod tests {
         archived.status = "archived".to_owned();
         let mut foreign = project("foreign", "Other owner", metadata.clone());
         foreign.user_id = "other".to_owned();
-        let personal = project(permagent::projects::PERSONAL_PROJECT_ID, "Personal", metadata);
-        let now = DateTime::parse_from_rfc3339("2026-11-27T12:00:00Z").unwrap().with_timezone(&Utc);
+        let personal = project(
+            permagent::projects::PERSONAL_PROJECT_ID,
+            "Personal",
+            metadata,
+        );
+        let now = DateTime::parse_from_rfc3339("2026-11-27T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
         assert!(home_watcher_insight(&[archived, foreign, personal], now)["latest"].is_null());
     }
 
@@ -1032,12 +1035,18 @@ mod tests {
         let result = home_watcher_insight(&projects, now);
         assert_eq!(result["isToday"], true);
         assert_eq!(result["latest"]["text"], "offset today");
-        assert_eq!(home_watcher_insight(&[], now)["latest"], serde_json::Value::Null);
+        assert_eq!(
+            home_watcher_insight(&[], now)["latest"],
+            serde_json::Value::Null
+        );
     }
 
     #[test]
     fn watcher_projection_bounds_legacy_text_without_rewriting_history() {
-        let raw = (0..40).map(|i| format!("word{i}")).collect::<Vec<_>>().join(" ");
+        let raw = (0..40)
+            .map(|i| format!("word{i}"))
+            .collect::<Vec<_>>()
+            .join(" ");
         let projects = vec![project(
             "p",
             "Project",
@@ -1056,7 +1065,10 @@ mod tests {
         let projected_text = projected["latest"]["text"].as_str().unwrap();
         assert_eq!(projected_text.split_whitespace().count(), 25);
         assert!(projected_text.chars().count() <= 280);
-        assert_eq!(projects[0].metadata_json["watcher_insights"][0]["text"], original);
+        assert_eq!(
+            projects[0].metadata_json["watcher_insights"][0]["text"],
+            original
+        );
     }
 
     #[test]
@@ -1085,10 +1097,12 @@ mod tests {
             .connect("sqlite::memory:")
             .await
             .unwrap();
-        sqlx::query("CREATE TABLE projects(id TEXT, user_id TEXT, status TEXT, metadata_json TEXT)")
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlx::query(
+            "CREATE TABLE projects(id TEXT, user_id TEXT, status TEXT, metadata_json TEXT)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         sqlx::query("INSERT INTO projects VALUES ('p-default', 'default', 'active', '{}'), ('p-other', 'other-user', 'active', 'not json'), ('p-deleted', 'default', 'deleted', 'not json'), (?1, 'default', 'active', 'not json')")
             .bind(permagent::projects::PERSONAL_PROJECT_ID)
             .execute(&pool)

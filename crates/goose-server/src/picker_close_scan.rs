@@ -280,9 +280,21 @@ mod tests {
     #[test]
     fn a_total_market_data_outage_is_not_a_clean_pass() {
         use permagent::financier_close::SurvivorStats;
-        assert!(SurvivorStats { asked: 5, market_failed: 5 }.market_down());
-        assert!(!SurvivorStats { asked: 5, market_failed: 4 }.market_down());
-        assert!(!SurvivorStats { asked: 0, market_failed: 0 }.market_down());
+        assert!(SurvivorStats {
+            asked: 5,
+            market_failed: 5
+        }
+        .market_down());
+        assert!(!SurvivorStats {
+            asked: 5,
+            market_failed: 4
+        }
+        .market_down());
+        assert!(!SurvivorStats {
+            asked: 0,
+            market_failed: 0
+        }
+        .market_down());
         assert_eq!(
             scan_failure("top_picks: connection refused"),
             HealthOutcome::Failed {

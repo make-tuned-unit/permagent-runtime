@@ -2748,9 +2748,11 @@ mod tests {
                 .with_text("BEGIN_DIFF\nunchanged evidence bytes\nEND_DIFF")
                 .with_tool_request(
                     "nested-user-data",
-                    Ok(CallToolRequestParams::new("fixture").with_arguments(object!({
-                        "cache_control": {"type": "nested user evidence"}
-                    }))),
+                    Ok(
+                        CallToolRequestParams::new("fixture").with_arguments(object!({
+                            "cache_control": {"type": "nested user evidence"}
+                        })),
+                    ),
                 ),
             Message::assistant().with_tool_request(
                 "call-1",
@@ -2758,35 +2760,65 @@ mod tests {
                     "cache_control": {"type": "evidence, not cache metadata"}
                 }))),
             ),
-            Message::user().with_text("BEGIN_REQUESTED_EVIDENCE\nCHECK 1 exit 0\nEND_REQUESTED_EVIDENCE"),
+            Message::user()
+                .with_text("BEGIN_REQUESTED_EVIDENCE\nCHECK 1 exit 0\nEND_REQUESTED_EVIDENCE"),
         ];
         let tools = cache_guard_tools();
         let build = |config: &ModelConfig| {
-            create_request_split(config, &system, &messages, &tools, &[], CacheTtl::FiveMinute)
-                .unwrap()
+            create_request_split(
+                config,
+                &system,
+                &messages,
+                &tools,
+                &[],
+                CacheTtl::FiveMinute,
+            )
+            .unwrap()
         };
         let normal = build(&config);
         assert!(normal["messages"][0]["content"][2]["cache_control"].is_object());
         assert!(normal["messages"][2]["content"][0]["cache_control"].is_object());
         let mut capped = config.clone();
-        capped.request_params.get_or_insert_with(Default::default).insert(
-            REVIEWER_SYSTEM_CACHE_ONLY_PARAM.to_string(), json!(true),
-        );
+        capped
+            .request_params
+            .get_or_insert_with(Default::default)
+            .insert(REVIEWER_SYSTEM_CACHE_ONLY_PARAM.to_string(), json!(true));
         let actual = build(&capped);
         let mut expected = normal.clone();
-        expected["messages"][0]["content"][2].as_object_mut().unwrap().remove("cache_control");
-        expected["messages"][2]["content"][0].as_object_mut().unwrap().remove("cache_control");
-        assert_eq!(actual, expected, "all text, roles, tool input and order must be identical");
+        expected["messages"][0]["content"][2]
+            .as_object_mut()
+            .unwrap()
+            .remove("cache_control");
+        expected["messages"][2]["content"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("cache_control");
+        assert_eq!(
+            actual, expected,
+            "all text, roles, tool input and order must be identical"
+        );
         assert_eq!(actual["system"], normal["system"]);
         assert!(actual["system"][0]["cache_control"].is_object());
         assert_eq!(actual["tools"], normal["tools"]);
-        assert!(!actual.to_string().contains(REVIEWER_SYSTEM_CACHE_ONLY_PARAM));
-        assert_eq!(build(&config), normal, "ordinary worker requests retain their markers");
+        assert!(!actual
+            .to_string()
+            .contains(REVIEWER_SYSTEM_CACHE_ONLY_PARAM));
+        assert_eq!(
+            build(&config),
+            normal,
+            "ordinary worker requests retain their markers"
+        );
         for disabled in [json!(false), json!("true"), json!(null)] {
-            capped.request_params.as_mut().unwrap().insert(
-                REVIEWER_SYSTEM_CACHE_ONLY_PARAM.to_string(), disabled,
+            capped
+                .request_params
+                .as_mut()
+                .unwrap()
+                .insert(REVIEWER_SYSTEM_CACHE_ONLY_PARAM.to_string(), disabled);
+            assert_eq!(
+                build(&capped),
+                normal,
+                "only a local boolean true enables this policy"
             );
-            assert_eq!(build(&capped), normal, "only a local boolean true enables this policy");
         }
     }
 

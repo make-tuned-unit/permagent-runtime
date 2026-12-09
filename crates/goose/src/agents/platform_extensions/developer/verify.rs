@@ -1395,7 +1395,10 @@ async fn bound_goal_pool(
 ) -> Option<sqlx::Pool<sqlx::Sqlite>> {
     match session_manager {
         Some(manager) => manager.pool_clone().await.ok(),
-        None => crate::session::SessionManager::instance().pool_clone().await.ok(),
+        None => crate::session::SessionManager::instance()
+            .pool_clone()
+            .await
+            .ok(),
     }
 }
 
@@ -1736,7 +1739,9 @@ fn apply_entry_point_rule(
 fn reproducer_side(outcome: CheckOutcome) -> ReproducerSide {
     match outcome {
         CheckOutcome::Passed { output } => ReproducerSide::Completed { ok: true, output },
-        CheckOutcome::Failed { exit_code: None, .. } => ReproducerSide::Unusable(
+        CheckOutcome::Failed {
+            exit_code: None, ..
+        } => ReproducerSide::Unusable(
             "it terminated without a normal exit status (signal)".to_string(),
         ),
         CheckOutcome::Failed { output, .. } => ReproducerSide::Completed { ok: false, output },
@@ -1855,7 +1860,10 @@ async fn run_issue_reproducer(
             }
         }
     };
-    record.bind_candidate_run(before, super::issue_observable::reproducer_candidate_hash(dir));
+    record.bind_candidate_run(
+        before,
+        super::issue_observable::reproducer_candidate_hash(dir),
+    );
     tracing::info!(
         goal_id = %goal_id,
         status = ?record.status,
@@ -1872,9 +1880,14 @@ pub(crate) async fn finalize_reproducer_evidence(goal_id: &str, task: &str, dir:
     if discrimination_enabled() {
         if let Some(change) = change_set(dir) {
             run_issue_reproducer(
-                goal_id, &extract_issue_observable(task), dir, &change,
-                DISCRIMINATION_MAX_CHECK_SECS, None,
-            ).await;
+                goal_id,
+                &extract_issue_observable(task),
+                dir,
+                &change,
+                DISCRIMINATION_MAX_CHECK_SECS,
+                None,
+            )
+            .await;
         }
     }
     crate::agents::platform_extensions::reproduce_step::on_finalize(goal_id, dir).await;
@@ -1942,6 +1955,7 @@ pub(crate) async fn run_generated_reproducer_on_baseline(
 /// AG1-AG3: judge the passing checks, and run the issue's reproducer, against
 /// what the bound goal's task text says the issue observes. A no-op for a
 /// session that is not a live goal worker.
+#[allow(clippy::too_many_arguments)]
 async fn judge_against_issue_observable(
     record: &mut VerificationRecord,
     ran_checks: &[Check],
@@ -1955,8 +1969,7 @@ async fn judge_against_issue_observable(
     let Some(session_id) = session_id else {
         return;
     };
-    let Some((goal_id, task_text)) =
-        load_bound_goal_task_text(session_id, session_manager).await
+    let Some((goal_id, task_text)) = load_bound_goal_task_text(session_id, session_manager).await
     else {
         return;
     };
@@ -3484,7 +3497,9 @@ pub(crate) fn environment_block_reason_with(
 /// (e.g. `DATABASE_URL` / Supabase keys required at Next.js build time).
 fn missing_build_env_or_offline_font_fetch(output: &str) -> Option<String> {
     let lower = output.to_ascii_lowercase();
-    if (lower.contains("next/font") || lower.contains("google fonts") || lower.contains("fonts.googleapis.com"))
+    if (lower.contains("next/font")
+        || lower.contains("google fonts")
+        || lower.contains("fonts.googleapis.com"))
         && (lower.contains("failed to fetch")
             || lower.contains("enotfound")
             || lower.contains("eai_again")
@@ -3549,21 +3564,25 @@ fn program_word_index(words: &[String]) -> Option<usize> {
 /// Replace the first whole-word occurrence of `word` in `text`.
 fn replace_first_word(text: &str, word: &str, replacement: &str) -> Option<String> {
     let mut search_from = 0;
-    while let Some(found) = text[search_from..].find(word) {
+    while let Some(found) = text.get(search_from..).and_then(|s| s.find(word)) {
         let start = search_from + found;
         let end = start + word.len();
         let before_ok = start == 0
-            || text[..start]
-                .chars()
-                .last()
+            || text
+                .get(..start)
+                .and_then(|s| s.chars().last())
                 .is_some_and(|c| c.is_whitespace() || c == '(');
         let after_ok = end == text.len()
-            || text[end..]
-                .chars()
-                .next()
+            || text
+                .get(end..)
+                .and_then(|s| s.chars().next())
                 .is_some_and(|c| c.is_whitespace() || c == ')' || c == ';');
         if before_ok && after_ok {
-            return Some(format!("{}{replacement}{}", &text[..start], &text[end..]));
+            return Some(format!(
+                "{}{replacement}{}",
+                text.get(..start).unwrap_or(""),
+                text.get(end..).unwrap_or("")
+            ));
         }
         search_from = end;
     }
@@ -4094,7 +4113,11 @@ fn check_command(
                     } else {
                         "sh"
                     };
-                    let shell_path = if shell == "bash" { "/bin/bash" } else { "/bin/sh" };
+                    let shell_path = if shell == "bash" {
+                        "/bin/bash"
+                    } else {
+                        "/bin/sh"
+                    };
                     command.arg(shell_path);
                     if shell == "bash" {
                         command.arg("-o").arg("pipefail");
@@ -4145,7 +4168,10 @@ fn check_command(
 
 fn seatbelt_path(path: &Path) -> Option<String> {
     let path = path.to_str()?;
-    Some(format!("\"{}\"", path.replace('\\', "\\\\").replace('"', "\\\"")))
+    Some(format!(
+        "\"{}\"",
+        path.replace('\\', "\\\\").replace('"', "\\\"")
+    ))
 }
 
 #[cfg(target_os = "macos")]
@@ -4192,7 +4218,10 @@ fn guard_completion_sandbox_profile(
     if let Some(home) = uid_login_home() {
         homes.push(home);
     }
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from).and_then(|p| p.canonicalize().ok()) {
+    if let Some(home) = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .and_then(|p| p.canonicalize().ok())
+    {
         homes.push(home);
     }
     // HOME can be overridden for a test process; also deny the conventional
@@ -4212,7 +4241,13 @@ fn guard_completion_sandbox_profile(
         return None;
     }
     let output = std::process::Command::new("/usr/bin/git")
-        .args(["-C", dir.to_str()?, "rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .args([
+            "-C",
+            dir.to_str()?,
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-common-dir",
+        ])
         .env_clear()
         .env("HOME", &scratch)
         .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -4223,7 +4258,9 @@ fn guard_completion_sandbox_profile(
     if !output.status.success() {
         return None;
     }
-    let common = PathBuf::from(String::from_utf8(output.stdout).ok()?.trim()).canonicalize().ok()?;
+    let common = PathBuf::from(String::from_utf8(output.stdout).ok()?.trim())
+        .canonicalize()
+        .ok()?;
     let worktree = seatbelt_path(&dir)?;
     let scratch = seatbelt_path(&scratch)?;
     let scratch_root = seatbelt_path(&scratch_root)?;
@@ -4319,11 +4356,20 @@ async fn run_check_with_guard_policy(
     }
     let guard_scratch = if guard_completion {
         let Some(root) = dir.parent() else {
-            return CheckOutcome::SpawnError("disposable checkout has no private scratch parent".into());
+            return CheckOutcome::SpawnError(
+                "disposable checkout has no private scratch parent".into(),
+            );
         };
-        match tempfile::Builder::new().prefix("guard-test-").tempdir_in(root) {
+        match tempfile::Builder::new()
+            .prefix("guard-test-")
+            .tempdir_in(root)
+        {
             Ok(dir) => Some(dir),
-            Err(error) => return CheckOutcome::SpawnError(format!("could not create private verification scratch: {error}")),
+            Err(error) => {
+                return CheckOutcome::SpawnError(format!(
+                    "could not create private verification scratch: {error}"
+                ))
+            }
         }
     } else {
         None
@@ -4481,10 +4527,9 @@ pub(crate) async fn wait_bounded_in_group(
         )
     });
     let result = if timeout_secs > 0 {
-        match tokio::time::timeout(Duration::from_secs(timeout_secs), work).await {
-            Ok(result) => Some(result),
-            Err(_) => None,
-        }
+        tokio::time::timeout(Duration::from_secs(timeout_secs), work)
+            .await
+            .ok()
     } else {
         Some(work.await)
     };
@@ -4907,13 +4952,11 @@ fn plain_command_probe(text: &str) -> Option<Check> {
             caps.get(1)?.as_str().trim().to_string(),
             caps.get(2)?.as_str().parse::<u16>().ok()?,
         )
-    } else if let Some(caps) = COMMAND_PASSES_RE
-        .captures(text)
-        .or_else(|| RUN_COMMAND_RE.captures(text))
-    {
-        (caps.get(1)?.as_str().trim().to_string(), 0)
     } else {
-        return None;
+        let caps = COMMAND_PASSES_RE
+            .captures(text)
+            .or_else(|| RUN_COMMAND_RE.captures(text))?;
+        (caps.get(1)?.as_str().trim().to_string(), 0)
     };
     let first = shell_words(&command).into_iter().next()?;
     if !is_known_program(&first) {
@@ -6108,11 +6151,9 @@ fn pipeline_exit_masking_reason_at_depth(
                     shell_name == "bash" && pipefail_supported && !inherited_pipefail_disabled;
                 let nested_support = shell_name == "bash"
                     && nested_bash_pipefail_support(shell_words, script_index, inherited);
-                if let Some(reason) = pipeline_exit_masking_reason_at_depth(
-                    script,
-                    nested_support,
-                    depth + 1,
-                ) {
+                if let Some(reason) =
+                    pipeline_exit_masking_reason_at_depth(script, nested_support, depth + 1)
+                {
                     return Some(format!("nested {shell_name}: {reason}"));
                 }
             }
@@ -6135,8 +6176,7 @@ fn has_opaque_env_shell_pipeline(words: &[String]) -> bool {
             .and_then(|name| name.to_str())
             == Some("env")
             && pair[1] == "-S"
-    })
-        && words.iter().any(|word| word.contains('|'))
+    }) && words.iter().any(|word| word.contains('|'))
 }
 
 fn nested_shell_index(words: &[String]) -> Option<usize> {
@@ -6183,7 +6223,11 @@ fn nested_shell_index(words: &[String]) -> Option<usize> {
                         index += 1;
                         break;
                     }
-                    if argument == "-k" || argument == "--kill-after" || argument == "-s" || argument == "--signal" {
+                    if argument == "-k"
+                        || argument == "--kill-after"
+                        || argument == "-s"
+                        || argument == "--signal"
+                    {
                         index += 2;
                     } else if argument.starts_with("--kill-after=")
                         || argument.starts_with("--signal=")
@@ -6211,9 +6255,9 @@ fn nested_shell_index(words: &[String]) -> Option<usize> {
                     if argument == "-n" || argument == "--adjustment" {
                         index += 2;
                     } else if argument.starts_with("--adjustment=")
-                        || (argument.starts_with('-')
-                            && argument.len() > 1
-                            && argument[1..].chars().all(|c| c.is_ascii_digit()))
+                        || argument.strip_prefix('-').is_some_and(|rest| {
+                            !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit())
+                        })
                     {
                         index += 1;
                     } else {
@@ -6222,11 +6266,7 @@ fn nested_shell_index(words: &[String]) -> Option<usize> {
                 }
             }
             _ => {
-                return matches!(
-                    program,
-                    "bash" | "sh" | "dash" | "zsh" | "ksh"
-                )
-                .then_some(index);
+                return matches!(program, "bash" | "sh" | "dash" | "zsh" | "ksh").then_some(index);
             }
         }
     }
@@ -6234,10 +6274,15 @@ fn nested_shell_index(words: &[String]) -> Option<usize> {
 }
 
 fn shell_script_index(words: &[String]) -> Option<usize> {
-    words.iter().position(|word| {
-        word == "-c"
-            || (word.starts_with('-') && word.len() > 2 && word[1..].contains('c'))
-    }).map(|index| index + 1)
+    words
+        .iter()
+        .position(|word| {
+            word == "-c"
+                || word
+                    .strip_prefix('-')
+                    .is_some_and(|rest| rest.len() > 1 && rest.contains('c'))
+        })
+        .map(|index| index + 1)
 }
 
 fn nested_bash_pipefail_support(words: &[String], script_index: usize, inherited: bool) -> bool {
@@ -7963,15 +8008,14 @@ fn skip_python_options(args: &[String]) -> &[String] {
         let arg = args[i].as_str();
         if arg == "-X" || arg == "-W" {
             i += 2;
-        } else if arg.starts_with('-')
+        } else if (arg.starts_with('-')
             && arg != "-m"
             && arg != "-c"
             && arg != "-"
             && !arg.starts_with("--")
-            && arg.len() <= 3
+            && arg.len() <= 3)
+            || ((arg.starts_with("-X") || arg.starts_with("-W")) && arg.len() > 2)
         {
-            i += 1;
-        } else if (arg.starts_with("-X") || arg.starts_with("-W")) && arg.len() > 2 {
             i += 1;
         } else {
             break;
@@ -7994,7 +8038,9 @@ fn shell_c_script(args: &[String]) -> Option<String> {
         }
         if !arg.starts_with("--")
             && arg.len() > 1
-            && arg[1..].chars().all(|c| c.is_ascii_alphabetic())
+            && arg
+                .get(1..)
+                .is_some_and(|rest| rest.chars().all(|c| c.is_ascii_alphabetic()))
             && arg.contains('c')
         {
             return args.get(i + 1).cloned();
@@ -9262,9 +9308,8 @@ pub fn attribute_failures(
 /// This is evidence only: a caught or deliberately printed exception is
 /// indistinguishable from a crash here, so no exit status is rewritten.
 fn observed_python_traceback(output: &str) -> Option<String> {
-    static FRAME: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"^  File ".+", line [0-9]+(?:, in .+)?$"#).unwrap()
-    });
+    static FRAME: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"^  File ".+", line [0-9]+(?:, in .+)?$"#).unwrap());
     static TERMINAL: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
             r"^(?:[A-Za-z_][A-Za-z_0-9]*\.)*(?:[A-Za-z_][A-Za-z_0-9]*(?:Error|Exception)|Exception|SystemExit|KeyboardInterrupt|StopIteration)(?::.*)?$",
@@ -12282,7 +12327,7 @@ fn failure_message(output: &str, id: &str) -> Option<String> {
     let plain = ANSI_ESCAPE_RE.replace_all(output, "");
     plain.lines().find_map(|line| {
         let at = line.find(id)?;
-        let message = line[at + id.len()..].strip_prefix(" - ")?.trim();
+        let message = line.get(at + id.len()..)?.strip_prefix(" - ")?.trim();
         (!message.is_empty()).then(|| message.to_string())
     })
 }
@@ -12589,7 +12634,7 @@ fn hunk_new_ranges(diff: &str) -> Vec<(usize, usize)> {
         .filter_map(|line| {
             let rest = line.strip_prefix("@@ ")?;
             let plus = rest.split_whitespace().find(|w| w.starts_with('+'))?;
-            let mut parts = plus[1..].split(',');
+            let mut parts = plus.strip_prefix('+')?.split(',');
             let start: usize = parts.next()?.parse().ok()?;
             let count: usize = match parts.next() {
                 Some(n) => n.parse().ok()?,
@@ -12819,7 +12864,11 @@ pub fn unsettled_failure_reason(result: &CallToolResult) -> Option<String> {
     }
     UNSETTLED_BASELINE_PHRASES.iter().find_map(|phrase| {
         let at = text.find(phrase)?;
-        let sentence = text[at..].lines().next().unwrap_or(phrase).trim();
+        let sentence = text
+            .get(at..)
+            .and_then(|s| s.lines().next())
+            .unwrap_or(phrase)
+            .trim();
         Some(sentence.to_string())
     })
 }
@@ -13280,21 +13329,41 @@ mod tests {
 
     #[test]
     fn reproducer_signal_in_snippet_never_establishes_a_comparison() {
-        let interrupted = || reproducer_side(CheckOutcome::Failed {
-            exit_code: None,
-            output: "AssertionError: partial output before termination".to_string(),
-        });
-        let passed = || reproducer_side(CheckOutcome::Passed { output: "passed".to_string() });
-        let failed = || reproducer_side(CheckOutcome::Failed {
-            exit_code: Some(1), output: "AssertionError".to_string(),
-        });
+        let interrupted = || {
+            reproducer_side(CheckOutcome::Failed {
+                exit_code: None,
+                output: "AssertionError: partial output before termination".to_string(),
+            })
+        };
+        let passed = || {
+            reproducer_side(CheckOutcome::Passed {
+                output: "passed".to_string(),
+            })
+        };
+        let failed = || {
+            reproducer_side(CheckOutcome::Failed {
+                exit_code: Some(1),
+                output: "AssertionError".to_string(),
+            })
+        };
         for (baseline, current) in [(interrupted(), passed()), (failed(), interrupted())] {
-            let direct = judge_reproducer_runs(SnippetLang::Python, baseline.clone(), current.clone());
-            let runner = judge_runner_reproducer_runs(SnippetLang::Python, "pytest", baseline, current);
-            assert_eq!(direct.status, super::super::issue_observable::IssueReproducerStatus::NotRun);
-            assert_eq!(runner.status, super::super::issue_observable::IssueReproducerStatus::NotRun);
+            let direct =
+                judge_reproducer_runs(SnippetLang::Python, baseline.clone(), current.clone());
+            let runner =
+                judge_runner_reproducer_runs(SnippetLang::Python, "pytest", baseline, current);
+            assert_eq!(
+                direct.status,
+                super::super::issue_observable::IssueReproducerStatus::NotRun
+            );
+            assert_eq!(
+                runner.status,
+                super::super::issue_observable::IssueReproducerStatus::NotRun
+            );
         }
-        assert!(matches!(failed(), ReproducerSide::Completed { ok: false, .. }));
+        assert!(matches!(
+            failed(),
+            ReproducerSide::Completed { ok: false, .. }
+        ));
     }
 
     #[cfg(unix)]
@@ -13302,19 +13371,41 @@ mod tests {
     async fn reproducer_signal_native_runner_keeps_termination_out_of_failure_proof() {
         let dir = tempfile::tempdir().unwrap();
         let outcome = run_check(
-            &Check::direct("/bin/sh", &["-c", "kill -TERM $$"]), dir.path(), 5, None,
-        ).await;
-        assert!(matches!(&outcome, CheckOutcome::Failed { exit_code: None, .. }),
-                "the native runner must retain signal termination without inventing an exit code");
-        let CheckOutcome::Failed { exit_code, output } = outcome else { unreachable!() };
-        let generated = generated_observation(CheckOutcome::Failed { exit_code, output: output.clone() });
+            &Check::direct("/bin/sh", &["-c", "kill -TERM $$"]),
+            dir.path(),
+            5,
+            None,
+        )
+        .await;
+        assert!(
+            matches!(
+                &outcome,
+                CheckOutcome::Failed {
+                    exit_code: None,
+                    ..
+                }
+            ),
+            "the native runner must retain signal termination without inventing an exit code"
+        );
+        let CheckOutcome::Failed { exit_code, output } = outcome else {
+            unreachable!()
+        };
+        let generated = generated_observation(CheckOutcome::Failed {
+            exit_code,
+            output: output.clone(),
+        });
         assert!(matches!(
             crate::agents::platform_extensions::reproduce_step::classify_run(
-                &generated, crate::agents::platform_extensions::reproduce_step::Lang::Python, None,
+                &generated,
+                crate::agents::platform_extensions::reproduce_step::Lang::Python,
+                None,
             ),
             crate::agents::platform_extensions::reproduce_step::RunClass::NoResult(_)
         ));
-        assert!(matches!(reproducer_side(CheckOutcome::Failed { exit_code, output }), ReproducerSide::Unusable(_)));
+        assert!(matches!(
+            reproducer_side(CheckOutcome::Failed { exit_code, output }),
+            ReproducerSide::Unusable(_)
+        ));
     }
 
     fn text_of(result: &CallToolResult) -> &str {
@@ -16228,7 +16319,15 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
                 check.label
             );
         }
-        assert!(check_command(&Check::markdown(Vec::new()), dir.path(), Some(login), false, None, &[]).is_none());
+        assert!(check_command(
+            &Check::markdown(Vec::new()),
+            dir.path(),
+            Some(login),
+            false,
+            None,
+            &[]
+        )
+        .is_none());
     }
 
     #[cfg(target_os = "macos")]
@@ -16254,7 +16353,9 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
         .expect("guard check should use its isolated runner");
         assert_eq!(command.as_std().get_program(), "/usr/bin/sandbox-exec");
         let args = command.as_std().get_args().collect::<Vec<_>>();
-        assert!(args.iter().any(|arg| arg.to_string_lossy().contains("(deny network-outbound)")));
+        assert!(args
+            .iter()
+            .any(|arg| arg.to_string_lossy().contains("(deny network-outbound)")));
         assert!(args.iter().any(|arg| *arg == "python3"));
         let env = command.as_std().get_envs().collect::<Vec<_>>();
         assert!(env.iter().any(|(key, _)| *key == "PATH"));
@@ -16328,7 +16429,10 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
             .arg("/usr/bin/true")
             .status()
             .expect("sandbox-exec should launch");
-        assert!(parse.success(), "actual Guard profile must parse on this macOS host");
+        assert!(
+            parse.success(),
+            "actual Guard profile must parse on this macOS host"
+        );
 
         let bind = std::process::Command::new(sandbox)
             .arg("-f")
@@ -16341,7 +16445,10 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
             .env("TMPDIR", scratch.path())
             .status()
             .expect("Python loopback-bind probe should launch");
-        assert!(bind.success(), "Guard profile must deny loopback socket binding");
+        assert!(
+            bind.success(),
+            "Guard profile must deny loopback socket binding"
+        );
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -16846,13 +16953,8 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
         .await;
         assert!(matches!(&explicit_failure, CheckOutcome::Failed { .. }));
 
-        let nested_bash = run_check(
-            &Check::shell("bash -c 'false | cat'"),
-            dir.path(),
-            5,
-            None,
-        )
-        .await;
+        let nested_bash =
+            run_check(&Check::shell("bash -c 'false | cat'"), dir.path(), 5, None).await;
         assert!(matches!(&nested_bash, CheckOutcome::Failed { .. }));
 
         // The result builder refuses to credit a nested POSIX shell whose
@@ -16862,7 +16964,8 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
             &["1 passed".to_string()],
             dir.path(),
         );
-        let reason = vacuous_pass_reason(&accepted_shape).expect("nested sh pipeline is unverified");
+        let reason =
+            vacuous_pass_reason(&accepted_shape).expect("nested sh pipeline is unverified");
         assert!(reason.contains("nested sh"), "got: {reason}");
 
         let wrapped_shape = pass_result(
@@ -16887,12 +16990,23 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
         )
         .is_none());
         assert!(pipeline_exit_masking_reason("sh -c 'false | cat'", true).is_some());
-        assert!(pipeline_exit_masking_reason("bash -c 'set +o pipefail; false | cat'", true).is_some());
-        assert!(pipeline_exit_masking_reason("set +o pipefail; bash -c 'false | cat'", true).is_some());
+        assert!(
+            pipeline_exit_masking_reason("bash -c 'set +o pipefail; false | cat'", true).is_some()
+        );
+        assert!(
+            pipeline_exit_masking_reason("set +o pipefail; bash -c 'false | cat'", true).is_some()
+        );
         assert!(pipeline_exit_masking_reason("env FOO=bar bash -c 'false | cat'", true).is_none());
-        assert!(pipeline_exit_masking_reason("set +o pipefail; env FOO=bar bash -c 'false | cat'", true).is_some());
+        assert!(pipeline_exit_masking_reason(
+            "set +o pipefail; env FOO=bar bash -c 'false | cat'",
+            true
+        )
+        .is_some());
         assert!(pipeline_exit_masking_reason("env -S \"bash -c 'false | cat'\"", true).is_some());
-        assert!(pipeline_exit_masking_reason("/usr/bin/env -S \"bash -c 'false | cat'\"", true).is_some());
+        assert!(
+            pipeline_exit_masking_reason("/usr/bin/env -S \"bash -c 'false | cat'\"", true)
+                .is_some()
+        );
         assert!(pipeline_exit_masking_reason("timeout 10 sh -c 'false | cat'", true).is_some());
         assert!(pipeline_exit_masking_reason("nice sh -c 'false | cat'", true).is_some());
         assert!(pipeline_exit_masking_reason("nice -n 5 bash -c 'false | cat'", true).is_none());
@@ -16900,12 +17014,10 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
         assert!(pipeline_exit_masking_reason("bash +o pipefail -c 'false | cat'", true).is_some());
         assert!(pipeline_exit_masking_reason("bash -o pipefail -c 'false | cat'", true).is_none());
         assert!(pipeline_exit_masking_reason_at_depth("bash -c 'false | cat'", true, 4).is_some());
-        assert!(pipeline_exit_masking_reason_at_depth(
-            "bash -c 'sh -c \"false | cat\"'",
-            true,
-            4
-        )
-        .is_some());
+        assert!(
+            pipeline_exit_masking_reason_at_depth("bash -c 'sh -c \"false | cat\"'", true, 4)
+                .is_some()
+        );
         assert!(pipeline_exit_masking_reason("bash -c 'false | cat'", true).is_none());
         assert!(pipeline_exit_masking_reason("printf 'a | b'", false).is_none());
         assert!(pipeline_exit_masking_reason("echo 'sh -c false | cat'", false).is_none());
@@ -17769,10 +17881,19 @@ ERROR tests/test_directive_code.py::test_code_block_dedent - sphinx.errors.Ex...
         assert_eq!(evidence.attribution, FailureAttribution::None);
         let line = evidence.render();
         assert!(line.contains("exit 0"), "{line}");
-        assert!(line.contains("Python traceback (possibly expected/caught)"), "{line}");
+        assert!(
+            line.contains("Python traceback (possibly expected/caught)"),
+            "{line}"
+        );
         assert!(line.contains("exit status alone is not proof"), "{line}");
-        assert!(line.contains("AttributeError: missing min_similarity_lines"), "{line}");
-        assert!(!line.contains("File \"probe.py\""), "frame paths are omitted");
+        assert!(
+            line.contains("AttributeError: missing min_similarity_lines"),
+            "{line}"
+        );
+        assert!(
+            !line.contains("File \"probe.py\""),
+            "frame paths are omitted"
+        );
         let failed = observe_shell_run("python probe.py", Some(1), output, None).unwrap();
         assert_eq!(failed.exit_code, Some(1));
         assert_eq!(failed.traceback_excerpt, evidence.traceback_excerpt);
@@ -17783,7 +17904,10 @@ ERROR tests/test_directive_code.py::test_code_block_dedent - sphinx.errors.Ex...
         assert!(expected.render().contains("possibly expected/caught"));
         assert_eq!(expected.counts.unwrap().passed, 1);
         assert_eq!(expected.attribution, FailureAttribution::None);
-        assert!(shell_observed_counts_as_progress(&expected), "retain existing progress policy");
+        assert!(
+            shell_observed_counts_as_progress(&expected),
+            "retain existing progress policy"
+        );
     }
 
     #[test]
@@ -18176,11 +18300,7 @@ ERROR tests/test_directive_code.py::test_code_block_dedent - sphinx.errors.Ex...
                 "AssertionError",
                 json!({"stdout": "", "stderr": "AssertionError", "exit_code": 1}),
             ),
-            transcript_call(
-                "edit",
-                "developer__edit",
-                json!({"path": "pkg/similar.py"}),
-            ),
+            transcript_call("edit", "developer__edit", json!({"path": "pkg/similar.py"})),
             (
                 "user".to_string(),
                 json!([{
@@ -20111,10 +20231,12 @@ ERROR tests/test_directive_code.py::test_code_block_dedent - sphinx.errors.Ex...
             diff_touches_module: &|_| false,
         };
         let font_err = "next/font/google: Failed to fetch `Inter` from Google Fonts (ENOTFOUND fonts.googleapis.com)";
-        assert!(environment_block_reason_with(Some(1), font_err, Some("next"), None, &facts)
-            .is_some());
+        assert!(
+            environment_block_reason_with(Some(1), font_err, Some("next"), None, &facts).is_some()
+        );
         let env_err = "Error: DATABASE_URL is not set";
-        assert!(environment_block_reason_with(Some(1), env_err, Some("next"), None, &facts)
-            .is_some());
+        assert!(
+            environment_block_reason_with(Some(1), env_err, Some("next"), None, &facts).is_some()
+        );
     }
 }

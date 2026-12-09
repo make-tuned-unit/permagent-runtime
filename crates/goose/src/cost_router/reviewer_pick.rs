@@ -282,7 +282,8 @@ struct FamilyPolicy<F> {
 }
 
 /// The message recorded when nothing can review the work independently.
-pub const NO_REVIEWER_AVAILABLE: &str = "no model from a family other than the worker's is available to review this work — \
+pub const NO_REVIEWER_AVAILABLE: &str =
+    "no model from a family other than the worker's is available to review this work — \
      the independent review could not run, so the goal is not marked complete. Add a \
      model from another vendor (see `permagent packs recommend`), or turn the \
      independent review off for this project if you accept unreviewed completions.";
@@ -333,8 +334,7 @@ fn inventory_route_facts(
     let matched: Vec<&ModelCandidate> = candidates
         .iter()
         .filter(|c| {
-            (c.provider_id == provider && c.requested_model == model)
-                || c.aliases.iter().any(|alias| *alias == label)
+            (c.provider_id == provider && c.requested_model == model) || c.aliases.contains(&label)
         })
         .collect();
     if matched.is_empty() {
@@ -1870,7 +1870,10 @@ mod review_pin_strict_tests {
 
     #[test]
     fn family_of_unifies_custom_deepseek_and_deepseek_aliases() {
-        assert_eq!(family_of("custom_deepseek", "deepseek-reasoner"), "deepseek");
+        assert_eq!(
+            family_of("custom_deepseek", "deepseek-reasoner"),
+            "deepseek"
+        );
         assert_eq!(family_of("deepseek", "deepseek-chat"), "deepseek");
         assert_eq!(family_of("custom_deepseek", "deepseek-chat"), "deepseek");
         assert_eq!(family_of("openrouter", "deepseek-reasoner"), "deepseek");

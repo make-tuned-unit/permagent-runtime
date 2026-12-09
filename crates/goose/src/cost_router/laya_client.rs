@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use futures::StreamExt;
 use reqwest::redirect::Policy;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use url::{Host, Url};

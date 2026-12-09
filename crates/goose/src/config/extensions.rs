@@ -41,7 +41,10 @@ pub(crate) fn is_extension_available(config: &ExtensionConfig) -> bool {
         // Keep the stored grant available for cleanup without launching a mailbox reader.
         ExtensionConfig::Stdio { cmd, .. }
             if Path::new(cmd).file_stem().and_then(|name| name.to_str())
-                == Some("permagent-gmail-mcp") => false,
+                == Some("permagent-gmail-mcp") =>
+        {
+            false
+        }
         ExtensionConfig::Platform { name, .. } => {
             PLATFORM_EXTENSIONS.contains_key(name_to_key(name).as_str())
         }
@@ -315,7 +318,8 @@ mod tests {
     fn saved_legacy_gmail_extension_is_excluded_from_new_sessions() {
         let config: ExtensionConfig = serde_json::from_value(serde_json::json!({
             "type": "stdio", "name": "gmail", "cmd": "/example/bin/permagent-gmail-mcp", "args": []
-        })).unwrap();
+        }))
+        .unwrap();
         assert!(!is_extension_available(&config));
     }
 

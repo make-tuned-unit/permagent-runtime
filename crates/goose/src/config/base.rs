@@ -2157,7 +2157,10 @@ mod side_effect_gate_tests {
                 }
             }
         }
-        assert!(checked > 30, "found only {checked} files; did the layout move?");
+        assert!(
+            checked > 30,
+            "found only {checked} files; did the layout move?"
+        );
         assert!(
             missing.is_empty(),
             "these test binaries or examples do not call forbid_real_side_effects from a \

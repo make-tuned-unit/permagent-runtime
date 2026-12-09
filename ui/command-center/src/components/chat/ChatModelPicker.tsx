@@ -4,6 +4,7 @@ import { FiCheck, FiChevronDown, FiRefreshCw } from 'react-icons/fi';
 import { font, radius, space, z, type as typeScale } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { useGlass } from '../common/Glass';
+import { Button } from '../common/Button';
 import { SearchField } from '../common/Field';
 import { listenOutsideClick } from '../../lib/outsideClick';
 import { buildChatModelList, type ChatModelRow } from '../../lib/chatModelRows';
@@ -236,14 +237,17 @@ export function ChatModelPicker({ providers, active, onSelect, onRefresh, 'aria-
           aria-label="Search models"
           style={{ flex: 1, minWidth: 0 }}
         />
-        {onRefresh && <button
+        {onRefresh && <Button
+          size="legacy"
+          colors={colors}
+          variant="ghost"
           type="button"
           data-testid="model-picker-update"
           aria-label="Update models from configured APIs"
           title="Check each configured API for the latest models"
           disabled={refreshing}
           onClick={() => { void handleRefresh(); }}
-          className="pa-btn shrink-0"
+          className="shrink-0"
           style={{
             '--pa-btn-fg': colors.text,
             '--pa-btn-bg': 'transparent',
@@ -260,7 +264,7 @@ export function ChatModelPicker({ providers, active, onSelect, onRefresh, 'aria-
         >
           <FiRefreshCw size={12} className={refreshing ? 'animate-spin' : ''} aria-hidden />
           <span>{refreshing ? 'Checking…' : 'Update'}</span>
-        </button>}
+        </Button>}
       </div>
       <div style={{ ...typeScale.micro, color: colors.textDim, padding: `0 ${space.lg}px ${space.sm}px` }}>
         Applies from your next message. New chats and your phone use it too.

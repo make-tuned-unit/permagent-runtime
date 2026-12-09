@@ -14,7 +14,9 @@
 
 use super::denylist::DenyPolicy;
 use super::focus_guard::Observed;
-use super::gate::{pre_event_check_waiting, FocusPolicy, Target, FOCUS_REGAIN_POLL, FOCUS_REGAIN_WAIT};
+use super::gate::{
+    pre_event_check_waiting, FocusPolicy, Target, FOCUS_REGAIN_POLL, FOCUS_REGAIN_WAIT,
+};
 use super::tree::{is_secure, AppInfo, Frame, Locator, RawElement};
 use super::WindowSkip;
 use objc2::runtime::AnyObject;

@@ -817,7 +817,10 @@ mod tests {
             serde_json::from_value::<Req>(v).unwrap().origin
         };
         assert_eq!(parse(json!({})), MessageOrigin::Composed);
-        assert_eq!(parse(json!({"origin": "composed"})), MessageOrigin::Composed);
+        assert_eq!(
+            parse(json!({"origin": "composed"})),
+            MessageOrigin::Composed
+        );
         assert_eq!(parse(json!({"origin": "human"})), MessageOrigin::Composed);
         assert_eq!(parse(json!({"origin": ""})), MessageOrigin::Composed);
         assert!(!parse(json!({})).is_human());
@@ -827,7 +830,9 @@ mod tests {
 
     #[test]
     fn a_marker_on_the_wire_message_is_cleared_before_any_path_can_save_it() {
-        let wire = Message::user().with_text("send the draft to Sam").with_owner_typed();
+        let wire = Message::user()
+            .with_text("send the draft to Sam")
+            .with_owner_typed();
         assert!(wire.metadata.user_turn_start && wire.metadata.owner_typed);
         let clean = strip_wire_marker(wire);
         assert!(!clean.metadata.user_turn_start && !clean.metadata.owner_typed);
@@ -844,7 +849,9 @@ mod tests {
     #[test]
     fn client_supplied_history_never_keeps_a_turn_marker() {
         let history = vec![
-            Message::user().with_text("send the draft to Sam").with_owner_typed(),
+            Message::user()
+                .with_text("send the draft to Sam")
+                .with_owner_typed(),
             Message::assistant().with_text("ok"),
             Message::user().with_text("again").with_owner_typed(),
         ];

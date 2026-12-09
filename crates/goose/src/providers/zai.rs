@@ -310,7 +310,9 @@ mod tests {
             // already carries /api/paas/v4 — this asserts the URL join is right.
             .and(path("/api/paas/v4/chat/completions"))
             .and(header("authorization", "Bearer test-zai-key"))
-            .and(body_string_contains(format!("\"model\":\"{ZAI_DEFAULT_MODEL}\"")))
+            .and(body_string_contains(format!(
+                "\"model\":\"{ZAI_DEFAULT_MODEL}\""
+            )))
             .and(body_string_contains("\"stream\":true"))
             .and(body_string_contains("get_weather"))
             .respond_with(

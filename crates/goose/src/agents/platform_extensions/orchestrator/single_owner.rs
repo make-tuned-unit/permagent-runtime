@@ -806,9 +806,13 @@ fn record_redispatch_room(
     evidence["redispatch_room"] = serde_json::json!({
         "allowed": room.is_ok(), "gate": gate, "reason": reason,
     });
-    step.outcome.reasons.insert("redispatch_gate".into(), gate.into());
+    step.outcome
+        .reasons
+        .insert("redispatch_gate".into(), gate.into());
     if let Some(reason) = reason {
-        step.outcome.reasons.insert("redispatch_refusal".into(), reason.into());
+        step.outcome
+            .reasons
+            .insert("redispatch_refusal".into(), reason.into());
     }
 }
 
@@ -910,15 +914,28 @@ mod tests {
 
     #[test]
     fn redispatch_diagnostic_retains_gate_and_reason_without_changing_outcome() {
-        use crate::agents::platform_extensions::step_journal::{
-            StepOutcome, StepRecord, StepType,
-        };
+        use crate::agents::platform_extensions::step_journal::{StepOutcome, StepRecord, StepType};
         for (gate, reason) in [
-            ("attempt_cap_exhausted", "the goal budget is exhausted: attempt cap exhausted (2/2 attempts)"),
-            ("token_budget_exhausted", "the goal budget is exhausted: token budget exhausted (100/100 tokens)"),
-            ("wallclock_cap_exhausted", "the goal budget is exhausted: wallclock cap exhausted (60s elapsed of 60s)"),
-            ("continuation_wall_room", "30s of wall budget left, but another attempt needs about 120s"),
-            ("dispatch_allowance", "no dispatch would be left to spare after this one"),
+            (
+                "attempt_cap_exhausted",
+                "the goal budget is exhausted: attempt cap exhausted (2/2 attempts)",
+            ),
+            (
+                "token_budget_exhausted",
+                "the goal budget is exhausted: token budget exhausted (100/100 tokens)",
+            ),
+            (
+                "wallclock_cap_exhausted",
+                "the goal budget is exhausted: wallclock cap exhausted (60s elapsed of 60s)",
+            ),
+            (
+                "continuation_wall_room",
+                "30s of wall budget left, but another attempt needs about 120s",
+            ),
+            (
+                "dispatch_allowance",
+                "no dispatch would be left to spare after this one",
+            ),
         ] {
             let room = Err(acceptance_wiring::RedispatchRefusal {
                 gate,

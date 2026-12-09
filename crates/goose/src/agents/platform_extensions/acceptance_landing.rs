@@ -538,7 +538,7 @@ pub fn candidates_from_log(meta: &Value) -> Vec<LogCandidate> {
                             .map(|n| n as u32),
                         acceptance: e
                             .get(ACCEPTANCE_ENTRY_KEY)
-                            .and_then(|a| CandidateAcceptance::from_value(a)),
+                            .and_then(CandidateAcceptance::from_value),
                     })
                 })
                 .collect()

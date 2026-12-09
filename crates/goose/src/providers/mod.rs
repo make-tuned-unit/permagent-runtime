@@ -52,9 +52,9 @@ pub mod provider_registry;
 pub mod provider_test;
 pub mod refusal;
 mod retry;
-pub mod shared_pacer;
 #[cfg(feature = "aws-providers")]
 pub mod sagemaker_tgi;
+pub mod shared_pacer;
 pub mod snowflake;
 pub mod sovereign_guard;
 pub mod stream_budget;

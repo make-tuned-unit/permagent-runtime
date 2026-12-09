@@ -288,7 +288,11 @@ mod tests {
         let mut m = build_manifest(&report, &[], &["t1".to_string()]).unwrap();
         assert_eq!(m.inventory, Value::Null, "an older report carries none");
         apply_inventory(&mut m, None, None, None);
-        assert_eq!(m.inventory, Value::Null, "nothing supplied, nothing invented");
+        assert_eq!(
+            m.inventory,
+            Value::Null,
+            "nothing supplied, nothing invented"
+        );
 
         apply_inventory(
             &mut m,
@@ -299,7 +303,10 @@ mod tests {
         let out = manifest_to_json(&m);
         assert_eq!(out["inventory"]["inventory_snapshot_id"], "inv-abc");
         assert_eq!(out["inventory"]["price_snapshot_id"], "price-def");
-        assert_eq!(out["inventory"]["role_candidates"]["edit"]["provider_id"], "p");
+        assert_eq!(
+            out["inventory"]["role_candidates"]["edit"]["provider_id"],
+            "p"
+        );
 
         // A later partial update keeps what was already recorded.
         apply_inventory(&mut m, Some("inv-new"), None, None);

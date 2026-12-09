@@ -626,7 +626,10 @@ mod tests {
         i.quoted_text = Some("q".repeat(MAX_QUOTED_TEXT_LEN * 11 / 10));
         assert!(validate(i).is_err());
         let mut i = incoming();
-        i.original_url = Some(format!("https://example.com/{}", "a".repeat(MAX_URL_LEN * 11 / 10)));
+        i.original_url = Some(format!(
+            "https://example.com/{}",
+            "a".repeat(MAX_URL_LEN * 11 / 10)
+        ));
         assert!(validate(i).is_err());
         let mut i = incoming();
         i.hub_binding = Some("h".repeat(MAX_BINDING_LEN * 11 / 10));

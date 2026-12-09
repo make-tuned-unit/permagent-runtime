@@ -172,7 +172,11 @@ async fn send_mints_one_native_goal_pinned_to_the_verified_commit() {
     let checks = card.metadata_json["completion_checks"]
         .as_array()
         .expect("declared checks");
-    assert_eq!(checks.len(), 1, "no build command is known for this fixture");
+    assert_eq!(
+        checks.len(),
+        1,
+        "no build command is known for this fixture"
+    );
     assert_eq!(checks[0]["type"], "command_exit_zero");
     assert_eq!(
         card.metadata_json["completion_checks_source"],
@@ -455,7 +459,10 @@ fn a_send_is_refused_only_when_no_worker_route_could_be_reviewed() {
         check_worker_routes(&[alias, None]),
         WorkerRouteCheck::Unknown
     );
-    assert_eq!(check_worker_routes(&[known, None]), WorkerRouteCheck::Unknown);
+    assert_eq!(
+        check_worker_routes(&[known, None]),
+        WorkerRouteCheck::Unknown
+    );
     assert_eq!(check_worker_routes(&[]), WorkerRouteCheck::Unknown);
 }
 

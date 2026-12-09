@@ -139,9 +139,7 @@ pub fn read_folder(dir: &Path) -> std::io::Result<FolderContents> {
             None => contents.other.push(name),
         }
     }
-    contents
-        .audio
-        .sort_by(|a, b| (a.1, a.0).cmp(&(b.1, b.0)));
+    contents.audio.sort_by(|a, b| (a.1, a.0).cmp(&(b.1, b.0)));
     contents.other.sort();
     Ok(contents)
 }
@@ -496,7 +494,10 @@ mod tests {
         }
         assert!(valid_meeting_id(&"x".repeat(MAX_MEETING_ID_CHARS)));
         assert_eq!(meeting_dir(Path::new("/r"), "../x"), None);
-        assert_eq!(meeting_dir(Path::new("/r"), "rec-1"), Some(PathBuf::from("/r/rec-1")));
+        assert_eq!(
+            meeting_dir(Path::new("/r"), "rec-1"),
+            Some(PathBuf::from("/r/rec-1"))
+        );
     }
 
     #[test]
@@ -525,14 +526,23 @@ mod tests {
         assert_eq!(create_meeting_dir(&root, "rec-1"), Ok(dir.clone()));
         // With audio in it, it is a recording, and is never recorded over.
         std::fs::write(dir.join("me.m4a"), b"audio").unwrap();
-        assert_eq!(create_meeting_dir(&root, "rec-1"), Err(CreateError::AlreadyRecorded));
-        assert_eq!(create_meeting_dir(&root, "../rec-2"), Err(CreateError::InvalidId));
+        assert_eq!(
+            create_meeting_dir(&root, "rec-1"),
+            Err(CreateError::AlreadyRecorded)
+        );
+        assert_eq!(
+            create_meeting_dir(&root, "../rec-2"),
+            Err(CreateError::InvalidId)
+        );
 
         // A link where the folder should be is refused, not followed.
         let elsewhere = base.join("elsewhere");
         std::fs::create_dir(&elsewhere).unwrap();
         std::os::unix::fs::symlink(&elsewhere, root.join("rec-3")).unwrap();
-        assert_eq!(create_meeting_dir(&root, "rec-3"), Err(CreateError::NotPrivate));
+        assert_eq!(
+            create_meeting_dir(&root, "rec-3"),
+            Err(CreateError::NotPrivate)
+        );
         std::fs::remove_dir_all(base).unwrap();
     }
 
@@ -589,8 +599,18 @@ mod tests {
             start_ms: 61_000,
             ..ManifestPart::default()
         });
-        manifest.note_warning("no-system-audio", Some("silent-so-far"), Some(Track::Them), None);
-        manifest.note_warning("no-system-audio", Some("silent-so-far"), Some(Track::Them), None);
+        manifest.note_warning(
+            "no-system-audio",
+            Some("silent-so-far"),
+            Some(Track::Them),
+            None,
+        );
+        manifest.note_warning(
+            "no-system-audio",
+            Some("silent-so-far"),
+            Some(Track::Them),
+            None,
+        );
         manifest.note_warning("gap", None, Some(Track::Me), Some(9_000));
         manifest.note_warning("gap", None, Some(Track::Them), Some(9_500));
         manifest.backfill.push(BackfillEntry {
@@ -700,7 +720,10 @@ mod tests {
         );
         assert!(!dir.exists());
         // Discarding what is not there is not an error, and an id is never a path.
-        assert_eq!(discard_meeting_dir(&root, "rec-1").unwrap(), DiscardOutcome::default());
+        assert_eq!(
+            discard_meeting_dir(&root, "rec-1").unwrap(),
+            DiscardOutcome::default()
+        );
         assert!(discard_meeting_dir(&root, "../rec-1").is_err());
 
         // Something that is not the recorder's stays, and so does the folder.
@@ -710,7 +733,10 @@ mod tests {
         std::fs::create_dir(dir.join("me.1.m4a")).unwrap();
         let outcome = discard_meeting_dir(&root, "rec-2").unwrap();
         assert_eq!(outcome.removed_files, 1);
-        assert_eq!(outcome.left, vec!["me.1.m4a".to_string(), "notes.txt".to_string()]);
+        assert_eq!(
+            outcome.left,
+            vec!["me.1.m4a".to_string(), "notes.txt".to_string()]
+        );
         assert!(dir.join("notes.txt").exists());
         std::fs::remove_dir_all(base).unwrap();
     }
@@ -727,7 +753,10 @@ mod tests {
         std::fs::write(dir.join("me.m4a"), b"audio").unwrap();
         crate::system_audio::reap_stale_captures_under(&root);
         crate::system_audio::reap_stale_captures_under(&base);
-        assert!(dir.join("me.m4a").exists(), "retained audio must survive the reaper");
+        assert!(
+            dir.join("me.m4a").exists(),
+            "retained audio must survive the reaper"
+        );
         std::fs::remove_dir_all(base).unwrap();
     }
 }

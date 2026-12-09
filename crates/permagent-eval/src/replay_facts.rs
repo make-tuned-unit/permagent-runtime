@@ -1305,10 +1305,7 @@ pub fn apply_offline_facts(
         // A tip's post-change result is scoped to the exact test files run.
         // Recompute it when discovery widens or narrows the scope, even when
         // this SHA already has a cached result for a different scope.
-        let need_tip = facts
-            .tips
-            .get(&sha)
-            .is_none_or(|tip| tip.scope != scope);
+        let need_tip = facts.tips.get(&sha).is_none_or(|tip| tip.scope != scope);
         let need_reproducer = (snippet.is_some() || generated.is_some())
             && facts.tips.get(&sha).is_none_or(|t| t.reproducer.is_none());
         if need_seed_tests || need_tip || need_reproducer {
@@ -1669,7 +1666,7 @@ pub fn parse_diff_changes(diff: &str) -> DiffChanges {
             continue;
         }
         let (marker, text) = match raw.chars().next() {
-            Some(c @ ('+' | '-' | ' ')) => (c, &raw[1..]),
+            Some(c @ ('+' | '-' | ' ')) => (c, raw.get(c.len_utf8()..).unwrap_or("")),
             None => (' ', ""),
             Some(_) => (' ', raw),
         };
@@ -1740,8 +1737,8 @@ pub fn normalise_expression(text: &str) -> Option<String> {
         return None;
     }
     // A trailing `# comment` is dropped when no quote precedes it.
-    let code = match trimmed.find(" #") {
-        Some(at) if !trimmed[..at].contains(['"', '\'']) => &trimmed[..at],
+    let code = match trimmed.split_once(" #") {
+        Some((before, _)) if !before.contains(['"', '\'']) => before,
         _ => trimmed,
     };
     let collapsed = code.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -2649,11 +2646,13 @@ mod tests {
         let mut task = task_with(&tip);
         apply_offline_facts(&mut task, &run, &runner, &scratch, false).unwrap();
 
-        let cached: ReplayFacts = serde_json::from_str(
-            &std::fs::read_to_string(run.dir.join(FACTS_FILE)).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(cached.tips[&tip].scope, vec!["tests/test_mod.py".to_string()]);
+        let cached: ReplayFacts =
+            serde_json::from_str(&std::fs::read_to_string(run.dir.join(FACTS_FILE)).unwrap())
+                .unwrap();
+        assert_eq!(
+            cached.tips[&tip].scope,
+            vec!["tests/test_mod.py".to_string()]
+        );
         assert_eq!(cached.tips[&tip].after.status, "ok");
         assert_eq!(task.candidates[0].evidence.newly_failing_tests, Some(false));
         assert_eq!(
@@ -2964,11 +2963,10 @@ mod tests {
         );
         assert!(!ws.join(".git/info/attributes").exists());
         assert!(git(&["status", "--porcelain"]).is_empty());
-        assert!(
-            !dir.path()
-                .join("scratch/demo__task-3-1790000000003")
-                .exists()
-        );
+        assert!(!dir
+            .path()
+            .join("scratch/demo__task-3-1790000000003")
+            .exists());
     }
 
     /// Lane T2: the symbols a tip's diff changes, the seed test files that

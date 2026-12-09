@@ -1413,7 +1413,7 @@ fn classify_collection(run: &RunResult) -> CollectionReport {
         .lines()
         .filter_map(|line| line.strip_prefix(COLLECTION_PREFIX))
         .filter_map(|line| serde_json::from_str::<Vec<String>>(line).ok())
-        .last()
+        .next_back()
         .unwrap_or_default();
     let reason = match &run.end {
         RunEnd::TimedOut => "collection_timeout".to_string(),
@@ -2916,14 +2916,17 @@ fn is_ident_char(c: char) -> bool {
 /// Whether `text` mentions `word` as a whole identifier.
 fn contains_word(text: &str, word: &str) -> bool {
     let mut from = 0;
-    while let Some(found) = text[from..].find(word) {
+    while let Some(found) = text.get(from..).and_then(|s| s.find(word)) {
         let start = from + found;
         let end = start + word.len();
-        let before_ok = text[..start]
-            .chars()
-            .next_back()
+        let before_ok = text
+            .get(..start)
+            .and_then(|s| s.chars().next_back())
             .is_none_or(|c| !is_ident_char(c));
-        let after_ok = text[end..].chars().next().is_none_or(|c| !is_ident_char(c));
+        let after_ok = text
+            .get(end..)
+            .and_then(|s| s.chars().next())
+            .is_none_or(|c| !is_ident_char(c));
         if before_ok && after_ok {
             return true;
         }
@@ -3620,7 +3623,8 @@ pub fn failure_source(cwd: &Path, id: &str) -> Option<String> {
         .and_then(|class| {
             lines.iter().position(|l| {
                 let t = l.trim_start();
-                t.starts_with("class ") && t[6..].trim_start().starts_with(class.as_str())
+                t.strip_prefix("class ")
+                    .is_some_and(|rest| rest.trim_start().starts_with(class.as_str()))
             })
         })
         .unwrap_or(0);

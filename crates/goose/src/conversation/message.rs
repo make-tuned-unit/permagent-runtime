@@ -1411,15 +1411,23 @@ mod tests {
 
         let marked = Message::user().with_text("new turn").with_user_turn_start();
         assert!(marked.metadata.user_turn_start);
-        assert!(!marked.metadata.owner_typed, "a turn boundary is not provenance");
+        assert!(
+            !marked.metadata.owner_typed,
+            "a turn boundary is not provenance"
+        );
 
         // Provenance is its own flag, optional on the wire and omitted when false.
         assert!(!old_metadata.owner_typed);
-        assert!(serde_json::to_value(old_metadata).unwrap().get("ownerTyped").is_none());
+        assert!(serde_json::to_value(old_metadata)
+            .unwrap()
+            .get("ownerTyped")
+            .is_none());
         let typed = Message::user().with_text("hi").with_owner_typed();
         assert!(typed.metadata.user_turn_start && typed.metadata.owner_typed);
         assert_eq!(
-            serde_json::to_value(typed.metadata).unwrap().get("ownerTyped"),
+            serde_json::to_value(typed.metadata)
+                .unwrap()
+                .get("ownerTyped"),
             Some(&serde_json::json!(true))
         );
     }

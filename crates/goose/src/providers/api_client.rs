@@ -285,7 +285,10 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 impl ApiClient {
     /// Only the base URL host: excludes credentials, query parameters and headers.
     pub fn endpoint_host(&self) -> Option<String> {
-        url::Url::parse(&self.host).ok()?.host_str().map(str::to_owned)
+        url::Url::parse(&self.host)
+            .ok()?
+            .host_str()
+            .map(str::to_owned)
     }
 
     pub fn new(host: String, auth: AuthMethod) -> Result<Self> {
@@ -482,7 +485,8 @@ impl<'a> ApiRequestBuilder<'a> {
                 .map_err(anyhow::Error::new)?;
         }
         let response = request.json(payload).send().await?;
-        self.record_attempt_response(&response, requested_model).await?;
+        self.record_attempt_response(&response, requested_model)
+            .await?;
         Ok(response)
     }
 

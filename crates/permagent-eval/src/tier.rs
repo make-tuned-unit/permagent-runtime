@@ -571,7 +571,10 @@ mod tests {
             let t = Tier::builtin(name).unwrap_or_else(|| panic!("{name} missing"));
             assert_eq!((t.provider.as_str(), t.model.as_str()), (provider, model));
         }
-        assert_eq!(Tier::builtin("glm53flash").unwrap().harness_timeout_secs, Some(900));
+        assert_eq!(
+            Tier::builtin("glm53flash").unwrap().harness_timeout_secs,
+            Some(900)
+        );
         assert_eq!(Tier::builtin("qwencoder7b").unwrap().required_key_env, None);
     }
 

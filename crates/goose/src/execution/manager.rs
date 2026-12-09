@@ -405,8 +405,12 @@ fn default_route_from(
     provider: Option<String>,
     model: Option<String>,
 ) -> Option<(String, Option<String>)> {
-    let provider = provider.map(|p| p.trim().to_string()).filter(|p| !p.is_empty())?;
-    let model = model.map(|m| m.trim().to_string()).filter(|m| !m.is_empty());
+    let provider = provider
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty())?;
+    let model = model
+        .map(|m| m.trim().to_string())
+        .filter(|m| !m.is_empty());
     Some((provider, model))
 }
 

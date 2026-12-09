@@ -234,7 +234,12 @@ async fn create_schedule(
     }
     let _create_guard = CREATE_SCHEDULE_LOCK.lock().await;
     let scheduler = state.scheduler();
-    if scheduler.list_scheduled_jobs().await.iter().any(|job| job.id == id) {
+    if scheduler
+        .list_scheduled_jobs()
+        .await
+        .iter()
+        .any(|job| job.id == id)
+    {
         return Err(ErrorResponse {
             message: format!("Job ID already exists: {id}"),
             status: StatusCode::CONFLICT,

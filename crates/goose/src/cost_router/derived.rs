@@ -58,11 +58,11 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
-use super::knowledge::{LookupConfidence, lookup_with_confidence};
 use super::inventory::{
     Availability, CandidateSource, InventorySnapshot, ModelCandidate, ProviderKind,
 };
-use super::recommend::{AvailableModel, WorkflowRole, recommend_from_available};
+use super::knowledge::{lookup_with_confidence, LookupConfidence};
+use super::recommend::{recommend_from_available, AvailableModel, WorkflowRole};
 use super::role_map::RoleModel;
 
 /// Why a derived entry was chosen — carried into the routing receipt.
@@ -360,8 +360,8 @@ pub fn derive_role_map_from_directory(
 /// only bounds repeated scoring work.
 pub const DERIVED_ROLE_MAP_TTL: Duration = Duration::from_secs(300);
 
-static CACHE: RwLock<Option<(Instant, String, u64, Arc<DerivedRoleMap>)>> =
-    RwLock::new(None);
+#[allow(clippy::type_complexity)]
+static CACHE: RwLock<Option<(Instant, String, u64, Arc<DerivedRoleMap>)>> = RwLock::new(None);
 
 fn cached_for(snapshot_id: &str, generation: u64) -> Option<Arc<DerivedRoleMap>> {
     let guard = CACHE.read().ok()?;
@@ -379,6 +379,7 @@ fn cached_for(snapshot_id: &str, generation: u64) -> Option<Arc<DerivedRoleMap>>
 /// `pin_clears_orchestrate_floor`. Kept separate from `CACHE` (rather than
 /// having `derived_role_map` read it back out of the `DerivedRoleMap`) so
 /// neither caller depends on the other's shape.
+#[allow(clippy::type_complexity)]
 static DIRECTORY_CACHE: RwLock<
     Option<(
         Instant,
@@ -421,7 +422,9 @@ pub async fn cached_capability_directory() -> Arc<super::capability_directory::C
             continue;
         }
         let available = available_models_from_snapshot(&snapshot);
-        let directory = Arc::new(super::capability_directory::CapabilityDirectory::build(&available));
+        let directory = Arc::new(super::capability_directory::CapabilityDirectory::build(
+            &available,
+        ));
         if snapshot_is_current(&snapshot_id, generation) {
             if let Ok(mut guard) = DIRECTORY_CACHE.write() {
                 *guard = Some((Instant::now(), snapshot_id, generation, directory.clone()));
@@ -449,7 +452,9 @@ pub async fn derived_role_map() -> Arc<DerivedRoleMap> {
         }
         let available = available_models_from_snapshot(&snapshot);
         let directory = cached_directory_for(&snapshot_id, generation).unwrap_or_else(|| {
-            Arc::new(super::capability_directory::CapabilityDirectory::build(&available))
+            Arc::new(super::capability_directory::CapabilityDirectory::build(
+                &available,
+            ))
         });
         let mut map = derive_role_map_from_directory(&available, &directory);
         map.inventory_snapshot_id = Some(snapshot_id.clone());
@@ -497,7 +502,10 @@ pub(crate) fn candidate_is_in_derived_pool(candidate: &ModelCandidate) -> bool {
     }
     let fresh_local_observation = candidate.availability == Availability::Available
         && candidate.sources.iter().any(|source| {
-            matches!(source, CandidateSource::LocallyInstalled | CandidateSource::ProviderAdvertised)
+            matches!(
+                source,
+                CandidateSource::LocallyInstalled | CandidateSource::ProviderAdvertised
+            )
         });
     if candidate.locality == crate::providers::base::AdapterLocality::Local {
         return fresh_local_observation;
@@ -769,7 +777,7 @@ pub(crate) fn caches_populated_for_test() -> bool {
 mod tests {
     use super::*;
     use crate::cost_router::knowledge::KNOWN_MODELS;
-    use crate::cost_router::role_map::{RoleModel, resolve_role_model_or_derived};
+    use crate::cost_router::role_map::{resolve_role_model_or_derived, RoleModel};
 
     fn am(provider: &str, model: &str) -> AvailableModel {
         AvailableModel::new(provider, model)
@@ -1031,22 +1039,34 @@ mod tests {
         assert!(crate::cost_router::inventory::current_snapshot().is_some());
 
         config.delete("GOOSE_MODEL").unwrap();
-        assert!(!caches_populated_for_test(), "removing the session model invalidates caches");
+        assert!(
+            !caches_populated_for_test(),
+            "removing the session model invalidates caches"
+        );
         seed_caches_for_test();
         config
             .set_secret("OPENAI_API_KEY", &"fixture-secret")
             .unwrap();
-        assert!(!caches_populated_for_test(), "a changed provider secret invalidates caches");
+        assert!(
+            !caches_populated_for_test(),
+            "a changed provider secret invalidates caches"
+        );
 
         seed_caches_for_test();
         config.delete_secret("OPENAI_API_KEY").unwrap();
-        assert!(!caches_populated_for_test(), "removing a provider secret invalidates caches");
+        assert!(
+            !caches_populated_for_test(),
+            "removing a provider secret invalidates caches"
+        );
 
         seed_caches_for_test();
         config
             .set_secret_source("OPENAI_API_KEY", "keychain")
             .unwrap();
-        assert!(!caches_populated_for_test(), "changing a credential source invalidates caches");
+        assert!(
+            !caches_populated_for_test(),
+            "changing a credential source invalidates caches"
+        );
     }
 
     /// G7 finding F5 (perf): `resolve_planner_route` must reuse a short-TTL
@@ -1294,11 +1314,11 @@ mod tests {
 
     #[test]
     fn shared_inventory_projection_keeps_configured_cloud_and_observed_local_roster() {
-        use crate::providers::base::{
-            AdapterAuth, AdapterContract, AdapterLocality, BillingClass, ProviderType,
-        };
         use crate::cost_router::inventory::{
             AdapterInput, Availability, CandidateSource, InventoryInputs, PinInput,
+        };
+        use crate::providers::base::{
+            AdapterAuth, AdapterContract, AdapterLocality, BillingClass, ProviderType,
         };
 
         let inputs = InventoryInputs {

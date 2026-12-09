@@ -112,8 +112,10 @@ impl ProviderEntry {
         // https://api-docs.deepseek.com/api/create-chat-completion/
         if self.direct_deepseek_thinking_defaults
             && model.reasoning.is_none()
-            && matches!(model.model_name.as_str(),
-                "deepseek-flash" | "deepseek-v4-flash" | "deepseek-v4-flash-vision-exp")
+            && matches!(
+                model.model_name.as_str(),
+                "deepseek-flash" | "deepseek-v4-flash" | "deepseek-v4-flash-vision-exp"
+            )
         {
             model.reasoning = Some(true);
         }
@@ -468,12 +470,17 @@ impl ProviderRegistry {
                 // Only literal first-party OpenAI-format endpoints qualify.
                 // Unresolved environment URLs and lookalike hosts do not.
                 direct_deepseek_thinking_defaults: matches!(
-                    config.engine, crate::config::declarative_providers::ProviderEngine::OpenAI
-                ) && matches!(config.base_url.as_str(),
-                    "https://api.deepseek.com" | "https://api.deepseek.com/"
-                    | "https://api.deepseek.com/v1" | "https://api.deepseek.com/v1/"
-                    | "https://api.deepseek.com/chat/completions"
-                    | "https://api.deepseek.com/v1/chat/completions"),
+                    config.engine,
+                    crate::config::declarative_providers::ProviderEngine::OpenAI
+                ) && matches!(
+                    config.base_url.as_str(),
+                    "https://api.deepseek.com"
+                        | "https://api.deepseek.com/"
+                        | "https://api.deepseek.com/v1"
+                        | "https://api.deepseek.com/v1/"
+                        | "https://api.deepseek.com/chat/completions"
+                        | "https://api.deepseek.com/v1/chat/completions"
+                ),
             },
         );
     }
@@ -551,7 +558,8 @@ mod tests {
             "model_name": "deepseek-v4-flash", "context_limit": 128000,
             "max_tokens": null, "temperature": null,
             "toolshim": false, "toolshim_model": null
-        })).unwrap()
+        }))
+        .unwrap()
     }
 
     #[test]
@@ -570,13 +578,21 @@ mod tests {
             assert_eq!(config.context_limit, Some(128000));
             assert_eq!(config.max_tokens, Some(explicit.unwrap_or(32768)));
             let bound = plan_reservation_bound_for_prompt(
-                "custom_deepseek", &config.model_name, CostTier::PaidApi,
-                &config, 2, Some(44288),
-            ).unwrap().unwrap();
-            let payload = create_request(
-                &config, "fixture", &[], &[], &ImageFormat::OpenAi, true,
-            ).unwrap();
-            assert_eq!(payload["max_tokens"].as_u64(), Some(bound.output_tokens as u64));
+                "custom_deepseek",
+                &config.model_name,
+                CostTier::PaidApi,
+                &config,
+                2,
+                Some(44288),
+            )
+            .unwrap()
+            .unwrap();
+            let payload =
+                create_request(&config, "fixture", &[], &[], &ImageFormat::OpenAi, true).unwrap();
+            assert_eq!(
+                payload["max_tokens"].as_u64(),
+                Some(bound.output_tokens as u64)
+            );
             assert!(bound.amount_usd.is_finite() && bound.amount_usd > 0.0);
             if explicit.is_none() {
                 assert_eq!(bound.input_tokens, 70_528);
@@ -588,8 +604,12 @@ mod tests {
 
     #[test]
     fn henry_output_cap_thinking_default_requires_exact_endpoint_and_alias() {
-        for endpoint in ["https://example.invalid", "https://api.deepseek.com.evil.invalid",
-                         "http://api.deepseek.com", "${DEEPSEEK_HOST}"] {
+        for endpoint in [
+            "https://example.invalid",
+            "https://api.deepseek.com.evil.invalid",
+            "http://api.deepseek.com",
+            "${DEEPSEEK_HOST}",
+        ] {
             let entry = output_cap_entry(endpoint);
             assert!(!entry.direct_deepseek_thinking_defaults, "{endpoint}");
             let config = entry.normalize_model_config(restored_flash_config());
@@ -624,7 +644,10 @@ mod tests {
         let entry = output_cap_entry("https://example.invalid");
         let mut raw = restored_flash_config();
         raw.reasoning = Some(true);
-        assert_eq!(entry.normalize_model_config(raw.clone()).max_tokens, Some(32768));
+        assert_eq!(
+            entry.normalize_model_config(raw.clone()).max_tokens,
+            Some(32768)
+        );
         raw.context_limit = Some(8192);
         let normalized = entry.normalize_model_config(raw);
         assert_eq!(normalized.context_limit, Some(8192));
@@ -632,25 +655,37 @@ mod tests {
         let mut smaller_catalog = restored_flash_config();
         smaller_catalog.model_name = "deepseek-chat".into();
         let normalized = entry.normalize_model_config(smaller_catalog);
-        assert!(normalized.max_tokens.unwrap() <= 8192,
-            "application default must still respect a smaller catalog capacity");
+        assert!(
+            normalized.max_tokens.unwrap() <= 8192,
+            "application default must still respect a smaller catalog capacity"
+        );
         for cap in [0, -1, 128001] {
             let mut raw = restored_flash_config();
             raw.max_tokens = Some(cap);
             let normalized = entry.normalize_model_config(raw);
             assert_eq!(normalized.max_tokens, Some(cap));
             assert!(plan_reservation_bound_for_prompt(
-                "custom_deepseek", &normalized.model_name, CostTier::PaidApi,
-                &normalized, 2, Some(10),
-            ).is_err());
+                "custom_deepseek",
+                &normalized.model_name,
+                CostTier::PaidApi,
+                &normalized,
+                2,
+                Some(10),
+            )
+            .is_err());
         }
         // The accounting entry point itself must still fail closed if a
         // caller bypasses factory normalization.
         let raw = restored_flash_config();
         assert!(plan_reservation_bound_for_prompt(
-            "custom_deepseek", &raw.model_name, CostTier::PaidApi,
-            &raw, 2, Some(10),
-        ).is_err());
+            "custom_deepseek",
+            &raw.model_name,
+            CostTier::PaidApi,
+            &raw,
+            2,
+            Some(10),
+        )
+        .is_err());
     }
 
     fn api_key_of(registry: &ProviderRegistry, name: &str) -> Option<ConfigKey> {
@@ -1048,8 +1083,12 @@ mod tests {
     fn undeclared_ollama_engine_is_self_hosted_only_on_loopback() {
         let local = declarative_adapter_contract(None, true, Some("http://localhost:11434"), false);
         assert_eq!(local.billing, BillingClass::SelfHosted);
-        let remote =
-            declarative_adapter_contract(None, true, Some("http://gpu.example.invalid:11434"), false);
+        let remote = declarative_adapter_contract(
+            None,
+            true,
+            Some("http://gpu.example.invalid:11434"),
+            false,
+        );
         assert_eq!(remote.billing, BillingClass::Unknown);
         assert_eq!(remote.locality, AdapterLocality::Remote);
         let unresolved = declarative_adapter_contract(None, true, None, false);
@@ -1059,7 +1098,8 @@ mod tests {
 
     #[test]
     fn undeclared_non_ollama_engine_fails_closed_as_metered() {
-        let c = declarative_adapter_contract(None, false, Some("https://api.example.invalid"), true);
+        let c =
+            declarative_adapter_contract(None, false, Some("https://api.example.invalid"), true);
         assert_eq!(c.billing, BillingClass::MeteredApi);
         assert_eq!(c.locality, AdapterLocality::Remote);
     }

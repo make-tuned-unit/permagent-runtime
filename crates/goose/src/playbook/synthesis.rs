@@ -121,7 +121,14 @@ async fn run_worker(pool: Pool<Sqlite>, tick_secs: u64) {
         };
         if let Err(e) = run_pass(&pool, &brain).await {
             tracing::warn!(target: "playbook", "synthesis pass failed: {e}");
-            crate::agent_health::record(&pool, super::PLAYBOOK_FEATURE_ID, HealthOutcome::Failed { class: classify_error(&e.to_string()) }).await;
+            crate::agent_health::record(
+                &pool,
+                super::PLAYBOOK_FEATURE_ID,
+                HealthOutcome::Failed {
+                    class: classify_error(&e.to_string()),
+                },
+            )
+            .await;
         }
     }
 }
@@ -129,10 +136,7 @@ async fn run_worker(pool: Pool<Sqlite>, tick_secs: u64) {
 /// One synthesis pass: scan recent answered decisions, group by project, and
 /// (for each project with fresh signal) distill + store hints. Resolves the
 /// cheap distiller once; when none is available the whole pass is skipped.
-async fn run_pass(
-    pool: &Pool<Sqlite>,
-    brain: &SafeBrain,
-) -> anyhow::Result<()> {
+async fn run_pass(pool: &Pool<Sqlite>, brain: &SafeBrain) -> anyhow::Result<()> {
     let history = crate::decisions::decision_history(pool, DECISION_SCAN_LIMIT, None)
         .await
         .map_err(anyhow::Error::msg)?;
@@ -146,11 +150,14 @@ async fn run_pass(
     // Any project with enough decisions AND fresh signal is a candidate; only
     // pay for a distiller if at least one candidate exists.
     let checkpoints = load_checkpoints(pool).await?;
-    let candidates: Vec<_> = groups.into_iter().filter_map(|(key, decisions)| {
-        let sig = project_signature(&decisions);
-        (decisions.len() >= MIN_DECISIONS_FOR_SYNTHESIS && checkpoints.get(&key) != Some(&sig))
-            .then_some((key, decisions, sig))
-    }).collect();
+    let candidates: Vec<_> = groups
+        .into_iter()
+        .filter_map(|(key, decisions)| {
+            let sig = project_signature(&decisions);
+            (decisions.len() >= MIN_DECISIONS_FOR_SYNTHESIS && checkpoints.get(&key) != Some(&sig))
+                .then_some((key, decisions, sig))
+        })
+        .collect();
     if candidates.is_empty() {
         crate::agent_health::record(pool, super::PLAYBOOK_FEATURE_ID, HealthOutcome::NothingDue)
             .await;
@@ -213,15 +220,30 @@ async fn load_checkpoints(pool: &Pool<Sqlite>) -> Result<HashMap<String, u64>, s
     // Owned by the opt-in worker. Older databases acquire it on first use.
     sqlx::query("CREATE TABLE IF NOT EXISTS playbook_checkpoints (project_key TEXT PRIMARY KEY, signature INTEGER NOT NULL)")
         .execute(pool).await?;
-    let rows = sqlx::query_as::<_, (String, i64)>("SELECT project_key, signature FROM playbook_checkpoints")
-        .fetch_all(pool).await?;
-    Ok(rows.into_iter().map(|(key, bits)| (key, bits as u64)).collect())
+    let rows = sqlx::query_as::<_, (String, i64)>(
+        "SELECT project_key, signature FROM playbook_checkpoints",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(key, bits)| (key, bits as u64))
+        .collect())
 }
 
-async fn save_checkpoint(pool: &Pool<Sqlite>, project_key: &str, signature: u64) -> Result<(), sqlx::Error> {
-    sqlx::query("INSERT INTO playbook_checkpoints(project_key, signature) VALUES(?, ?)
-                 ON CONFLICT(project_key) DO UPDATE SET signature = excluded.signature")
-        .bind(project_key).bind(signature as i64).execute(pool).await?;
+async fn save_checkpoint(
+    pool: &Pool<Sqlite>,
+    project_key: &str,
+    signature: u64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO playbook_checkpoints(project_key, signature) VALUES(?, ?)
+                 ON CONFLICT(project_key) DO UPDATE SET signature = excluded.signature",
+    )
+    .bind(project_key)
+    .bind(signature as i64)
+    .execute(pool)
+    .await?;
     Ok(())
 }
 
@@ -392,7 +414,8 @@ struct ParsedHint {
 
 /// An empty array is a clean result. A malformed answer must be retried.
 fn parse_hints(model_output: &str, refs: &[Ref]) -> anyhow::Result<Vec<ParsedHint>> {
-    let json = extract_json_array(model_output).ok_or_else(|| anyhow::anyhow!("no hint array in model output"))?;
+    let json = extract_json_array(model_output)
+        .ok_or_else(|| anyhow::anyhow!("no hint array in model output"))?;
     let items = serde_json::from_str::<Vec<serde_json::Value>>(&json)?;
 
     let mut out = Vec::new();
@@ -513,8 +536,12 @@ mod tests {
         let class = classify_error("model 'qwen2.5-coder:7b' not found, try pulling it first");
         assert_eq!(class, ErrorClass::ModelMissing);
         for _ in 0..2 {
-            health::record(&pool, super::super::PLAYBOOK_FEATURE_ID, pass_outcome(Some(class), 0))
-                .await;
+            health::record(
+                &pool,
+                super::super::PLAYBOOK_FEATURE_ID,
+                pass_outcome(Some(class), 0),
+            )
+            .await;
         }
         let rows = health::load_all(&pool).await;
         let view = health::build_view(
@@ -527,7 +554,10 @@ mod tests {
             chrono::Utc::now(),
         );
         assert_eq!(view.state, health::HealthState::Failing);
-        assert_eq!(view.last_error_label.as_deref(), Some("its model is missing"));
+        assert_eq!(
+            view.last_error_label.as_deref(),
+            Some("its model is missing")
+        );
     }
 
     #[test]
@@ -731,7 +761,10 @@ mod tests {
         let hints = parse_hints(out, &refs3()).unwrap();
         assert_eq!(hints.len(), 1);
         assert_eq!(hints[0].hint, "The user ships small");
-        assert_eq!(hints[0].provenance, vec!["decision d2".to_string(), "decision d3".to_string()]);
+        assert_eq!(
+            hints[0].provenance,
+            vec!["decision d2".to_string(), "decision d3".to_string()]
+        );
     }
 
     #[test]
@@ -767,15 +800,24 @@ mod tests {
     async fn completed_project_signatures_survive_reopening_the_database() {
         let dir = tempfile::tempdir().unwrap();
         let options = sqlx::sqlite::SqliteConnectOptions::new()
-            .filename(dir.path().join("playbook.db")).create_if_missing(true);
-        let pool = sqlx::SqlitePool::connect_with(options.clone()).await.unwrap();
+            .filename(dir.path().join("playbook.db"))
+            .create_if_missing(true);
+        let pool = sqlx::SqlitePool::connect_with(options.clone())
+            .await
+            .unwrap();
         assert!(load_checkpoints(&pool).await.unwrap().is_empty());
         save_checkpoint(&pool, "p1", u64::MAX).await.unwrap();
         pool.close().await;
         let reopened = sqlx::SqlitePool::connect_with(options).await.unwrap();
-        assert_eq!(load_checkpoints(&reopened).await.unwrap().get("p1"), Some(&u64::MAX));
+        assert_eq!(
+            load_checkpoints(&reopened).await.unwrap().get("p1"),
+            Some(&u64::MAX)
+        );
         save_checkpoint(&reopened, "p1", 18).await.unwrap();
-        assert_eq!(load_checkpoints(&reopened).await.unwrap().get("p1"), Some(&18));
+        assert_eq!(
+            load_checkpoints(&reopened).await.unwrap().get("p1"),
+            Some(&18)
+        );
     }
 
     // ── signature ──

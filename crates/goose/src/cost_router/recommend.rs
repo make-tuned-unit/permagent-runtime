@@ -67,7 +67,7 @@ use std::cmp::Ordering;
 
 use serde::Serialize;
 
-use super::knowledge::{LookupConfidence, ModelKnowledge, lookup, lookup_with_confidence};
+use super::knowledge::{lookup, lookup_with_confidence, LookupConfidence, ModelKnowledge};
 
 /// The diff-format reliability an EDIT model should clear. Below this, edits are
 /// more likely to fail to apply and need retries — the recommender still picks
@@ -1154,7 +1154,7 @@ pub fn local_ollama_probe_urls(raw_host: Option<String>) -> Option<(String, Stri
     let authority = endpoint_ref
         .split_once("://")?
         .1
-        .split(|c| matches!(c, '/' | '?' | '#'))
+        .split(['/', '?', '#'])
         .next()?;
     if authority.contains('@') {
         return None;
@@ -2653,12 +2653,10 @@ mod tests {
         let local = rec_for(&recs, WorkflowRole::Local);
         assert_eq!(local.model, "tiny");
         assert!(!local.floor_met);
-        assert!(
-            local
-                .warnings
-                .iter()
-                .any(|w| w.contains("capability floor"))
-        );
+        assert!(local
+            .warnings
+            .iter()
+            .any(|w| w.contains("capability floor")));
     }
 
     /// (c) When NO model clears a role's floor the recommender falls back to the
@@ -2893,12 +2891,10 @@ mod tests {
         }
         // MECHANICAL is not cache-heavy → no cache warning even on the same model.
         let mech = rec_for(&recs, WorkflowRole::Mechanical);
-        assert!(
-            !mech
-                .warnings
-                .iter()
-                .any(|w| w.contains("no prompt caching"))
-        );
+        assert!(!mech
+            .warnings
+            .iter()
+            .any(|w| w.contains("no prompt caching")));
     }
 
     #[test]
@@ -2922,11 +2918,10 @@ mod tests {
             "an EDIT pick below the diff-format floor must be flagged"
         );
         assert!(!edit.floor_met);
-        assert!(
-            edit.warnings
-                .iter()
-                .any(|w| w.contains("failed-edit retries"))
-        );
+        assert!(edit
+            .warnings
+            .iter()
+            .any(|w| w.contains("failed-edit retries")));
     }
 
     #[test]
@@ -3306,12 +3301,10 @@ diff --git a/src/api.rs b/src/api.rs\n\
         let json = a.to_json();
         assert_eq!(json["complexity"], "complex");
         assert_eq!(json["floor"], REVIEW_FLOOR_COMPLEX);
-        assert!(
-            json["complexity_reasons"][0]
-                .as_str()
-                .unwrap()
-                .contains("shipping_quote")
-        );
+        assert!(json["complexity_reasons"][0]
+            .as_str()
+            .unwrap()
+            .contains("shipping_quote"));
         assert_eq!(json["facts"]["call_sites"], 3);
         assert_eq!(json["pick_provider"], "google");
         assert_eq!(json["pick_model"], "gemini-3-pro");
@@ -3377,11 +3370,10 @@ diff --git a/src/api.rs b/src/api.rs\n\
             next.candidates.iter().all(|c| c.orchestration > 0.80),
             "only reviewers ranking above the unsure one are considered"
         );
-        assert!(
-            next.candidates
-                .iter()
-                .all(|c| c.model != "MiniMax-M2.5" && c.family != "deepseek")
-        );
+        assert!(next
+            .candidates
+            .iter()
+            .all(|c| c.model != "MiniMax-M2.5" && c.family != "deepseek"));
     }
 
     /// At COMPLEX there is no higher floor: escalate to the strongest
@@ -3823,14 +3815,12 @@ diff --git a/src/api.rs b/src/api.rs\n\
             AvailableModel::new("acme", "mystery-model"),        // unknown
         ];
         let out = recommend_from_available(&available);
-        assert!(
-            out.considered
-                .contains(&"anthropic/claude-sonnet-5".to_string())
-        );
-        assert!(
-            out.unknown_models
-                .contains(&"acme/mystery-model".to_string())
-        );
+        assert!(out
+            .considered
+            .contains(&"anthropic/claude-sonnet-5".to_string()));
+        assert!(out
+            .unknown_models
+            .contains(&"acme/mystery-model".to_string()));
         assert!(!out.recommendations.is_empty());
     }
 }

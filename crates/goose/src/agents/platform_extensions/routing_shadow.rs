@@ -242,7 +242,10 @@ mod tests {
             ],
         });
         let rec = record_from_meta("g", &pinned, false, None, "t".into());
-        assert_eq!(rec.features.worker_provider_model.as_deref(), Some("custom_deepseek/deepseek-reasoner"));
+        assert_eq!(
+            rec.features.worker_provider_model.as_deref(),
+            Some("custom_deepseek/deepseek-reasoner")
+        );
         let routed = json!({
             "original_task_contract": {"text": "Fix it."},
             "model_routing": {"provider": "p", "model": "m"},

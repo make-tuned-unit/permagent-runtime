@@ -955,18 +955,25 @@ mod tests {
     #[tokio::test]
     async fn the_finance_ledger_keeps_every_open_symbol_past_ten() {
         let pool = test_pool().await;
-        for symbol in ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "L"] {
+        for symbol in [
+            "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "L",
+        ] {
             let closed = symbol == "M";
-            finance_ledger::add_position(&pool, finance_ledger::NewPosition {
-                symbol: symbol.into(),
-                company_name: String::new(),
-                entry_date: "2026-01-01".into(),
-                entry_price: 100.0,
-                shares: 1,
-                exit_date: closed.then(|| "2026-02-01".into()),
-                exit_price: closed.then_some(101.0),
-                notes: None,
-            }).await.unwrap();
+            finance_ledger::add_position(
+                &pool,
+                finance_ledger::NewPosition {
+                    symbol: symbol.into(),
+                    company_name: String::new(),
+                    entry_date: "2026-01-01".into(),
+                    entry_price: 100.0,
+                    shares: 1,
+                    exit_date: closed.then(|| "2026-02-01".into()),
+                    exit_price: closed.then_some(101.0),
+                    notes: None,
+                },
+            )
+            .await
+            .unwrap();
         }
         let positions = finance_ledger::list_positions(&pool).await.unwrap();
         let lots = merge_open_lots(&[], positions);

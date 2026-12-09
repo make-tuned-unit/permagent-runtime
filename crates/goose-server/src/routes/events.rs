@@ -78,13 +78,11 @@ async fn handle_socket(socket: WebSocket) {
 
     // Wait briefly for an optional resume_from message from client.
     // If the client sends {"resume_from": "<id>"} within 500ms, replay from that point.
-    let first_message = tokio::time::timeout(
-        std::time::Duration::from_millis(500),
-        receiver.next(),
-    )
-    .await
-    .ok()
-    .flatten();
+    let first_message =
+        tokio::time::timeout(std::time::Duration::from_millis(500), receiver.next())
+            .await
+            .ok()
+            .flatten();
     let resume_from = match first_message {
         Some(Ok(Message::Text(text))) => {
             if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&text) {
@@ -198,11 +196,24 @@ mod tests {
     async fn navigation_ack_control_requires_exact_pending_id_and_boolean_result() {
         let event_id = uuid::Uuid::now_v7().to_string();
         let waiter = events::register_app_navigation_ack(&event_id).expect("unique request id");
-        assert!(!handle_client_control_message(r#"{"navigation_ack":{"event_id":"wrong","accepted":true}}"#));
-        assert!(!handle_client_control_message(&format!(r#"{{"navigation_ack":{{"event_id":"{event_id}","accepted":"yes"}}}}"#)));
-        assert!(handle_client_control_message(&format!(r#"{{"navigation_ack":{{"event_id":"{event_id}","accepted":true}}}}"#)));
-        assert!(!handle_client_control_message(&format!(r#"{{"navigation_ack":{{"event_id":"{event_id}","accepted":true}}}}"#)));
-        assert_eq!(waiter.wait(std::time::Duration::from_millis(5)).await, Some(true));
-        assert!(!handle_client_control_message(&format!(r#"{{"navigation_ack":{{"event_id":"{event_id}","accepted":true}}}}"#)));
+        assert!(!handle_client_control_message(
+            r#"{"navigation_ack":{"event_id":"wrong","accepted":true}}"#
+        ));
+        assert!(!handle_client_control_message(&format!(
+            r#"{{"navigation_ack":{{"event_id":"{event_id}","accepted":"yes"}}}}"#
+        )));
+        assert!(handle_client_control_message(&format!(
+            r#"{{"navigation_ack":{{"event_id":"{event_id}","accepted":true}}}}"#
+        )));
+        assert!(!handle_client_control_message(&format!(
+            r#"{{"navigation_ack":{{"event_id":"{event_id}","accepted":true}}}}"#
+        )));
+        assert_eq!(
+            waiter.wait(std::time::Duration::from_millis(5)).await,
+            Some(true)
+        );
+        assert!(!handle_client_control_message(&format!(
+            r#"{{"navigation_ack":{{"event_id":"{event_id}","accepted":true}}}}"#
+        )));
     }
 }

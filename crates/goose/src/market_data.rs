@@ -509,9 +509,16 @@ pub async fn daily_bars(symbol: &str, range: &str) -> Result<Vec<DailyBar>, Bars
 pub async fn holding_bars(symbol: &str) -> Result<(Vec<DailyBar>, Option<f64>), BarsError> {
     static HOLDING_REQUEST: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
     let symbol = normalize_symbol(symbol).map_err(BarsError::Fetch)?;
-    let _request = HOLDING_REQUEST.acquire().await.expect("holding semaphore is never closed");
-    let body = chart(&symbol, DEFAULT_BARS_RANGE).await.map_err(BarsError::Fetch)?;
-    let high = body.pointer("/chart/result/0/meta/fiftyTwoWeekHigh").and_then(serde_json::Value::as_f64);
+    let _request = HOLDING_REQUEST
+        .acquire()
+        .await
+        .expect("holding semaphore is never closed");
+    let body = chart(&symbol, DEFAULT_BARS_RANGE)
+        .await
+        .map_err(BarsError::Fetch)?;
+    let high = body
+        .pointer("/chart/result/0/meta/fiftyTwoWeekHigh")
+        .and_then(serde_json::Value::as_f64);
     Ok((parse_bars(&body)?, high))
 }
 

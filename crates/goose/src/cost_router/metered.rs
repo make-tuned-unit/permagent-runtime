@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
-use crate::cost_router::budget::{BudgetScope, load_budget_config};
+use crate::cost_router::budget::{load_budget_config, BudgetScope};
 use crate::session::{
-    CostLedgerRow, CostReservationOutcome, CostTier, Session, SessionManager, budget_task_id,
-    goal_id,
+    budget_task_id, goal_id, CostLedgerRow, CostReservationOutcome, CostTier, Session,
+    SessionManager,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -523,7 +523,7 @@ mod tests {
     use super::*;
     use crate::config::GooseMode;
     use crate::session::{
-        BUDGET_TASK_EXTENSION_NAME, BUDGET_TASK_EXTENSION_VERSION, ExtensionData, SessionType,
+        ExtensionData, SessionType, BUDGET_TASK_EXTENSION_NAME, BUDGET_TASK_EXTENSION_VERSION,
     };
     use tempfile::TempDir;
 

@@ -1370,7 +1370,10 @@ mod tests {
             .await
             .unwrap();
         remove_note_export_in(&root, "../outside/proj", &note).await;
-        assert!(outside.exists(), "a file outside the export root is never removed");
+        assert!(
+            outside.exists(),
+            "a file outside the export root is never removed"
+        );
 
         // Nothing to remove is not an error.
         remove_note_export_in(&root, "proj", &note).await;

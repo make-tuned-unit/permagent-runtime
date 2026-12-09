@@ -737,7 +737,10 @@ fn source_event_review(context: &EvidenceContext, item: &Value) -> GrowthAction 
 /// Whether `receipt` is one this server stamps. A card without one is a
 /// suggestion only: unverified, no artifact, no target, no Send.
 pub fn is_known_receipt(receipt: Option<&str>) -> bool {
-    matches!(receipt, Some(ADMISSION_RECEIPT) | Some(COPY_HYPOTHESIS_RECEIPT))
+    matches!(
+        receipt,
+        Some(ADMISSION_RECEIPT) | Some(COPY_HYPOTHESIS_RECEIPT)
+    )
 }
 
 /// The action mode a receipt entitles a card to.

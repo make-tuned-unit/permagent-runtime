@@ -348,7 +348,8 @@ pub(crate) async fn applied_node_dispatch_with_snapshot(
     {
         receipt.status = "rejected".into();
         receipt.fallback_provenance =
-            "inventory generation changed during Laya decision; deterministic route retained".into();
+            "inventory generation changed during Laya decision; deterministic route retained"
+                .into();
         receipt = persist_receipt(receipt, None)?;
         return Some((receipt, None));
     }
@@ -364,7 +365,8 @@ pub(crate) async fn applied_node_dispatch_with_snapshot(
     let Some(candidate) = decision_snapshot.candidate(&proposal.candidate_id) else {
         receipt.status = "rejected".into();
         receipt.fallback_provenance =
-            "Laya candidate is absent from the current inventory; deterministic route retained".into();
+            "Laya candidate is absent from the current inventory; deterministic route retained"
+                .into();
         receipt = persist_receipt(receipt, None)?;
         return Some((receipt, None));
     };
@@ -1140,6 +1142,7 @@ async fn wait_shared<T: Clone>(receiver: &mut watch::Receiver<Option<T>>) -> Res
 
 /// Return `None` when every bounded slot is still in-flight. In that case, declining a request
 /// avoids evicting a live request task and issuing a duplicate local inference request.
+#[allow(clippy::type_complexity)]
 fn insert_cache_channel(
     cache: &mut DecisionCache,
     key: String,
@@ -1154,9 +1157,7 @@ fn insert_cache_channel(
                 .get(candidate_key)
                 .is_some_and(|entry| cache_entry_finished(&entry.receiver))
         });
-        let Some(index) = removable else {
-            return None;
-        };
+        let index = removable?;
         if let Some(evicted) = cache.order.remove(index) {
             cache.entries.remove(&evicted);
         }
@@ -1539,7 +1540,12 @@ fn append_roster_context(state: &str, view: &LayaDecisionView) -> Option<String>
         if duplicate_routes.get(&route).copied().unwrap_or_default() > 1 {
             let endpoint_tag = entry.endpoint_ref.as_deref().map_or_else(
                 || "none".to_string(),
-                |endpoint| hex_digest(endpoint.as_bytes())[..8].to_string(),
+                |endpoint| {
+                    hex_digest(endpoint.as_bytes())
+                        .get(..8)
+                        .unwrap_or("")
+                        .to_string()
+                },
             );
             route.push('@');
             route.push_str(&endpoint_tag);
@@ -1771,7 +1777,10 @@ mod tests {
         assert_eq!(receipt.mode, "applied");
         assert_eq!(receipt.status, "rejected");
         assert_eq!(receipt.applied_route, node.applied_route);
-        assert_eq!(receipt.inventory_snapshot_id.as_deref(), Some(snapshot.snapshot_id()));
+        assert_eq!(
+            receipt.inventory_snapshot_id.as_deref(),
+            Some(snapshot.snapshot_id())
+        );
         assert!(receipt.counterfactual_route.is_some());
         assert!(selected.is_none());
         assert!(receipt

@@ -4,6 +4,7 @@
 //! - a required retained candidate is never discarded;
 //! - no attempt beyond the cap (or beyond the remaining allowance);
 //! - an optional reviewer never gets a veto.
+//!
 //! The deterministic fallback is never masked.
 
 use super::features::{
@@ -182,7 +183,10 @@ fn mask_attempt_next(f: &AttemptNextFeatures, rules: &AcceptanceRules) -> MaskOu
     } else {
         None
     };
-    out.push(action::CONTINUE_SAME_MODEL.to_string(), more_attempts.clone());
+    out.push(
+        action::CONTINUE_SAME_MODEL.to_string(),
+        more_attempts.clone(),
+    );
     for id in dedup(&f.candidate_ids) {
         out.push(action::attempt_with(id), more_attempts.clone());
     }
@@ -201,7 +205,10 @@ fn mask_dispatch_worker(f: &DispatchWorkerFeatures) -> MaskOutcome {
             Some(MaskReason::ContextTooShort)
         } else if let Some(tool) = f.tool_needs.iter().find(|t| !c.supported_tools.contains(t)) {
             Some(MaskReason::MissingTool(tool.clone()))
-        } else if c.estimated_cost_usd.is_some_and(|cost| cost > f.budget.cost_usd) {
+        } else if c
+            .estimated_cost_usd
+            .is_some_and(|cost| cost > f.budget.cost_usd)
+        {
             Some(MaskReason::OverBudget)
         } else {
             None

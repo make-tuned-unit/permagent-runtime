@@ -539,14 +539,18 @@ fn sentences(line: &str) -> Vec<String> {
         let ends = matches!(c, '.' | '!' | '?')
             && chars
                 .get(i + 1)
-                .map_or(true, |(_, next)| next.is_whitespace());
+                .is_none_or(|(_, next)| next.is_whitespace());
         if ends {
-            out.push(line[start..pos + c.len_utf8()].to_string());
+            out.push(
+                line.get(start..pos + c.len_utf8())
+                    .unwrap_or("")
+                    .to_string(),
+            );
             start = pos + c.len_utf8();
         }
     }
     if start < line.len() {
-        out.push(line[start..].to_string());
+        out.push(line.get(start..).unwrap_or("").to_string());
     }
     out.into_iter()
         .map(|s| {
@@ -645,8 +649,8 @@ pub fn extract_issue_observable(text: &str) -> IssueObservable {
 /// Whether `word` appears in `text` as a whole identifier.
 fn contains_word(text: &str, word: &str) -> bool {
     text.match_indices(word).any(|(at, _)| {
-        let before = text[..at].chars().next_back();
-        let after = text[at + word.len()..].chars().next();
+        let before = text.get(..at).and_then(|s| s.chars().next_back());
+        let after = text.get(at + word.len()..).and_then(|s| s.chars().next());
         let id = |c: char| c.is_alphanumeric() || c == '_';
         !before.is_some_and(id) && !after.is_some_and(id)
     })
@@ -1506,13 +1510,14 @@ pub fn issue_reproducer_for_candidate(
         for record in [
             snippet_reproducer_for(goal_id),
             generated_reproducer_for(goal_id),
-        ] {
-            if let Some(record) = record {
-                if record.candidate_content_hash.as_deref() == Some(candidate)
-                    && record.status != IssueReproducerStatus::NotRun
-                {
-                    return Some(record);
-                }
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if record.candidate_content_hash.as_deref() == Some(candidate)
+                && record.status != IssueReproducerStatus::NotRun
+            {
+                return Some(record);
             }
         }
     }

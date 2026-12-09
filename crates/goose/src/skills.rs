@@ -1180,8 +1180,14 @@ mod tests {
         let proposals = list_proposals(&pool, 2).await.unwrap();
         assert_eq!(proposals.len(), 1, "global proposal remains available");
         assert_eq!(proposals[0].argument_shape_hash, "shape-global");
-        assert_eq!(proposals[0].occurrence_count, 3, "recent sessions plus null-session task count globally");
-        assert_eq!(proposals[0].source_session_ids, vec!["session-a", "session-b"]);
+        assert_eq!(
+            proposals[0].occurrence_count, 3,
+            "recent sessions plus null-session task count globally"
+        );
+        assert_eq!(
+            proposals[0].source_session_ids,
+            vec!["session-a", "session-b"]
+        );
     }
 
     async fn now_iso(pool: &Pool<Sqlite>) -> String {

@@ -1028,17 +1028,43 @@ mod tests {
         assert!(turn1.volatile_suffix().contains("branch delete proposed"));
         assert!(turn1.volatile_suffix().contains("2 job(s) scheduled"));
         assert!(turn2.volatile_suffix().contains("9 job(s) scheduled"));
-        assert!(turn1.volatile_suffix().trim_end().ends_with(PRIMARY_REPLY_GUIDANCE));
-        assert!(turn1.volatile_suffix().contains("for a blocker, state the cause and next useful step"));
-        assert!(turn1.volatile_suffix().contains("When the user sets a length, meet it"));
-        assert!(turn1.volatile_suffix().find("branch delete proposed").unwrap()
-            < turn1.volatile_suffix().find("Answer the user's request first.").unwrap());
+        assert!(turn1
+            .volatile_suffix()
+            .trim_end()
+            .ends_with(PRIMARY_REPLY_GUIDANCE));
+        assert!(turn1
+            .volatile_suffix()
+            .contains("for a blocker, state the cause and next useful step"));
+        assert!(turn1
+            .volatile_suffix()
+            .contains("When the user sets a length, meet it"));
+        assert!(
+            turn1
+                .volatile_suffix()
+                .find("branch delete proposed")
+                .unwrap()
+                < turn1
+                    .volatile_suffix()
+                    .find("Answer the user's request first.")
+                    .unwrap()
+        );
         let assembled = format!("{}{}", turn1.stable_prefix(), turn1.volatile_suffix());
-        assert!(assembled.contains("get_person"), "assembled desktop prompt keeps the saved-field reader");
-        assert!(assembled.contains("read exact saved fields with search_people and get_person"), "the saved-field tools remain authoritative");
-        assert!(assembled.contains("branch delete proposed"), "the ambient briefing is present as background");
-        assert!(assembled.find("branch delete proposed").unwrap()
-            < assembled.find("Answer the user's request first.").unwrap());
+        assert!(
+            assembled.contains("get_person"),
+            "assembled desktop prompt keeps the saved-field reader"
+        );
+        assert!(
+            assembled.contains("read exact saved fields with search_people and get_person"),
+            "the saved-field tools remain authoritative"
+        );
+        assert!(
+            assembled.contains("branch delete proposed"),
+            "the ambient briefing is present as background"
+        );
+        assert!(
+            assembled.find("branch delete proposed").unwrap()
+                < assembled.find("Answer the user's request first.").unwrap()
+        );
         assert!(turn2
             .volatile_suffix()
             .contains("unavailable (not signed in)"));
@@ -2166,7 +2192,10 @@ mod tests {
             default.len()
         );
         assert!(default.trim_end().ends_with("(status truncated)"));
-        assert!(default.contains(reply_focus), "protected reply guidance survives the default budget");
+        assert!(
+            default.contains(reply_focus),
+            "protected reply guidance survives the default budget"
+        );
 
         for budget in (300..full.len()).rev().step_by(20) {
             let out = render(Some(budget));

@@ -69,9 +69,13 @@ pub fn action_question(
 ) -> Result<(Question, OptionMap), DecisionError> {
     let map = OptionMap::new(mask.allowed.iter().cloned(), order_seed)
         .map_err(|e| DecisionError::Validation(e.to_string()))?;
-    let mut builder = Question::choice(format!("{}.action", site.as_str()), site_instructions(site));
+    let mut builder =
+        Question::choice(format!("{}.action", site.as_str()), site_instructions(site));
     for index in map.presentation_order() {
-        builder = builder.option(OptionMap::key_at(index), describe_action(&map.option_ids[index]));
+        builder = builder.option(
+            OptionMap::key_at(index),
+            describe_action(&map.option_ids[index]),
+        );
     }
     Ok((builder.exhaustive().build()?, map))
 }
@@ -130,7 +134,11 @@ pub enum Triage {
 }
 
 impl Triage {
-    pub const ALL: [Triage; 3] = [Triage::WellSpecified, Triage::Underspecified, Triage::Uncertain];
+    pub const ALL: [Triage; 3] = [
+        Triage::WellSpecified,
+        Triage::Underspecified,
+        Triage::Uncertain,
+    ];
 
     pub fn key(self) -> &'static str {
         match self {

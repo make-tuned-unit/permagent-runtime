@@ -679,11 +679,9 @@ mod tests {
         ];
         let persisted = mappings_to_persist(&recs);
         assert_eq!(persisted.len(), 2, "the empty Local rec must be skipped");
-        assert!(
-            persisted
-                .iter()
-                .any(|(r, p, m)| *r == WorkflowRole::Edit && p == "openai" && m == "gpt-5.6")
-        );
+        assert!(persisted
+            .iter()
+            .any(|(r, p, m)| *r == WorkflowRole::Edit && p == "openai" && m == "gpt-5.6"));
         assert!(!persisted.iter().any(|(r, _, _)| *r == WorkflowRole::Local));
     }
 
@@ -783,13 +781,11 @@ mod tests {
     fn compaction_pin_half_or_unenforceable_fails_closed() {
         assert!(resolve_compaction_pin(reader(&[(COMPACTION_PROVIDER_KEY, "openai")])).is_err());
         assert!(resolve_compaction_pin(reader(&[(COMPACTION_MODEL_KEY, "gpt-6")])).is_err());
-        assert!(
-            resolve_compaction_pin(reader(&[
-                (COMPACTION_PROVIDER_KEY, "cursor-agent"),
-                (COMPACTION_MODEL_KEY, "composer-2"),
-            ]))
-            .is_err()
-        );
+        assert!(resolve_compaction_pin(reader(&[
+            (COMPACTION_PROVIDER_KEY, "cursor-agent"),
+            (COMPACTION_MODEL_KEY, "composer-2"),
+        ]))
+        .is_err());
     }
 
     #[test]

@@ -95,8 +95,7 @@ pub struct AppState {
     pub browser_content_bridge: Arc<crate::routes::browser_content::BrowserContentBridge>,
     /// Bridge for browser navigation acknowledgements, so an agent's next
     /// read does not race asynchronous tab creation/selection in the UI.
-    pub browser_navigation_bridge:
-        Arc<crate::routes::browser_content::BrowserNavigationBridge>,
+    pub browser_navigation_bridge: Arc<crate::routes::browser_content::BrowserNavigationBridge>,
     /// Bridge for pending act-on-page snapshot requests (#649).
     pub browser_snapshot_bridge: Arc<crate::routes::browser_act::SnapshotBridge>,
     /// Bridge for pending act-on-page act requests (#649).
@@ -485,9 +484,9 @@ impl AppState {
 
         // Make scheduler available to platform extensions (RecipeAuthor).
         // Inert registration only: never checks dependencies or starts a scan.
-        permagent::agents::platform_extensions::guard_status::register_service(
-            Arc::new(crate::strix::GuardReadService),
-        );
+        permagent::agents::platform_extensions::guard_status::register_service(Arc::new(
+            crate::strix::GuardReadService,
+        ));
         permagent::agents::platform_extensions::recipe_author::set_global_scheduler(
             agent_manager.scheduler(),
         );

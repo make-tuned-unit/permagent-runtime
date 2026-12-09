@@ -548,8 +548,14 @@ mod add_missing_featured_tests {
         let added = registry.add_missing_featured(featured);
         assert!(added);
         let ids: Vec<&str> = registry.models.iter().map(|m| m.id.as_str()).collect();
-        assert_eq!(ids, vec!["someone/custom-GGUF:Q4_K_M", "org/featured-GGUF:Q4_K_M"]);
-        assert_eq!(registry.models[0].size_bytes, 0, "an existing row is not replaced");
+        assert_eq!(
+            ids,
+            vec!["someone/custom-GGUF:Q4_K_M", "org/featured-GGUF:Q4_K_M"]
+        );
+        assert_eq!(
+            registry.models[0].size_bytes, 0,
+            "an existing row is not replaced"
+        );
         assert!(!registry.add_missing_featured(vec![entry("org/featured-GGUF:Q4_K_M")]));
     }
 }

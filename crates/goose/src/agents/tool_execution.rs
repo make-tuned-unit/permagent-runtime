@@ -79,7 +79,7 @@ impl ToolCallContext {
     }
 
     pub fn goose_mode(&self) -> Option<GooseMode> {
-        self.goose_mode.clone()
+        self.goose_mode
     }
 
     pub fn is_headless(&self) -> bool {
@@ -99,7 +99,7 @@ impl ToolCallContext {
         &self,
     ) -> Option<(GooseMode, bool, Arc<dyn GuardedNestedToolExecutor>)> {
         Some((
-            self.goose_mode.clone()?,
+            self.goose_mode?,
             self.headless,
             self.guarded_nested_executor.clone()?,
         ))
@@ -248,7 +248,7 @@ impl GuardedNestedToolExecutor for AgentNestedToolExecutor {
                 &parent.session_id,
                 &inspection_requests,
                 messages,
-                goose_mode.clone(),
+                goose_mode,
             ) => result,
         };
         let inspections = inspection_result
@@ -260,7 +260,10 @@ impl GuardedNestedToolExecutor for AgentNestedToolExecutor {
         }
         let permission = self
             .inspection_manager
-            .process_inspection_results_with_permission_inspector(&[request.clone()], &inspections)
+            .process_inspection_results_with_permission_inspector(
+                std::slice::from_ref(&request),
+                &inspections,
+            )
             .unwrap_or_else(
                 || crate::permission::permission_judge::PermissionCheckResult {
                     approved: vec![],
@@ -318,7 +321,9 @@ impl GuardedNestedToolExecutor for AgentNestedToolExecutor {
             let command = arguments
                 .and_then(|arguments| arguments.get("command"))
                 .and_then(Value::as_str)
-                .ok_or_else(|| "nested shell call has no auditable command; dispatch refused".to_string())?;
+                .ok_or_else(|| {
+                    "nested shell call has no auditable command; dispatch refused".to_string()
+                })?;
             if command.len() > 64 * 1024 {
                 return Err("nested shell command exceeds receipt bound; dispatch refused".into());
             }
@@ -337,7 +342,9 @@ impl GuardedNestedToolExecutor for AgentNestedToolExecutor {
             shell_command,
         )
         .await
-        .map_err(|error| format!("could not persist nested tool start receipt; dispatch refused: {error}"))?;
+        .map_err(|error| {
+            format!("could not persist nested tool start receipt; dispatch refused: {error}")
+        })?;
         if cancellation_token.is_cancelled() {
             crate::agents::nested_tool_evidence::record_finished(
                 &self.session_manager,
@@ -349,7 +356,9 @@ impl GuardedNestedToolExecutor for AgentNestedToolExecutor {
             )
             .await
             .map_err(|error| format!("could not persist cancelled nested receipt: {error}"))?;
-            return Ok(blocked("parent execution was cancelled before nested dispatch".to_string()));
+            return Ok(blocked(
+                "parent execution was cancelled before nested dispatch".to_string(),
+            ));
         }
         let ctx = ToolCallContext::new(
             parent.session_id.clone(),
@@ -426,7 +435,9 @@ impl GuardedNestedToolExecutor for AgentNestedToolExecutor {
             Some(&result),
         )
         .await
-        .map_err(|error| format!("tool ran but nested completion receipt could not persist: {error}"))?;
+        .map_err(|error| {
+            format!("tool ran but nested completion receipt could not persist: {error}")
+        })?;
         let result =
             crate::security::untrusted_content::frame_untrusted_tool_result(&tool_name, result);
         Ok(nested_result_value(&tool_name, &request_id, result))
@@ -903,7 +914,8 @@ impl Agent {
                         PermissionConfirmation {
                             principal_type: PrincipalType::Tool,
                             permission: Permission::DenyOnce,
-                        }, crate::permission::permission_confirmation::ConfirmationProvenance::Bearer,
+                        },
+                        crate::permission::permission_confirmation::ConfirmationProvenance::Bearer,
                     )
                     .await;
                 tracing::info!(
@@ -974,7 +986,11 @@ mod approval_message_tests {
     fn the_first_approval_text_wins_not_the_first_result() {
         let results = vec![
             result("r1", InspectionAction::Allow, "egress"),
-            result("r2", InspectionAction::RequireApproval(Some("other".into())), "x"),
+            result(
+                "r2",
+                InspectionAction::RequireApproval(Some("other".into())),
+                "x",
+            ),
             result(
                 "r1",
                 InspectionAction::RequireApproval(Some("Consequential desktop action".into())),
@@ -1016,8 +1032,9 @@ mod approval_message_tests {
             .await
             .unwrap();
         assert!(
-            results.iter().any(|r| r.inspector_name == "egress"
-                || matches!(r.action, InspectionAction::Allow)),
+            results.iter().any(
+                |r| r.inspector_name == "egress" || matches!(r.action, InspectionAction::Allow)
+            ),
             "fixture: an earlier inspector must have answered Allow for this call"
         );
         let text = approval_message_for("r1", &results).expect("the gate's text must survive");
@@ -1388,13 +1405,19 @@ mod tests {
             success_text.contains("\"status\": \"completed\""),
             "{success_text}"
         );
-        let returned_json = success_text.split("```json\n").nth(1)
+        let returned_json = success_text
+            .split("```json\n")
+            .nth(1)
             .and_then(|block| block.split("\n```").next())
             .expect("worker returns a JSON envelope");
         let returned: serde_json::Value = serde_json::from_str(returned_json).unwrap();
         assert_eq!(returned["status"], "completed");
-        assert!(returned["result"].as_str().is_some_and(|text| text.contains(r#"{"ok":true}"#)),
-            "the original MCP payload survives untrusted-content framing: {returned}");
+        assert!(
+            returned["result"]
+                .as_str()
+                .is_some_and(|text| text.contains(r#"{"ok":true}"#)),
+            "the original MCP payload survives untrusted-content framing: {returned}"
+        );
         assert_eq!(fixture.client.calls.load(Ordering::SeqCst), 1);
 
         let observed = fixture.client.observation.lock().unwrap().clone().unwrap();
@@ -2017,7 +2040,8 @@ mod tests {
                     PermissionConfirmation {
                         principal_type: PrincipalType::Tool,
                         permission: Permission::DenyOnce,
-                    }, crate::permission::permission_confirmation::ConfirmationProvenance::Bearer,
+                    },
+                    crate::permission::permission_confirmation::ConfirmationProvenance::Bearer,
                 )
                 .await;
             assert!(delivered, "router must deliver to the parked await");

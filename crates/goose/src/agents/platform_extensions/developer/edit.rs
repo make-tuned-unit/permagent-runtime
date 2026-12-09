@@ -882,7 +882,11 @@ pub(super) fn cap_unpaged(content: &str) -> String {
 
 /// `start_line`/`end_line` are both 1-based and INCLUSIVE. Either bound may be
 /// omitted: no `start_line` means from the top, no `end_line` means to EOF.
-pub(super) fn apply_line_range(content: &str, start_line: Option<u32>, end_line: Option<u32>) -> String {
+pub(super) fn apply_line_range(
+    content: &str,
+    start_line: Option<u32>,
+    end_line: Option<u32>,
+) -> String {
     if start_line.is_none() && end_line.is_none() {
         return content.to_string();
     }

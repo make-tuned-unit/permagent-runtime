@@ -683,7 +683,10 @@ fn segment_mutates_tree(words: &[String]) -> bool {
                 || (a.starts_with('-')
                     && !a.starts_with("--")
                     && a.len() <= 5
-                    && a[1..].chars().all(|c| c.is_ascii_alphabetic())
+                    && a.get(1..)
+                        .unwrap_or("")
+                        .chars()
+                        .all(|c| c.is_ascii_alphabetic())
                     && a.contains('i'))
         }),
         "git" => {
@@ -697,7 +700,7 @@ fn segment_mutates_tree(words: &[String]) -> bool {
                     sub => {
                         let following: Vec<&str> = it.map(String::as_str).collect();
                         return match sub {
-                            "commit" => following.iter().any(|a| *a == "--amend"),
+                            "commit" => following.contains(&"--amend"),
                             "stash" => {
                                 !matches!(following.first().copied(), Some("list") | Some("show"))
                             }
@@ -3931,7 +3934,9 @@ pub fn turn_budget_answer_nudge_text(turns_taken: u32, max_turns: u32) -> Option
     } else {
         ("actions", "remain")
     };
-    Some(format!("{remaining} {action_word} {verb}. Finish with your answer."))
+    Some(format!(
+        "{remaining} {action_word} {verb}. Finish with your answer."
+    ))
 }
 
 // ── Progress-gated turn budget for dispatched goal workers (2026-09-28) ─────
@@ -5363,7 +5368,11 @@ mod turn_budget_nudge_tests {
         const NAMESPACE_ONLY: &str = "/repos/.permagent-goal-worktrees";
         assert!(commit_nudge(Some(25), SessionType::SubAgent, WORKTREE));
         assert!(!commit_nudge(Some(3), SessionType::SubAgent, SCRATCH));
-        assert!(!commit_nudge(Some(3), SessionType::SubAgent, NAMESPACE_ONLY));
+        assert!(!commit_nudge(
+            Some(3),
+            SessionType::SubAgent,
+            NAMESPACE_ONLY
+        ));
         assert!(!commit_nudge(Some(25), SessionType::User, WORKTREE));
         assert!(!commit_nudge(None, SessionType::SubAgent, WORKTREE));
         // A delegate child working in a goal worktree has no goal id.

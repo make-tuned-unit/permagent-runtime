@@ -1042,11 +1042,9 @@ fn parse_diff(diff: &str) -> Vec<FileDiff> {
         if line.starts_with("@@") {
             continue;
         }
-        match line.chars().next() {
-            Some(c @ ('+' | '-' | ' ')) => file
-                .lines
-                .push((c, line.get(c.len_utf8()..).unwrap_or("").to_string())),
-            _ => {}
+        if let Some(c @ ('+' | '-' | ' ')) = line.chars().next() {
+            file.lines
+                .push((c, line.get(c.len_utf8()..).unwrap_or("").to_string()));
         }
     }
     files

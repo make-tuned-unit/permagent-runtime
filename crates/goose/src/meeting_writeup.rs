@@ -1169,9 +1169,7 @@ pub async fn resolve_live_writeup_plan_probed(config: &crate::config::Config) ->
 
 pub async fn run_writeup_plan(plan: &MeetingWriteupPlan, prompt: &str) -> Result<String, String> {
     let _ = (plan, prompt);
-    Err(
-        "write-up requires the persisted recording session and durable task identity".to_string(),
-    )
+    Err("write-up requires the persisted recording session and durable task identity".to_string())
 }
 
 fn persisted_triage_task_matches(session: &Session, expected_budget_task_id: &str) -> bool {
@@ -1197,7 +1195,9 @@ async fn verified_triage_session(
     expected_budget_task_id: &str,
 ) -> Result<Session, String> {
     if session.session_type != SessionType::Hidden || expected_budget_task_id.trim().is_empty() {
-        return Err("write-up requires a hidden recording session with a durable task identity".into());
+        return Err(
+            "write-up requires a hidden recording session with a durable task identity".into(),
+        );
     }
     let persisted = manager
         .get_session(&session.id, false)
@@ -1838,9 +1838,9 @@ mod tests {
     #[test]
     fn meeting_writeup_model_config_has_a_finite_output_cap() {
         let config = meeting_writeup_model_config("anthropic", "claude-haiku-4-5").unwrap();
-        assert!(config.max_tokens.is_some_and(|tokens| {
-            tokens > 0 && tokens <= MAX_MEETING_WRITEUP_OUTPUT_TOKENS
-        }));
+        assert!(config
+            .max_tokens
+            .is_some_and(|tokens| { tokens > 0 && tokens <= MAX_MEETING_WRITEUP_OUTPUT_TOKENS }));
     }
 
     #[test]

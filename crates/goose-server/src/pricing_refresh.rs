@@ -27,8 +27,8 @@
 
 use chrono::{NaiveDate, Utc};
 use permagent::providers::canonical::{
-    MODELS_DEV_API_URL, PricingStatus, catalog_snapshot_manifest,
-    install_snapshot_with_source_hash, pricing_status,
+    catalog_snapshot_manifest, install_snapshot_with_source_hash, pricing_status, PricingStatus,
+    MODELS_DEV_API_URL,
 };
 use sha2::{Digest, Sha256};
 use std::time::Duration;

@@ -54,17 +54,17 @@ fn map_outside_raw(content: &str, f: impl Fn(&str) -> Result<String>) -> Result<
                 // A literal `{% raw %}` inside raw text: still raw.
                 continue;
             }
-            out.push_str(&content[pos..tag.end()]);
+            out.push_str(content.get(pos..tag.end()).unwrap_or(""));
             in_raw = false;
             pos = tag.end();
         } else if is_open {
-            out.push_str(&f(&content[pos..tag.start()])?);
+            out.push_str(&f(content.get(pos..tag.start()).unwrap_or(""))?);
             out.push_str(tag.as_str());
             in_raw = true;
             pos = tag.end();
         }
     }
-    let tail = &content[pos..];
+    let tail = content.get(pos..).unwrap_or("");
     if in_raw {
         out.push_str(tail);
     } else {
@@ -82,7 +82,10 @@ fn map_outside_raw(content: &str, f: impl Fn(&str) -> Result<String>) -> Result<
 fn wrap_in_raw(text: &str) -> String {
     let endraw_re = Regex::new(r"\{%[-+]?\s*endraw\s*[-+]?%\}").unwrap();
     let body = endraw_re.replace_all(text, |caps: &regex::Captures| {
-        format!("{{% endraw %}}{{{{ \"{{%\" }}}}{{% raw %}}{}", &caps[0][2..])
+        format!(
+            "{{% endraw %}}{{{{ \"{{%\" }}}}{{% raw %}}{}",
+            caps[0].get(2..).unwrap_or("")
+        )
     });
     format!("{{% raw %}}{body}{{% endraw %}}")
 }
@@ -144,7 +147,9 @@ fn wrap_foreign_tags_in_raw(segment: &str) -> String {
 }
 
 fn is_known_statement_tag(tag: &str) -> bool {
-    let inner = tag[2..]
+    let inner = tag
+        .get(2..)
+        .unwrap_or("")
         .trim_start_matches(['-', '+'])
         .trim_start();
     let word: String = inner

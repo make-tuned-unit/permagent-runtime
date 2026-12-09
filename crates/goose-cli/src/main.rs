@@ -11,7 +11,10 @@ fn main() -> Result<()> {
 }
 
 async fn async_main() -> Result<()> {
-    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--permagent-code-mode-worker") {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--permagent-code-mode-worker")
+    {
         #[cfg(feature = "code-mode")]
         return permagent::agents::platform_extensions::code_mode_worker::run_worker_stdio()
             .await

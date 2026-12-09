@@ -692,7 +692,9 @@ pub fn verify(
             .expect("entry just ensured");
         // What the file remembers (a restart) counts as already spent.
         e.request_ids.extend(file_ids);
-        e.used = e.used.max(u32::try_from(e.request_ids.len()).unwrap_or(u32::MAX));
+        e.used = e
+            .used
+            .max(u32::try_from(e.request_ids.len()).unwrap_or(u32::MAX));
         if e.request_ids.contains(facts.tool_request_id) {
             // The same request judged again: already counted.
         } else if e.used > 0 && e.drawn_at != latest_key {
@@ -850,7 +852,9 @@ mod tests {
             .with_text("please send the draft to Sam")
             .with_owner_typed();
         typed.id = Some("m2".into());
-        typed.content.push(MessageContent::text("📎 notes.pdf — OCR: hello"));
+        typed
+            .content
+            .push(MessageContent::text("📎 notes.pdf — OCR: hello"));
         assert!(verify("oq-attach2", Some(Q), &[typed], true, &mail_send("r1")).is_ok());
     }
 
@@ -880,7 +884,13 @@ mod tests {
         // prompt or a recipe prompt opens a turn but was not typed by the owner.
         let boundary_only = Message::user().with_text(Q).with_user_turn_start();
         assert_eq!(
-            verify("oq-boundary", Some(Q), &[boundary_only], true, &mail_send("r1")),
+            verify(
+                "oq-boundary",
+                Some(Q),
+                &[boundary_only],
+                true,
+                &mail_send("r1")
+            ),
             Err(Refusal::NotFound)
         );
         // And an assistant message with the flag is not an owner either.

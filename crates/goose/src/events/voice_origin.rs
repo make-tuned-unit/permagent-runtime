@@ -1027,7 +1027,10 @@ mod tests {
             assert!(voice_slim_tool_allowed(tool), "{tool} should be allowed");
             let prefixed = format!("projectmanager__{tool}");
             assert!(voice_slim_tool_allowed(&prefixed), "{prefixed}");
-            assert!(!is_side_effecting(tool), "{tool} must not be gated as a write");
+            assert!(
+                !is_side_effecting(tool),
+                "{tool} must not be gated as a write"
+            );
             assert!(!is_side_effecting(&prefixed), "{prefixed}");
         }
         for writer in [
@@ -1098,7 +1101,11 @@ mod tests {
         };
         let msgs = out.messages();
         let old = text_of(&msgs[1]);
-        assert!(old.len() < VOICE_HISTORY_TOOL_RESULT_MAX_CHARS + 200, "old={}", old.len());
+        assert!(
+            old.len() < VOICE_HISTORY_TOOL_RESULT_MAX_CHARS + 200,
+            "old={}",
+            old.len()
+        );
         assert!(old.contains("[truncated"));
         assert_eq!(text_of(&msgs[4]).len(), 32_000, "current turn untouched");
     }

@@ -173,8 +173,7 @@ use crate::meeting_restart::{
 };
 use crate::meeting_store::{
     create_meeting_dir, discard_meeting_dir, meetings_root, read_folder, valid_meeting_id,
-    write_manifest, BackfillEntry, Captured, CreateError, Manifest, ManifestPart,
-    ManifestWarning,
+    write_manifest, BackfillEntry, Captured, CreateError, Manifest, ManifestPart, ManifestWarning,
 };
 
 pub const EVENT_STATE: &str = "meeting_state";
@@ -222,7 +221,9 @@ const MAX_LINE_BYTES: usize = 64 * 1024;
 const MAX_VOCABULARY_BYTES: usize = 16 * 1024;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 // ── errors and wire types ──────────────────────────────────────────────────
@@ -1120,9 +1121,8 @@ fn run_pump(
         match result {
             ChunkResult::Transcribed(reply) => {
                 let stored = reply.segments_stored;
-                let reported = lane.finish(|| {
-                    emit_segments(&*sink, &settings.meeting_id, track, &chunk, &reply)
-                });
+                let reported = lane
+                    .finish(|| emit_segments(&*sink, &settings.meeting_id, track, &chunk, &reply));
                 if reported {
                     let _ = notes.send(Event::Pump(PumpNote::Transcribed { stored }));
                 }
@@ -1579,7 +1579,11 @@ impl Supervisor {
     }
 
     fn write_command(&mut self, line: &str) {
-        let Some(stdin) = self.helper.as_mut().and_then(|helper| helper.stdin.as_mut()) else {
+        let Some(stdin) = self
+            .helper
+            .as_mut()
+            .and_then(|helper| helper.stdin.as_mut())
+        else {
             return;
         };
         // A failed write means the helper is going; its closed stdout says the rest.
@@ -2780,8 +2784,10 @@ pub async fn meeting_discard(
             .path()
             .app_data_dir()
             .map_err(|_| MeetingError::new("audio-folder", "the app data folder is unknown"))?;
-        let outcome = discard_meeting_dir(&meetings_root(&app_data), &meeting_id)
-            .map_err(|_| MeetingError::new("audio-folder", "the meeting's audio was not deleted"))?;
+        let outcome =
+            discard_meeting_dir(&meetings_root(&app_data), &meeting_id).map_err(|_| {
+                MeetingError::new("audio-folder", "the meeting's audio was not deleted")
+            })?;
         Ok(MeetingDiscardReceipt {
             meeting_id,
             segments_may_remain: segments_may_remain(stopped, outcome.existed),
@@ -2876,7 +2882,10 @@ mod tests {
     #[test]
     fn capabilities_serialise_as_the_webview_reads_them() {
         let full = serde_json::to_value(capabilities_for(true, Some((15, 0)), HelperProbe::Ready));
-        assert_eq!(full.unwrap(), json!({ "recorder": true, "systemAudio": true }));
+        assert_eq!(
+            full.unwrap(),
+            json!({ "recorder": true, "systemAudio": true })
+        );
         let none = serde_json::to_value(capabilities_for(true, None, HelperProbe::Missing));
         assert_eq!(
             none.unwrap(),
@@ -2909,7 +2918,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(probe_helper(&helper), HelperProbe::Outdated);
-        std::fs::write(&helper, b"\xcf\xfa\xed\xfe...PERMAGENT_AUDIOCAP_PROTOCOL_V2\0...").unwrap();
+        std::fs::write(
+            &helper,
+            b"\xcf\xfa\xed\xfe...PERMAGENT_AUDIOCAP_PROTOCOL_V2\0...",
+        )
+        .unwrap();
         assert_eq!(probe_helper(&helper), HelperProbe::Ready);
         // A truncated marker is not the marker.
         std::fs::write(&helper, b"PERMAGENT_AUDIOCAP_PROTOCOL_V").unwrap();
@@ -3008,8 +3021,14 @@ mod tests {
 
     #[test]
     fn start_options_are_checked_before_anything_is_started() {
-        assert_eq!(normalise_language(Some(" EN ".into())), Ok(Some("en".into())));
-        assert_eq!(normalise_language(Some("auto".into())), Ok(Some("auto".into())));
+        assert_eq!(
+            normalise_language(Some(" EN ".into())),
+            Ok(Some("en".into()))
+        );
+        assert_eq!(
+            normalise_language(Some("auto".into())),
+            Ok(Some("auto".into()))
+        );
         assert_eq!(normalise_language(Some("".into())), Ok(None));
         assert!(normalise_language(Some("en\r\nX-Injected: 1".into())).is_err());
         assert_eq!(
@@ -3037,7 +3056,9 @@ mod tests {
         let mut gate = LevelGate::default();
         let mut now_ms = 0;
         let mut passed = 0;
-        for step in [100, 97, 104, 99, 100, 102, 98, 100, 101, 99, 100, 103, 97, 100, 100] {
+        for step in [
+            100, 97, 104, 99, 100, 102, 98, 100, 101, 99, 100, 103, 97, 100, 100,
+        ] {
             now_ms += step;
             passed += usize::from(gate.allow(now_ms));
         }
@@ -3068,7 +3089,10 @@ mod tests {
         assert_eq!(next(&mut buffer), LineRead::Line);
         assert_eq!(buffer, b"first");
         assert_eq!(next(&mut buffer), LineRead::Line);
-        assert_eq!(String::from_utf8_lossy(&buffer), "\u{fffd}\u{fffd} not utf-8");
+        assert_eq!(
+            String::from_utf8_lossy(&buffer),
+            "\u{fffd}\u{fffd} not utf-8"
+        );
         assert_eq!(next(&mut buffer), LineRead::TooLong);
         assert_eq!(next(&mut buffer), LineRead::Line);
         assert!(buffer.is_empty());
@@ -3305,8 +3329,14 @@ mod tests {
         assert_eq!(receipt.warnings[0].code, "no-system-audio");
         assert_eq!(receipt.warnings[0].detail.as_deref(), Some("silent-so-far"));
 
-        assert!(!recording.load(Ordering::SeqCst), "the own-sound flag is down");
-        assert_eq!(sink.states(), ["starting", "recording", "stopping", "stopped"]);
+        assert!(
+            !recording.load(Ordering::SeqCst),
+            "the own-sound flag is down"
+        );
+        assert_eq!(
+            sink.states(),
+            ["starting", "recording", "stopping", "stopped"]
+        );
         // The helper's silence line reached the webview as the soft hint, never as a
         // permission verdict, and the far side was never claimed.
         let warnings = sink.all(EVENT_WARNING);
@@ -3353,14 +3383,15 @@ mod tests {
         // Wait for the second part to be ready: the restart warning is taken back.
         let deadline = Instant::now() + Duration::from_secs(30);
         let restarted = || {
-            sink.all(EVENT_WARNING)
-                .iter()
-                .any(|warning| {
-                    warning["code"] == "recorder-restarting" && warning["cleared"] == true
-                })
+            sink.all(EVENT_WARNING).iter().any(|warning| {
+                warning["code"] == "recorder-restarting" && warning["cleared"] == true
+            })
         };
         while !restarted() {
-            assert!(Instant::now() < deadline, "the helper was not started again");
+            assert!(
+                Instant::now() < deadline,
+                "the helper was not started again"
+            );
             std::thread::sleep(Duration::from_millis(20));
         }
         assert_eq!(lock(&launched.status).part, 1);
@@ -3380,10 +3411,16 @@ mod tests {
         let manifest = crate::meeting_store::read_manifest(&dir).unwrap();
         assert_eq!(manifest.parts[0].ready_delay_ms, Some(0));
         let delay = manifest.parts[1].ready_delay_ms.expect("part 1 got ready");
-        assert_eq!(receipt.parts[1].start_ms, manifest.parts[1].start_ms + delay);
+        assert_eq!(
+            receipt.parts[1].start_ms,
+            manifest.parts[1].start_ms + delay
+        );
         assert_eq!(receipt.duration_ms, 900_000 + delay);
         // A recovered crash never changed the state the webview shows.
-        assert_eq!(sink.states(), ["starting", "recording", "stopping", "stopped"]);
+        assert_eq!(
+            sink.states(),
+            ["starting", "recording", "stopping", "stopped"]
+        );
         let codes: Vec<(String, bool)> = sink
             .all(EVENT_WARNING)
             .iter()
@@ -3417,7 +3454,10 @@ mod tests {
             sink.clone(),
             Arc::new(NoDaemon),
         );
-        let started = launched.started.recv_timeout(Duration::from_secs(30)).unwrap();
+        let started = launched
+            .started
+            .recv_timeout(Duration::from_secs(30))
+            .unwrap();
         assert_eq!(started.unwrap_err().code, "unsupported-os");
         assert!(!launched.recording.load(Ordering::SeqCst));
         assert_eq!(lock(&launched.status).state, "failed");
@@ -3602,7 +3642,10 @@ mod tests {
     fn wait_for_state(status: &Mutex<MeetingStatus>, state: &str) {
         let deadline = Instant::now() + Duration::from_secs(30);
         while lock(status).state != state {
-            assert!(Instant::now() < deadline, "the meeting never became {state}");
+            assert!(
+                Instant::now() < deadline,
+                "the meeting never became {state}"
+            );
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -3633,7 +3676,10 @@ mod tests {
             Arc::new(RecordingSink::default()),
             Arc::new(NoDaemon),
         );
-        let started = failed.started.recv_timeout(Duration::from_secs(30)).unwrap();
+        let started = failed
+            .started
+            .recv_timeout(Duration::from_secs(30))
+            .unwrap();
         assert_eq!(started.unwrap_err().code, "unsupported-os");
         *lock(&state.active) = Some(ActiveMeeting::of("rec-1", &failed));
         assert!(!recording_now(&state));
@@ -3661,7 +3707,10 @@ mod tests {
         wait_for_state(&failed.status, "stopped");
         assert!(!failed.recording.load(Ordering::SeqCst));
         assert!(next.recording.load(Ordering::SeqCst));
-        assert!(recording_now(&state), "the own-sound rule holds for the new meeting");
+        assert!(
+            recording_now(&state),
+            "the own-sound rule holds for the new meeting"
+        );
         assert!(lock(&next.status).recording);
 
         // A live meeting is not replaced.
@@ -3669,8 +3718,7 @@ mod tests {
         assert_eq!(refused.unwrap_err().code, "already-recording");
         assert!(recording_now(&state));
 
-        let receipt =
-            stop_active(&state, None, StopMode::Normal, Duration::from_secs(60)).unwrap();
+        let receipt = stop_active(&state, None, StopMode::Normal, Duration::from_secs(60)).unwrap();
         assert_eq!(receipt.state, "stopped");
         assert!(!recording_now(&state));
         assert!(lock(&state.active).is_none());
@@ -3704,8 +3752,7 @@ mod tests {
         assert!(!recording_now(&state));
 
         // The next stop gets the kept receipt, at once and whole.
-        let receipt =
-            stop_active(&state, Some("rec-1"), StopMode::Normal, Duration::ZERO).unwrap();
+        let receipt = stop_active(&state, Some("rec-1"), StopMode::Normal, Duration::ZERO).unwrap();
         assert_eq!(receipt.meeting_id, "rec-1");
         assert_eq!(receipt.state, "stopped");
         assert_eq!(receipt.duration_ms, 900_000);
@@ -3749,7 +3796,10 @@ mod tests {
                 ("audio-not-saved".to_string(), false)
             ]
         );
-        assert_eq!(sink.states(), ["starting", "recording", "stopping", "stopped"]);
+        assert_eq!(
+            sink.states(),
+            ["starting", "recording", "stopping", "stopped"]
+        );
         std::fs::remove_dir_all(base).unwrap();
     }
 
@@ -3846,7 +3896,10 @@ mod tests {
         assert!(receipt.recv_timeout(Duration::from_millis(1_500)).is_err());
         release.send(()).unwrap();
         let receipt = receipt.recv_timeout(Duration::from_secs(60)).unwrap();
-        assert!(receipt.uploads_sent, "a clip of this meeting went to the daemon");
+        assert!(
+            receipt.uploads_sent,
+            "a clip of this meeting went to the daemon"
+        );
         assert!(!receipt.request_in_flight);
         assert!(segments_may_remain(
             Some((receipt.uploads_sent, receipt.request_in_flight)),
@@ -3891,7 +3944,10 @@ mod tests {
         );
         let deadline = Instant::now() + Duration::from_secs(30);
         while sink.all(EVENT_SEGMENT).is_empty() {
-            assert!(Instant::now() < deadline, "the speech was never transcribed");
+            assert!(
+                Instant::now() < deadline,
+                "the speech was never transcribed"
+            );
             std::thread::sleep(Duration::from_millis(20));
         }
         let receipt = stop_meeting(&launched);
@@ -3914,7 +3970,10 @@ mod tests {
         );
         // Every line came before the meeting was announced as stopped.
         let names: Vec<&'static str> = lock(&sink.0).iter().map(|(name, _)| *name).collect();
-        let segment_at = names.iter().position(|name| *name == EVENT_SEGMENT).unwrap();
+        let segment_at = names
+            .iter()
+            .position(|name| *name == EVENT_SEGMENT)
+            .unwrap();
         let stopped_at = names.iter().rposition(|name| *name == EVENT_STATE).unwrap();
         assert!(segment_at < stopped_at);
         std::fs::remove_dir_all(base).unwrap();
@@ -4008,7 +4067,13 @@ mod tests {
         );
         // Silence transcribes to nothing, and nothing is sent.
         let sink = RecordingSink::default();
-        emit_segments(&sink, "rec-1", Track::Me, &chunk, &TranscribeReply::default());
+        emit_segments(
+            &sink,
+            "rec-1",
+            Track::Me,
+            &chunk,
+            &TranscribeReply::default(),
+        );
         assert!(sink.all(EVENT_SEGMENT).is_empty());
     }
 }

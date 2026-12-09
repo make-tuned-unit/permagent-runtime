@@ -198,9 +198,7 @@ mod tests {
         let shims = mise_shims_directory(Some(data_dir.as_os_str()), None, None).unwrap();
         append_mise_shims(&mut paths, Some(data_dir.as_os_str()), None, None);
         assert_eq!(paths, vec![configured_path, standard_path, shims.clone()]);
-        let search_paths = SearchPaths {
-            paths,
-        };
+        let search_paths = SearchPaths { paths };
         let codex = search_paths.resolve("codex").unwrap();
         assert_eq!(codex, shims.join("codex"));
         assert_eq!(search_paths.resolve("node").unwrap(), shims.join("node"));

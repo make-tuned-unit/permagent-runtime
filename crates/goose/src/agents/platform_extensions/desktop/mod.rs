@@ -79,7 +79,10 @@ mod platform {
         Err(UNSUPPORTED.to_string())
     }
 
-    pub(super) fn press_element(_target: &Target, _focus: &super::gate::FocusPolicy) -> Result<(), String> {
+    pub(super) fn press_element(
+        _target: &Target,
+        _focus: &super::gate::FocusPolicy,
+    ) -> Result<(), String> {
         Err(UNSUPPORTED.to_string())
     }
 

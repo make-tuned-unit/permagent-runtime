@@ -448,7 +448,10 @@ mod tests {
         assert_eq!(first.clear_ms, 13_700);
         assert!(first.duration_ms() <= 15_000);
         let first_end_ms = first.end_ms();
-        assert!(chunker.has_open_chunk(), "the rest carries on as the next chunk");
+        assert!(
+            chunker.has_open_chunk(),
+            "the rest carries on as the next chunk"
+        );
 
         // The next chunk starts exactly at the cut, with the dip as its first frame.
         chunks.extend(run(&mut chunker, &mut ms, 50, SPEECH));
@@ -577,15 +580,25 @@ mod tests {
         run(&mut quiet_room, &mut ms, 100, QUIET);
         assert_eq!(quiet_room.gate(), 0.0015);
         run(&mut quiet_room, &mut ms, 1, 0.005);
-        assert!(quiet_room.has_open_chunk(), "0.005 is speech in a quiet room");
+        assert!(
+            quiet_room.has_open_chunk(),
+            "0.005 is speech in a quiet room"
+        );
 
         // A noisy room (a fan at 0.004): the gate rises to 1.5 times the noise.
         let mut noisy_room = Chunker::new(Track::Me);
         let mut noisy_ms = 0;
         run(&mut noisy_room, &mut noisy_ms, 100, 0.004);
-        assert!((noisy_room.gate() - 0.006).abs() < 1.0e-6, "{}", noisy_room.gate());
+        assert!(
+            (noisy_room.gate() - 0.006).abs() < 1.0e-6,
+            "{}",
+            noisy_room.gate()
+        );
         run(&mut noisy_room, &mut noisy_ms, 1, 0.005);
-        assert!(!noisy_room.has_open_chunk(), "0.005 is the fan in a noisy room");
+        assert!(
+            !noisy_room.has_open_chunk(),
+            "0.005 is the fan in a noisy room"
+        );
         run(&mut noisy_room, &mut noisy_ms, 1, 0.05);
         assert!(noisy_room.has_open_chunk());
 

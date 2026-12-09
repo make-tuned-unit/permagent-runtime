@@ -96,7 +96,10 @@ pub fn publish_snapshot<'a>(
 
 /// Forget a session's snapshot facts (its refs are no longer valid).
 pub fn forget(session_id: &str) {
-    STORE.lock().expect("browser gate store poisoned").remove(session_id);
+    STORE
+        .lock()
+        .expect("browser gate store poisoned")
+        .remove(session_id);
 }
 
 /// The host of a page URL (no scheme, userinfo, port, path).

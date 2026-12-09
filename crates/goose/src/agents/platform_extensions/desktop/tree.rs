@@ -346,9 +346,7 @@ pub fn sensitive_label_kind_in(label: &str, context: &[&str]) -> Option<&'static
             let next = toks.get(i + phrase.len()).map(String::as_str);
             // Only a meta word that ENDS the label right after the phrase
             // ("secret name", "API key id") names a secret rather than holds one.
-            if next.is_some_and(|n| META_WORDS.contains(&n))
-                && i + phrase.len() + 1 == toks.len()
-            {
+            if next.is_some_and(|n| META_WORDS.contains(&n)) && i + phrase.len() + 1 == toks.len() {
                 continue;
             }
             // A composer relieves only the weak single words, and only right
@@ -1033,7 +1031,10 @@ mod tests {
         assert!(sensitive_label_kind_in("PIN code", &["Country", "Card holder"]).is_some());
         // Two address fields plus a payment field: a payment form, still a secret.
         assert!(sensitive_label_kind_in("PIN code", &["City", "State", "Card number"]).is_some());
-        assert_eq!(sensitive_label_kind_in("PIN code", &["City", "State"]), None);
+        assert_eq!(
+            sensitive_label_kind_in("PIN code", &["City", "State"]),
+            None
+        );
         let address = ["Street address", "City", "State"];
         assert_eq!(sensitive_label_kind_in("PIN code", &address), None);
         // The context never rescues a real secret.

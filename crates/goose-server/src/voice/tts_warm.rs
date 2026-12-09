@@ -224,10 +224,10 @@ pub async fn join_tts_provider_warm(
     loop {
         let shared = {
             let mut reg = registry().lock().await;
-            let slot =
-                reg.slots
-                    .entry(generation_key.clone())
-                    .or_insert_with(GenerationWarmSlot::new);
+            let slot = reg
+                .slots
+                .entry(generation_key.clone())
+                .or_insert_with(GenerationWarmSlot::new);
             slot.expire_if_stale(warm_now());
             if slot.warmed {
                 return;

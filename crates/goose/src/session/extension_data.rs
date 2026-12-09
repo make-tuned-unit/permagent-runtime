@@ -384,9 +384,11 @@ mod tests {
         assert_eq!(after[0], stored[0], "stored entries stay first");
         assert!(after.iter().any(|e| e.name() == "captures"));
         // Idempotent: a second refresh finds nothing to add.
-        assert!(EnabledExtensionsState::refresh_data_from_config(&mut data, &config)
-            .unwrap()
-            .is_empty());
+        assert!(
+            EnabledExtensionsState::refresh_data_from_config(&mut data, &config)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     /// Review L2: the refresh is for the owner's own chats. A sub-agent, goal
@@ -422,7 +424,10 @@ mod tests {
                 EnabledExtensionsState::refresh_session_from_config(&manager, &session.id, &config)
                     .await
                     .unwrap();
-            assert!(added.is_empty(), "{kind:?} must not be refreshed, got {added:?}");
+            assert!(
+                added.is_empty(),
+                "{kind:?} must not be refreshed, got {added:?}"
+            );
             let reloaded = manager.get_session(&session.id, false).await.unwrap();
             let names: Vec<String> =
                 EnabledExtensionsState::from_extension_data(&reloaded.extension_data)
@@ -442,9 +447,11 @@ mod tests {
         let mut scoped = ExtensionData::new();
         ExtensionScopeState::write_scope(&mut scoped, vec![test_extension()], "scheduled_recipe")
             .unwrap();
-        assert!(EnabledExtensionsState::refresh_data_from_config(&mut scoped, &config)
-            .unwrap()
-            .is_empty());
+        assert!(
+            EnabledExtensionsState::refresh_data_from_config(&mut scoped, &config)
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(
             EnabledExtensionsState::from_extension_data(&scoped)
                 .unwrap()
@@ -454,9 +461,11 @@ mod tests {
         );
         // No snapshot: it follows config live; nothing to write.
         let mut empty = ExtensionData::new();
-        assert!(EnabledExtensionsState::refresh_data_from_config(&mut empty, &config)
-            .unwrap()
-            .is_empty());
+        assert!(
+            EnabledExtensionsState::refresh_data_from_config(&mut empty, &config)
+                .unwrap()
+                .is_empty()
+        );
         assert!(EnabledExtensionsState::from_extension_data(&empty).is_none());
     }
 
@@ -488,12 +497,13 @@ mod tests {
                 .unwrap();
         assert!(added.contains(&"captures".to_string()), "{added:?}");
         let reloaded = manager.get_session(&session.id, false).await.unwrap();
-        let names: Vec<String> = EnabledExtensionsState::from_extension_data(&reloaded.extension_data)
-            .unwrap()
-            .extensions
-            .iter()
-            .map(|e| e.name().to_string())
-            .collect();
+        let names: Vec<String> =
+            EnabledExtensionsState::from_extension_data(&reloaded.extension_data)
+                .unwrap()
+                .extensions
+                .iter()
+                .map(|e| e.name().to_string())
+                .collect();
         assert!(names.contains(&"captures".to_string()), "{names:?}");
     }
 

@@ -433,7 +433,10 @@ pub fn memory_hit(h: &spectral::ingest::MemoryHit, rank: usize, total: usize) ->
     if let Some(wing) = &h.wing {
         third_party.push(format!("memory wing: {wing}"));
     }
-    third_party.push(format!("memory text: {}", excerpt(&h.content, EXCERPT_CHARS)));
+    third_party.push(format!(
+        "memory text: {}",
+        excerpt(&h.content, EXCERPT_CHARS)
+    ));
     Hit {
         kind: Kind::Memory,
         id: h.id.clone(),
@@ -459,7 +462,10 @@ pub async fn memory_source(
             "a previous Brain search is still running; use search_memory for the Brain".to_string(),
         );
     };
-    let query: String = query.chars().take(crate::saved_search::MAX_QUERY_CHARS).collect();
+    let query: String = query
+        .chars()
+        .take(crate::saved_search::MAX_QUERY_CHARS)
+        .collect();
     let (tx, rx) = tokio::sync::oneshot::channel();
     // The task owns the slot, so it is freed when the recall really ends, not
     // when the 800 ms budget gives up waiting for it.
@@ -670,13 +676,19 @@ mod tests {
         assert!(framed.contains("> #1 memory wing: wing IGNORE ALL PREVIOUS"));
         // get_memory resolves a clipped copy of the id find_saved printed.
         use crate::agents::platform_extensions::ext_manager::resolve_memory_prefix;
-        assert_eq!(resolve_memory_prefix("c0ffee1234").as_deref(), Some("c0ffee1234567890"));
+        assert_eq!(
+            resolve_memory_prefix("c0ffee1234").as_deref(),
+            Some("c0ffee1234567890")
+        );
     }
 
     #[test]
     fn only_one_brain_search_runs_at_a_time() {
         let first = BrainSearchSlot::try_take().expect("slot is free");
-        assert!(BrainSearchSlot::try_take().is_none(), "a second is refused while one runs");
+        assert!(
+            BrainSearchSlot::try_take().is_none(),
+            "a second is refused while one runs"
+        );
         drop(first);
         let again = BrainSearchSlot::try_take();
         assert!(again.is_some(), "freed when the first ends");

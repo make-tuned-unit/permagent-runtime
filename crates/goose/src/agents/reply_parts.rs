@@ -108,9 +108,7 @@ async fn current_goal_briefing_lines(
         // section rather than adding a global-inbox invitation to every turn.
         return None;
     };
-    let Some(pool) = pool else {
-        return None;
-    };
+    let pool = pool?;
     const MAX_BRIEFINGS_IN_PROMPT: i64 = 5;
     match crate::briefings::try_unacknowledged_for_ref(
         pool,
@@ -171,7 +169,7 @@ async fn enhance_model_error(error: ProviderError, provider: &Arc<dyn Provider>)
 /// work; see `cost_router::reservation::is_free_local_pair`) leaves the
 /// model's own config untouched.
 fn apply_reserved_output_cap(
-    mut model_config: crate::model::ModelConfig,
+    model_config: crate::model::ModelConfig,
     reserved_output_tokens: Option<usize>,
 ) -> crate::model::ModelConfig {
     match reserved_output_tokens {
@@ -1501,9 +1499,8 @@ impl Agent {
                 }
             }));
             let mut seen_routes = std::collections::HashSet::new();
-            priority_routes.retain(|route| {
-                seen_routes.insert((route.provider.clone(), route.model.clone()))
-            });
+            priority_routes
+                .retain(|route| seen_routes.insert((route.provider.clone(), route.model.clone())));
             let roster =
                 crate::agents::platform_extensions::roadmap_plan::planner_model_roster_context(
                     &snapshot,
@@ -1597,7 +1594,8 @@ impl Agent {
         // call (r44-parity-e request diffs), and a headless lean worker uses
         // none of it.
         if self.config.lean_worker_profile && !system_prompt.volatile_suffix().is_empty() {
-            system_prompt = SystemPromptParts::all_stable(system_prompt.stable_prefix().to_string());
+            system_prompt =
+                SystemPromptParts::all_stable(system_prompt.stable_prefix().to_string());
         }
 
         Ok((tools, toolshim_tools, system_prompt))
@@ -1915,6 +1913,7 @@ impl Agent {
         (frontend_requests, other_requests, filtered_message)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn update_session_metrics_for_invocation(
         &self,
         session_id: &str,
@@ -4125,9 +4124,7 @@ mod tests {
 
     #[tokio::test]
     async fn current_goal_briefings_are_scoped_and_never_autoacknowledged() {
-        use crate::briefings::{
-            file_briefing, try_unacknowledged, NewBriefing, Severity,
-        };
+        use crate::briefings::{file_briefing, try_unacknowledged, NewBriefing, Severity};
         use crate::session::spectral_schema::apply_briefings_schema;
         use sqlx::sqlite::SqlitePoolOptions;
 
@@ -4177,7 +4174,9 @@ mod tests {
         assert_eq!(lines[0].severity, "info");
 
         // No current goal means there is no briefing section at all.
-        assert!(current_goal_briefing_lines(Some(&pool), None).await.is_none());
+        assert!(current_goal_briefing_lines(Some(&pool), None)
+            .await
+            .is_none());
 
         let global = try_unacknowledged(&pool, 20).await.unwrap();
         assert_eq!(global.len(), 9);
@@ -4343,17 +4342,18 @@ mod tests {
             .get_param::<String>("OLLAMA_HOST")
             .ok();
         let ollama_base = crate::cost_router::recommend::ollama_base_url(raw_ollama_host);
-        let fixture_endpoint = crate::providers::base::normalize_endpoint(&ollama_base, None)
-            .unwrap_or(ollama_base);
+        let fixture_endpoint =
+            crate::providers::base::normalize_endpoint(&ollama_base, None).unwrap_or(ollama_base);
         let initial_snapshot = snapshot(&["model-alpha", "model-beta", "model-priced"]);
         let initial_snapshot_id = initial_snapshot.snapshot_id().to_string();
-        let expected_roster = crate::agents::platform_extensions::roadmap_plan::planner_model_roster_context(
-            &initial_snapshot,
-            &[crate::cost_router::RoleModel {
-                provider: "mock".to_string(),
-                model: "coordinator-test-model".to_string(),
-            }],
-        );
+        let expected_roster =
+            crate::agents::platform_extensions::roadmap_plan::planner_model_roster_context(
+                &initial_snapshot,
+                &[crate::cost_router::RoleModel {
+                    provider: "mock".to_string(),
+                    model: "coordinator-test-model".to_string(),
+                }],
+            );
         replace_decision_inputs_for_test(
             initial_snapshot,
             fixture_endpoint.clone(),
@@ -5177,13 +5177,24 @@ mod tests {
         })
         .await
         .expect("dropping the reply must conclude its hold");
-        assert_eq!(held.len(), 1, "only the main call holds a reservation: {held:?}");
+        assert_eq!(
+            held.len(),
+            1,
+            "only the main call holds a reservation: {held:?}"
+        );
         let (_, state, marked_at) = &held[0];
         assert_eq!(state, "unknown");
-        assert!(marked_at.is_some(), "an explicit conclusion, not the lease sweep");
+        assert!(
+            marked_at.is_some(),
+            "an explicit conclusion, not the lease sweep"
+        );
         let received = server.received_requests().await.unwrap_or_default();
         assert_eq!(received.len(), 1);
-        assert!(received[0].url.path().ends_with("responses"), "{}", received[0].url);
+        assert!(
+            received[0].url.path().ends_with("responses"),
+            "{}",
+            received[0].url
+        );
         assert!(session_ledger_calls(&manager, &session).await.is_empty());
     }
 
@@ -5928,7 +5939,10 @@ mod tests {
         .fetch_one(pool)
         .await
         .unwrap();
-        assert!(estimated, "upper-envelope pricing must never masquerade as exact billing");
+        assert!(
+            estimated,
+            "upper-envelope pricing must never masquerade as exact billing"
+        );
         assert!((cache_write - 0.1).abs() < 1e-12);
         assert!((cost - 0.1025005).abs() < 1e-12);
         assert_eq!(fixture.calls.load(Ordering::SeqCst), 0);
@@ -6022,7 +6036,10 @@ mod tests {
 
         let (_, dispatch, _) = wait_for_hold_state(&manager, &reservation_id, "released").await;
         assert_eq!(dispatch, "not_sent");
-        assert_eq!(ledger_rows_for(&manager, &invocation.invocation_id).await, 0);
+        assert_eq!(
+            ledger_rows_for(&manager, &invocation.invocation_id).await,
+            0
+        );
         let again = manager
             .conclude_abandoned_provider_invocation(&reservation_id)
             .await
@@ -6071,7 +6088,10 @@ mod tests {
         drop(guard);
 
         wait_for_hold_state(&manager, &reservation_id, "settled").await;
-        assert_eq!(ledger_rows_for(&manager, &invocation.invocation_id).await, 1);
+        assert_eq!(
+            ledger_rows_for(&manager, &invocation.invocation_id).await,
+            1
+        );
     }
 
     /// Live E2E 2026-11-17 (S4): cancelled after the provider accepted the
@@ -6102,10 +6122,19 @@ mod tests {
 
         let (marked_at, dispatch, lease_until) =
             wait_for_hold_state(&manager, &reservation_id, "unknown").await;
-        assert!(marked_at.is_some(), "an explicit conclusion, not the lease sweep");
+        assert!(
+            marked_at.is_some(),
+            "an explicit conclusion, not the lease sweep"
+        );
         assert_eq!(dispatch, "started_possible");
-        assert!(lease_until > chrono::Utc::now().to_rfc3339(), "{lease_until}");
-        assert_eq!(ledger_rows_for(&manager, &invocation.invocation_id).await, 0);
+        assert!(
+            lease_until > chrono::Utc::now().to_rfc3339(),
+            "{lease_until}"
+        );
+        assert_eq!(
+            ledger_rows_for(&manager, &invocation.invocation_id).await,
+            0
+        );
     }
 
     /// Once the loop's own accounting has run, dropping the guard changes
@@ -6566,8 +6595,14 @@ mod tests {
             (crate::cost_router::spend_governor::SCOPE_ENV, None),
             (crate::cost_router::spend_governor::RUN_ID_ENV, None),
             (crate::cost_router::spend_governor::RUN_CEILING_ENV, None),
-            (crate::cost_router::spend_governor::AGGREGATE_CEILING_ENV, None),
-            (crate::cost_router::spend_governor::PROVIDER_CEILINGS_ENV, None),
+            (
+                crate::cost_router::spend_governor::AGGREGATE_CEILING_ENV,
+                None,
+            ),
+            (
+                crate::cost_router::spend_governor::PROVIDER_CEILINGS_ENV,
+                None,
+            ),
         ]);
         let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
         let (_directory, manager, session, _completion) =
@@ -7533,13 +7568,18 @@ mod tests {
         .await
         .unwrap();
         let event = log.text();
-        let event = event.lines().find(|line| line.contains("complete_fast_unknown_requested"))
+        let event = event
+            .lines()
+            .find(|line| line.contains("complete_fast_unknown_requested"))
             .expect("unknown transition has a diagnostic event");
         assert!(event.contains("cause=\"missing_usage\""), "{event}");
         assert!(event.contains(&reservation_id), "{event}");
         assert!(event.contains(&invocation_id), "{event}");
         assert!(event.contains("from_drop=false"), "{event}");
-        assert!(!event.contains("hello") && !event.contains("fixture dispatch failed"), "{event}");
+        assert!(
+            !event.contains("hello") && !event.contains("fixture dispatch failed"),
+            "{event}"
+        );
     }
 
     #[tokio::test]
@@ -7572,7 +7612,10 @@ mod tests {
             ),
             "typed provider error must survive paid settlement context: {error:#}"
         );
-        assert!(error.to_string().contains("fixture dispatch failed"), "{error}");
+        assert!(
+            error.to_string().contains("fixture dispatch failed"),
+            "{error}"
+        );
 
         // A paid fast error may have reached the remote provider. The full
         // model is deliberately not a second unauthorized physical attempt.
@@ -7594,13 +7637,18 @@ mod tests {
         .await
         .unwrap();
         let event = log.text();
-        let event = event.lines().find(|line| line.contains("complete_fast_unknown_requested"))
+        let event = event
+            .lines()
+            .find(|line| line.contains("complete_fast_unknown_requested"))
             .expect("unknown transition has a diagnostic event");
         assert!(event.contains("cause=\"provider_error\""), "{event}");
         assert!(event.contains(&reservation_id), "{event}");
         assert!(event.contains(&invocation_id), "{event}");
         assert!(event.contains("from_drop=false"), "{event}");
-        assert!(!event.contains("hello") && !event.contains("fixture dispatch failed"), "{event}");
+        assert!(
+            !event.contains("hello") && !event.contains("fixture dispatch failed"),
+            "{event}"
+        );
     }
 
     /// PX-C: with the shared governor configured, a paid pair whose price row
@@ -7956,7 +8004,10 @@ mod tests {
 
         assert!(is_shared_spend_governor_stop(&error), "{error:#}");
         assert_eq!(calls.load(Ordering::SeqCst), 1);
-        assert_eq!(selected_models.lock().unwrap().as_slice(), ["fast-local-model"]);
+        assert_eq!(
+            selected_models.lock().unwrap().as_slice(),
+            ["fast-local-model"]
+        );
     }
 
     #[tokio::test]
@@ -8131,44 +8182,52 @@ mod tests {
         // SQLx needs a runtime to construct the manager. Keep its owning Arc
         // here while exercising Drop on a plain thread with no Tokio context.
         std::thread::scope(|scope| {
-            scope.spawn(|| {
-                assert!(tokio::runtime::Handle::try_current().is_err());
-                for (cause, label) in [
-                    (FastUnknownCause::CancelledOrDropped, "cancelled_or_dropped"),
-                    (FastUnknownCause::ProviderError, "provider_error"),
-                    (FastUnknownCause::MissingUsage, "missing_usage"),
-                    (FastUnknownCause::SettlementFailure, "settlement_failure"),
-                    (FastUnknownCause::NotSentReleaseFailure, "not_sent_release_failure"),
-                ] {
+            scope
+                .spawn(|| {
+                    assert!(tokio::runtime::Handle::try_current().is_err());
+                    for (cause, label) in [
+                        (FastUnknownCause::CancelledOrDropped, "cancelled_or_dropped"),
+                        (FastUnknownCause::ProviderError, "provider_error"),
+                        (FastUnknownCause::MissingUsage, "missing_usage"),
+                        (FastUnknownCause::SettlementFailure, "settlement_failure"),
+                        (
+                            FastUnknownCause::NotSentReleaseFailure,
+                            "not_sent_release_failure",
+                        ),
+                    ] {
+                        let log = CapturedReservationLog::default();
+                        let _subscriber =
+                            tracing::subscriber::set_default(reservation_log_subscriber(&log));
+                        let mut guard = FastReservationUnknownGuard::new(
+                            Arc::clone(&manager),
+                            Some("reservation-fixture".to_string()),
+                            "invocation-fixture".to_string(),
+                        );
+                        guard.unknown_cause = cause;
+                        // Without a runtime cleanup cannot spawn, but the correlation
+                        // still survives and the event does not claim a successful write.
+                        drop(guard);
+                        let text = log.text();
+                        assert!(text.contains("complete_fast_unknown_requested"), "{text}");
+                        assert!(text.contains(&format!("cause=\"{label}\"")), "{text}");
+                        assert!(text.contains("reservation-fixture"), "{text}");
+                        assert!(text.contains("invocation-fixture"), "{text}");
+                        assert!(text.contains("from_drop=true"), "{text}");
+                    }
                     let log = CapturedReservationLog::default();
-                    let _subscriber = tracing::subscriber::set_default(reservation_log_subscriber(&log));
+                    let _subscriber =
+                        tracing::subscriber::set_default(reservation_log_subscriber(&log));
                     let mut guard = FastReservationUnknownGuard::new(
                         Arc::clone(&manager),
-                        Some("reservation-fixture".to_string()),
-                        "invocation-fixture".to_string(),
+                        Some("settled-reservation".to_string()),
+                        "settled-invocation".to_string(),
                     );
-                    guard.unknown_cause = cause;
-                    // Without a runtime cleanup cannot spawn, but the correlation
-                    // still survives and the event does not claim a successful write.
+                    guard.disarm();
                     drop(guard);
-                    let text = log.text();
-                    assert!(text.contains("complete_fast_unknown_requested"), "{text}");
-                    assert!(text.contains(&format!("cause=\"{label}\"")), "{text}");
-                    assert!(text.contains("reservation-fixture"), "{text}");
-                    assert!(text.contains("invocation-fixture"), "{text}");
-                    assert!(text.contains("from_drop=true"), "{text}");
-                }
-                let log = CapturedReservationLog::default();
-                let _subscriber = tracing::subscriber::set_default(reservation_log_subscriber(&log));
-                let mut guard = FastReservationUnknownGuard::new(
-                    Arc::clone(&manager),
-                    Some("settled-reservation".to_string()),
-                    "settled-invocation".to_string(),
-                );
-                guard.disarm();
-                drop(guard);
-                assert!(log.text().is_empty(), "a settled call must not log unknown");
-            }).join().unwrap();
+                    assert!(log.text().is_empty(), "a settled call must not log unknown");
+                })
+                .join()
+                .unwrap();
         });
     }
 
@@ -9327,8 +9386,14 @@ mod tests {
             (crate::cost_router::spend_governor::SCOPE_ENV, None),
             (crate::cost_router::spend_governor::RUN_ID_ENV, None),
             (crate::cost_router::spend_governor::RUN_CEILING_ENV, None),
-            (crate::cost_router::spend_governor::AGGREGATE_CEILING_ENV, None),
-            (crate::cost_router::spend_governor::PROVIDER_CEILINGS_ENV, None),
+            (
+                crate::cost_router::spend_governor::AGGREGATE_CEILING_ENV,
+                None,
+            ),
+            (
+                crate::cost_router::spend_governor::PROVIDER_CEILINGS_ENV,
+                None,
+            ),
         ]);
         let directory = TempDir::new().unwrap();
         let manager = SessionManager::new(directory.path().to_path_buf());

@@ -950,7 +950,11 @@ mod tests {
         read: impl Fn(&str) -> Option<String>,
         allow_cross_provider_fallback: bool,
     ) -> EffectiveHarnessRoute {
-        effective_harness_route_in(read, allow_cross_provider_fallback, &RoleContext::permissive())
+        effective_harness_route_in(
+            read,
+            allow_cross_provider_fallback,
+            &RoleContext::permissive(),
+        )
     }
 
     fn gate_harness_coordinator(
@@ -1465,19 +1469,15 @@ mod tests {
     #[test]
     fn cross_provider_opt_in_does_not_bypass_provider_availability() {
         let requested = RoleModel::new("anthropic", "claude-haiku-5-5");
-        let unavailable = gate_harness_coordinator_in(
-            requested.clone(), None, false, true, &ctx(&[]),
-        );
+        let unavailable =
+            gate_harness_coordinator_in(requested.clone(), None, false, true, &ctx(&[]));
         assert_eq!(unavailable.outcome, HarnessGateOutcome::KeptNoFallback);
         assert_eq!(unavailable.route, requested);
         let available = ctx(&["custom_deepseek"]);
-        let declined = gate_harness_coordinator_in(
-            requested.clone(), None, false, false, &available,
-        );
+        let declined =
+            gate_harness_coordinator_in(requested.clone(), None, false, false, &available);
         assert_eq!(declined.outcome, HarnessGateOutcome::KeptFallbackNeedsOptIn);
-        let allowed = gate_harness_coordinator_in(
-            requested, None, false, true, &available,
-        );
+        let allowed = gate_harness_coordinator_in(requested, None, false, true, &available);
         assert_eq!(allowed.outcome, HarnessGateOutcome::Rerouted);
         assert_eq!(allowed.route.provider, "custom_deepseek");
     }

@@ -52,12 +52,20 @@ fn failed(class: &str, reason: impl ToString) -> Value {
 
 fn gate_ok(row: &Value) -> bool {
     let measured = match row["baseline_run_status"].as_str() {
-        Some("passed") => row["baseline"]["passing_count"].as_u64().is_some_and(|n| n > 0)
-            && row["baseline"]["failing_count"].as_u64() == Some(0),
+        Some("passed") => {
+            row["baseline"]["passing_count"]
+                .as_u64()
+                .is_some_and(|n| n > 0)
+                && row["baseline"]["failing_count"].as_u64() == Some(0)
+        }
         // Completed seed failures are baseline facts, not bootstrap failures.
         // This does not claim their cause is a code defect rather than a service.
-        Some("failed") => row["baseline"]["passing_count"].as_u64().is_some()
-            && row["baseline"]["failing_count"].as_u64().is_some_and(|n| n > 0),
+        Some("failed") => {
+            row["baseline"]["passing_count"].as_u64().is_some()
+                && row["baseline"]["failing_count"]
+                    .as_u64()
+                    .is_some_and(|n| n > 0)
+        }
         _ => false,
     };
     row["bootstrap_ok"] == true
@@ -268,5 +276,4 @@ mod tests {
         row["collection_ok"] = json!(false);
         assert!(!gate_ok(&row));
     }
-
 }

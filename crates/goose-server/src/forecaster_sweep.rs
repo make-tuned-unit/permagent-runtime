@@ -486,7 +486,9 @@ mod tests {
         assert_eq!(forecast_outcome(0, &[]), None);
         assert_eq!(
             forecast_outcome(3, &["x: refused".into()]),
-            Some(HealthOutcome::Produced { artifact: "forecasts" })
+            Some(HealthOutcome::Produced {
+                artifact: "forecasts"
+            })
         );
         assert_eq!(
             forecast_outcome(0, &["model host unreachable: connection refused".into()]),
@@ -515,14 +517,19 @@ mod tests {
             .unwrap();
     }
 
-    fn fixture_for(now: chrono::DateTime<chrono::Local>, later: chrono::DateTime<chrono::Local>) -> FixtureFetcher {
+    fn fixture_for(
+        now: chrono::DateTime<chrono::Local>,
+        later: chrono::DateTime<chrono::Local>,
+    ) -> FixtureFetcher {
         let mut bodies = Vec::new();
         for (last, today) in [
             (None, now.date_naive()),
             (Some("2026-08-23"), later.date_naive()),
         ] {
             let (since, until) = collect::incremental_window(last, today);
-            for req in collect::plan(SourceKind::Npm, "vitest", Cadence::Daily, since, until).unwrap() {
+            for req in
+                collect::plan(SourceKind::Npm, "vitest", Cadence::Daily, since, until).unwrap()
+            {
                 bodies.push((req.url, NPM_BODY.to_string()));
             }
         }
@@ -550,18 +557,30 @@ mod tests {
         };
 
         let first = tick(&pool, &fetcher, &knobs, now, down).await;
-        assert!(matches!(first, Some(HealthOutcome::Failed { .. })), "{first:?}");
+        assert!(
+            matches!(first, Some(HealthOutcome::Failed { .. })),
+            "{first:?}"
+        );
         let second = tick(&pool, &fetcher, &knobs, later, down).await;
-        assert!(matches!(second, Some(HealthOutcome::Failed { .. })), "{second:?}");
+        assert!(
+            matches!(second, Some(HealthOutcome::Failed { .. })),
+            "{second:?}"
+        );
 
         let rows = health::load_all(&pool).await;
         let row = &rows[FORECASTER_AGENT_ID];
-        assert_eq!(row.consecutive_failures, 2, "the collection Produced must not reset it");
+        assert_eq!(
+            row.consecutive_failures, 2,
+            "the collection Produced must not reset it"
+        );
         assert!(row.last_success_at.is_none());
         let view = health::build_view(
             FORECASTER_AGENT_ID,
             row,
-            health::LiveFacts { enabled: Some(true), paused: false },
+            health::LiveFacts {
+                enabled: Some(true),
+                paused: false,
+            },
             chrono::Utc::now(),
         );
         assert_eq!(view.state, health::HealthState::Failing);
@@ -578,7 +597,10 @@ mod tests {
         // derives "off: no series approved" from the registry instead).
         let empty = pool().await;
         let fetcher = fixture_for(now, later);
-        let none = tick(&empty, &fetcher, &knobs, now, || async { ForecastReport::default() }).await;
+        let none = tick(&empty, &fetcher, &knobs, now, || async {
+            ForecastReport::default()
+        })
+        .await;
         assert_eq!(none, None);
         assert!(health::load_all(&empty).await.is_empty());
 
@@ -592,9 +614,17 @@ mod tests {
             }
         })
         .await;
-        assert_eq!(ok, Some(HealthOutcome::Produced { artifact: "forecasts" }));
+        assert_eq!(
+            ok,
+            Some(HealthOutcome::Produced {
+                artifact: "forecasts"
+            })
+        );
         let rows = health::load_all(&pool).await;
-        assert_eq!(rows[FORECASTER_AGENT_ID].last_artifact.as_deref(), Some("forecasts"));
+        assert_eq!(
+            rows[FORECASTER_AGENT_ID].last_artifact.as_deref(),
+            Some("forecasts")
+        );
     }
 
     #[tokio::test]
@@ -605,25 +635,46 @@ mod tests {
         approved_npm_series(&pool, &knobs).await;
         let series = store::active_series(&pool).await.unwrap().remove(0);
         let now = at(2026, 11, 20, 10);
-        let points = (0..200).map(|i| store::Point {
-            ts: (now.date_naive() - chrono::Duration::days(200 - i)).to_string(),
-            value: 10.0 + (i % 7) as f64,
-        }).collect::<Vec<_>>();
-        store::append_points(&pool, &series.id, &points).await.unwrap();
-        store::mark_collected(&pool, &series.id, None, now.to_utc()).await.unwrap();
-        let remote = RemoteConfig { enabled: false, ..Default::default() };
+        let points = (0..200)
+            .map(|i| store::Point {
+                ts: (now.date_naive() - chrono::Duration::days(200 - i)).to_string(),
+                value: 10.0 + (i % 7) as f64,
+            })
+            .collect::<Vec<_>>();
+        store::append_points(&pool, &series.id, &points)
+            .await
+            .unwrap();
+        store::mark_collected(&pool, &series.id, None, now.to_utc())
+            .await
+            .unwrap();
+        let remote = RemoteConfig {
+            enabled: false,
+            ..Default::default()
+        };
         let fetcher = FixtureFetcher::new([]);
         for minute in [1, 2] {
             let t = now + chrono::Duration::minutes(minute);
-            let result = tick(&pool, &fetcher, &knobs, t, || forecast_due(&pool, &remote, t.to_utc())).await;
+            let result = tick(&pool, &fetcher, &knobs, t, || {
+                forecast_due(&pool, &remote, t.to_utc())
+            })
+            .await;
             if minute == 1 {
-                assert_eq!(result, Some(HealthOutcome::Produced { artifact: "forecasts" }));
+                assert_eq!(
+                    result,
+                    Some(HealthOutcome::Produced {
+                        artifact: "forecasts"
+                    })
+                );
             } else {
                 assert_eq!(result, Some(HealthOutcome::NothingDue));
             }
         }
-        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM forecaster_forecasts WHERE series_id = ?")
-            .bind(&series.id).fetch_one(&pool).await.unwrap();
+        let count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM forecaster_forecasts WHERE series_id = ?")
+                .bind(&series.id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
         assert_eq!(count, 1);
     }
 

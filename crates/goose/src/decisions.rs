@@ -754,18 +754,33 @@ pub fn automation_setup_task(
     answer: &str,
     revision: Option<&str>,
 ) -> Option<String> {
-    let sources = [Some(title), Some(detail), Some(payload.normalized_command.as_str()), payload.draft.as_deref(), revision];
-    if sources.into_iter().flatten().chain(payload.exemplars.iter().map(String::as_str))
+    let sources = [
+        Some(title),
+        Some(detail),
+        Some(payload.normalized_command.as_str()),
+        payload.draft.as_deref(),
+        revision,
+    ];
+    if sources
+        .into_iter()
+        .flatten()
+        .chain(payload.exemplars.iter().map(String::as_str))
         .any(|value| crate::steward::secret_scan::scan_content(value).is_some())
     {
         return None;
     }
     match answer {
-        "edit" => revision.filter(|task| is_actionable_setup_task(task)).map(str::trim).map(str::to_string),
+        "edit" => revision
+            .filter(|task| is_actionable_setup_task(task))
+            .map(str::trim)
+            .map(str::to_string),
         // The original producer stored its model explanation in both fields.
-        "approve" => payload.draft.as_deref()
+        "approve" => payload
+            .draft
+            .as_deref()
             .filter(|task| task.trim() != detail.trim() && is_actionable_setup_task(task))
-            .map(str::trim).map(str::to_string)
+            .map(str::trim)
+            .map(str::to_string)
             .or_else(|| crate::initiative::emit::setup_task_from_exemplars(&payload.exemplars)),
         _ => None,
     }
@@ -773,18 +788,33 @@ pub fn automation_setup_task(
 
 fn is_actionable_setup_task(task: &str) -> bool {
     let task = task.trim().to_ascii_lowercase();
-    !task.is_empty() && !task.contains("<arg>")
-        && !["i noticed", "you've run", "would you like", "want me to", "approve this", "save it as a recipe"]
-            .iter().any(|phrase| task.contains(phrase))
+    !task.is_empty()
+        && !task.contains("<arg>")
+        && ![
+            "i noticed",
+            "you've run",
+            "would you like",
+            "want me to",
+            "approve this",
+            "save it as a recipe",
+        ]
+        .iter()
+        .any(|phrase| task.contains(phrase))
 }
 
 pub fn automation_approval_effect(decision: &Decision) -> &'static str {
     let safe = serde_json::from_value::<AutomationProposalPayload>(decision.payload.clone())
         .ok()
-        .is_some_and(|payload| automation_setup_task(
-            &payload, &decision.headline, &decision.detail,
-            decision.answer.as_deref().unwrap_or_default(), decision.answer_input.as_deref(),
-        ).is_some());
+        .is_some_and(|payload| {
+            automation_setup_task(
+                &payload,
+                &decision.headline,
+                &decision.detail,
+                decision.answer.as_deref().unwrap_or_default(),
+                decision.answer_input.as_deref(),
+            )
+            .is_some()
+        });
     if safe {
         AUTOMATION_DRAFT_APPROVED
     } else {
@@ -3404,9 +3434,9 @@ pub fn summarize_decision(
              unfinished work."
                 .to_string(),
         ),
-        "approve_review" if headline == crate::security_autopatch::SHIP_HEADLINE => Some(
-            "Security fix ready — tests pass, independent review approved. Ship?".to_string(),
-        ),
+        "approve_review" if headline == crate::security_autopatch::SHIP_HEADLINE => {
+            Some("Security fix ready — tests pass, independent review approved. Ship?".to_string())
+        }
         "approve_review" => Some("The work is finished and waiting for your review.".to_string()),
         // No persona name in these: the agent's name is per-user
         // (`PrimaryPersona::display_name()`), and the sentences read fine

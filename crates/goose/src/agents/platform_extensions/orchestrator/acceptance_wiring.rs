@@ -122,8 +122,8 @@ async fn builds_fact(
         Some(sid) => {
             let contents = session_message_contents(pool, sid).await;
             let scan = scan_verify_evidence(&contents);
-            let evidence = scan.evidence;
-            evidence
+
+            scan.evidence
         }
         None => VerifyEvidence::None,
     };
@@ -960,7 +960,10 @@ pub(super) async fn redispatch_room_diagnostic(
     if let Some(refusal) = wall_budget_exhausted_refusal(meta) {
         return Err(RedispatchRefusal::new(
             "wall_budget_refused",
-            format!("the wall budget refuses another attempt: {}", refusal.reason),
+            format!(
+                "the wall budget refuses another attempt: {}",
+                refusal.reason
+            ),
         ));
     }
     continuation_wall_room(meta, chrono::Utc::now())
@@ -2079,7 +2082,9 @@ async fn plan_landing(
                 };
                 Plan::Land {
                     chosen: Chosen {
-                        native_binding: (entry.tip == current.tip).then(|| native_binding.clone()).flatten(),
+                        native_binding: (entry.tip == current.tip)
+                            .then(|| native_binding.clone())
+                            .flatten(),
                         tip: entry.tip,
                         session: entry.session,
                         dir,
@@ -2100,7 +2105,9 @@ async fn plan_landing(
                 };
                 Plan::Escalate {
                     chosen: Chosen {
-                        native_binding: (entry.tip == current.tip).then(|| native_binding.clone()).flatten(),
+                        native_binding: (entry.tip == current.tip)
+                            .then(|| native_binding.clone())
+                            .flatten(),
                         tip: entry.tip,
                         session: entry.session,
                         dir,
@@ -2120,7 +2127,9 @@ async fn plan_landing(
                 };
                 Plan::Withheld {
                     chosen: Chosen {
-                        native_binding: (entry.tip == current.tip).then(|| native_binding.clone()).flatten(),
+                        native_binding: (entry.tip == current.tip)
+                            .then(|| native_binding.clone())
+                            .flatten(),
                         tip: entry.tip,
                         session: entry.session,
                         dir,
@@ -2227,7 +2236,11 @@ async fn settle_claimed_single_owner_attempt(
                 }
                 facts.extend(lines);
             }
-            NoChangeSettle::Verified { record, trunk, native_binding } => {
+            NoChangeSettle::Verified {
+                record,
+                trunk,
+                native_binding,
+            } => {
                 return complete_verified_no_change(
                     pool,
                     &fresh,
@@ -2355,6 +2368,7 @@ pub(super) fn no_change_verification_active(auto_land: bool) -> bool {
 }
 
 /// What the no-change path decided for an attempt with an empty diff.
+#[allow(clippy::large_enum_variant)]
 enum NoChangeSettle {
     /// No claim (or verification is off): the ordinary no-diff failure.
     NotClaimed,
@@ -2739,7 +2753,11 @@ async fn verify_no_change_claim(
             "no-change claim verified: the final reviewer approved; the goal completes with \
              nothing landed"
         );
-        return NoChangeSettle::Verified { record, trunk, native_binding: verdict.native_binding };
+        return NoChangeSettle::Verified {
+            record,
+            trunk,
+            native_binding: verdict.native_binding,
+        };
     }
     record["reason"] = serde_json::json!(verdict.detail);
     record["findings"] = serde_json::json!(verdict.findings);
@@ -2813,7 +2831,10 @@ async fn complete_verified_no_change(
         "basis": al::VERIFIED_NO_CHANGE_BASIS,
         "recorded_at": now,
     });
-    let mut transition = pool.begin_with("BEGIN IMMEDIATE").await.map_err(|error| error.to_string())?;
+    let mut transition = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|error| error.to_string())?;
     let transitioned = goal_transition::advance_goal_checked_in_tx(
         &mut transition,
         &card.id,
@@ -2838,11 +2859,20 @@ async fn complete_verified_no_change(
     let renewed_binding = if let Some(binding) = native_binding {
         let mut renewed = binding.clone();
         renewed.expected = crate::goal_candidates::refresh_expected_after_transition_tx(
-            &mut transition, &binding.expected, &transitioned,
-        ).await.map_err(|error| error.to_string())?;
+            &mut transition,
+            &binding.expected,
+            &transitioned,
+        )
+        .await
+        .map_err(|error| error.to_string())?;
         Some(renewed)
-    } else { None };
-    transition.commit().await.map_err(|error| error.to_string())?;
+    } else {
+        None
+    };
+    transition
+        .commit()
+        .await
+        .map_err(|error| error.to_string())?;
     let (decision, reviewed) = mint_approve_review_decision(
         pool,
         &card.id,
@@ -3000,24 +3030,39 @@ async fn require_native_acceptance_binding(
     binding: Option<&crate::goal_candidates::NativeReviewBinding>,
 ) -> Result<(), String> {
     if let Some(binding) = binding {
-        if binding.lineage.candidate.goal_id != goal_id || binding.lineage.candidate.head != selected_head {
-            return Err("native acceptance review binding does not match the selected candidate".into());
+        if binding.lineage.candidate.goal_id != goal_id
+            || binding.lineage.candidate.head != selected_head
+        {
+            return Err(
+                "native acceptance review binding does not match the selected candidate".into(),
+            );
         }
         return crate::goal_candidates::revalidate_review_binding(pool, binding)
-            .await.map(|_| ()).map_err(|error| error.to_string());
+            .await
+            .map(|_| ())
+            .map_err(|error| error.to_string());
     }
     let native: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM goal_execution_bindings WHERE goal_id=? AND authority='native'",
-    ).bind(goal_id).fetch_one(pool).await.map_err(|error| error.to_string())?;
-    if native == 0 { return Ok(()); }
-    if matches!(crate::goal_candidates::resolve_candidate(pool, goal_id).await,
-        Ok(crate::goal_candidates::LineageResolution::NoGit)) {
+    )
+    .bind(goal_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|error| error.to_string())?;
+    if native == 0 {
+        return Ok(());
+    }
+    if matches!(
+        crate::goal_candidates::resolve_candidate(pool, goal_id).await,
+        Ok(crate::goal_candidates::LineageResolution::NoGit)
+    ) {
         return Ok(());
     }
     Err("native acceptance landing requires a live Approved review binding for the selected candidate; stored or deterministic filter evidence cannot authorize it".into())
 }
 
 /// Land the chosen candidate through the existing landing path (Review stage).
+#[allow(clippy::too_many_arguments)]
 async fn land_from_review(
     pool: &sqlx::Pool<sqlx::Sqlite>,
     decision_id: &str,
@@ -3029,8 +3074,13 @@ async fn land_from_review(
     calling_session_id: Option<&str>,
 ) {
     if let Err(reason) = require_native_acceptance_binding(
-        pool, &card.id, &chosen.tip, chosen.native_binding.as_ref(),
-    ).await {
+        pool,
+        &card.id,
+        &chosen.tip,
+        chosen.native_binding.as_ref(),
+    )
+    .await
+    {
         tracing::warn!(goal_id = %card.id, %reason, "acceptance landing withheld before mutation");
         return;
     }
@@ -3939,6 +3989,7 @@ fn landing_policy_for(
 /// A run-end salvage may revisit a candidate whose worker already moved the
 /// goal to Review. Reuse its guarded approval path instead of attempting the
 /// invalid Review -> Review transition used for an in-progress salvage.
+#[allow(clippy::too_many_arguments)]
 async fn land_salvage_plan(
     pool: &sqlx::Pool<sqlx::Sqlite>,
     card: &cards::Card,
@@ -3950,8 +4001,13 @@ async fn land_salvage_plan(
     calling_session_id: Option<&str>,
 ) -> SalvageOutcome {
     if let Err(note) = require_native_acceptance_binding(
-        pool, &card.id, &chosen.tip, chosen.native_binding.as_ref(),
-    ).await {
+        pool,
+        &card.id,
+        &chosen.tip,
+        chosen.native_binding.as_ref(),
+    )
+    .await
+    {
         return SalvageOutcome::NotSalvaged { note };
     }
     if matches!(
@@ -4270,9 +4326,15 @@ mod tests {
             scored.score, None,
             "the missing native original binding must refuse the review before provider selection"
         );
-        assert_eq!(scored.findings, vec!["No native original goal binding".to_string()],
-            "native lineage admission must fail before reviewer provider discovery");
-        assert!(scored.native_binding.is_none(), "refused review cannot mint landing authority");
+        assert_eq!(
+            scored.findings,
+            vec!["No native original goal binding".to_string()],
+            "native lineage admission must fail before reviewer provider discovery"
+        );
+        assert!(
+            scored.native_binding.is_none(),
+            "refused review cannot mint landing authority"
+        );
 
         let updated = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
         let decisions = updated.metadata_json["candidate_log"][0]["decisions"]
@@ -4322,20 +4384,37 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let tip = "0123456789abcdef0123456789abcdef01234567".to_string();
         let current = Current {
-            session: None, tip: tip.clone(), dir: dir.path().to_path_buf(),
-            diff: "diff --git a/a b/a\n+change".into(), verification: None, note: String::new(),
+            session: None,
+            tip: tip.clone(),
+            dir: dir.path().to_path_buf(),
+            diff: "diff --git a/a b/a\n+change".into(),
+            verification: None,
+            note: String::new(),
         };
         let chosen = Chosen {
-            native_binding: None, tip: tip.clone(), session: None, dir: dir.path().to_path_buf(),
+            native_binding: None,
+            tip: tip.clone(),
+            session: None,
+            dir: dir.path().to_path_buf(),
             acceptance: CandidateAcceptance {
                 outcome: Some(LandingTier::Unverified),
                 ..CandidateAcceptance::default()
-            }, selector: None,
+            },
+            selector: None,
         };
         let before = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
 
-        land_from_review(&pool, "decision-1", &card, &current, &chosen,
-            LandingBasis::UnverifiedBestEffort, true, None).await;
+        land_from_review(
+            &pool,
+            "decision-1",
+            &card,
+            &current,
+            &chosen,
+            LandingBasis::UnverifiedBestEffort,
+            true,
+            None,
+        )
+        .await;
 
         let after = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
         assert_eq!(after.column_id, before.column_id);
@@ -4343,10 +4422,9 @@ mod tests {
             after.metadata_json.get("dispatch_evidence"),
             before.metadata_json.get("dispatch_evidence")
         );
-        let status =
-            crate::decisions_effects::approve_review_verification_status(&pool, &card.id)
-                .await
-                .unwrap();
+        let status = crate::decisions_effects::approve_review_verification_status(&pool, &card.id)
+            .await
+            .unwrap();
         assert_ne!(status, "pass");
         let note = &after.metadata_json[crate::goal_candidates::OWNER_REVIEW_REQUIRED_METADATA_KEY];
         assert_eq!(note["source"], "acceptance_filter", "{note}");
@@ -4362,32 +4440,72 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let tip = "0123456789abcdef0123456789abcdef01234567".to_string();
         let current = Current {
-            session: None, tip: tip.clone(), dir: dir.path().to_path_buf(),
-            diff: "diff --git a/a b/a\n+change".into(), verification: None, note: String::new(),
+            session: None,
+            tip: tip.clone(),
+            dir: dir.path().to_path_buf(),
+            diff: "diff --git a/a b/a\n+change".into(),
+            verification: None,
+            note: String::new(),
         };
         let chosen = Chosen {
-            native_binding: None, tip: tip.clone(), session: None, dir: dir.path().to_path_buf(),
+            native_binding: None,
+            tip: tip.clone(),
+            session: None,
+            dir: dir.path().to_path_buf(),
             acceptance: CandidateAcceptance {
-                outcome: Some(LandingTier::Pass), score: Some(al::REVIEW_SCORE_APPROVE),
+                outcome: Some(LandingTier::Pass),
+                score: Some(al::REVIEW_SCORE_APPROVE),
                 ..CandidateAcceptance::default()
-            }, selector: None,
+            },
+            selector: None,
         };
         let before = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
         let decisions_before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM decisions")
-            .fetch_one(&pool).await.unwrap();
-        land_from_review(&pool, "not-an-authority", &card, &current, &chosen,
-            LandingBasis::UnverifiedBestEffort, true, None).await;
-        let outcome = land_salvage_plan(&pool, &card, 1, "stored approval", &current,
-            &chosen, LandingBasis::UnverifiedBestEffort, None).await;
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        land_from_review(
+            &pool,
+            "not-an-authority",
+            &card,
+            &current,
+            &chosen,
+            LandingBasis::UnverifiedBestEffort,
+            true,
+            None,
+        )
+        .await;
+        let outcome = land_salvage_plan(
+            &pool,
+            &card,
+            1,
+            "stored approval",
+            &current,
+            &chosen,
+            LandingBasis::UnverifiedBestEffort,
+            None,
+        )
+        .await;
         assert!(matches!(outcome, SalvageOutcome::NotSalvaged { ref note }
             if note.contains("live Approved review binding")));
-        assert!(complete_verified_no_change(&pool, &card, &tip, &tip,
-            serde_json::json!({"reviewer":"stored/approval"}), true, None).await.is_err());
+        assert!(complete_verified_no_change(
+            &pool,
+            &card,
+            &tip,
+            &tip,
+            serde_json::json!({"reviewer":"stored/approval"}),
+            true,
+            None
+        )
+        .await
+        .is_err());
         let after = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
         assert_eq!(after.column_id, before.column_id);
         assert_eq!(after.metadata_json, before.metadata_json);
         let decisions_after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM decisions")
-            .fetch_one(&pool).await.unwrap();
+            .fetch_one(&pool)
+            .await
+            .unwrap();
         assert_eq!(decisions_after, decisions_before);
     }
 

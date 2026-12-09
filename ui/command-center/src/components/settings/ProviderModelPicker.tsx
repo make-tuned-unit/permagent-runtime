@@ -6,7 +6,7 @@ import { useCommandCenter, type ProviderInfo } from '../../lib/store';
 import { font, radius, space, type as typeScale, transition } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { useGlass } from '../common/Glass';
-import { sizeVars } from '../common/Button';
+import { Button, sizeVars } from '../common/Button';
 import { SearchField } from '../common/Field';
 import { ModelFreshness } from './ModelFreshness';
 import { catalogue, describeModel, matchesQuery, mergeModelLists, type ModelEntry } from './modelCatalog';
@@ -317,14 +317,17 @@ export function ProviderModelPicker({ value, onChange, onUseSession, sessionActi
           aria-label="Search providers or models"
           style={{ flex: 1, minWidth: 0 }}
         />
-        <button
+        <Button
+          size="legacy"
+          colors={colors}
+          variant="ghost"
           type="button"
           data-testid="provider-model-picker-update"
           aria-label="Update models from configured APIs"
           title="Check each configured API for the latest models"
           disabled={refreshing}
           onClick={() => { void handleRefresh(); }}
-          className="pa-btn shrink-0"
+          className="shrink-0"
           style={{
             '--pa-btn-fg': colors.text,
             '--pa-btn-bg': 'transparent',
@@ -341,7 +344,7 @@ export function ProviderModelPicker({ value, onChange, onUseSession, sessionActi
         >
           <FiRefreshCw size={12} className={refreshing ? 'animate-spin' : ''} aria-hidden />
           <span>{refreshing ? 'Checking…' : 'Update'}</span>
-        </button>
+        </Button>
       </div>
       {(refreshing || refreshFeedback) && <div
         role="status"

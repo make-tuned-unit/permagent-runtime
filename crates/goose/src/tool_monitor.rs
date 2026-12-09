@@ -1397,6 +1397,7 @@ pub struct ProgressMonitor {
     /// classification found the first time it looked after that pass. Fixes the
     /// objection to the tree as the pass saw it, so a test written afterwards is
     /// not read back onto a pass it did not earn.
+    #[allow(clippy::type_complexity)]
     gaming_at_pass: Arc<Mutex<HashMap<String, (u64, Option<Vec<String>>)>>>,
     /// Sessions in which the guard hit [`GAMING_DENIAL_LIMIT`] and stood down.
     gaming_released: Arc<Mutex<HashSet<String>>>,

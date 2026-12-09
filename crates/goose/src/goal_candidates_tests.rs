@@ -400,7 +400,12 @@ async fn zero_calls_external_unknown_and_pending_known_route_have_distinct_prove
 #[tokio::test]
 async fn unknown_worker_family_and_legacy_coverage_name_their_reason() {
     for (provider, model, legacy, expected) in [
-        ("custom_alias_of_a_vendor", "claude-haiku-5-5", false, WORKER_FAMILY_UNKNOWN),
+        (
+            "custom_alias_of_a_vendor",
+            "claude-haiku-5-5",
+            false,
+            WORKER_FAMILY_UNKNOWN,
+        ),
         ("openai", "gpt-5.4-mini", true, LEGACY_COVERAGE),
     ] {
         let f = Fixture::new().await;
@@ -471,7 +476,10 @@ async fn a_marked_call_whose_hold_was_released_unsent_still_counts() {
     let lineage = verified(resolve_candidate(&f.pool, "goal").await.unwrap());
     match contributor_evidence(&f.pool, &lineage).await.unwrap() {
         ContributorEvidence::Known { families, .. } => {
-            assert_eq!(families, std::collections::BTreeSet::from(["openai".to_string()]))
+            assert_eq!(
+                families,
+                std::collections::BTreeSet::from(["openai".to_string()])
+            )
         }
         other => panic!("a released, marked call must not block review: {other:?}"),
     }
@@ -509,7 +517,10 @@ async fn a_crashed_unmarked_call_of_a_terminal_attempt_counts_as_not_sent() {
             invocation_ids,
             ..
         } => {
-            assert_eq!(families, std::collections::BTreeSet::from(["openai".to_string()]));
+            assert_eq!(
+                families,
+                std::collections::BTreeSet::from(["openai".to_string()])
+            );
             assert_eq!(
                 invocation_ids,
                 std::collections::BTreeSet::from(["sent-call".to_string()])

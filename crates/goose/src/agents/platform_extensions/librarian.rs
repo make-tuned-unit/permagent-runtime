@@ -1098,8 +1098,8 @@ impl BatchOps for BrainBatchOps<'_> {
             self.backend_preference,
             None,
         )
-            .await
-            .map(|r| !r.cached)
+        .await
+        .map(|r| !r.cached)
     }
 
     fn on_page_started(&self, page_len: usize) {
@@ -1936,6 +1936,7 @@ async fn call_ollama_streaming_pooled_describe(
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn call_ollama_streaming_pooled_with_native_controls(
     system: &str,
     prompt: &str,
@@ -2098,6 +2099,7 @@ async fn call_ollama_streaming_pooled_with_native_controls(
 /// Automatic mode tries Apple's on-device model, then the Ollama pool; an
 /// explicit schedule model or trusted batch placement goes straight to Ollama.
 /// The dedicated endpoint remains first and keeps its local-default fallback.
+#[allow(clippy::too_many_arguments)]
 async fn call_local_backends(
     system: &str,
     prompt: &str,
@@ -3693,8 +3695,7 @@ mod tests {
         let selected = scheduled_model_from_json(r#"{"model":" gemma4:e4b-it-qat "}"#);
         assert_eq!(selected.as_deref(), Some("gemma4:e4b-it-qat"));
 
-        let explicit =
-            local_backend_preference("gemma4:e4b-it-qat", selected.as_deref(), false);
+        let explicit = local_backend_preference("gemma4:e4b-it-qat", selected.as_deref(), false);
         assert_eq!(explicit, LocalBackendPreference::PreferOllama);
         assert!(!should_try_apple_first(explicit));
 

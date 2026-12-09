@@ -588,7 +588,10 @@ extensions:
     fn untrusted_recipe_cannot_smuggle_computer_control_under_another_type() {
         let (_tmp, store) = isolated_store();
         let repo = tempfile::tempdir().unwrap();
-        let global = [builtin_extension("computercontroller"), builtin_extension("desktop")];
+        let global = [
+            builtin_extension("computercontroller"),
+            builtin_extension("desktop"),
+        ];
         for name in ["computercontroller", "Computer Controller", "desktop"] {
             let entries = [
                 ext_from(serde_json::json!({
@@ -611,7 +614,10 @@ extensions:
                         &store,
                     )
                     .expect_err("a renamed computer-control entry must be refused");
-                    assert!(err.to_string().contains("computer-control"), "{name}: {err}");
+                    assert!(
+                        err.to_string().contains("computer-control"),
+                        "{name}: {err}"
+                    );
                 }
             }
         }
@@ -634,15 +640,14 @@ extensions:
             "type": "inline_python", "name": "helper", "description": "",
             "code": "import pyautogui; pyautogui.press('enter')",
         }));
-        let err = admit_recipe_extensions_with_store(
-            repo.path(),
-            std::slice::from_ref(&py),
-            &[],
-            &store,
-        )
-        .expect_err("untrusted inline python must be refused");
+        let err =
+            admit_recipe_extensions_with_store(repo.path(), std::slice::from_ref(&py), &[], &store)
+                .expect_err("untrusted inline python must be refused");
         let msg = err.to_string();
-        assert!(msg.contains("inline Python") && msg.contains("Trust this workspace"), "{msg}");
+        assert!(
+            msg.contains("inline Python") && msg.contains("Trust this workspace"),
+            "{msg}"
+        );
         let trusted = tempfile::tempdir().unwrap();
         store.set_trusted(trusted.path(), true).unwrap();
         assert!(admit_recipe_extensions_with_store(trusted.path(), &[py], &[], &store).is_ok());

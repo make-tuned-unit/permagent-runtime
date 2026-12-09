@@ -154,13 +154,19 @@ pub(crate) fn decline_key(command: &str) -> String {
     let git_status = command == "git status" || command.starts_with("git status ");
     let cargo_test = command == "cargo test" || command.starts_with("cargo test ");
     let mut options = true;
-    command.split_whitespace().filter(|token| {
-        if matches!(*token, "--" | "&&" | "||" | "|" | ";") {
-            options = false;
-        }
-        !(options && ((cargo_test && matches!(*token, "--verbose" | "--quiet" | "-v" | "-q"))
-            || (git_status && matches!(*token, "-s" | "--short" | "--porcelain" | "--porcelain=v1"))))
-    }).collect::<Vec<_>>().join(" ")
+    command
+        .split_whitespace()
+        .filter(|token| {
+            if matches!(*token, "--" | "&&" | "||" | "|" | ";") {
+                options = false;
+            }
+            !(options
+                && ((cargo_test && matches!(*token, "--verbose" | "--quiet" | "-v" | "-q"))
+                    || (git_status
+                        && matches!(*token, "-s" | "--short" | "--porcelain" | "--porcelain=v1"))))
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Conservative v1 normalization: whitespace-collapse + volatile-token strip.

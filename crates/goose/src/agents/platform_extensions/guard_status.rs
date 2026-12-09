@@ -2,7 +2,10 @@
 use crate::agents::mcp_client::{Error, McpClientTrait};
 use crate::agents::tool_execution::ToolCallContext;
 use async_trait::async_trait;
-use rmcp::model::{CallToolResult, Content, Implementation, InitializeResult, JsonObject, ListToolsResult, ServerCapabilities, Tool, ToolAnnotations};
+use rmcp::model::{
+    CallToolResult, Content, Implementation, InitializeResult, JsonObject, ListToolsResult,
+    ServerCapabilities, Tool, ToolAnnotations,
+};
 use std::sync::{Arc, OnceLock};
 use tokio_util::sync::CancellationToken;
 
@@ -27,6 +30,12 @@ pub struct GuardStatusClient {
     service: Option<Arc<dyn GuardStatusService>>,
     use_global: bool,
 }
+impl Default for GuardStatusClient {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl GuardStatusClient {
     pub fn new() -> Self {
         let mut client = Self::with_service(None);
@@ -65,19 +74,34 @@ impl GuardStatusClient {
             ),
         ]
     }
-    async fn dispatch(&self, name: &str, arguments: Option<JsonObject>) -> Result<serde_json::Value, String> {
+    async fn dispatch(
+        &self,
+        name: &str,
+        arguments: Option<JsonObject>,
+    ) -> Result<serde_json::Value, String> {
         if !matches!(name, "guard_status" | "guard_check_dependencies") {
             return Err("Unknown Guard read tool; no scan action is available".into());
         }
         if arguments.as_ref().is_some_and(|args| !args.is_empty()) {
-            return Err("Guard read tools accept no arguments; target comes from daemon configuration".into());
+            return Err(
+                "Guard read tools accept no arguments; target comes from daemon configuration"
+                    .into(),
+            );
         }
         // Resolve at call time: clients created before daemon registration
         // must not retain a permanently unavailable snapshot. Injected tests
         // never consult the process-global service.
-        let service = self.service.clone().or_else(|| {
-            if self.use_global { SERVICE.get().cloned() } else { None }
-        }).ok_or("Guard daemon service unavailable in this process")?;
+        let service = self
+            .service
+            .clone()
+            .or_else(|| {
+                if self.use_global {
+                    SERVICE.get().cloned()
+                } else {
+                    None
+                }
+            })
+            .ok_or("Guard daemon service unavailable in this process")?;
         match name {
             "guard_status" => service.status().await,
             _ => service.probe().await,
@@ -86,15 +110,28 @@ impl GuardStatusClient {
 }
 #[async_trait]
 impl McpClientTrait for GuardStatusClient {
-    fn get_info(&self) -> Option<&InitializeResult> { Some(&self.info) }
-    async fn list_tools(&self, _session_id: &str, _next_cursor: Option<String>, _cancel_token: CancellationToken) -> Result<ListToolsResult, Error> {
+    fn get_info(&self) -> Option<&InitializeResult> {
+        Some(&self.info)
+    }
+    async fn list_tools(
+        &self,
+        _session_id: &str,
+        _next_cursor: Option<String>,
+        _cancel_token: CancellationToken,
+    ) -> Result<ListToolsResult, Error> {
         Ok(ListToolsResult {
             tools: Self::get_tools(),
             next_cursor: None,
             meta: None,
         })
     }
-    async fn call_tool(&self, _ctx: &ToolCallContext, name: &str, arguments: Option<JsonObject>, cancel_token: CancellationToken) -> Result<CallToolResult, Error> {
+    async fn call_tool(
+        &self,
+        _ctx: &ToolCallContext,
+        name: &str,
+        arguments: Option<JsonObject>,
+        cancel_token: CancellationToken,
+    ) -> Result<CallToolResult, Error> {
         let result = tokio::select! {
             _ = cancel_token.cancelled() => Err("Guard dependency request cancelled".to_string()),
             result = self.dispatch(name, arguments) => result,
@@ -114,24 +151,36 @@ impl McpClientTrait for GuardStatusClient {
 
 /// Plain status plus a reason class; never the host, user or raw error text.
 pub fn redact_for_voice(value: &serde_json::Value) -> serde_json::Value {
-    let pre = value.get("dependency_preflight").or_else(|| value.get("preflight"));
+    let pre = value
+        .get("dependency_preflight")
+        .or_else(|| value.get("preflight"));
     let (checked, ready, error) = match pre {
         Some(p) if !p.is_null() => (
             p.get("checked_at").cloned(),
             p.get("dependencies_ready").and_then(|v| v.as_bool()),
-            p.get("error").and_then(|v| v.as_str()).map(str::to_ascii_lowercase),
+            p.get("error")
+                .and_then(|v| v.as_str())
+                .map(str::to_ascii_lowercase),
         ),
         _ => (None, None, None),
     };
     let reason = match (ready, error.as_deref()) {
         (Some(true), _) => "ready",
         (None, _) => "not_checked",
-        (Some(false), Some(e)) if e.contains("ssh") || e.contains("connect") || e.contains("host") => "remote_unreachable",
+        (Some(false), Some(e))
+            if e.contains("ssh") || e.contains("connect") || e.contains("host") =>
+        {
+            "remote_unreachable"
+        }
         (Some(false), Some(e)) if e.contains("docker") => "docker_unavailable",
         (Some(false), Some(e)) if e.contains("scanner") || e.contains("strix") => "scanner_missing",
         (Some(false), _) => "dependency_check_failed",
     };
-    let enabled = value.get("service").unwrap_or(value).get("enabled").cloned();
+    let enabled = value
+        .get("service")
+        .unwrap_or(value)
+        .get("enabled")
+        .cloned();
     serde_json::json!({
         "service_enabled": enabled,
         "dependencies_ready": ready,
@@ -150,12 +199,19 @@ mod tests {
         let out = super::redact_for_voice(&v).to_string();
         assert!(!out.contains("10.0.0.7") && !out.contains("root") && !out.contains("refused"));
         assert!(out.contains("remote_unreachable"));
-        assert!(super::redact_for_voice(&serde_json::json!({"dependency_preflight":null})).to_string().contains("not_checked"));
+        assert!(
+            super::redact_for_voice(&serde_json::json!({"dependency_preflight":null}))
+                .to_string()
+                .contains("not_checked")
+        );
     }
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
     #[derive(Default)]
-    struct Fake { reads: AtomicUsize, probes: AtomicUsize }
+    struct Fake {
+        reads: AtomicUsize,
+        probes: AtomicUsize,
+    }
     #[async_trait]
     impl GuardStatusService for Fake {
         async fn status(&self) -> Result<serde_json::Value, String> {
@@ -164,7 +220,9 @@ mod tests {
         }
         async fn probe(&self) -> Result<serde_json::Value, String> {
             self.probes.fetch_add(1, Ordering::SeqCst);
-            Ok(serde_json::json!({"checked_at":"2026-11-13T02:00:00Z","target":"configured-remote","dependencies_ready":true,"scan_started":false}))
+            Ok(
+                serde_json::json!({"checked_at":"2026-11-13T02:00:00Z","target":"configured-remote","dependencies_ready":true,"scan_started":false}),
+            )
         }
     }
     #[tokio::test]
@@ -175,18 +233,39 @@ mod tests {
         client.dispatch("guard_status", None).await.unwrap();
         assert_eq!(service.reads.load(Ordering::SeqCst), 1);
         assert_eq!(service.probes.load(Ordering::SeqCst), 0);
-        let result = client.dispatch("guard_check_dependencies", None).await.unwrap();
+        let result = client
+            .dispatch("guard_check_dependencies", None)
+            .await
+            .unwrap();
         assert_eq!(result["target"], "configured-remote");
         assert_eq!(result["scan_started"], false);
         assert_eq!(service.probes.load(Ordering::SeqCst), 1);
         assert!(client.dispatch("guard_request_rescan", None).await.is_err());
-        assert!(client.dispatch("guard_check_dependencies", Some(serde_json::json!({"target":"other"}).as_object().unwrap().clone())).await.is_err());
+        assert!(client
+            .dispatch(
+                "guard_check_dependencies",
+                Some(
+                    serde_json::json!({"target":"other"})
+                        .as_object()
+                        .unwrap()
+                        .clone()
+                )
+            )
+            .await
+            .is_err());
         assert_eq!(service.probes.load(Ordering::SeqCst), 1);
     }
     #[tokio::test]
     async fn guard_read_bridge_without_daemon_refuses() {
         let client = GuardStatusClient::with_service(None);
-        assert!(client.dispatch("guard_status", None).await.unwrap_err().contains("unavailable"));
-        assert!(client.dispatch("guard_check_dependencies", None).await.is_err());
+        assert!(client
+            .dispatch("guard_status", None)
+            .await
+            .unwrap_err()
+            .contains("unavailable"));
+        assert!(client
+            .dispatch("guard_check_dependencies", None)
+            .await
+            .is_err());
     }
 }

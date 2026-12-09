@@ -2868,12 +2868,11 @@ fn attribute_names(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     for prefix in ["self.", "this.", "cls."] {
         let mut rest = text;
-        while let Some(at) = rest.find(prefix) {
-            let boundary = rest[..at]
+        while let Some((before, after)) = rest.split_once(prefix) {
+            let boundary = before
                 .chars()
                 .next_back()
                 .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'));
-            let after = &rest[at + prefix.len()..];
             let name: String = after
                 .chars()
                 .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
@@ -3331,8 +3330,8 @@ fn cited_path(token: &str) -> Option<CitedPath> {
     if token.is_empty() || token.contains("://") {
         return None;
     }
-    let (path, rest) = match token.find([':', '#']) {
-        Some(at) => (&token[..at], Some(&token[at + 1..])),
+    let (path, rest) = match token.split_once([':', '#']) {
+        Some((p, r)) => (p, Some(r)),
         None => (token, None),
     };
     let path = path
@@ -3407,16 +3406,14 @@ fn cited_symbols(text: &str) -> Vec<String> {
     // Backticked spans first: the reviewer marked them as names.
     let mut rest = text;
     let mut plain = String::new();
-    while let Some(open) = rest.find('`') {
-        plain.push_str(&rest[..open]);
-        let after = &rest[open + 1..];
-        match after.find('`') {
-            Some(close) => {
-                let span = &after[..close];
+    while let Some((before, after)) = rest.split_once('`') {
+        plain.push_str(before);
+        match after.split_once('`') {
+            Some((span, remaining)) => {
                 if !span.contains(char::is_whitespace) {
                     push(span, true);
                 }
-                rest = &after[close + 1..];
+                rest = remaining;
             }
             None => {
                 rest = after;
@@ -3733,11 +3730,14 @@ pub fn diff_changed_names(diff: &str) -> Vec<String> {
         if line.starts_with("+++") || line.starts_with("---") {
             continue;
         }
-        let (changed, body) = match line.chars().next() {
-            Some('+') | Some('-') => (true, &line[1..]),
-            Some(' ') => (false, &line[1..]),
-            _ => continue,
-        };
+        let (changed, body) =
+            if let Some(body) = line.strip_prefix('+').or_else(|| line.strip_prefix('-')) {
+                (true, body)
+            } else if let Some(body) = line.strip_prefix(' ') {
+                (false, body)
+            } else {
+                continue;
+            };
         if let Some(defined) = definition_name(body) {
             current = Some(defined.clone());
             if changed {
@@ -3796,16 +3796,12 @@ pub fn alias_target(text: &str, symbol: &str) -> Option<String> {
 /// Whether `line` calls `name` (`name(` or `.name(` at a word boundary).
 fn calls_name(line: &str, name: &str) -> bool {
     let mut rest = line;
-    while let Some(at) = rest.find(name) {
-        let before_ok = rest[..at]
-            .chars()
-            .next_back()
-            .is_none_or(|c| !is_ident_char(c));
-        let after = &rest[at + name.len()..];
+    while let Some((before, after)) = rest.split_once(name) {
+        let before_ok = before.chars().next_back().is_none_or(|c| !is_ident_char(c));
         if before_ok && after.trim_start().starts_with('(') {
             return true;
         }
-        rest = &rest[at + name.len()..];
+        rest = after;
     }
     false
 }
@@ -4194,10 +4190,10 @@ pub fn diff_new_side_ranges(diff: &str) -> std::collections::HashMap<String, Vec
         let (Some(file), Some(rest)) = (file.as_ref(), line.strip_prefix("@@ ")) else {
             continue;
         };
-        let Some(new) = rest.split_whitespace().find(|t| t.starts_with('+')) else {
+        let Some(new) = rest.split_whitespace().find_map(|t| t.strip_prefix('+')) else {
             continue;
         };
-        let mut parts = new[1..].split(',');
+        let mut parts = new.split(',');
         let start: usize = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
         let count: usize = parts.next().and_then(|s| s.parse().ok()).unwrap_or(1);
         out.entry(file.clone())

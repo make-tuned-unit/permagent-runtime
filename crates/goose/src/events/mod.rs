@@ -16,8 +16,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{LazyLock, Mutex};
-use tokio::sync::{broadcast, oneshot};
 use std::time::Duration;
+use tokio::sync::{broadcast, oneshot};
 use uuid::Uuid;
 
 /// Self-knowledge descriptor for the World View surface — the live 3D
@@ -132,13 +132,19 @@ pub fn register_app_navigation_ack(event_id: &str) -> Option<AppNavigationAckWai
         return None;
     }
     pending.insert(event_id.to_string(), sender);
-    Some(AppNavigationAckWaiter { event_id: event_id.to_string(), receiver })
+    Some(AppNavigationAckWaiter {
+        event_id: event_id.to_string(),
+        receiver,
+    })
 }
 
 /// Accept only the first acknowledgement for a currently pending event id.
 /// Unknown, stale, duplicated or fabricated ids are ignored.
 pub fn acknowledge_app_navigation(event_id: &str, accepted: bool) -> bool {
-    let sender = APP_NAVIGATION_ACKS.lock().ok().and_then(|mut pending| pending.remove(event_id));
+    let sender = APP_NAVIGATION_ACKS
+        .lock()
+        .ok()
+        .and_then(|mut pending| pending.remove(event_id));
     sender.is_some_and(|sender| sender.send(accepted).is_ok())
 }
 

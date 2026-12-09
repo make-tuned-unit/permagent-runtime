@@ -707,7 +707,10 @@ mod tests {
         assert!(line.contains("42 of 180"), "{line}");
         assert!(line.contains("too short"), "{line}");
         assert!(line.contains("[series_id: s1]"), "{line}");
-        assert!(line.contains(r#"[series_name: "langchain — npm downloads"]"#), "{line}");
+        assert!(
+            line.contains(r#"[series_name: "langchain — npm downloads"]"#),
+            "{line}"
+        );
     }
 
     #[test]

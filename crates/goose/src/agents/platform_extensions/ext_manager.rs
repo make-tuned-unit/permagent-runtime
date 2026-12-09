@@ -1357,7 +1357,11 @@ mod tests {
                 .expect_err("owner-only enable must be refused");
             let key = crate::config::name_to_key(name);
             if key == "media" {
-                assert!(error.message.contains("Settings → Tools"), "{}", error.message);
+                assert!(
+                    error.message.contains("Settings → Tools"),
+                    "{}",
+                    error.message
+                );
             } else {
                 // No switch exists for these yet: the copy names the config step.
                 assert!(!error.message.contains("Settings"), "{}", error.message);
@@ -1507,7 +1511,11 @@ mod tests {
         // A clipped id (any length from 6) resolves to the full id once shown.
         for clipped in ["3f9a1c", "3f9a1c07", "3f9a1c07b2d8", "3f9a1c07…"] {
             let n = normalise_memory_ref(clipped);
-            assert_eq!(resolve_memory_prefix(&n).as_deref(), Some(hit.id.as_str()), "{clipped}");
+            assert_eq!(
+                resolve_memory_prefix(&n).as_deref(),
+                Some(hit.id.as_str()),
+                "{clipped}"
+            );
         }
         // Too short to be safe, or not a prefix of anything shown: no guess.
         assert_eq!(resolve_memory_prefix("3f9a1"), None);

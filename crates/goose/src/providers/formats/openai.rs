@@ -906,20 +906,20 @@ fn extract_usage_with_output_tokens(
     chunk
         .usage
         .as_ref()
-        .and_then(|u| {
+        .map(|u| {
             let model = chunk
                 .model
                 .as_deref()
                 .filter(|model| !model.trim().is_empty())
                 .or(served_model_observed)
                 .unwrap_or("unknown");
-            Some(ProviderUsage {
+            ProviderUsage {
                 usage: get_usage(u),
                 model: model.to_string(),
                 served_model_observed: served_model_observed.map(str::to_string),
                 invocation_id: None,
                 incomplete_reason: None,
-            })
+            }
         })
         .filter(|u| u.usage.output_tokens.is_some())
 }
@@ -1497,8 +1497,10 @@ pub fn create_request_split(
 mod tests {
     #[test]
     fn no_arg_tool_call_is_sent_as_empty_object_string_20261126() {
-        let m = Message::assistant()
-            .with_tool_request("t1", Ok(rmcp::model::CallToolRequestParams::new("card_due_list")));
+        let m = Message::assistant().with_tool_request(
+            "t1",
+            Ok(rmcp::model::CallToolRequestParams::new("card_due_list")),
+        );
         let spec = format_messages(&[m], &ImageFormat::OpenAi);
         assert_eq!(spec[0]["tool_calls"][0]["function"]["arguments"], "{}");
     }
@@ -2642,7 +2644,10 @@ data: [DONE]
             .join("\n")
             + "\ndata: [DONE]\n";
         let result = run_streaming_test(&lines).await?;
-        assert_eq!(result.usage.unwrap().incomplete_reason.as_deref(), Some("length"));
+        assert_eq!(
+            result.usage.unwrap().incomplete_reason.as_deref(),
+            Some("length")
+        );
         assert_eq!(result.tool_calls, vec!["check"]);
         Ok(())
     }

@@ -24,13 +24,13 @@
 
 use std::collections::BTreeSet;
 
+use crate::cost_router::hold_done::{infer_expects_change, text_has_change_keyword};
 use crate::cost_router::inventory::{
     CandidateSource, InventorySnapshot, ModelCandidate, PriceStatus,
 };
-use crate::providers::base::{AdapterLocality, BillingClass};
-use crate::cost_router::hold_done::{infer_expects_change, text_has_change_keyword};
 use crate::cost_router::planner_complexity::PlanningComplexity;
 use crate::goal_state::{self, ProposedGoal};
+use crate::providers::base::{AdapterLocality, BillingClass};
 
 const PLANNER_MODEL_ROSTER_MAX_ROWS: usize = 16;
 const PLANNER_MODEL_ROSTER_MAX_BYTES: usize = 2_800;
@@ -89,7 +89,9 @@ pub(crate) fn planner_model_roster_context(
         .map(|candidate| planner_candidate_fact(candidate, &pin_labels))
         .collect::<Vec<_>>();
     all.sort_by(|a, b| {
-        a["provider"].as_str().cmp(&b["provider"].as_str())
+        a["provider"]
+            .as_str()
+            .cmp(&b["provider"].as_str())
             .then(a["model"].as_str().cmp(&b["model"].as_str()))
             .then(a["candidate_id"].as_str().cmp(&b["candidate_id"].as_str()))
     });
@@ -119,7 +121,9 @@ pub(crate) fn planner_model_roster_context(
                 })
                 .unwrap_or((2, 0))
         };
-        priority(a).cmp(&priority(b)).then_with(|| label(a).cmp(&label(b)))
+        priority(a)
+            .cmp(&priority(b))
+            .then_with(|| label(a).cmp(&label(b)))
     });
 
     let mut rows = Vec::new();
@@ -139,11 +143,9 @@ pub(crate) fn planner_model_roster_context(
     // A configured pin can be absent from inventory because no adapter is
     // registered. Preserve that fact as an explicit, non-routable unknown.
     for route in priority_routes {
-        if snapshot
-            .candidates()
-            .iter()
-            .any(|candidate| candidate.provider_id == route.provider && candidate.requested_model == route.model)
-        {
+        if snapshot.candidates().iter().any(|candidate| {
+            candidate.provider_id == route.provider && candidate.requested_model == route.model
+        }) {
             continue;
         }
         let row = serde_json::json!({
@@ -155,7 +157,7 @@ pub(crate) fn planner_model_roster_context(
         });
         let encoded = serde_json::to_string(&row).unwrap_or_else(|_| "{}".to_string());
         if rows.len() < PLANNER_MODEL_ROSTER_MAX_ROWS
-            && used_bytes + encoded.len() + 1 <= PLANNER_MODEL_ROSTER_MAX_BYTES
+            && used_bytes + encoded.len() < PLANNER_MODEL_ROSTER_MAX_BYTES
         {
             used_bytes += encoded.len() + 1;
             rows.push(encoded);
@@ -195,7 +197,7 @@ fn planner_candidate_fact(
     let reference_price = (candidate.price_status == PriceStatus::Priced)
         .then(|| {
             let price = candidate.price.as_ref()?;
-            Some((price.input? + price.output?) as f64)
+            Some(price.input? + price.output?)
         })
         .flatten();
     let evidence = candidate.role_evidence.as_ref().map(|evidence| {
@@ -238,7 +240,10 @@ fn planner_candidate_prompt_fact(
     pin_labels: &std::collections::BTreeMap<(String, String), Vec<String>>,
 ) -> serde_json::Value {
     let pins = pin_labels
-        .get(&(candidate.provider_id.clone(), candidate.requested_model.clone()))
+        .get(&(
+            candidate.provider_id.clone(),
+            candidate.requested_model.clone(),
+        ))
         .cloned()
         .unwrap_or_default();
     let evidence = candidate.role_evidence.as_ref();
@@ -248,7 +253,7 @@ fn planner_candidate_prompt_fact(
     let reference_price = (candidate.price_status == PriceStatus::Priced)
         .then(|| {
             let price = candidate.price.as_ref()?;
-            Some((price.input? + price.output?) as f64)
+            Some(price.input? + price.output?)
         })
         .flatten();
     serde_json::json!({
@@ -902,7 +907,9 @@ pub(crate) fn task_line(request: &str) -> String {
     }
     let cut: String = line.chars().take(SYNTHESIZED_TITLE_MAX_CHARS - 1).collect();
     let cut = match cut.rfind(char::is_whitespace) {
-        Some(at) if at > SYNTHESIZED_TITLE_MAX_CHARS / 2 => cut[..at].trim_end().to_string(),
+        Some(at) if at > SYNTHESIZED_TITLE_MAX_CHARS / 2 => {
+            cut.get(..at).unwrap_or(&cut).trim_end().to_string()
+        }
         _ => cut,
     };
     format!("{cut}…")
@@ -1199,7 +1206,7 @@ fn merge_same_area(goals: Vec<ProposedGoal>, report: &mut PlanGuardReport) -> Ve
     let mut group_of = vec![0usize; n];
     let mut groups: Vec<Vec<usize>> = Vec::new();
     let mut root_group: Vec<Option<usize>> = vec![None; n];
-    for i in 0..n {
+    for (i, group_slot) in group_of.iter_mut().enumerate() {
         let r = root(&mut parent, i);
         let g = match root_group[r] {
             Some(g) => g,
@@ -1210,7 +1217,7 @@ fn merge_same_area(goals: Vec<ProposedGoal>, report: &mut PlanGuardReport) -> Ve
             }
         };
         groups[g].push(i);
-        group_of[i] = g;
+        *group_slot = g;
     }
     if groups.len() == n {
         return goals;
@@ -2026,7 +2033,9 @@ mod tests {
 
     #[test]
     fn planner_roster_is_bounded_hashed_and_prioritizes_selected_routes() {
-        use crate::cost_router::inventory::{AdapterInput, InventoryInputs, PinInput, build_snapshot};
+        use crate::cost_router::inventory::{
+            build_snapshot, AdapterInput, InventoryInputs, PinInput,
+        };
         use crate::providers::base::{
             AdapterAuth, AdapterContract, AdapterLocality, BillingClass, ProviderType,
         };
@@ -2092,13 +2101,21 @@ mod tests {
                 model: "model-z".to_string(),
             }],
         );
-        assert_eq!(roster.total_candidates, 2, "unconfigured reference models are not presented as user-configured routes");
-        assert!(roster.prompt_block.find("vendor_z").unwrap() < roster.prompt_block.find("vendor_a").unwrap());
+        assert_eq!(
+            roster.total_candidates, 2,
+            "unconfigured reference models are not presented as user-configured routes"
+        );
+        assert!(
+            roster.prompt_block.find("vendor_z").unwrap()
+                < roster.prompt_block.find("vendor_a").unwrap()
+        );
         assert!(roster.prompt_block.contains("roster_complete=true"));
         assert_eq!(roster.omitted_candidates, 0);
         assert!(roster.prompt_block.contains("\"availability\":\"unknown\""));
         assert!(roster.prompt_block.contains("\"derived_pool\":true"));
-        assert!(roster.prompt_block.contains("\"price_io_proxy_usd_per_mtok\":null"));
+        assert!(roster
+            .prompt_block
+            .contains("\"price_io_proxy_usd_per_mtok\":null"));
         assert!(roster.prompt_block.contains("\"pins\":[\"edit\"]"));
         assert!(!roster.prompt_block.contains("private.invalid"));
         assert!(roster.prompt_block.len() < 3_200);
@@ -2147,12 +2164,14 @@ mod tests {
                 roster_version: "alias-roster".to_string(),
                 ..Default::default()
             },
-            &|_, _| Some(crate::providers::canonical::Pricing {
-                input: Some(1.0),
-                output: Some(2.0),
-                cache_read: None,
-                cache_write: None,
-            }),
+            &|_, _| {
+                Some(crate::providers::canonical::Pricing {
+                    input: Some(1.0),
+                    output: Some(2.0),
+                    cache_read: None,
+                    cache_write: None,
+                })
+            },
         );
         let alias_roster = planner_model_roster_context(&alias_snapshot, &[]);
         assert_eq!(alias_roster.total_candidates, 2);
@@ -2197,6 +2216,9 @@ mod tests {
                 model: "model-39".to_string(),
             }],
         );
-        assert!(selected.prompt_block.contains("vendor_many/model-39"), "selected route remains visible even when the full roster is truncated");
+        assert!(
+            selected.prompt_block.contains("vendor_many/model-39"),
+            "selected route remains visible even when the full roster is truncated"
+        );
     }
 }

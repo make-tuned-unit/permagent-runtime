@@ -710,16 +710,38 @@ mod tests {
     #[tokio::test]
     async fn people_profile_search_matches_ascii_case_even_with_sensitive_like() {
         let pool = fresh_pool().await;
-        sqlx::query("PRAGMA case_sensitive_like = ON").execute(&pool).await.unwrap();
-        let person = upsert_person(&pool, "person:permagent-qa-fixture-20261113", "Permagent Qa Fixture 20261113", &PersonAttrs::default()).await.unwrap();
-        let found = list_people(&pool, &PeopleFilter {
-            query: Some("Permagent QA Fixture 20261113".into()), ..Default::default()
-        }).await.unwrap();
+        sqlx::query("PRAGMA case_sensitive_like = ON")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let person = upsert_person(
+            &pool,
+            "person:permagent-qa-fixture-20261113",
+            "Permagent Qa Fixture 20261113",
+            &PersonAttrs::default(),
+        )
+        .await
+        .unwrap();
+        let found = list_people(
+            &pool,
+            &PeopleFilter {
+                query: Some("Permagent QA Fixture 20261113".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].entity_uuid, person.entity_uuid);
-        let absent = list_people(&pool, &PeopleFilter {
-            query: Some("different person".into()), ..Default::default()
-        }).await.unwrap();
+        let absent = list_people(
+            &pool,
+            &PeopleFilter {
+                query: Some("different person".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
         assert!(absent.is_empty());
     }
 

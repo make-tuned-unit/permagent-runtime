@@ -115,10 +115,7 @@ fn health_outcome(result: &Result<council::Convened, String>) -> HealthOutcome {
                 }
             }
             _ => HealthOutcome::Failed {
-                class: c
-                    .error
-                    .as_deref()
-                    .map_or(ErrorClass::Other, classify_error),
+                class: c.error.as_deref().map_or(ErrorClass::Other, classify_error),
             },
         },
         // The owner's own choice (answering the approval card with cancel) makes
@@ -144,8 +141,7 @@ fn health_outcome(result: &Result<council::Convened, String>) -> HealthOutcome {
 
 /// The two refusals that follow the owner cancelling the week's Council card.
 fn owner_cancelled(error: &str) -> bool {
-    error.contains("already admitted or cancelled")
-        || error.contains("authorization was cancelled")
+    error.contains("already admitted or cancelled") || error.contains("authorization was cancelled")
 }
 
 /// The last blocked outcome this process logged. The sweep retries hourly for
@@ -239,8 +235,9 @@ mod tests {
                 class: ErrorClass::OverBudget
             }
         );
-        let other: Result<council::Convened, String> =
-            Err(format!("{CODE_REFUSED}: a council session is already running"));
+        let other: Result<council::Convened, String> = Err(format!(
+            "{CODE_REFUSED}: a council session is already running"
+        ));
         assert_eq!(
             health_outcome(&other),
             HealthOutcome::Failed {
@@ -262,15 +259,19 @@ mod tests {
 
     #[test]
     fn a_card_waiting_on_the_owner_and_a_failed_session_are_not_a_success() {
-        let waiting: Result<council::Convened, String> =
-            Err(format!("{CODE_APPROVAL_REQUIRED}: approve the bounded convene"));
+        let waiting: Result<council::Convened, String> = Err(format!(
+            "{CODE_APPROVAL_REQUIRED}: approve the bounded convene"
+        ));
         assert_eq!(
             health_outcome(&waiting),
             HealthOutcome::Failed {
                 class: ErrorClass::AwaitingApproval
             }
         );
-        let failed = Ok(convened(store::SessionStatus::Failed, Some("all seats errored")));
+        let failed = Ok(convened(
+            store::SessionStatus::Failed,
+            Some("all seats errored"),
+        ));
         assert!(matches!(
             health_outcome(&failed),
             HealthOutcome::Failed { .. }

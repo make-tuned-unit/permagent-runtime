@@ -9,11 +9,13 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum PolicySource {
     ExplicitPin,
     DeterministicControl,
     ShadowProposal,
     PromotedLearnedPolicy,
+    #[default]
     Unknown,
 }
 
@@ -21,18 +23,14 @@ pub enum PolicySource {
 /// proposal cannot be the source of an action that was actually applied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum AppliedPolicySource {
     ExplicitPin,
     DeterministicControl,
     PromotedLearnedPolicy,
     #[serde(alias = "shadow_proposal")]
+    #[default]
     Unknown,
-}
-
-impl Default for AppliedPolicySource {
-    fn default() -> Self {
-        Self::Unknown
-    }
 }
 
 impl From<AppliedPolicySource> for PolicySource {
@@ -43,12 +41,6 @@ impl From<AppliedPolicySource> for PolicySource {
             AppliedPolicySource::PromotedLearnedPolicy => Self::PromotedLearnedPolicy,
             AppliedPolicySource::Unknown => Self::Unknown,
         }
-    }
-}
-
-impl Default for PolicySource {
-    fn default() -> Self {
-        Self::Unknown
     }
 }
 

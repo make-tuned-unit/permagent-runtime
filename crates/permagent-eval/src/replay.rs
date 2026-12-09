@@ -32,12 +32,12 @@ use crate::acceptance::{
     history_is_sandbox_own, history_reads, AcceptanceOutcome, AcceptanceVerdict, FactStatus,
     HistoryReadMode, Observed, OwnHistory, ResolvedEvidence, TimedCommand, ALL_FILTERS,
 };
+#[cfg(test)]
+use crate::landing::acceptance_landing_decision;
 use crate::landing::{
     acceptance_landing_decision_with_policy, LandingCandidate, LandingDecision, LandingPolicy,
     LandingTier,
 };
-#[cfg(test)]
-use crate::landing::acceptance_landing_decision;
 use crate::rejudge::RunDirRef;
 use crate::swebench::JudgeVerdict;
 
@@ -2122,7 +2122,10 @@ mod tests {
     fn unattended_best_effort_is_opt_in_and_does_not_override_filters() {
         let mut unverified = ev(Some(true), Some(true));
         unverified.reproducer_passes = None;
-        let unverified_task = task("unverified", vec![cand("candidate", Some(true), unverified)]);
+        let unverified_task = task(
+            "unverified",
+            vec![cand("candidate", Some(true), unverified)],
+        );
 
         let interactive = PolicyOpts::default();
         assert!(!interactive.unattended_best_effort);
@@ -2150,10 +2153,7 @@ mod tests {
 
         let mut low_scored = reviewed(ev(Some(true), Some(true)), ReviewOutcome::RequestChanges);
         low_scored.reproducer_passes = None;
-        let low_scored_task = task(
-            "low-score",
-            vec![cand("low-score", Some(true), low_scored)],
-        );
+        let low_scored_task = task("low-score", vec![cand("low-score", Some(true), low_scored)]);
         let held = replay_task(
             &low_scored_task,
             Policy::FiltersPlusReviewScore,
@@ -2187,11 +2187,7 @@ mod tests {
         let mut failed = ev(Some(true), Some(true));
         failed.reproducer_passes = Some(false);
         let failed_task = task("failed", vec![cand("fail", Some(true), failed)]);
-        let failed = replay_task(
-            &failed_task,
-            Policy::FiltersPlusReviewScore,
-            &unattended,
-        );
+        let failed = replay_task(&failed_task, Policy::FiltersPlusReviewScore, &unattended);
         assert!(failed.landed.is_none() && failed.lost);
 
         let mut unreviewed_penalised = ev(Some(true), Some(true));

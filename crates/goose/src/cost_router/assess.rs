@@ -130,11 +130,22 @@ pub fn select_balanced_seat(
         .collect();
 
     band.sort_by(|a, b| {
-        let spend_a = balance.recent_spend_usd.get(a.provider).copied().unwrap_or(0.0);
-        let spend_b = balance.recent_spend_usd.get(b.provider).copied().unwrap_or(0.0);
+        let spend_a = balance
+            .recent_spend_usd
+            .get(a.provider)
+            .copied()
+            .unwrap_or(0.0);
+        let spend_b = balance
+            .recent_spend_usd
+            .get(b.provider)
+            .copied()
+            .unwrap_or(0.0);
         spend_a
             .total_cmp(&spend_b)
-            .then_with(|| a.blended_cost_per_mtok().total_cmp(&b.blended_cost_per_mtok()))
+            .then_with(|| {
+                a.blended_cost_per_mtok()
+                    .total_cmp(&b.blended_cost_per_mtok())
+            })
             .then_with(|| {
                 let score_a = match role {
                     WorkflowRole::Orchestrate | WorkflowRole::Review => a.orchestration_strength,
@@ -265,8 +276,21 @@ fn extract_explicit_paths(text: &str) -> Vec<String> {
                     CONTENT_WEB_EXTENSIONS.contains(&ext.as_str())
                         || matches!(
                             ext.as_str(),
-                            "rs" | "ts" | "tsx" | "js" | "jsx" | "py" | "go" | "rb" | "java"
-                                | "kt" | "swift" | "sql" | "toml" | "yaml" | "yml" | "json"
+                            "rs" | "ts"
+                                | "tsx"
+                                | "js"
+                                | "jsx"
+                                | "py"
+                                | "go"
+                                | "rb"
+                                | "java"
+                                | "kt"
+                                | "swift"
+                                | "sql"
+                                | "toml"
+                                | "yaml"
+                                | "yml"
+                                | "json"
                         )
                 });
         if (looks_like_path || looks_like_named_file) && !out.iter().any(|p| p == token) {
@@ -276,11 +300,7 @@ fn extract_explicit_paths(text: &str) -> Vec<String> {
     out
 }
 
-fn collect_goal_paths(
-    title: &str,
-    description: &str,
-    metadata: &serde_json::Value,
-) -> Vec<String> {
+fn collect_goal_paths(title: &str, description: &str, metadata: &serde_json::Value) -> Vec<String> {
     fn push_unique(paths: &mut Vec<String>, s: &str) {
         let trimmed = s.trim();
         if !trimmed.is_empty() && !paths.iter().any(|p| p == trimmed) {
@@ -290,7 +310,13 @@ fn collect_goal_paths(
 
     let mut paths: Vec<String> = Vec::new();
 
-    for key in ["paths", "scope_paths", "write_scope", "files", "target_files"] {
+    for key in [
+        "paths",
+        "scope_paths",
+        "write_scope",
+        "files",
+        "target_files",
+    ] {
         if let Some(arr) = metadata.get(key).and_then(serde_json::Value::as_array) {
             for item in arr.iter().filter_map(serde_json::Value::as_str) {
                 push_unique(&mut paths, item);
@@ -369,7 +395,8 @@ pub fn task_routing_plan(
             worker_role: WorkflowRole::Mechanical,
             reviewer_role: WorkflowRole::Review,
             verify_scope: "docs",
-            reason: "content/static-web paths only — route to cheap capable tier and scoped docs verify",
+            reason:
+                "content/static-web paths only — route to cheap capable tier and scoped docs verify",
         },
         TaskDomain::Mechanical => TaskRoutingPlan {
             domain,
@@ -1184,8 +1211,7 @@ mod tests {
         // 1. Content/Mechanical role: fresh balance picks cheapest floor-clearing
         //    cloud model (MiniMax-M4 at $3.90, never Anthropic Sonnet 5.5 at $12).
         let fresh = ProviderUsageBalance::default();
-        let pick1 =
-            select_balanced_seat(WorkflowRole::Mechanical, &roster, &fresh, None).unwrap();
+        let pick1 = select_balanced_seat(WorkflowRole::Mechanical, &roster, &fresh, None).unwrap();
         assert_eq!(pick1.provider, "minimax");
         assert_eq!(pick1.model, "MiniMax-M4");
 
@@ -1193,8 +1219,7 @@ mod tests {
         // $0 recent spend) wins automatically to spread usage.
         let mut tilted = ProviderUsageBalance::default();
         tilted.recent_spend_usd.insert("minimax".into(), 2.50);
-        let pick2 =
-            select_balanced_seat(WorkflowRole::Mechanical, &roster, &tilted, None).unwrap();
+        let pick2 = select_balanced_seat(WorkflowRole::Mechanical, &roster, &tilted, None).unwrap();
         assert_eq!(pick2.provider, "custom_deepseek");
         assert_eq!(pick2.model, "deepseek-v4-pro");
 
@@ -1263,12 +1288,9 @@ mod tests {
         let sid = "balance-test-session-circuit";
         crate::cost_router::provider_circuit::open(sid, "moonshot", "billing");
 
-        let bal = load_provider_usage_balance(
-            &pool,
-            Some(sid),
-            &["anthropic", "minimax", "moonshot"],
-        )
-        .await;
+        let bal =
+            load_provider_usage_balance(&pool, Some(sid), &["anthropic", "minimax", "moonshot"])
+                .await;
         assert!((bal.recent_spend_usd["anthropic"] - 1.25).abs() < 1e-6);
         assert!((bal.recent_spend_usd["minimax"] - 0.15).abs() < 1e-6);
         assert!(bal.excluded_providers.contains("moonshot"));

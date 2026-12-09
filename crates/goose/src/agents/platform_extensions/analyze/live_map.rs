@@ -291,7 +291,9 @@ pub struct LiveMap {
 impl LiveMap {
     /// Seven-character HEAD, when there is one.
     pub fn short_head(&self) -> Option<&str> {
-        self.head.as_deref().map(|h| &h[..h.len().min(7)])
+        self.head
+            .as_deref()
+            .map(|h| h.get(..h.len().min(7)).unwrap_or(h))
     }
 
     /// "commit abc1234" / "a git repository with no commits" / "a directory
@@ -756,10 +758,13 @@ fn goal_code_identifiers(goal_text: &str) -> Vec<String> {
 fn names_word(text: &str, ident: &str) -> bool {
     let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
     text.match_indices(ident).any(|(i, _)| {
-        let before = text[..i].chars().next_back().is_none_or(|c| !is_ident(c));
-        let after = text[i + ident.len()..]
-            .chars()
-            .next()
+        let before = text
+            .get(..i)
+            .and_then(|s| s.chars().next_back())
+            .is_none_or(|c| !is_ident(c));
+        let after = text
+            .get(i + ident.len()..)
+            .and_then(|s| s.chars().next())
             .is_none_or(|c| !is_ident(c));
         before && after
     })
@@ -773,7 +778,7 @@ fn resolve_listed(raw: &str, rel_files: &[String]) -> Option<String> {
     if p.is_empty() {
         return None;
     }
-    if rel_files.iter().any(|f| *f == p) {
+    if rel_files.contains(&p) {
         return Some(p);
     }
     let suffix = format!("/{p}");
@@ -883,7 +888,7 @@ fn worker_readable(live: &LiveMap, rel: &str) -> bool {
 }
 
 fn last_path_segment(path: &str) -> Option<&str> {
-    path.split('/').filter(|s| !s.is_empty()).next_back()
+    path.split('/').rfind(|s| !s.is_empty())
 }
 
 /// A URL segment specific enough to search for: a slug (two or more hyphens'
@@ -938,7 +943,10 @@ fn quoted_spans(text: &str) -> Vec<String> {
         }
         match found {
             Some(j) => {
-                let inner = text[start + c.len_utf8()..chars[j].0].trim();
+                let inner = text
+                    .get(start + c.len_utf8()..chars[j].0)
+                    .unwrap_or("")
+                    .trim();
                 if inner.contains(' ') {
                     out.push(inner.to_string());
                 }
@@ -971,11 +979,8 @@ pub fn goal_literals(goal_text: &str) -> Vec<String> {
         if t.is_empty() {
             continue;
         }
-        let url_path = match t.find("://") {
-            Some(at) => {
-                let rest = &t[at + 3..];
-                Some(rest.find('/').map(|p| &rest[p..]).unwrap_or(""))
-            }
+        let url_path = match t.split_once("://") {
+            Some((_, rest)) => Some(rest.find('/').and_then(|p| rest.get(p..)).unwrap_or("")),
             None if t.starts_with('/') => Some(t),
             None => None,
         };
@@ -1687,7 +1692,7 @@ pub fn start_here(
 
     let reasons = |c: Cand| -> Vec<String> {
         let mut why = c.why;
-        why.sort_by(|a, b| b.0.cmp(&a.0));
+        why.sort_by_key(|a| std::cmp::Reverse(a.0));
         let mut why: Vec<String> = why.into_iter().map(|(_, w)| w).take(2).collect();
         if c.planner && !why.iter().any(|w| w.starts_with("planner")) {
             why.push("also found by the planner's scan".to_string());
@@ -1827,7 +1832,7 @@ fn one_hop(live: &LiveMap, seeds: &[String], index: &SymbolIndex<'_>) -> Vec<(St
             }
             for definer in index.definers.get(name.as_str()).into_iter().flatten() {
                 if !seed_set.contains(definer) {
-                    note(*definer, *n, format!("defines `{name}`, used by {seed}"));
+                    note(definer, *n, format!("defines `{name}`, used by {seed}"));
                 }
             }
         }

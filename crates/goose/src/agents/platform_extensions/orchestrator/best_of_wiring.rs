@@ -130,7 +130,14 @@ async fn run_partner(
         served_model,
         ..
     } = work;
-    record_served_model(&pool, &card_id, &session_id, served_model.as_ref(), "partner").await;
+    record_served_model(
+        &pool,
+        &card_id,
+        &session_id,
+        served_model.as_ref(),
+        "partner",
+    )
+    .await;
     bo::attach_partner(&card_id, &session_id, kill);
     bo::note_attempt();
     // A cancel that arrived while the worker was starting.
@@ -474,13 +481,16 @@ async fn accept_partner(
     }
 }
 
-
 /// `PERMAGENT_BEST_OF_SEQUENTIAL=1` (default off): the partner attempt waits for
 /// the primary attempt to end before it starts.
 pub(super) const BEST_OF_SEQUENTIAL_ENV: &str = "PERMAGENT_BEST_OF_SEQUENTIAL";
 
 fn sequential_partners() -> bool {
-    std::env::var(BEST_OF_SEQUENTIAL_ENV).ok().as_deref().map(str::trim) == Some("1")
+    std::env::var(BEST_OF_SEQUENTIAL_ENV)
+        .ok()
+        .as_deref()
+        .map(str::trim)
+        == Some("1")
 }
 
 /// Poll the goal card until its `attempt_ends` names `primary_session`, or

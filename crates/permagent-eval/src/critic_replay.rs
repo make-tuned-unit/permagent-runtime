@@ -102,7 +102,8 @@ fn json_object(text: &str) -> Option<Value> {
     if end < start {
         return None;
     }
-    serde_json::from_str(&text[start..=end]).ok()
+    text.get(start..=end)
+        .and_then(|slice| serde_json::from_str(slice).ok())
 }
 
 fn text_field(value: &Value, key: &str) -> String {

@@ -76,10 +76,13 @@ pub(crate) async fn apply_schema(pool: &Pool<Sqlite>) -> Result<()> {
     // The native verify process writes at most one receipt per terminal
     // attempt. Older cards contain projections only and acquire no attestation
     // during migration.
-    sqlx::query("CREATE TABLE IF NOT EXISTS goal_native_completion_receipts (
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS goal_native_completion_receipts (
         attempt_id TEXT PRIMARY KEY REFERENCES goal_attempts(attempt_id),
-        candidate_head TEXT NOT NULL, receipt_json TEXT NOT NULL)")
-        .execute(&mut *tx).await?;
+        candidate_head TEXT NOT NULL, receipt_json TEXT NOT NULL)",
+    )
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(())
 }
@@ -253,11 +256,13 @@ pub(crate) async fn candidate_dirty_paths(worktree: &Path) -> Result<Vec<String>
             String::from_utf8_lossy(&status.stderr).trim()
         );
     }
-    Ok(porcelain_z_entries(&String::from_utf8_lossy(&status.stdout))
-        .into_iter()
-        .filter(|(_, paths)| !names_only_generated_artefacts(paths))
-        .map(|(line, _)| line)
-        .collect())
+    Ok(
+        porcelain_z_entries(&String::from_utf8_lossy(&status.stdout))
+            .into_iter()
+            .filter(|(_, paths)| !names_only_generated_artefacts(paths))
+            .map(|(line, _)| line)
+            .collect(),
+    )
 }
 
 /// Pure: the records of `git status --porcelain=v1 -z` as (a display line,

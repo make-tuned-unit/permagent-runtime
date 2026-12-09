@@ -47,7 +47,8 @@ pub async fn confirm_tool_action(
             PermissionConfirmation {
                 principal_type: request.principal_type,
                 permission: request.action,
-            }, permagent::permission::permission_confirmation::ConfirmationProvenance::Bearer,
+            },
+            permagent::permission::permission_confirmation::ConfirmationProvenance::Bearer,
         )
         .await;
 

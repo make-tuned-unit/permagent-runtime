@@ -816,7 +816,11 @@ mod tests {
         assert!(config.skip_canonical_filtering);
         assert_eq!(config.dynamic_models, Some(true));
         assert_eq!(config.cost_tier, Some(DeclarativeCostTier::LocalFree));
-        assert!(config.description.as_deref().unwrap_or("").contains("self-hosted"));
+        assert!(config
+            .description
+            .as_deref()
+            .unwrap_or("")
+            .contains("self-hosted"));
         assert_eq!(config.supports_streaming, Some(true));
         assert_eq!(config.base_url, "${LLAMA_SWAP_HOST}/v1/chat/completions");
         assert!(config.models.is_empty());

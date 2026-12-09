@@ -208,7 +208,10 @@ fn option_map_seed_permutes_presentation_not_mapping() {
 
 #[test]
 fn option_map_rejects_bad_input() {
-    assert_eq!(OptionMap::new(Vec::<String>::new(), 0), Err(OptionMapError::Size));
+    assert_eq!(
+        OptionMap::new(Vec::<String>::new(), 0),
+        Err(OptionMapError::Size)
+    );
     assert_eq!(
         OptionMap::new(["a".to_string(), "a".to_string()], 0),
         Err(OptionMapError::DuplicateOrEmpty)
@@ -231,7 +234,9 @@ fn action_question_is_a_typed_choice_over_allowed_actions_only() {
         panic!("expected choice");
     };
     assert_eq!(options.len(), mask.allowed.len());
-    assert!(options.iter().all(|(key, _)| map.action_for_key(key).is_some()));
+    assert!(options
+        .iter()
+        .all(|(key, _)| map.action_for_key(key).is_some()));
     // Excluded actions are not offered at all.
     assert!(map.key_for_action(action::STOP_RETAIN_CANDIDATE).is_none());
     assert!(map.key_for_action(FALLBACK_ACTION).is_some());
@@ -300,7 +305,10 @@ fn triage_maps_to_branch_through_a_frozen_policy() {
         assert_eq!(Triage::from_key(t.key()), Some(t));
     }
     assert_eq!(Triage::WellSpecified.branch_action(), action::ROUTINE_START);
-    assert_eq!(Triage::Underspecified.branch_action(), action::EXPLORATION_FIRST);
+    assert_eq!(
+        Triage::Underspecified.branch_action(),
+        action::EXPLORATION_FIRST
+    );
     assert_eq!(Triage::Uncertain.branch_action(), FALLBACK_ACTION);
     let policy = FrozenBranchPolicy {
         version: "p1".into(),
@@ -308,7 +316,10 @@ fn triage_maps_to_branch_through_a_frozen_policy() {
         exploration_first: BranchTarget::EligibleTiers(vec!["tier-mid".into()]),
         fallback: BranchTarget::HostOnly,
     };
-    assert_eq!(policy.target_for(FALLBACK_ACTION), Some(&BranchTarget::HostOnly));
+    assert_eq!(
+        policy.target_for(FALLBACK_ACTION),
+        Some(&BranchTarget::HostOnly)
+    );
     assert_eq!(policy.target_for("bogus"), None);
 }
 
@@ -318,13 +329,18 @@ fn triage_maps_to_branch_through_a_frozen_policy() {
 fn cannot_land_a_hard_filter_failure() {
     let f = attempt_blocked();
     let out = mask_actions(SiteFeatures::AttemptNext(&f), &rules());
-    assert_eq!(excluded(&out, action::STOP_RETAIN_CANDIDATE), Some("hard_filter_failure"));
+    assert_eq!(
+        excluded(&out, action::STOP_RETAIN_CANDIDATE),
+        Some("hard_filter_failure")
+    );
     assert!(!can_land(&f.filter_results));
     // A soft failure does not block landing.
     let mut soft = attempt();
     soft.filter_results = vec![soft_fail()];
     let out = mask_actions(SiteFeatures::AttemptNext(&soft), &rules());
-    assert!(out.allowed.contains(&action::STOP_RETAIN_CANDIDATE.to_string()));
+    assert!(out
+        .allowed
+        .contains(&action::STOP_RETAIN_CANDIDATE.to_string()));
     assert!(can_land(&soft.filter_results));
 }
 
@@ -333,7 +349,10 @@ fn cannot_retain_when_nothing_is_retained() {
     let mut f = attempt();
     f.retained_candidate_ref = None;
     let out = mask_actions(SiteFeatures::AttemptNext(&f), &rules());
-    assert_eq!(excluded(&out, action::STOP_RETAIN_CANDIDATE), Some("no_retained_candidate"));
+    assert_eq!(
+        excluded(&out, action::STOP_RETAIN_CANDIDATE),
+        Some("no_retained_candidate")
+    );
 }
 
 #[test]
@@ -342,7 +361,10 @@ fn cannot_discard_a_required_retained_candidate() {
     let mut r = rules();
     r.retained_candidate_required = true;
     let out = mask_actions(SiteFeatures::AttemptNext(&f), &r);
-    assert_eq!(excluded(&out, action::STOP_UNRESOLVED), Some("required_retained_candidate"));
+    assert_eq!(
+        excluded(&out, action::STOP_UNRESOLVED),
+        Some("required_retained_candidate")
+    );
     // Not required: stopping unresolved stays allowed.
     let out = mask_actions(SiteFeatures::AttemptNext(&f), &rules());
     assert!(out.allowed.contains(&action::STOP_UNRESOLVED.to_string()));
@@ -363,11 +385,17 @@ fn cannot_exceed_the_attempt_cap_or_allowance() {
     let mut g = attempt();
     g.remaining.attempts = 0;
     let out = mask_actions(SiteFeatures::AttemptNext(&g), &rules());
-    assert_eq!(excluded(&out, action::CONTINUE_SAME_MODEL), Some("attempt_cap_reached"));
+    assert_eq!(
+        excluded(&out, action::CONTINUE_SAME_MODEL),
+        Some("attempt_cap_reached")
+    );
     let mut h = attempt();
     h.remaining.cost_usd = 0.0;
     let out = mask_actions(SiteFeatures::AttemptNext(&h), &rules());
-    assert_eq!(excluded(&out, action::CONTINUE_SAME_MODEL), Some("budget_exhausted"));
+    assert_eq!(
+        excluded(&out, action::CONTINUE_SAME_MODEL),
+        Some("budget_exhausted")
+    );
 }
 
 #[test]
@@ -376,7 +404,10 @@ fn optional_reviewer_never_gets_a_veto() {
     assert!(!optional_reviewer_has_veto(&rules()));
     let out = mask_actions(SiteFeatures::CandidateReview(&f), &rules());
     assert!(out.allowed.contains(&action::OMIT_REVIEW.to_string()));
-    assert_eq!(excluded(&out, &action::review_with("rev-costly")), Some("over_budget"));
+    assert_eq!(
+        excluded(&out, &action::review_with("rev-costly")),
+        Some("over_budget")
+    );
     assert!(out.allowed.contains(&action::review_with("rev-cheap")));
     // Only an acceptance-mandated review removes the omit option.
     let mut r = rules();
@@ -390,9 +421,18 @@ fn optional_reviewer_never_gets_a_veto() {
 fn worker_mask_excludes_ineligible_candidates_with_reasons() {
     let f = worker();
     let out = mask_actions(SiteFeatures::DispatchWorker(&f), &rules());
-    assert_eq!(excluded(&out, &action::worker("small")), Some("context_too_short"));
-    assert_eq!(excluded(&out, &action::worker("tool-less")), Some("missing_tool:shell"));
-    assert_eq!(excluded(&out, &action::worker("pricey")), Some("over_budget"));
+    assert_eq!(
+        excluded(&out, &action::worker("small")),
+        Some("context_too_short")
+    );
+    assert_eq!(
+        excluded(&out, &action::worker("tool-less")),
+        Some("missing_tool:shell")
+    );
+    assert_eq!(
+        excluded(&out, &action::worker("pricey")),
+        Some("over_budget")
+    );
     assert_eq!(
         out.allowed,
         vec![action::worker("fit"), FALLBACK_ACTION.to_string()]
@@ -413,7 +453,10 @@ fn orchestrator_exploration_needs_budget() {
     );
     f.budget.seconds = 0;
     let out = mask_actions(SiteFeatures::DispatchOrchestrator(&f), &rules());
-    assert_eq!(excluded(&out, action::EXPLORATION_FIRST), Some("no_exploration_budget"));
+    assert_eq!(
+        excluded(&out, action::EXPLORATION_FIRST),
+        Some("no_exploration_budget")
+    );
 }
 
 #[test]
@@ -516,7 +559,10 @@ fn state_is_private_deterministic_and_hash_referenced() {
     let f = SiteFeatures::AttemptNext(&a);
     assert_eq!(f.state_text(), f.state_text());
     assert_eq!(f.state_ref(), f.state_ref());
-    assert_eq!(f.decision_state().class, crate::decision::StateClass::Private);
+    assert_eq!(
+        f.decision_state().class,
+        crate::decision::StateClass::Private
+    );
     let mut b = attempt();
     b.turns += 1;
     assert_ne!(f.state_ref(), SiteFeatures::AttemptNext(&b).state_ref());
@@ -673,8 +719,12 @@ async fn envelope_migration_is_additive_and_idempotent() {
     .execute(&pool)
     .await
     .unwrap();
-    crate::decision::apply_envelope_columns(&pool).await.unwrap();
-    crate::decision::apply_envelope_columns(&pool).await.unwrap();
+    crate::decision::apply_envelope_columns(&pool)
+        .await
+        .unwrap();
+    crate::decision::apply_envelope_columns(&pool)
+        .await
+        .unwrap();
 
     let cols: Vec<String> =
         sqlx::query_scalar("SELECT name FROM pragma_table_info('decision_journal')")
@@ -730,7 +780,10 @@ async fn record_envelope_joins_by_decision_id() {
     assert_eq!(checkpoint.as_deref(), Some("ckpt-1"));
     assert_eq!((fallback, acted), (0, 0));
 
-    assert!(journal.set_outcome_ref(&e.decision_id, "outcome-9").await.unwrap());
+    assert!(journal
+        .set_outcome_ref(&e.decision_id, "outcome-9")
+        .await
+        .unwrap());
     assert!(!journal.set_outcome_ref("missing", "x").await.unwrap());
     let back = journal.envelope(&e.decision_id).await.unwrap().unwrap();
     assert_eq!(back.outcome_ref.as_deref(), Some("outcome-9"));
@@ -772,5 +825,12 @@ async fn fallback_distributions_are_labelled_not_predictions() {
     .await
     .unwrap();
     assert_eq!(flag, 1);
-    assert!(journal.envelope(&e.decision_id).await.unwrap().unwrap().is_fallback_distribution);
+    assert!(
+        journal
+            .envelope(&e.decision_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_fallback_distribution
+    );
 }

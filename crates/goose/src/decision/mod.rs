@@ -12,8 +12,8 @@ mod types;
 
 pub use http::{endpoint_locality, HttpTimeouts, SystemOneHttpBackend};
 pub use journal::{
-    apply_envelope_columns, fallback_reason_code, DecisionJournal, DecisionJournalEntry, DecisionJournalRow,
-    InvalidStateId, StateRef,
+    apply_envelope_columns, fallback_reason_code, DecisionJournal, DecisionJournalEntry,
+    DecisionJournalRow, InvalidStateId, StateRef,
 };
 pub use role::{
     build_judge_backend, configured_judge, resolve_judge, resolve_judge_with_billing, JudgeBilling,

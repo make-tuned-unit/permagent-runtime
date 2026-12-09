@@ -13,8 +13,8 @@ use super::openai_compatible::{
     handle_response_openai_compat, handle_status_openai_compat, stream_openai_compat,
     with_raw_line_liveness,
 };
-use super::stream_budget::StreamBudget;
 use super::retry::ProviderRetry;
+use super::stream_budget::StreamBudget;
 use super::utils::ImageFormat;
 use crate::config::declarative_providers::DeclarativeProviderConfig;
 use crate::conversation::message::Message;
@@ -1104,7 +1104,10 @@ mod tests {
             ("GOOSE_PROVIDER_SKIP_BACKOFF", Some("true")),
             ("PERMAGENT_OPENAI_TPM_BUDGET", Some("1000000")),
             ("PERMAGENT_OPENAI_MIN_INTERVAL_MS", Some("0")),
-            ("PERMAGENT_SPEND_GOVERNOR_DB", Some(governor_db_path.to_str().unwrap())),
+            (
+                "PERMAGENT_SPEND_GOVERNOR_DB",
+                Some(governor_db_path.to_str().unwrap()),
+            ),
             ("PERMAGENT_SPEND_SCOPE", Some("wiremock-scope")),
             ("PERMAGENT_SPEND_RUN_ID", Some("wiremock-run")),
             ("PERMAGENT_SPEND_RUN_CEILING_USD", Some("5")),
@@ -1112,7 +1115,9 @@ mod tests {
             ("PERMAGENT_SPEND_PROVIDER_CEILINGS_JSON", None),
         ]);
         let _governor_env = crate::cost_router::spend_governor::EnvScopeForTest::enter();
-        let manager = Arc::new(crate::session::SessionManager::new(temp.path().to_path_buf()));
+        let manager = Arc::new(crate::session::SessionManager::new(
+            temp.path().to_path_buf(),
+        ));
         let session = manager
             .create_session(
                 temp.path().to_path_buf(),
@@ -1210,7 +1215,10 @@ mod tests {
         let (_, usage) = result.unwrap();
         assert_eq!(usage.usage.input_tokens, Some(10));
         assert_eq!(usage.usage.output_tokens, Some(1));
-        assert_eq!(usage.served_model_observed.as_deref(), Some("gpt-4o-served"));
+        assert_eq!(
+            usage.served_model_observed.as_deref(),
+            Some("gpt-4o-served")
+        );
         assert_eq!(*count.lock().unwrap(), 2);
 
         let pool = manager.pool_clone().await.unwrap();
@@ -1238,12 +1246,18 @@ mod tests {
         assert_eq!(attempts[0].2.as_deref(), Some(request_id_1.as_str()));
         assert_eq!(attempts[0].3.as_deref(), Some("gpt-4o"));
         assert_eq!(attempts[0].4, None);
-        assert!(attempts[0].5.as_deref().is_some_and(|host| host.contains("127.0.0.1") || host == "localhost"));
+        assert!(attempts[0]
+            .5
+            .as_deref()
+            .is_some_and(|host| host.contains("127.0.0.1") || host == "localhost"));
         assert_eq!(attempts[0].6, "provider_error");
         assert_eq!(attempts[1].0, 2);
         assert_eq!(attempts[1].1, Some(200));
         assert_eq!(attempts[1].2.as_deref(), Some(request_id_2.as_str()));
-        assert_eq!(attempts[1].4, None, "served model is not inferred from requested model");
+        assert_eq!(
+            attempts[1].4, None,
+            "served model is not inferred from requested model"
+        );
         assert_eq!(attempts[1].5, attempts[0].5);
         assert_eq!(attempts[1].6, "returned");
         let reservation_join: Option<(String, String)> = sqlx::query_as(
@@ -1254,8 +1268,14 @@ mod tests {
         .fetch_optional(&pool)
         .await
         .unwrap();
-        assert_eq!(reservation_join.as_ref().map(|row| row.0.as_str()), Some("attempt-join-call"));
-        assert_eq!(reservation_join.as_ref().map(|row| row.1.as_str()), Some(reservation_id.as_str()));
+        assert_eq!(
+            reservation_join.as_ref().map(|row| row.0.as_str()),
+            Some("attempt-join-call")
+        );
+        assert_eq!(
+            reservation_join.as_ref().map(|row| row.1.as_str()),
+            Some(reservation_id.as_str())
+        );
 
         crate::agents::reply_parts::record_provider_usage(
             Arc::clone(&manager),
@@ -1279,14 +1299,16 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(ledger, ("attempt-join-call".into(), 10, 1, 0));
-        let ledger_model: String = sqlx::query_scalar(
-            "SELECT model FROM cost_ledger WHERE call_id = ?",
-        )
-        .bind("attempt-join-call")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert_eq!(ledger_model, "gpt-4o", "billing remains keyed to requested model");
+        let ledger_model: String =
+            sqlx::query_scalar("SELECT model FROM cost_ledger WHERE call_id = ?")
+                .bind("attempt-join-call")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            ledger_model, "gpt-4o",
+            "billing remains keyed to requested model"
+        );
         let served_rows: Vec<(i64, String, Option<String>)> = sqlx::query_as(
             "SELECT ordinal, outcome, served_model FROM provider_attempts
              WHERE invocation_id = ? ORDER BY ordinal",
@@ -1296,7 +1318,10 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(served_rows[0], (1, "provider_error".into(), None));
-        assert_eq!(served_rows[1], (2, "returned".into(), Some("gpt-4o-served".into())));
+        assert_eq!(
+            served_rows[1],
+            (2, "returned".into(), Some("gpt-4o-served".into()))
+        );
         assert!(!manager
             .record_provider_attempt_served_model(
                 "attempt-join-call",
@@ -1398,11 +1423,14 @@ mod tests {
         .fetch_all(&pool)
         .await
         .unwrap();
-        assert_eq!(late_rows, vec![
-            (1, "returned".into(), Some(200), None),
-            (2, "provider_error".into(), Some(503), None),
-            (3, "started".into(), None, None),
-        ]);
+        assert_eq!(
+            late_rows,
+            vec![
+                (1, "returned".into(), Some(200), None),
+                (2, "provider_error".into(), Some(503), None),
+                (3, "started".into(), None, None),
+            ]
+        );
         let ambiguous_invocation = "attempt-two-successes";
         let ambiguous_reservation = manager
             .reserve_provider_invocation(
@@ -1458,21 +1486,22 @@ mod tests {
         .unwrap();
         assert_eq!(ambiguous_rows, vec![None, None]);
 
-        let liability: (String, f64, Option<f64>) = rusqlite::Connection::open(
-            temp.path().join("governor.sqlite"),
-        )
-        .unwrap()
-        .query_row(
-            "SELECT state, held_usd, settled_usd FROM spend_governor_invocations
+        let liability: (String, f64, Option<f64>) =
+            rusqlite::Connection::open(temp.path().join("governor.sqlite"))
+                .unwrap()
+                .query_row(
+                    "SELECT state, held_usd, settled_usd FROM spend_governor_invocations
              WHERE invocation_id = ?1",
-            ["attempt-join-call"],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .unwrap();
-        assert_eq!(liability.0, "unknown", "503 retry leaves prior billing unresolved");
+                    ["attempt-join-call"],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .unwrap();
+        assert_eq!(
+            liability.0, "unknown",
+            "503 retry leaves prior billing unresolved"
+        );
         assert!(liability.1 >= 0.5);
         assert_eq!(liability.2, None);
-
     }
 
     #[test]

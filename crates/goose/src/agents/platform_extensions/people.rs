@@ -26,8 +26,8 @@ use rmcp::model::{
 use schemars::{schema_for, JsonSchema};
 use serde::{Deserialize, Serialize};
 use sqlx::{Pool, Sqlite};
-use tokio_util::sync::CancellationToken;
 use std::collections::HashMap;
+use tokio_util::sync::CancellationToken;
 
 pub static EXTENSION_NAME: &str = "people";
 const RECENT_PERSON_MEETINGS_LIMIT: usize = 10;
@@ -309,7 +309,9 @@ impl PeopleClient {
                 .to_string()
         })?;
         crate::people_profiles::create_with_fields(pool, Some(&brain), name, HashMap::new())
-            .await.map(|(person, _)| person).map_err(|(_, message)| message)
+            .await
+            .map(|(person, _)| person)
+            .map_err(|(_, message)| message)
     }
 
     async fn handle_create_person(
@@ -323,11 +325,20 @@ impl PeopleClient {
 
         let brain = get_global_brain();
         let (person, created) = crate::people_profiles::create_with_fields(
-            &pool, brain.as_ref(), &params.display_name, params.fields,
-        ).await.map_err(|(_, message)| message)?;
-        let mut out = format!("{} person {} (entity_uuid: {}). Authoritative profile: {}",
-            if created { "Created" } else { "Found existing" }, person.display_name,
-            person.entity_uuid, serde_json::to_string(&person).map_err(|e| e.to_string())?);
+            &pool,
+            brain.as_ref(),
+            &params.display_name,
+            params.fields,
+        )
+        .await
+        .map_err(|(_, message)| message)?;
+        let mut out = format!(
+            "{} person {} (entity_uuid: {}). Authoritative profile: {}",
+            if created { "Created" } else { "Found existing" },
+            person.display_name,
+            person.entity_uuid,
+            serde_json::to_string(&person).map_err(|e| e.to_string())?
+        );
 
         if let Some(project_q) = params.associate_with_project.as_deref() {
             let project = Self::resolve_project(&pool, project_q).await?;
@@ -341,12 +352,27 @@ impl PeopleClient {
         Ok(vec![Content::text(out)])
     }
 
-    async fn handle_search_people(&self, arguments: Option<JsonObject>) -> Result<Vec<Content>, String> {
-        let params: SearchPeopleParams = serde_json::from_value(serde_json::Value::Object(arguments.ok_or("Missing arguments")?)).map_err(|e| e.to_string())?;
+    async fn handle_search_people(
+        &self,
+        arguments: Option<JsonObject>,
+    ) -> Result<Vec<Content>, String> {
+        let params: SearchPeopleParams = serde_json::from_value(serde_json::Value::Object(
+            arguments.ok_or("Missing arguments")?,
+        ))
+        .map_err(|e| e.to_string())?;
         let query = params.query.trim();
-        if query.is_empty() || query.chars().count() > 256 { return Err("Supply a nonempty person query of at most 256 characters".into()); }
+        if query.is_empty() || query.chars().count() > 256 {
+            return Err("Supply a nonempty person query of at most 256 characters".into());
+        }
         let pool = self.pool().await?;
-        let mut people = people::list_people(&pool, &PeopleFilter { query: Some(query.into()), ..Default::default() }).await?;
+        let mut people = people::list_people(
+            &pool,
+            &PeopleFilter {
+                query: Some(query.into()),
+                ..Default::default()
+            },
+        )
+        .await?;
         let total = people.len();
         people.truncate(params.limit.unwrap_or(10).clamp(1, 50));
         // Search is identity-only. Never confuse absent graph data with an
@@ -357,8 +383,12 @@ impl PeopleClient {
         Ok(vec![Content::text(serde_json::json!({"people":matches,"total_matches":total,"truncated":total > params.limit.unwrap_or(10).clamp(1,50)}).to_string())])
     }
 
-    async fn handle_get_person(&self, arguments: Option<JsonObject>) -> Result<Vec<Content>, String> {
-        self.handle_get_person_with_brain(arguments, get_global_brain()).await
+    async fn handle_get_person(
+        &self,
+        arguments: Option<JsonObject>,
+    ) -> Result<Vec<Content>, String> {
+        self.handle_get_person_with_brain(arguments, get_global_brain())
+            .await
     }
 
     async fn handle_get_person_with_brain(
@@ -366,15 +396,22 @@ impl PeopleClient {
         arguments: Option<JsonObject>,
         brain: Option<crate::brain_handle::SafeBrain>,
     ) -> Result<Vec<Content>, String> {
-        let params: ReadPersonParams = serde_json::from_value(serde_json::Value::Object(arguments.ok_or("Missing arguments")?)).map_err(|e| e.to_string())?;
+        let params: ReadPersonParams = serde_json::from_value(serde_json::Value::Object(
+            arguments.ok_or("Missing arguments")?,
+        ))
+        .map_err(|e| e.to_string())?;
         let pool = self.pool().await?;
-        let mut person = crate::people_profiles::read_person(&pool, brain.as_ref(), &params.entity_uuid).await.map_err(|(_, message)| message)?;
-        let (recent_meetings, total_meetings) = crate::person_meetings::list_recent_summaries_for_person(
-            &pool,
-            &params.entity_uuid,
-            RECENT_PERSON_MEETINGS_LIMIT,
-        )
-        .await?;
+        let mut person =
+            crate::people_profiles::read_person(&pool, brain.as_ref(), &params.entity_uuid)
+                .await
+                .map_err(|(_, message)| message)?;
+        let (recent_meetings, total_meetings) =
+            crate::person_meetings::list_recent_summaries_for_person(
+                &pool,
+                &params.entity_uuid,
+                RECENT_PERSON_MEETINGS_LIMIT,
+            )
+            .await?;
         let mut response =
             person_response_with_meetings(&mut person, recent_meetings, total_meetings)?;
         // Rows that came from a recorded meeting also carry the meeting id and
@@ -397,12 +434,27 @@ impl PeopleClient {
         Ok(content)
     }
 
-    async fn handle_set_person_fields(&self, arguments: Option<JsonObject>) -> Result<Vec<Content>, String> {
-        let params: SetPersonFieldsParams = serde_json::from_value(serde_json::Value::Object(arguments.ok_or("Missing arguments")?)).map_err(|e| e.to_string())?;
+    async fn handle_set_person_fields(
+        &self,
+        arguments: Option<JsonObject>,
+    ) -> Result<Vec<Content>, String> {
+        let params: SetPersonFieldsParams = serde_json::from_value(serde_json::Value::Object(
+            arguments.ok_or("Missing arguments")?,
+        ))
+        .map_err(|e| e.to_string())?;
         let pool = self.pool().await?;
         let brain = get_global_brain();
-        let person = crate::people_profiles::set_manual_fields(&pool, brain.as_ref(), &params.entity_uuid, params.fields).await.map_err(|(_, message)| message)?;
-        Ok(vec![Content::text(serde_json::to_string(&person).map_err(|e| e.to_string())?)])
+        let person = crate::people_profiles::set_manual_fields(
+            &pool,
+            brain.as_ref(),
+            &params.entity_uuid,
+            params.fields,
+        )
+        .await
+        .map_err(|(_, message)| message)?;
+        Ok(vec![Content::text(
+            serde_json::to_string(&person).map_err(|e| e.to_string())?,
+        )])
     }
 
     async fn handle_associate(
@@ -1131,14 +1183,9 @@ fn person_response_with_meetings(
     total_meetings: usize,
 ) -> Result<serde_json::Value, String> {
     if let Some(latest) = recent_meetings.first() {
-        let latest_by_person = HashMap::from([(
-            person.entity_uuid.clone(),
-            latest.starts_at.clone(),
-        )]);
-        crate::person_meetings::merge_last_contact(
-            std::slice::from_mut(person),
-            &latest_by_person,
-        );
+        let latest_by_person =
+            HashMap::from([(person.entity_uuid.clone(), latest.starts_at.clone())]);
+        crate::person_meetings::merge_last_contact(std::slice::from_mut(person), &latest_by_person);
     }
     let recent_count = recent_meetings.len();
     let mut value = serde_json::to_value(&*person).map_err(|e| e.to_string())?;
@@ -1147,7 +1194,10 @@ fn person_response_with_meetings(
         .ok_or_else(|| "Serialized person response was not an object".to_string())?;
     object.insert("recent_meetings".into(), serde_json::json!(recent_meetings));
     object.insert("total_meetings".into(), serde_json::json!(total_meetings));
-    object.insert("meetings_truncated".into(), serde_json::json!(total_meetings > recent_count));
+    object.insert(
+        "meetings_truncated".into(),
+        serde_json::json!(total_meetings > recent_count),
+    );
     Ok(value)
 }
 
@@ -1262,18 +1312,43 @@ mod profile_tool_tests {
     #[test]
     fn people_profile_tools_expose_targeted_uuid_and_manual_fields_contracts() {
         let tools = PeopleClient::get_tools();
-        for name in ["search_people", "get_person", "set_person_fields", "create_person"] {
+        for name in [
+            "search_people",
+            "get_person",
+            "set_person_fields",
+            "create_person",
+        ] {
             assert_eq!(tools.iter().filter(|t| t.name.as_ref() == name).count(), 1);
         }
-        let write = tools.iter().find(|t| t.name.as_ref() == "set_person_fields").unwrap();
-        assert!(write.input_schema["properties"].get("entity_uuid").is_some());
-        assert!(write.description.as_deref().unwrap().contains("Never insert researched"));
-        let create = tools.iter().find(|t| t.name.as_ref() == "create_person").unwrap();
+        let write = tools
+            .iter()
+            .find(|t| t.name.as_ref() == "set_person_fields")
+            .unwrap();
+        assert!(write.input_schema["properties"]
+            .get("entity_uuid")
+            .is_some());
+        assert!(write
+            .description
+            .as_deref()
+            .unwrap()
+            .contains("Never insert researched"));
+        let create = tools
+            .iter()
+            .find(|t| t.name.as_ref() == "create_person")
+            .unwrap();
         assert!(create.input_schema["properties"].get("fields").is_some());
-        let old: CreatePersonParams = serde_json::from_value(serde_json::json!({"display_name":"Fixture"})).unwrap();
+        let old: CreatePersonParams =
+            serde_json::from_value(serde_json::json!({"display_name":"Fixture"})).unwrap();
         assert!(old.fields.is_empty());
-        let proposal = tools.iter().find(|t| t.name.as_ref() == "propose_enrichment").unwrap();
-        assert!(proposal.description.as_deref().unwrap().contains("approves"));
+        let proposal = tools
+            .iter()
+            .find(|t| t.name.as_ref() == "propose_enrichment")
+            .unwrap();
+        assert!(proposal
+            .description
+            .as_deref()
+            .unwrap()
+            .contains("approves"));
     }
 
     #[test]
@@ -1282,18 +1357,26 @@ mod profile_tool_tests {
             .into_iter()
             .find(|tool| tool.name.as_ref() == "log_person_meeting")
             .unwrap();
-        assert!(tool.input_schema["properties"].get("sync_calendar").is_some());
-        assert!(!tool.input_schema["required"].as_array().unwrap().iter().any(|value| value == "sync_calendar"));
+        assert!(tool.input_schema["properties"]
+            .get("sync_calendar")
+            .is_some());
+        assert!(!tool.input_schema["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|value| value == "sync_calendar"));
         let implicit: LogPersonMeetingParams = serde_json::from_value(serde_json::json!({
             "person": "fixture-person-uuid",
             "starts_at": "2026-11-15T12:00:00Z"
-        })).unwrap();
+        }))
+        .unwrap();
         assert_eq!(implicit.sync_calendar, None);
         let explicit: LogPersonMeetingParams = serde_json::from_value(serde_json::json!({
             "person": "fixture-person-uuid",
             "starts_at": "2026-11-15T12:00:00Z",
             "sync_calendar": true
-        })).unwrap();
+        }))
+        .unwrap();
         assert_eq!(explicit.sync_calendar, Some(true));
     }
 
@@ -1312,7 +1395,9 @@ mod profile_tool_tests {
                 spectral::Brain::builder()
                     .data_dir(brain_data)
                     .ontology_path(&ontology)
-                    .device_id(spectral::DeviceId::from_descriptor("people-tool-meeting-fixture"))
+                    .device_id(spectral::DeviceId::from_descriptor(
+                        "people-tool-meeting-fixture",
+                    ))
                     .build()
                     .unwrap(),
             )
@@ -1352,11 +1437,13 @@ mod profile_tool_tests {
         .await
         .unwrap();
 
-        let client = PeopleClient::new(crate::agents::platform_extensions::PlatformExtensionContext {
-            extension_manager: None,
-            session_manager: manager,
-            session: None,
-        })
+        let client = PeopleClient::new(
+            crate::agents::platform_extensions::PlatformExtensionContext {
+                extension_manager: None,
+                session_manager: manager,
+                session: None,
+            },
+        )
         .unwrap();
         let arguments = serde_json::json!({ "entity_uuid": person.entity_uuid })
             .as_object()
@@ -1368,11 +1455,20 @@ mod profile_tool_tests {
             .unwrap();
         let value: serde_json::Value =
             serde_json::from_str(&content[0].as_text().unwrap().text).unwrap();
-        assert_eq!(value["display_name"], "Synthetic People Tool Meeting Fixture");
+        assert_eq!(
+            value["display_name"],
+            "Synthetic People Tool Meeting Fixture"
+        );
         assert_eq!(value["notes"], "Synthetic profile note");
         assert_eq!(value["last_contact_at"], "2026-11-20");
-        assert_eq!(value["recent_meetings"][0]["title"], "Latest synthetic planning call");
-        assert_eq!(value["recent_meetings"][0]["follow_up_note"], "send the fixture recap");
+        assert_eq!(
+            value["recent_meetings"][0]["title"],
+            "Latest synthetic planning call"
+        );
+        assert_eq!(
+            value["recent_meetings"][0]["follow_up_note"],
+            "send the fixture recap"
+        );
         assert_eq!(value["total_meetings"], 1);
         assert_eq!(value["meetings_truncated"], false);
         assert!(value["recent_meetings"][0].get("notes").is_none());
@@ -1424,8 +1520,14 @@ mod profile_tool_tests {
         assert_eq!(value["display_name"], "Synthetic Fixture");
         assert_eq!(value["notes"], "manual profile note");
         assert_eq!(value["last_contact_at"], "2026-11-14T15:00:00Z");
-        assert_eq!(value["recent_meetings"][0]["title"], "Synthetic planning meeting");
-        assert_eq!(value["recent_meetings"][0]["follow_up_note"], "send a recap");
+        assert_eq!(
+            value["recent_meetings"][0]["title"],
+            "Synthetic planning meeting"
+        );
+        assert_eq!(
+            value["recent_meetings"][0]["follow_up_note"],
+            "send a recap"
+        );
         assert_eq!(value["total_meetings"], 12);
         assert_eq!(value["meetings_truncated"], true);
     }

@@ -1365,7 +1365,7 @@ pub fn render_previous_attempt_section(
         Some(reads) if !reads.is_empty() => {
             let mut ranked = reads.clone();
             // Stable: equal counts keep first-read order.
-            ranked.sort_by(|a, b| b.1.cmp(&a.1));
+            ranked.sort_by_key(|a| std::cmp::Reverse(a.1));
             let list = ranked
                 .iter()
                 .take(PRIOR_ATTEMPT_MAX_FILES)
@@ -2464,8 +2464,7 @@ pub fn render_touched_tests_section(
          here, so do not search for them.",
     );
     let mut lines_used = 0usize;
-    let mut shown = 0usize;
-    for test in &discovery.tests {
+    for (shown, test) in discovery.tests.iter().enumerate() {
         let body = scrub(&test.text);
         let body_lines = body.lines().count();
         if shown > 0 && lines_used + body_lines > TOUCHED_BRIEF_MAX_LINES {
@@ -2496,7 +2495,6 @@ pub fn render_touched_tests_section(
         }
         out.push_str(&block);
         lines_used += body_lines;
-        shown += 1;
     }
     if !discovery.files.is_empty() {
         out.push_str(&format!(

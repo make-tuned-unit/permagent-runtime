@@ -470,9 +470,10 @@ impl WarningBook {
                 Some("running") => {
                     if self.system_audio_showing {
                         self.system_audio_showing = false;
-                        effects
-                            .warnings
-                            .push(ShellWarning::all_clear(WARN_NO_SYSTEM_AUDIO, Some(Track::Them)));
+                        effects.warnings.push(ShellWarning::all_clear(
+                            WARN_NO_SYSTEM_AUDIO,
+                            Some(Track::Them),
+                        ));
                     }
                 }
                 None => {
@@ -575,9 +576,10 @@ impl WarningBook {
         self.clear_hint(&mut effects);
         if self.system_audio_showing {
             self.system_audio_showing = false;
-            effects
-                .warnings
-                .push(ShellWarning::all_clear(WARN_NO_SYSTEM_AUDIO, Some(Track::Them)));
+            effects.warnings.push(ShellWarning::all_clear(
+                WARN_NO_SYSTEM_AUDIO,
+                Some(Track::Them),
+            ));
         }
         if self.mic_showing {
             self.mic_showing = false;
@@ -591,9 +593,10 @@ impl WarningBook {
     fn clear_hint(&mut self, effects: &mut WarnEffects) {
         if self.hint_showing {
             self.hint_showing = false;
-            effects
-                .warnings
-                .push(ShellWarning::all_clear(WARN_FAR_SIDE_QUIET, Some(Track::Them)));
+            effects.warnings.push(ShellWarning::all_clear(
+                WARN_FAR_SIDE_QUIET,
+                Some(Track::Them),
+            ));
         }
     }
 }
@@ -745,8 +748,14 @@ mod tests {
 
     #[test]
     fn unknown_types_and_fields_are_skipped_and_damage_is_counted() {
-        assert_eq!(parse_line(r#"{"t":"probe","systemAudio":"granted"}"#), ParsedLine::Unknown);
-        assert_eq!(parse_line(r#"{"t":"future","x":[1,2,3]}"#), ParsedLine::Unknown);
+        assert_eq!(
+            parse_line(r#"{"t":"probe","systemAudio":"granted"}"#),
+            ParsedLine::Unknown
+        );
+        assert_eq!(
+            parse_line(r#"{"t":"future","x":[1,2,3]}"#),
+            ParsedLine::Unknown
+        );
         assert!(matches!(
             parse_line(r#"{"t":"part","n":1,"ms":10,"somethingNew":true}"#),
             ParsedLine::Message(HelperMessage::Part { n: 1, ms: 10 })
@@ -783,7 +792,10 @@ mod tests {
         assert_eq!(parse_audio_file_name("me.m4a"), Some((Track::Me, 0)));
         assert_eq!(parse_audio_file_name("them.m4a"), Some((Track::Them, 0)));
         assert_eq!(parse_audio_file_name("me.1.m4a"), Some((Track::Me, 1)));
-        assert_eq!(parse_audio_file_name("them.9999.m4a"), Some((Track::Them, 9_999)));
+        assert_eq!(
+            parse_audio_file_name("them.9999.m4a"),
+            Some((Track::Them, 9_999))
+        );
         for other in [
             "me.0.m4a",
             "me.01.m4a",
@@ -865,11 +877,26 @@ mod tests {
 
     #[test]
     fn stderr_gives_up_a_class_and_never_its_text() {
-        assert_eq!(stderr_error_kind("ERROR exists /Users/ana/x/me.m4a"), Some("exists"));
-        assert_eq!(stderr_error_kind("ERROR unsupported-os needs 14.4"), Some("unsupported-os"));
-        assert_eq!(stderr_error_kind("ERROR something-new Ana's AirPods"), Some("unknown"));
-        assert_eq!(stderr_error_kind("WARN microphone Ana's AirPods went away"), None);
-        assert_eq!(stderr_error_kind("READY PERMAGENT_AUDIOCAP_PROTOCOL_V2 sides=both"), None);
+        assert_eq!(
+            stderr_error_kind("ERROR exists /Users/ana/x/me.m4a"),
+            Some("exists")
+        );
+        assert_eq!(
+            stderr_error_kind("ERROR unsupported-os needs 14.4"),
+            Some("unsupported-os")
+        );
+        assert_eq!(
+            stderr_error_kind("ERROR something-new Ana's AirPods"),
+            Some("unknown")
+        );
+        assert_eq!(
+            stderr_error_kind("WARN microphone Ana's AirPods went away"),
+            None
+        );
+        assert_eq!(
+            stderr_error_kind("READY PERMAGENT_AUDIOCAP_PROTOCOL_V2 sides=both"),
+            None
+        );
     }
 
     #[test]
@@ -885,7 +912,10 @@ mod tests {
         assert!(again.warnings.is_empty());
         assert_eq!(
             again.record,
-            Some(("no-system-audio".to_string(), Some("silent-so-far".to_string())))
+            Some((
+                "no-system-audio".to_string(),
+                Some("silent-so-far".to_string())
+            ))
         );
 
         let cleared = book.on_warn(&warn("no-system-audio", Some("cleared")));
@@ -905,7 +935,10 @@ mod tests {
         book.on_warn(&warn("no-system-audio", Some("silent-so-far")));
         let zeros = book.on_pcm(Track::Them, false);
         assert!(zeros.warnings.is_empty());
-        assert!(!zeros.far_side_confirmed, "a tap without permission delivers zeros");
+        assert!(
+            !zeros.far_side_confirmed,
+            "a tap without permission delivers zeros"
+        );
         let sound = book.on_pcm(Track::Them, true);
         assert!(sound.far_side_confirmed);
         assert_eq!(sound.warnings.len(), 1);
@@ -932,7 +965,10 @@ mod tests {
         assert_eq!(running.warnings.len(), 1);
         assert_eq!(running.warnings[0].code, WARN_NO_SYSTEM_AUDIO);
         assert!(running.warnings[0].cleared);
-        assert!(!running.far_side_confirmed, "running says cycles, not sound");
+        assert!(
+            !running.far_side_confirmed,
+            "running says cycles, not sound"
+        );
         assert!(book
             .on_warn(&warn("no-system-audio", Some("running")))
             .warnings
@@ -956,7 +992,10 @@ mod tests {
     #[test]
     fn unknown_codes_and_unknown_system_audio_details_are_ignored() {
         let mut book = WarningBook::new();
-        assert_eq!(book.on_warn(&warn("brand-new", None)), WarnEffects::default());
+        assert_eq!(
+            book.on_warn(&warn("brand-new", None)),
+            WarnEffects::default()
+        );
         assert_eq!(
             book.on_warn(&warn("no-system-audio", Some("something-new"))),
             WarnEffects::default()
@@ -1023,7 +1062,11 @@ mod tests {
         book.on_warn(&warn("no-system-audio", Some("device-start-1")));
         book.on_warn(&warn("no-mic", Some("start-failed")));
         let cleared = book.on_helper_restart();
-        let codes: Vec<_> = cleared.warnings.iter().map(|w| (w.code, w.cleared)).collect();
+        let codes: Vec<_> = cleared
+            .warnings
+            .iter()
+            .map(|w| (w.code, w.cleared))
+            .collect();
         assert_eq!(
             codes,
             vec![

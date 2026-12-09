@@ -562,10 +562,7 @@ async fn bind_goal_in_session(
         );
     }
 
-    let mut tx = pool
-        .begin_with("BEGIN IMMEDIATE")
-        .await
-        .map_err(internal)?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(internal)?;
     // Two Sends racing: the loser returns the winner's goal.
     let taken: Option<String> = sqlx::query_scalar(
         "SELECT goal_id FROM owner_handoff_goals

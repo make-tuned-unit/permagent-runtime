@@ -672,7 +672,14 @@ async fn approved_automation_drafts(
 ) -> Result<Vec<AutomationDraft>, permagent::sqlx::Error> {
     let scheduled_ids = serde_json::json!(scheduled_ids).to_string();
     use futures::TryStreamExt;
-    type DraftRow = (String, Option<String>, Option<String>, String, String, Option<String>);
+    type DraftRow = (
+        String,
+        Option<String>,
+        Option<String>,
+        String,
+        String,
+        Option<String>,
+    );
     let mut rows = permagent::sqlx::query_as::<_, DraftRow>(
         "SELECT 'initiative-' || id AS schedule_id, headline, detail, payload_json, answer, answer_input
          FROM decisions
@@ -685,16 +692,31 @@ async fn approved_automation_drafts(
     .bind(scheduled_ids)
     .fetch(pool);
     let mut drafts = Vec::new();
-    while let Some((schedule_id, title, detail, payload, answer, revision)) = rows.try_next().await? {
-        let Ok(payload) = serde_json::from_str::<decisions::AutomationProposalPayload>(&payload) else {
+    while let Some((schedule_id, title, detail, payload, answer, revision)) =
+        rows.try_next().await?
+    {
+        let Ok(payload) = serde_json::from_str::<decisions::AutomationProposalPayload>(&payload)
+        else {
             continue;
         };
-        let title = title.filter(|title| !title.trim().is_empty()).unwrap_or_else(|| "Automation draft".to_string());
+        let title = title
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or_else(|| "Automation draft".to_string());
         let detail = detail.as_deref().unwrap_or_default();
-        let Some(task) = decisions::automation_setup_task(&payload, &title, detail, &answer, revision.as_deref()) else {
+        let Some(task) = decisions::automation_setup_task(
+            &payload,
+            &title,
+            detail,
+            &answer,
+            revision.as_deref(),
+        ) else {
             continue;
         };
-        drafts.push(AutomationDraft { schedule_id, title, task });
+        drafts.push(AutomationDraft {
+            schedule_id,
+            title,
+            task,
+        });
         if drafts.len() == 50 {
             break;
         }
@@ -706,9 +728,16 @@ async fn automation_drafts_handler(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Vec<AutomationDraft>>, (StatusCode, String)> {
     let pool = pool_of(&state).await?;
-    let scheduled_ids: Vec<_> = state.scheduler().list_scheduled_jobs().await.into_iter()
-        .map(|job| job.id).collect();
-    approved_automation_drafts(&pool, &scheduled_ids).await.map(Json)
+    let scheduled_ids: Vec<_> = state
+        .scheduler()
+        .list_scheduled_jobs()
+        .await
+        .into_iter()
+        .map(|job| job.id)
+        .collect();
+    approved_automation_drafts(&pool, &scheduled_ids)
+        .await
+        .map(Json)
         .map_err(|error| internal(error.to_string()))
 }
 
@@ -1397,7 +1426,10 @@ pub fn routes(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/api/decisions", get(list_decisions_handler))
         .route("/api/decisions/history", get(history_handler))
-        .route("/api/decisions/automation-drafts", get(automation_drafts_handler))
+        .route(
+            "/api/decisions/automation-drafts",
+            get(automation_drafts_handler),
+        )
         .route("/api/decisions/{id}/answer", post(answer_decision_handler))
         .route("/api/decisions/{id}/review", get(owner_review_handler))
         .route(
@@ -1450,38 +1482,55 @@ mod tests {
             ("edit", Some("Summarize without edits")),
             ("reject", None),
         ] {
-            let proposal = decisions::create_decision(&pool, decisions::NewDecision {
-                kind: "automation_proposal".to_string(),
-                headline: Some("Summarize my project".to_string()),
-                detail: Some("Original explanation".to_string()),
-                payload: serde_json::json!({
-                    "normalized_command": "summarize project",
-                    "occurrence_count": 3,
-                    "draft": "Write a weekly summary",
-                }),
-                ..Default::default()
-            }).await.unwrap();
+            let proposal = decisions::create_decision(
+                &pool,
+                decisions::NewDecision {
+                    kind: "automation_proposal".to_string(),
+                    headline: Some("Summarize my project".to_string()),
+                    detail: Some("Original explanation".to_string()),
+                    payload: serde_json::json!({
+                        "normalized_command": "summarize project",
+                        "occurrence_count": 3,
+                        "draft": "Write a weekly summary",
+                    }),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
             let schedule_id = format!("initiative-{}", proposal.id);
             let before = approved_automation_drafts(&pool, &[]).await.unwrap();
             assert!(!before.iter().any(|draft| draft.schedule_id == schedule_id));
             let (answered, proof) = decisions::answer_decision(
-                &pool, &proposal.id, &DecisionAnswer {
+                &pool,
+                &proposal.id,
+                &DecisionAnswer {
                     answer: answer.to_string(),
                     input_text: edited.map(str::to_string),
                     ..Default::default()
-                }, decisions::ACTOR_JESSE,
-            ).await.unwrap();
+                },
+                decisions::ACTOR_JESSE,
+            )
+            .await
+            .unwrap();
             if answer == "reject" {
                 continue;
             }
-            let applied = permagent::decisions_effects::apply_answered_effect_now(&pool, &answered, proof)
-                .await.unwrap();
+            let applied =
+                permagent::decisions_effects::apply_answered_effect_now(&pool, &answered, proof)
+                    .await
+                    .unwrap();
             let effect = match applied {
                 AnsweredEffect::Ran(Ok((effect, None))) => effect,
-                AnsweredEffect::NotDurable(proof) => execute_effect(&pool, &answered, proof).await.unwrap().0,
+                AnsweredEffect::NotDurable(proof) => {
+                    execute_effect(&pool, &answered, proof).await.unwrap().0
+                }
                 _ => panic!("expected an applied approval"),
             };
-            assert_eq!(effect.as_deref(), Some(decisions::AUTOMATION_DRAFT_APPROVED));
+            assert_eq!(
+                effect.as_deref(),
+                Some(decisions::AUTOMATION_DRAFT_APPROVED)
+            );
             reviewed.push((schedule_id, edited.unwrap_or("Write a weekly summary")));
         }
         let pattern = permagent::initiative::CommandPattern {
@@ -1491,20 +1540,38 @@ mod tests {
         };
         let template = permagent::initiative::draft::template_draft(&pattern);
         let proposal = permagent::initiative::surface_initiative_proposal(
-            &pool, permagent::projects::PERSONAL_PROJECT_ID, &pattern,
-            &template.title, &template.description, permagent::initiative::InitiativeSurface::Inbox,
-        ).await.unwrap();
-        let permagent::initiative::InitiativeOutcome::DecisionCreated { decision_id } = proposal else {
+            &pool,
+            permagent::projects::PERSONAL_PROJECT_ID,
+            &pattern,
+            &template.title,
+            &template.description,
+            permagent::initiative::InitiativeSurface::Inbox,
+        )
+        .await
+        .unwrap();
+        let permagent::initiative::InitiativeOutcome::DecisionCreated { decision_id } = proposal
+        else {
             panic!("expected an Inbox proposal");
         };
         let (answered, _) = decisions::answer_decision(
-            &pool, &decision_id, &DecisionAnswer { answer: "approve".to_string(), ..Default::default() },
+            &pool,
+            &decision_id,
+            &DecisionAnswer {
+                answer: "approve".to_string(),
+                ..Default::default()
+            },
             decisions::ACTOR_JESSE,
-        ).await.unwrap();
+        )
+        .await
+        .unwrap();
         assert!(answered.detail.contains("save it as a recipe"));
         let id = format!("initiative-{decision_id}");
         let actual = approved_automation_drafts(&pool, &[]).await.unwrap();
-        let task = &actual.iter().find(|draft| draft.schedule_id == id).unwrap().task;
+        let task = &actual
+            .iter()
+            .find(|draft| draft.schedule_id == id)
+            .unwrap()
+            .task;
         assert!(task.contains("wc -l ./fixture-notes.txt"));
         assert!(!task.contains("<arg>"));
         assert!(!task.contains("save it as a recipe"));
@@ -1514,18 +1581,39 @@ mod tests {
             exemplars: pattern.exemplars,
             draft: Some(template.description),
         };
-        assert_eq!(decisions::automation_setup_task(&legacy, "Legacy draft", "Legacy detail", "approve", None).as_deref(), Some(task.as_str()));
+        assert_eq!(
+            decisions::automation_setup_task(
+                &legacy,
+                "Legacy draft",
+                "Legacy detail",
+                "approve",
+                None
+            )
+            .as_deref(),
+            Some(task.as_str())
+        );
         let mirrored = "This check recurred three times.";
         let mut old = legacy;
         old.draft = Some(mirrored.into());
-        assert_eq!(decisions::automation_setup_task(&old, "Past proposal", mirrored, "approve", None).as_deref(), Some(task.as_str()));
+        assert_eq!(
+            decisions::automation_setup_task(&old, "Past proposal", mirrored, "approve", None)
+                .as_deref(),
+            Some(task.as_str())
+        );
         // Historical rows can have malformed payloads or raw credential
         // observations. Neither may hide an unrelated valid draft or be exposed.
-        for (index, payload) in ["{malformed".to_string(), serde_json::json!({
-            "normalized_command": "curl -H Authorization:Bearer:AKIAIOSFODNN7EXAMPLE",
-            "occurrence_count": 3,
-            "draft": "Read my messages",
-        }).to_string()].into_iter().enumerate() {
+        for (index, payload) in [
+            "{malformed".to_string(),
+            serde_json::json!({
+                "normalized_command": "curl -H Authorization:Bearer:AKIAIOSFODNN7EXAMPLE",
+                "occurrence_count": 3,
+                "draft": "Read my messages",
+            })
+            .to_string(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
             permagent::sqlx::query("INSERT INTO decisions (id, kind, tier, status, headline, detail, payload_json, answer, acted_by, resolved_at) VALUES (?, 'automation_proposal', 2, 'answered', 'Legacy draft', 'Prior detail', ?, 'approve', ?, '2026-11-24T12:00:00Z')")
                 .bind(format!("legacy-{index}"))
                 .bind(payload)
@@ -1536,9 +1624,13 @@ mod tests {
         let drafts = approved_automation_drafts(&pool, &[]).await.unwrap();
         assert_eq!(drafts.len(), 3);
         for (id, task) in &reviewed {
-            assert!(drafts.iter().any(|draft| &draft.schedule_id == id && draft.task == *task));
+            assert!(drafts
+                .iter()
+                .any(|draft| &draft.schedule_id == id && draft.task == *task));
         }
-        let drafts = approved_automation_drafts(&pool, &[id, reviewed[0].0.clone()]).await.unwrap();
+        let drafts = approved_automation_drafts(&pool, &[id, reviewed[0].0.clone()])
+            .await
+            .unwrap();
         assert_eq!(drafts.len(), 1);
         assert_eq!(drafts[0].schedule_id, reviewed[1].0);
     }
@@ -2478,7 +2570,13 @@ mod tests {
         let (_sid, request_id, confirmation, effect_msg) =
             tool_confirmation_from_decision(&answered).unwrap();
 
-        let delivered = agent.handle_confirmation(request_id, confirmation, permagent::permission::permission_confirmation::ConfirmationProvenance::Bearer).await;
+        let delivered = agent
+            .handle_confirmation(
+                request_id,
+                confirmation,
+                permagent::permission::permission_confirmation::ConfirmationProvenance::Bearer,
+            )
+            .await;
         assert!(!delivered, "no registered waiter must report false");
 
         let effect = delivery_effect(delivered, effect_msg)

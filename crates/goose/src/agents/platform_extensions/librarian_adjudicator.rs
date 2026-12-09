@@ -196,8 +196,7 @@ impl LibrarianAdjudicator {
     /// Capture the current runtime handle + the Librarian's model. Call from an
     /// async context (before `spawn_blocking`).
     pub fn new() -> Self {
-        let (model, backend_preference) =
-            super::librarian::resolve_model_and_backend_preference();
+        let (model, backend_preference) = super::librarian::resolve_model_and_backend_preference();
         Self {
             handle: tokio::runtime::Handle::current(),
             model,
@@ -220,9 +219,8 @@ impl Adjudicator for LibrarianAdjudicator {
                       prefer UNKNOWN over a guess.";
         // Bridge the sync trait to the async Ollama call — safe from the
         // spawn_blocking thread run_adjudication_pass uses.
-        let reply = self
-            .handle
-            .block_on(super::librarian::call_ollama_streaming_pooled_with_preference(
+        let reply = self.handle.block_on(
+            super::librarian::call_ollama_streaming_pooled_with_preference(
                 system,
                 &prompt,
                 &self.model,
@@ -230,7 +228,8 @@ impl Adjudicator for LibrarianAdjudicator {
                 "librarian-adjudicator",
                 None,
                 self.backend_preference,
-            ));
+            ),
+        );
         let reply = match reply {
             Ok(r) => r,
             // A model/transport error is never a retirement.

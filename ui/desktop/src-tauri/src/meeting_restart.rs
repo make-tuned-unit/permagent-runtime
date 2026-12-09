@@ -276,8 +276,14 @@ mod tests {
     fn file_failures_have_their_own_budget() {
         let mut policy = RestartPolicy::new(1);
         // Two crashes do not use up the file-failure budget, and the other way round.
-        assert!(matches!(policy.on_crash(0, 0), RestartDecision::Restart { .. }));
-        assert!(matches!(policy.on_crash(1_000, 0), RestartDecision::Restart { .. }));
+        assert!(matches!(
+            policy.on_crash(0, 0),
+            RestartDecision::Restart { .. }
+        ));
+        assert!(matches!(
+            policy.on_crash(1_000, 0),
+            RestartDecision::Restart { .. }
+        ));
         assert!(matches!(
             policy.on_file_failed(2_000, 0),
             RestartDecision::Restart { part: 3, .. }
@@ -323,10 +329,16 @@ mod tests {
             PartTaken
         );
         // After `ready` the same exit code is a recording that broke, not a refusal.
-        assert_eq!(classify_unexpected_exit(Some(1), true, Some("write")), Crash);
+        assert_eq!(
+            classify_unexpected_exit(Some(1), true, Some("write")),
+            Crash
+        );
         // A signal, an unfinished file, and a clean exit nobody asked for.
         assert_eq!(classify_unexpected_exit(None, true, None), Crash);
-        assert_eq!(classify_unexpected_exit(Some(4), true, Some("write")), Crash);
+        assert_eq!(
+            classify_unexpected_exit(Some(4), true, Some("write")),
+            Crash
+        );
         assert_eq!(classify_unexpected_exit(Some(0), true, None), Crash);
         assert_eq!(classify_unexpected_exit(Some(0), false, None), Crash);
         assert_eq!(Refusal::UnsupportedOs.reason(), "unsupported-os");

@@ -202,7 +202,9 @@ mod tests {
 
     /// Nudges on the process-wide bus for the loop test's own agent (other
     /// tests emit `agent_health` nudges too).
-    fn count_nudges(bus: &mut tokio::sync::broadcast::Receiver<permagent::events::PermagentEvent>) -> usize {
+    fn count_nudges(
+        bus: &mut tokio::sync::broadcast::Receiver<permagent::events::PermagentEvent>,
+    ) -> usize {
         let mut n = 0;
         while let Ok(evt) = bus.try_recv() {
             if evt.payload["kind"] == NUDGE_KIND && evt.payload["subject"] == LOOP_AGENT {
@@ -229,7 +231,10 @@ mod tests {
     #[tokio::test]
     async fn a_notice_that_cannot_be_recorded_is_not_delivered() {
         let pool = full_pool().await;
-        sqlx::query("DROP TABLE agent_health_notice").execute(&pool).await.unwrap();
+        sqlx::query("DROP TABLE agent_health_notice")
+            .execute(&pool)
+            .await
+            .unwrap();
         let mut bus = permagent::events::subscribe();
         let items = || {
             vec![NoticeItem {
@@ -266,9 +271,15 @@ mod tests {
         assert_eq!(count_nudges(&mut bus), 0);
 
         // 09:00: one send.
-        assert!(matches!(tick(&pool, broken(), local(24, 9)).await, TickAction::Send(_)));
+        assert!(matches!(
+            tick(&pool, broken(), local(24, 9)).await,
+            TickAction::Send(_)
+        ));
         assert_eq!(count_nudges(&mut bus), 1);
-        assert_eq!(health::pending_notice(&pool).await.unwrap().subject, LOOP_AGENT);
+        assert_eq!(
+            health::pending_notice(&pool).await.unwrap().subject,
+            LOOP_AGENT
+        );
 
         // A second 09:00-ish tick the same day: no send.
         assert_eq!(tick(&pool, broken(), local(24, 10)).await, TickAction::Idle);

@@ -14,8 +14,14 @@ fn a_legacy_candidate_and_an_unknown_worker_family_are_named_for_the_owner() {
     let refusal = evidence_refusal(&unknown);
     assert!(refusal.starts_with(&unknown), "{refusal}");
     assert!(refusal.ends_with(WORKER_FAMILY_REMEDY), "{refusal}");
-    assert!(refusal.contains("redo this work as a new goal"), "{refusal}");
-    assert!(refusal.chars().count() <= VIEW_REASON_MAX_CHARS, "{refusal}");
+    assert!(
+        refusal.contains("redo this work as a new goal"),
+        "{refusal}"
+    );
+    assert!(
+        refusal.chars().count() <= VIEW_REASON_MAX_CHARS,
+        "{refusal}"
+    );
     assert!(evidence_refusal("Paid hold has no matching authorization")
         .starts_with("cannot pick an independent reviewer: "));
 }

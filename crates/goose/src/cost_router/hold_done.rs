@@ -347,19 +347,30 @@ fn matches_word_boundary(haystack_words: &[&str], keyword: &str) -> bool {
 }
 
 fn whole_word_at(text: &str, at: usize, word: &str) -> bool {
-    text.get(at..at + word.len()).is_some_and(|found| found == word)
-        && text[..at]
+    text.get(at..at + word.len())
+        .is_some_and(|found| found == word)
+        && text
+            .get(..at)
+            .unwrap_or("")
             .chars()
             .next_back()
             .is_none_or(|c| !c.is_alphanumeric())
-        && text[at + word.len()..]
+        && text
+            .get(at + word.len()..)
+            .unwrap_or("")
             .chars()
             .next()
             .is_none_or(|c| !c.is_alphanumeric())
 }
 
 fn skip_whitespace(text: &str, mut at: usize) -> usize {
-    while let Some(c) = text[at..].chars().next().filter(|c| c.is_whitespace()) {
+    while let Some(c) = text
+        .get(at..)
+        .unwrap_or("")
+        .chars()
+        .next()
+        .filter(|c| c.is_whitespace())
+    {
         at += c.len_utf8();
     }
     at
@@ -384,7 +395,7 @@ fn change_action_at(text: &str, at: usize) -> Option<usize> {
 /// semicolon, or contrast (`but`) ends it and leaves any later request intact.
 fn next_negated_action(text: &str, verb_end: usize) -> Option<(usize, usize)> {
     let mut at = skip_whitespace(text, verb_end);
-    if text[at..].starts_with(',') {
+    if text.get(at..).unwrap_or("").starts_with(',') {
         at = skip_whitespace(text, at + 1);
         for conjunction in ["and", "or"] {
             if whole_word_at(text, at, conjunction) {
@@ -437,11 +448,7 @@ fn normalize_explicit_change_prohibitions(text: &str) -> String {
     for (start, end) in negated_actions.into_iter().rev() {
         normalized.replace_range(start..end, &" ".repeat(end - start));
     }
-    for phrase in [
-        "no code changes",
-        "no code change",
-        "review, not a fix",
-    ] {
+    for phrase in ["no code changes", "no code change", "review, not a fix"] {
         normalized = normalized.replace(phrase, "without mutating");
     }
     // A bare deliverable qualifier ("the report itself, not a fix") is
@@ -485,11 +492,11 @@ fn explicit_read_only_intent(text: &str) -> bool {
         if ch.is_alphanumeric() {
             start.get_or_insert(at);
         } else if let Some(from) = start.take() {
-            tokens.push((&normalized[from..at], from, at));
+            tokens.push((normalized.get(from..at).unwrap_or(""), from, at));
         }
     }
     if let Some(from) = start {
-        tokens.push((&normalized[from..], from, normalized.len()));
+        tokens.push((normalized.get(from..).unwrap_or(""), from, normalized.len()));
     }
     for (i, (word, _, _)) in tokens.iter().enumerate() {
         let is_action = CHANGE_KEYWORDS
@@ -536,7 +543,9 @@ fn explicit_read_only_intent(text: &str) -> bool {
                 || (*previous == "by"
                     && action_start >= 2
                     && tokens[action_start - 2].0 == "followed")
-                || normalized[*end..start]
+                || normalized
+                    .get(*end..start)
+                    .unwrap_or("")
                     .chars()
                     .any(|c| matches!(c, '.' | ',' | ';' | ':' | '\n'))
         });

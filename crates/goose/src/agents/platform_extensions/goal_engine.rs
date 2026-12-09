@@ -175,7 +175,8 @@ fn internal_worker_prompt(
     if passive_advisory {
         return format!(
             "EXECUTION DIRECTORY: {}. Use the provided file tools in this worktree.\n\n{}",
-            worktree.display(), instructions
+            worktree.display(),
+            instructions
         );
     }
     scoped_worker_prompt(
@@ -221,6 +222,7 @@ fn scoped_worker_prompt(
 /// ([`super::worktree_env::bootstrap_worktree`]), as `"\n\n<section>"`. The
 /// older Node preflight ("run `npm ci` here yourself") is kept only when the
 /// root Node project was NOT prepared, so the two never contradict.
+#[allow(dead_code)]
 pub(crate) fn worker_environment_block(
     report: &super::worktree_env::EnvironmentReport,
     worktree: &Path,
@@ -2465,7 +2467,8 @@ pub(crate) async fn create_goal_worktree(
             let _ = std::fs::remove_dir_all(&dest);
             if !branch_preexisted {
                 let branch = goal_branch_name(run_id);
-                let _ = crate::steward::hygiene::git_checked(repo, &["branch", "-D", &branch]).await;
+                let _ =
+                    crate::steward::hygiene::git_checked(repo, &["branch", "-D", &branch]).await;
             }
             output = run_worktree_add().await?;
         }
@@ -3154,11 +3157,7 @@ fn find_cloud_evicted_git_entries(repo: &Path) -> Vec<PathBuf> {
 /// Request macOS iCloud hydration (`brctl download`) for a repository's `.git`
 /// directory, then pause and poll until evicted files are downloaded locally.
 /// Alerts the user on stderr and logs when waiting or if hydration times out.
-async fn ensure_cloud_git_hydrated(
-    repo: &Path,
-    baseline: &str,
-    force: bool,
-) -> Result<(), String> {
+async fn ensure_cloud_git_hydrated(repo: &Path, baseline: &str, force: bool) -> Result<(), String> {
     let evicted = find_cloud_evicted_git_entries(repo);
     if evicted.is_empty() && !force {
         return Ok(());
@@ -5791,12 +5790,21 @@ mod tests {
 
     #[test]
     fn assembled_passive_prompt_preserves_host_completion_and_ordinary_workers_commit() {
-        let instructions = "The host checkpoints the changes locally and runs the configured checks.";
+        let instructions =
+            "The host checkpoints the changes locally and runs the configured checks.";
         let worktree = Path::new("/work/fixture");
         for lean in [false, true] {
-            let render = |passive| internal_worker_prompt(
-                instructions, worktree, "GENERAL INSTALL INSTRUCTIONS", "GENERAL MAP", lean, Some("1"), passive
-            );
+            let render = |passive| {
+                internal_worker_prompt(
+                    instructions,
+                    worktree,
+                    "GENERAL INSTALL INSTRUCTIONS",
+                    "GENERAL MAP",
+                    lean,
+                    Some("1"),
+                    passive,
+                )
+            };
             let passive = render(true);
             assert!(passive.ends_with(instructions) && passive.contains("/work/fixture"));
             assert!(!passive.contains("commit") && !passive.contains("push"));
@@ -7283,8 +7291,12 @@ mod tests {
 
     #[test]
     fn cloud_hydration_helpers_detect_evicted_git_packs_and_mmap_errors() {
-        assert!(is_cloud_hydration_error("fatal: mmap failed: Operation canceled"));
-        assert!(is_cloud_hydration_error("error: dataless file cannot be read"));
+        assert!(is_cloud_hydration_error(
+            "fatal: mmap failed: Operation canceled"
+        ));
+        assert!(is_cloud_hydration_error(
+            "error: dataless file cannot be read"
+        ));
         assert!(!is_cloud_hydration_error("fatal: invalid reference: nope"));
 
         let tmp = tempfile::tempdir().unwrap();
@@ -8138,17 +8150,30 @@ mod tests {
         push_clean_work(&wt, &baseline).await;
         let goal_ref = "refs/heads/goal/secfix-nopush";
         let tip = String::from_utf8(git(&repo, &["ls-remote", "origin", goal_ref]).stdout).unwrap();
-        assert!(tip.trim().is_empty(), "a security fix must not be pushed: {tip}");
+        assert!(
+            tip.trim().is_empty(),
+            "a security fix must not be pushed: {tip}"
+        );
     }
 
     #[test]
     fn goal_push_opt_out_env_flags_are_honored() {
         assert!(!goal_push_disabled_with(|_| None));
-        assert!(goal_push_disabled_with(|k| (k == "PERMAGENT_NO_PUSH").then(|| "1".into())));
-        assert!(goal_push_disabled_with(|k| (k == "PERMAGENT_NO_PUSH").then(|| "true".into())));
-        assert!(goal_push_disabled_with(|k| (k == "PERMAGENT_GOAL_AUTO_PUSH").then(|| "0".into())));
-        assert!(goal_push_disabled_with(|k| (k == "PERMAGENT_GOAL_AUTO_PUSH").then(|| "false".into())));
-        assert!(!goal_push_disabled_with(|k| (k == "PERMAGENT_GOAL_AUTO_PUSH").then(|| "1".into())));
+        assert!(goal_push_disabled_with(
+            |k| (k == "PERMAGENT_NO_PUSH").then(|| "1".into())
+        ));
+        assert!(goal_push_disabled_with(
+            |k| (k == "PERMAGENT_NO_PUSH").then(|| "true".into())
+        ));
+        assert!(goal_push_disabled_with(|k| (k
+            == "PERMAGENT_GOAL_AUTO_PUSH")
+            .then(|| "0".into())));
+        assert!(goal_push_disabled_with(|k| (k
+            == "PERMAGENT_GOAL_AUTO_PUSH")
+            .then(|| "false".into())));
+        assert!(!goal_push_disabled_with(|k| (k
+            == "PERMAGENT_GOAL_AUTO_PUSH")
+            .then(|| "1".into())));
     }
 
     /// After a clean scan, Permagent's own push (no blocking env) publishes

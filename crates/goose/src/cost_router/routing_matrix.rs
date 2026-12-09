@@ -605,10 +605,10 @@ mod tests {
 
 #[cfg(test)]
 mod goal_routing_tests {
-    use super::{WorkerCandidate, cheapest_capable_worker, nominal_call_cost};
+    use super::{cheapest_capable_worker, nominal_call_cost, WorkerCandidate};
     use crate::agents::platform_extensions::orchestrator::worker_engine_allowed_for_ranked_dispatch;
     use crate::config::agent_identity::WorkerEngineKind;
-    use crate::cost_router::{RoleModel, WorkflowRole, delegate};
+    use crate::cost_router::{delegate, RoleModel, WorkflowRole};
 
     #[test]
     fn goal_routing_matrix() {

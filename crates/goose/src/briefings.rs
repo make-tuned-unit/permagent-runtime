@@ -503,13 +503,12 @@ mod tests {
         let global = try_unacknowledged(&pool, 20).await.unwrap();
         assert_eq!(global.len(), 9);
         assert!(global.iter().any(|briefing| briefing.id == info_id));
-        let info_ack: Option<String> = sqlx::query_scalar(
-            "SELECT acknowledged_at FROM agent_briefings WHERE id = ?",
-        )
-        .bind(info_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        let info_ack: Option<String> =
+            sqlx::query_scalar("SELECT acknowledged_at FROM agent_briefings WHERE id = ?")
+                .bind(info_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
         assert!(info_ack.is_none(), "unrelated Info must remain unread");
     }
 

@@ -272,8 +272,12 @@ impl CodeExecutionClient {
         // The callback registry and nested tool work share this token. Ensure
         // dropping or timing out the worker also cancels any callback descendants.
         let _execution_cancellation_guard = execution_cancellation.clone().drop_guard();
-        let (callbacks, nested_dispatches) =
-            self.build_callback_registry(ctx, &code_mode, &execution_id, execution_cancellation.clone())?;
+        let (callbacks, nested_dispatches) = self.build_callback_registry(
+            ctx,
+            &code_mode,
+            &execution_id,
+            execution_cancellation.clone(),
+        )?;
         let code = args.input.code.clone();
         let disclosure = self.disclosure;
         let output = crate::agents::platform_extensions::code_mode_worker::execute(
@@ -643,16 +647,25 @@ impl McpClientTrait for CodeExecutionClient {
         let session_id = &ctx.session_id;
         let (result, execution_id) = match name {
             "list_functions" => (self.handle_list_functions(session_id).await, None),
-            "get_function_details" => {
-                (self.handle_get_function_details(session_id, arguments).await, None)
-            }
-            "execute_bash" => {
-                (self.handle_execute_bash(session_id, arguments, cancellation_token).await, None)
-            }
+            "get_function_details" => (
+                self.handle_get_function_details(session_id, arguments)
+                    .await,
+                None,
+            ),
+            "execute_bash" => (
+                self.handle_execute_bash(session_id, arguments, cancellation_token)
+                    .await,
+                None,
+            ),
             "execute_typescript" => {
                 let execution_id = uuid::Uuid::new_v4().to_string();
                 let result = self
-                    .handle_execute_typescript(ctx, execution_id.clone(), arguments, cancellation_token)
+                    .handle_execute_typescript(
+                        ctx,
+                        execution_id.clone(),
+                        arguments,
+                        cancellation_token,
+                    )
                     .await;
                 (result, Some(execution_id))
             }
@@ -661,9 +674,7 @@ impl McpClientTrait for CodeExecutionClient {
 
         let mut output = match result {
             Ok(content) => CallToolResult::success(content),
-            Err(error) => CallToolResult::error(vec![Content::text(format!(
-                "Error: {error}"
-            ))]),
+            Err(error) => CallToolResult::error(vec![Content::text(format!("Error: {error}"))]),
         };
         if let Some(execution_id) = execution_id {
             output = mark_code_mode_execution(output, &execution_id);
@@ -772,11 +783,19 @@ mod tests {
         );
         for (result, expected) in [(&success, "scope-success"), (&error, "scope-error")] {
             assert_eq!(
-                result.structured_content.as_ref().and_then(|value| value.get("kind")).and_then(Value::as_str),
+                result
+                    .structured_content
+                    .as_ref()
+                    .and_then(|value| value.get("kind"))
+                    .and_then(Value::as_str),
                 Some("permagent.code_mode_execution.v1")
             );
             assert_eq!(
-                result.structured_content.as_ref().and_then(|value| value.get("execution_id")).and_then(Value::as_str),
+                result
+                    .structured_content
+                    .as_ref()
+                    .and_then(|value| value.get("execution_id"))
+                    .and_then(Value::as_str),
                 Some(expected)
             );
         }

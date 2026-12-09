@@ -1974,7 +1974,7 @@ fn cmd_swe_replay(args: SweReplayArgs) -> Result<()> {
         eprintln!(
             "swe-replay: judging {} tip {}",
             run.task_id,
-            &sha[..sha.len().min(12)]
+            sha.get(..sha.len().min(12)).unwrap_or(sha)
         );
         judge_one_tip(
             &found,
@@ -2164,7 +2164,10 @@ fn cmd_models(args: ModelsArgs) -> Result<()> {
             .context("no home directory to locate the inventory database; pass --db")?,
     };
     if !db.exists() {
-        bail!("inventory database not found at {} (pass --db)", db.display());
+        bail!(
+            "inventory database not found at {} (pass --db)",
+            db.display()
+        );
     }
     let mut rows = permagent_eval::models::read_discovered_from_path(&db)?;
     if let Some(provider) = &args.provider {
@@ -2907,11 +2910,7 @@ fn cmd_swe_manifest(args: SweManifestArgs) -> Result<()> {
         .with_context(|| format!("reading {}", args.report.display()))?;
     let report: serde_json::Value = serde_json::from_str(&text)
         .with_context(|| format!("{} is not JSON", args.report.display()))?;
-    let expect = if args.expect.is_dir() {
-        args.expect.clone()
-    } else {
-        args.expect.clone()
-    };
+    let expect = args.expect.clone();
     let expected = load_expected_task_ids(&expect)?;
     if expected.is_empty() {
         bail!("no expected task ids in {}", args.expect.display());
@@ -2921,8 +2920,8 @@ fn cmd_swe_manifest(args: SweManifestArgs) -> Result<()> {
     let mut manifest = build_manifest(&report, &args.rejudged, &expected)?;
     let role_candidates = match &args.role_candidates {
         Some(path) => {
-            let text = fs::read_to_string(path)
-                .with_context(|| format!("reading {}", path.display()))?;
+            let text =
+                fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
             Some(
                 serde_json::from_str::<serde_json::Value>(&text)
                     .with_context(|| format!("{} is not JSON", path.display()))?,
@@ -2985,9 +2984,10 @@ fn spend_governor_env(budget_usd: Option<f64>, runs_root: &Path) -> Vec<(String,
     if !enabled {
         return Vec::new();
     }
-    let configured_db = std::env::var(DB).ok().map(PathBuf::from).unwrap_or_else(|| {
-        runs_root.join("spend-governor.sqlite3")
-    });
+    let configured_db = std::env::var(DB)
+        .ok()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| runs_root.join("spend-governor.sqlite3"));
     let stable_db = if configured_db.is_absolute() {
         configured_db
     } else {
@@ -2996,10 +2996,7 @@ fn spend_governor_env(budget_usd: Option<f64>, runs_root: &Path) -> Vec<(String,
             .join(configured_db)
     };
     let mut env = vec![
-        (
-            DB.to_string(),
-            stable_db.to_string_lossy().into_owned(),
-        ),
+        (DB.to_string(), stable_db.to_string_lossy().into_owned()),
         (
             SCOPE.to_string(),
             std::env::var(SCOPE).unwrap_or_else(|_| "permagent-eval".to_string()),
@@ -3007,7 +3004,11 @@ fn spend_governor_env(budget_usd: Option<f64>, runs_root: &Path) -> Vec<(String,
         (
             RUN.to_string(),
             std::env::var(RUN).unwrap_or_else(|_| {
-                format!("eval-{}-{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default(), std::process::id())
+                format!(
+                    "eval-{}-{}",
+                    chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default(),
+                    std::process::id()
+                )
             }),
         ),
     ];

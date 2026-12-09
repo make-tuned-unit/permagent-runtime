@@ -136,7 +136,9 @@ fn browser_page_content_result(
         "ok" | "non_html_document" => {}
         other => return Err(format!("Browser returned an unknown page status: {other}")),
     }
-    if let Some(expected) = expected.filter(|_| matches!(page.status.as_str(), "ok" | "non_html_document")) {
+    if let Some(expected) =
+        expected.filter(|_| matches!(page.status.as_str(), "ok" | "non_html_document"))
+    {
         let expected_url = reqwest::Url::parse(&expected.url)
             .map_err(|_| "The last browser navigation URL is invalid.".to_string())?;
         let actual = reqwest::Url::parse(&page.url)
@@ -148,7 +150,10 @@ fn browser_page_content_result(
             return Err("The active browser page does not match the loaded navigation opened by this session. The page may have changed or another tab may be active.".to_string());
         }
     }
-    let mut text = format!("Page: {}\nURL: {}\n\n{}", page.title, page.url, page.content);
+    let mut text = format!(
+        "Page: {}\nURL: {}\n\n{}",
+        page.title, page.url, page.content
+    );
     if page.truncated {
         text.push_str("\n\nNote: This page was long and the content above is truncated.");
     }
@@ -304,12 +309,22 @@ fn format_snapshot(snap: &PageSnapshot) -> String {
         out.push('\n');
         for option in &el.options {
             out.push_str("    option label=");
-            out.push_str(&serde_json::to_string(&option.label).unwrap_or_else(|_| "\"\"".to_string()));
+            out.push_str(
+                &serde_json::to_string(&option.label).unwrap_or_else(|_| "\"\"".to_string()),
+            );
             out.push_str(" value=");
-            out.push_str(&serde_json::to_string(&option.value).unwrap_or_else(|_| "\"\"".to_string()));
-            if option.disabled { out.push_str(" [disabled]"); }
-            if option.selected { out.push_str(" [selected]"); }
-            if option.label_truncated || option.value_truncated { out.push_str(" [text truncated]"); }
+            out.push_str(
+                &serde_json::to_string(&option.value).unwrap_or_else(|_| "\"\"".to_string()),
+            );
+            if option.disabled {
+                out.push_str(" [disabled]");
+            }
+            if option.selected {
+                out.push_str(" [selected]");
+            }
+            if option.label_truncated || option.value_truncated {
+                out.push_str(" [text truncated]");
+            }
             out.push('\n');
         }
         if el.options_truncated {
@@ -921,14 +936,16 @@ impl BrowserClient {
                 return Err("Timed out waiting for the Permagent browser to create and select the requested tab.".to_string());
             }
             if resp.status() == reqwest::StatusCode::BAD_GATEWAY {
-                return Err("The Permagent browser could not create or select the requested tab.".to_string());
+                return Err(
+                    "The Permagent browser could not create or select the requested tab."
+                        .to_string(),
+                );
             }
             return Err(format!("Browser navigate rejected: {}", resp.status()));
         }
-        let ack: serde_json::Value = resp
-            .json()
-            .await
-            .map_err(|_| "The browser returned an invalid navigation acknowledgement.".to_string())?;
+        let ack: serde_json::Value = resp.json().await.map_err(|_| {
+            "The browser returned an invalid navigation acknowledgement.".to_string()
+        })?;
         let webview_id = ack.get("webview_id").and_then(serde_json::Value::as_str);
         let loaded_url = ack.get("url").and_then(serde_json::Value::as_str);
         let generation = ack
@@ -946,11 +963,14 @@ impl BrowserClient {
         self.requested_pages
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(session_id.to_string(), BrowserReadExpectation {
-                webview_id: webview_id.unwrap().to_string(),
-                navigation_generation: generation.unwrap(),
-                url: loaded_url.clone(),
-            });
+            .insert(
+                session_id.to_string(),
+                BrowserReadExpectation {
+                    webview_id: webview_id.unwrap().to_string(),
+                    navigation_generation: generation.unwrap(),
+                    url: loaded_url.clone(),
+                },
+            );
         // The ack proves a main-frame load finished in the active tab. The
         // next read still verifies that the page/view/generation stayed stable.
         let hint = if is_local_host(&host_of(&url)) {
@@ -1119,7 +1139,10 @@ impl BrowserClient {
             request_generation,
             Some(identity),
         ) {
-            return Err("A newer browser snapshot request replaced this result. Retry the snapshot.".to_string());
+            return Err(
+                "A newer browser snapshot request replaced this result. Retry the snapshot."
+                    .to_string(),
+            );
         }
         super::browser_gate::publish_snapshot(
             session_id,
@@ -1190,7 +1213,11 @@ impl BrowserClient {
         let act_error = act_result_error(&result, action, ref_id);
         let returned_identity = act_snapshot_identity(&result);
         // The refs just used are spent; the fresh snapshot's become the facts.
-        match result.snapshot.as_ref().filter(|_| returned_identity.is_some()) {
+        match result
+            .snapshot
+            .as_ref()
+            .filter(|_| returned_identity.is_some())
+        {
             Some(s) => super::browser_gate::publish_snapshot(
                 session_id,
                 &s.url,
@@ -1217,7 +1244,11 @@ impl BrowserClient {
         if let Some(error) = act_error {
             return Err(format_act_failure(
                 &error,
-                if has_valid_snapshot { result.snapshot.as_ref() } else { None },
+                if has_valid_snapshot {
+                    result.snapshot.as_ref()
+                } else {
+                    None
+                },
                 snapshot_binding_current,
             ));
         }
@@ -1428,7 +1459,8 @@ impl McpClientTrait for BrowserClient {
                 Ok(content) => Ok(CallToolResult::success(content)),
                 Err(e) => Ok(CallToolResult::error(vec![Content::text(e)])),
             },
-            "read_browser_content" => match self.handle_read_browser_content(&ctx.session_id).await {
+            "read_browser_content" => match self.handle_read_browser_content(&ctx.session_id).await
+            {
                 Ok(content) => Ok(CallToolResult::success(content)),
                 Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
                     "Error: {error}"
@@ -1583,7 +1615,10 @@ mod tests {
 
         // No bridge token: fall back to the master bearer.
         let req = build(None, Some("master-1")).unwrap();
-        assert_eq!(req.headers().get("authorization").unwrap(), "Bearer master-1");
+        assert_eq!(
+            req.headers().get("authorization").unwrap(),
+            "Bearer master-1"
+        );
         assert!(req.headers().get(header).is_none());
 
         // Bridge token alone is enough.
@@ -1595,13 +1630,14 @@ mod tests {
     }
 
     use super::{
-        authenticate_bridge_request, NO_DAEMON_TOKEN, act_result_error, act_snapshot_identity, append_capped, begin_snapshot_request,
-        browser_page_content_result, bridge_http_error, complete_snapshot_request,
-        consume_snapshot_identity, format_act_failure, format_act_success, format_snapshot, guard_fetch_host,
+        act_result_error, act_snapshot_identity, append_capped, authenticate_bridge_request,
+        begin_snapshot_request, bridge_http_error, browser_page_content_result,
+        complete_snapshot_request, consume_snapshot_identity, format_act_failure,
+        format_act_success, format_open_website_confirmation, format_snapshot, guard_fetch_host,
         guard_webview_url, host_of, is_private_ip, page_snapshot_error, parse_browser_ref,
         parse_control_plane_port, reject_control_plane_on, validate_act_args,
-        validate_content_length, format_open_website_confirmation, ActResult, PageContent, PageIdentity, PageSnapshot,
-        SnapshotBinding, SnapshotElement, READ_BYTE_CAP,
+        validate_content_length, ActResult, PageContent, PageIdentity, PageSnapshot,
+        SnapshotBinding, SnapshotElement, NO_DAEMON_TOKEN, READ_BYTE_CAP,
     };
     use std::collections::HashMap;
     use std::net::IpAddr;
@@ -1628,71 +1664,129 @@ mod tests {
 
     #[test]
     fn browser_read_requires_a_visible_page_and_preserves_failure_semantics() {
-        let no_tab = browser_page_content_result(PageContent {
-            title: String::new(), url: String::new(), content: String::new(),
-            status: "no_tab".into(), truncated: false,
-            webview_id: None, navigation_generation: None,
-        }, None);
+        let no_tab = browser_page_content_result(
+            PageContent {
+                title: String::new(),
+                url: String::new(),
+                content: String::new(),
+                status: "no_tab".into(),
+                truncated: false,
+                webview_id: None,
+                navigation_generation: None,
+            },
+            None,
+        );
         assert!(no_tab.unwrap_err().contains("No browser tab"));
 
-        let timed_out = browser_page_content_result(PageContent {
-            title: String::new(), url: String::new(), content: "Timed out waiting for page content".into(),
-            status: "error".into(), truncated: false,
-            webview_id: None, navigation_generation: None,
-        }, None);
+        let timed_out = browser_page_content_result(
+            PageContent {
+                title: String::new(),
+                url: String::new(),
+                content: "Timed out waiting for page content".into(),
+                status: "error".into(),
+                truncated: false,
+                webview_id: None,
+                navigation_generation: None,
+            },
+            None,
+        );
         assert!(timed_out.unwrap_err().contains("Timed out waiting"));
 
-        let ok = browser_page_content_result(PageContent {
-            title: "Appointment slots".into(), url: "http://127.0.0.1:18765/shop".into(),
-            content: "November 28".into(), status: "ok".into(), truncated: false,
-            webview_id: Some("view-1".into()), navigation_generation: Some(1),
-        }, Some(&super::BrowserReadExpectation {
-            webview_id: "view-1".into(), navigation_generation: 1,
-            url: "http://127.0.0.1:18765/shop".into(),
-        })).unwrap();
+        let ok = browser_page_content_result(
+            PageContent {
+                title: "Appointment slots".into(),
+                url: "http://127.0.0.1:18765/shop".into(),
+                content: "November 28".into(),
+                status: "ok".into(),
+                truncated: false,
+                webview_id: Some("view-1".into()),
+                navigation_generation: Some(1),
+            },
+            Some(&super::BrowserReadExpectation {
+                webview_id: "view-1".into(),
+                navigation_generation: 1,
+                url: "http://127.0.0.1:18765/shop".into(),
+            }),
+        )
+        .unwrap();
         assert!(format!("{:?}", ok).contains("November 28"));
 
-        let stale = browser_page_content_result(PageContent {
-            title: "Old tab".into(), url: "http://127.0.0.1:18765/shop?phase=none".into(),
-            content: "No slots".into(), status: "ok".into(), truncated: false,
-            webview_id: Some("view-1".into()), navigation_generation: Some(1),
-        }, Some(&super::BrowserReadExpectation {
-            webview_id: "view-1".into(), navigation_generation: 1,
-            url: "http://127.0.0.1:18765/shop?phase=slot".into(),
-        }));
-        assert!(stale.unwrap_err().contains("does not match the loaded navigation"));
+        let stale = browser_page_content_result(
+            PageContent {
+                title: "Old tab".into(),
+                url: "http://127.0.0.1:18765/shop?phase=none".into(),
+                content: "No slots".into(),
+                status: "ok".into(),
+                truncated: false,
+                webview_id: Some("view-1".into()),
+                navigation_generation: Some(1),
+            },
+            Some(&super::BrowserReadExpectation {
+                webview_id: "view-1".into(),
+                navigation_generation: 1,
+                url: "http://127.0.0.1:18765/shop?phase=slot".into(),
+            }),
+        );
+        assert!(stale
+            .unwrap_err()
+            .contains("does not match the loaded navigation"));
 
-        let redirected = browser_page_content_result(PageContent {
-            title: "Costco tires".into(), url: "https://tires.costco.ca/home?bookappointment=aptsactive&lang=en-ca".into(),
-            content: "Appointment scheduling is temporarily unavailable".into(),
-            status: "ok".into(), truncated: false,
-            webview_id: Some("view-costco".into()), navigation_generation: Some(2),
-        }, Some(&super::BrowserReadExpectation {
-            webview_id: "view-costco".into(), navigation_generation: 2,
-            url: "https://tires.costco.ca/home?bookappointment=aptsactive&lang=en-ca".into(),
-        }));
-        assert!(redirected.is_ok(), "a validated redirect target is read by final URL/view identity");
+        let redirected = browser_page_content_result(
+            PageContent {
+                title: "Costco tires".into(),
+                url: "https://tires.costco.ca/home?bookappointment=aptsactive&lang=en-ca".into(),
+                content: "Appointment scheduling is temporarily unavailable".into(),
+                status: "ok".into(),
+                truncated: false,
+                webview_id: Some("view-costco".into()),
+                navigation_generation: Some(2),
+            },
+            Some(&super::BrowserReadExpectation {
+                webview_id: "view-costco".into(),
+                navigation_generation: 2,
+                url: "https://tires.costco.ca/home?bookappointment=aptsactive&lang=en-ca".into(),
+            }),
+        );
+        assert!(
+            redirected.is_ok(),
+            "a validated redirect target is read by final URL/view identity"
+        );
 
-        let native_document = browser_page_content_result(PageContent {
-            title: "Invoice".into(), url: "http://127.0.0.1:18765/invoice.pdf".into(),
-            content: "Saved document to /tmp/invoice.pdf".into(),
-            status: "non_html_document".into(), truncated: false,
-            webview_id: Some("view-9".into()), navigation_generation: Some(2),
-        }, Some(&super::BrowserReadExpectation {
-            webview_id: "view-9".into(), navigation_generation: 2,
-            url: "http://127.0.0.1:18765/invoice.pdf".into(),
-        })).unwrap();
+        let native_document = browser_page_content_result(
+            PageContent {
+                title: "Invoice".into(),
+                url: "http://127.0.0.1:18765/invoice.pdf".into(),
+                content: "Saved document to /tmp/invoice.pdf".into(),
+                status: "non_html_document".into(),
+                truncated: false,
+                webview_id: Some("view-9".into()),
+                navigation_generation: Some(2),
+            },
+            Some(&super::BrowserReadExpectation {
+                webview_id: "view-9".into(),
+                navigation_generation: 2,
+                url: "http://127.0.0.1:18765/invoice.pdf".into(),
+            }),
+        )
+        .unwrap();
         assert!(format!("{native_document:?}").contains("/tmp/invoice.pdf"));
 
-        let preserved_error = browser_page_content_result(PageContent {
-            title: String::new(), url: String::new(),
-            content: "Timed out waiting for page content".into(),
-            status: "error".into(), truncated: false,
-            webview_id: None, navigation_generation: None,
-        }, Some(&super::BrowserReadExpectation {
-            webview_id: "view-9".into(), navigation_generation: 2,
-            url: "http://127.0.0.1:18765/invoice.pdf".into(),
-        }));
+        let preserved_error = browser_page_content_result(
+            PageContent {
+                title: String::new(),
+                url: String::new(),
+                content: "Timed out waiting for page content".into(),
+                status: "error".into(),
+                truncated: false,
+                webview_id: None,
+                navigation_generation: None,
+            },
+            Some(&super::BrowserReadExpectation {
+                webview_id: "view-9".into(),
+                navigation_generation: 2,
+                url: "http://127.0.0.1:18765/invoice.pdf".into(),
+            }),
+        );
         assert!(preserved_error.unwrap_err().contains("Timed out waiting"));
     }
 
@@ -1703,17 +1797,22 @@ mod tests {
             reqwest::StatusCode::GATEWAY_TIMEOUT,
         )
         .contains("Timed out"));
-        assert!(bridge_http_error(
-            "act on the page",
-            reqwest::StatusCode::SERVICE_UNAVAILABLE,
-        )
-        .contains("desktop browser is not connected"));
+        assert!(
+            bridge_http_error("act on the page", reqwest::StatusCode::SERVICE_UNAVAILABLE,)
+                .contains("desktop browser is not connected")
+        );
 
         let snapshot = PageSnapshot {
-            url: String::new(), webview_id: None, elements: Vec::new(),
-            truncated: false, status: "no_tab".into(), generation: String::new(),
+            url: String::new(),
+            webview_id: None,
+            elements: Vec::new(),
+            truncated: false,
+            status: "no_tab".into(),
+            generation: String::new(),
         };
-        assert!(page_snapshot_error(&snapshot).unwrap().contains("No browser tab"));
+        assert!(page_snapshot_error(&snapshot)
+            .unwrap()
+            .contains("No browser tab"));
     }
 
     #[test]
@@ -1775,26 +1874,25 @@ mod tests {
             Some(fresh_identity),
         ));
         assert_eq!(
-            bindings["session"].identity.as_ref().map(|identity| identity.generation.as_str()),
+            bindings["session"]
+                .identity
+                .as_ref()
+                .map(|identity| identity.generation.as_str()),
             Some("failed-generation")
         );
         let error = act_result_error(&failed_with_snapshot, "select", 7).unwrap();
-        let failure = format_act_failure(
-            &error,
-            failed_with_snapshot.snapshot.as_ref(),
-            true,
-        );
+        let failure = format_act_failure(&error, failed_with_snapshot.snapshot.as_ref(), true);
         assert!(failure.contains("Fresh browser snapshot after the rejected action"));
         assert!(failure.contains("target became stale"));
         assert!(failure.contains("Costco Dartmouth, Nova Scotia"));
-        let superseded = format_act_failure(
-            &error,
-            failed_with_snapshot.snapshot.as_ref(),
-            false,
-        );
+        let superseded = format_act_failure(&error, failed_with_snapshot.snapshot.as_ref(), false);
         assert!(superseded.contains("newer browser request replaced this result"));
         assert!(!superseded.contains("failed-generation"));
-        let success = ActResult { ok: true, error: None, snapshot: None };
+        let success = ActResult {
+            ok: true,
+            error: None,
+            snapshot: None,
+        };
         assert!(act_result_error(&success, "click", 7).is_none());
     }
 
@@ -1828,12 +1926,21 @@ mod tests {
     #[test]
     fn browser_ref_parser_rejects_values_that_would_truncate() {
         assert_eq!(parse_browser_ref(Some(&serde_json::json!(7))), Some(7));
-        assert_eq!(parse_browser_ref(Some(&serde_json::json!(u32::MAX))), Some(u32::MAX));
+        assert_eq!(
+            parse_browser_ref(Some(&serde_json::json!(u32::MAX))),
+            Some(u32::MAX)
+        );
         assert_eq!(parse_browser_ref(Some(&serde_json::json!(u64::MAX))), None);
         assert_eq!(parse_browser_ref(Some(&serde_json::json!(-1))), None);
         assert_eq!(parse_browser_ref(Some(&serde_json::json!("0"))), Some(0));
-        assert_eq!(parse_browser_ref(Some(&serde_json::json!("0042"))), Some(42));
-        assert_eq!(parse_browser_ref(Some(&serde_json::json!("4294967296"))), None);
+        assert_eq!(
+            parse_browser_ref(Some(&serde_json::json!("0042"))),
+            Some(42)
+        );
+        assert_eq!(
+            parse_browser_ref(Some(&serde_json::json!("4294967296"))),
+            None
+        );
         assert_eq!(parse_browser_ref(Some(&serde_json::json!("-1"))), None);
         assert_eq!(parse_browser_ref(Some(&serde_json::json!("1.0"))), None);
         assert_eq!(parse_browser_ref(Some(&serde_json::json!("1e0"))), None);
@@ -1852,14 +1959,17 @@ mod tests {
     #[test]
     fn stale_action_response_cannot_restore_consumed_snapshot_over_newer_read() {
         let mut bindings = HashMap::new();
-        bindings.insert("session".into(), SnapshotBinding {
-            request_generation: 1,
-            identity: Some(PageIdentity {
-                webview_id: "old-view".into(),
-                page_url: "https://example.test/old".into(),
-                generation: "old-generation".into(),
-            }),
-        });
+        bindings.insert(
+            "session".into(),
+            SnapshotBinding {
+                request_generation: 1,
+                identity: Some(PageIdentity {
+                    webview_id: "old-view".into(),
+                    page_url: "https://example.test/old".into(),
+                    generation: "old-generation".into(),
+                }),
+            },
+        );
         let (act_generation, consumed) =
             consume_snapshot_identity(&mut bindings, "session").unwrap();
         assert_eq!(consumed.webview_id, "old-view");
@@ -1887,7 +1997,9 @@ mod tests {
             Some(new_identity.clone()),
         ));
         assert_eq!(
-            bindings.get("session").and_then(|binding| binding.identity.as_ref()),
+            bindings
+                .get("session")
+                .and_then(|binding| binding.identity.as_ref()),
             Some(&new_identity),
         );
     }

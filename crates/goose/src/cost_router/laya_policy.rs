@@ -191,6 +191,7 @@ pub struct LayaDecisionView {
 /// choices. Candidates without a configured adapter are included only when a
 /// current role pin explicitly identifies the route. The caller's paid
 /// authorization is preserved as supplied in `constraints`.
+#[allow(clippy::too_many_arguments)]
 pub fn build_laya_decision_view(
     snapshot: &InventorySnapshot,
     constraints: &EligibilityConstraints,
@@ -292,7 +293,10 @@ pub fn build_laya_decision_view(
             served_model_observed: candidate.served_model_observed.clone(),
             sources: candidate.sources.clone(),
             pin_labels: pin_labels_by_route
-                .get(&(candidate.provider_id.clone(), candidate.requested_model.clone()))
+                .get(&(
+                    candidate.provider_id.clone(),
+                    candidate.requested_model.clone(),
+                ))
                 .cloned()
                 .unwrap_or_default(),
             configured: candidate.configured,
@@ -344,6 +348,7 @@ pub fn build_laya_decision_view(
 /// cache-read and reasoning charges are not fabricated into that proxy.
 /// `decision_at` must be the current decision time, not the snapshot build time:
 /// retained tool-capability evidence is revalidated before every proposal.
+#[allow(clippy::too_many_arguments)]
 pub fn build_laya_shortlist(
     snapshot: &InventorySnapshot,
     constraints: &EligibilityConstraints,
@@ -1162,7 +1167,7 @@ mod tests {
 
     #[test]
     fn roster_retains_configured_alias_routes_and_exact_pin_labels() {
-        use super::super::inventory::{AdapterInput, InventoryInputs, PinInput, build_snapshot};
+        use super::super::inventory::{build_snapshot, AdapterInput, InventoryInputs, PinInput};
         use crate::providers::base::{AdapterAuth, AdapterContract, ProviderType};
 
         let endpoint = "https://shared.invalid:443".to_string();
@@ -1193,15 +1198,14 @@ mod tests {
             now: Some(timestamp()),
             ..InventoryInputs::default()
         };
-        let snapshot = build_snapshot(
-            inputs,
-            &|_, _| Some(crate::providers::canonical::Pricing {
+        let snapshot = build_snapshot(inputs, &|_, _| {
+            Some(crate::providers::canonical::Pricing {
                 input: Some(1.0),
                 output: Some(2.0),
                 cache_read: None,
                 cache_write: None,
-            }),
-        );
+            })
+        });
         let view = build_laya_decision_view(
             &snapshot,
             &constraints(),

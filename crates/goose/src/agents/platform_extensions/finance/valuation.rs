@@ -55,7 +55,10 @@ pub(super) fn calculate(p: DatedPosition) -> Result<String, String> {
          Report any independent source or corroboration recorded in the saved Finance note.\n\
          Symbol: {symbol}\nQuote time: {}\nCurrency: {currency}\nQuantity: {}\n\
          Price per unit: {} {currency}\nPosition market value: {} {currency}",
-        p.quoted_at, p.quantity, amount(p.price), amount(value)
+        p.quoted_at,
+        p.quantity,
+        amount(p.price),
+        amount(value)
     );
     let Some(prior) = p.previous_close else {
         result.push_str("\nPrevious close unavailable. Daily changes cannot be calculated.");

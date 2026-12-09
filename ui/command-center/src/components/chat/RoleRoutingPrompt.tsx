@@ -1,7 +1,7 @@
 import { useEffect, useState, type CSSProperties } from 'react';
 import { FiZap, FiX } from 'react-icons/fi';
 import { api, type PacksResponse } from '../../lib/api';
-import { font, textSize, alpha } from '../../styles/tokens';
+import { font, space, textSize, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 
@@ -49,7 +49,7 @@ export function RoleRoutingPrompt({ variant = 'banner' }: { variant?: RoleRoutin
 
   if (variant === 'compact') {
     return (
-      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+      <span style={{ display: 'inline-flex', alignItems: 'center', gap: space.sm }}>
         <span style={{ color: colors.textDim, margin: '0 7px' }} aria-hidden="true">·</span>
         <Button size="legacy"
           colors={colors}

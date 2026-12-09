@@ -1015,6 +1015,7 @@ async fn read_discovered_snapshots(
     .await?;
 
     // (updated_at, first_seen, inventory_key) of the newest entry per provider.
+    #[allow(clippy::type_complexity)]
     let mut latest: BTreeMap<String, (DateTime<Utc>, Option<DateTime<Utc>>, String)> =
         BTreeMap::new();
     for row in entries {
@@ -1049,7 +1050,8 @@ async fn read_discovered_snapshots(
         let mut models = Vec::with_capacity(rows.len());
         for row in rows {
             let id: String = row.try_get("model_id")?;
-            let priced = super::canonical::published_prices::display_price(&provider_id, &id).is_some();
+            let priced =
+                super::canonical::published_prices::display_price(&provider_id, &id).is_some();
             models.push(DiscoveredModel {
                 priced,
                 context_limit: row

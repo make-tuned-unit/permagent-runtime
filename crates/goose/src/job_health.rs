@@ -118,7 +118,12 @@ pub struct FailureAcknowledgement {
 }
 
 fn failure_occurrence_id(job_id: &str, run: &FailedScheduleRun) -> String {
-    let material = format!("{job_id}\0{}\0{}\0{}", run.run_number, run.timestamp.to_rfc3339(), run.session_id.as_deref().unwrap_or(""));
+    let material = format!(
+        "{job_id}\0{}\0{}\0{}",
+        run.run_number,
+        run.timestamp.to_rfc3339(),
+        run.session_id.as_deref().unwrap_or("")
+    );
     opaque_failure_id(job_id, &material)
 }
 
@@ -133,10 +138,18 @@ fn verified_guard_failure_id(
     last_success: Option<&str>,
     last_attempt: Option<&str>,
 ) -> Option<String> {
-    let failure_at = chrono::DateTime::parse_from_rfc3339(failure_at?).ok()?.with_timezone(&chrono::Utc);
-    let last_success = last_success.and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok()).map(|t| t.with_timezone(&chrono::Utc));
-    let last_attempt = last_attempt.and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok()).map(|t| t.with_timezone(&chrono::Utc));
-    if last_success.is_some_and(|success| success >= failure_at) || last_attempt.is_some_and(|attempt| attempt > failure_at) {
+    let failure_at = chrono::DateTime::parse_from_rfc3339(failure_at?)
+        .ok()?
+        .with_timezone(&chrono::Utc);
+    let last_success = last_success
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .map(|t| t.with_timezone(&chrono::Utc));
+    let last_attempt = last_attempt
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .map(|t| t.with_timezone(&chrono::Utc));
+    if last_success.is_some_and(|success| success >= failure_at)
+        || last_attempt.is_some_and(|attempt| attempt > failure_at)
+    {
         return None;
     }
     Some(opaque_failure_id(project_id, &failure_at.to_rfc3339()))
@@ -162,9 +175,21 @@ pub async fn acknowledge_failures(
     Ok(())
 }
 
-async fn failure_acknowledgements(pool: &Pool<Sqlite>, jobs: &[ExpectedJob]) -> Vec<FailureAcknowledgement> {
-    let current: Vec<_> = jobs.iter().filter_map(|job| job.failure_id.as_ref().map(|failure_id| (&job.id, failure_id))).collect();
-    if current.is_empty() { return Vec::new(); }
+async fn failure_acknowledgements(
+    pool: &Pool<Sqlite>,
+    jobs: &[ExpectedJob],
+) -> Vec<FailureAcknowledgement> {
+    let current: Vec<_> = jobs
+        .iter()
+        .filter_map(|job| {
+            job.failure_id
+                .as_ref()
+                .map(|failure_id| (&job.id, failure_id))
+        })
+        .collect();
+    if current.is_empty() {
+        return Vec::new();
+    }
     let mut found = Vec::new();
     // Keep below SQLite's bind parameter ceiling while querying only incidents
     // that this response can display.
@@ -183,7 +208,10 @@ async fn failure_acknowledgements(pool: &Pool<Sqlite>, jobs: &[ExpectedJob]) -> 
         }
         separated.push_unseparated(")");
         if let Ok(rows) = query.build().fetch_all(pool).await {
-            found.extend(rows.iter().map(|r| FailureAcknowledgement { id: r.get("job_id"), failure_id: r.get("failure_id") }));
+            found.extend(rows.iter().map(|r| FailureAcknowledgement {
+                id: r.get("job_id"),
+                failure_id: r.get("failure_id"),
+            }));
         }
     }
     found
@@ -307,14 +335,16 @@ pub async fn guard_sweep_jobs(pool: &Pool<Sqlite>) -> Vec<ExpectedJob> {
             } else {
                 Outcome::Ok
             };
-            let failure_id = (outcome == Outcome::Failed).then(|| {
-                verified_guard_failure_id(
-                    &p.id,
-                    get("strix_last_failure").as_deref(),
-                    last_success.as_deref(),
-                    get("strix_last_attempt").as_deref(),
-                )
-            }).flatten();
+            let failure_id = (outcome == Outcome::Failed)
+                .then(|| {
+                    verified_guard_failure_id(
+                        &p.id,
+                        get("strix_last_failure").as_deref(),
+                        last_success.as_deref(),
+                        get("strix_last_attempt").as_deref(),
+                    )
+                })
+                .flatten();
             ExpectedJob {
                 id: format!("{GUARD_SWEEP_ID}:{}", p.id),
                 label: format!("{} — {}", crate::strix::STRIX_NAME, p.name),
@@ -367,9 +397,7 @@ pub async fn audit_chain_job(pool: &Pool<Sqlite>) -> ExpectedJob {
 
 /// The dead-letter depth, oldest age and reasons.
 pub async fn dead_letters(pool: &Pool<Sqlite>) -> DeadLetters {
-    let dead = recovery::details(pool)
-        .await
-        .unwrap_or_default();
+    let dead = recovery::details(pool).await.unwrap_or_default();
     let pending: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM effect_outbox WHERE status IN ('pending', 'running')",
     )
@@ -534,27 +562,45 @@ mod tests {
         failing.run_count = 1;
         failing.failed_runs = vec![FailedScheduleRun {
             run_number: 1,
-            timestamp: chrono::DateTime::parse_from_rfc3339("2026-09-25T10:00:00+00:00").unwrap().with_timezone(&chrono::Utc),
-            session_id: Some("session-1".into()), error: "failed".into(),
+            timestamp: chrono::DateTime::parse_from_rfc3339("2026-09-25T10:00:00+00:00")
+                .unwrap()
+                .with_timezone(&chrono::Utc),
+            session_id: Some("session-1".into()),
+            error: "failed".into(),
         }];
         let before_ack = collect(&pool, &[failing.clone()]).await;
         let schema_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'job_health_acknowledgements'").fetch_one(&pool).await.unwrap();
-        assert_eq!(schema_count, 0, "GET collection does not create or mutate the acknowledgement store");
-        let failure_id = before_ack.jobs.iter().find(|j| j.id == "job-a").unwrap().failure_id.clone().unwrap();
-        let request = FailureAcknowledgement { id: "job-a".into(), failure_id: failure_id.clone() };
-        acknowledge_failures(&pool, std::slice::from_ref(&request)).await.unwrap();
+        assert_eq!(
+            schema_count, 0,
+            "GET collection does not create or mutate the acknowledgement store"
+        );
+        let failure_id = before_ack
+            .jobs
+            .iter()
+            .find(|j| j.id == "job-a")
+            .unwrap()
+            .failure_id
+            .clone()
+            .unwrap();
+        let request = FailureAcknowledgement {
+            id: "job-a".into(),
+            failure_id: failure_id.clone(),
+        };
+        acknowledge_failures(&pool, std::slice::from_ref(&request))
+            .await
+            .unwrap();
         // Retry is safe and preserves the original acknowledgement timestamp.
         let acknowledged_at: String = sqlx::query_scalar("SELECT acknowledged_at FROM job_health_acknowledgements WHERE job_id = 'job-a' AND failure_at = ?").bind(&failure_id).fetch_one(&pool).await.unwrap();
-        acknowledge_failures(&pool, std::slice::from_ref(&request)).await.unwrap();
+        acknowledge_failures(&pool, std::slice::from_ref(&request))
+            .await
+            .unwrap();
         let after_retry: String = sqlx::query_scalar("SELECT acknowledged_at FROM job_health_acknowledgements WHERE job_id = 'job-a' AND failure_at = ?").bind(&failure_id).fetch_one(&pool).await.unwrap();
         assert_eq!(acknowledged_at, after_retry);
         let digest = collect(&pool, &[failing.clone()]).await;
-        assert!(
-            digest
-                .acknowledged_failures
-                .iter()
-                .any(|ack| ack.id == "job-a" && ack.failure_id == failure_id)
-        );
+        assert!(digest
+            .acknowledged_failures
+            .iter()
+            .any(|ack| ack.id == "job-a" && ack.failure_id == failure_id));
         assert_eq!(
             digest
                 .jobs
@@ -566,7 +612,12 @@ mod tests {
             "acknowledgement never edits the job or its run history"
         );
         failing.run_count = 2;
-        failing.failed_runs.push(FailedScheduleRun { run_number: 2, timestamp: chrono::Utc::now(), session_id: Some("session-2".into()), error: "new".into() });
+        failing.failed_runs.push(FailedScheduleRun {
+            run_number: 2,
+            timestamp: chrono::Utc::now(),
+            session_id: Some("session-2".into()),
+            error: "new".into(),
+        });
         let later = collect(&pool, &[failing]).await;
         assert!(
             later
@@ -581,28 +632,77 @@ mod tests {
     fn only_a_completed_failed_run_with_matching_history_is_clearable() {
         let mut failed = job("job-a", Some(ScheduleRunStatus::Error));
         failed.run_count = 2;
-        failed.failed_runs = vec![FailedScheduleRun { run_number: 2, timestamp: chrono::Utc::now(), session_id: None, error: "failed".into() }];
+        failed.failed_runs = vec![FailedScheduleRun {
+            run_number: 2,
+            timestamp: chrono::Utc::now(),
+            session_id: None,
+            error: "failed".into(),
+        }];
         assert!(scheduled_jobs(&[failed.clone()])[0].failure_id.is_some());
         failed.currently_running = true;
-        assert_eq!(scheduled_jobs(&[failed.clone()])[0].failure_id, None, "do not clear an incident while another run is in flight");
+        assert_eq!(
+            scheduled_jobs(&[failed.clone()])[0].failure_id,
+            None,
+            "do not clear an incident while another run is in flight"
+        );
         failed.currently_running = false;
         failed.last_status = Some(ScheduleRunStatus::Missed);
-        assert_eq!(scheduled_jobs(&[failed.clone()])[0].failure_id, None, "missed windows have no completed occurrence");
+        assert_eq!(
+            scheduled_jobs(&[failed.clone()])[0].failure_id,
+            None,
+            "missed windows have no completed occurrence"
+        );
         failed.last_status = Some(ScheduleRunStatus::Error);
         failed.run_count = 3;
-        assert_eq!(scheduled_jobs(&[failed])[0].failure_id, None, "legacy/mismatched history is conservatively not clearable");
+        assert_eq!(
+            scheduled_jobs(&[failed])[0].failure_id,
+            None,
+            "legacy/mismatched history is conservatively not clearable"
+        );
     }
 
     #[test]
     fn guard_failure_occurrence_uses_verified_normalized_persisted_time() {
-        let old = verified_guard_failure_id("project-1", Some("2026-09-01T12:00:00-04:00"), Some("2026-09-01T17:00:00Z"), Some("2026-09-01T15:00:01Z"));
-        assert_eq!(old, None, "a success after the stored failure makes that incident ineligible");
-        let old = verified_guard_failure_id("project-1", Some("2026-09-01T12:00:00-04:00"), Some("2026-09-01T14:00:00Z"), Some("2026-09-01T15:00:01Z"));
-        let same = verified_guard_failure_id("project-1", Some("2026-09-01T16:00:00Z"), Some("2026-09-01T14:00:00Z"), Some("2026-09-01T15:00:01Z"));
-        let next = verified_guard_failure_id("project-1", Some("2026-09-02T12:00:00-04:00"), Some("2026-09-01T14:00:00Z"), Some("2026-09-02T15:00:01Z"));
-        assert_eq!(old, same, "equivalent offsets normalize to the same stable identity");
-        assert_ne!(old, next, "a later persisted failed scan gets a new identity");
-        assert_eq!(verified_guard_failure_id("project-1", Some("not a timestamp"), None, None), None,
-            "legacy or malformed timestamps stay visible and cannot be cleared");
+        let old = verified_guard_failure_id(
+            "project-1",
+            Some("2026-09-01T12:00:00-04:00"),
+            Some("2026-09-01T17:00:00Z"),
+            Some("2026-09-01T15:00:01Z"),
+        );
+        assert_eq!(
+            old, None,
+            "a success after the stored failure makes that incident ineligible"
+        );
+        let old = verified_guard_failure_id(
+            "project-1",
+            Some("2026-09-01T12:00:00-04:00"),
+            Some("2026-09-01T14:00:00Z"),
+            Some("2026-09-01T15:00:01Z"),
+        );
+        let same = verified_guard_failure_id(
+            "project-1",
+            Some("2026-09-01T16:00:00Z"),
+            Some("2026-09-01T14:00:00Z"),
+            Some("2026-09-01T15:00:01Z"),
+        );
+        let next = verified_guard_failure_id(
+            "project-1",
+            Some("2026-09-02T12:00:00-04:00"),
+            Some("2026-09-01T14:00:00Z"),
+            Some("2026-09-02T15:00:01Z"),
+        );
+        assert_eq!(
+            old, same,
+            "equivalent offsets normalize to the same stable identity"
+        );
+        assert_ne!(
+            old, next,
+            "a later persisted failed scan gets a new identity"
+        );
+        assert_eq!(
+            verified_guard_failure_id("project-1", Some("not a timestamp"), None, None),
+            None,
+            "legacy or malformed timestamps stay visible and cannot be cleared"
+        );
     }
 }

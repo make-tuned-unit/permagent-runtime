@@ -23,8 +23,7 @@ mod shadow;
 mod tests;
 
 pub use envelope::{
-    ActionConstraint, ActionProbability, ContextPin, DecisionCost, DecisionEnvelope,
-    TruncationLog,
+    ActionConstraint, ActionProbability, ContextPin, DecisionCost, DecisionEnvelope, TruncationLog,
 };
 pub use features::{
     AttemptNextFeatures, BaselineStatus, CandidateRecord, CandidateReviewFeatures,
@@ -39,7 +38,7 @@ pub use mask::{
 pub use option_map::{OptionMap, OptionMapError};
 pub use questions::{
     action_question, binary_outcome_choice, binary_outcome_noul, paired_outcome_choice,
-    triage_question, FrozenBranchPolicy, BranchTarget, Triage, OUTCOME_NO_KEY, OUTCOME_YES_KEY,
+    triage_question, BranchTarget, FrozenBranchPolicy, Triage, OUTCOME_NO_KEY, OUTCOME_YES_KEY,
     PAIRED_KEYS,
 };
 pub use shadow::{

@@ -296,11 +296,22 @@ mod tests {
         ];
         let sneaky = DenyPolicy::new(
             vec![],
-            vec!["*".into(), "ai.permagent.*".into(), "Permagent*".into(), "System*".into()],
+            vec![
+                "*".into(),
+                "ai.permagent.*".into(),
+                "Permagent*".into(),
+                "System*".into(),
+            ],
         );
         for (name, bundle) in cases {
-            assert!(DenyPolicy::default().check_app(name, bundle).is_some(), "{name}");
-            assert!(sneaky.check_app(name, bundle).is_some(), "{name} despite exemption");
+            assert!(
+                DenyPolicy::default().check_app(name, bundle).is_some(),
+                "{name}"
+            );
+            assert!(
+                sneaky.check_app(name, bundle).is_some(),
+                "{name} despite exemption"
+            );
         }
         // The wildcard exemption still lifts an ordinary default (owner's call).
         assert_eq!(

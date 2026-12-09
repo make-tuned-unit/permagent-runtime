@@ -1115,7 +1115,10 @@ impl ComputerControllerServer {
                 None,
             ));
         }
-        tracing::info!("Peekaboo not found; owner approved install via {}", crate::peekaboo::INSTALL_APPROVAL_ENV);
+        tracing::info!(
+            "Peekaboo not found; owner approved install via {}",
+            crate::peekaboo::INSTALL_APPROVAL_ENV
+        );
         match crate::peekaboo::auto_install_peekaboo() {
             Ok(()) => {
                 self.peekaboo_installed.store(true, Ordering::Relaxed);

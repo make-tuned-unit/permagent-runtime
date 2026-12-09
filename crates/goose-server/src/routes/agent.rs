@@ -1392,7 +1392,9 @@ mod tests {
             .uri("/agent/call_tool")
             .method("POST")
             .header("content-type", "application/json")
-            .body(Body::from(r#"{"session_id":"s","name":"x","arguments":{}}"#))
+            .body(Body::from(
+                r#"{"session_id":"s","name":"x","arguments":{}}"#,
+            ))
             .unwrap();
         let response = routes(state).oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::NOT_FOUND);

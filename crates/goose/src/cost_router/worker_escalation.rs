@@ -21,7 +21,7 @@
 //! `orchestrator::dispatch_goal_fn` applies the decision; the brief the
 //! escalated attempt gets is `dispatch_brief::escalated_attempt_preamble`.
 
-use super::role_map::{RoleModel, role_model_is_enforceable};
+use super::role_map::{role_model_is_enforceable, RoleModel};
 
 /// The role's name in the `role_models` receipt and in the config keys.
 pub const WORKER_ESCALATION_ROLE: &str = "worker_escalation";

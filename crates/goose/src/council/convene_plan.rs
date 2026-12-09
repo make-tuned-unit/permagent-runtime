@@ -179,7 +179,9 @@ impl ConvenePlan {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cost_router::reservation::{plan_reservation_bound, plan_reservation_bound_for_prompt};
+    use crate::cost_router::reservation::{
+        plan_reservation_bound, plan_reservation_bound_for_prompt,
+    };
 
     #[test]
     fn bounded_council_text_does_not_reserve_a_full_model_window() {
@@ -188,8 +190,19 @@ mod tests {
             max_tokens: Some(128_000),
             ..Default::default()
         };
-        let ordinary = plan_reservation_bound_for_prompt("openai", "gpt-5.4-mini", CostTier::PaidApi, &config, 2, Some(MAX_COUNCIL_INPUT_BYTES)).unwrap().unwrap();
-        let whole = plan_reservation_bound("openai", "gpt-5.4-mini", CostTier::PaidApi, &config, 2).unwrap().unwrap();
+        let ordinary = plan_reservation_bound_for_prompt(
+            "openai",
+            "gpt-5.4-mini",
+            CostTier::PaidApi,
+            &config,
+            2,
+            Some(MAX_COUNCIL_INPUT_BYTES),
+        )
+        .unwrap()
+        .unwrap();
+        let whole = plan_reservation_bound("openai", "gpt-5.4-mini", CostTier::PaidApi, &config, 2)
+            .unwrap()
+            .unwrap();
         assert!(ordinary.input_tokens < whole.input_tokens);
         assert!(ordinary.amount_usd < whole.amount_usd);
         assert_eq!(ordinary.output_tokens, whole.output_tokens);

@@ -120,50 +120,58 @@ async fn run_once(state: &Arc<AppState>) -> Result<(), String> {
             record_reviewed(&pool, &project.id, &evidence_key, previous_key).await?;
             continue;
         }
-        match publish_insight(&pool, &project.id, &text, &evidence.card_refs, &evidence_key).await {
-          Ok(PublishResult::Published { name }) => {
-            placed += 1;
-            tracing::info!(
-                target: "permagentd::watcher",
-                project = %name,
-                "watcher insight placed on the project overview"
-            );
+        match publish_insight(
+            &pool,
+            &project.id,
+            &text,
+            &evidence.card_refs,
+            &evidence_key,
+        )
+        .await
+        {
+            Ok(PublishResult::Published { name }) => {
+                placed += 1;
+                tracing::info!(
+                    target: "permagentd::watcher",
+                    project = %name,
+                    "watcher insight placed on the project overview"
+                );
 
-            // Report up to Henry as well as onto the project overview. The
-            // overview waits to be looked at; a briefing reaches Henry on his
-            // next turn, so he can mention it without the user going hunting.
-            //
-            // `Info`, not `Attention`: the honesty law above means an insight
-            // only exists when real signals fired, but it still asks nothing of
-            // anyone. Severity is about what is REQUIRED, not how interesting
-            // the Watcher found it.
-            permagent::briefings::file_briefing(
-                &pool,
-                permagent::briefings::NewBriefing {
-                    from_agent: "watcher".to_string(),
-                    kind: "insight".to_string(),
-                    severity: permagent::briefings::Severity::Info,
-                    summary: format!("{}: {}", name, text),
-                    detail: None,
-                    ref_kind: Some("project".to_string()),
-                    ref_id: Some(project.id.clone()),
-                },
-            )
-            .await;
-            // One grounded observation completes the portfolio's daily slot.
-            break;
-          }
-          Ok(PublishResult::AlreadyPublished) => break,
-          Ok(PublishResult::ProjectChanged | PublishResult::AlreadyObserved) => {
-              // Concurrent publication, an inactive/deleted project, or a
-              // refreshed metadata row makes this candidate ineligible.
-              continue;
-          }
-          Err(e) => {
-              evidence_failed += 1;
-              record_check(&pool, &project.id, "failed").await?;
-              tracing::debug!(project = %project.name, "watcher insight write failed: {e}");
-          }
+                // Report up to Henry as well as onto the project overview. The
+                // overview waits to be looked at; a briefing reaches Henry on his
+                // next turn, so he can mention it without the user going hunting.
+                //
+                // `Info`, not `Attention`: the honesty law above means an insight
+                // only exists when real signals fired, but it still asks nothing of
+                // anyone. Severity is about what is REQUIRED, not how interesting
+                // the Watcher found it.
+                permagent::briefings::file_briefing(
+                    &pool,
+                    permagent::briefings::NewBriefing {
+                        from_agent: "watcher".to_string(),
+                        kind: "insight".to_string(),
+                        severity: permagent::briefings::Severity::Info,
+                        summary: format!("{}: {}", name, text),
+                        detail: None,
+                        ref_kind: Some("project".to_string()),
+                        ref_id: Some(project.id.clone()),
+                    },
+                )
+                .await;
+                // One grounded observation completes the portfolio's daily slot.
+                break;
+            }
+            Ok(PublishResult::AlreadyPublished) => break,
+            Ok(PublishResult::ProjectChanged | PublishResult::AlreadyObserved) => {
+                // Concurrent publication, an inactive/deleted project, or a
+                // refreshed metadata row makes this candidate ineligible.
+                continue;
+            }
+            Err(e) => {
+                evidence_failed += 1;
+                record_check(&pool, &project.id, "failed").await?;
+                tracing::debug!(project = %project.name, "watcher insight write failed: {e}");
+            }
         }
     }
     permagent::agent_health::record(
@@ -205,20 +213,38 @@ fn insight_outcome(
     }
 }
 
-fn parse_utc_timestamp(raw: &str, now: chrono::DateTime<chrono::Utc>) -> Option<chrono::DateTime<chrono::Utc>> {
-    let parsed = chrono::DateTime::parse_from_rfc3339(raw).ok()?.with_timezone(&chrono::Utc);
+fn parse_utc_timestamp(
+    raw: &str,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Option<chrono::DateTime<chrono::Utc>> {
+    let parsed = chrono::DateTime::parse_from_rfc3339(raw)
+        .ok()?
+        .with_timezone(&chrono::Utc);
     (parsed <= now).then_some(parsed)
 }
 
-fn observation_time(value: &serde_json::Value, now: chrono::DateTime<chrono::Utc>) -> Option<chrono::DateTime<chrono::Utc>> {
-    if value.get("text").and_then(serde_json::Value::as_str).map(str::trim).unwrap_or("").is_empty() {
+fn observation_time(
+    value: &serde_json::Value,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Option<chrono::DateTime<chrono::Utc>> {
+    if value
+        .get("text")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .is_empty()
+    {
         return None;
     }
     let raw = value.get("created_at")?.as_str()?;
     parse_utc_timestamp(raw, now)
 }
 
-async fn latest_human_analytics_at(pool: &Pool<Sqlite>, project_id: &str, now: chrono::DateTime<chrono::Utc>) -> Result<Option<chrono::DateTime<chrono::Utc>>, String> {
+async fn latest_human_analytics_at(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<Option<chrono::DateTime<chrono::Utc>>, String> {
     let now_wire = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let latest: Option<String> = sqlx::query_scalar(
         "SELECT MAX(created_at) FROM analytics_events \
@@ -233,8 +259,13 @@ async fn latest_human_analytics_at(pool: &Pool<Sqlite>, project_id: &str, now: c
     Ok(latest.as_deref().and_then(|s| parse_utc_timestamp(s, now)))
 }
 
-fn analytics_watermark(metadata: &serde_json::Value, observed: Option<chrono::DateTime<chrono::Utc>>, now: chrono::DateTime<chrono::Utc>) -> (Option<chrono::DateTime<chrono::Utc>>, bool) {
-    let stored = metadata.get("watcher_analytics_latest_at")
+fn analytics_watermark(
+    metadata: &serde_json::Value,
+    observed: Option<chrono::DateTime<chrono::Utc>>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> (Option<chrono::DateTime<chrono::Utc>>, bool) {
+    let stored = metadata
+        .get("watcher_analytics_latest_at")
         .and_then(serde_json::Value::as_str)
         .and_then(|raw| parse_utc_timestamp(raw, now));
     let should_cache = match (&observed, &stored) {
@@ -245,7 +276,12 @@ fn analytics_watermark(metadata: &serde_json::Value, observed: Option<chrono::Da
     (observed.into_iter().chain(stored).max(), should_cache)
 }
 
-async fn cache_analytics_watermark(pool: &Pool<Sqlite>, project_id: &str, expected_metadata: &str, latest: &str) -> Result<bool, String> {
+async fn cache_analytics_watermark(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+    expected_metadata: &str,
+    latest: &str,
+) -> Result<bool, String> {
     // Compare-and-set prevents a slower pass from replacing a newer cached
     // timestamp after another pass has refreshed the project metadata. Requiring
     // the exact valid object snapshot also avoids replacing malformed metadata.
@@ -259,8 +295,12 @@ async fn cache_analytics_watermark(pool: &Pool<Sqlite>, project_id: &str, expect
     Ok(result.rows_affected() == 1)
 }
 
-fn insight_times(metadata: &serde_json::Value, now: chrono::DateTime<chrono::Utc>) -> Vec<chrono::DateTime<chrono::Utc>> {
-    metadata.get(METADATA_KEY)
+fn insight_times(
+    metadata: &serde_json::Value,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Vec<chrono::DateTime<chrono::Utc>> {
+    metadata
+        .get(METADATA_KEY)
         .and_then(serde_json::Value::as_array)
         .into_iter()
         .flatten()
@@ -275,7 +315,10 @@ fn insights_on_day(project: &Project, now: chrono::DateTime<chrono::Utc>) -> usi
         .count()
 }
 
-fn last_published_at(project: &Project, now: chrono::DateTime<chrono::Utc>) -> Option<chrono::DateTime<chrono::Utc>> {
+fn last_published_at(
+    project: &Project,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Option<chrono::DateTime<chrono::Utc>> {
     insight_times(&project.metadata_json, now).into_iter().max()
 }
 
@@ -341,7 +384,9 @@ async fn gather_signals(
                 return Err("project metadata changed during analytics refresh".to_string());
             }
         }
-        out.push(format!("Site analytics recorded human activity through {latest_wire}"));
+        out.push(format!(
+            "Site analytics recorded human activity through {latest_wire}"
+        ));
     }
     let stale_cards: Vec<(String, String)> = sqlx::query_as(STALE_CARDS_SQL)
         .bind(project_id)
@@ -355,7 +400,11 @@ async fn gather_signals(
         .into_iter()
         .map(|(id, title)| CardRef { id, title })
         .collect();
-    Ok(GatheredEvidence { signals: out, card_refs: refs, metadata })
+    Ok(GatheredEvidence {
+        signals: out,
+        card_refs: refs,
+        metadata,
+    })
 }
 
 // Julian dates normalize both SQLite timestamps and RFC3339 timestamps. A
@@ -374,7 +423,11 @@ fn evidence_key(signals: &[String], cards: &[CardRef]) -> String {
 }
 
 fn already_observed(metadata: &serde_json::Value, key: &str) -> bool {
-    if metadata.get("watcher_evidence_key").and_then(serde_json::Value::as_str) == Some(key) {
+    if metadata
+        .get("watcher_evidence_key")
+        .and_then(serde_json::Value::as_str)
+        == Some(key)
+    {
         return true;
     }
     metadata
@@ -384,7 +437,10 @@ fn already_observed(metadata: &serde_json::Value, key: &str) -> bool {
         .flatten()
         .any(|entry| {
             entry.get("id").and_then(serde_json::Value::as_str) == Some(key)
-                || entry.get("evidence_key").and_then(serde_json::Value::as_str) == Some(key)
+                || entry
+                    .get("evidence_key")
+                    .and_then(serde_json::Value::as_str)
+                    == Some(key)
         })
 }
 
@@ -610,14 +666,13 @@ async fn publish_insight_at(
         "watcher_check".to_string(),
         serde_json::json!({"status": "changed", "checked_at": published_at}),
     );
-    let update = sqlx::query(
-        "UPDATE projects SET metadata_json = ?1 WHERE id = ?2 AND status = 'active'",
-    )
-    .bind(metadata.to_string())
-    .bind(project_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(|e| e.to_string())?;
+    let update =
+        sqlx::query("UPDATE projects SET metadata_json = ?1 WHERE id = ?2 AND status = 'active'")
+            .bind(metadata.to_string())
+            .bind(project_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
     if update.rows_affected() != 1 {
         tx.rollback().await.map_err(|e| e.to_string())?;
         return Ok(PublishResult::ProjectChanged);
@@ -642,43 +697,77 @@ mod tests {
 
     fn project_fixture(id: &str, metadata_json: serde_json::Value) -> Project {
         Project {
-            id: id.to_string(), user_id: "u".to_string(), slug: id.to_string(),
-            name: id.to_string(), description: String::new(), status: "active".to_string(),
-            root_path: None, site_url: None, repo_url: None, notes: String::new(),
-            metadata_json, graph_entity_id: None, tags: Vec::new(), created_at: String::new(),
-            updated_at: String::new(), last_opened_at: String::new(),
+            id: id.to_string(),
+            user_id: "u".to_string(),
+            slug: id.to_string(),
+            name: id.to_string(),
+            description: String::new(),
+            status: "active".to_string(),
+            root_path: None,
+            site_url: None,
+            repo_url: None,
+            notes: String::new(),
+            metadata_json,
+            graph_entity_id: None,
+            tags: Vec::new(),
+            created_at: String::new(),
+            updated_at: String::new(),
+            last_opened_at: String::new(),
         }
     }
 
     fn utc(s: &str) -> chrono::DateTime<chrono::Utc> {
-        chrono::DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&chrono::Utc)
+        chrono::DateTime::parse_from_rfc3339(s)
+            .unwrap()
+            .with_timezone(&chrono::Utc)
     }
 
     #[test]
     fn insight_timestamps_normalize_offsets_and_ignore_invalid_or_future_dates() {
         let now = utc("2026-11-27T12:00:00Z");
-        let project = project_fixture("p", serde_json::json!({"watcher_insights": [
-            {"text":"valid", "created_at": "2026-11-27T02:00:00+02:00"},
-            {"text":"valid", "created_at": "2026-11-26T23:30:00-02:00"},
-            {"text":"future", "created_at": "2026-11-27T12:01:00Z"},
-            {"text":"invalid", "created_at": "not a timestamp"},
-            {}
-        ]}));
+        let project = project_fixture(
+            "p",
+            serde_json::json!({"watcher_insights": [
+                {"text":"valid", "created_at": "2026-11-27T02:00:00+02:00"},
+                {"text":"valid", "created_at": "2026-11-26T23:30:00-02:00"},
+                {"text":"future", "created_at": "2026-11-27T12:01:00Z"},
+                {"text":"invalid", "created_at": "not a timestamp"},
+                {}
+            ]}),
+        );
         assert_eq!(insights_on_day(&project, now), 2);
-        assert_eq!(last_published_at(&project, now), Some(utc("2026-11-27T01:30:00Z")));
+        assert_eq!(
+            last_published_at(&project, now),
+            Some(utc("2026-11-27T01:30:00Z"))
+        );
     }
 
     #[test]
     fn fairness_orders_oldest_first_then_id_and_ignores_invalid_future_dates() {
         let now = utc("2026-11-27T12:00:00Z");
         let mut projects = vec![
-            project_fixture("b", serde_json::json!({"watcher_insights": [{"text":"x", "created_at": "2026-11-20T00:00:00Z"}]})),
-            project_fixture("z", serde_json::json!({"watcher_insights": [{"text":"x", "created_at": "not valid"}]})),
-            project_fixture("a", serde_json::json!({"watcher_insights": [{"text":"x", "created_at": "2026-11-21T00:00:00Z"}]})),
-            project_fixture("y", serde_json::json!({"watcher_insights": [{"text":"x", "created_at": "2027-01-01T00:00:00Z"}]})),
+            project_fixture(
+                "b",
+                serde_json::json!({"watcher_insights": [{"text":"x", "created_at": "2026-11-20T00:00:00Z"}]}),
+            ),
+            project_fixture(
+                "z",
+                serde_json::json!({"watcher_insights": [{"text":"x", "created_at": "not valid"}]}),
+            ),
+            project_fixture(
+                "a",
+                serde_json::json!({"watcher_insights": [{"text":"x", "created_at": "2026-11-21T00:00:00Z"}]}),
+            ),
+            project_fixture(
+                "y",
+                serde_json::json!({"watcher_insights": [{"text":"x", "created_at": "2027-01-01T00:00:00Z"}]}),
+            ),
         ];
         order_fairly(&mut projects, now);
-        assert_eq!(projects.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), vec!["y", "z", "b", "a"]);
+        assert_eq!(
+            projects.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            vec!["y", "z", "b", "a"]
+        );
     }
 
     #[test]
@@ -688,14 +777,19 @@ mod tests {
         let (pruned, should_cache) = analytics_watermark(&cached, None, now);
         assert_eq!(pruned, Some(utc("2026-11-20T08:00:00Z")));
         assert!(!should_cache);
-        let (newer, should_cache) = analytics_watermark(&cached, Some(utc("2026-11-26T09:00:00Z")), now);
+        let (newer, should_cache) =
+            analytics_watermark(&cached, Some(utc("2026-11-26T09:00:00Z")), now);
         assert_eq!(newer, Some(utc("2026-11-26T09:00:00Z")));
         assert!(should_cache);
     }
 
     #[tokio::test]
     async fn analytics_high_water_mark_counts_only_human_events_not_future_rows() {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
         sqlx::query("CREATE TABLE analytics_events(id INTEGER PRIMARY KEY, project_id TEXT, kind TEXT, is_bot INTEGER, created_at TEXT)").execute(&pool).await.unwrap();
         for (project, kind, bot, at) in [
             ("p", "pageview", 0, "2026-11-27T10:00:00Z"),
@@ -706,26 +800,64 @@ mod tests {
             sqlx::query("INSERT INTO analytics_events(project_id,kind,is_bot,created_at) VALUES (?1,?2,?3,?4)")
                 .bind(project).bind(kind).bind(bot).bind(at).execute(&pool).await.unwrap();
         }
-        assert_eq!(latest_human_analytics_at(&pool, "p", utc("2026-11-27T12:00:00Z")).await.unwrap(), Some(utc("2026-11-27T10:00:00Z")));
+        assert_eq!(
+            latest_human_analytics_at(&pool, "p", utc("2026-11-27T12:00:00Z"))
+                .await
+                .unwrap(),
+            Some(utc("2026-11-27T10:00:00Z"))
+        );
     }
 
     #[tokio::test]
     async fn delayed_analytics_refresh_cannot_regress_or_replace_invalid_metadata() {
-        let pool = publication_pool("active", r#"{"watcher_analytics_latest_at":"2026-11-27T11:00:00Z"}"#).await;
+        let pool = publication_pool(
+            "active",
+            r#"{"watcher_analytics_latest_at":"2026-11-27T11:00:00Z"}"#,
+        )
+        .await;
         let stale_snapshot = r#"{"watcher_analytics_latest_at":"2026-11-27T10:00:00Z"}"#;
-        assert!(!cache_analytics_watermark(&pool, "p", stale_snapshot, "2026-11-27T10:00:00.000Z").await.unwrap());
-        let current: String = sqlx::query_scalar("SELECT metadata_json FROM projects WHERE id='p'").fetch_one(&pool).await.unwrap();
-        assert_eq!(current, r#"{"watcher_analytics_latest_at":"2026-11-27T11:00:00Z"}"#);
-        sqlx::query("UPDATE projects SET metadata_json='not json' WHERE id='p'").execute(&pool).await.unwrap();
-        assert!(!cache_analytics_watermark(&pool, "p", "not json", "2026-11-27T12:00:00.000Z").await.unwrap());
-        let current: String = sqlx::query_scalar("SELECT metadata_json FROM projects WHERE id='p'").fetch_one(&pool).await.unwrap();
+        assert!(
+            !cache_analytics_watermark(&pool, "p", stale_snapshot, "2026-11-27T10:00:00.000Z")
+                .await
+                .unwrap()
+        );
+        let current: String = sqlx::query_scalar("SELECT metadata_json FROM projects WHERE id='p'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            current,
+            r#"{"watcher_analytics_latest_at":"2026-11-27T11:00:00Z"}"#
+        );
+        sqlx::query("UPDATE projects SET metadata_json='not json' WHERE id='p'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(
+            !cache_analytics_watermark(&pool, "p", "not json", "2026-11-27T12:00:00.000Z")
+                .await
+                .unwrap()
+        );
+        let current: String = sqlx::query_scalar("SELECT metadata_json FROM projects WHERE id='p'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
         assert_eq!(current, "not json");
     }
 
     async fn publication_pool(status: &str, metadata: &str) -> Pool<Sqlite> {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
         sqlx::query("CREATE TABLE projects(id TEXT PRIMARY KEY, name TEXT, status TEXT, metadata_json TEXT)").execute(&pool).await.unwrap();
-        sqlx::query("INSERT INTO projects VALUES ('p', 'Project', ?1, ?2)").bind(status).bind(metadata).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO projects VALUES ('p', 'Project', ?1, ?2)")
+            .bind(status)
+            .bind(metadata)
+            .execute(&pool)
+            .await
+            .unwrap();
         ensure_publication_table(&pool).await.unwrap();
         pool
     }
@@ -737,9 +869,16 @@ mod tests {
             .filename(dir.path().join("watcher-concurrency.sqlite"))
             .create_if_missing(true)
             .busy_timeout(Duration::from_secs(5));
-        let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(2).connect_with(options).await.unwrap();
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(2)
+            .connect_with(options)
+            .await
+            .unwrap();
         sqlx::query("CREATE TABLE projects(id TEXT PRIMARY KEY, name TEXT, status TEXT, metadata_json TEXT)").execute(&pool).await.unwrap();
-        sqlx::query("INSERT INTO projects VALUES ('p', 'Project', 'active', '{}')").execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO projects VALUES ('p', 'Project', 'active', '{}')")
+            .execute(&pool)
+            .await
+            .unwrap();
         ensure_publication_table(&pool).await.unwrap();
         let now = utc("2026-11-27T12:00:00Z");
         let (a, b) = tokio::join!(
@@ -747,10 +886,24 @@ mod tests {
             publish_insight_at(&pool, "p", "Another grounded note.", &[], "key-b", now),
         );
         let results = [a.unwrap(), b.unwrap()];
-        assert_eq!(results.iter().filter(|r| matches!(r, PublishResult::Published { .. })).count(), 1);
-        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM watcher_daily_publications WHERE day='2026-11-27'").fetch_one(&pool).await.unwrap();
+        assert_eq!(
+            results
+                .iter()
+                .filter(|r| matches!(r, PublishResult::Published { .. }))
+                .count(),
+            1
+        );
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM watcher_daily_publications WHERE day='2026-11-27'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert_eq!(count, 1);
-        let raw: String = sqlx::query_scalar("SELECT metadata_json FROM projects WHERE id='p'").fetch_one(&pool).await.unwrap();
+        let raw: String = sqlx::query_scalar("SELECT metadata_json FROM projects WHERE id='p'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
         let metadata: serde_json::Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(metadata[METADATA_KEY].as_array().unwrap().len(), 1);
         pool.close().await;
@@ -760,34 +913,97 @@ mod tests {
     async fn project_change_rolls_back_claim_and_a_later_retry_can_publish() {
         let pool = publication_pool("paused", "malformed json").await;
         let now = utc("2026-11-27T12:00:00Z");
-        let skipped = publish_insight_at(&pool, "p", "Grounded.", &[], "key", now).await.unwrap();
+        let skipped = publish_insight_at(&pool, "p", "Grounded.", &[], "key", now)
+            .await
+            .unwrap();
         assert_eq!(skipped, PublishResult::ProjectChanged);
-        let claimed: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM watcher_daily_publications WHERE day='2026-11-27'").fetch_one(&pool).await.unwrap();
+        let claimed: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM watcher_daily_publications WHERE day='2026-11-27'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert_eq!(claimed, 0, "a skipped publish must roll the claim back");
-        sqlx::query("UPDATE projects SET status='active' WHERE id='p'").execute(&pool).await.unwrap();
-        assert!(publish_insight_at(&pool, "p", "Grounded.", &[], "key", now).await.is_err());
-        let claimed: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM watcher_daily_publications WHERE day='2026-11-27'").fetch_one(&pool).await.unwrap();
+        sqlx::query("UPDATE projects SET status='active' WHERE id='p'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(publish_insight_at(&pool, "p", "Grounded.", &[], "key", now)
+            .await
+            .is_err());
+        let claimed: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM watcher_daily_publications WHERE day='2026-11-27'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert_eq!(claimed, 0, "malformed metadata must not claim the day");
-        let untouched: String = sqlx::query_scalar("SELECT metadata_json FROM projects WHERE id='p'").fetch_one(&pool).await.unwrap();
-        assert_eq!(untouched, "malformed json", "invalid project data must be preserved");
-        sqlx::query("UPDATE projects SET metadata_json='[]' WHERE id='p'").execute(&pool).await.unwrap();
-        assert!(publish_insight_at(&pool, "p", "Grounded.", &[], "key", now).await.is_err());
-        let untouched: String = sqlx::query_scalar("SELECT metadata_json FROM projects WHERE id='p'").fetch_one(&pool).await.unwrap();
-        assert_eq!(untouched, "[]", "scalar-shaped project data must be preserved");
-        sqlx::query("UPDATE projects SET metadata_json='{}' WHERE id='p'").execute(&pool).await.unwrap();
-        assert_eq!(publish_insight_at(&pool, "p", "Grounded.", &[], "key", now).await.unwrap(), PublishResult::Published { name: "Project".to_string() });
-        let raw: String = sqlx::query_scalar("SELECT metadata_json FROM projects WHERE id='p'").fetch_one(&pool).await.unwrap();
+        let untouched: String =
+            sqlx::query_scalar("SELECT metadata_json FROM projects WHERE id='p'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            untouched, "malformed json",
+            "invalid project data must be preserved"
+        );
+        sqlx::query("UPDATE projects SET metadata_json='[]' WHERE id='p'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(publish_insight_at(&pool, "p", "Grounded.", &[], "key", now)
+            .await
+            .is_err());
+        let untouched: String =
+            sqlx::query_scalar("SELECT metadata_json FROM projects WHERE id='p'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            untouched, "[]",
+            "scalar-shaped project data must be preserved"
+        );
+        sqlx::query("UPDATE projects SET metadata_json='{}' WHERE id='p'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            publish_insight_at(&pool, "p", "Grounded.", &[], "key", now)
+                .await
+                .unwrap(),
+            PublishResult::Published {
+                name: "Project".to_string()
+            }
+        );
+        let raw: String = sqlx::query_scalar("SELECT metadata_json FROM projects WHERE id='p'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
         let metadata: serde_json::Value = serde_json::from_str(&raw).unwrap();
-        assert_eq!(metadata[METADATA_KEY][0]["created_at"], "2026-11-27T12:00:00.000Z");
-        assert_eq!(metadata["watcher_check"]["checked_at"], metadata[METADATA_KEY][0]["created_at"]);
+        assert_eq!(
+            metadata[METADATA_KEY][0]["created_at"],
+            "2026-11-27T12:00:00.000Z"
+        );
+        assert_eq!(
+            metadata["watcher_check"]["checked_at"],
+            metadata[METADATA_KEY][0]["created_at"]
+        );
     }
 
     #[tokio::test]
     async fn same_evidence_is_skipped_without_claiming_the_day() {
         let pool = publication_pool("active", r#"{"watcher_evidence_key":"key"}"#).await;
         let now = utc("2026-11-27T12:00:00Z");
-        assert_eq!(publish_insight_at(&pool, "p", "Grounded.", &[], "key", now).await.unwrap(), PublishResult::AlreadyObserved);
-        let claimed: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM watcher_daily_publications").fetch_one(&pool).await.unwrap();
+        assert_eq!(
+            publish_insight_at(&pool, "p", "Grounded.", &[], "key", now)
+                .await
+                .unwrap(),
+            PublishResult::AlreadyObserved
+        );
+        let claimed: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM watcher_daily_publications")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
         assert_eq!(claimed, 0);
     }
 
@@ -824,15 +1040,24 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            publish_insight_at(&pool, "p", "Duplicate Y.", &[], "key-y", utc("2026-11-28T12:00:00Z"))
-                .await
-                .unwrap(),
+            publish_insight_at(
+                &pool,
+                "p",
+                "Duplicate Y.",
+                &[],
+                "key-y",
+                utc("2026-11-28T12:00:00Z")
+            )
+            .await
+            .unwrap(),
             PublishResult::AlreadyObserved
         );
-        let claimed: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM watcher_daily_publications WHERE day='2026-11-28'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+        let claimed: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM watcher_daily_publications WHERE day='2026-11-28'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert_eq!(claimed, 0);
     }
 
@@ -913,10 +1138,24 @@ mod tests {
 
     #[test]
     fn composer_output_is_capped_to_twenty_five_words_and_280_characters() {
-        let many_words = (0..40).map(|i| format!("w{i}")).collect::<Vec<_>>().join(" ");
-        assert_eq!(parse_insight(&format!(r#"{{"insight":"{many_words}"}}"#)).unwrap().split_whitespace().count(), 25);
+        let many_words = (0..40)
+            .map(|i| format!("w{i}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(
+            parse_insight(&format!(r#"{{"insight":"{many_words}"}}"#))
+                .unwrap()
+                .split_whitespace()
+                .count(),
+            25
+        );
         let long_token = "x".repeat(500);
-        assert_eq!(parse_insight(&format!(r#"{{"insight":"{long_token}"}}"#)).unwrap().len(), 280);
+        assert_eq!(
+            parse_insight(&format!(r#"{{"insight":"{long_token}"}}"#))
+                .unwrap()
+                .len(),
+            280
+        );
     }
 
     #[test]
@@ -1008,7 +1247,11 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        assert!(gather_signals(&pool, &project_fixture("p", serde_json::json!({}))).await.is_err());
+        assert!(
+            gather_signals(&pool, &project_fixture("p", serde_json::json!({})))
+                .await
+                .is_err()
+        );
         record_check(&pool, "p", "failed").await.unwrap();
         let raw: String = sqlx::query_scalar("SELECT metadata_json FROM projects WHERE id='p'")
             .fetch_one(&pool)

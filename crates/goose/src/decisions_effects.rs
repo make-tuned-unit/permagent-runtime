@@ -661,7 +661,11 @@ async fn park_landing_refusal(
             }
         }
         crate::agents::platform_extensions::orchestrator::park_refused_goal_after_approval(
-            pool, card, decision_id, reason, cause,
+            pool,
+            card,
+            decision_id,
+            reason,
+            cause,
         )
         .await;
     } else {
@@ -921,20 +925,36 @@ async fn land_approved_goal_with_approval(
     // other field (worktree_path, baseline_commit, ...) is the card's own.
     let mut landing_metadata = card.metadata_json.clone();
     if let Some(head) = &trunk_relative_head {
-        let mut evidence = landing_metadata.get("dispatch_evidence")
-            .and_then(serde_json::Value::as_object).cloned().unwrap_or_default();
+        let mut evidence = landing_metadata
+            .get("dispatch_evidence")
+            .and_then(serde_json::Value::as_object)
+            .cloned()
+            .unwrap_or_default();
         evidence.insert("head_commit".into(), serde_json::json!(head));
-        evidence.insert("commits".into(), serde_json::json!([
-            "(trunk-relative: unlanded commit(s) from an earlier attempt, R43a)"
-        ]));
+        evidence.insert(
+            "commits".into(),
+            serde_json::json!([
+                "(trunk-relative: unlanded commit(s) from an earlier attempt, R43a)"
+            ]),
+        );
         landing_metadata["dispatch_evidence"] = serde_json::Value::Object(evidence);
     }
     // Apply the exact-commit fence to the actual request, including the
     // trunk-relative fallback. A passing recheck at a different tip cannot
     // transfer the review already recorded for this goal.
-    if let Some(note) = crate::agents::platform_extensions::orchestrator::reviewed_head_mismatch(&landing_metadata) {
+    if let Some(note) =
+        crate::agents::platform_extensions::orchestrator::reviewed_head_mismatch(&landing_metadata)
+    {
         let outcome = crate::goal_landing::LandOutcome::Skipped(note.clone());
-        persist_landing_outcome(pool, goal_id, &card, &outcome, Some("reviewed_head_changed"), None).await;
+        persist_landing_outcome(
+            pool,
+            goal_id,
+            &card,
+            &outcome,
+            Some("reviewed_head_changed"),
+            None,
+        )
+        .await;
         park_landing_refusal(pool, &card, &note, approval_decision_id).await;
         return (Some((project_id, outcome)), Some(note));
     }
@@ -1127,7 +1147,6 @@ async fn land_approved_goal_with_approval(
     // or conflict leaves the branch intact and keeps the honest `NeedsMerge`;
     // a failed re-verify parks the goal. Bounded, because a sibling can land
     // while this one re-verifies.
-    let mut card = card;
     let mut rebase_refusal: Option<&'static str> = None;
     if headless_auto_land {
         for _ in 0..HEADLESS_REBASE_MAX_ATTEMPTS {
@@ -1474,13 +1493,14 @@ async fn persist_landing_outcome(
         // that won the race remains visible to the rollback guard.
         let guarded = async {
             let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-            let raw: Option<String> = sqlx::query_scalar(
-                "SELECT metadata_json FROM cards WHERE id = ?",
-            )
-            .bind(goal_id)
-            .fetch_optional(&mut *tx)
-            .await?;
-            let Some(raw) = raw else { return Ok::<(), sqlx::Error>(()); };
+            let raw: Option<String> =
+                sqlx::query_scalar("SELECT metadata_json FROM cards WHERE id = ?")
+                    .bind(goal_id)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+            let Some(raw) = raw else {
+                return Ok::<(), sqlx::Error>(());
+            };
             let Ok(mut current) = serde_json::from_str::<serde_json::Value>(&raw) else {
                 return Ok(());
             };
@@ -1870,8 +1890,14 @@ pub fn answer_effects_for_goal(
                 ]
             }
             "automation_proposal" => vec![
-                ("approve", "Makes the draft available for setup in Automate.".into()),
-                ("edit", "Makes your edited draft available for setup in Automate.".into()),
+                (
+                    "approve",
+                    "Makes the draft available for setup in Automate.".into(),
+                ),
+                (
+                    "edit",
+                    "Makes your edited draft available for setup in Automate.".into(),
+                ),
                 (
                     "reject",
                     if str_of(payload, "normalized_command").is_empty() {
@@ -2476,12 +2502,19 @@ async fn land_native_review_binding(
     }
     // These display receipts never supply future automatic landing authority.
     if let Ok(Some(card)) = crate::cards::get_card(pool, goal).await {
-        persist_landing_outcome(pool, goal, &card, &outcome, None, Some(&request.head_commit)).await;
+        persist_landing_outcome(
+            pool,
+            goal,
+            &card,
+            &outcome,
+            None,
+            Some(&request.head_commit),
+        )
+        .await;
     }
     // An owner hand-off (a Grow action's Send) learns its landed commit here
     // and nowhere else; for any other goal this updates nothing.
-    if let Err(error) =
-        crate::owner_handoff::record_landing(pool, goal, &request.head_commit).await
+    if let Err(error) = crate::owner_handoff::record_landing(pool, goal, &request.head_commit).await
     {
         tracing::warn!(goal_id = %goal, %error, "owner hand-off landing was not recorded");
     }
@@ -4575,10 +4608,17 @@ mod tests {
             notified: false,
         };
         sa::write_state(pool, &card.id, &state).await.unwrap();
-        crate::cards::get_card(pool, &card.id).await.unwrap().unwrap()
+        crate::cards::get_card(pool, &card.id)
+            .await
+            .unwrap()
+            .unwrap()
     }
 
-    async fn answered_review(pool: &Pool<Sqlite>, card: &crate::cards::Card, answer: &str) -> decisions::Decision {
+    async fn answered_review(
+        pool: &Pool<Sqlite>,
+        card: &crate::cards::Card,
+        answer: &str,
+    ) -> decisions::Decision {
         let d = decisions::create_decision(
             pool,
             NewDecision {
@@ -4598,7 +4638,10 @@ mod tests {
         decisions::answer_decision(
             pool,
             &d.id,
-            &DecisionAnswer { answer: answer.into(), ..Default::default() },
+            &DecisionAnswer {
+                answer: answer.into(),
+                ..Default::default()
+            },
             ACTOR_JESSE,
         )
         .await
@@ -4614,7 +4657,11 @@ mod tests {
         let proof = DecisionProof::from_answered_row(&answered).unwrap();
         let out = apply_decision_effect(&pool, &answered, proof, "approve_review").await;
         assert!(matches!(out, Err(GuardError::Denied(_))), "{out:?}");
-        assert_eq!(goal_state_of(&pool, &card.id).await, "review", "still in Review");
+        assert_eq!(
+            goal_state_of(&pool, &card.id).await,
+            "review",
+            "still in Review"
+        );
         let (landing, note) = land_approved_goal(&pool, &card.id, None, false).await;
         assert!(landing.is_none());
         assert!(note.unwrap().contains("no passing verification record"));
@@ -4639,7 +4686,9 @@ mod tests {
         )
         .await
         .unwrap();
-        decisions::supersede_decision(&pool, &d.id, "refused once").await.unwrap();
+        decisions::supersede_decision(&pool, &d.id, "refused once")
+            .await
+            .unwrap();
         reopen_refused_review(&pool, &d).await;
         let again = decisions::find_open_decision_for_goal(&pool, &card.id, "approve_review")
             .await
@@ -4667,10 +4716,21 @@ mod tests {
             .await
             .unwrap();
         assert!(effect.unwrap().contains("will not be offered again"));
-        assert_eq!(goal_state_of(&pool, &card.id).await, "cancelled", "archived, not reworked");
-        let project = crate::projects::get_project(&pool, &card.project_id).await.unwrap().unwrap();
-        let entry = crate::security_autopatch::ledger_entry(&project.metadata_json, "abcd1234").unwrap();
-        assert_eq!(entry.state, crate::security_autopatch::LedgerState::Rejected);
+        assert_eq!(
+            goal_state_of(&pool, &card.id).await,
+            "cancelled",
+            "archived, not reworked"
+        );
+        let project = crate::projects::get_project(&pool, &card.project_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let entry =
+            crate::security_autopatch::ledger_entry(&project.metadata_json, "abcd1234").unwrap();
+        assert_eq!(
+            entry.state,
+            crate::security_autopatch::LedgerState::Rejected
+        );
         let f = crate::security_autopatch::FindingInput {
             id: "CWE-79:src/a.rs".into(),
             severity: "high".into(),
@@ -5870,7 +5930,10 @@ mod tests {
                 check("approve_review", Some(native.clone()), "reject", chat).await,
                 None
             );
-            assert_eq!(check("unblock", Some(native.clone()), "approve", chat).await, None);
+            assert_eq!(
+                check("unblock", Some(native.clone()), "approve", chat).await,
+                None
+            );
             assert_eq!(
                 check("approve_review", Some("no-row".into()), "approve", chat).await,
                 None
@@ -6000,14 +6063,21 @@ mod tests {
     fn the_filter_pass_grant_is_constructed_only_by_the_filter_landing_path() {
         let call = "granted_by_the_acceptance_filter";
         let wiring = include_str!("agents/platform_extensions/orchestrator/acceptance_wiring.rs");
-        assert_eq!(wiring.matches(call).count(), 1, "one call, in land_from_review");
+        assert_eq!(
+            wiring.matches(call).count(),
+            1,
+            "one call, in land_from_review"
+        );
         let at = wiring.find(call).expect("the call is there");
         let before = wiring.get(..at).expect("find returns a char boundary");
         let function = before
             .rfind("\nasync fn ")
             .and_then(|start| before.get(start..))
             .unwrap_or_default();
-        assert!(function.starts_with("\nasync fn land_from_review("), "{function:.80}");
+        assert!(
+            function.starts_with("\nasync fn land_from_review("),
+            "{function:.80}"
+        );
         let orchestrator = include_str!("agents/platform_extensions/orchestrator.rs");
         assert_eq!(orchestrator.matches(call).count(), 0);
         let effects = include_str!("decisions_effects.rs");
@@ -6816,7 +6886,9 @@ mod tests {
             _worktrees,
         } = approve_with_receipt("sess-current", true, false).await;
         assert!(effect.unwrap_or_default().contains("parked"));
-        assert!(note.unwrap_or_default().contains("no commits past the baseline"));
+        assert!(note
+            .unwrap_or_default()
+            .contains("no commits past the baseline"));
         assert_eq!(goal_state_of(&pool, &goal_id).await, "failed");
 
         let Approved {
@@ -6829,15 +6901,20 @@ mod tests {
         } = approve_with_receipt("sess-an-earlier-attempt", false, true).await;
         assert!(effect.unwrap_or_default().contains("Review → Complete"));
         assert_eq!(goal_state_of(&pool, &goal_id).await, "complete");
-        let card = crate::cards::get_card(&pool, &goal_id).await.unwrap().unwrap();
+        let card = crate::cards::get_card(&pool, &goal_id)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(
             card.metadata_json["dispatch_evidence"]["landing"]["trunk_state"],
             "landed_on_trunk",
         );
-        assert!(decisions::find_open_decision_for_goal(&pool, &goal_id, "unblock")
-            .await
-            .unwrap()
-            .is_none());
+        assert!(
+            decisions::find_open_decision_for_goal(&pool, &goal_id, "unblock")
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 
     /// R43a (A38 Miss 2): the override above must still refuse when there is
@@ -7410,12 +7487,27 @@ mod tests {
             let pool = test_pool().await;
             let project = r63b_project(&pool, fx.repo.path()).await;
             git_in(fx.repo.path(), &["merge", "--ff-only", "goal/run-a"]);
-            let card = r63b_goal(&pool, &project, &fx.wt_b, &fx.base, &fx.head_b,
-                &["b.txt"], "test -f b.txt").await;
+            let card = r63b_goal(
+                &pool,
+                &project,
+                &fx.wt_b,
+                &fx.base,
+                &fx.head_b,
+                &["b.txt"],
+                "test -f b.txt",
+            )
+            .await;
             let expected_reason = if pinned {
-                crate::cards::merge_card_metadata(&pool, &card.id, serde_json::json!({
-                    "auto_land_review": {"reviewed_head": fx.head_b}
-                }), false).await.unwrap();
+                crate::cards::merge_card_metadata(
+                    &pool,
+                    &card.id,
+                    serde_json::json!({
+                        "auto_land_review": {"reviewed_head": fx.head_b}
+                    }),
+                    false,
+                )
+                .await
+                .unwrap();
                 "rebase_requires_fresh_review"
             } else {
                 std::fs::write(fx.wt_b.join("b.txt"), "new unreviewed change").unwrap();
@@ -7424,12 +7516,24 @@ mod tests {
             };
             let work_head = git_in(&fx.wt_b, &["rev-parse", "HEAD"]);
             let (outcome, _) = land_approved_goal(&pool, &card.id, None, true).await;
-            assert!(matches!(outcome, Some((_, crate::goal_landing::LandOutcome::NeedsMerge { .. }))), "{outcome:?}");
-            let card = crate::cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+            assert!(
+                matches!(
+                    outcome,
+                    Some((_, crate::goal_landing::LandOutcome::NeedsMerge { .. }))
+                ),
+                "{outcome:?}"
+            );
+            let card = crate::cards::get_card(&pool, &card.id)
+                .await
+                .unwrap()
+                .unwrap();
             assert_eq!(r63b_landing(&card)["refusal_reason"], expected_reason);
             assert_eq!(git_in(&fx.wt_b, &["rev-parse", "HEAD"]), work_head);
             assert_eq!(git_in(fx.repo.path(), &["rev-parse", "main"]), fx.head_a);
-            assert!(card.metadata_json.pointer("/dispatch_evidence/rebased_onto_trunk").is_none());
+            assert!(card
+                .metadata_json
+                .pointer("/dispatch_evidence/rebased_onto_trunk")
+                .is_none());
         }
     }
 

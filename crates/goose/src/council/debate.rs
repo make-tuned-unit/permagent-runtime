@@ -580,7 +580,10 @@ impl MemberCaller for LiveCaller {
 
 /// Preserve the start of the briefing and the concluding instructions or
 /// question while keeping the transport within the frozen input bound.
-fn bounded_council_text<'a>(system: &str, user: &'a str) -> Result<std::borrow::Cow<'a, str>, String> {
+fn bounded_council_text<'a>(
+    system: &str,
+    user: &'a str,
+) -> Result<std::borrow::Cow<'a, str>, String> {
     const OMITTED: &str = "\n\n[Middle of briefing omitted to fit the Council input budget]\n\n";
     let available = MAX_COUNCIL_INPUT_BYTES.saturating_sub(system.len());
     if user.len() <= available && system.len() <= MAX_COUNCIL_INPUT_BYTES {
@@ -597,7 +600,11 @@ fn bounded_council_text<'a>(system: &str, user: &'a str) -> Result<std::borrow::
     while !user.is_char_boundary(start) {
         start += 1;
     }
-    Ok(std::borrow::Cow::Owned(format!("{}{OMITTED}{}", &user[..end], &user[start..])))
+    Ok(std::borrow::Cow::Owned(format!(
+        "{}{OMITTED}{}",
+        user.get(..end).unwrap_or(""),
+        user.get(start..).unwrap_or("")
+    )))
 }
 
 impl LiveCaller {
@@ -1910,7 +1917,10 @@ mod tests {
     #[test]
     fn council_transport_respects_the_frozen_utf8_bound() {
         let system = "System instructions.";
-        let user = format!("Start: {} Final question?", "ü".repeat(MAX_COUNCIL_INPUT_BYTES));
+        let user = format!(
+            "Start: {} Final question?",
+            "ü".repeat(MAX_COUNCIL_INPUT_BYTES)
+        );
         let bounded = bounded_council_text(system, &user).unwrap();
         assert!(system.len() + bounded.len() <= MAX_COUNCIL_INPUT_BYTES);
         assert!(bounded.starts_with("Start: "));

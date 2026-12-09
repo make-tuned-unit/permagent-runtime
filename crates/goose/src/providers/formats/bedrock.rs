@@ -495,7 +495,9 @@ mod tests {
             Ok(rmcp::model::CallToolRequestParams::new("card_due_list")),
         );
         let block = to_bedrock_message_content(&m)?;
-        let bedrock::ContentBlock::ToolUse(tu) = block else { panic!("not tool use") };
+        let bedrock::ContentBlock::ToolUse(tu) = block else {
+            panic!("not tool use")
+        };
         assert_eq!(tu.input(), &to_bedrock_json(&serde_json::json!({})));
         Ok(())
     }

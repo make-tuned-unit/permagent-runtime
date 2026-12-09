@@ -576,8 +576,7 @@ impl SurvivorStats {
 }
 
 /// [`surviving_candidates`] plus the [`SurvivorStats`].
-pub async fn surviving_candidates_report(
-) -> Result<(Vec<CloseCandidate>, SurvivorStats), String> {
+pub async fn surviving_candidates_report() -> Result<(Vec<CloseCandidate>, SurvivorStats), String> {
     let mut stats = SurvivorStats::default();
     let raw = picker::top_picks().await?;
     if raw.is_empty() {

@@ -1343,11 +1343,8 @@ impl Provider for OllamaProvider {
             Some(native) => ("api/chat", native),
             None => ("v1/chat/completions", &payload),
         };
-        let mut log = RequestLog::start_with_provenance(
-            model_config,
-            body,
-            self.api_client.endpoint_host(),
-        )?;
+        let mut log =
+            RequestLog::start_with_provenance(model_config, body, self.api_client.endpoint_host())?;
         if let Some(window) = window {
             if let Err(refusal) = self
                 .preflight_request_window(&model_config.model_name, &payload, window)
@@ -1678,9 +1675,7 @@ mod tests {
             ("GOOSE_INPUT_LIMIT", None::<&str>),
             ("OLLAMA_STREAM_USAGE", None::<&str>),
         ]);
-        let model_config = ModelConfig::new("o1")
-            .unwrap()
-            .with_max_tokens(Some(4096));
+        let model_config = ModelConfig::new("o1").unwrap().with_max_tokens(Some(4096));
         let mut payload = json!({
             "max_completion_tokens": 4096,
             "options": { "num_predict": 8192 }

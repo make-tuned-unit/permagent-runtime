@@ -366,6 +366,7 @@ async fn build_and_seal(
     // and its recorded check results.
     let mut pool_json: Vec<serde_json::Value> = Vec::new();
     let mut seen_tips: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    #[allow(clippy::type_complexity)]
     let mut entries: Vec<(String, Option<String>, u32, u8, Option<serde_json::Value>)> =
         pool_entries
             .iter()

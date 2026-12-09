@@ -1009,6 +1009,7 @@ pub async fn ledger_slice(filter: &LedgerFilter<'_>) -> Option<LedgerSlice> {
          COALESCE(MAX(is_estimated), 0), MAX(task_id), MAX(goal_id), MIN(ts), MAX(ts) \
          FROM cost_ledger WHERE {LEDGER_WHERE}"
     );
+    #[allow(clippy::type_complexity)]
     let totals: (
         f64,
         i64,

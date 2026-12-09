@@ -36,12 +36,17 @@ pub struct DraftedProposal {
 /// must suppress re-origination (no token spent). Novel or positively-resolved
 /// observations are not pruned.
 pub async fn is_pruned(pool: &Pool<Sqlite>, normalized: &str) -> bool {
-    if recognition::seen_observation(pool, normalized).await.is_some_and(|s| s.was_bounced()) {
+    if recognition::seen_observation(pool, normalized)
+        .await
+        .is_some_and(|s| s.was_bounced())
+    {
         return true;
     }
     let key = crate::initiative::command_counter::decline_key(normalized);
     key != normalized
-        && recognition::seen_observation(pool, &key).await.is_some_and(|s| s.was_bounced())
+        && recognition::seen_observation(pool, &key)
+            .await
+            .is_some_and(|s| s.was_bounced())
 }
 
 /// Deterministic zero-token proposal. The guaranteed floor and the fallback when

@@ -191,10 +191,7 @@ pub fn check_bridge_request(
         .and_then(|v| v.to_str().ok())
         .or(authority);
     if !host.is_some_and(is_loopback_host) {
-        return Err((
-            StatusCode::FORBIDDEN,
-            "the Host is not a loopback address",
-        ));
+        return Err((StatusCode::FORBIDDEN, "the Host is not a loopback address"));
     }
     check_credential(headers, auth)
         .map_err(|status| (status, "the bridge or daemon token is missing or wrong"))
@@ -549,12 +546,18 @@ mod tests {
         let app = bridge_layer_app();
         let req = HttpRequest::builder()
             .uri("/api/browser/act")
-            .extension(ConnectInfo(SocketAddr::new("100.64.0.9".parse().unwrap(), 40000)))
+            .extension(ConnectInfo(SocketAddr::new(
+                "100.64.0.9".parse().unwrap(),
+                40000,
+            )))
             .header("host", "127.0.0.1:3001")
             .header(bridge_credential::HEADER, BRIDGE)
             .body(Body::empty())
             .unwrap();
-        assert_eq!(app.oneshot(req).await.unwrap().status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            app.oneshot(req).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
     }
 
     #[test]

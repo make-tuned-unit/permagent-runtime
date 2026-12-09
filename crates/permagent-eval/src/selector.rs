@@ -215,7 +215,7 @@ pub fn normalise_diff(diff: &str) -> String {
             continue;
         } else if let Some(rest) = line.strip_prefix("@@") {
             flush_hunk(&mut current, &mut removed, &mut added);
-            let section = rest.splitn(2, "@@").nth(1).unwrap_or("");
+            let section = rest.split_once("@@").map(|(_, tail)| tail).unwrap_or("");
             current.push(format!("@@{}", trim_end_line(section)));
         } else if let Some(body) = line.strip_prefix('-') {
             let body = trim_end_line(body);
@@ -342,14 +342,15 @@ pub fn parse_pairwise_reply(text: &str) -> Option<PairwiseReply> {
     // The verdict is the LAST JSON object carrying a "winner" (reasoning,
     // possibly with braces from code, may come before it).
     let end = text.rfind('}')?;
-    let value: Value = text[..=end]
+    let prefix = text.get(..=end)?;
+    let value: Value = prefix
         .char_indices()
         .filter(|&(_, c)| c == '{')
         .map(|(i, _)| i)
         .rev()
         .find_map(|start| {
-            serde_json::from_str::<Value>(&text[start..=end])
-                .ok()
+            text.get(start..=end)
+                .and_then(|slice| serde_json::from_str::<Value>(slice).ok())
                 .filter(|v| v.get("winner").is_some())
         })?;
     let winner = Side::parse(value.get("winner")?.as_str()?)?;
@@ -707,7 +708,7 @@ pub fn agreement_score(
         })
         .filter_map(|(i, c)| c.score.filter(|s| s.is_finite()).map(|s| (i, s)))
         .max_by(|(ia, a), (ib, b)| a.total_cmp(b).then(ib.cmp(ia)))?;
-    own.map_or(true, |own| score > own).then_some((index, score))
+    own.is_none_or(|own| score > own).then_some((index, score))
 }
 
 #[cfg(test)]
@@ -1124,8 +1125,12 @@ index 1111111..5555555 100644\n\
         let extra = "@@ -3 +3 @@\n-a  b\n+a b\n";
         assert!(!diffs_agree(one, &format!("{one}{extra}")));
         // Nor may non-whitespace edits cancel across hunks or in a reorder.
-        assert!(!diff_is_whitespace_only("@@ -1 +1 @@\n-x\n@@ -3 +3 @@\n+x\n"));
-        assert!(!diff_is_whitespace_only("@@ -1,2 +1,2 @@\n-a\n-b\n+b\n+a\n"));
+        assert!(!diff_is_whitespace_only(
+            "@@ -1 +1 @@\n-x\n@@ -3 +3 @@\n+x\n"
+        ));
+        assert!(!diff_is_whitespace_only(
+            "@@ -1,2 +1,2 @@\n-a\n-b\n+b\n+a\n"
+        ));
     }
 
     #[test]

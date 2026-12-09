@@ -686,7 +686,10 @@ enum CacheBreakpointLocation {
 /// are excluded, including when they share a content array with ordinary text.
 fn add_explicit_prompt_cache_breakpoints(payload: &mut Value) {
     if let Some(object) = payload.as_object_mut() {
-        object.insert("prompt_cache_options".to_string(), json!({"mode": "explicit"}));
+        object.insert(
+            "prompt_cache_options".to_string(),
+            json!({"mode": "explicit"}),
+        );
     }
     let Some(input) = payload.get_mut("input").and_then(Value::as_array_mut) else {
         return;
@@ -768,7 +771,8 @@ fn add_explicit_prompt_cache_breakpoints(payload: &mut Value) {
     for location in selected {
         let (item_index, block_index) = match location {
             CacheBreakpointLocation::MessageContent { item, block } => {
-                if let Some(content) = input[item].get_mut("content").and_then(Value::as_array_mut) {
+                if let Some(content) = input[item].get_mut("content").and_then(Value::as_array_mut)
+                {
                     mark_cache_breakpoint(&mut content[block]);
                 }
                 continue;
@@ -785,7 +789,6 @@ fn add_explicit_prompt_cache_breakpoints(payload: &mut Value) {
             }
         }
     }
-
 }
 
 fn is_cacheable_input_text(block: &Value) -> bool {
@@ -1178,7 +1181,10 @@ mod tests {
             .with_tool_request("t1", Ok(CallToolRequestParams::new("card_due_list")));
         let mut items = Vec::new();
         add_message_items(&mut items, &[m]);
-        let call = items.iter().find(|v| v["type"] == "function_call").expect("call");
+        let call = items
+            .iter()
+            .find(|v| v["type"] == "function_call")
+            .expect("call");
         assert_eq!(call["arguments"], "{}");
     }
 
@@ -1266,7 +1272,8 @@ mod tests {
             }
         }
         assert_eq!(
-            usage.expect("completion-only response includes usage")
+            usage
+                .expect("completion-only response includes usage")
                 .served_model_observed
                 .as_deref(),
             Some("served-model")
@@ -1734,12 +1741,14 @@ mod tests {
         assert!((breakdown.input_cost - expected_fresh_input_cost).abs() < 1e-12);
         assert!((breakdown.cache_read_cost - expected_cache_read_cost).abs() < 1e-12);
         assert!((breakdown.cache_write_cost - expected_cache_write_cost).abs() < 1e-12);
-        assert!((breakdown.total_cost
-            - expected_fresh_input_cost
-            - expected_cache_read_cost
-            - expected_cache_write_cost)
-            .abs()
-            < 1e-12);
+        assert!(
+            (breakdown.total_cost
+                - expected_fresh_input_cost
+                - expected_cache_read_cost
+                - expected_cache_write_cost)
+                .abs()
+                < 1e-12
+        );
 
         // Sanity: pricing the whole 10,000 tokens at the plain input rate
         // would cost noticeably more than what we actually bill once the
@@ -1848,22 +1857,23 @@ mod tests {
                     rmcp::model::Content::text("stable tool result"),
                 ])),
             ),
-            Message::user().with_text(
-                "<info-msg>volatile clock and status</info-msg>",
-            ),
+            Message::user().with_text("<info-msg>volatile clock and status</info-msg>"),
         ];
 
         let payload = explicit_cache_payload(&messages, "worker running");
         let input = payload["input"].as_array().unwrap();
         assert_eq!(input[1]["role"], "user");
-        assert_eq!(input[1]["content"][0]["text"], "Keep this user text byte-for-byte.");
-        assert_eq!(input[2]["type"], "function_call_output");
         assert_eq!(
-            input[2]["output"][0]["text"],
-            "stable tool result"
+            input[1]["content"][0]["text"],
+            "Keep this user text byte-for-byte."
         );
+        assert_eq!(input[2]["type"], "function_call_output");
+        assert_eq!(input[2]["output"][0]["text"], "stable tool result");
         assert!(input[2]["output"][0][EXPLICIT_PROMPT_CACHE_BREAKPOINT].is_object());
-        assert_eq!(input[3]["content"][0]["text"], "<info-msg>volatile clock and status</info-msg>");
+        assert_eq!(
+            input[3]["content"][0]["text"],
+            "<info-msg>volatile clock and status</info-msg>"
+        );
         assert!(input[3]["content"][0][EXPLICIT_PROMPT_CACHE_BREAKPOINT].is_null());
         assert!(input.last().unwrap()["content"][0][EXPLICIT_PROMPT_CACHE_BREAKPOINT].is_null());
         assert_eq!(payload["prompt_cache_options"]["mode"], "explicit");
@@ -1953,11 +1963,8 @@ mod tests {
             let mut turn_messages = history.clone();
             // MOIM is request-local volatile content. It must not get a marker
             // or alter the stable prefix replayed by the next synthetic call.
-            turn_messages.push(
-                Message::user().with_text(format!(
-                    "<info-msg>minute {turn}</info-msg>"
-                )),
-            );
+            turn_messages
+                .push(Message::user().with_text(format!("<info-msg>minute {turn}</info-msg>")));
             let payload = explicit_cache_payload(&turn_messages, &format!("status {turn}"));
             let input = payload["input"].as_array().unwrap();
             let volatile_tail_start = input
@@ -2004,7 +2011,10 @@ mod tests {
                 })
                 .filter(|block| block.get(EXPLICIT_PROMPT_CACHE_BREAKPOINT).is_some())
                 .collect::<Vec<_>>();
-            assert!(!marked_blocks.is_empty(), "turn {turn} has no stable breakpoint");
+            assert!(
+                !marked_blocks.is_empty(),
+                "turn {turn} has no stable breakpoint"
+            );
             assert!(
                 marked_blocks.len() <= MAX_EXPLICIT_PROMPT_CACHE_BREAKPOINTS,
                 "turn {turn} exceeded the provider's four-breakpoint limit"
@@ -2021,7 +2031,9 @@ mod tests {
             }));
             if let Some(previous_text) = previous_latest_marker_text.take() {
                 assert!(
-                    marked_blocks.iter().any(|block| block["text"] == previous_text),
+                    marked_blocks
+                        .iter()
+                        .any(|block| block["text"] == previous_text),
                     "turn {turn} lost the previous request's latest stable breakpoint"
                 );
             }
@@ -2030,10 +2042,13 @@ mod tests {
                 .and_then(|block| block.get("text"))
                 .cloned();
 
-            history.push(Message::assistant().with_tool_request(
-                format!("call_{turn}"),
-                Ok(CallToolRequestParams::new("scan").with_arguments(object(json!({"page": turn})))),
-            ));
+            history.push(
+                Message::assistant().with_tool_request(
+                    format!("call_{turn}"),
+                    Ok(CallToolRequestParams::new("scan")
+                        .with_arguments(object(json!({"page": turn})))),
+                ),
+            );
             history.push(Message::user().with_tool_response(
                 format!("call_{turn}"),
                 Ok(rmcp::model::CallToolResult::success(vec![

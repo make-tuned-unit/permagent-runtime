@@ -1,15 +1,23 @@
 //! Shared manual CRM profile policy for HTTP and agent tools.
 //! Research proposals remain a separate, approval-gated path.
-use std::collections::HashMap;
-use std::time::Instant;
-use sqlx::{Pool, Sqlite};
 use crate::brain_handle::SafeBrain;
 use crate::people::{self, Person};
+use sqlx::{Pool, Sqlite};
+use std::collections::HashMap;
+use std::time::Instant;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProfileErrorKind { BadRequest, NotFound, Conflict, Unavailable, Internal }
+pub enum ProfileErrorKind {
+    BadRequest,
+    NotFound,
+    Conflict,
+    Unavailable,
+    Internal,
+}
 pub type ProfileError = (ProfileErrorKind, String);
-fn internal(message: impl ToString) -> ProfileError { (ProfileErrorKind::Internal, message.to_string()) }
+fn internal(message: impl ToString) -> ProfileError {
+    (ProfileErrorKind::Internal, message.to_string())
+}
 
 /// Overlay person attributes from the graph (`entity_fields`) onto identity rows,
 /// **replacing** any people-table column values — the graph is the single source
@@ -24,7 +32,10 @@ fn internal(message: impl ToString) -> ProfileError { (ProfileErrorKind::Interna
 /// [`Person::set_attribute`] owns the name→slot mapping, including the
 /// `job_title`→`role` synonym; this function only fixes the *order* fields are
 /// applied in, which is what decides an alias collision.
-pub async fn overlay_graph_attributes(brain: Option<&SafeBrain>, people: Vec<&mut Person>) -> Result<(), String> {
+pub async fn overlay_graph_attributes(
+    brain: Option<&SafeBrain>,
+    people: Vec<&mut Person>,
+) -> Result<(), String> {
     // Decision A: the response reflects the graph only — clear column-sourced
     // values first so a stale/empty column can never leak through.
     let mut people = people;
@@ -163,44 +174,104 @@ pub fn validate_person_field(name: &str, value: &str) -> Result<(), String> {
     Ok(())
 }
 
-
-pub async fn read_person(pool: &Pool<Sqlite>, brain: Option<&SafeBrain>, uuid: &str) -> Result<Person, ProfileError> {
-    let mut person = people::get_by_uuid(pool, uuid).await.map_err(internal)?
+pub async fn read_person(
+    pool: &Pool<Sqlite>,
+    brain: Option<&SafeBrain>,
+    uuid: &str,
+) -> Result<Person, ProfileError> {
+    let mut person = people::get_by_uuid(pool, uuid)
+        .await
+        .map_err(internal)?
         .ok_or((ProfileErrorKind::NotFound, "Person not found".into()))?;
-    let hex = person.graph_entity_id.as_deref().ok_or((ProfileErrorKind::Conflict, "Person has no graph bridge yet — cannot read authoritative profile fields".into()))?;
+    let hex = person.graph_entity_id.as_deref().ok_or((
+        ProfileErrorKind::Conflict,
+        "Person has no graph bridge yet — cannot read authoritative profile fields".into(),
+    ))?;
     let _: spectral::core::entity_id::EntityId = hex.parse().map_err(internal)?;
-    let brain = brain.ok_or((ProfileErrorKind::Unavailable, "Brain unavailable — cannot read authoritative profile fields".into()))?;
-    overlay_graph_attributes(Some(brain), vec![&mut person]).await.map_err(internal)?;
+    let brain = brain.ok_or((
+        ProfileErrorKind::Unavailable,
+        "Brain unavailable — cannot read authoritative profile fields".into(),
+    ))?;
+    overlay_graph_attributes(Some(brain), vec![&mut person])
+        .await
+        .map_err(internal)?;
     Ok(person)
 }
 
-pub async fn set_manual_fields(pool: &Pool<Sqlite>, brain: Option<&SafeBrain>, uuid: &str, fields: HashMap<String, String>) -> Result<Person, ProfileError> {
-    if fields.is_empty() { return Err((ProfileErrorKind::BadRequest, "No fields supplied".into())); }
-    for (name, value) in &fields { validate_person_field(name, value).map_err(|e| (ProfileErrorKind::BadRequest, e))?; }
-    let mut person = people::get_by_uuid(pool, uuid).await.map_err(internal)?
+pub async fn set_manual_fields(
+    pool: &Pool<Sqlite>,
+    brain: Option<&SafeBrain>,
+    uuid: &str,
+    fields: HashMap<String, String>,
+) -> Result<Person, ProfileError> {
+    if fields.is_empty() {
+        return Err((ProfileErrorKind::BadRequest, "No fields supplied".into()));
+    }
+    for (name, value) in &fields {
+        validate_person_field(name, value).map_err(|e| (ProfileErrorKind::BadRequest, e))?;
+    }
+    let mut person = people::get_by_uuid(pool, uuid)
+        .await
+        .map_err(internal)?
         .ok_or((ProfileErrorKind::NotFound, "Person not found".into()))?;
-    let brain = brain.ok_or((ProfileErrorKind::Unavailable, "Brain unavailable — cannot persist manual fields".into()))?;
-    let hex = person.graph_entity_id.as_deref().ok_or((ProfileErrorKind::Conflict, "Person has no graph bridge yet — cannot write graph fields".into()))?;
+    let brain = brain.ok_or((
+        ProfileErrorKind::Unavailable,
+        "Brain unavailable — cannot persist manual fields".into(),
+    ))?;
+    let hex = person.graph_entity_id.as_deref().ok_or((
+        ProfileErrorKind::Conflict,
+        "Person has no graph bridge yet — cannot write graph fields".into(),
+    ))?;
     let id: spectral::core::entity_id::EntityId = hex.parse().map_err(internal)?;
-    brain.set_manual_entity_fields(id, fields.into_iter().collect()).await.map_err(internal)?;
-    overlay_graph_attributes(Some(brain), vec![&mut person]).await.map_err(internal)?;
+    brain
+        .set_manual_entity_fields(id, fields.into_iter().collect())
+        .await
+        .map_err(internal)?;
+    overlay_graph_attributes(Some(brain), vec![&mut person])
+        .await
+        .map_err(internal)?;
     crate::events::emit(crate::events::person_changed("", uuid, "updated"));
     Ok(person)
 }
 
 /// Resolve BOTH identity keys before creation or field mutation. Existing
 /// identities are returned explicitly; never silently create a duplicate.
-pub async fn create_with_fields(pool: &Pool<Sqlite>, brain: Option<&SafeBrain>, name: &str, fields: HashMap<String, String>) -> Result<(Person, bool), ProfileError> {
+pub async fn create_with_fields(
+    pool: &Pool<Sqlite>,
+    brain: Option<&SafeBrain>,
+    name: &str,
+    fields: HashMap<String, String>,
+) -> Result<(Person, bool), ProfileError> {
     let name = name.trim();
-    if name.is_empty() || name.chars().count() > MAX_PERSON_FIELD_VALUE_LEN || name.chars().any(char::is_control) {
-        return Err((ProfileErrorKind::BadRequest, "Name must be nonempty, within length limit, and contain no control characters".into()));
+    if name.is_empty()
+        || name.chars().count() > MAX_PERSON_FIELD_VALUE_LEN
+        || name.chars().any(char::is_control)
+    {
+        return Err((
+            ProfileErrorKind::BadRequest,
+            "Name must be nonempty, within length limit, and contain no control characters".into(),
+        ));
     }
-    for (key, value) in &fields { validate_person_field(key, value).map_err(|e| (ProfileErrorKind::BadRequest, e))?; }
-    let canonical = crate::identity::canonical::canonicalize_entity_id(crate::identity::canonical::EntityPrefix::Person, name)
-        .map_err(|e| (ProfileErrorKind::BadRequest, format!("Unusable name: {e:?}")))?;
+    for (key, value) in &fields {
+        validate_person_field(key, value).map_err(|e| (ProfileErrorKind::BadRequest, e))?;
+    }
+    let canonical = crate::identity::canonical::canonicalize_entity_id(
+        crate::identity::canonical::EntityPrefix::Person,
+        name,
+    )
+    .map_err(|e| {
+        (
+            ProfileErrorKind::BadRequest,
+            format!("Unusable name: {e:?}"),
+        )
+    })?;
     let graph = crate::identity::canonical::graph_entity_id_hex("person", name);
-    let by_canonical = people::get_by_canonical_id(pool, &canonical).await.map_err(internal)?;
-    let by_graph = people::get_by_graph_entity_id(pool, &graph).await.map_err(internal)?;
+    let by_canonical = people::get_by_canonical_id(pool, &canonical)
+        .await
+        .map_err(internal)?;
+    let by_graph = people::get_by_graph_entity_id(pool, &graph)
+        .await
+        .map_err(internal)?;
     if let (Some(a), Some(b)) = (&by_canonical, &by_graph) {
         if a.entity_uuid != b.entity_uuid {
             return Err((ProfileErrorKind::Conflict, format!("Name matches two different existing people ({} and {}); open the intended UUID instead", a.display_name, b.display_name)));
@@ -208,15 +279,27 @@ pub async fn create_with_fields(pool: &Pool<Sqlite>, brain: Option<&SafeBrain>, 
     }
     let existing = by_canonical.or(by_graph);
     let created = existing.is_none();
-    let brain = brain.ok_or((ProfileErrorKind::Unavailable, "Brain unavailable — a person cannot be created without their graph node".into()))?;
+    let brain = brain.ok_or((
+        ProfileErrorKind::Unavailable,
+        "Brain unavailable — a person cannot be created without their graph node".into(),
+    ))?;
     let mut person = match existing {
         Some(person) => person,
-        None => crate::people_create::create_person(pool, brain, name, crate::people_provenance::Provenance::Runtime).await.map_err(internal)?,
+        None => crate::people_create::create_person(
+            pool,
+            brain,
+            name,
+            crate::people_provenance::Provenance::Runtime,
+        )
+        .await
+        .map_err(internal)?,
     };
     if !fields.is_empty() {
         person = set_manual_fields(pool, Some(brain), &person.entity_uuid, fields).await?;
     } else {
-        overlay_graph_attributes(Some(brain), vec![&mut person]).await.map_err(internal)?;
+        overlay_graph_attributes(Some(brain), vec![&mut person])
+            .await
+            .map_err(internal)?;
     }
     Ok((person, created))
 }
@@ -229,33 +312,99 @@ mod tests {
     async fn people_profile_manual_fields_roundtrip_without_duplicate_or_enrichment_overwrite() {
         let root = tempfile::tempdir().unwrap();
         let ontology = root.path().join("ontology.toml");
-        std::fs::write(&ontology, include_str!("../tests/fixtures/ontology.sample.toml")).unwrap();
+        std::fs::write(
+            &ontology,
+            include_str!("../tests/fixtures/ontology.sample.toml"),
+        )
+        .unwrap();
         let data = root.path().join("brain");
         let brain = tokio::task::spawn_blocking(move || {
-            SafeBrain::new(spectral::Brain::builder().data_dir(data).ontology_path(&ontology)
-                .device_id(spectral::DeviceId::from_descriptor("people-profile-fixture"))
-                .build().unwrap())
-        }).await.unwrap();
+            SafeBrain::new(
+                spectral::Brain::builder()
+                    .data_dir(data)
+                    .ontology_path(&ontology)
+                    .device_id(spectral::DeviceId::from_descriptor(
+                        "people-profile-fixture",
+                    ))
+                    .build()
+                    .unwrap(),
+            )
+        })
+        .await
+        .unwrap();
         let manager = crate::session::SessionManager::new(root.path().join("sessions"));
         let pool = manager.pool_clone().await.unwrap();
-        let fields = HashMap::from([("notes".to_string(), "User supplied fixture note".to_string())]);
-        let (created, was_created) = create_with_fields(&pool, Some(&brain), "Permagent QA Fixture 20261113", fields).await.unwrap();
+        let fields = HashMap::from([(
+            "notes".to_string(),
+            "User supplied fixture note".to_string(),
+        )]);
+        let (created, was_created) =
+            create_with_fields(&pool, Some(&brain), "Permagent QA Fixture 20261113", fields)
+                .await
+                .unwrap();
         assert!(was_created);
         assert_eq!(created.notes.as_deref(), Some("User supplied fixture note"));
-        let (again, was_created) = create_with_fields(&pool, Some(&brain), "Permagent QA Fixture 20261113", HashMap::new()).await.unwrap();
+        let (again, was_created) = create_with_fields(
+            &pool,
+            Some(&brain),
+            "Permagent QA Fixture 20261113",
+            HashMap::new(),
+        )
+        .await
+        .unwrap();
         assert!(!was_created);
         assert_eq!(again.entity_uuid, created.entity_uuid);
         let id = created.graph_entity_id.as_ref().unwrap().parse().unwrap();
         let graph_fields = brain.get_entity_fields(id).await.unwrap();
-        assert!(graph_fields.iter().any(|f| f.field_name == "notes" && f.source == spectral::ingest::FieldSource::Manual));
-        brain.set_entity_field(id, "notes", "Unapproved research", spectral::ingest::FieldSource::Enriched, Some("https://example.invalid/fixture")).await.unwrap();
-        let read = read_person(&pool, Some(&brain), &created.entity_uuid).await.unwrap();
+        assert!(graph_fields
+            .iter()
+            .any(|f| f.field_name == "notes" && f.source == spectral::ingest::FieldSource::Manual));
+        brain
+            .set_entity_field(
+                id,
+                "notes",
+                "Unapproved research",
+                spectral::ingest::FieldSource::Enriched,
+                Some("https://example.invalid/fixture"),
+            )
+            .await
+            .unwrap();
+        let read = read_person(&pool, Some(&brain), &created.entity_uuid)
+            .await
+            .unwrap();
         assert_eq!(read.notes.as_deref(), Some("User supplied fixture note"));
-        let invalid = HashMap::from([("notes".into(), "Must not be written".into()), ("not_a_field".into(), "bad".into())]);
-        assert_eq!(set_manual_fields(&pool, Some(&brain), &created.entity_uuid, invalid).await.unwrap_err().0, ProfileErrorKind::BadRequest);
-        assert_eq!(read_person(&pool, Some(&brain), &created.entity_uuid).await.unwrap().notes, read.notes);
-        assert_eq!(read_person(&pool, None, &created.entity_uuid).await.unwrap_err().0, ProfileErrorKind::Unavailable);
-        assert_eq!(people::list_people(&pool, &people::PeopleFilter::default()).await.unwrap().len(), 1);
+        let invalid = HashMap::from([
+            ("notes".into(), "Must not be written".into()),
+            ("not_a_field".into(), "bad".into()),
+        ]);
+        assert_eq!(
+            set_manual_fields(&pool, Some(&brain), &created.entity_uuid, invalid)
+                .await
+                .unwrap_err()
+                .0,
+            ProfileErrorKind::BadRequest
+        );
+        assert_eq!(
+            read_person(&pool, Some(&brain), &created.entity_uuid)
+                .await
+                .unwrap()
+                .notes,
+            read.notes
+        );
+        assert_eq!(
+            read_person(&pool, None, &created.entity_uuid)
+                .await
+                .unwrap_err()
+                .0,
+            ProfileErrorKind::Unavailable
+        );
+        assert_eq!(
+            people::list_people(&pool, &people::PeopleFilter::default())
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test]

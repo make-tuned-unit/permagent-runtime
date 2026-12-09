@@ -9,7 +9,7 @@
 //! bundled data; otherwise it supplies the bundled snapshot. A bad cache costs
 //! freshness, never correctness and never a panic.
 
-use super::{CanonicalModel, convert::MODELS_DEV_API_URL};
+use super::{convert::MODELS_DEV_API_URL, CanonicalModel};
 use crate::config::paths::Paths;
 use anyhow::{Context, Result};
 use chrono::{DateTime, NaiveDate, Utc};
@@ -317,7 +317,7 @@ impl PricingStatus {
     /// say how old it is has not earned the benefit of the doubt.
     pub fn is_stale_on(&self, today: NaiveDate) -> bool {
         self.age_days_on(today)
-            .map_or(true, |age| age > STALE_AFTER_DAYS)
+            .is_none_or(|age| age > STALE_AFTER_DAYS)
     }
 }
 
@@ -663,6 +663,7 @@ pub fn reload_current() {
     }
 }
 
+#[allow(clippy::type_complexity)]
 fn source_coverage(
     json: &serde_json::Value,
 ) -> Result<(usize, BTreeMap<String, usize>, BTreeMap<String, usize>)> {
@@ -856,6 +857,7 @@ fn changed_fields(old: &CanonicalModel, new: &CanonicalModel) -> Vec<CatalogFiel
         .collect()
 }
 
+#[allow(clippy::type_complexity)]
 fn source_model_provenance(
     json: &serde_json::Value,
     models: &[CanonicalModel],
@@ -955,6 +957,7 @@ fn source_model_provenance(
     (source_to_canonical, collisions, unknown)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_manifest(
     json: &serde_json::Value,
     models: &[CanonicalModel],
@@ -1181,7 +1184,7 @@ pub fn catalog_snapshot_manifest() -> Option<CatalogSnapshotManifest> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
 
     struct RestoreCurrentRegistry(Option<Arc<Loaded>>);
 
@@ -1269,12 +1272,10 @@ mod tests {
             Some("2026-10-02T12:00:00+00:00")
         );
         // The cache's extra row is visible: this really is the cached table.
-        assert!(
-            loaded
-                .registry
-                .get("anthropic", &format!("m{rows}"))
-                .is_some()
-        );
+        assert!(loaded
+            .registry
+            .get("anthropic", &format!("m{rows}"))
+            .is_some());
     }
 
     /// After an app update ships a newer bundle, an old cache must not shadow it.
@@ -1403,10 +1404,8 @@ mod tests {
         // first, then the matching inventory/cache state.
         let _registry_restore = RestoreCurrentRegistry(current_loaded());
         let temp = tempfile::tempdir().unwrap();
-        let _env = env_lock::lock_env([(
-            "PERMAGENT_PATH_ROOT",
-            Some(temp.path().to_str().unwrap()),
-        )]);
+        let _env =
+            env_lock::lock_env([("PERMAGENT_PATH_ROOT", Some(temp.path().to_str().unwrap()))]);
 
         let seeded = Arc::new(crate::cost_router::inventory::build_snapshot(
             Default::default(),
@@ -1522,24 +1521,18 @@ mod tests {
         let unknown = &manifest.source_unknown_fields_by_raw_model["anthropic/m2"];
         assert!(unknown.iter().any(|field| field == "tool_call"));
         assert!(unknown.iter().any(|field| field == "limit.context"));
-        assert!(
-            manifest
-                .added_model_ids
-                .iter()
-                .any(|id| id.ends_with("/brand-new"))
-        );
-        assert!(
-            manifest
-                .removed_model_ids
-                .iter()
-                .any(|id| id.ends_with("/m1"))
-        );
-        assert!(
-            manifest
-                .canonical_id_collisions
-                .get("anthropic/m2")
-                .is_some_and(|ids| ids.len() == 2)
-        );
+        assert!(manifest
+            .added_model_ids
+            .iter()
+            .any(|id| id.ends_with("/brand-new")));
+        assert!(manifest
+            .removed_model_ids
+            .iter()
+            .any(|id| id.ends_with("/m1")));
+        assert!(manifest
+            .canonical_id_collisions
+            .get("anthropic/m2")
+            .is_some_and(|ids| ids.len() == 2));
         let fields: BTreeMap<&str, (&Option<serde_json::Value>, &Option<serde_json::Value>)> =
             manifest.changed_fields_by_model["anthropic/m0"]
                 .iter()
@@ -1562,11 +1555,9 @@ mod tests {
         assert_eq!(fields["cost.input"].1, &Some(json!(3.0)));
         assert_eq!(fields["limit.context"].0, &Some(json!(128000)));
         assert_eq!(fields["limit.context"].1, &Some(json!(256000)));
-        assert!(
-            manifest
-                .alias_handling
-                .contains("no semantic equivalence asserted")
-        );
+        assert!(manifest
+            .alias_handling
+            .contains("no semantic equivalence asserted"));
     }
 
     #[test]

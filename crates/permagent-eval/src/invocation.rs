@@ -103,9 +103,10 @@ pub const LIVE_KEYRING_SERVICE: &str = "permagent";
 /// True when `name` is a router-family variable that must not leak from the
 /// operator's environment into a child run (see [`SCRUBBED_ENV_PREFIXES`]).
 pub fn is_scrubbed_env(name: &str) -> bool {
-    name == "PERMAGENT_REVIEW_PIN_STRICT" || SCRUBBED_ENV_PREFIXES
-        .iter()
-        .any(|prefix| name.starts_with(prefix))
+    name == "PERMAGENT_REVIEW_PIN_STRICT"
+        || SCRUBBED_ENV_PREFIXES
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
 }
 
 /// A fully-resolved, ready-to-spawn command: program, args, extra environment and
@@ -209,7 +210,10 @@ pub fn build_invocation(
             data_root.to_string_lossy().into_owned(),
         ),
         ("GOOSE_MODE".to_string(), "auto".to_string()),
-        ("PERMAGENT_SHELL_DEFAULT_TIMEOUT_SECS".to_string(), "600".to_string()),
+        (
+            "PERMAGENT_SHELL_DEFAULT_TIMEOUT_SECS".to_string(),
+            "600".to_string(),
+        ),
         ("PERMAGENT_RETAIN_REQUEST_LOGS".to_string(), "1".to_string()),
     ];
     let mut unset_envs: Vec<String> = Vec::new();
@@ -309,7 +313,7 @@ fn wrap_in_raw(text: &str) -> String {
         // rest of the tag — the same splice `template_recipe::wrap_in_raw` emits.
         format!(
             "{{% endraw %}}{{{{ \"{{%\" }}}}{{% raw %}}{}",
-            &caps[0][2..]
+            caps[0].get(2..).unwrap_or("")
         )
     });
     format!("{{% raw %}}{body}{{% endraw %}}")

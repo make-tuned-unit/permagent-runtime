@@ -256,7 +256,8 @@ pub fn provider_is_budgeted_with(ceilings_json: Option<&str>, provider: &str) ->
     let Ok(identity) = normalize_provider_identity(provider) else {
         return false;
     };
-    map.keys().any(|k| normalize_provider_identity(k).is_ok_and(|n| n == identity))
+    map.keys()
+        .any(|k| normalize_provider_identity(k).is_ok_and(|n| n == identity))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -356,7 +357,7 @@ impl SpendGovernorConfig {
                 "database path, scope id, and run id must be non-empty".into(),
             ));
         }
-        if !self.db_path.is_absolute() || self.db_path == PathBuf::from(":memory:") {
+        if !self.db_path.is_absolute() || self.db_path == *":memory:" {
             return Err(SpendGovernorError::Invalid(
                 "database path must be an absolute persistent filesystem path".into(),
             ));
@@ -869,7 +870,11 @@ impl SpendGovernor {
                 let expired = tx.execute(
                     "UPDATE spend_governor_invocations SET state='expired', updated_at=?1
                      WHERE scope_id=?2 AND state='held' AND updated_at < ?3",
-                    params![chrono::Utc::now().to_rfc3339(), self.config.scope_id, cutoff],
+                    params![
+                        chrono::Utc::now().to_rfc3339(),
+                        self.config.scope_id,
+                        cutoff
+                    ],
                 )?;
                 if expired == 0 {
                     return Err(SpendGovernorError::HoldsPending(message));
@@ -991,7 +996,9 @@ impl SpendGovernor {
                 Err(SpendGovernorError::HoldsPending(message)) => {
                     let can_wait = !self.is_cancelled()
                         && started.elapsed() < self.hold_wait_window
-                        && self.retry_busy(|| self.has_live_holds(own_invocation)).unwrap_or(false);
+                        && self
+                            .retry_busy(|| self.has_live_holds(own_invocation))
+                            .unwrap_or(false);
                     if !can_wait {
                         return Err(SpendGovernorError::HoldsPending(message));
                     }
@@ -1860,7 +1867,10 @@ mod tests {
         let error = governor
             .reserve_for_dispatch("busy-2", "openai", "gpt-4o", 0.1, 1)
             .expect_err("an exhausted retry window still fails closed");
-        assert!(error.is_storage(), "busy must stay a storage error: {error}");
+        assert!(
+            error.is_storage(),
+            "busy must stay a storage error: {error}"
+        );
         holder.join().unwrap();
         // Nothing was latched by the busy failure: the run is still active and
         // the same invocation can be authorized once the lock clears.
@@ -1872,7 +1882,10 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(stops, 0, "busy/locked text must never be a persisted stop reason");
+        assert_eq!(
+            stops, 0,
+            "busy/locked text must never be a persisted stop reason"
+        );
         governor.busy_retry_window = Duration::from_secs(5);
         governor
             .reserve_for_dispatch("busy-2", "openai", "gpt-4o", 0.1, 1)
@@ -2458,7 +2471,8 @@ mod tests {
         governor
             .reserve_for_dispatch("in-flight", "openai", "gpt-test", 0.2, 1)
             .unwrap();
-        let waiting = governor.reserve_for_dispatch_async("cancelled", "openai", "gpt-test", 0.15, 1);
+        let waiting =
+            governor.reserve_for_dispatch_async("cancelled", "openai", "gpt-test", 0.15, 1);
         let _ = tokio::time::timeout(Duration::from_millis(250), waiting).await; // dropped
         governor
             .finalize("in-flight", GovernorState::Settled, Some(0.01))

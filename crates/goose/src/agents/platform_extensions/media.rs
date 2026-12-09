@@ -638,7 +638,11 @@ pub async fn generate_image(
     };
     let session = match env.sessions.get_session(session_id, false).await {
         Ok(session) => session,
-        Err(e) => return refuse(format!("NOT GENERATED — session context is unavailable: {e}")),
+        Err(e) => {
+            return refuse(format!(
+                "NOT GENERATED — session context is unavailable: {e}"
+            ))
+        }
     };
     // Only a chat the user is looking at: a gateway, sub-agent, scheduled,
     // hidden, ACP or terminal session would pay for an image nobody sees.
@@ -902,7 +906,7 @@ pub async fn generate_image(
     let image_part = RawContent::Image(RawImageContent {
         data,
         mime_type: image.mime_type.to_string(),
-        meta: (!image_meta.is_empty()).then(|| Meta(image_meta)),
+        meta: (!image_meta.is_empty()).then_some(Meta(image_meta)),
     })
     .no_annotation()
     .with_audience(vec![Role::User]);
@@ -1551,7 +1555,11 @@ mod tests {
         assert_eq!(est.output_tokens, 1449, "1024x1024 medium");
         assert_eq!(est.input_tokens, 5 + PROMPT_TOKEN_OVERHEAD);
         let expected = (69.0 * 5.0 + 1449.0 * 30.0) / 1.0e6;
-        assert!((est.usd - expected).abs() < 1e-12, "{} vs {expected}", est.usd);
+        assert!(
+            (est.usd - expected).abs() < 1e-12,
+            "{} vs {expected}",
+            est.usd
+        );
     }
 
     /// The default ceiling's stated reason, checked: every size up to `xhigh`
@@ -1623,7 +1631,10 @@ mod tests {
                 ("MEDIA_IMAGE_MODEL", Some("gpt-image-1")),
             ]);
             let err = load_settings().unwrap_err();
-            assert!(err.contains("gpt-image-1") && err.contains("Supported"), "{err}");
+            assert!(
+                err.contains("gpt-image-1") && err.contains("Supported"),
+                "{err}"
+            );
         }
         {
             let _env = env_lock::lock_env([
@@ -1660,7 +1671,11 @@ mod tests {
         );
         assert!(is_tool_visible_to_model(tool));
         let ann = tool.annotations.as_ref().expect("annotated");
-        assert_eq!(ann.read_only_hint, Some(false), "never masked or auto-allowed");
+        assert_eq!(
+            ann.read_only_hint,
+            Some(false),
+            "never masked or auto-allowed"
+        );
         assert_eq!(ann.open_world_hint, Some(true));
         let props = tool
             .input_schema
@@ -1680,19 +1695,30 @@ mod tests {
         let (temp, manager, sid) = fixture().await;
         let transport = FakeTransport::ok(&success_body(1, 1));
         let gate = gate(true);
-        let env = env(&manager, &transport, &gate, temp.path().join("uploads"), 0.01);
+        let env = env(
+            &manager,
+            &transport,
+            &gate,
+            temp.path().join("uploads"),
+            0.01,
+        );
         let result = generate_image(
             &env,
             &sid,
             Some("call-1"),
-            Some(&args(serde_json::json!({ "prompt": "a fox", "quality": "high" }))),
+            Some(&args(
+                serde_json::json!({ "prompt": "a fox", "quality": "high" }),
+            )),
             None,
         )
         .await;
         assert_eq!(result.is_error, Some(true));
         let text = text_of(&result);
         assert!(text.contains("per-image cost ceiling of $0.01"), "{text}");
-        assert!(text.contains(MAX_COST_KEY), "the refusal says how to raise it: {text}");
+        assert!(
+            text.contains(MAX_COST_KEY),
+            "the refusal says how to raise it: {text}"
+        );
         assert_eq!(transport.calls.load(Ordering::SeqCst), 0);
         assert_eq!(gate.calls.load(Ordering::SeqCst), 0);
         assert!(reservation_states(&manager).await.is_empty());
@@ -1708,21 +1734,40 @@ mod tests {
         let (temp, manager, sid) = fixture().await;
         let transport = FakeTransport::ok(&success_body(1, 1));
         let gate = sovereign_gate();
-        let mut env = env(&manager, &transport, &gate, temp.path().join("uploads"), 0.15);
+        let mut env = env(
+            &manager,
+            &transport,
+            &gate,
+            temp.path().join("uploads"),
+            0.15,
+        );
         env.api_key = None;
         let result = generate_image(
             &env,
             &sid,
             None,
-            Some(&args(serde_json::json!({ "prompt": "a fox", "quality": "max" }))),
+            Some(&args(
+                serde_json::json!({ "prompt": "a fox", "quality": "max" }),
+            )),
             None,
         )
         .await;
         assert_eq!(result.is_error, Some(true));
         let text = text_of(&result);
-        assert!(text.starts_with(crate::sovereignty::SOVEREIGN_BLOCK_PREFIX), "{text}");
-        assert_eq!(gate.calls.load(Ordering::SeqCst), 1, "the guard records the refusal");
-        assert_eq!(transport.calls.load(Ordering::SeqCst), 0, "nothing left the machine");
+        assert!(
+            text.starts_with(crate::sovereignty::SOVEREIGN_BLOCK_PREFIX),
+            "{text}"
+        );
+        assert_eq!(
+            gate.calls.load(Ordering::SeqCst),
+            1,
+            "the guard records the refusal"
+        );
+        assert_eq!(
+            transport.calls.load(Ordering::SeqCst),
+            0,
+            "nothing left the machine"
+        );
         assert!(reservation_states(&manager).await.is_empty());
         assert_eq!(ledger_count(&manager).await, 0);
     }
@@ -1734,7 +1779,13 @@ mod tests {
         let (temp, manager, sid) = fixture().await;
         let transport = FakeTransport::ok(&success_body(1, 1));
         let gate = gate(false);
-        let env = env(&manager, &transport, &gate, temp.path().join("uploads"), 0.15);
+        let env = env(
+            &manager,
+            &transport,
+            &gate,
+            temp.path().join("uploads"),
+            0.15,
+        );
         let result = generate_image(
             &env,
             &sid,
@@ -1746,8 +1797,15 @@ mod tests {
         assert_eq!(result.is_error, Some(true));
         assert!(text_of(&result).starts_with(crate::sovereignty::SOVEREIGN_BLOCK_PREFIX));
         assert_eq!(gate.calls.load(Ordering::SeqCst), 1);
-        assert_eq!(transport.calls.load(Ordering::SeqCst), 0, "nothing left the machine");
-        assert_eq!(reservation_states(&manager).await, vec!["released".to_string()]);
+        assert_eq!(
+            transport.calls.load(Ordering::SeqCst),
+            0,
+            "nothing left the machine"
+        );
+        assert_eq!(
+            reservation_states(&manager).await,
+            vec!["released".to_string()]
+        );
         assert_eq!(ledger_count(&manager).await, 0);
     }
 
@@ -1756,7 +1814,13 @@ mod tests {
         let (temp, manager, sid) = fixture().await;
         let transport = FakeTransport::ok(&success_body(1, 1));
         let gate = gate(true);
-        let mut env = env(&manager, &transport, &gate, temp.path().join("uploads"), 0.15);
+        let mut env = env(
+            &manager,
+            &transport,
+            &gate,
+            temp.path().join("uploads"),
+            0.15,
+        );
         env.api_key = None;
         let result = generate_image(
             &env,
@@ -1820,17 +1884,26 @@ mod tests {
         .await
         .unwrap();
         let expected = (20.0 * 5.0 + 1449.0 * 30.0) / 1.0e6;
-        assert_eq!((provider.as_str(), model.as_str()), ("openai", "gpt-image-2.6-flare"));
+        assert_eq!(
+            (provider.as_str(), model.as_str()),
+            ("openai", "gpt-image-2.6-flare")
+        );
         assert_eq!((input, output, estimated), (20, 1449, 0));
         assert!((cost - expected).abs() < 1e-9, "{cost} vs {expected}");
-        assert_eq!(reservation_states(&manager).await, vec!["settled".to_string()]);
+        assert_eq!(
+            reservation_states(&manager).await,
+            vec!["settled".to_string()]
+        );
         let session_cost: f64 =
             sqlx::query_scalar("SELECT accumulated_cost_usd FROM sessions WHERE id = ?")
                 .bind(&sid)
                 .fetch_one(&pool)
                 .await
                 .unwrap();
-        assert!((session_cost - expected).abs() < 1e-9, "the session meter moved");
+        assert!(
+            (session_cost - expected).abs() < 1e-9,
+            "the session meter moved"
+        );
 
         // Attachment: a row the attachment route serves, and the real bytes.
         let (att_id, att_path, mime, size): (String, String, String, i64) = sqlx::query_as(
@@ -1857,8 +1930,15 @@ mod tests {
         let RawContent::Image(raw) = &image.raw else {
             panic!("second part is the image");
         };
-        assert!(raw.data.is_empty(), "saved: the transcript carries the reference only");
-        assert_eq!(gate.calls.load(Ordering::SeqCst), 1, "exactly one egress decision");
+        assert!(
+            raw.data.is_empty(),
+            "saved: the transcript carries the reference only"
+        );
+        assert_eq!(
+            gate.calls.load(Ordering::SeqCst),
+            1,
+            "exactly one egress decision"
+        );
         let reference = &raw.meta.as_ref().expect("attachment meta").0[ATTACHMENT_META_KEY];
         assert_eq!(reference["attachment_id"], att_id.as_str());
         assert_eq!(reference["session_id"], sid.as_str());
@@ -1874,18 +1954,29 @@ mod tests {
                 .to_string(),
         }));
         let gate = gate(true);
-        let env = env(&manager, &transport, &gate, temp.path().join("uploads"), 0.15);
+        let env = env(
+            &manager,
+            &transport,
+            &gate,
+            temp.path().join("uploads"),
+            0.15,
+        );
         let result = generate_image(
             &env,
             &sid,
             None,
-            Some(&args(serde_json::json!({ "prompt": "something disallowed" }))),
+            Some(&args(
+                serde_json::json!({ "prompt": "something disallowed" }),
+            )),
             None,
         )
         .await;
         assert_eq!(result.is_error, Some(true));
         assert!(text_of(&result).contains("Your request was rejected by the safety system."));
-        assert_eq!(reservation_states(&manager).await, vec!["released".to_string()]);
+        assert_eq!(
+            reservation_states(&manager).await,
+            vec!["released".to_string()]
+        );
         assert_eq!(ledger_count(&manager).await, 0);
     }
 
@@ -1923,13 +2014,23 @@ mod tests {
             let (temp, manager, sid) = fixture_with(SessionType::User, with_task).await;
             let transport = FakeTransport::ok(&success_body(1, 1));
             let gate = gate(true);
-            let mut env = env(&manager, &transport, &gate, temp.path().join("uploads"), 0.15);
+            let mut env = env(
+                &manager,
+                &transport,
+                &gate,
+                temp.path().join("uploads"),
+                0.15,
+            );
             env.budget = budget;
             let result = run(&env, &sid, serde_json::json!({ "prompt": "a fox" })).await;
             assert_eq!(result.is_error, Some(true), "{case}");
             assert!(text_of(&result).starts_with("NOT GENERATED"), "{case}");
             assert_eq!(transport.calls.load(Ordering::SeqCst), 0, "{case}");
-            assert_eq!(gate.calls.load(Ordering::SeqCst), 0, "{case}: no egress either");
+            assert_eq!(
+                gate.calls.load(Ordering::SeqCst),
+                0,
+                "{case}: no egress either"
+            );
             assert_eq!(ledger_count(&manager).await, 0, "{case}");
         }
     }
@@ -1939,7 +2040,13 @@ mod tests {
         let (temp, manager, sid) = fixture().await;
         let transport = FakeTransport::ok(&success_body(1, 1));
         let gate = gate(true);
-        let mut env = env(&manager, &transport, &gate, temp.path().join("uploads"), 0.15);
+        let mut env = env(
+            &manager,
+            &transport,
+            &gate,
+            temp.path().join("uploads"),
+            0.15,
+        );
         env.governor_stop = Some("SPEND_GOVERNOR_STOP: test".to_string());
         let result = run(&env, &sid, serde_json::json!({ "prompt": "a fox" })).await;
         assert!(text_of(&result).contains("SPEND_GOVERNOR_STOP"));
@@ -1952,32 +2059,59 @@ mod tests {
         let (temp, manager, sid) = fixture().await;
         let transport = FakeTransport::ok(&success_body(1, 1));
         let gate = gate(true);
-        let env = env(&manager, &transport, &gate, temp.path().join("uploads"), 0.0);
+        let env = env(
+            &manager,
+            &transport,
+            &gate,
+            temp.path().join("uploads"),
+            0.0,
+        );
         let result = run(
             &env,
             &sid,
             serde_json::json!({ "prompt": "a fox", "quality": "low", "size": "1536x1024" }),
         )
         .await;
-        assert!(text_of(&result).contains("ceiling of $0.00"), "{}", text_of(&result));
+        assert!(
+            text_of(&result).contains("ceiling of $0.00"),
+            "{}",
+            text_of(&result)
+        );
         assert_eq!(transport.calls.load(Ordering::SeqCst), 0);
     }
 
     /// Only a chat the user is looking at may pay for an image.
     #[tokio::test]
     async fn a_session_that_is_not_a_user_chat_is_refused() {
-        for session_type in [SessionType::Hidden, SessionType::Scheduled, SessionType::SubAgent] {
+        for session_type in [
+            SessionType::Hidden,
+            SessionType::Scheduled,
+            SessionType::SubAgent,
+        ] {
             let (temp, manager, sid) = fixture_with(session_type, false).await;
             let transport = FakeTransport::ok(&success_body(1, 1));
             let gate = gate(true);
-            let env = env(&manager, &transport, &gate, temp.path().join("uploads"), 0.15);
+            let env = env(
+                &manager,
+                &transport,
+                &gate,
+                temp.path().join("uploads"),
+                0.15,
+            );
             let result = run(&env, &sid, serde_json::json!({ "prompt": "a fox" })).await;
             assert!(
                 text_of(&result).contains("only in a chat the user is looking at"),
                 "{session_type:?}"
             );
-            assert_eq!(transport.calls.load(Ordering::SeqCst), 0, "{session_type:?}");
-            assert!(reservation_states(&manager).await.is_empty(), "{session_type:?}");
+            assert_eq!(
+                transport.calls.load(Ordering::SeqCst),
+                0,
+                "{session_type:?}"
+            );
+            assert!(
+                reservation_states(&manager).await.is_empty(),
+                "{session_type:?}"
+            );
         }
     }
 
@@ -1999,7 +2133,13 @@ mod tests {
             .unwrap();
         let transport = FakeTransport::ok(&success_body(1, 1));
         let gate = gate(true);
-        let env = env(&manager, &transport, &gate, temp.path().join("uploads"), 0.15);
+        let env = env(
+            &manager,
+            &transport,
+            &gate,
+            temp.path().join("uploads"),
+            0.15,
+        );
         let result = run(&env, &child.id, serde_json::json!({ "prompt": "a fox" })).await;
         let text = text_of(&result);
         assert!(text.contains("only in the chat the user is in"), "{text}");
@@ -2114,16 +2254,32 @@ mod tests {
         let (temp, manager, sid) = fixture().await;
         let transport = FakeTransport::ok(&success_body(20, 1449));
         let gate = gate(true);
-        let mut env = env(&manager, &transport, &gate, temp.path().join("uploads"), 0.15);
+        let mut env = env(
+            &manager,
+            &transport,
+            &gate,
+            temp.path().join("uploads"),
+            0.15,
+        );
         env.settings.session_max_usd = 0.06;
         let first = run(&env, &sid, serde_json::json!({ "prompt": "a fox" })).await;
         assert_ne!(first.is_error, Some(true), "{}", text_of(&first));
         let second = run(&env, &sid, serde_json::json!({ "prompt": "another fox" })).await;
         let text = text_of(&second);
         assert!(text.contains("per-chat image cap of $0.06"), "{text}");
-        assert!(text.contains(SESSION_MAX_KEY), "the refusal says how to raise it: {text}");
-        assert_eq!(transport.calls.load(Ordering::SeqCst), 1, "the second call sent nothing");
-        assert_eq!(reservation_states(&manager).await, vec!["settled".to_string()]);
+        assert!(
+            text.contains(SESSION_MAX_KEY),
+            "the refusal says how to raise it: {text}"
+        );
+        assert_eq!(
+            transport.calls.load(Ordering::SeqCst),
+            1,
+            "the second call sent nothing"
+        );
+        assert_eq!(
+            reservation_states(&manager).await,
+            vec!["settled".to_string()]
+        );
     }
 
     #[tokio::test]
@@ -2132,10 +2288,19 @@ mod tests {
         let transport =
             FakeTransport::replying(Err(TransportError::NotSent("connect refused".to_string())));
         let gate = gate(true);
-        let env = env(&manager, &transport, &gate, temp.path().join("uploads"), 0.15);
+        let env = env(
+            &manager,
+            &transport,
+            &gate,
+            temp.path().join("uploads"),
+            0.15,
+        );
         let result = run(&env, &sid, serde_json::json!({ "prompt": "a fox" })).await;
         assert!(text_of(&result).contains("Nothing was charged"));
-        assert_eq!(reservation_states(&manager).await, vec!["released".to_string()]);
+        assert_eq!(
+            reservation_states(&manager).await,
+            vec!["released".to_string()]
+        );
     }
 
     /// A transport that never answers, cancelled by the user: the request may
@@ -2166,8 +2331,15 @@ mod tests {
         token.cancel();
         let prompt = args(serde_json::json!({ "prompt": "a fox" }));
         let result = generate_image(&env, &sid, None, Some(&prompt), Some(&token)).await;
-        assert!(text_of(&result).contains("cancelled"), "{}", text_of(&result));
-        assert_eq!(reservation_states(&manager).await, vec!["unknown".to_string()]);
+        assert!(
+            text_of(&result).contains("cancelled"),
+            "{}",
+            text_of(&result)
+        );
+        assert_eq!(
+            reservation_states(&manager).await,
+            vec!["unknown".to_string()]
+        );
     }
 
     #[tokio::test]
@@ -2176,7 +2348,13 @@ mod tests {
         let transport =
             FakeTransport::replying(Err(TransportError::Unknown("timed out".to_string())));
         let gate = gate(true);
-        let env = env(&manager, &transport, &gate, temp.path().join("uploads"), 0.15);
+        let env = env(
+            &manager,
+            &transport,
+            &gate,
+            temp.path().join("uploads"),
+            0.15,
+        );
         let result = generate_image(
             &env,
             &sid,
@@ -2186,7 +2364,10 @@ mod tests {
         )
         .await;
         assert_eq!(result.is_error, Some(true));
-        assert_eq!(reservation_states(&manager).await, vec!["unknown".to_string()]);
+        assert_eq!(
+            reservation_states(&manager).await,
+            vec!["unknown".to_string()]
+        );
     }
 
     /// What the dispatch pipeline does to every tool result before it is
@@ -2199,7 +2380,13 @@ mod tests {
         let (temp, manager, sid) = fixture().await;
         let transport = FakeTransport::ok(&success_body(20, 1449));
         let gate = gate(true);
-        let env = env(&manager, &transport, &gate, temp.path().join("uploads"), 0.15);
+        let env = env(
+            &manager,
+            &transport,
+            &gate,
+            temp.path().join("uploads"),
+            0.15,
+        );
         let result = generate_image(
             &env,
             &sid,
@@ -2217,7 +2404,11 @@ mod tests {
             &sid,
         )
         .unwrap();
-        assert_eq!(processed.content.len(), 2, "the spill threshold counts text, not image bytes");
+        assert_eq!(
+            processed.content.len(),
+            2,
+            "the spill threshold counts text, not image bytes"
+        );
         assert_eq!(processed.content[1].audience(), Some(&vec![Role::User]));
 
         let wire = serde_json::to_value(&processed).unwrap();
@@ -2225,8 +2416,14 @@ mod tests {
         assert_eq!(image["type"], "image");
         assert_eq!(image["mimeType"], "image/png");
         assert_eq!(image["data"], "", "saved: no base64 in the transcript");
-        assert_eq!(image["annotations"]["audience"], serde_json::json!(["user"]));
-        assert_eq!(image["_meta"][ATTACHMENT_META_KEY]["session_id"], sid.as_str());
+        assert_eq!(
+            image["annotations"]["audience"],
+            serde_json::json!(["user"])
+        );
+        assert_eq!(
+            image["_meta"][ATTACHMENT_META_KEY]["session_id"],
+            sid.as_str()
+        );
         assert!(image["_meta"][ATTACHMENT_META_KEY]["attachment_id"].is_string());
         assert_eq!(wire["content"][0]["type"], "text");
     }
@@ -2257,17 +2454,23 @@ mod tests {
             panic!("the tool response survives, filtered");
         };
         let kept = response.tool_result.as_ref().unwrap();
-        assert_eq!(kept.content.len(), 1, "only the text part reaches the model");
+        assert_eq!(
+            kept.content.len(),
+            1,
+            "only the text part reaches the model"
+        );
         assert!(kept.content[0].as_text().is_some());
 
         let image_format = crate::providers::utils::ImageFormat::OpenAi;
-        let to_model =
-            serde_json::to_string(&crate::providers::formats::openai::format_messages(
-                &view,
-                &image_format,
-            ))
-            .unwrap();
-        assert!(!to_model.contains("SENTINEL"), "the base64 must not be sent");
+        let to_model = serde_json::to_string(&crate::providers::formats::openai::format_messages(
+            &view,
+            &image_format,
+        ))
+        .unwrap();
+        assert!(
+            !to_model.contains("SENTINEL"),
+            "the base64 must not be sent"
+        );
         assert!(to_model.contains("Cost: $0.0436"), "the text part is sent");
 
         let unfiltered =

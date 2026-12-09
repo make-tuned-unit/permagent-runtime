@@ -1006,7 +1006,9 @@ mod tests {
                     &VecDeque::new(),
                 )
                 .await;
-            assert!(matches!(error, Err(message) if message == GMAIL_ACCESS_EXPIRED && message.contains("Command Center browser")));
+            assert!(
+                matches!(error, Err(message) if message == GMAIL_ACCESS_EXPIRED && message.contains("Command Center browser"))
+            );
         }
         server.verify().await;
     }

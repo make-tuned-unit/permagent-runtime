@@ -12,6 +12,9 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use permagent::agent_health::{
+    self, HealthRow, HealthView, LiveFacts, MEETING_WRITEUPS_ID, PIPELINES,
+};
 use permagent::agents::extension::ExtensionConfig;
 use permagent::agents::platform_extensions::{
     RequiredSecretDef, SecretImpact, PLATFORM_EXTENSIONS,
@@ -21,9 +24,6 @@ use permagent::agents::self_knowledge::{
 };
 use permagent::config::agent_identity::{self, WorkerPersona};
 use permagent::config::extensions::{get_extensions_map, name_to_key};
-use permagent::agent_health::{
-    self, HealthRow, HealthView, LiveFacts, MEETING_WRITEUPS_ID, PIPELINES,
-};
 use permagent::config::worker_probe;
 use permagent::config::{extension_is_grantable, Config};
 use permagent::{activity_journal, cards, decisions};
@@ -138,10 +138,14 @@ fn worker_summary_table(id: &str) -> Option<&'static str> {
             "Keeps your repos tidy — commit messages, PR descriptions, stale branches."
         }
         "initiative" => "Notices commands you repeat and offers to automate them.",
-        "watcher" => "Posts grounded project insights and sends occasional reminders about unfinished work.",
+        "watcher" => {
+            "Posts grounded project insights and sends occasional reminders about unfinished work."
+        }
         "onboarding_coach" => "Suggests a feature you haven't tried yet, gently and rarely.",
         "growth_measurement" => "Measures whether a shipped growth change actually helped.",
-        "concierge" => "Legacy inbox history. To read a message, open it in the Command Center browser.",
+        "concierge" => {
+            "Legacy inbox history. To read a message, open it in the Command Center browser."
+        }
         "financier" => "Tracks your watchlist, positions, and market research.",
         "forecaster" => "Watches public signals for where a project's market is heading.",
         "council" => "Debates your open decisions across every connected model.",
@@ -802,7 +806,10 @@ async fn health_inputs(
         .ok()
         .flatten();
     let guard_rows = permagent::job_health::guard_sweep_jobs(&pool).await;
-    let strix_last_success = guard_rows.iter().filter_map(|j| j.last_success.clone()).max();
+    let strix_last_success = guard_rows
+        .iter()
+        .filter_map(|j| j.last_success.clone())
+        .max();
     let worst = guard_rows.iter().max_by_key(|j| j.failure_streak);
     let strix_streak = worst.map_or(0, |j| j.failure_streak as u32);
     let strix_streak_error = worst.and_then(|j| j.detail.clone());
@@ -893,7 +900,9 @@ fn health_for(
             // One healthy job's success clears the agent row's streak, so a job
             // that keeps failing (and is not paused yet) is overlaid from live
             // job state.
-            if inputs.scheduler.failing_jobs > 0 && row.consecutive_failures < agent_health::FAILING_AFTER {
+            if inputs.scheduler.failing_jobs > 0
+                && row.consecutive_failures < agent_health::FAILING_AFTER
+            {
                 row.consecutive_failures = inputs.scheduler.max_active_failures;
                 row.last_error_class = inputs
                     .scheduler
@@ -902,9 +911,7 @@ fn health_for(
             }
         }
         "librarian" => live.enabled = Some(inputs.librarian_enabled),
-        "council" => {
-            agent_health::seed_last_success(&mut row, inputs.council_last_success.clone())
-        }
+        "council" => agent_health::seed_last_success(&mut row, inputs.council_last_success.clone()),
         "strix" => {
             agent_health::seed_last_success(&mut row, inputs.strix_last_success.clone());
             if inputs.strix_streak >= agent_health::FAILING_AFTER
@@ -917,7 +924,9 @@ fn health_for(
                         .as_deref()
                         .map_or(agent_health::ErrorClass::ScanFailed, |e| {
                             match agent_health::classify_error(e) {
-                                agent_health::ErrorClass::Other => agent_health::ErrorClass::ScanFailed,
+                                agent_health::ErrorClass::Other => {
+                                    agent_health::ErrorClass::ScanFailed
+                                }
                                 class => class,
                             }
                         })
@@ -1121,7 +1130,9 @@ async fn detail(
             FeatureFlags::from_live_config(),
         ))));
     }
-    if let Some(d) = worker_descriptor(&id).filter(|_| query.kind != Some(DetailKind::DispatchPersona)) {
+    if let Some(d) =
+        worker_descriptor(&id).filter(|_| query.kind != Some(DetailKind::DispatchPersona))
+    {
         let jobs = state.scheduler().list_scheduled_jobs().await;
         let flags = FeatureFlags::from_live_config();
         let mut worker = background_worker(d, Some(jobs.len()), flags);
@@ -1776,12 +1787,16 @@ mod tests {
         assert!(before.contains(&("financier", false)));
         assert!(before.contains(&("forecaster", false)));
         agent_health::sync_enabled(&pool, &before).await;
-        assert!(!agent_health::enabled_since(&pool).await.contains_key("concierge"));
+        assert!(!agent_health::enabled_since(&pool)
+            .await
+            .contains_key("concierge"));
 
         // The owner approves the first forecaster series.
         let with_series = enable_switches(flags, false, pre, 1);
         assert_eq!(agent_health::sync_enabled(&pool, &with_series).await, 1);
-        assert!(agent_health::enabled_since(&pool).await.contains_key("forecaster"));
+        assert!(agent_health::enabled_since(&pool)
+            .await
+            .contains_key("forecaster"));
 
         pre.picker_configured = true;
         assert!(enable_switches(flags, false, pre, 1).contains(&("financier", false)));
@@ -1789,7 +1804,9 @@ mod tests {
         let with_picker = enable_switches(flags, false, pre, 1);
         assert!(with_picker.contains(&("financier", true)));
         assert_eq!(agent_health::sync_enabled(&pool, &with_picker).await, 1);
-        assert!(agent_health::enabled_since(&pool).await.contains_key("financier"));
+        assert!(agent_health::enabled_since(&pool)
+            .await
+            .contains_key("financier"));
     }
 
     #[test]
@@ -1800,9 +1817,14 @@ mod tests {
         inputs.librarian_enabled = true;
         let flags = all_on();
         // No stamp (switch never seen on): the old baseline applies.
-        assert_eq!(health_for("librarian", &inputs, flags, now).state, HealthState::Late);
+        assert_eq!(
+            health_for("librarian", &inputs, flags, now).state,
+            HealthState::Late
+        );
         // Switched on an hour ago.
-        inputs.enabled_at.insert("librarian".into(), now - chrono::Duration::hours(1));
+        inputs
+            .enabled_at
+            .insert("librarian".into(), now - chrono::Duration::hours(1));
         assert_eq!(
             health_for("librarian", &inputs, flags, now).state,
             HealthState::NeverRun,
@@ -1810,7 +1832,10 @@ mod tests {
         );
         // Two and a bit nightly cadences later with still nothing recorded.
         let later = now + chrono::Duration::days(3);
-        assert_eq!(health_for("librarian", &inputs, flags, later).state, HealthState::Late);
+        assert_eq!(
+            health_for("librarian", &inputs, flags, later).state,
+            HealthState::Late
+        );
     }
 
     /// R1: with no approved series the Forecaster has nothing to do. It writes no
@@ -1859,7 +1884,10 @@ mod tests {
         };
         let concierge = health_for("concierge", &inputs, flags, health_now());
         assert_eq!(concierge.state, HealthState::Disabled);
-        assert_eq!(concierge.off_reason.as_deref(), Some("read mail in the Command Center browser"));
+        assert_eq!(
+            concierge.off_reason.as_deref(),
+            Some("read mail in the Command Center browser")
+        );
         let financier = health_for("financier", &inputs, flags, health_now());
         assert_eq!(financier.state, HealthState::Disabled);
         assert_eq!(financier.off_reason.as_deref(), Some("not set up"));
@@ -1998,7 +2026,11 @@ mod tests {
         assert_eq!(state("growth_measurement"), "healthy");
         assert_eq!(state("forecaster"), "late");
         assert_eq!(state("concierge"), "disabled");
-        assert_eq!(state("strix"), "late", "seeded from the Guard's last scan, 10 days old");
+        assert_eq!(
+            state("strix"),
+            "late",
+            "seeded from the Guard's last scan, 10 days old"
+        );
         assert!(by_id["scheduler"]["expected_cadence"].is_null());
     }
 
@@ -2006,8 +2038,7 @@ mod tests {
     fn pipelines_ride_beside_the_roster_and_briefings_fail_on_an_unread_backlog() {
         let inputs = health_fixture();
         let pipelines =
-            serde_json::to_value(pipelines_health(&inputs, all_on(), health_now()))
-                .unwrap();
+            serde_json::to_value(pipelines_health(&inputs, all_on(), health_now())).unwrap();
         let ids: Vec<&str> = pipelines
             .as_array()
             .unwrap()
@@ -2016,7 +2047,12 @@ mod tests {
             .collect();
         assert_eq!(
             ids,
-            ["transcription", "meeting_transcription", "meeting_writeups", "briefings"]
+            [
+                "transcription",
+                "meeting_transcription",
+                "meeting_writeups",
+                "briefings"
+            ]
         );
         let briefings = &pipelines[3];
         assert_eq!(briefings["health_state"], "failing");
@@ -2078,7 +2114,10 @@ mod tests {
         assert_eq!(council["consecutive_failures"], 3);
         assert!(council["last_attempt_at"].is_string());
         assert!(council["last_success_at"].is_null());
-        assert_eq!(pipelines_health(&inputs, flags, chrono::Utc::now()).len(), PIPELINES.len());
+        assert_eq!(
+            pipelines_health(&inputs, flags, chrono::Utc::now()).len(),
+            PIPELINES.len()
+        );
     }
 
     /// The durable notice over the real routes (no worker probes involved): a
@@ -2096,11 +2135,19 @@ mod tests {
             let app = routes(state.clone());
             async move {
                 let response = app
-                    .oneshot(Request::builder().method(method).uri(uri).body(Body::empty()).unwrap())
+                    .oneshot(
+                        Request::builder()
+                            .method(method)
+                            .uri(uri)
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
                     .await
                     .unwrap();
                 assert_eq!(response.status(), StatusCode::OK, "{uri}");
-                let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+                let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
                 serde_json::from_slice::<Value>(&bytes).unwrap()
             }
         };
@@ -2127,9 +2174,15 @@ mod tests {
         agent_health::mark_sent(&pool, &notice, "2026-11-25").await;
         let pending = call("GET", "/api/agents/health/notice").await;
         assert_eq!(pending["pending"]["subject"], "council");
-        assert!(pending["pending"]["body"].as_str().unwrap().contains("refused: over budget"));
+        assert!(pending["pending"]["body"]
+            .as_str()
+            .unwrap()
+            .contains("refused: over budget"));
 
-        assert_eq!(call("POST", "/api/agents/health/notice/ack").await["ok"], true);
+        assert_eq!(
+            call("POST", "/api/agents/health/notice/ack").await["ok"],
+            true
+        );
         assert!(call("GET", "/api/agents/health/notice").await["pending"].is_null());
     }
 

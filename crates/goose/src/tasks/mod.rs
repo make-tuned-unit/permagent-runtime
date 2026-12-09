@@ -295,7 +295,8 @@ impl TaskLogger {
         config: &SkillsConfig,
         session_id: &str,
     ) -> Option<String> {
-        self.check_repetition_candidates_scoped(config, Some(session_id)).await
+        self.check_repetition_candidates_scoped(config, Some(session_id))
+            .await
     }
 
     async fn check_repetition_candidates_scoped(
@@ -1018,15 +1019,23 @@ mod tests {
         }
 
         let logger = TaskLogger::new(pool);
-        assert!(logger
-            .check_repetition_candidates_for_session(&SkillsConfig::default(), "s-a")
+        assert!(
+            logger
+                .check_repetition_candidates_for_session(&SkillsConfig::default(), "s-a")
+                .await
+                .is_none(),
+            "one historical occurrence from another session must not enter this chat's prompt"
+        );
+        assert!(
+            logger
+                .check_repetition_candidates_for_session(&SkillsConfig::default(), "s-b")
+                .await
+                .is_none(),
+            "a fresh chat must not inherit another session's candidate"
+        );
+        let prompt = logger
+            .check_repetition_candidates(&SkillsConfig::default())
             .await
-            .is_none(), "one historical occurrence from another session must not enter this chat's prompt");
-        assert!(logger
-            .check_repetition_candidates_for_session(&SkillsConfig::default(), "s-b")
-            .await
-            .is_none(), "a fresh chat must not inherit another session's candidate");
-        let prompt = logger.check_repetition_candidates(&SkillsConfig::default()).await
             .expect("global skills detection still sees two separate asks");
         assert!(prompt.contains("orchestrator__goal_list"), "{prompt}");
     }

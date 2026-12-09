@@ -76,7 +76,11 @@ pub fn receipt_after_stop(
     chunks: &Mutex<BTreeSet<PathBuf>>,
 ) -> Result<StopReceipt, String> {
     let (shutdown_confirmed, tail_complete, error) = match stopped {
-        Ok(result) => (result.shutdown_confirmed, result.tail_complete, result.error),
+        Ok(result) => (
+            result.shutdown_confirmed,
+            result.tail_complete,
+            result.error,
+        ),
         Err(error) => (false, false, Some(error)),
     };
     let chunks = chunks.lock().map_err(|e| e.to_string())?;

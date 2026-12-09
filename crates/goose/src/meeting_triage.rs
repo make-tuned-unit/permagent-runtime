@@ -135,7 +135,9 @@ struct MeetingTriageSessionState {
 #[derive(Debug)]
 pub enum MeetingSaveError {
     EmptyBody,
-    BodyConflict { note_id: String },
+    BodyConflict {
+        note_id: String,
+    },
     /// The recording was deleted on purpose; a replayed save must not bring it back.
     Deleted,
     Database(String),
@@ -191,7 +193,10 @@ pub fn triage_session_name(project_id: &str, recording_id: &str) -> String {
 
 fn triage_budget_task_id(project_id: &str, recording_id: &str, triage_id: &str) -> String {
     let identity = format!("meeting-triage-budget-v1\0{project_id}\0{recording_id}\0{triage_id}");
-    format!("meeting-triage:{}", hex::encode(Sha256::digest(identity.as_bytes())))
+    format!(
+        "meeting-triage:{}",
+        hex::encode(Sha256::digest(identity.as_bytes()))
+    )
 }
 
 /// Deterministic triage + note ids for idempotent client recording ids.
@@ -1118,7 +1123,10 @@ async fn ensure_triage_session(
             || existing.recording_id != recording_id
             || existing.note_id != note_id
             || existing.idempotent_recording != idempotent_recording
-            || existing.triage_id.as_deref().is_some_and(|id| id != triage_id)
+            || existing
+                .triage_id
+                .as_deref()
+                .is_some_and(|id| id != triage_id)
             || existing
                 .budget_task_id
                 .as_deref()
@@ -2445,9 +2453,10 @@ async fn sync_person_rows_in_tx(
             .position(|id| *id == attendee.id)
             .map(|index| index + 1);
         let entry: Option<&WriteupPerson> = match (writeup, number) {
-            (Some(writeup), Some(number)) => {
-                writeup.people.iter().find(|person| person.attendee == number)
-            }
+            (Some(writeup), Some(number)) => writeup
+                .people
+                .iter()
+                .find(|person| person.attendee == number),
             _ => None,
         };
         let follow_up = entry.and_then(|person| person.follow_up.as_ref());
@@ -4227,7 +4236,11 @@ fn triage_health_outcome(
     }
 }
 
-async fn record_triage_health(pool: &Pool<Sqlite>, triage_id: &str, processed: &Result<(), String>) {
+async fn record_triage_health(
+    pool: &Pool<Sqlite>,
+    triage_id: &str,
+    processed: &Result<(), String>,
+) {
     let facts = sqlx::query(
         "SELECT t.status, t.privacy_route, t.summary_kept,
                 (m.id IS NOT NULL) AS has_meeting,
@@ -4471,17 +4484,23 @@ mod tests {
         let ok = Ok(());
         assert_eq!(
             triage_health_outcome(&ok, &facts("completed", true, true)),
-            Outcome::Produced { artifact: "meeting write-up" }
+            Outcome::Produced {
+                artifact: "meeting write-up"
+            }
         );
         // The live shape: completed, meeting row present, summary NULL.
         assert_eq!(
             triage_health_outcome(&ok, &facts("completed", true, false)),
-            Outcome::Failed { class: ErrorClass::PartialSave }
+            Outcome::Failed {
+                class: ErrorClass::PartialSave
+            }
         );
         // No meeting row to put it on: the note body is the artifact.
         assert_eq!(
             triage_health_outcome(&ok, &facts("completed", false, false)),
-            Outcome::Produced { artifact: "meeting write-up" }
+            Outcome::Produced {
+                artifact: "meeting write-up"
+            }
         );
         // The owner's edited summary was deliberately kept.
         let kept = TriageFacts {
@@ -4490,12 +4509,16 @@ mod tests {
         };
         assert_eq!(
             triage_health_outcome(&ok, &kept),
-            Outcome::Produced { artifact: "meeting write-up" }
+            Outcome::Produced {
+                artifact: "meeting write-up"
+            }
         );
         // A refused-for-no-local-route skip is a missing dependency.
         assert_eq!(
             triage_health_outcome(&ok, &facts("skipped", true, false)),
-            Outcome::Failed { class: ErrorClass::NotConfigured }
+            Outcome::Failed {
+                class: ErrorClass::NotConfigured
+            }
         );
         let down = TriageFacts {
             privacy_route: Some(LOCAL_UNREACHABLE_ROUTE.to_string()),
@@ -4503,11 +4526,18 @@ mod tests {
         };
         assert_eq!(
             triage_health_outcome(&Err("local model unreachable".into()), &down),
-            Outcome::Failed { class: ErrorClass::ModelUnavailable }
+            Outcome::Failed {
+                class: ErrorClass::ModelUnavailable
+            }
         );
         assert!(matches!(
-            triage_health_outcome(&Err("model timed out".into()), &facts("failed", true, false)),
-            Outcome::Failed { class: ErrorClass::Timeout }
+            triage_health_outcome(
+                &Err("model timed out".into()),
+                &facts("failed", true, false)
+            ),
+            Outcome::Failed {
+                class: ErrorClass::Timeout
+            }
         ));
     }
 
@@ -4532,12 +4562,10 @@ mod tests {
             .unwrap();
         apply_schema(&pool).await.unwrap();
         health::apply_schema(&pool).await.unwrap();
-        sqlx::query(
-            "CREATE TABLE meetings (id TEXT, project_id TEXT, summary_markdown TEXT)",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        sqlx::query("CREATE TABLE meetings (id TEXT, project_id TEXT, summary_markdown TEXT)")
+            .execute(&pool)
+            .await
+            .unwrap();
         for (tid, rec, status, summary) in [
             ("t-empty", "rec-empty", "completed", None::<&str>),
             ("t-full", "rec-full", "completed", Some("# Notes")),
@@ -4552,18 +4580,23 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-            sqlx::query("INSERT INTO meetings (id, project_id, summary_markdown) VALUES (?, 'p', ?)")
-                .bind(rec)
-                .bind(summary)
-                .execute(&pool)
-                .await
-                .unwrap();
+            sqlx::query(
+                "INSERT INTO meetings (id, project_id, summary_markdown) VALUES (?, 'p', ?)",
+            )
+            .bind(rec)
+            .bind(summary)
+            .execute(&pool)
+            .await
+            .unwrap();
         }
         record_triage_health(&pool, "t-empty", &Ok(())).await;
         let rows = health::load_all(&pool).await;
         let row = &rows[health::MEETING_WRITEUPS_ID];
         assert_eq!(row.last_error_class.as_deref(), Some("partial_save"));
-        assert!(row.last_success_at.is_none(), "a NULL summary is not a write-up");
+        assert!(
+            row.last_success_at.is_none(),
+            "a NULL summary is not a write-up"
+        );
 
         record_triage_health(&pool, "t-full", &Ok(())).await;
         let rows = health::load_all(&pool).await;
@@ -7550,9 +7583,10 @@ mod tests {
         // The same recording id saved in a second project: the meeting row
         // (global id) still belongs to the first.
         let other = test_project(&pool, "Other project").await;
-        let second = save_meeting_note(&pool, None, &other, "rec-shared", true, None, "other words")
-            .await
-            .unwrap();
+        let second =
+            save_meeting_note(&pool, None, &other, "rec-shared", true, None, "other words")
+                .await
+                .unwrap();
         let result = writeup(
             &attendee_ids(&pool, "rec-shared").await,
             "## Other\n- summary of the other project's recording",

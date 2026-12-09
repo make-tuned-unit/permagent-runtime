@@ -114,7 +114,9 @@ pub struct SetFieldsRequest {
 #[cfg(test)]
 use permagent::people_profiles::{validate_person_field, MAX_PERSON_FIELD_VALUE_LEN};
 
-fn profile_http_error((kind, message): permagent::people_profiles::ProfileError) -> (StatusCode, String) {
+fn profile_http_error(
+    (kind, message): permagent::people_profiles::ProfileError,
+) -> (StatusCode, String) {
     use permagent::people_profiles::ProfileErrorKind;
     let status = match kind {
         ProfileErrorKind::BadRequest => StatusCode::BAD_REQUEST,
@@ -138,11 +140,19 @@ async fn set_person_fields_handler(
     Path(entity_uuid): Path<String>,
     Json(req): Json<SetFieldsRequest>,
 ) -> Result<Json<Person>, (StatusCode, String)> {
-    let pool = state.session_manager().pool_clone().await
+    let pool = state
+        .session_manager()
+        .pool_clone()
+        .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let mut person = permagent::people_profiles::set_manual_fields(
-        &pool, state.brain.as_ref(), &entity_uuid, req.fields,
-    ).await.map_err(profile_http_error)?;
+        &pool,
+        state.brain.as_ref(),
+        &entity_uuid,
+        req.fields,
+    )
+    .await
+    .map_err(profile_http_error)?;
     overlay_meeting_contact(&pool, std::slice::from_mut(&mut person)).await;
     Ok(Json(person))
 }
@@ -603,12 +613,27 @@ async fn create_person_handler(
     State(state): State<Arc<AppState>>,
     Json(req): Json<CreatePersonRequest>,
 ) -> Result<(StatusCode, Json<CreatePersonResponse>), (StatusCode, String)> {
-    let pool = state.session_manager().pool_clone().await
+    let pool = state
+        .session_manager()
+        .pool_clone()
+        .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let (person, created) = permagent::people_profiles::create_with_fields(
-        &pool, state.brain.as_ref(), &req.display_name, req.fields.unwrap_or_default(),
-    ).await.map_err(profile_http_error)?;
-    Ok((if created { StatusCode::CREATED } else { StatusCode::OK }, Json(CreatePersonResponse { person, created })))
+        &pool,
+        state.brain.as_ref(),
+        &req.display_name,
+        req.fields.unwrap_or_default(),
+    )
+    .await
+    .map_err(profile_http_error)?;
+    Ok((
+        if created {
+            StatusCode::CREATED
+        } else {
+            StatusCode::OK
+        },
+        Json(CreatePersonResponse { person, created }),
+    ))
 }
 
 #[derive(Debug, Deserialize)]
