@@ -364,7 +364,7 @@ async fn configure_passive_sarif_source(
         let report_path = validate_source_report(&root, relative)?;
         let raw = crate::guard_passive_source::read_bounded_report(&report_path)
             .await
-            .map_err(|message| ApiError(StatusCode::BAD_REQUEST, message.into()))?;
+            .map_err(|message| ApiError(StatusCode::BAD_REQUEST, message))?;
         let report = std::str::from_utf8(&raw)
             .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "SARIF must be UTF-8 JSON".into()))?;
         let findings = guard::parse_passive_sarif(report)

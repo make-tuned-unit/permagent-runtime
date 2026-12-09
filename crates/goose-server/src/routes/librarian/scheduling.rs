@@ -642,9 +642,7 @@ pub async fn librarian_scheduler_loop() {
                     && consolidation_due(date)
             });
         let mut maintenance_failed = false;
-        if let Some((date, _guard)) = maintenance_window
-            .and_then(|date| BATCH_MUTEX.try_lock().ok().map(|guard| (date, guard)))
-        {
+        if let Some((date, _guard)) = maintenance_window.zip(BATCH_MUTEX.try_lock().ok()) {
             let pruning_enabled = schedule.pruning_enabled;
             let result = tokio::task::spawn_blocking(move || {
                 let brain = permagent::agents::platform_extensions::get_global_brain()
@@ -693,9 +691,7 @@ pub async fn librarian_scheduler_loop() {
 
         let eligible_window = window
             .filter(|start| backoff_elapsed && load_last_warmed_date() != Some(start.date_naive()));
-        if let Some((start, _guard)) = eligible_window
-            .and_then(|start| BATCH_MUTEX.try_lock().ok().map(|guard| (start, guard)))
-        {
+        if let Some((start, _guard)) = eligible_window.zip(BATCH_MUTEX.try_lock().ok()) {
             tracing::info!(
                 model = %schedule.model,
                 duration = schedule.duration_minutes,

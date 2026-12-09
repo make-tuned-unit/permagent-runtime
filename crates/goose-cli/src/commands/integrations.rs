@@ -171,45 +171,6 @@ pub async fn handle_integrations_connect(provider: &str) -> Result<()> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{
-        handle_integrations_connect, integration_status_label, slack_token_record,
-        SLACK_VALIDATION_NOTICE,
-    };
-
-    #[test]
-    fn slack_cli_copy_and_metadata_do_not_claim_delivery_or_unrequested_scopes() {
-        assert!(SLACK_VALIDATION_NOTICE.contains("auth.test"));
-        assert!(SLACK_VALIDATION_NOTICE.contains("Message delivery is untested"));
-
-        let stored = slack_token_record("xoxb-fixture-secret", "Fixture Team", "fixture-user");
-        assert_eq!(stored["access_token"], "xoxb-fixture-secret");
-        assert_eq!(stored["team"], "Fixture Team");
-        assert_eq!(stored["user"], "fixture-user");
-        assert!(stored.get("scopes").is_none());
-
-        assert_eq!(
-            integration_status_label("slack", true, true),
-            "token stored; delivery untested"
-        );
-        assert_eq!(
-            integration_status_label("gmail", true, true),
-            "legacy credential stored"
-        );
-    }
-
-    #[tokio::test]
-    async fn gmail_setup_is_refused_without_touching_legacy_credentials() {
-        let error = handle_integrations_connect("gmail")
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("Command Center browser"));
-        assert!(error.contains("disconnect gmail"));
-    }
-}
-
 pub async fn handle_integrations_disconnect(provider: &str) -> Result<()> {
     match provider {
         "gmail" | "slack" => {}
@@ -310,4 +271,43 @@ async fn connect_slack() -> Result<()> {
     println!("  User: {}", user);
     println!("Token stored at: {}", token_path.display());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        handle_integrations_connect, integration_status_label, slack_token_record,
+        SLACK_VALIDATION_NOTICE,
+    };
+
+    #[test]
+    fn slack_cli_copy_and_metadata_do_not_claim_delivery_or_unrequested_scopes() {
+        assert!(SLACK_VALIDATION_NOTICE.contains("auth.test"));
+        assert!(SLACK_VALIDATION_NOTICE.contains("Message delivery is untested"));
+
+        let stored = slack_token_record("xoxb-fixture-secret", "Fixture Team", "fixture-user");
+        assert_eq!(stored["access_token"], "xoxb-fixture-secret");
+        assert_eq!(stored["team"], "Fixture Team");
+        assert_eq!(stored["user"], "fixture-user");
+        assert!(stored.get("scopes").is_none());
+
+        assert_eq!(
+            integration_status_label("slack", true, true),
+            "token stored; delivery untested"
+        );
+        assert_eq!(
+            integration_status_label("gmail", true, true),
+            "legacy credential stored"
+        );
+    }
+
+    #[tokio::test]
+    async fn gmail_setup_is_refused_without_touching_legacy_credentials() {
+        let error = handle_integrations_connect("gmail")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("Command Center browser"));
+        assert!(error.contains("disconnect gmail"));
+    }
 }

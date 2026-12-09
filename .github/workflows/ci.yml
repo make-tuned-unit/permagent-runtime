@@ -40,6 +40,7 @@ jobs:
       #    rustflags are Windows-msvc-target only, so this clobbers nothing here.)
       CARGO_PROFILE_TEST_DEBUG: "line-tables-only"
       CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
+      CARGO_BUILD_JOBS: ${{ matrix.os == 'ubuntu-latest' && '2' || '' }}
       CFLAGS: ${{ matrix.os == 'ubuntu-latest' && '-g0' || '' }}
       CXXFLAGS: ${{ matrix.os == 'ubuntu-latest' && '-g0' || '' }}
       RUSTFLAGS: ${{ matrix.os == 'ubuntu-latest' && '-C strip=debuginfo' || '' }}
@@ -178,7 +179,9 @@ jobs:
           mkdir -p ui/command-center/dist ui/command-center/dist-browser
           touch ui/command-center/dist/index.html ui/command-center/dist-browser/index.html
           cd ui/desktop/src-tauri
-          mkdir -p binaries resources/mcp-runtime resources/whisper
+          mkdir -p binaries resources/mcp-runtime resources/whisper audiocap
+          touch audiocap/permagent-audiocap audiocap/THIRD_PARTY_NOTICES.md
+          chmod +x audiocap/permagent-audiocap
           # Read the sidecar list out of tauri.conf.json rather than repeating
           # it here. A hand-kept copy silently falls behind: adding the CLI to
           # bundle.externalBin left this step still staging only the daemon,

@@ -551,7 +551,8 @@ fn count_anchor_openers(text: &str) -> usize {
     // useful files but cannot make a dynamic one actionable.
     text.match_indices("<a")
         .filter(|(index, _)| {
-            text[*index + 2..]
+            text.get(*index + 2..)
+                .unwrap_or("")
                 .chars()
                 .next()
                 .is_some_and(|next| next.is_ascii_whitespace() || matches!(next, '>' | '/'))
@@ -611,10 +612,10 @@ fn is_supported_emitter_call(line: &str, event_name: &str) -> bool {
         return false;
     }
     for api in ["trackEvent", "track_event"] {
-        let Some(index) = line.find(api) else {
+        let Some((before_api, after_api)) = line.split_once(api) else {
             continue;
         };
-        let prefix = line[..index].trim_end();
+        let prefix = before_api.trim_end();
         if !prefix.is_empty()
             && !prefix.ends_with('.')
             && !prefix.ends_with("return")
@@ -622,7 +623,7 @@ fn is_supported_emitter_call(line: &str, event_name: &str) -> bool {
         {
             continue;
         }
-        let Some(after_open) = line[index + api.len()..].trim_start().strip_prefix('(') else {
+        let Some(after_open) = after_api.trim_start().strip_prefix('(') else {
             continue;
         };
         let rest = after_open.trim_start();
@@ -633,14 +634,16 @@ fn is_supported_emitter_call(line: &str, event_name: &str) -> bool {
         else {
             continue;
         };
-        let rest = &rest[quote.len_utf8()..];
-        let Some(end_quote) = rest.find(quote) else {
+        let Some(rest) = rest.strip_prefix(quote) else {
             continue;
         };
-        if &rest[..end_quote] != event_name {
+        let Some((quoted, after_quote)) = rest.split_once(quote) else {
+            continue;
+        };
+        if quoted != event_name {
             continue;
         }
-        let suffix = rest[end_quote + quote.len_utf8()..].trim_start();
+        let suffix = after_quote.trim_start();
         let Some(after_close) = suffix.strip_prefix(')') else {
             continue;
         };
@@ -771,8 +774,8 @@ fn route_from_source_path(
     None
 }
 
-fn framework_root<'a>(
-    parts: &[&'a str],
+fn framework_root(
+    parts: &[&str],
     directory: &str,
     framework: &'static str,
 ) -> Option<(usize, &'static str)> {

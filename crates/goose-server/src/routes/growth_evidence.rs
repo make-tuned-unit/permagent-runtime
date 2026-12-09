@@ -268,7 +268,7 @@ pub fn admit_reply(text: &str, context: &EvidenceContext) -> (Vec<GrowthAction>,
     let Some(end) = text.rfind('}') else {
         return (Vec::new(), 0);
     };
-    let Ok(root) = serde_json::from_str::<Value>(&text[start..=end]) else {
+    let Some(Ok(root)) = text.get(start..=end).map(serde_json::from_str::<Value>) else {
         return (Vec::new(), 0);
     };
     let Some(items) = root.get("actions").and_then(Value::as_array) else {
