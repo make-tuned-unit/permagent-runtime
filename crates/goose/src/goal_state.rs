@@ -1233,13 +1233,15 @@ mod tests {
             WorkerQuota {
                 worker_key: "antigravity".to_string(),
                 window_5h_pct: Some(99.0),
+                remaining_5h_pct: Some(1.0),
                 window_7d_pct: None,
+                remaining_7d_pct: None,
                 resets_at: None,
                 tokens_5h: None,
                 dispatches_24h: 0,
                 status: QuotaStatus::RateLimited,
                 source: "test".to_string(),
-                summary: "99%".to_string(),
+                summary: "1% left (5h)".to_string(),
             },
         );
         quotas.insert(
@@ -1247,13 +1249,15 @@ mod tests {
             WorkerQuota {
                 worker_key: "claude_code".to_string(),
                 window_5h_pct: Some(85.0),
+                remaining_5h_pct: Some(15.0),
                 window_7d_pct: None,
+                remaining_7d_pct: None,
                 resets_at: None,
                 tokens_5h: None,
                 dispatches_24h: 0,
                 status: QuotaStatus::NearLimit,
                 source: "test".to_string(),
-                summary: "85%".to_string(),
+                summary: "15% left (5h)".to_string(),
             },
         );
         quotas.insert(
@@ -1261,13 +1265,15 @@ mod tests {
             WorkerQuota {
                 worker_key: "codex".to_string(),
                 window_5h_pct: Some(18.0),
+                remaining_5h_pct: Some(82.0),
                 window_7d_pct: None,
+                remaining_7d_pct: None,
                 resets_at: None,
                 tokens_5h: None,
                 dispatches_24h: 2,
                 status: QuotaStatus::Ok,
                 source: "test".to_string(),
-                summary: "18%".to_string(),
+                summary: "82% left (5h)".to_string(),
             },
         );
 

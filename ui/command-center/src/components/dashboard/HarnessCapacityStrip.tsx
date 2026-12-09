@@ -8,7 +8,9 @@ export type QuotaStatus = 'ok' | 'near_limit' | 'rate_limited' | 'unknown';
 export interface WorkerQuotaSnapshot {
   worker_key: string;
   window_5h_pct?: number | null;
+  remaining_5h_pct?: number | null;
   window_7d_pct?: number | null;
+  remaining_7d_pct?: number | null;
   resets_at?: string | null;
   tokens_5h?: number | null;
   dispatches_24h: number;
@@ -87,7 +89,12 @@ export function HarnessCapacityStripView({
       </span>
       {workers.map(w => {
         const q = w.quota;
-        const pct = typeof q?.window_5h_pct === 'number' ? Math.max(0, Math.min(100, Math.round(q.window_5h_pct))) : null;
+        const leftPct =
+          typeof q?.remaining_5h_pct === 'number'
+            ? Math.max(0, Math.min(100, Math.round(q.remaining_5h_pct)))
+            : typeof q?.window_5h_pct === 'number'
+              ? Math.max(0, Math.min(100, Math.round(100 - q.window_5h_pct)))
+              : null;
         const status: QuotaStatus = q?.status ?? 'unknown';
         const dotColor =
           status === 'rate_limited'
@@ -97,8 +104,8 @@ export function HarnessCapacityStripView({
               : colors.success;
         const resetLabel = formatResetCountdown(q?.resets_at, nowMs);
         const detail =
-          pct !== null
-            ? `${pct}%${resetLabel ? ` · ${resetLabel}` : ''}`
+          leftPct !== null
+            ? `${leftPct}% left${resetLabel ? ` · ${resetLabel}` : ''}`
             : q?.summary || 'idle';
 
         return (
@@ -109,7 +116,7 @@ export function HarnessCapacityStripView({
             style={{
               display: 'inline-flex',
               alignItems: 'center',
-              gap: 6,
+              gap: space.sm,
               padding: `3px ${space.sm}px`,
               borderRadius: radius.sm,
               background: colors.bgPrimary,
@@ -130,7 +137,7 @@ export function HarnessCapacityStripView({
               }}
             />
             <span style={{ fontWeight: 600 }}>{w.display_name}</span>
-            {pct !== null && (
+            {leftPct !== null && (
               <span
                 aria-hidden="true"
                 style={{
@@ -145,7 +152,7 @@ export function HarnessCapacityStripView({
                 <span
                   style={{
                     display: 'block',
-                    width: `${pct}%`,
+                    width: `${leftPct}%`,
                     height: '100%',
                     background: dotColor,
                   }}

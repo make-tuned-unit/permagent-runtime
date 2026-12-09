@@ -41,9 +41,15 @@ pub struct WorkerQuota {
     /// Percentage of the primary (typically 5-hour) rolling window used (`0.0..=100.0`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub window_5h_pct: Option<f64>,
+    /// Percentage of the primary (typically 5-hour) rolling window remaining (`0.0..=100.0`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remaining_5h_pct: Option<f64>,
     /// Percentage of the secondary (typically 7-day) rolling window used (`0.0..=100.0`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub window_7d_pct: Option<f64>,
+    /// Percentage of the secondary (typically 7-day) rolling window remaining (`0.0..=100.0`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remaining_7d_pct: Option<f64>,
     /// ISO-8601 UTC timestamp when the primary window resets, if known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resets_at: Option<String>,
@@ -155,7 +161,9 @@ pub fn read_dispatch_only_quota(worker_key: &str, dispatches_24h: usize) -> Work
     WorkerQuota {
         worker_key: worker_key.to_string(),
         window_5h_pct: None,
+        remaining_5h_pct: None,
         window_7d_pct: None,
+        remaining_7d_pct: None,
         resets_at: None,
         tokens_5h: None,
         dispatches_24h,
@@ -187,9 +195,7 @@ pub fn read_codex_quota_in(sessions_dir: &Path, dispatches_24h: usize) -> Worker
             let Some(rl) = rl else {
                 continue;
             };
-            let primary_pct = rl
-                .pointer("/primary/used_percent")
-                .and_then(|v| v.as_f64());
+            let primary_pct = rl.pointer("/primary/used_percent").and_then(|v| v.as_f64());
             let secondary_pct = rl
                 .pointer("/secondary/used_percent")
                 .and_then(|v| v.as_f64());
@@ -200,12 +206,16 @@ pub fn read_codex_quota_in(sessions_dir: &Path, dispatches_24h: usize) -> Worker
                 .pointer("/primary/resets_at")
                 .and_then(parse_reset_timestamp);
             let status = classify_pct_status(primary_pct, secondary_pct);
+            let used_5h = primary_pct.map(|p| p.clamp(0.0, 100.0));
+            let left_5h = used_5h.map(|p| (100.0 - p).clamp(0.0, 100.0));
+            let used_7d = secondary_pct.map(|p| p.clamp(0.0, 100.0));
+            let left_7d = used_7d.map(|p| (100.0 - p).clamp(0.0, 100.0));
             let mut parts = Vec::new();
-            if let Some(p) = primary_pct {
-                parts.push(format!("{:.0}% of 5h window", p.clamp(0.0, 100.0)));
+            if let Some(left) = left_5h {
+                parts.push(format!("{:.0}% left (5h)", left));
             }
-            if let Some(s) = secondary_pct {
-                parts.push(format!("{:.0}% weekly", s.clamp(0.0, 100.0)));
+            if let Some(left) = left_7d {
+                parts.push(format!("{:.0}% left (7d)", left));
             }
             if let Some(ref r) = resets_at {
                 parts.push(format!("resets {r}"));
@@ -215,8 +225,10 @@ pub fn read_codex_quota_in(sessions_dir: &Path, dispatches_24h: usize) -> Worker
             }
             return WorkerQuota {
                 worker_key: "codex".to_string(),
-                window_5h_pct: primary_pct.map(|p| p.clamp(0.0, 100.0)),
-                window_7d_pct: secondary_pct.map(|p| p.clamp(0.0, 100.0)),
+                window_5h_pct: used_5h,
+                remaining_5h_pct: left_5h,
+                window_7d_pct: used_7d,
+                remaining_7d_pct: left_7d,
                 resets_at,
                 tokens_5h: None,
                 dispatches_24h,
@@ -269,9 +281,7 @@ pub fn read_claude_quota_in(projects_dir: &Path, dispatches_24h: usize) -> Worke
                     rate_limited = true;
                 }
             }
-            let usage = val
-                .pointer("/message/usage")
-                .or_else(|| val.get("usage"));
+            let usage = val.pointer("/message/usage").or_else(|| val.get("usage"));
             if let Some(u) = usage {
                 let input = u.get("input_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
                 let output = u.get("output_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
@@ -279,9 +289,7 @@ pub fn read_claude_quota_in(projects_dir: &Path, dispatches_24h: usize) -> Worke
                     .get("cache_creation_input_tokens")
                     .and_then(|v| v.as_u64())
                     .unwrap_or(0);
-                let total = input
-                    .saturating_add(output)
-                    .saturating_add(cache_create);
+                let total = input.saturating_add(output).saturating_add(cache_create);
                 if total > 0 {
                     tokens_5h = tokens_5h.saturating_add(total);
                     saw_usage = true;
@@ -301,7 +309,10 @@ pub fn read_claude_quota_in(projects_dir: &Path, dispatches_24h: usize) -> Worke
     };
     let mut parts = Vec::new();
     if saw_usage {
-        parts.push(format!("{} tokens in 5h window", format_compact_tokens(tokens_5h)));
+        parts.push(format!(
+            "{} tokens in 5h window",
+            format_compact_tokens(tokens_5h)
+        ));
     }
     if rate_limited {
         parts.push("rate limit hit recently".to_string());
@@ -313,7 +324,9 @@ pub fn read_claude_quota_in(projects_dir: &Path, dispatches_24h: usize) -> Worke
     WorkerQuota {
         worker_key: "claude_code".to_string(),
         window_5h_pct: None,
+        remaining_5h_pct: None,
         window_7d_pct: None,
+        remaining_7d_pct: None,
         resets_at: None,
         tokens_5h: if saw_usage { Some(tokens_5h) } else { None },
         dispatches_24h,
@@ -440,11 +453,13 @@ mod tests {
         assert_eq!(q.worker_key, "codex");
         assert_eq!(q.source, "codex_sessions");
         assert_eq!(q.window_5h_pct, Some(84.5));
+        assert_eq!(q.remaining_5h_pct, Some(15.5));
         assert_eq!(q.window_7d_pct, Some(31.0));
+        assert_eq!(q.remaining_7d_pct, Some(69.0));
         assert_eq!(q.status, QuotaStatus::NearLimit);
         assert_eq!(q.dispatches_24h, 3);
         assert!(q.resets_at.is_some());
-        assert!(q.summary.contains("84%") || q.summary.contains("85%"));
+        assert!(q.summary.contains("16% left") || q.summary.contains("15% left"));
         assert_eq!(q.headroom_bucket(), Some(8));
     }
 
@@ -486,19 +501,18 @@ mod tests {
             WorkerQuota {
                 worker_key: "codex".to_string(),
                 window_5h_pct: Some(25.0),
+                remaining_5h_pct: Some(75.0),
                 window_7d_pct: Some(12.0),
+                remaining_7d_pct: Some(88.0),
                 resets_at: None,
                 tokens_5h: None,
                 dispatches_24h: 1,
                 status: QuotaStatus::Ok,
                 source: "codex_sessions".to_string(),
-                summary: "25% of 5h window · 12% weekly".to_string(),
+                summary: "75% left (5h) · 88% left (7d)".to_string(),
             },
         );
-        quotas.insert(
-            "cursor".to_string(),
-            read_dispatch_only_quota("cursor", 0),
-        );
+        quotas.insert("cursor".to_string(), read_dispatch_only_quota("cursor", 0));
 
         let mut avail = HashMap::new();
         avail.insert("codex".to_string(), true);

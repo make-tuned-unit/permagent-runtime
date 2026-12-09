@@ -40,12 +40,14 @@ describe('HarnessCapacityStrip', () => {
         quota: {
           worker_key: 'codex',
           window_5h_pct: 28,
+          remaining_5h_pct: 72,
           window_7d_pct: 12,
+          remaining_7d_pct: 88,
           resets_at: '2026-12-09T03:00:00Z',
           dispatches_24h: 1,
           status: 'ok',
           source: 'codex_sessions',
-          summary: '28% of 5h window · 12% weekly',
+          summary: '72% left (5h) · 88% left (7d)',
         },
       },
       {
@@ -68,7 +70,7 @@ describe('HarnessCapacityStrip', () => {
     );
     expect(html).toContain('CLI Capacity');
     expect(html).toContain('Codex');
-    expect(html).toContain('28% · resets 2h');
+    expect(html).toContain('72% left · resets 2h');
     expect(html).toContain('Claude Code');
     expect(html).toContain('80k tokens in 5h window');
   });

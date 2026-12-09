@@ -542,7 +542,21 @@ pub fn dispatchable_workers_from_config(
                 _ => {
                     let (ok, reason) = SELF_KNOWLEDGE_PROBE_CACHE.probe(key, &w.availability_check);
                     if ok {
-                        "available".to_string()
+                        if matches!(w.engine, WorkerEngineKind::ExternalCli { .. }) {
+                            let quota = crate::config::worker_quota::probe_worker_quota(key, 0);
+                            let tag = match quota.status {
+                                crate::config::worker_quota::QuotaStatus::RateLimited => {
+                                    "rate limited — "
+                                }
+                                crate::config::worker_quota::QuotaStatus::NearLimit => {
+                                    "near limit — "
+                                }
+                                _ => "",
+                            };
+                            format!("available ({tag}{})", quota.summary)
+                        } else {
+                            "available".to_string()
+                        }
                     } else {
                         format!(
                             "unavailable: {}",
@@ -1237,10 +1251,15 @@ pub const V1_TOUR_LESSONS: &[&str] = &["reader", "brain", "scheduler", "persona"
 pub fn find_descriptor(id: &str) -> Option<FeatureDescriptor> {
     let id = id.trim();
     let descriptors = || {
-        WORKER_DESCRIPTORS.iter().chain(SURFACE_DESCRIPTORS).chain(GUARD_DESCRIPTORS)
-            .copied().chain(PLATFORM_EXTENSIONS.values().map(|def| def.descriptor()))
+        WORKER_DESCRIPTORS
+            .iter()
+            .chain(SURFACE_DESCRIPTORS)
+            .chain(GUARD_DESCRIPTORS)
+            .copied()
+            .chain(PLATFORM_EXTENSIONS.values().map(|def| def.descriptor()))
     };
-    descriptors().find(|d| d.id.eq_ignore_ascii_case(id))
+    descriptors()
+        .find(|d| d.id.eq_ignore_ascii_case(id))
         .or_else(|| descriptors().find(|d| d.display_name.eq_ignore_ascii_case(id)))
 }
 
@@ -3032,12 +3051,30 @@ mod tests {
         // existing, individually reviewed behaviour (people writes pass the
         // on-screen confirm gate; the rest are reads or view moves).
         const BEFORE_1125: &[&str] = &[
-            "chatrecall", "search_memory", "get_memory", "list_pending_decisions",
-            "read_dashboard", "project_list", "card_list", "card_due_list", "board_summary",
-            "goal_list", "goal_status", "check_worker", "create_person", "enrich_person",
-            "log_person_meeting", "associate_person_with_project", "todo_write",
-            "read_webpage", "navigate_app", "open_item", "copy_to_clipboard",
-            "calendar__*", "notes__*", "note__*",
+            "chatrecall",
+            "search_memory",
+            "get_memory",
+            "list_pending_decisions",
+            "read_dashboard",
+            "project_list",
+            "card_list",
+            "card_due_list",
+            "board_summary",
+            "goal_list",
+            "goal_status",
+            "check_worker",
+            "create_person",
+            "enrich_person",
+            "log_person_meeting",
+            "associate_person_with_project",
+            "todo_write",
+            "read_webpage",
+            "navigate_app",
+            "open_item",
+            "copy_to_clipboard",
+            "calendar__*",
+            "notes__*",
+            "note__*",
         ];
         let mut checked = 0;
         for (ext, tools) in extension_tool_inventories() {
@@ -3066,7 +3103,10 @@ mod tests {
                 );
             }
         }
-        assert!(checked >= 12, "walked only {checked} newly allowed tools: the registry shrank?");
+        assert!(
+            checked >= 12,
+            "walked only {checked} newly allowed tools: the registry shrank?"
+        );
     }
 
     /// **RED-build proof for round 2's headline case.** The r1 guard held its
