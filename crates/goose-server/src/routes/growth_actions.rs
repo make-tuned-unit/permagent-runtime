@@ -978,6 +978,7 @@ pub struct GrowthActionsData {
 /// The aggregate analytics of the review window. The analyst no longer reads
 /// this (it reads the diagnosis); it is the readiness figure AND the set of
 /// aggregate facts the evidence check reads (`growth_evidence::EvidenceContext`).
+#[allow(dead_code)]
 #[derive(Debug, Clone, Default)]
 pub struct AnalyticsSummary {
     pub pageviews: i64,

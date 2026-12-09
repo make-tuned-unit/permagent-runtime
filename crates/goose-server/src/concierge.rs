@@ -33,8 +33,11 @@ use std::time::Duration;
 use crate::state::AppState;
 use permagent::agent_health::Outcome as HealthOutcome;
 
+#[allow(dead_code)]
 const TICK: Duration = Duration::from_secs(3 * 3600);
+#[allow(dead_code)]
 const STARTUP_DELAY: Duration = Duration::from_secs(240);
+#[allow(dead_code)]
 const MIN_GAP_HOURS: i64 = 20;
 /// Max unread messages triaged per pass — a gentle, bounded read.
 const MAX_TRIAGE: usize = 10;
@@ -51,6 +54,7 @@ const MAX_GMAIL_LIST_PAGES: usize = 4;
 pub enum ComposeMode {
     /// Draft on the on-device local model, falling back to the template if it is
     /// unavailable (mirrors the Reader's Ollama-then-truncate degrade).
+    #[allow(dead_code)]
     LocalModel,
     /// Deterministic template only — no model call. A test-only seam so triage
     /// wiring can be exercised offline; production always drafts on the local
@@ -76,6 +80,7 @@ impl Budget {
         ))
     }
 
+    #[allow(dead_code)]
     fn load() -> Self {
         Self::path()
             .and_then(|p| std::fs::read_to_string(p).ok())
@@ -89,6 +94,7 @@ impl Budget {
         }
     }
 
+    #[allow(dead_code)]
     fn save(&self) {
         if let (Some(p), Ok(s)) = (Self::path(), serde_json::to_string(self)) {
             if let Err(error) = permagent::config::secure_fs::write_private_file(&p, s.as_bytes()) {
@@ -124,6 +130,7 @@ fn triage_outcome(counted: &Option<(String, usize)>) -> HealthOutcome {
 /// tick (the Strix shape), so flipping `concierge_enabled` in Settings →
 /// Features takes effect at the next tick with no restart. Off (default) means
 /// every tick is a no-op: no reads, nothing surfaces.
+#[allow(dead_code)]
 pub fn spawn(_state: Arc<AppState>) {
     // Safety invariant, asserted at startup: reasoning is pinned on-device.
     debug_assert!(concierge::reasoning_is_local());
@@ -321,10 +328,13 @@ async fn local_draft(msg: &InboxMessage) -> Option<String> {
 
 // ── Read-only Gmail source (best-effort; the whole loop is flag-gated off) ──────
 
+#[allow(dead_code)]
 const GMAIL_API: &str = "https://gmail.googleapis.com/gmail/v1/users/me/messages";
+#[allow(dead_code)]
 const GOOGLE_TOKEN_ENDPOINT: &str = "https://oauth2.googleapis.com/token";
 const GMAIL_ACCESS_EXPIRED: &str = "Gmail returned 401 Unauthorized. Open Gmail in the Command Center browser and ask the agent to read the visible message.";
 
+#[allow(dead_code)]
 #[derive(Default)]
 struct GmailSession {
     stored: Option<String>,
@@ -332,6 +342,7 @@ struct GmailSession {
 }
 
 impl GmailSession {
+    #[allow(dead_code)]
     async fn read(
         &mut self,
         stored: Option<String>,
@@ -348,7 +359,7 @@ impl GmailSession {
         let Some(access_token) = access_token_from_token_json(stored) else {
             return Err(GMAIL_ACCESS_EXPIRED.into());
         };
-        let reader = self.reader.get_or_insert_with(|| GmailReader {
+        let reader = self.reader.get_or_insert(GmailReader {
             access_token,
             reconnect: false,
             next_scan_page: None,
@@ -604,6 +615,7 @@ fn access_token_from_token_json(json: &str) -> Option<String> {
 }
 
 /// Parse a Gmail list page and its continuation token.
+#[allow(clippy::type_complexity)]
 fn parse_message_page(json: &str) -> Option<(Vec<(String, String)>, Option<String>)> {
     let v = serde_json::from_str::<serde_json::Value>(json).ok()?;
     let messages = v

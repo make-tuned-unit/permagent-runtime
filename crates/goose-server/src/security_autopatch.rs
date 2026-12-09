@@ -1462,7 +1462,7 @@ mod tests {
         let pool = pool().await;
         let p = project(&pool, "Dedupe", Value::Null).await;
         let f = finding("CWE-79:src/a.rs", "high", "src/a.rs");
-        let first = pitch(&pool, &p, &[f.clone()]).await;
+        let first = pitch(&pool, &p, std::slice::from_ref(&f)).await;
         assert_eq!(first.created.len(), 1);
         // Same finding again, and the same file with a drifted line.
         let again = pitch(
@@ -1571,7 +1571,7 @@ mod tests {
 
         // Model a daemon restart after goal insertion but before the protected
         // card state and project ledger were durably written.
-        let recovered = pitch(&pool, &p, &[f.clone()]).await;
+        let recovered = pitch(&pool, &p, std::slice::from_ref(&f)).await;
         assert!(recovered.created.is_empty());
         assert_eq!(recovered.skipped, 1);
         assert_eq!(

@@ -762,7 +762,7 @@ mod tests {
             location: Some("Cargo.lock".into()),
             ..Default::default()
         };
-        assert!(validate_local_manifests(root.path(), &[finding.clone()]).is_ok());
+        assert!(validate_local_manifests(root.path(), std::slice::from_ref(&finding)).is_ok());
         let outside = Finding {
             location: Some("../outside/Cargo.lock".into()),
             ..finding
@@ -848,7 +848,10 @@ mod tests {
     fn since_is_an_exact_unix_timestamp_and_a_bad_stamp_means_now() {
         assert_eq!(git_since("2026-10-14T10:30:00+02:00"), "@1791966600 +0000");
         let now = chrono::Utc::now().timestamp();
-        let got: i64 = git_since("not a date")[1..]
+        let raw = git_since("not a date");
+        let got: i64 = raw
+            .strip_prefix('@')
+            .expect("git_since starts with @")
             .trim_end_matches(" +0000")
             .parse()
             .unwrap();

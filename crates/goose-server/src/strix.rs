@@ -3127,6 +3127,21 @@ fn finding_titles(findings: &[Finding]) -> String {
     titles.join("; ")
 }
 
+/// Read-only core-to-daemon capability; deliberately has no rescan method.
+pub struct GuardReadService;
+#[async_trait::async_trait]
+impl permagent::agents::platform_extensions::guard_status::GuardStatusService for GuardReadService {
+    async fn status(&self) -> Result<serde_json::Value, String> {
+        Ok(service_status())
+    }
+    async fn probe(&self) -> Result<serde_json::Value, String> {
+        let check = probe_dependencies().await;
+        Ok(
+            serde_json::json!({"preflight": check, "service": service_status(), "scan_started": false}),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -4553,20 +4568,5 @@ Some progress line
             .contains("1 security finding confirmed fixed on Atlas Atlantic"));
         assert_eq!(rows[1].0, "security_reopened");
         assert!(rows[1].1.contains("came back on Atlas Atlantic"));
-    }
-}
-
-/// Read-only core-to-daemon capability; deliberately has no rescan method.
-pub struct GuardReadService;
-#[async_trait::async_trait]
-impl permagent::agents::platform_extensions::guard_status::GuardStatusService for GuardReadService {
-    async fn status(&self) -> Result<serde_json::Value, String> {
-        Ok(service_status())
-    }
-    async fn probe(&self) -> Result<serde_json::Value, String> {
-        let check = probe_dependencies().await;
-        Ok(
-            serde_json::json!({"preflight": check, "service": service_status(), "scan_started": false}),
-        )
     }
 }

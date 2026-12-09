@@ -379,6 +379,30 @@ fn serve_url_from_json(parsed: &serde_json::Value, hub_port: u16) -> Option<Stri
     urls.into_iter().next()
 }
 
+pub fn routes(state: Arc<AppState>) -> Router {
+    Router::new()
+        .route("/status", get(status))
+        .route("/system_info", get(system_info))
+        // /api-prefixed alias (#381): the wizard's hardware scan calls the
+        // modern /api surface (also what the vite dev proxy forwards).
+        .route("/api/system_info", get(system_info))
+        .route("/api/tailnet/status", get(tailnet_status))
+        .route(
+            "/api/tailnet/access",
+            get(tailnet_access_get).put(tailnet_access_put),
+        )
+        .with_state(state)
+}
+
+/// Bearer-protected: the diagnostics zip bundles daemon logs, config.yaml and
+/// system info for an arbitrary session id — an exfiltration surface when
+/// public (C2-class). Registered under the protected router in `routes::configure`.
+pub fn protected_routes(state: Arc<AppState>) -> Router {
+    Router::new()
+        .route("/diagnostics/{session_id}", get(diagnostics))
+        .with_state(state)
+}
+
 #[cfg(test)]
 mod tailnet_tests {
     use super::*;
@@ -530,28 +554,4 @@ mod tailnet_tests {
         assert!(!proxy_targets_hub("http://127.0.0.1:30011", 3001));
         assert!(!proxy_targets_hub("http://10.0.0.5:3001", 3001));
     }
-}
-
-pub fn routes(state: Arc<AppState>) -> Router {
-    Router::new()
-        .route("/status", get(status))
-        .route("/system_info", get(system_info))
-        // /api-prefixed alias (#381): the wizard's hardware scan calls the
-        // modern /api surface (also what the vite dev proxy forwards).
-        .route("/api/system_info", get(system_info))
-        .route("/api/tailnet/status", get(tailnet_status))
-        .route(
-            "/api/tailnet/access",
-            get(tailnet_access_get).put(tailnet_access_put),
-        )
-        .with_state(state)
-}
-
-/// Bearer-protected: the diagnostics zip bundles daemon logs, config.yaml and
-/// system info for an arbitrary session id — an exfiltration surface when
-/// public (C2-class). Registered under the protected router in `routes::configure`.
-pub fn protected_routes(state: Arc<AppState>) -> Router {
-    Router::new()
-        .route("/diagnostics/{session_id}", get(diagnostics))
-        .with_state(state)
 }

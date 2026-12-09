@@ -1334,9 +1334,11 @@ mod reply_end_tests {
         let token_state = std::future::ready(TokenState::default());
         let end = end_reply_stream(&bus, "r1", true, unpollable(), token_state, publish).await;
 
-        let published = published.lock().unwrap();
-        assert_eq!(published.len(), 1, "exactly one frame");
-        assert!(matches!(published[0], MessageEvent::Finish { .. }));
+        {
+            let published = published.lock().unwrap();
+            assert_eq!(published.len(), 1, "exactly one frame");
+            assert!(matches!(published[0], MessageEvent::Finish { .. }));
+        }
         assert!(
             end.finish_published,
             "the task must not publish a second Finish"

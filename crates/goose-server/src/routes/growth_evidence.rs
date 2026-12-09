@@ -859,6 +859,7 @@ pub struct CopyTextChangeOwned {
 
 /// Source-backed review cards must be checked once more immediately before
 /// persistence because the repository may change after model admission.
+#[allow(dead_code)]
 pub fn is_source_bound_action(action: &GrowthAction) -> bool {
     (action
         .title
@@ -870,6 +871,7 @@ pub fn is_source_bound_action(action: &GrowthAction) -> bool {
         || (action.artifact_kind == "source_text_change" && is_copy_hypothesis(action))
 }
 
+#[allow(dead_code)]
 pub fn drop_stale_source_actions(
     actions: &mut Vec<GrowthAction>,
     source_is_current: bool,

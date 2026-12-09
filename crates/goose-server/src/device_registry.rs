@@ -146,6 +146,7 @@ pub struct DeviceRegistry {
     load_error: Option<String>,
 }
 
+#[allow(dead_code)]
 #[derive(Debug)]
 pub enum RegistryMutationError {
     Persistence(io::Error),

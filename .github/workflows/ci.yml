@@ -40,7 +40,7 @@ jobs:
       #    rustflags are Windows-msvc-target only, so this clobbers nothing here.)
       CARGO_PROFILE_TEST_DEBUG: "line-tables-only"
       CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
-      CARGO_BUILD_JOBS: ${{ matrix.os == 'ubuntu-latest' && '2' || '' }}
+      CARGO_BUILD_JOBS: ${{ matrix.os == 'ubuntu-latest' && '2' || 'default' }}
       CFLAGS: ${{ matrix.os == 'ubuntu-latest' && '-g0' || '' }}
       CXXFLAGS: ${{ matrix.os == 'ubuntu-latest' && '-g0' || '' }}
       RUSTFLAGS: ${{ matrix.os == 'ubuntu-latest' && '-C strip=debuginfo' || '' }}

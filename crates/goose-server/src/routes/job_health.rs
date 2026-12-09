@@ -173,6 +173,17 @@ async fn retry_effect(
     }
 }
 
+pub fn routes(state: Arc<AppState>) -> Router {
+    Router::new()
+        .route("/api/job-health", get(job_health_digest))
+        .route("/api/job-health/acknowledge", post(acknowledge_job_failure))
+        .route(
+            "/api/job-health/dead-letters/{id}/retry",
+            post(retry_effect),
+        )
+        .with_state(state)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -211,11 +222,11 @@ mod tests {
         };
         assert!(!matches_current_incidents(
             &digest(Some(&current.failure_id)),
-            &[old.clone()]
+            std::slice::from_ref(&old)
         ));
         assert!(matches_current_incidents(
             &digest(Some(&current.failure_id)),
-            &[current.clone()]
+            std::slice::from_ref(&current)
         ));
         let another = FailureAcknowledgement {
             id: "job-b".into(),
@@ -235,15 +246,4 @@ mod tests {
         };
         assert!(!matches_current_incidents(&digest(None), &[request]));
     }
-}
-
-pub fn routes(state: Arc<AppState>) -> Router {
-    Router::new()
-        .route("/api/job-health", get(job_health_digest))
-        .route("/api/job-health/acknowledge", post(acknowledge_job_failure))
-        .route(
-            "/api/job-health/dead-letters/{id}/retry",
-            post(retry_effect),
-        )
-        .with_state(state)
 }

@@ -833,7 +833,7 @@ mod tests {
             Some(StatusCode::FORBIDDEN)
         );
         assert_eq!(ok(None, Some("c1")).err(), Some(StatusCode::FORBIDDEN));
-        let a = ok(Some("watch_voice"), Some("c1")).ok().expect("admitted");
+        let a = ok(Some("watch_voice"), Some("c1")).expect("admitted");
         assert_eq!(a.session_id, "c1");
         assert!(a.origin.voice_only);
         assert_eq!(

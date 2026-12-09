@@ -8664,7 +8664,7 @@ mod tests {
         }
         let est_total: u64 = queue.iter().map(|c| c.estimate_ms).sum();
         assert!(est_total <= 20_000, "{est_total} ms queued");
-        assert!(queue.len() >= 1, "the first sentence is always spoken");
+        assert!(!queue.is_empty(), "the first sentence is always spoken");
         assert!(b.exhausted);
     }
 
@@ -8992,11 +8992,10 @@ mod tests {
     #[test]
     fn interrupted_reply_sends_only_the_interrupted_frame() {
         let src = include_str!("voice.rs");
-        let start = src
-            .find("async fn finish_interrupted_reply(")
+        let (_, rest) = src
+            .split_once("async fn finish_interrupted_reply(")
             .expect("helper exists");
-        let body = &src[start..];
-        let body = &body[..body.find("\n}\n").expect("end of fn")];
+        let (body, _) = rest.split_once("\n}\n").expect("end of fn");
         assert!(body.contains("ServerMessage::Interrupted"));
         for forbidden in [
             "ReplyText",
