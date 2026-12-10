@@ -252,7 +252,10 @@ fn validate_navigation_section(
         return Err(format!("Home sections: overview (collapse focus), {}. A card must already be visible in the current layout.", HOME_CARD_TYPES.join(", ")));
     }
     if tool == "finance" && !FINANCE_SECTIONS.contains(&section) {
-        return Err(format!("Finance sections: {}.", FINANCE_SECTIONS.join(", ")));
+        return Err(format!(
+            "Finance sections: {}.",
+            FINANCE_SECTIONS.join(", ")
+        ));
     }
     if tool == "world" && !WORLD_SECTIONS.contains(&section) {
         return Err(format!(
@@ -457,11 +460,9 @@ impl AppConductorClient {
             }
         };
 
-        Ok(CallToolResult::success(vec![Content::text(navigation_result(
-            &target,
-            &args.reason,
-            delivery,
-        ))]))
+        Ok(CallToolResult::success(vec![Content::text(
+            navigation_result(&target, &args.reason, delivery),
+        )]))
     }
 
     async fn handle_action(
@@ -610,7 +611,9 @@ impl AppConductorClient {
                  what the user sees — describing navigation in text does nothing.\n\n\
                  After an accepted request, acknowledge it in one short sentence naming \
                  the requested destination. Do not say you viewed its contents or claim \
-                 it rendered; request acceptance and rendered-state confirmation are different.\n\n\
+                 it rendered; request acceptance and rendered-state confirmation are different. \
+                 If the user asked for a walkthrough or tour, explain the tab directly in \
+                 concise plain text — there is no separate tour-playback tool.\n\n\
                  Home is the Dashboard; History opens the records destination. \
                  Home section overview collapses focus; a bundled card type such as calendar, \
                  decisions, todos, today_focus or weather focuses that existing visible card. \
@@ -771,13 +774,18 @@ mod tests {
         for action in ["start", "stop", "save", "discard", "enable_microphone"] {
             assert!(!action_is_valid("record", action));
         }
-        let accepted = navigation_result("Finance / research", "Read-only QA.", NavigationDelivery::Accepted);
+        let accepted = navigation_result(
+            "Finance / research",
+            "Read-only QA.",
+            NavigationDelivery::Accepted,
+        );
         assert_eq!(
             accepted,
             "The app accepted the route request for Finance / research; rendering is not \
              confirmed. Read-only QA."
         );
-        let timed_out = navigation_result("Finance", "Read-only QA.", NavigationDelivery::Unconfirmed);
+        let timed_out =
+            navigation_result("Finance", "Read-only QA.", NavigationDelivery::Unconfirmed);
         assert!(timed_out.contains("did not acknowledge selecting the route"));
         let voice = navigation_result("Finance", "Read-only QA.", NavigationDelivery::VoiceQueued);
         assert!(voice.contains("queued until the voice response finishes"));

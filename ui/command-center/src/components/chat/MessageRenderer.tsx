@@ -1,13 +1,66 @@
+import { useState, type CSSProperties } from 'react';
+import { FiChevronDown, FiChevronRight } from 'react-icons/fi';
 import type { ChatMessage } from '../../lib/store';
 import { MarkdownContent } from './MarkdownContent';
 import { ImageMessage } from './ImageMessage';
 import { ReasoningBlock } from './ReasoningBlock';
 import { ToolResult, toolActivityId } from '../tool-results/ToolResult';
-import { font } from '../../styles/tokens';
+import { alpha, font, radius, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 
 interface MessageRendererProps {
   message: ChatMessage;
+}
+
+function CollapsibleToolTray({
+  messageId,
+  calls,
+}: {
+  messageId: string;
+  calls: { call: NonNullable<ChatMessage['tool_calls']>[number]; index: number }[];
+}) {
+  const { colors } = useTheme();
+  const [expanded, setExpanded] = useState(false);
+  const running = calls.some(c => c.call.result === undefined);
+  const label = running
+    ? `Working… (${calls.length} steps)`
+    : `Worked through ${calls.length} steps`;
+
+  return (
+    <div className="mt-2">
+      <button
+        type="button"
+        onClick={() => setExpanded(prev => !prev)}
+        aria-expanded={expanded}
+        className="inline-flex items-center gap-1.5 px-2 py-0.5 border text-left transition-colors"
+        style={{
+          fontFamily: font.body,
+          fontSize: textSize.caption,
+          color: colors.textMuted,
+          background: alpha(colors.surface, 0.55),
+          borderColor: alpha(colors.border, 0.7),
+          borderRadius: radius.md,
+        } as CSSProperties}
+      >
+        {expanded ? <FiChevronDown size={11} /> : <FiChevronRight size={11} />}
+        <span>{label}</span>
+      </button>
+      {expanded && (
+        <div
+          className="mt-1.5 space-y-1 pl-2 border-l"
+          style={{ borderColor: alpha(colors.border, 0.55) }}
+        >
+          {calls.map(({ call, index }) => (
+            <ToolResult
+              key={`${messageId}-tc-${index}`}
+              call={call}
+              activityId={toolActivityId(messageId, call, index)}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function MessageRenderer({ message }: MessageRendererProps) {
@@ -79,13 +132,39 @@ export function MessageRenderer({ message }: MessageRendererProps) {
         )
       )}
 
-      {message.tool_calls && message.tool_calls.length > 0 && (
-        <div className="mt-2 space-y-1">
-          {message.tool_calls.map((tc, i) => (
-            <ToolResult key={`${message.id}-tc-${i}`} call={tc} activityId={toolActivityId(message.id, tc, i)} />
-          ))}
-        </div>
-      )}
+      {message.tool_calls && message.tool_calls.length > 0 && (() => {
+        const indexed = message.tool_calls.map((call, index) => ({ call, index }));
+        const approvalCalls = indexed.filter(x => x.call.awaitingApproval === true);
+        const regularCalls = indexed.filter(x => x.call.awaitingApproval !== true);
+        return (
+          <>
+            {regularCalls.length >= 2 ? (
+              <CollapsibleToolTray messageId={message.id} calls={regularCalls} />
+            ) : (
+              regularCalls.length === 1 && (
+                <div className="mt-2 space-y-1">
+                  <ToolResult
+                    key={`${message.id}-tc-${regularCalls[0].index}`}
+                    call={regularCalls[0].call}
+                    activityId={toolActivityId(message.id, regularCalls[0].call, regularCalls[0].index)}
+                  />
+                </div>
+              )
+            )}
+            {approvalCalls.length > 0 && (
+              <div className="mt-2 space-y-1">
+                {approvalCalls.map(({ call, index }) => (
+                  <ToolResult
+                    key={`${message.id}-tc-${index}`}
+                    call={call}
+                    activityId={toolActivityId(message.id, call, index)}
+                  />
+                ))}
+              </div>
+            )}
+          </>
+        );
+      })()}
     </>
   );
 }
