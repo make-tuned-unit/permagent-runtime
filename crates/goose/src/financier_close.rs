@@ -576,8 +576,7 @@ impl SurvivorStats {
 }
 
 /// [`surviving_candidates`] plus the [`SurvivorStats`].
-pub async fn surviving_candidates_report(
-) -> Result<(Vec<CloseCandidate>, SurvivorStats), String> {
+pub async fn surviving_candidates_report() -> Result<(Vec<CloseCandidate>, SurvivorStats), String> {
     let mut stats = SurvivorStats::default();
     let raw = picker::top_picks().await?;
     if raw.is_empty() {
@@ -764,6 +763,41 @@ pub async fn judge_with_opus(
         candidates,
         &format!("{provider_name}/{model_name}"),
     ))
+}
+
+/// Run the Financier's close-of-day Opus judgement on demand against the
+/// scanner's latest completed results, persisting the result (replacing any
+/// earlier row for the same session day).
+pub async fn run_judgement_now(pool: &Pool<Sqlite>) -> Result<DailyPick, String> {
+    let s = picker::status().await;
+    if !s.reachable {
+        return Err(format!(
+            "the scanner is not running at {} — start it before running the judgement",
+            s.base_url
+        ));
+    }
+    if s.scan_in_progress {
+        return Err(
+            "a scan is currently in progress — wait for it to finish before running the judgement"
+                .into(),
+        );
+    }
+    let day = crate::trading_calendar::session_day(Utc::now());
+    let candidates = surviving_candidates().await?;
+    let pick = if candidates.is_empty() {
+        none_pick(
+            &day,
+            "The scanner finished and no name cleared the loop gate. No pick for tomorrow.",
+            0,
+        )
+    } else {
+        match judge_with_opus(&day, &candidates).await {
+            Ok(p) => p,
+            Err(e) => none_pick(&day, e, candidates.len()),
+        }
+    };
+    save(pool, &pick).await?;
+    Ok(pick)
 }
 
 fn opus_model() -> Result<(String, String), String> {

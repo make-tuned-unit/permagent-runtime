@@ -212,6 +212,35 @@ fn format_scan_started(msg: &str) -> String {
     )
 }
 
+fn format_judgement_result(pick: &crate::financier_close::DailyPick) -> String {
+    let header = match pick.ticker.as_deref() {
+        Some(ticker) => {
+            let company = pick
+                .company_name
+                .as_deref()
+                .map(|c| format!(" ({c})"))
+                .unwrap_or_default();
+            format!(
+                "Judgement saved for {} ({} surviving candidate(s), {}): {}{}",
+                pick.day,
+                pick.candidate_count,
+                pick.model.as_deref().unwrap_or("Opus"),
+                ticker,
+                company,
+            )
+        }
+        None => format!(
+            "Judgement saved for {} ({} surviving candidate(s)): no pick.",
+            pick.day, pick.candidate_count,
+        ),
+    };
+    format!(
+        "{header}\n\n{}\n\nSaved to the Finance tab. A pick is a hypothesis, not an order \
+         and not a position size.",
+        pick.why,
+    )
+}
+
 fn render_fundamentals(
     outcome: Result<crate::market_data::Fundamentals, crate::market_data::FundamentalsError>,
 ) -> std::result::Result<CallToolResult, String> {
@@ -481,6 +510,14 @@ impl FinanceClient {
         let msg = crate::picker::start_scan().await?;
         Ok(CallToolResult::success(vec![Content::text(
             format_scan_started(&msg),
+        )]))
+    }
+
+    async fn handle_judge(&self) -> std::result::Result<CallToolResult, String> {
+        let pool = self.pool().await?;
+        let pick = crate::financier_close::run_judgement_now(&pool).await?;
+        Ok(CallToolResult::success(vec![Content::text(
+            format_judgement_result(&pick),
         )]))
     }
 
@@ -1069,6 +1106,17 @@ impl FinanceClient {
                 schema::<NoParams>(),
             ),
             Tool::new(
+                "picker_judge".to_string(),
+                "Run the Financier's Opus judgement on demand against the scanner's latest \
+                 completed results: applies the loop-engineering and indicator gates, asks \
+                 Opus to choose at most one surviving pick for tomorrow (or an honest none), \
+                 and saves the result to the Finance tab (replacing any earlier row for today). \
+                 Requires the scanner to be running and idle. Never places an order or sizes \
+                 a position."
+                    .to_string(),
+                schema::<NoParams>(),
+            ),
+            Tool::new(
                 "record_trade".to_string(),
                 "Record a trade the USER says they made. Writes the Finance tab and, when \
                  the scanner is up, their scanner history. Only for trades already executed \
@@ -1102,8 +1150,8 @@ impl FinanceClient {
 /// Which optional integration (if any) a tool belongs to.
 fn tool_integration(name: &str) -> Option<&'static str> {
     match name {
-        "picker_status" | "picker_start" | "picker_scan" | "picker_top_picks" | "record_trade"
-        | "list_trades" => Some("scanner"),
+        "picker_status" | "picker_start" | "picker_scan" | "picker_top_picks" | "picker_judge"
+        | "record_trade" | "list_trades" => Some("scanner"),
         n if n.starts_with("polybot_") => Some("polybot"),
         _ => None,
     }
@@ -1190,6 +1238,7 @@ impl McpClientTrait for FinanceClient {
             "polybot_pause" => self.handle_polybot_pause().await,
             "polybot_scan" => self.handle_polybot_scan().await,
             "picker_top_picks" => self.handle_top_picks().await,
+            "picker_judge" => self.handle_judge().await,
             "record_trade" => self.handle_record_trade(arguments).await,
             "list_trades" => self.handle_trades().await,
             "holding_sell_signals" => self.handle_sell_signals().await,
@@ -1228,7 +1277,7 @@ pub const SELF_KNOWLEDGE_FEATURE: crate::agents::self_knowledge::FeatureDescript
              finance_rsi_threshold). For a dropped statement or 10-K, the Reader already \
              ingested it — recall the digest. For a public URL, read_webpage. If the user \
              runs their own stock scanner, picker_status / picker_start / picker_scan / \
-             picker_top_picks drive it and record_trade / list_trades keep that history. \
+             picker_top_picks / picker_judge drive it and record_trade / list_trades keep that history. \
              holding_sell_signals reports overbought sell signals on open lots (RSI, \
              stochastic, 20-day stretch, Bollinger, 52-week high) without feeding holdings \
              into the ranker; the Watcher delivers those as notifications. Each trading \
@@ -1435,5 +1484,33 @@ mod tests {
                 .is_some_and(|d| d.contains("Do NOT poll picker_status")),
             "picker_scan description must discourage polling loops"
         );
+    }
+
+    #[test]
+    fn picker_judge_is_registered_and_formats_picks_and_none() {
+        let tools = FinanceClient::get_tools();
+        assert!(
+            tools.iter().any(|t| t.name == "picker_judge"),
+            "picker_judge must be registered in FinanceClient::get_tools"
+        );
+        assert_eq!(tool_integration("picker_judge"), Some("scanner"));
+
+        let chosen = crate::financier_close::DailyPick {
+            day: "2026-12-09".into(),
+            as_of: "2026-12-10T04:10:00Z".into(),
+            ticker: Some("AAOI".into()),
+            company_name: Some("Applied Optoelectronics".into()),
+            why: "Cleared loop gate with fresh breakout.".into(),
+            model: Some("anthropic/claude-opus-4-8".into()),
+            candidate_count: 3,
+        };
+        let chosen_text = format_judgement_result(&chosen);
+        assert!(chosen_text.contains("AAOI (Applied Optoelectronics)"));
+        assert!(chosen_text.contains("3 surviving candidate(s)"));
+
+        let none = crate::financier_close::none_pick("2026-12-09", "Nothing cleared.", 0);
+        let none_text = format_judgement_result(&none);
+        assert!(none_text.contains("no pick"));
+        assert!(none_text.contains("Nothing cleared."));
     }
 }

@@ -15,11 +15,10 @@ pub mod chatrecall;
 pub mod checkpoint;
 #[cfg(feature = "code-mode")]
 pub mod code_execution;
+pub(crate) mod code_map;
 #[cfg(feature = "code-mode")]
 pub mod code_mode_worker;
-pub(crate) mod code_map;
 pub mod configure_app;
-pub mod guard_status;
 pub mod council;
 pub mod dashboard;
 pub mod desktop;
@@ -38,6 +37,7 @@ pub mod gate_classifier;
 pub mod goal_a2a;
 pub mod goal_context_mcp;
 pub mod goal_engine;
+pub mod guard_status;
 pub mod harness_watch;
 pub mod inbox_tools;
 pub mod issue_critic;
@@ -868,7 +868,7 @@ pub static PLATFORM_EXTENSIONS: Lazy<HashMap<&'static str, PlatformExtensionDef>
                 name: finance::EXTENSION_NAME,
                 display_name: "Finance",
                 description:
-                    "Market research and the Finance tab ledger. research_ticker reads live prices, day and 52-week ranges and volume for any symbol with no key. company_fundamentals retrieves financial statements from financialdatasets.ai with an optional key; everything else works without it. finance_board reads the Finance tab including tomorrow's pick (or an honest none) from the 15:30 ET close scan; finance_watchlist_add / finance_watchlist_remove, finance_note_add / finance_note_update / finance_note_delete, finance_position_add / finance_position_close / finance_position_delete, finance_transaction_recategorize, and finance_rsi_threshold write it. If the user runs their own stock scanner, picker_status/picker_start/picker_scan/picker_top_picks drive it and record_trade/list_trades keep their trade history. holding_sell_signals reports overbought sell signals on open lots; the Watcher delivers those. polybot_status/polybot_start/polybot_pause/polybot_scan operate the user's Polybot. Reports numbers; never sizes a position. Cannot place an order except by starting that bot",
+                    "Market research and the Finance tab ledger. research_ticker reads live prices, day and 52-week ranges and volume for any symbol with no key. company_fundamentals retrieves financial statements from financialdatasets.ai with an optional key; everything else works without it. finance_board reads the Finance tab including tomorrow's pick (or an honest none) from the 15:30 ET close scan; finance_watchlist_add / finance_watchlist_remove, finance_note_add / finance_note_update / finance_note_delete, finance_position_add / finance_position_close / finance_position_delete, finance_transaction_recategorize, and finance_rsi_threshold write it. If the user runs their own stock scanner, picker_status/picker_start/picker_scan/picker_top_picks/picker_judge drive it and record_trade/list_trades keep their trade history. holding_sell_signals reports overbought sell signals on open lots; the Watcher delivers those. polybot_status/polybot_start/polybot_pause/polybot_scan operate the user's Polybot. Reports numbers; never sizes a position. Cannot place an order except by starting that bot",
                 default_enabled: true,
                 unprefixed_tools: true,
                 hidden: false,
@@ -1161,9 +1161,7 @@ pub fn owner_enable_location(name: &str) -> &'static str {
 /// place the owner actually turns it on.
 pub fn owner_enabled_only_state(name: &str) -> &'static str {
     match crate::config::name_to_key(name).as_str() {
-        "desktop" => {
-            "off — only the user can turn it on, in ~/.permagent/config.yaml"
-        }
+        "desktop" => "off — only the user can turn it on, in ~/.permagent/config.yaml",
         "chrome" | "computercontroller" => {
             "off — only the user can turn it on, in ~/.permagent/config.yaml"
         }
@@ -1332,18 +1330,33 @@ mod required_secret_tests {
             // `chrome` and `computercontroller` are not platform extensions
             // (they may be absent or builtin); only registered ones are checked.
             if let Some(def) = PLATFORM_EXTENSIONS.get(name) {
-                assert!(!def.default_enabled, "{name}: owner-only means off until the user acts");
+                assert!(
+                    !def.default_enabled,
+                    "{name}: owner-only means off until the user acts"
+                );
             }
         }
-        for name in ["desktop", "Desktop", "chrome", "computercontroller", "Computer Controller"] {
+        for name in [
+            "desktop",
+            "Desktop",
+            "chrome",
+            "computercontroller",
+            "Computer Controller",
+        ] {
             assert!(is_owner_enabled_only(name), "{name}");
         }
         // Only media has a Settings → Tools switch; the others name the config step.
         assert!(owner_enable_location("media").contains("Settings → Tools"));
         for name in ["desktop", "chrome", "computercontroller"] {
             assert!(!owner_enable_location(name).contains("Settings"), "{name}");
-            assert!(!owner_enabled_only_state(name).contains("Settings"), "{name}");
-            assert!(owner_enabled_only_state(name).contains("config.yaml"), "{name}");
+            assert!(
+                !owner_enabled_only_state(name).contains("Settings"),
+                "{name}"
+            );
+            assert!(
+                owner_enabled_only_state(name).contains("config.yaml"),
+                "{name}"
+            );
         }
         assert!(owner_enable_location("desktop").contains("DESKTOP_CONTROL_ENABLED"));
     }
