@@ -165,6 +165,53 @@ struct RecordTradeParams {
     notes: Option<String>,
 }
 
+const SCAN_ALREADY_RUNNING_MSG: &str = "A scan is already running in the background and takes \
+    several minutes to finish. Do NOT poll picker_status in a loop — tell the user the scan is \
+    underway and end your turn.";
+
+fn format_picker_status(s: &crate::picker::PickerStatus) -> String {
+    if !s.reachable {
+        format!(
+            "The scanner is NOT reachable at {}{}.\nStart it with picker_start before \
+             asking for picks — do not report older picks as current.",
+            s.base_url,
+            s.detail
+                .as_deref()
+                .map(|d| format!(" ({d})"))
+                .unwrap_or_default()
+        )
+    } else if s.scan_in_progress {
+        format!(
+            "Scanner is up at {}.\nScan in progress: true\nResults from: {}\nRanked results: {}\n\n\
+             A scan is currently running in the background and takes several minutes to finish. \
+             Do NOT poll picker_status again in this turn — tell the user the scan is still \
+             running and end your reply.",
+            s.base_url,
+            s.scan_date.as_deref().unwrap_or("no scan yet"),
+            s.results
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "unknown".into()),
+        )
+    } else {
+        format!(
+            "Scanner is up at {}.\nScan in progress: false\nResults from: {}\nRanked results: {}",
+            s.base_url,
+            s.scan_date.as_deref().unwrap_or("no scan yet"),
+            s.results
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "unknown".into()),
+        )
+    }
+}
+
+fn format_scan_started(msg: &str) -> String {
+    format!(
+        "{msg}\nA full scan runs in the background for several minutes; picks are not final \
+         until it finishes. Do NOT poll picker_status in a loop — tell the user the scan has \
+         started and end your turn."
+    )
+}
+
 fn render_fundamentals(
     outcome: Result<crate::market_data::Fundamentals, crate::market_data::FundamentalsError>,
 ) -> std::result::Result<CallToolResult, String> {
@@ -343,28 +390,9 @@ impl FinanceClient {
 
     async fn handle_status(&self) -> std::result::Result<CallToolResult, String> {
         let s = crate::picker::status().await;
-        let text = if !s.reachable {
-            format!(
-                "The scanner is NOT reachable at {}{}.\nStart it with picker_start before \
-                 asking for picks — do not report older picks as current.",
-                s.base_url,
-                s.detail
-                    .as_deref()
-                    .map(|d| format!(" ({d})"))
-                    .unwrap_or_default()
-            )
-        } else {
-            format!(
-                "Scanner is up at {}.\nScan in progress: {}\nResults from: {}\nRanked results: {}",
-                s.base_url,
-                s.scan_in_progress,
-                s.scan_date.as_deref().unwrap_or("no scan yet"),
-                s.results
-                    .map(|n| n.to_string())
-                    .unwrap_or_else(|| "unknown".into()),
-            )
-        };
-        Ok(CallToolResult::success(vec![Content::text(text)]))
+        Ok(CallToolResult::success(vec![Content::text(
+            format_picker_status(&s),
+        )]))
     }
 
     async fn handle_fundamentals(
@@ -447,14 +475,13 @@ impl FinanceClient {
         }
         if s.scan_in_progress {
             return Ok(CallToolResult::success(vec![Content::text(
-                "A scan is already running. Poll picker_status rather than starting another.",
+                SCAN_ALREADY_RUNNING_MSG,
             )]));
         }
         let msg = crate::picker::start_scan().await?;
-        Ok(CallToolResult::success(vec![Content::text(format!(
-            "{msg}\nA full scan takes many minutes. Poll picker_status for progress; \
-             picks are not final until it reports no scan in progress."
-        ))]))
+        Ok(CallToolResult::success(vec![Content::text(
+            format_scan_started(&msg),
+        )]))
     }
 
     async fn handle_top_picks(&self) -> std::result::Result<CallToolResult, String> {
@@ -992,8 +1019,9 @@ impl FinanceClient {
             Tool::new(
                 "picker_scan".to_string(),
                 "Ask the scanner to run a fresh scan over the stock universe. Returns as \
-                 soon as the scan is accepted — a full scan takes many minutes, so poll \
-                 picker_status rather than waiting. Refuses if a scan is already running."
+                 soon as the scan is accepted — a full scan runs in the background for \
+                 several minutes. Do NOT poll picker_status in a loop; tell the user the \
+                 scan is running and end your turn. Refuses if a scan is already running."
                     .to_string(),
                 schema::<NoParams>(),
             ),
@@ -1356,6 +1384,56 @@ mod tests {
         assert!(
             failure.is_err(),
             "a configured call failure must be an error"
+        );
+    }
+
+    #[test]
+    fn picker_scan_and_running_status_forbid_polling_loops() {
+        let running = crate::picker::PickerStatus {
+            reachable: true,
+            base_url: "http://127.0.0.1:8080".into(),
+            scan_in_progress: true,
+            scan_date: Some("2026-12-09".into()),
+            results: Some(12),
+            detail: None,
+        };
+        let status_text = format_picker_status(&running);
+        assert!(
+            status_text.contains("Do NOT poll picker_status"),
+            "{status_text}"
+        );
+
+        let started_text = format_scan_started("Scan started.");
+        assert!(
+            started_text.contains("Do NOT poll picker_status"),
+            "{started_text}"
+        );
+        assert!(
+            SCAN_ALREADY_RUNNING_MSG.contains("Do NOT poll picker_status"),
+            "{SCAN_ALREADY_RUNNING_MSG}"
+        );
+
+        let idle = crate::picker::PickerStatus {
+            scan_in_progress: false,
+            ..running
+        };
+        let idle_text = format_picker_status(&idle);
+        assert!(
+            !idle_text.contains("Do NOT poll"),
+            "idle status should not carry in-progress warning: {idle_text}"
+        );
+
+        let tools = FinanceClient::get_tools();
+        let scan_tool = tools
+            .iter()
+            .find(|t| t.name == "picker_scan")
+            .expect("picker_scan tool exists");
+        assert!(
+            scan_tool
+                .description
+                .as_deref()
+                .is_some_and(|d| d.contains("Do NOT poll picker_status")),
+            "picker_scan description must discourage polling loops"
         );
     }
 }
