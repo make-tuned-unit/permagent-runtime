@@ -100,4 +100,43 @@ describe('AssistantWorkGroup', () => {
     expect(html).toContain('aria-expanded="false"');
     expect(html).not.toContain('Checking…');
   });
+
+  it('collapses a live streaming tool turn into Working… and streams only the final answer below', () => {
+    const runningMsgs = [
+      mkMsg({ id: 'u1', role: 'user', content: 'review picks' }),
+      mkMsg({
+        id: 'stream-1',
+        role: 'assistant',
+        content: '',
+        tool_calls: [{ id: 't1', name: 'picker_status', arguments: {} }],
+      }),
+    ];
+    const runningItems = groupChatItems(runningMsgs, turnSlotKeys(runningMsgs), true);
+    expect(runningItems.map(i => i.kind)).toEqual(['message', 'work_group']);
+    if (runningItems[1].kind === 'work_group') {
+      expect(runningItems[1].active).toBe(true);
+    }
+
+    const answeringMsgs = [
+      mkMsg({ id: 'u1', role: 'user', content: 'review picks' }),
+      mkMsg({
+        id: 'stream-1',
+        role: 'assistant',
+        content: 'No pick for tomorrow.',
+        tool_calls: [
+          { id: 't1', name: 'picker_status', arguments: {}, result: 'ok' },
+          { id: 't2', name: 'picker_judge', arguments: {}, result: 'ok' },
+        ],
+      }),
+    ];
+    const answeringItems = groupChatItems(answeringMsgs, turnSlotKeys(answeringMsgs), true);
+    expect(answeringItems.map(i => i.kind)).toEqual(['message', 'work_group', 'message']);
+    if (answeringItems[1].kind === 'work_group') {
+      expect(answeringItems[1].active).toBe(false);
+    }
+    if (answeringItems[2].kind === 'message') {
+      expect(answeringItems[2].message.content).toBe('No pick for tomorrow.');
+      expect(answeringItems[2].message.tool_calls).toBeUndefined();
+    }
+  });
 });

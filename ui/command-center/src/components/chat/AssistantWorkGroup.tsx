@@ -50,9 +50,31 @@ export function groupChatItems(
     const runLen = end - i;
     const isTailRun = end === messages.length;
 
-    // A single standalone assistant message renders directly as a normal bubble.
+    // A single standalone assistant message renders directly as a normal bubble,
+    // EXCEPT while actively streaming with tool calls: keep tool activity tucked
+    // in the collapsed Working… pill and stream only the post-tool answer below
+    // so Finish never yanks away an intermediate narration bubble.
     if (runLen === 1) {
-      out.push({ kind: 'message', message: msg, slotKey: slotKeys[i] });
+      if (isTailRun && isStreaming && isCollapsibleWorkStep(msg)) {
+        const anyToolRunning = (msg.tool_calls ?? []).some(tc => tc.result === undefined);
+        const hasAnswerText = (msg.content ?? '').trim().length > 0;
+        out.push({
+          kind: 'work_group',
+          id: `work-${msg.id}`,
+          messages: [{ ...msg, content: '' }],
+          slotKey: slotKeys[i],
+          active: anyToolRunning || !hasAnswerText,
+        });
+        if (!anyToolRunning && hasAnswerText) {
+          out.push({
+            kind: 'message',
+            message: { ...msg, tool_calls: undefined },
+            slotKey: `${slotKeys[i]}-answer`,
+          });
+        }
+      } else {
+        out.push({ kind: 'message', message: msg, slotKey: slotKeys[i] });
+      }
       i = end;
       continue;
     }
