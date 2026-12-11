@@ -1,10 +1,12 @@
 import { measureForumStartup } from './forumStartup';
 import { MeshBVH, acceleratedRaycast } from 'three-mesh-bvh';
-import { Mesh, Object3D, Scene, Raycaster, Vector3, Matrix3 } from 'three';
+import { Box3, Mesh, Object3D, Scene, Raycaster, Vector3, Matrix3, type Intersection } from 'three';
 
 let colliders: Mesh[] = [];
 let actorColliders: Mesh[] = [];
 let combinedColliders: Mesh[] = [];
+// Only static world-space clones have fixed bounds. Actor and room meshes can move.
+const staticBounds = new WeakMap<Mesh, Box3>();
 const refreshColliders=()=>{combinedColliders=[...colliders,...actorColliders];};
 /** Dynamic avatar bodies are owned by their renderer and updated at its frame boundary. */
 export function registerForumActorCollisions(meshes:Mesh[]){actorColliders=meshes;refreshColliders();return()=>{if(actorColliders===meshes){actorColliders=[];refreshColliders();}};}
@@ -41,6 +43,7 @@ export function* prepareForumCollision(scene:Object3D):Generator<void,()=>void>{
       geometry.boundsTree=measureForumStartup('collision BVH',()=>new MeshBVH(geometry));
       collider.name=o.name;collider.raycast=acceleratedRaycast;
       collider.applyMatrix4(o.matrixWorld);collider.updateMatrixWorld(true);
+      staticBounds.set(collider, new Box3().setFromObject(collider));
       yield;
     }
     colliders=owned;refreshColliders();completed=true;
@@ -66,9 +69,22 @@ const maxStep = .4;
 export function attemptWalk(feet: Vector3, dx: number, dz: number, surfaces: Mesh[] = combinedColliders): boolean {
   const length = Math.hypot(dx,dz);
   if (!surfaces.length || length < 1e-8) return false;
+  // Cover the segment, the side probes and their forward reach. Reuse this
+  // candidate list for the ground ray and all 18 horizontal body probes.
+  const margin = 2 * radius;
+  const minX = feet.x + Math.min(0, dx) - margin;
+  const maxX = feet.x + Math.max(0, dx) + margin;
+  const minZ = feet.z + Math.min(0, dz) - margin;
+  const maxZ = feet.z + Math.max(0, dz) + margin;
+  const nearby = surfaces.filter(surface => {
+    const bounds = staticBounds.get(surface);
+    return !bounds || (bounds.min.x <= maxX && bounds.max.x >= minX
+      && bounds.min.z <= maxZ && bounds.max.z >= minZ);
+  });
+  const hits: Intersection[] = [];
   origin.set(feet.x+dx,feet.y+maxStep+.015,feet.z+dz);
   ray.set(origin,down);ray.far=maxStep+.515;
-  const ground = ray.intersectObjects(surfaces,false).find(hit=>{
+  const ground = ray.intersectObjects(nearby,false,hits).find(hit=>{
     if (!hit.face) return false;
     normal.copy(hit.face.normal).applyMatrix3(normalMatrix.getNormalMatrix(hit.object.matrixWorld)).normalize();
     return normal.y > .65;
@@ -85,7 +101,8 @@ export function attemptWalk(feet: Vector3, dx: number, dz: number, surfaces: Mes
     for (const height of [maxStep+.03,.65,.9,1.15,1.4,1.65]) {
       origin.set(feet.x-direction.z*offset,Math.max(feet.y,ground.point.y)+height,feet.z+direction.x*offset);
       ray.set(origin,direction); ray.far = length+radius;
-      if (ray.intersectObjects(surfaces,false).length) return false;
+      hits.length = 0;
+      if (ray.intersectObjects(nearby,false,hits).length) return false;
     }
   }
   feet.set(feet.x+dx,ground.point.y,feet.z+dz);

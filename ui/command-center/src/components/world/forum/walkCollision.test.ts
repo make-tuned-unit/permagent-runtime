@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { BoxGeometry, Group, Mesh, MeshStandardMaterial, Scene, Vector3 } from 'three';
-import { attemptWalk, getAgoraColliders, registerAgoraCollision, registerForumCollision } from './walkCollision';
+import { attemptWalk, getAgoraColliders, getForumStaticColliders, registerAgoraCollision, registerForumActorCollisions, registerForumCollision } from './walkCollision';
 function box(x:number,y:number,z:number,w:number,h:number,d:number,name='Stone') {
   const material=new MeshStandardMaterial();material.name=name;
   const mesh=new Mesh(new BoxGeometry(w,h,d),material);mesh.position.set(x,y,z);mesh.updateMatrixWorld(true);return mesh;
@@ -27,6 +27,36 @@ describe('grounded forum exploration',()=>{
     const water=box(0,-.05,0,4,.1,4,'Water');
     expect(attemptWalk(new Vector3(),.2,0,[water])).toBe(false);
   });
+});
+
+it('prunes distant static meshes while keeping side probes and moving actors in range', () => {
+  const garden = new Group();
+  garden.position.x = 20;
+  const floor = box(0, -.1, 0, 8, .2, 8);
+  const post = box(.36, 1, .28, .04, 2, .04);
+  const distant = box(40, 1, 40, 1, 2, 1);
+  distant.name = 'distant';
+  garden.add(floor, post, distant);
+  const releaseGarden = registerForumCollision(garden);
+  const actor = box(40, 1, 0, .1, 2, .5);
+  const releaseActor = registerForumActorCollisions([actor]);
+  try {
+    const distantClone = getForumStaticColliders().find(mesh => mesh.name === 'distant')!;
+    const farRaycast = vi.spyOn(distantClone, 'raycast');
+    expect(attemptWalk(new Vector3(20, 0, 0), .1, 0)).toBe(false);
+    expect(attemptWalk(new Vector3(20, 0, -1), .1, 0)).toBe(true);
+    actor.position.set(20.3, 1, -1);
+    actor.updateMatrixWorld(true);
+    expect(attemptWalk(new Vector3(20, 0, -1), .1, 0)).toBe(false);
+    expect(farRaycast).not.toHaveBeenCalled();
+  } finally {
+    releaseActor();
+    releaseGarden();
+    for (const mesh of [floor, post, distant, actor]) {
+      mesh.geometry.dispose();
+      mesh.material.dispose();
+    }
+  }
 });
 
 it('walks the Agora floor in world coordinates and retains the hidden garden for return', () => {
