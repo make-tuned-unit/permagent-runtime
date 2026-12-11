@@ -1,6 +1,6 @@
 use crate::error::ConfigError;
 use serde::Deserialize;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 
 #[derive(Debug, Default, Deserialize)]
 pub struct Settings {
@@ -16,10 +16,14 @@ pub struct Settings {
 }
 
 impl Settings {
-    pub fn socket_addr(&self) -> SocketAddr {
+    pub fn socket_addr(&self) -> Result<SocketAddr, ConfigError> {
+        if let Ok(ip) = self.host.parse::<IpAddr>() {
+            return Ok(SocketAddr::new(ip, self.port));
+        }
+        // Retain bracketed IPv6 literals accepted by previous configurations.
         format!("{}:{}", self.host, self.port)
             .parse()
-            .expect("Failed to parse socket address")
+            .map_err(|_| ConfigError::Other(format!("invalid daemon bind address: {}", self.host)))
     }
 
     pub fn new() -> Result<Self, ConfigError> {
@@ -133,7 +137,26 @@ mod tests {
             tls_key_path: None,
             voice_gateway: Default::default(),
         };
-        let addr = server_settings.socket_addr();
+        let addr = server_settings.socket_addr().unwrap();
         assert_eq!(addr.to_string(), "127.0.0.1:3001");
+        for host in ["::1", "[::1]"] {
+            assert_eq!(
+                Settings {
+                    host: host.into(),
+                    port: 3001,
+                    ..Settings::default()
+                }
+                .socket_addr()
+                .unwrap()
+                .to_string(),
+                "[::1]:3001"
+            );
+        }
+        assert!(Settings {
+            host: "invalid".into(),
+            ..Settings::default()
+        }
+        .socket_addr()
+        .is_err());
     }
 }

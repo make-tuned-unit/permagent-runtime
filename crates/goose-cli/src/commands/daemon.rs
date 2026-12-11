@@ -3,7 +3,7 @@ use serde_json;
 use std::path::PathBuf;
 use std::process::Command;
 
-const PLIST_LABEL: &str = "ai.permagent.daemon";
+pub(super) const PLIST_LABEL: &str = "ai.permagent.daemon";
 const DEFAULT_PORT: u16 = 3001;
 
 fn plist_path() -> PathBuf {
@@ -262,7 +262,7 @@ pub fn handle_status() -> Result<()> {
     // The desktop app can own the daemon without a launch agent. Check the
     // listener before deciding whether starting another daemon is appropriate.
     let listening = Command::new("lsof")
-        .args(["-nP", "-i", &format!(":{port}"), "-sTCP:LISTEN"])
+        .args(["-nP", &format!("-iTCP:{port}"), "-sTCP:LISTEN"])
         .output()
         .ok()
         .and_then(|o| listener_probe_result(o.status.code(), !o.stderr.is_empty()));
@@ -273,39 +273,34 @@ pub fn handle_status() -> Result<()> {
         .output()
         .context("failed to run launchctl list")?;
 
+    anyhow::ensure!(
+        output.status.success(),
+        "launchctl list failed ({}): {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let mut found = false;
-
-    for line in stdout.lines() {
-        if line.contains(PLIST_LABEL) {
-            found = true;
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            let pid = parts.first().unwrap_or(&"-");
-            let exit_code = parts.get(1).unwrap_or(&"-");
-
-            if *pid != "-" {
-                println!("Status:    running");
-                println!("PID:       {pid}");
-                println!("Port:      {port}");
-                // Try to get uptime from ps
-                if let Ok(ps_out) = Command::new("ps")
-                    .args(["-o", "etime=", "-p", pid])
-                    .output()
-                {
-                    let etime = String::from_utf8_lossy(&ps_out.stdout).trim().to_string();
-                    if !etime.is_empty() {
-                        println!("Uptime:    {etime}");
-                    }
+    if let Some((pid, exit_code)) = daemon_job(&stdout) {
+        if pid == "-" {
+            println!("Status:    not running (exit code: {exit_code})");
+            println!("Port:      {port} (configured)");
+        } else {
+            println!("Status:    running");
+            println!("PID:       {pid}");
+            println!("Port:      {port}");
+            if let Ok(ps_out) = Command::new("ps")
+                .args(["-o", "etime=", "-p", pid])
+                .output()
+            {
+                let stdout = String::from_utf8_lossy(&ps_out.stdout);
+                let etime = stdout.trim();
+                if !etime.is_empty() {
+                    println!("Uptime:    {etime}");
                 }
-            } else {
-                println!("Status:    not running (exit code: {exit_code})");
-                println!("Port:      {port} (configured)");
             }
-            break;
         }
-    }
-
-    if !found {
+    } else {
         println!("Launch agent: not loaded");
         println!("Port:      {port} (configured)");
         println!("{}", unloaded_status_guidance(listening));
@@ -321,6 +316,15 @@ pub fn handle_status() -> Result<()> {
     );
 
     Ok(())
+}
+
+fn daemon_job(listing: &str) -> Option<(&str, &str)> {
+    listing.lines().find_map(|line| {
+        let mut columns = line.split_whitespace();
+        let pid = columns.next()?;
+        let exit_code = columns.next()?;
+        (columns.next()? == PLIST_LABEL).then_some((pid, exit_code))
+    })
 }
 
 fn listener_probe_result(exit_code: Option<i32>, has_diagnostics: bool) -> Option<bool> {
@@ -396,7 +400,17 @@ pub fn handle_open() -> Result<()> {
 
 #[cfg(test)]
 mod status_tests {
-    use super::{listener_probe_result, unloaded_status_guidance};
+    use super::{daemon_job, listener_probe_result, unloaded_status_guidance};
+
+    #[test]
+    fn watchdog_is_a_different_launch_agent() {
+        let watchdog = "38\t0\tai.permagent.daemon-watchdog\n";
+        assert_eq!(daemon_job(watchdog), None);
+        assert_eq!(
+            daemon_job(&format!("{watchdog}-\t78\tai.permagent.daemon\n")),
+            Some(("-", "78"))
+        );
+    }
 
     #[test]
     fn failed_listener_probe_is_not_an_absent_listener() {

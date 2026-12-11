@@ -1,5 +1,5 @@
 use super::types::{CheckResult, CheckStatus};
-use crate::commands::daemon::{load_daemon_token, read_daemon_port};
+use crate::commands::daemon::{load_daemon_token, read_daemon_port, PLIST_LABEL};
 use permagent::config::paths::Paths;
 use permagent::session::spectral_schema::SPECTRAL_SCHEMA_VERSION;
 use std::path::PathBuf;
@@ -184,29 +184,17 @@ fn check_launchd_plist() -> CheckResult {
         .unwrap_or(false);
 
     if !loaded {
-        // Fallback: launchctl list
         let list_loaded = std::process::Command::new("launchctl")
-            .arg("list")
+            .args(["list", PLIST_LABEL])
             .output()
-            .ok()
-            .map(|o| {
-                String::from_utf8_lossy(&o.stdout)
-                    .lines()
-                    .any(|l| l.contains("ai.permagent.daemon"))
-            })
-            .unwrap_or(false);
+            .is_ok_and(|o| o.status.success());
 
         if !list_loaded {
             return CheckResult {
                 name: "launchd-plist".into(),
                 status: CheckStatus::Fail,
                 detail: "plist exists but is not loaded".into(),
-                remediation: Some(
-                    "launchctl unload ~/Library/LaunchAgents/ai.permagent.daemon.plist; \
-                     pkill -f permagentd; sleep 1; \
-                     launchctl load -w ~/Library/LaunchAgents/ai.permagent.daemon.plist"
-                        .into(),
-                ),
+                remediation: Some("Run `permagent status` to check which process owns the port before starting the daemon.".into()),
             };
         }
     }
