@@ -98,10 +98,10 @@ it('opens the Agora from the panel affordance and closes it again', () => {
 });
 
 describe('connected Agora navigation updates only local place and preserves the room', () => {
-  let setLocation: ReturnType<typeof vi.fn>;
+  const setLocation = vi.fn<MeshRoomController['setLocation']>();
   let snapshot: MeshRoomSnapshot;
   beforeEach(async () => {
-    setLocation = vi.fn();
+    setLocation.mockReset();
     snapshot = {
       phase: 'connected', peerPresent: true, roomId: 'room', location: 'agora', peerLocation: 'agora',
       signal: '', message: 'Friend is present in this Agora.', trust: 'guest', peerAgent: null, peerScopes: [], icePath: 'unknown',

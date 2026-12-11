@@ -28,7 +28,10 @@ import React from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react-dom/test-utils';
 
-const { apiFetch } = vi.hoisted(() => ({ apiFetch: vi.fn() }));
+import { MIN_PENDING_MS } from '../common/Button';
+import { parseRequestBody } from '../../test/parseRequestBody';
+
+const { apiFetch } = vi.hoisted(() => ({ apiFetch: vi.fn<typeof import('../../lib/api').apiFetch>() }));
 
 vi.mock('../../lib/api', () => ({
   apiFetch,
@@ -139,7 +142,7 @@ function button(text: string): HTMLButtonElement {
 
 function getCalls(): string[] {
   return apiFetch.mock.calls
-    .map(([url]: [string]) => url)
+    .map(([url]) => url)
     .filter((u: string) => u.endsWith('/growth-actions'));
 }
 
@@ -264,10 +267,10 @@ describe('what the check found', () => {
     await render(<GrowActions project={project} colors={colors} />);
     await act(async () => { button('Re-check').click(); });
 
-    const call = apiFetch.mock.calls.find(([url]: [string]) => url.includes('/verify'));
+    const call = apiFetch.mock.calls.find(([url]) => url.includes('/verify'));
     // The row's own pre-registration, never an empty string — the selects are
     // not rendered on a predicted action, so their state is blank.
-    expect(JSON.parse(call![1].body)).toEqual({ targetMetric: 'sessions', targetDir: 'up' });
+    expect(parseRequestBody(call?.[1])).toEqual({ targetMetric: 'sessions', targetDir: 'up' });
 
     // The action is verified on the user's word and stays that way, but four
     // failed checks must not be dressed up as corroboration.
@@ -295,17 +298,25 @@ describe('what the check found', () => {
       },
     );
     await render(<GrowActions project={project} colors={colors} />);
-    await act(async () => { button('I did this').click(); });
+    vi.useFakeTimers();
+    try {
+      await act(async () => { button('I did this').click(); });
+      // The failed check offers another action after the button's pending floor.
+      await act(async () => { await vi.advanceTimersByTimeAsync(MIN_PENDING_MS); });
+    } finally {
+      vi.useRealTimers();
+    }
 
     expect(container.textContent).toContain('Nothing could confirm the change landed');
     expect(container.textContent).toContain('no root path');
 
+    expect(button('It did land').disabled).toBe(false);
     await act(async () => { button('It did land').click(); });
-    const call = apiFetch.mock.calls.filter(([url]: [string]) => url.includes('/verify')).pop();
+    const call = apiFetch.mock.calls.filter(([url]) => url.includes('/verify')).pop();
     // Taken from the identity, not from the empty select state. Posting
     // `targetMetric: ''` here would take a 400 from `parse_target` and read on
     // screen as a broken check.
-    expect(JSON.parse(call![1].body)).toEqual({
+    expect(parseRequestBody(call?.[1])).toEqual({
       targetMetric: 'sessions', targetDir: 'up', selfAttested: true,
     });
   });
@@ -407,10 +418,10 @@ describe('advice the user does not want', () => {
 
     await act(async () => { button('Not interested').click(); });
 
-    const post = apiFetch.mock.calls.find(([u]: [string]) => u.includes('/status'));
+    const post = apiFetch.mock.calls.find(([u]) => u.includes('/status'));
     expect(post, 'dismissal must go through the one lifecycle route').toBeTruthy();
-    expect(post[0]).toContain('/growth-actions/act-1/status');
-    expect(JSON.parse(post[1].body)).toEqual({ status: 'dismissed' });
+    expect(post?.[0]).toContain('/growth-actions/act-1/status');
+    expect(parseRequestBody(post?.[1])).toEqual({ status: 'dismissed' });
     // The board is re-read: dismissal moves a card between two lists, so the
     // card cannot patch itself.
     expect(getCalls().length).toBeGreaterThan(1);
@@ -432,9 +443,9 @@ describe('advice the user does not want', () => {
 
     await act(async () => { button('Not interested').click(); });
 
-    const post = apiFetch.mock.calls.find(([u]: [string]) => u.includes('/status'));
-    expect(post[0]).toContain('/growth-actions/act-1/status');
-    expect(JSON.parse(post[1].body)).toEqual({ status: 'dismissed' });
+    const post = apiFetch.mock.calls.find(([u]) => u.includes('/status'));
+    expect(post?.[0]).toContain('/growth-actions/act-1/status');
+    expect(parseRequestBody(post?.[1])).toEqual({ status: 'dismissed' });
   });
 
   // The other half: a card whose prose the cache no longer holds. Four actions
@@ -454,9 +465,9 @@ describe('advice the user does not want', () => {
 
     await act(async () => { button('Not interested').click(); });
 
-    const post = apiFetch.mock.calls.find(([u]: [string]) => u.includes('/status'));
+    const post = apiFetch.mock.calls.find(([u]) => u.includes('/status'));
     expect(post, 'a rendered row must always be dismissible').toBeTruthy();
-    expect(JSON.parse(post[1].body)).toEqual({ status: 'dismissed' });
+    expect(parseRequestBody(post?.[1])).toEqual({ status: 'dismissed' });
   });
 
   it('lists dismissed advice in its own section, not the archive', async () => {
@@ -943,7 +954,7 @@ describe('a review that outlives the tab', () => {
     const b = button('Reviewing your analytics…');
     await act(async () => { b.click(); b.click(); });
 
-    const posts = apiFetch.mock.calls.filter(([u]: [string]) => u.includes('/generate'));
+    const posts = apiFetch.mock.calls.filter(([u]) => u.includes('/generate'));
     expect(posts).toHaveLength(0);
   });
 
@@ -1065,15 +1076,15 @@ describe('a reassessment with fresh data', () => {
     expect(confirm?.textContent).toContain('replaces 3 untouched suggestions');
     expect(confirm?.textContent).toContain('Previous reviews');
     expect(confirm?.textContent).toContain('Work you started and anything being measured is kept');
-    expect(apiFetch.mock.calls.some(([u]: [string]) => u.includes('/generate'))).toBe(false);
+    expect(apiFetch.mock.calls.some(([u]) => u.includes('/generate'))).toBe(false);
 
     await act(async () => { button('Cancel').click(); });
     expect(container.querySelector('[data-testid="reassess-confirm"]')).toBeNull();
-    expect(apiFetch.mock.calls.some(([u]: [string]) => u.includes('/generate'))).toBe(false);
+    expect(apiFetch.mock.calls.some(([u]) => u.includes('/generate'))).toBe(false);
 
     await act(async () => { button('Reassess with fresh data').click(); });
     await act(async () => { button('Replace and reassess').click(); });
-    const posts = apiFetch.mock.calls.filter(([u]: [string]) => u.includes('/generate'));
+    const posts = apiFetch.mock.calls.filter(([u]) => u.includes('/generate'));
     expect(posts).toHaveLength(1);
     expect(posts[0][1]).toMatchObject({ method: 'POST' });
   });
@@ -1084,7 +1095,7 @@ describe('a reassessment with fresh data', () => {
 
     await act(async () => { button('Reassess with fresh data').click(); });
     expect(container.querySelector('[data-testid="reassess-confirm"]')).toBeNull();
-    expect(apiFetch.mock.calls.some(([u]: [string]) => u.includes('/generate'))).toBe(true);
+    expect(apiFetch.mock.calls.some(([u]) => u.includes('/generate'))).toBe(true);
   });
 
   it('says a failed reassessment kept the board, and when the pull failed', async () => {
@@ -1140,9 +1151,9 @@ describe('a reassessment with fresh data', () => {
     await render(<GrowActions project={project} colors={colors} />);
 
     await act(async () => { button('Start').click(); });
-    const post = apiFetch.mock.calls.find(([u]: [string]) => u.includes('/status'));
+    const post = apiFetch.mock.calls.find(([u]) => u.includes('/status'));
     expect(post?.[0]).toContain('/growth-actions/act-1/status');
-    expect(JSON.parse(post[1].body)).toEqual({ status: 'in_progress' });
+    expect(parseRequestBody(post?.[1])).toEqual({ status: 'in_progress' });
   });
 
   it('marks a suggestion started when it is sent to an agent, but not when copied', async () => {
@@ -1151,12 +1162,12 @@ describe('a reassessment with fresh data', () => {
     await render(<GrowActions project={withRoot} colors={colors} />);
 
     await act(async () => { button('Copy').click(); });
-    expect(apiFetch.mock.calls.some(([u]: [string]) => u.includes('/status'))).toBe(false);
+    expect(apiFetch.mock.calls.some(([u]) => u.includes('/status'))).toBe(false);
 
     await act(async () => { button('Send').click(); });
-    const post = apiFetch.mock.calls.find(([u]: [string]) => u.includes('/status'));
+    const post = apiFetch.mock.calls.find(([u]) => u.includes('/status'));
     expect(post, 'Send is the owner starting the action').toBeTruthy();
-    expect(JSON.parse(post[1].body)).toEqual({ status: 'in_progress' });
+    expect(parseRequestBody(post?.[1])).toEqual({ status: 'in_progress' });
   });
 
   it('shows when a started action was started, and offers no second Start', async () => {
@@ -1171,7 +1182,7 @@ describe('a reassessment with fresh data', () => {
     expect(maybeButton('Start')).toBeUndefined();
     // Re-sending work already in progress does not move it anywhere.
     await act(async () => { button('Send').click(); });
-    expect(apiFetch.mock.calls.some(([u]: [string]) => u.includes('/status'))).toBe(false);
+    expect(apiFetch.mock.calls.some(([u]) => u.includes('/status'))).toBe(false);
   });
 });
 

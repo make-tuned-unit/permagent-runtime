@@ -17,7 +17,7 @@ const ensureSession = vi.fn();
 const connectSession = vi.fn();
 const sendMessage = vi.fn();
 const stopStreaming = vi.fn();
-const openChatDock = vi.fn<[], void>();
+const openChatDock = vi.fn<() => void>();
 
 beforeEach(() => {
   previous = useCommandCenter.getState();

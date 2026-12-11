@@ -12,7 +12,9 @@ import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react-dom/test-utils';
 
-const { apiFetch } = vi.hoisted(() => ({ apiFetch: vi.fn() }));
+import { parseRequestBody } from '../../test/parseRequestBody';
+
+const { apiFetch } = vi.hoisted(() => ({ apiFetch: vi.fn<typeof import('../../lib/api').apiFetch>() }));
 
 vi.mock('../../lib/api', () => ({
   apiFetch,
@@ -147,8 +149,8 @@ function prompt(): string {
 
 function statusPosts(): unknown[] {
   return apiFetch.mock.calls
-    .filter(([u]: [string]) => u.includes('/status'))
-    .map(([, init]: [string, { body: string }]) => JSON.parse(init.body));
+    .filter(([u]) => u.includes('/status'))
+    .map(([, init]) => parseRequestBody(init));
 }
 
 describe('the stage a two-step action is at', () => {

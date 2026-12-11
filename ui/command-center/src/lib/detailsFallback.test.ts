@@ -5,10 +5,15 @@ import { installDetailsFallback } from './detailsFallback';
 let off: () => void;
 let details: HTMLDetailsElement;
 let summary: HTMLElement;
-let animate: ReturnType<typeof vi.fn<any[], any>>;
+const animate = vi.fn((_keyframes: Keyframe[], _options: KeyframeAnimationOptions) => {
+  const animation: { onfinish?: () => void; oncancel?: () => void; cancel(): void } = {
+    cancel() { animation.oncancel?.(); },
+  };
+  finish = () => animation.onfinish?.();
+  return animation;
+});
 let finish: () => void;
 let frames: Array<() => void> = [];
-let cancels: Array<{ cancel?: () => void }> = [];
 
 beforeEach(() => {
   document.body.innerHTML = '<details id="d"><summary>More</summary><p>body</p></details>';
@@ -16,9 +21,9 @@ beforeEach(() => {
   summary = details.querySelector('summary')!;
   Object.defineProperty(details, 'offsetHeight', { configurable: true, get: () => (details.open ? 120 : 20) });
   Object.defineProperty(summary, 'offsetHeight', { configurable: true, get: () => 20 });
-  animate = vi.fn(() => { const a: { onfinish?: () => void; oncancel?: () => void; cancel?: () => void } = {}; a.cancel = () => a.oncancel?.(); cancels.push(a); finish = () => a.onfinish?.(); return a; });
-  (details as unknown as { animate: unknown }).animate = animate;
-  frames = []; cancels = [];
+  animate.mockClear();
+  Object.defineProperty(details, 'animate', { value: animate });
+  frames = [];
   vi.stubGlobal('requestAnimationFrame', (cb: () => void) => { frames.push(cb); return 1; });
   off = installDetailsFallback();
 });
@@ -29,14 +34,14 @@ it('animates the height from closed to open (the browser still opens it)', () =>
   expect(details.open).toBe(true);
   frames.forEach(f => f());
   expect(animate).toHaveBeenCalledTimes(1);
-  expect((animate.mock.calls[0] as unknown[][])[0]).toEqual([{ height: '20px' }, { height: '120px' }]);
+  expect(animate.mock.calls[0][0]).toEqual([{ height: '20px' }, { height: '120px' }]);
 });
 
 it('holds the close until the height has animated down to the summary, then closes', () => {
   details.open = true;
   summary.click();
   expect(details.open).toBe(true);
-  expect((animate.mock.calls[0] as unknown[][])[0]).toEqual([{ height: '120px' }, { height: '20px' }]);
+  expect(animate.mock.calls[0][0]).toEqual([{ height: '120px' }, { height: '20px' }]);
   finish();
   expect(details.open).toBe(false);
 });
@@ -55,6 +60,6 @@ it('a second click during the close cancels the running animation, and the cance
   summary.click();                       // re-entrant: animation 1 is cancelled, 2 starts
   expect(animate).toHaveBeenCalledTimes(2);
   expect(details.open).toBe(true);       // cancel did not run animation 1's `done`
-  const dur = (animate.mock.calls[0] as unknown as [unknown, { duration: number }])[1];
+  const dur = animate.mock.calls[0][1];
   expect(dur.duration).toBe(462);        // the snappy settle, like the CSS path
 });

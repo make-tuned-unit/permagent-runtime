@@ -149,7 +149,7 @@ function makeStream() {
 
 let deviceListeners: Array<() => void> = [];
 type FakeStream = ReturnType<typeof makeStream>['stream'];
-let getUserMedia: ReturnType<typeof vi.fn<[], Promise<FakeStream>>>;
+const getUserMedia = vi.fn<(constraints?: MediaStreamConstraints) => Promise<FakeStream>>();
 
 // ── Host ───────────────────────────────────────────────────────────────────
 
@@ -195,7 +195,7 @@ beforeEach(() => {
   hook.current = null;
   vi.stubGlobal('WebSocket', MockWebSocket);
   vi.stubGlobal('AudioContext', MockAudioContext);
-  getUserMedia = vi.fn<[], Promise<FakeStream>>(() => Promise.resolve(makeStream().stream));
+  getUserMedia.mockReset().mockImplementation(async () => makeStream().stream);
   Object.defineProperty(navigator, 'mediaDevices', {
     configurable: true,
     value: {

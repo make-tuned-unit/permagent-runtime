@@ -29,10 +29,10 @@ const CHAIN = {
   passport_token_id: '9',
 };
 
-let fetchMock: ReturnType<typeof vi.fn<any[], Promise<Response>>>;
+const fetchMock = vi.fn<typeof fetch>();
 beforeEach(() => {
   readConfig.mockReset();
-  fetchMock = vi.fn<any[], Promise<Response>>(async () => new Response('down', { status: 503 }));
+  fetchMock.mockReset().mockImplementation(async () => new Response('down', { status: 503 }));
   vi.stubGlobal('fetch', fetchMock);
 });
 afterEach(() => { vi.unstubAllGlobals(); });

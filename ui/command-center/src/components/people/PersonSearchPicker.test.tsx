@@ -38,10 +38,10 @@ const john = blankPerson('uuid-john', 'John Roe');
 
 let container: HTMLDivElement;
 let root: Root;
-let onPick: ReturnType<typeof vi.fn>;
+const onPick = vi.fn<(person: Person) => void>();
 
 beforeEach(() => {
-  onPick = vi.fn();
+  onPick.mockReset();
   apiFetch.mockReset().mockImplementation((url: string) => {
     if (url === '/api/people') return Promise.resolve([jane, john]);
     if (url === '/api/people?q=jane') return Promise.resolve([jane]);

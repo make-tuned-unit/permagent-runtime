@@ -63,7 +63,7 @@ const ollamaStatus = (names: string[]) => ({
 
 let container: HTMLDivElement;
 let root: Root;
-let onComplete: ReturnType<typeof vi.fn>;
+const onComplete = vi.fn<() => void>();
 let config: Record<string, unknown>;
 
 beforeEach(() => {
@@ -87,7 +87,7 @@ beforeEach(() => {
     }
     return {};
   });
-  onComplete = vi.fn();
+  onComplete.mockReset();
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);

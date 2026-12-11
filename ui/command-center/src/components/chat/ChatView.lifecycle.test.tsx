@@ -73,8 +73,9 @@ function deferred<T>() {
 }
 
 beforeEach(() => {
-  Object.values(mocks).filter((value): value is ReturnType<typeof vi.fn> => typeof value === 'function')
-    .forEach(mock => mock.mockReset());
+  for (const value of Object.values(mocks)) {
+    if (typeof value === 'function') value.mockReset();
+  }
   mocks.selectionEpoch = 0;
   mocks.getIdentity.mockRejectedValue(new Error('offline'));
   mocks.loadProviders.mockResolvedValue(undefined);

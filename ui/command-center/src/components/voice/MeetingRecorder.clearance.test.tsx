@@ -103,8 +103,8 @@ describe('Just after', () => {
   it('Open notes goes to the existing note and puts the card away', async () => {
     getMeeting.mockResolvedValue({ summaryMarkdown: 'Something was decided.' });
     mockDictation.triage = view({ status: 'completed' });
-    const focus = vi.fn<[string, string], void>();
-    useCommandCenter.setState({ focusProjectNote: focus as unknown as (p: string, n: string) => void });
+    const focus = vi.fn<(projectId: string, noteId: string) => void>();
+    useCommandCenter.setState({ focusProjectNote: focus });
     await render(); await act(async () => { await Promise.resolve(); });
     act(() => btn('Open notes').click());
     expect(focus).toHaveBeenCalledWith('p', 'n');

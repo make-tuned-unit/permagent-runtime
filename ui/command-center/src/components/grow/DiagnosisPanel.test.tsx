@@ -11,7 +11,9 @@ import React from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react-dom/test-utils';
 
-const { apiFetch } = vi.hoisted(() => ({ apiFetch: vi.fn() }));
+import { parseRequestBody } from '../../test/parseRequestBody';
+
+const { apiFetch } = vi.hoisted(() => ({ apiFetch: vi.fn<typeof import('../../lib/api').apiFetch>() }));
 
 vi.mock('../../lib/api', () => ({
   apiFetch,
@@ -182,9 +184,9 @@ describe('overriding the goal', () => {
     });
     await act(async () => { button('Use this goal').click(); });
 
-    const post = apiFetch.mock.calls.find(([, o]: [string, { method?: string }?]) => o?.method === 'POST');
+    const post = apiFetch.mock.calls.find(([, o]) => o?.method === 'POST');
     expect(post?.[0]).toBe('/api/projects/p1/growth-goal');
-    expect(JSON.parse(post[1].body)).toEqual({ event: 'newsletter_subscribed' });
+    expect(parseRequestBody(post?.[1])).toEqual({ event: 'newsletter_subscribed' });
     expect(onChanged).toHaveBeenCalled();
   });
 
@@ -194,8 +196,8 @@ describe('overriding the goal', () => {
     await render(<DiagnosisPanel projectId="p1" diagnosis={diagnosis()} goal={owner} colors={colors} onChanged={() => {}} />);
     await act(async () => { button('Change goal').click(); });
     await act(async () => { button('Let Grow choose').click(); });
-    const post = apiFetch.mock.calls.find(([, o]: [string, { method?: string }?]) => o?.method === 'POST');
-    expect(JSON.parse(post[1].body)).toEqual({ event: null });
+    const post = apiFetch.mock.calls.find(([, o]) => o?.method === 'POST');
+    expect(parseRequestBody(post?.[1])).toEqual({ event: null });
   });
 
   it('shows the server’s refusal and stays open', async () => {
