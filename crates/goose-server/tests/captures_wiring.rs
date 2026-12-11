@@ -78,7 +78,10 @@ async fn captures_over_http() {
     };
 
     // Pair a phone: a device token and its id.
-    let (device_token, device) = state.device_registry.pair("Test iPhone");
+    let (device_token, device) = state
+        .device_registry
+        .pair("Test iPhone")
+        .expect("persist the test phone pairing");
     let device_id = device.id.clone();
 
     // ── No token: refused on both verbs ──
@@ -387,6 +390,7 @@ async fn captures_over_http() {
             chrono::Duration::days(1),
             chrono::Utc::now(),
         )
+        .expect("persist the watch credential")
         .expect("a full-scope phone can have a watch credential");
     let key4 = uuid::Uuid::new_v4().to_string();
     assert_eq!(

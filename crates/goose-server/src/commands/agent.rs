@@ -29,12 +29,10 @@ async fn shutdown_signal() {
 }
 
 pub async fn run(host: Option<String>, port: Option<u16>) -> Result<()> {
-    // Install the rustls crypto provider early, before any spawned tasks (tunnel,
-    // gateways, etc.) try to open TLS connections. Both `ring` and `aws-lc-rs`
-    // features are enabled on rustls (via different transitive deps), so rustls
-    // cannot auto-detect a provider — we must pick one explicitly.
+    // Set the provider used by the HTTPS listener and tunnel before background
+    // tasks open connections. Transitive dependencies enable multiple providers.
     #[cfg(feature = "rustls-tls")]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     // Claim the endpoint before opening the profile or scheduling work. A second
     // instance on an occupied port must leave the profile untouched. Clients
