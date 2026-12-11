@@ -49,15 +49,20 @@ it('climbs the spiral and steps onto the offset observatory deck',()=>{
 });
 
 import patrols from './patrolRoutes.json';
-it.each(Object.entries(patrols.routes))('grounds the complete %s inhabitant route on exported geometry',(_name,route)=>{
-  const feet=new Vector3(...route[0] as [number,number,number]);
-  for(let index=1;index<=route.length;index++){
-    const target=route[index%route.length];
-    while(Math.hypot(target[0]-feet.x,target[2]-feet.z)>.02){
-      const dx=target[0]-feet.x,dz=target[2]-feet.z,d=Math.hypot(dx,dz),step=Math.min(.12,d);
-      const before=feet.toArray();
-      expect(attemptWalk(feet,dx/d*step,dz/d*step),`${_name} segment ${index}: ${before} → ${target}`).toBe(true);
+// The complete promenade took 6.2 s with V8 coverage on the CI runner.
+it.each(Object.entries(patrols.routes))('grounds the complete %s inhabitant route on exported geometry', (name, route) => {
+  const feet = new Vector3(...route[0] as [number, number, number]);
+  for (let index = 1; index <= route.length; index++) {
+    const target = route[index % route.length];
+    for (;;) {
+      const dx = target[0] - feet.x, dz = target[2] - feet.z;
+      const distance = Math.hypot(dx, dz);
+      if (distance <= .02) break;
+      const step = Math.min(.12, distance);
+      if (!attemptWalk(feet, dx / distance * step, dz / distance * step)) {
+        throw new Error(`${name} segment ${index} blocked at ${feet.toArray()} toward ${target}`);
+      }
     }
-    expect(feet.y).toBeCloseTo(target[1],1);
+    expect(feet.y).toBeCloseTo(target[1], 1);
   }
-});
+}, 10_000);
