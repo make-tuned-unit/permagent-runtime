@@ -1,0 +1,18 @@
+# December release candidate
+
+Use PR [#1213](https://github.com/make-tuned-unit/permagent-runtime/pull/1213) for the current product. It combines the December release fixes with the quota and quiet-chat branches, the local model and budget work, and the desktop, daemon, and mobile readiness fixes. Historical worktrees remain separate.
+
+## Release decision
+
+Hold the production tag until the dependency, distribution, and device checks below pass on the candidate being shipped. A local build or a check from a different commit does not establish that result.
+
+| Priority | Work | Evidence required to close |
+| --- | --- | --- |
+| 1 | Resolve the advisory gate against both Cargo lockfiles. Follow compatible updates with separate migrations for native SQLite, archive and Office readers, MCP transport, and crypto providers. Upgrade SQLite's two parent libraries together so they select one native SQLite library. | The existing advisory policy passes for the workspace and standalone Tauri shell. Exercise database migration and restore, document import, MCP connection and cancellation, and updater signature verification with the new dependencies. |
+| 2 | Run the PR checks on the exact integrated revision. Keep the Linux and macOS workspace results, standalone Tauri tests, iOS fixture suite, and Command Center tests with the candidate. | Passing required checks on the PR head. Investigate cancellations and runner errors as incomplete checks. |
+| 3 | Build a signed candidate using the release workflow and install on a clean Apple Silicon Mac. Cover first launch, a local agent turn, microphone capture, daemon restart and update from the prior supported release. | Gatekeeper accepts the stapled DMG. The app finds both sidecars and their libraries after relocation. The updater verifies and installs the candidate. See the [release procedure](../../RELEASE.md). |
+| 4 | Pair a physical iPhone and Watch, background the phone, disconnect and reconnect the hub, and send a new decision and a recorded utterance. | The new decision appears once, replayed decisions stay quiet, and the recording reaches the intended chat. |
+
+## Harness performance
+
+Start with the benchmark in the [jcode review](../research/JCODE_HARNESS_REVIEW_2026-12-11.md). Measure daemon and child-process memory, p95 first visible text, and post-cancellation recovery with 1, 4 and 8 active sessions on the same host. Use the baseline to select a concurrency or eviction change. The review also specifies tests for overlapping file edits and for batching updates to hidden chats without losing stream order.
