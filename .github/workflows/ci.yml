@@ -143,10 +143,8 @@ jobs:
         run: npm ci
       - name: Typecheck
         run: npm run typecheck
-      # `vite build` directly (not `npm run build`, which would re-run tsc —
-      # the Typecheck step above already gated it).
-      - name: Build
-        run: npx vite build
+      - name: Build native and browser frontends
+        run: node scripts/build-desktop.mjs
       - name: Tests
         run: npm test
 

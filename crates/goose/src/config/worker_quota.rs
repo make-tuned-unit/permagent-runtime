@@ -415,7 +415,7 @@ fn collect_recent_jsonl_files(
         }
     }
 
-    found.sort_by(|a, b| b.0.cmp(&a.0));
+    found.sort_by_key(|(mtime, _)| std::cmp::Reverse(*mtime));
     found.into_iter().take(max_keep).map(|(_, p)| p).collect()
 }
 

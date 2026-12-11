@@ -253,16 +253,16 @@ pub struct PickOutcome {
     pub updated_at: String,
 }
 
-/// Compute `(entry_close, ret_5d, ret_10d, ret_20d, ret_60d)` from daily bars
+/// Entry close and optional returns at 5, 10, 20, and 60 trading sessions.
+pub type ForwardReturns = (f64, Option<f64>, Option<f64>, Option<f64>, Option<f64>);
+
+/// Compute forward returns from daily bars
 /// starting at the first bar whose UTC date is `>= entry_day` (`YYYY-MM-DD`).
-pub fn compute_forward_returns(
-    bars: &[DailyBar],
-    entry_day: &str,
-) -> Option<(f64, Option<f64>, Option<f64>, Option<f64>, Option<f64>)> {
+pub fn compute_forward_returns(bars: &[DailyBar], entry_day: &str) -> Option<ForwardReturns> {
+    let entry_day = chrono::NaiveDate::parse_from_str(entry_day, "%Y-%m-%d").ok()?;
     let entry_idx = bars.iter().position(|b| {
         chrono::DateTime::from_timestamp(b.epoch_seconds, 0)
-            .map(|dt| dt.format("%Y-%m-%d").to_string() >= entry_day.to_string())
-            .unwrap_or(false)
+            .is_some_and(|dt| dt.date_naive() >= entry_day)
     })?;
     let entry_close = bars[entry_idx].close;
     if !(entry_close.is_finite() && entry_close > 0.0) {

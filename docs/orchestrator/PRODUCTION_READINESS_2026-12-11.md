@@ -17,7 +17,7 @@ Hold the production tag until the dependency, distribution, and device checks be
 
 The compatible lockfile updates took the Tauri shell from 28 RustSec package/advisory matches to zero and the root workspace from 53 to 22. The root matches span 16 distinct advisories. Fourteen matches come from two incompatible ZIP versions held by the document libraries. Other remaining packages include quick-xml, libsqlite3-sys, lopdf, rmcp, curve25519-dalek, crypto-bigint and rsa. Use a fresh advisory database for the release decision.
 
-The Command Center production npm audit returned zero advisories. The dev-inclusive audit still reports two critical tinypool advisories in the Vitest worker pool in addition to the existing Vitest advisory. Resolve the test runner and coverage plugins together, run the full UI suite, and verify the coverage baseline before changing the release gate.
+The Command Center production npm audit returned zero advisories. Migrating Vitest and its coverage plugin to 4.1.12 removed the tinypool dependency. The dev-inclusive audit reported zero critical, six high and six moderate findings after the migration. All 196 cases in the migrated test files passed. The full suite and coverage check apply to the candidate under the existing baseline.
 
 ## Harness performance
 
