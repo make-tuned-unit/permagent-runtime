@@ -78,7 +78,10 @@ async fn the_token_gates_the_control_plane_and_the_audit_records_the_use() {
 
     let state = permagent_daemon::state::AppState::new(true).await.unwrap();
     let master_token = state.daemon_token.clone().unwrap();
-    let (device_token, device) = state.device_registry.pair("Trust boundary test device");
+    let (device_token, device) = state
+        .device_registry
+        .pair("Trust boundary test device")
+        .expect("pair test device");
     let pool = state.session_manager().pool_clone().await.unwrap();
 
     assert!(
