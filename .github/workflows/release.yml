@@ -301,7 +301,10 @@ jobs:
           uploadUpdaterJson: true
           # Must match the triple copy-sidecar.sh staged the daemon for (the
           # runner is arm64; see the APPLE SILICON ONLY note above).
-          args: --target aarch64-apple-darwin
+          # build:ui already produced and checked both dist roots above.
+          args: >-
+            --target aarch64-apple-darwin
+            --config '{"build":{"beforeBuildCommand":""}}'
 
       # Tauri notarizes the .app. Staple the distribution image itself and
       # replace its draft asset before validating the bytes customers receive.

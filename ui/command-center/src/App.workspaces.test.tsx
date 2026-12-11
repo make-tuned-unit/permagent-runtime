@@ -10,7 +10,9 @@ import { createRoot, type Root } from 'react-dom/client';
 vi.mock('./components/sidebar/Sidebar', () => ({ Sidebar: () => null }));
 vi.mock('./components/settings/SettingsView', () => ({ SettingsView: () => null }));
 vi.mock('./components/skills/SkillsPanel', () => ({ SkillsPanel: () => null }));
-vi.mock('./components/workspaces/WorkspaceRenderer', () => ({ WorkspaceRenderer: () => null }));
+vi.mock('./components/workspaces/WorkspaceRenderer', () => ({
+  WorkspaceRenderer: ({ workspaceId }: { workspaceId: string }) => <input data-workspace={workspaceId} />,
+}));
 vi.mock('./components/workspaces/WorkspaceSaveErrorChip', () => ({ WorkspaceSaveErrorChip: () => null }));
 vi.mock('./components/wizard/WizardShell', () => ({ WizardShell: () => null }));
 vi.mock('./components/splash/Splash', () => ({ Splash: () => null }));
@@ -57,6 +59,24 @@ function render() {
 }
 
 describe('MainContent workspace load states', () => {
+  it('starts only the visible workspace and preserves its session after switching', () => {
+    const workspaces = ['first', 'second', 'third'].map(id => ({
+      id, name: id, icon: '', sortOrder: 0, isDefault: false,
+      layoutJson: { type: 'panel' as const, tool: 'terminal' as const, config: {} },
+    }));
+    useCommandCenter.setState({ workspaces, activeWorkspaceId: 'first' });
+    render();
+    const first = container.querySelector<HTMLInputElement>('input[data-workspace="first"]')!;
+    first.value = 'session state';
+    expect(container.querySelectorAll('input')).toHaveLength(1);
+    act(() => useCommandCenter.setState({ activeWorkspaceId: 'second' }));
+    expect(container.querySelectorAll('input')).toHaveLength(2);
+    act(() => useCommandCenter.setState({ activeWorkspaceId: 'first' }));
+    expect(container.querySelector('input[data-workspace="first"]')).toBe(first);
+    expect(first.value).toBe('session state');
+    expect(container.querySelector('input[data-workspace="third"]')).toBeNull();
+  });
+
   it('renders an explicit retry state when workspace loading fails', () => {
     const retry = vi.fn();
     useCommandCenter.setState({ workspacesError: true, loadWorkspaces: retry });

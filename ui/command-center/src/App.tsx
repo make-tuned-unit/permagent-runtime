@@ -41,6 +41,24 @@ import { useTextSizeShortcuts } from './hooks/useTextSizeShortcuts';
 // Re-exported: the startup classifier lives with the connect loop's helpers.
 export { classifyStartupConfig } from './lib/startupConfig';
 
+function WorkspaceSurface({ id, visible }: { id: string; visible: boolean }) {
+  const [visited, setVisited] = useState(visible);
+  useEffect(() => {
+    if (visible) setVisited(true);
+  }, [visible]);
+
+  // A terminal or browser keeps its session after the first visit. Before
+  // that visit there is no session to preserve or reason to start its tools.
+  if (!visible && !visited) return null;
+  return (
+    <div className="absolute inset-0" style={{ display: visible ? 'block' : 'none' }}>
+      <ErrorBoundary surface="the workspace">
+        <WorkspaceRenderer workspaceId={id} visible={visible} />
+      </ErrorBoundary>
+    </div>
+  );
+}
+
 export function MainContent() {
   const activePanel = useCommandCenter(s => s.activePanel);
   const activeWorkspaceId = useCommandCenter(s => s.activeWorkspaceId);
@@ -106,9 +124,6 @@ export function MainContent() {
     return <StateBlock tone="empty" title="No workspaces available" detail="Create a workspace to get started." />;
   }
 
-  // Render ALL workspaces simultaneously, hiding inactive ones.
-  // This prevents Terminal/Browser from unmounting and losing sessions
-  // when switching between workspace tabs or opening settings.
   return (
     <div className="h-full w-full relative">
       {showSettings && (
@@ -136,15 +151,11 @@ export function MainContent() {
         </div>
       )}
       {workspaces.map(ws => (
-        <div
+        <WorkspaceSurface
           key={ws.id}
-          className="absolute inset-0"
-          style={{ display: (!showSettings && !showSkills && !showHistory && !showMeetings && ws.id === activeWorkspaceId) ? 'block' : 'none' }}
-        >
-          <ErrorBoundary surface="the workspace">
-            <WorkspaceRenderer workspaceId={ws.id} visible={!showSettings && !showSkills && !showHistory && !showMeetings && ws.id === activeWorkspaceId} />
-          </ErrorBoundary>
-        </div>
+          id={ws.id}
+          visible={!showSettings && !showSkills && !showHistory && !showMeetings && ws.id === activeWorkspaceId}
+        />
       ))}
     </div>
   );
@@ -348,7 +359,7 @@ function App() {
   }
 
   if (phase === 'wizard') {
-    return <WizardShell onComplete={() => { setPhase('app'); loadWorkspaces(); loadSkills(); }} />;
+    return <WizardShell onComplete={() => setPhase('app')} />;
   }
 
   return (

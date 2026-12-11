@@ -90,6 +90,16 @@ function LayoutNodeRenderer({
   onResize: (path: string, sizes: number[]) => void;
 }) {
   const { colors } = useTheme();
+  const handleLayoutChanged = useCallback(
+    (layout: Record<string, number>) => {
+      const values = Object.values(layout);
+      if (values.length > 0) {
+        onResize(path, values);
+      }
+    },
+    [path, onResize]
+  );
+
   if (node.type === 'panel') {
     const panel = node as LayoutPanel;
     const Component = TOOL_COMPONENTS[panel.tool];
@@ -111,16 +121,6 @@ function LayoutNodeRenderer({
 
   const split = node as LayoutSplit;
   const orientation = split.direction === 'horizontal' ? 'horizontal' : 'vertical';
-
-  const handleLayoutChanged = useCallback(
-    (layout: Record<string, number>) => {
-      const values = Object.values(layout);
-      if (values.length > 0) {
-        onResize(path, values);
-      }
-    },
-    [path, onResize]
-  );
 
   return (
     <Group orientation={orientation} onLayoutChanged={handleLayoutChanged}>
