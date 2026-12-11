@@ -366,6 +366,9 @@ targets:
       # pbxproj that already references the file (as Xcode writes it locally)
       # is regenerated away. This list is the source of truth.
       - path: PermagentMobileTests
+      - path: ../../crates/goose-server/src/routes/voice_fixtures/protocol_fixture.json
+        createIntermediateGroups: false
+        buildPhase: resources
       - path: PermagentMobile/VoiceVAD.swift
       - path: PermagentMobile/VoiceAudioRoute.swift
       - path: PermagentMobile/VoiceProtocolTypes.swift
@@ -375,6 +378,7 @@ targets:
       - path: PermagentMobile/VoiceOrbDrive.swift
       - path: PermagentMobile/VoiceClipboard.swift
       - path: PermagentMobile/VoiceEnroll.swift
+      - path: PermagentMobile/HubEvents.swift
       - path: PermagentMobile/ChatStream.swift
       - path: PermagentMobile/ModelSwitchFeedback.swift
       - path: PermagentMobile/DesignPolicy.swift

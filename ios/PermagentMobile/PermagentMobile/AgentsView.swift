@@ -292,8 +292,10 @@ struct AgentsView: View {
 
     private func load() async {
         struct SchedulesResp: Decodable { let jobs: [ScheduleJob] }
-        let jobs = (try? await APIClient.shared.get("/schedule/list", as: SchedulesResp.self))?.jobs
-        let roster = try? await APIClient.shared.agentRoster()
+        async let schedules = try? APIClient.shared.get("/schedule/list", as: SchedulesResp.self)
+        async let agentRoster = try? APIClient.shared.agentRoster()
+        let (jobs, roster) = await (schedules?.jobs, agentRoster)
+        guard !Task.isCancelled else { return }
 
         if let jobs { running = jobs.filter { $0.currently_running } }
         if let roster {
@@ -315,12 +317,12 @@ struct AgentsView: View {
     /// Live refresh over /events. Reloads only on work-state events so a chat
     /// stream (message_received / stream_chunk) doesn't thrash the roster.
     private func subscribeLive() async {
-        guard let stream = await APIClient.shared.eventStream() else { return }
         let triggers: Set<String> = [
             "agent_state_changed", "goal_state_changed",
             "task_started", "task_completed", "task_failed",
         ]
-        for await event in stream where triggers.contains(event.type) {
+        guard let stream = await APIClient.shared.eventStream(types: triggers) else { return }
+        for await _ in stream {
             await load()
         }
     }

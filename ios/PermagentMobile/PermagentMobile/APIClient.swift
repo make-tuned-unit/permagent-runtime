@@ -15,6 +15,7 @@ actor APIClient {
     func pair(_ config: HubConfig) -> Bool {
         guard KeychainStore.save(config) else { return false }
         self.config = config
+        if !eventSubscribers.isEmpty { connectEvents(config) }
         return true
     }
 
@@ -37,7 +38,7 @@ actor APIClient {
         if config == nil { config = KeychainStore.load() }
     }
 
-    var isPaired: Bool { config != nil }
+    var isPaired: Bool { currentConfig() != nil }
 
     enum HubHealth: Equatable { case online, unreachable, rejected }
 
@@ -80,7 +81,7 @@ actor APIClient {
     /// new state. Using `post(...)` here would throw — it tries to JSON-decode an
     /// empty 204 body.
     func send(_ path: String, method: String = "POST") async throws {
-        guard let config else { throw APIError.notPaired }
+        guard let config = currentConfig() else { throw APIError.notPaired }
         var req = URLRequest(url: config.baseURL.appendingPathComponent(path))
         req.httpMethod = method
         req.setValue("Bearer \(config.token)", forHTTPHeaderField: "Authorization")
@@ -94,7 +95,7 @@ actor APIClient {
     /// need (set_provider answers a shape that varies by daemon version —
     /// only the status matters here).
     func send<B: Encodable>(_ path: String, method: String = "POST", body: B) async throws {
-        guard let config else { throw APIError.notPaired }
+        guard let config = currentConfig() else { throw APIError.notPaired }
         var req = URLRequest(url: config.baseURL.appendingPathComponent(path))
         req.httpMethod = method
         req.setValue("Bearer \(config.token)", forHTTPHeaderField: "Authorization")
@@ -110,7 +111,7 @@ actor APIClient {
     /// value (`true` / `null` / a string), not an object `get` can decode —
     /// same contract the desktop `readConfig` uses.
     func postData<B: Encodable>(_ path: String, body: B) async throws -> Data {
-        guard let config else { throw APIError.notPaired }
+        guard let config = currentConfig() else { throw APIError.notPaired }
         var req = URLRequest(url: config.baseURL.appendingPathComponent(path))
         req.httpMethod = "POST"
         req.setValue("Bearer \(config.token)", forHTTPHeaderField: "Authorization")
@@ -129,7 +130,7 @@ actor APIClient {
     /// as `APIError.badStatus(503)` — "no local dictation model configured" — so
     /// the Notes composer can explain the setup gap rather than read as a crash.
     func transcribe(_ audio: Data, filename: String = "dictation.wav", mimeType: String = "audio/wav") async throws -> String {
-        guard let config else { throw APIError.notPaired }
+        guard let config = currentConfig() else { throw APIError.notPaired }
         let boundary = "PermagentBoundary-\(UUID().uuidString)"
         var req = URLRequest(url: config.baseURL.appendingPathComponent("/api/dictation/transcribe"))
         req.httpMethod = "POST"
@@ -153,7 +154,7 @@ actor APIClient {
     private func request<T: Decodable, B: Encodable>(
         _ path: String, method: String, body: B?
     ) async throws -> T {
-        guard let config else { throw APIError.notPaired }
+        guard let config = currentConfig() else { throw APIError.notPaired }
         var req = URLRequest(url: config.baseURL.appendingPathComponent(path))
         req.httpMethod = method
         req.setValue("Bearer \(config.token)", forHTTPHeaderField: "Authorization")
@@ -168,38 +169,57 @@ actor APIClient {
         return try JSONDecoder().decode(T.self, from: data)
     }
 
-    /// Live events over the hub's /events WebSocket.
-    ///
-    /// 2026-11-06 (QA flow-tests Area 6, Flow 2): this is NOT a public route —
-    /// `routes/events.rs` validates the token before the upgrade, so opening it
-    /// bare always got 401 and the Decisions badge never moved. Send the device
-    /// token as `?token=`, the transport `sessionEvents` already uses and the
-    /// server accepts alongside the bearer header.
-    nonisolated func eventStream() async -> AsyncStream<DaemonEvent>? {
-        await loadSavedPairing()
-        guard let config = await self.config else { return nil }
-        var comps = URLComponents(url: config.baseURL, resolvingAgainstBaseURL: false)!
-        comps.scheme = comps.scheme == "https" ? "wss" : "ws"
-        comps.path = "/events"
-        comps.queryItems = [URLQueryItem(name: "token", value: config.token)]
-        let task = URLSession.shared.webSocketTask(with: comps.url!)
-        task.resume()
-        return AsyncStream { continuation in
-            Task {
-                do {
-                    while !Task.isCancelled {
-                        let message = try await task.receive()
-                        if case .string(let text) = message,
-                           let data = text.data(using: .utf8),
-                           let event = try? JSONDecoder().decode(DaemonEvent.self, from: data) {
-                            continuation.yield(event)
-                        }
-                    }
-                } catch {
-                    continuation.finish()
-                }
+    private struct EventSubscriber {
+        let types: Set<String>
+        let continuation: AsyncStream<HubEvents.Update>.Continuation
+    }
+    private var eventSubscribers: [UUID: EventSubscriber] = [:]
+    private var eventConnection: Task<Void, Never>?
+    private var eventsConnected = false
+
+    /// The chat monitor, decisions badge and visible roster share one socket.
+    func eventStream(types: Set<String>) -> AsyncStream<HubEvents.Update>? {
+        guard let config = currentConfig() else { return nil }
+        let id = UUID()
+        let (stream, continuation) = AsyncStream<HubEvents.Update>.makeStream()
+        eventSubscribers[id] = EventSubscriber(types: types, continuation: continuation)
+        continuation.onTermination = { _ in Task { await self.removeEventSubscriber(id) } }
+        if eventsConnected { continuation.yield(.connected) }
+        if eventConnection == nil { connectEvents(config) }
+        return stream
+    }
+
+    private func connectEvents(_ config: HubConfig) {
+        eventConnection?.cancel()
+        eventsConnected = false
+        eventConnection = Task {
+            await HubEvents.observe(baseURL: config.baseURL, token: config.token) { update in
+                await self.publishEvent(update)
             }
-            continuation.onTermination = { _ in task.cancel(with: .goingAway, reason: nil) }
+        }
+    }
+
+    private func publishEvent(_ update: HubEvents.Update) {
+        guard !Task.isCancelled else { return }
+        switch update {
+        case .connected: eventsConnected = true
+        case .disconnected:
+            eventsConnected = false
+            return
+        case .changed: break
+        }
+        for subscriber in eventSubscribers.values {
+            if case .changed(let frame) = update, !subscriber.types.contains(frame.type) { continue }
+            subscriber.continuation.yield(update)
+        }
+    }
+
+    private func removeEventSubscriber(_ id: UUID) {
+        eventSubscribers.removeValue(forKey: id)
+        if eventSubscribers.isEmpty {
+            eventConnection?.cancel()
+            eventConnection = nil
+            eventsConnected = false
         }
     }
 
@@ -457,7 +477,7 @@ extension APIClient {
     /// hub has no dictation model configured — surfaced as `.dictationUnavailable`
     /// so the UI can show a setup hint instead of a generic failure.
     func transcribe(wav: Data) async throws -> String {
-        guard let config else { throw APIError.notPaired }
+        guard let config = currentConfig() else { throw APIError.notPaired }
         let boundary = "permagent-\(UUID().uuidString)"
         var req = URLRequest(url: config.baseURL.appendingPathComponent("/api/dictation/transcribe"))
         req.httpMethod = "POST"
@@ -494,7 +514,7 @@ extension APIClient {
     /// Returning normally is the ONLY signal that authorises deleting the
     /// audio this data came from. Every throw retains it.
     func transcribeSegment(_ audio: Data, filename: String, mimeType: String) async throws -> String {
-        guard let config else { throw APIError.notPaired }
+        guard let config = currentConfig() else { throw APIError.notPaired }
         let boundary = "permagent-\(UUID().uuidString)"
         var req = URLRequest(url: config.baseURL.appendingPathComponent("/api/dictation/transcribe"))
         req.httpMethod = "POST"
@@ -830,9 +850,14 @@ final class CurrentChatMonitor: ObservableObject {
         loop = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
-                if let stream = await APIClient.shared.eventStream() {
-                    await self.refresh()
-                    for await event in stream { self.handle(event) }
+                if let stream = await APIClient.shared.eventStream(types: [CurrentChatFollow.eventType]) {
+                    for await update in stream {
+                        switch update {
+                        case .connected: await self.refresh()
+                        case .changed(let event): self.handle(event)
+                        case .disconnected: break
+                        }
+                    }
                 }
                 try? await Task.sleep(for: .seconds(5))
             }
@@ -867,10 +892,10 @@ final class CurrentChatMonitor: ObservableObject {
         }
     }
 
-    private func handle(_ event: DaemonEvent) {
+    private func handle(_ event: HubEvents.Frame) {
         guard event.type == CurrentChatFollow.eventType,
-              let id = event.payload?["session_id"]?.string, !id.isEmpty else { return }
-        let origin = event.payload?["origin_client"]?.string
+              let id = event.payload?.session_id, !id.isEmpty else { return }
+        let origin = event.payload?.origin_client
         if let apply = follow.receive(sessionId: id, origin: origin, applied: appliedId,
                                       busy: !busySources.isEmpty) {
             self.apply(apply)
@@ -885,22 +910,7 @@ final class CurrentChatMonitor: ObservableObject {
     }
 }
 
-struct DaemonEvent: Decodable, Sendable {
-    let type: String
-    let payload: [String: AnyCodable]?
-}
-
-/// Minimal AnyCodable for event payloads.
-///
-/// Backed by a closed enum rather than `Any`. `Any` is not `Sendable`, which
-/// made `DaemonEvent` non-Sendable and meant yielding one into the event
-/// stream's continuation tripped Swift 6's `sending` check ("Sending 'event'
-/// risks causing data races"). Annotating the surrounding closure could not fix
-/// that — the TYPE was the problem, so the annotation only moved the error.
-///
-/// The enum is not a workaround: the decoder below only ever produced a String,
-/// Int, Double or Bool, so this is a faithful — and now checkable —
-/// representation of what the payload could always hold.
+/// Scalar model configuration values displayed by the model picker.
 struct AnyCodable: Decodable, Sendable {
     enum Value: Sendable, Equatable {
         case string(String)

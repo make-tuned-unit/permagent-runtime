@@ -456,14 +456,30 @@ final class HubSession: ObservableObject {
     private func listen() async {
         // A re-pair starts a fresh stream; the one on the old hub must not keep counting.
         listenTask?.cancel()
-        guard let stream = await APIClient.shared.eventStream() else { return }
+        guard let stream = await APIClient.shared.eventStream(types: [
+            "decision_created", "decision_resolved", "identity_changed",
+        ]) else { return }
         listenTask = Task {
-            for await event in stream {
-                if event.type == "decision_created" { unread += 1 }
-                if event.type == "identity_changed" {
+            for await update in stream {
+                guard !Task.isCancelled else { return }
+                switch update {
+                case .connected:
+                    await refreshDecisionCount()
                     await AgentIdentity.shared.refresh()
+                case .changed(let frame) where frame.type == "identity_changed":
+                    await AgentIdentity.shared.refresh()
+                case .changed: await refreshDecisionCount()
+                case .disconnected: break
                 }
             }
+        }
+    }
+
+    private func refreshDecisionCount() async {
+        struct Summary: Decodable { let total_pending: Int }
+        struct Inbox: Decodable { let summary: Summary }
+        if let inbox = try? await APIClient.shared.get("/api/decisions", as: Inbox.self), !Task.isCancelled {
+            unread = inbox.summary.total_pending
         }
     }
 }

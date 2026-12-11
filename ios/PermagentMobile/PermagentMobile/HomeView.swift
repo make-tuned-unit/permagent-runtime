@@ -342,20 +342,22 @@ struct HomeView: View {
         // being asked. Never reintroduce a decode here: a health check that
         // fails on payload shape cannot distinguish "hub is down" from "hub
         // answered in a format I didn't expect", and those need opposite fixes.
-        let healthy = ((try? await APIClient.shared.send("/status", method: "GET")) != nil)
+        async let health: Void? = try? APIClient.shared.send("/status", method: "GET")
+        async let decisions = try? APIClient.shared.get("/api/decisions", as: Decisions.self)
+        async let goals = try? APIClient.shared.get("/api/goals/active", as: Goals.self)
+        async let activity = try? APIClient.shared.get("/api/activity", as: Activity.self)
+        async let todos = try? APIClient.shared.get("/api/cards/due", as: [DueCard].self)
+
+        let healthy = await health != nil
+        guard !Task.isCancelled else { return }
         Motion.animate(Motion.enter) { snap.healthy = healthy }
-        if let d = try? await APIClient.shared.get("/api/decisions", as: Decisions.self) {
-            Motion.animate(Motion.expand) { snap.decisionsPending = d.summary?.total_pending }
-        }
-        if let g = try? await APIClient.shared.get("/api/goals/active", as: Goals.self) {
-            Motion.animate(Motion.expand) { snap.goalsActive = g.goals.count }
-        }
-        // The durable journal (#619); tolerant of the route not being live yet.
-        if let a = try? await APIClient.shared.get("/api/activity", as: Activity.self) {
-            Motion.animate(Motion.expand) { snap.activity = a.items ?? [] }
-        }
-        if let due = try? await APIClient.shared.get("/api/cards/due", as: [DueCard].self) {
-            Motion.animate(Motion.expand) { snap.todos = due }
+        let (d, g, a, due) = await (decisions, goals, activity, todos)
+        guard !Task.isCancelled else { return }
+        Motion.animate(Motion.expand) {
+            if let d { snap.decisionsPending = d.summary?.total_pending }
+            if let g { snap.goalsActive = g.goals.count }
+            if let a { snap.activity = a.items ?? [] }
+            if let due { snap.todos = due }
         }
     }
 }

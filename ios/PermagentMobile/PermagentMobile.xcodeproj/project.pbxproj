@@ -41,6 +41,7 @@
 		1A984A239BCF039283C12A89 /* VoiceProtocolTypes.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7E15414397D0BE951B73437 /* VoiceProtocolTypes.swift */; };
 		1DB9F918E87D6AEFBDF54C64 /* CaptureHeldSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 799776B210CDFA55BE3D7C66 /* CaptureHeldSheet.swift */; };
 		1F2037FA1C179A80A8304D95 /* TalkToAgentIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7163912C0C1992977ED3F8F /* TalkToAgentIntent.swift */; };
+		1F7174B29E41386BF85449E0 /* HubEvents.swift in Sources */ = {isa = PBXBuildFile; fileRef = F5AA2EF36586AAA6F25200CA /* HubEvents.swift */; };
 		1F8650FB75C6D229EB6027C9 /* JetBrainsMono-OFL.txt in Resources */ = {isa = PBXBuildFile; fileRef = DA47FF553E92344005395D59 /* JetBrainsMono-OFL.txt */; };
 		21DB5E476BEF8CF743019643 /* WatchBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCB035E6A98D76903318959E /* WatchBridge.swift */; };
 		233E3331E251FC62C9167DBD /* mobius_65.webp in Resources */ = {isa = PBXBuildFile; fileRef = 6BA8E11A706A9BB0AA4D27D7 /* mobius_65.webp */; };
@@ -119,6 +120,7 @@
 		6674F05CDA156A1CC887C0C9 /* mobius_75.webp in Resources */ = {isa = PBXBuildFile; fileRef = F43F18C6E4951035C0EB1426 /* mobius_75.webp */; };
 		66DB01E4D1223BB87874B914 /* Inter-Medium.otf in Resources */ = {isa = PBXBuildFile; fileRef = DAA8C84359BF73D7505BA019 /* Inter-Medium.otf */; };
 		67A998B83C307286F702C169 /* CaptureInboxView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9FDC1C189849B501C4413135 /* CaptureInboxView.swift */; };
+		67D415F4CBBEAA6271387999 /* protocol_fixture.json in Resources */ = {isa = PBXBuildFile; fileRef = DCD35E261608C23E3326AD98 /* protocol_fixture.json */; };
 		6805EE14D524EECC61DD0FD8 /* mobius_15.webp in Resources */ = {isa = PBXBuildFile; fileRef = CEC021DE8FB3CC7E8C84F947 /* mobius_15.webp */; };
 		684E0A1BD2C5EECEDF9A4390 /* Manrope-ExtraBold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = C5EE1883E26DB1BBB2207242 /* Manrope-ExtraBold.ttf */; };
 		68C4C0D55506190C2C470B08 /* CapturePayload.swift in Sources */ = {isa = PBXBuildFile; fileRef = 569D769CD3AD0C04E4831C88 /* CapturePayload.swift */; };
@@ -254,6 +256,7 @@
 		C073981413382CCC2EF3B625 /* mobius_14.webp in Resources */ = {isa = PBXBuildFile; fileRef = 04BE8368A38BE1F127F616DA /* mobius_14.webp */; };
 		C12C257253232156BB5ABC0C /* mobius_03.webp in Resources */ = {isa = PBXBuildFile; fileRef = 53ACA964D3B37A85E1C2AA14 /* mobius_03.webp */; };
 		C14242B3BD83BBE0C3E8DE46 /* Inter-Medium.otf in Resources */ = {isa = PBXBuildFile; fileRef = DAA8C84359BF73D7505BA019 /* Inter-Medium.otf */; };
+		C16852D2E4D48B529215655E /* HubEventsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A99E35886ACF7D278D83071 /* HubEventsTests.swift */; };
 		C16E1291A3A014C6363EA243 /* VoiceClipboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19DCB4DF670238B7E8AA2B61 /* VoiceClipboard.swift */; };
 		C1BABEE832FF296D82C88C45 /* mobius_18.webp in Resources */ = {isa = PBXBuildFile; fileRef = 5A4C5B0C5522D3A318BD30E3 /* mobius_18.webp */; };
 		C1D0150FF6452917AF3E7BB0 /* WatchVoiceCredential.swift in Sources */ = {isa = PBXBuildFile; fileRef = 72E7F9C0440D2986DE879C31 /* WatchVoiceCredential.swift */; };
@@ -272,6 +275,7 @@
 		C6B99F61752C11FD58A7730F /* mobius_05.webp in Resources */ = {isa = PBXBuildFile; fileRef = 703C34CF2F95143E83461EBD /* mobius_05.webp */; };
 		C6BE1A709306054FFCD9F69B /* mobius_61.webp in Resources */ = {isa = PBXBuildFile; fileRef = A2929017C0AB57BB453FE479 /* mobius_61.webp */; };
 		CB1E8CB0F78FF85AC9F41E6C /* mobius_42.webp in Resources */ = {isa = PBXBuildFile; fileRef = 7722E775A3596146D765945C /* mobius_42.webp */; };
+		CD6622F9957375945E502F73 /* HubEvents.swift in Sources */ = {isa = PBXBuildFile; fileRef = F5AA2EF36586AAA6F25200CA /* HubEvents.swift */; };
 		CDFB23A9541D83A8A0056AD7 /* WatchBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCB035E6A98D76903318959E /* WatchBridge.swift */; };
 		CE1DD1A366B617C0B838E291 /* PermagentWatch.app in Embed Watch Content */ = {isa = PBXBuildFile; fileRef = 17D3D97237141205A82BEB96 /* PermagentWatch.app */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		CE2DD16F7155CFED6F820AD0 /* MeetingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D945F77D2AEFEF7C1BFEDF5 /* MeetingView.swift */; };
@@ -410,6 +414,7 @@
 		204239DAF319855936001BD3 /* WatchHomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchHomeView.swift; sourceTree = "<group>"; };
 		21562F60203798AFEA7547D1 /* CaptureStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureStore.swift; sourceTree = "<group>"; };
 		27F090C554069B3A53A77509 /* Permagent.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; path = Permagent.icon; sourceTree = "<group>"; };
+		2A99E35886ACF7D278D83071 /* HubEventsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HubEventsTests.swift; sourceTree = "<group>"; };
 		2D057DD50738AF82B6EEFAFB /* mobius_34.webp */ = {isa = PBXFileReference; path = mobius_34.webp; sourceTree = "<group>"; };
 		2DA9243F834C5C9DC972FEC5 /* CaptureShareModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureShareModel.swift; sourceTree = "<group>"; };
 		31E0A38315F3D90399F7CEB0 /* CaptureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureTests.swift; sourceTree = "<group>"; };
@@ -530,6 +535,7 @@
 		D71679DA3104CF09ED329EC9 /* mobius_22.webp */ = {isa = PBXFileReference; path = mobius_22.webp; sourceTree = "<group>"; };
 		DA47FF553E92344005395D59 /* JetBrainsMono-OFL.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "JetBrainsMono-OFL.txt"; sourceTree = "<group>"; };
 		DAA8C84359BF73D7505BA019 /* Inter-Medium.otf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "Inter-Medium.otf"; sourceTree = "<group>"; };
+		DCD35E261608C23E3326AD98 /* protocol_fixture.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = protocol_fixture.json; sourceTree = "<group>"; };
 		DDF0E03807AA1E9E3F8D7E72 /* mobius_12.webp */ = {isa = PBXFileReference; path = mobius_12.webp; sourceTree = "<group>"; };
 		DF52D5387FB44B148544B0D6 /* mobius_36.webp */ = {isa = PBXFileReference; path = mobius_36.webp; sourceTree = "<group>"; };
 		DFD325F2AFCC1504F4FADE8C /* mobius_32.webp */ = {isa = PBXFileReference; path = mobius_32.webp; sourceTree = "<group>"; };
@@ -553,6 +559,7 @@
 		F2E74815A78063D762CFA02A /* mobius_28.webp */ = {isa = PBXFileReference; path = mobius_28.webp; sourceTree = "<group>"; };
 		F43F18C6E4951035C0EB1426 /* mobius_75.webp */ = {isa = PBXFileReference; path = mobius_75.webp; sourceTree = "<group>"; };
 		F4403DC20C2D5999DD1B1673 /* mobius_70.webp */ = {isa = PBXFileReference; path = mobius_70.webp; sourceTree = "<group>"; };
+		F5AA2EF36586AAA6F25200CA /* HubEvents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HubEvents.swift; sourceTree = "<group>"; };
 		F69A3E36CE477B9F8F117D5E /* mobius_30.webp */ = {isa = PBXFileReference; path = mobius_30.webp; sourceTree = "<group>"; };
 		F6C7E6718CD9980470FB3A90 /* mobius_29.webp */ = {isa = PBXFileReference; path = mobius_29.webp; sourceTree = "<group>"; };
 		F78457E597795833604DE024 /* mobius_60.webp */ = {isa = PBXFileReference; path = mobius_60.webp; sourceTree = "<group>"; };
@@ -690,6 +697,7 @@
 				31E0A38315F3D90399F7CEB0 /* CaptureTests.swift */,
 				CEAB4D45CE7CAF7281A46AE0 /* ChatStreamTests.swift */,
 				A30D53E21A79D099E53FD5D9 /* DesignPolicyTests.swift */,
+				2A99E35886ACF7D278D83071 /* HubEventsTests.swift */,
 				C32B302BDEB6B73D2B6E807F /* MeetingQueueTests.swift */,
 				8CA478C76258E34D3553C906 /* ModelSwitchFeedbackTests.swift */,
 				429A66BF1A315E9C3465BF53 /* MotionTests.swift */,
@@ -724,6 +732,7 @@
 				99F34E2381968F13A858F14A /* DictateView.swift */,
 				A05A9CB2151AAE411F5FA801 /* FeaturesView.swift */,
 				5F08F07F303B94889E794863 /* HomeView.swift */,
+				F5AA2EF36586AAA6F25200CA /* HubEvents.swift */,
 				AB802A52CAC11A9A4198B405 /* HubWatchRelay.swift */,
 				004E18064E0FDB2E41E29212 /* Info.plist */,
 				62C3A4C5A4A0A00406133931 /* MeetingCapture.swift */,
@@ -760,6 +769,15 @@
 				4775D8B42E1952BE602D3725 /* MobiusFrames */,
 			);
 			path = PermagentMobile;
+			sourceTree = "<group>";
+		};
+		63A2D87BD45B4E32F8CCF0B8 /* voice_fixtures */ = {
+			isa = PBXGroup;
+			children = (
+				DCD35E261608C23E3326AD98 /* protocol_fixture.json */,
+			);
+			name = voice_fixtures;
+			path = "../../crates/goose-server/src/routes/voice_fixtures";
 			sourceTree = "<group>";
 		};
 		63FCDD5AAA4488A62D20CE99 /* Extension */ = {
@@ -858,6 +876,7 @@
 				47FD8F558205136C66BB79D7 /* PermagentMobileTests */,
 				74001AAA1BB7B06D388B7ED6 /* PermagentWatch */,
 				C03FCC2D55E9F0F400D6C90E /* Shared */,
+				63A2D87BD45B4E32F8CCF0B8 /* voice_fixtures */,
 				0BB819F64F12E043A9FF5E6E /* Products */,
 			);
 			sourceTree = "<group>";
@@ -947,6 +966,7 @@
 			buildConfigurationList = 191186744BCD7BB5FEDDE670 /* Build configuration list for PBXNativeTarget "PermagentTests" */;
 			buildPhases = (
 				A35CE7161F7F326BC1255279 /* Sources */,
+				4AA694DB3025F0787D50FE8F /* Resources */,
 			);
 			buildRules = (
 			);
@@ -1126,6 +1146,14 @@
 				4F195459B43EB157D454EAA4 /* mobius_73.webp in Resources */,
 				876785D1618F76B9F5A8681D /* mobius_74.webp in Resources */,
 				6674F05CDA156A1CC887C0C9 /* mobius_75.webp in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		4AA694DB3025F0787D50FE8F /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				67D415F4CBBEAA6271387999 /* protocol_fixture.json in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1310,6 +1338,7 @@
 				336AFAC211E2D1C99E32CB2A /* DictateView.swift in Sources */,
 				42A1D64914A2EEC2AC65F0DC /* FeaturesView.swift in Sources */,
 				969E272CC336191295B24887 /* HomeView.swift in Sources */,
+				CD6622F9957375945E502F73 /* HubEvents.swift in Sources */,
 				F310BCAAC678B5CC3C3868FD /* HubWatchRelay.swift in Sources */,
 				4B4EF2D8CA35E5A6F5985152 /* MeetingCapture.swift in Sources */,
 				E446300D7BCEB7C17695ACA6 /* MeetingQueue.swift in Sources */,
@@ -1365,6 +1394,8 @@
 				04ACE51338886772B88EDA45 /* ChatStreamTests.swift in Sources */,
 				D70896C840A21BB0D40E3C7B /* DesignPolicy.swift in Sources */,
 				35DD8F8724AABC3DE0D4C7E4 /* DesignPolicyTests.swift in Sources */,
+				1F7174B29E41386BF85449E0 /* HubEvents.swift in Sources */,
+				C16852D2E4D48B529215655E /* HubEventsTests.swift in Sources */,
 				88F99B5A0BE069F15BECBB00 /* MeetingQueue.swift in Sources */,
 				541565E03C8E5DC34D3D2663 /* MeetingQueueTests.swift in Sources */,
 				CF8CBF31DEB412E67D731A65 /* ModelSwitchFeedback.swift in Sources */,
