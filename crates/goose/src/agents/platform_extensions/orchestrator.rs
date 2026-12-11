@@ -47724,6 +47724,9 @@ struct GoalReviewRun {
 impl GoalReviewRun {
     /// An outcome reached before any reviewer answered.
     fn single(outcome: ReviewerGateOutcome) -> Self {
+        if let ReviewerGateOutcome::Unreachable { reason } = &outcome {
+            tracing::warn!(%reason, "independent review ended before a verdict");
+        }
         Self {
             outcome,
             reviews: Vec::new(),

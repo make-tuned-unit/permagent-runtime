@@ -1147,6 +1147,28 @@ mod tests {
     }
 
     #[test]
+    fn local_split_identity_allows_cross_family_review_but_not_unknown_aliases() {
+        assert_eq!(
+            known_physical_family_of("local_code_split", "local-code-split"),
+            Some("openbmb".into())
+        );
+        assert_eq!(
+            known_physical_family_of("local_code_split", "unknown"),
+            None
+        );
+        let families = contributor_set(&["openbmb"]);
+        assert!(select_reviewer_for_contributors(
+            ContributorFamilies::Known(&families),
+            Some(&rm("openai", "gpt-5.4-mini")),
+            None,
+            &[],
+            10,
+        )
+        .pick()
+        .is_some());
+    }
+
+    #[test]
     fn contributor_set_opaque_runtime_kb_family_never_proves_independence() {
         assert!(lookup_model("ollama", "qwen3-coder").is_some());
         assert_eq!(known_physical_family_of("ollama", "qwen3-coder"), None);

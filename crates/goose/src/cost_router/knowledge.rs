@@ -740,6 +740,24 @@ pub static KNOWN_MODELS: &[ModelKnowledge] = &[
         context_window: 32_768,
         is_local: true,
     },
+    // Fixed local endpoint: MiniCPM5-2B Q4_K_M over llama.cpp RPC, served
+    // with a 16K window. This is an exact deployment identity, not a rule
+    // inferring a producer from arbitrary OpenAI-compatible aliases.
+    ModelKnowledge {
+        provider: "local_code_split",
+        model: "local-code-split",
+        display_name: "MiniCPM5 2B Q4_K_M (Thunderbolt split)",
+        family: "openbmb",
+        // Conservative capability estimates; passing a fixture rename does
+        // not qualify this model to review or orchestrate general coding.
+        edit_format_reliability: 0.400,
+        orchestration_strength: 0.28,
+        input_usd_per_mtok: 0.0,
+        output_usd_per_mtok: 0.0,
+        cache_support: false,
+        context_window: 16_384,
+        is_local: true,
+    },
     // Two-machine llama-server split (Librarian endpoint :8081). Q4_K_M 27B;
     // the server is launched with -c 4096, so the harness must treat that as
     // the real window, not the model's paper spec.

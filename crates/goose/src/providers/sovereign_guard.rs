@@ -131,6 +131,13 @@ impl SovereignGuardProvider {
 
 #[async_trait]
 impl Provider for SovereignGuardProvider {
+    // Both streaming paths await the inner adapter directly in the caller's
+    // task; neither spawns transport outside the native gate's scope.
+    // Preserve the audited adapter's opt-in, including its fail-closed false.
+    fn supports_native_pretransport_gate(&self) -> bool {
+        self.inner.supports_native_pretransport_gate()
+    }
+
     fn get_name(&self) -> &str {
         self.inner.get_name()
     }

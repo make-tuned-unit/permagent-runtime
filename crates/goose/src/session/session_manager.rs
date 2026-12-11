@@ -839,7 +839,7 @@ pub(super) async fn reservation_ceiling_verdict(
     }
     let task_total = task_spent + task_held + amount_usd;
     let session_total = session_spent + session_held + amount_usd;
-    if task_total >= task.hard {
+    if crate::cost_router::budget::ceiling_reached(task_total, task.hard) {
         return Ok(Some(CostReservationOutcome::Refused {
             scope: crate::cost_router::budget::BudgetScope::Task,
             spent_usd: task_spent,
@@ -848,7 +848,7 @@ pub(super) async fn reservation_ceiling_verdict(
             ceiling_usd: task.hard,
         }));
     }
-    if session_total >= session.hard {
+    if crate::cost_router::budget::ceiling_reached(session_total, session.hard) {
         return Ok(Some(CostReservationOutcome::Refused {
             scope: crate::cost_router::budget::BudgetScope::Session,
             spent_usd: session_spent,
@@ -857,7 +857,7 @@ pub(super) async fn reservation_ceiling_verdict(
             ceiling_usd: session.hard,
         }));
     }
-    if task_total >= task.gate {
+    if crate::cost_router::budget::ceiling_reached(task_total, task.gate) {
         return Ok(Some(CostReservationOutcome::NeedsGate {
             scope: crate::cost_router::budget::BudgetScope::Task,
             spent_usd: task_spent,
@@ -866,7 +866,7 @@ pub(super) async fn reservation_ceiling_verdict(
             ceiling_usd: task.gate,
         }));
     }
-    if session_total >= session.gate {
+    if crate::cost_router::budget::ceiling_reached(session_total, session.gate) {
         return Ok(Some(CostReservationOutcome::NeedsGate {
             scope: crate::cost_router::budget::BudgetScope::Session,
             spent_usd: session_spent,

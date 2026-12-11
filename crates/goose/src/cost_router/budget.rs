@@ -240,14 +240,21 @@ impl BudgetVerdict {
     }
 }
 
+/// Zero-dollar activity does not exhaust a zero-dollar budget. Positive spend
+/// (including reservation exposure) still meets a ceiling inclusively.
+/// Callers validate amounts and ceilings before reservation admission.
+pub(crate) fn ceiling_reached(amount: f64, ceiling: f64) -> bool {
+    amount > 0.0 && amount >= ceiling
+}
+
 /// The band a single scope's spend falls in, plus the threshold it crossed.
 fn band_for(spent: f64, ceilings: BudgetCeilings) -> (BudgetBand, f64) {
     let c = ceilings.sanitized();
-    if spent >= c.hard {
+    if ceiling_reached(spent, c.hard) {
         (BudgetBand::Hard, c.hard)
-    } else if spent >= c.gate {
+    } else if ceiling_reached(spent, c.gate) {
         (BudgetBand::Gate, c.gate)
-    } else if spent >= c.soft {
+    } else if ceiling_reached(spent, c.soft) {
         (BudgetBand::Soft, c.soft)
     } else {
         (BudgetBand::Ok, 0.0)
@@ -257,7 +264,7 @@ fn band_for(spent: f64, ceilings: BudgetCeilings) -> (BudgetBand, f64) {
 /// THE budget check — the pure S8 seam. Evaluates BOTH scopes and returns the
 /// STRICTER (highest-band) verdict; a tie breaks to `Task` (the tighter, more
 /// local ceiling). Thresholds are inclusive (`spent >= threshold`), so the gate
-/// fires exactly AT the gate ceiling.
+/// fires exactly AT a positive gate ceiling. Zero spend remains within a zero cap.
 ///
 /// Spend is a plain `f64` (the caller already has it: `task` spend and the
 /// session's `accumulated_cost_usd`). Unpriced chargeable calls are billed at
