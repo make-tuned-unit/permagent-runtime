@@ -21,7 +21,9 @@ import React from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react-dom/test-utils';
 
-const { apiFetch } = vi.hoisted(() => ({ apiFetch: vi.fn() }));
+import { parseRequestBody } from '../../test/parseRequestBody';
+
+const { apiFetch } = vi.hoisted(() => ({ apiFetch: vi.fn<typeof import('../../lib/api').apiFetch>() }));
 
 vi.mock('../../lib/api', () => ({
   apiFetch,
@@ -157,7 +159,7 @@ it('revalidates source-bound CTA copy and uses the current verified repository r
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
   await render(<GrowActions project={{ ...project, rootPath: '/repo-stale' }} colors={colors} />);
   await act(async () => { button('Copy').click(); });
-  const check = apiFetch.mock.calls.find(([url]: [string]) => url.includes('/handoff-check'));
+  const check = apiFetch.mock.calls.find(([url]) => url.includes('/handoff-check'));
   expect(check).toBeTruthy();
   expect(writeText).toHaveBeenCalledOnce();
   expect(writeText.mock.calls[0][0]).toContain('exactly sha256');
@@ -166,7 +168,7 @@ it('revalidates source-bound CTA copy and uses the current verified repository r
   expect(writeText.mock.calls[0][0]).toContain('contract file SHA256 is exactly contract-sha');
   await act(async () => { button('Open in terminal instead').click(); });
   expect(useCommandCenter.getState().pendingTerminalLaunch?.rootPath).toBe('/repo-current');
-  expect(apiFetch.mock.calls.filter(([url]: [string]) => url.includes('/handoff-check'))).toHaveLength(2);
+  expect(apiFetch.mock.calls.filter(([url]) => url.includes('/handoff-check'))).toHaveLength(2);
 });
 
 it('Send creates a goal through the server and says how it can land', async () => {
@@ -175,7 +177,7 @@ it('Send creates a goal through the server and says how it can land', async () =
     { goal: { goalId: 'goal-1', goalState: 'ready', landedCommit: null, created: true }, started: 1 });
   await render(<GrowActions project={{ ...project, rootPath: '/repo-current' }} colors={colors} />);
   await act(async () => { button('Send').click(); });
-  const send = apiFetch.mock.calls.find(([url]: [string]) => url.endsWith('/send'));
+  const send = apiFetch.mock.calls.find(([url]) => url.endsWith('/send'));
   expect(send).toBeTruthy();
   // The server builds the brief: the request carries no body at all.
   expect(send?.[0]).toBe('/api/projects/p1/growth-actions/copy-1/send');
@@ -229,7 +231,7 @@ it('blocks copy and terminal launch when fresh source evidence refuses handoff',
   expect(writeText).not.toHaveBeenCalled();
   await act(async () => { button('Open in terminal instead').click(); });
   expect(useCommandCenter.getState().pendingTerminalLaunch).toBeNull();
-  expect(apiFetch.mock.calls.filter(([url]: [string]) => url.includes('/handoff-check'))).toHaveLength(2);
+  expect(apiFetch.mock.calls.filter(([url]) => url.includes('/handoff-check'))).toHaveLength(2);
 });
 
 /**
@@ -374,9 +376,9 @@ describe('Verify change', () => {
 
     await act(async () => { button('I did this').click(); });
 
-    const call = apiFetch.mock.calls.find(([url]: [string]) => url.includes('/verify'));
+    const call = apiFetch.mock.calls.find(([url]) => url.includes('/verify'));
     expect(call, 'no verify request was sent').toBeTruthy();
-    expect(JSON.parse(call![1].body)).toMatchObject({
+    expect(parseRequestBody(call?.[1])).toMatchObject({
       targetMetric: 'bounce_rate',
       targetDir: 'down',
     });

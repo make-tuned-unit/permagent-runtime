@@ -4,7 +4,7 @@
  * The board: what the panel renders now that the durable `growth_actions` rows
  * — not the wholesale-overwritten metadata bag — are the source of truth for it.
  *
- * `GrowActions.verify.test.tsx` covers the verify → measure half. This file
+ * `GrowActions.verify.ui.test.tsx` covers the verify → measure half. This file
  * covers the six defects the 2026-08-19 review found, and every test here fails
  * against the code as it stood before it:
  *
@@ -19,7 +19,7 @@
  *  6. nothing about another project's measured outcomes ever reached the UI.
  *
  * Rendered directly rather than through GrowView, for the reason
- * `GrowActions.verify.test.tsx` gives: no swap fade to settle, and the
+ * `GrowActions.verify.ui.test.tsx` gives: no swap fade to settle, and the
  * assertions are about this component rather than the tab shell.
  */
 
