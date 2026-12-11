@@ -18,12 +18,16 @@ import { Tooltip } from '../common/Tooltip';
  *  line in the bubble's own type size; a narrow dock still gets the 85%. */
 export const BUBBLE_MAX_WIDTH = 'min(85%, 72ch)';
 
-function MessageBubbleInner({ message, entering = false }: { message: ChatMessage; entering?: boolean }) {
+function MessageBubbleInner({ message, entering = false, paceLiveText = true }: {
+  message: ChatMessage;
+  entering?: boolean;
+  paceLiveText?: boolean;
+}) {
   const { colors } = useTheme();
   const agentName = useCommandCenter(s => s.agentName);
   const isUser = message.role === 'user';
   const isSystem = message.role === 'system';
-  const isLiveStream = useCommandCenter(s => s._streamingMessageId === message.id);
+  const isLiveStream = useCommandCenter(s => paceLiveText && s._streamingMessageId === message.id);
   const points = Array.from(message.content ?? '');
   const hasPaceHint = typeof message.paceInitialVisibleChars === 'number';
   const initialVisible = Math.max(0, Math.min(points.length, message.paceInitialVisibleChars ?? 0));

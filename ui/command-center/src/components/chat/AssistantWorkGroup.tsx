@@ -1,4 +1,4 @@
-import { useState, type CSSProperties } from 'react';
+import { useId, useState, type CSSProperties } from 'react';
 import { FiChevronDown, FiChevronRight } from 'react-icons/fi';
 import type { ChatMessage } from '../../lib/store';
 import { alpha, font, radius, space, textSize } from '../../styles/tokens';
@@ -55,20 +55,22 @@ export function groupChatItems(
     // in the collapsed Working… pill and stream only the post-tool answer below
     // so Finish never yanks away an intermediate narration bubble.
     if (runLen === 1) {
-      if (isTailRun && isStreaming && isCollapsibleWorkStep(msg)) {
+      if (isTailRun && (isStreaming || msg.liveAnswerStart !== undefined) && isCollapsibleWorkStep(msg)) {
         const anyToolRunning = (msg.tool_calls ?? []).some(tc => tc.result === undefined);
-        const hasAnswerText = (msg.content ?? '').trim().length > 0;
+        const answer = msg.content.slice(msg.liveAnswerStart ?? 0);
+        const narration = msg.content.slice(0, Math.max(0, (msg.liveAnswerStart ?? 0) - 2));
+        const hasAnswerText = answer.trim().length > 0;
         out.push({
           kind: 'work_group',
           id: `work-${msg.id}`,
-          messages: [{ ...msg, content: '' }],
+          messages: [{ ...msg, content: narration }],
           slotKey: slotKeys[i],
-          active: anyToolRunning || !hasAnswerText,
+          active: isStreaming && (anyToolRunning || !hasAnswerText),
         });
-        if (!anyToolRunning && hasAnswerText) {
+        if ((!isStreaming || !anyToolRunning) && hasAnswerText) {
           out.push({
             kind: 'message',
-            message: { ...msg, tool_calls: undefined },
+            message: { ...msg, content: answer, tool_calls: undefined },
             slotKey: `${slotKeys[i]}-answer`,
           });
         }
@@ -136,6 +138,7 @@ export function AssistantWorkGroup({
   const { colors } = useTheme();
   const [expanded, setExpanded] = useState(false);
   const label = summarizeWorkGroup(messages, active);
+  const detailsId = useId();
 
   return (
     <div
@@ -146,6 +149,7 @@ export function AssistantWorkGroup({
       <button
         type="button"
         aria-expanded={expanded}
+        aria-controls={expanded ? detailsId : undefined}
         data-testid="assistant-work-group-toggle"
         onClick={() => setExpanded(prev => !prev)}
         className="pa-btn"
@@ -168,6 +172,7 @@ export function AssistantWorkGroup({
 
       {expanded && (
         <div
+          id={detailsId}
           data-testid="assistant-work-group-details"
           className="w-full space-y-2"
           style={{
@@ -177,7 +182,7 @@ export function AssistantWorkGroup({
           }}
         >
           {messages.map(m => (
-            <MessageBubble key={m.id} message={m} entering={entering} />
+            <MessageBubble key={m.id} message={m} entering={entering} paceLiveText={false} />
           ))}
         </div>
       )}

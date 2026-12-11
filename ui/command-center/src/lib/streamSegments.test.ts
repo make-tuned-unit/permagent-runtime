@@ -29,6 +29,7 @@ vi.mock('./api', async (importOriginal) => {
 
 import { extractText, hasToolActivity } from './api';
 import { useCommandCenter, type ChatMessage } from './store';
+import { groupChatItems } from '../components/chat/AssistantWorkGroup';
 import { isRenderableChatMessage } from '../components/chat/MessageList';
 
 const STREAM_ID = 'msg-test-stream';
@@ -122,6 +123,25 @@ describe('segment breaks in the live stream', () => {
     handle(assistantText('Second segment.'));
     expect(streamed().content).toBe('first segment.\n\nSecond segment.');
     expect(streamed().thinking).toBe('let me check something');
+  });
+
+  it('keeps narration in the disclosure and the post-tool answer visible through Finish', () => {
+    const handle = useCommandCenter.getState().handleSessionEvent;
+    handle(assistantText('Checking the logs.'));
+    handle(toolFrame('assistant', 'toolRequest'));
+    handle(toolFrame('user', 'toolResponse'));
+    handle(assistantText('All clear.'));
+    handle(toolFrame('assistant', 'toolRequest')); // replay of t1
+    const aggregate = streamed();
+    expect(aggregate.content).toBe('Checking the logs.\n\nAll clear.');
+    for (const streaming of [true, false]) {
+      const [work, answer] = groupChatItems([aggregate], ['turn'], streaming);
+      expect(work).toMatchObject({
+        kind: 'work_group', active: false,
+        messages: [{ id: STREAM_ID, content: 'Checking the logs.' }],
+      });
+      expect(answer).toMatchObject({ kind: 'message', message: { content: 'All clear.' } });
+    }
   });
 
   it('no leading break before the first text of the turn', () => {

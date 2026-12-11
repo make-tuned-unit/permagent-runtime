@@ -80,8 +80,6 @@ export function HarnessCapacityStripView({
           fontSize: textSize.caption,
           fontWeight: 600,
           color: colors.textMuted,
-          letterSpacing: '0.03em',
-          textTransform: 'uppercase',
           marginRight: space.xs,
         }}
       >
@@ -143,7 +141,7 @@ export function HarnessCapacityStripView({
                 style={{
                   width: 36,
                   height: 5,
-                  borderRadius: 999,
+                  borderRadius: radius.pill,
                   background: colors.border,
                   overflow: 'hidden',
                   display: 'inline-block',

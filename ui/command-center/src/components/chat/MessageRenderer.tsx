@@ -1,11 +1,11 @@
-import { useState, type CSSProperties } from 'react';
+import { useId, useState, type CSSProperties } from 'react';
 import { FiChevronDown, FiChevronRight } from 'react-icons/fi';
 import type { ChatMessage } from '../../lib/store';
 import { MarkdownContent } from './MarkdownContent';
 import { ImageMessage } from './ImageMessage';
 import { ReasoningBlock } from './ReasoningBlock';
 import { ToolResult, toolActivityId } from '../tool-results/ToolResult';
-import { alpha, font, radius, textSize } from '../../styles/tokens';
+import { alpha, font, radius, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 
 interface MessageRendererProps {
@@ -21,6 +21,7 @@ function CollapsibleToolTray({
 }) {
   const { colors } = useTheme();
   const [expanded, setExpanded] = useState(false);
+  const detailsId = useId();
   const running = calls.some(c => c.call.result === undefined);
   const label = running
     ? `Working… (${calls.length} steps)`
@@ -32,14 +33,18 @@ function CollapsibleToolTray({
         type="button"
         onClick={() => setExpanded(prev => !prev)}
         aria-expanded={expanded}
-        className="inline-flex items-center gap-1.5 px-2 py-0.5 border text-left transition-colors"
+        aria-controls={expanded ? detailsId : undefined}
+        className="pa-btn gap-1.5 text-left"
         style={{
           fontFamily: font.body,
           fontSize: textSize.caption,
-          color: colors.textMuted,
-          background: alpha(colors.surface, 0.55),
-          borderColor: alpha(colors.border, 0.7),
-          borderRadius: radius.md,
+          '--pa-btn-fg': colors.textMuted,
+          '--pa-btn-fg-hover': colors.text,
+          '--pa-btn-bg': alpha(colors.surface, 0.55),
+          '--pa-btn-bg-hover': colors.surfaceHi,
+          '--pa-btn-border': alpha(colors.border, 0.7),
+          '--pa-btn-radius': `${radius.md}px`,
+          '--pa-btn-pad': `${space.xxs}px ${space.md}px`,
         } as CSSProperties}
       >
         {expanded ? <FiChevronDown size={11} /> : <FiChevronRight size={11} />}
@@ -47,6 +52,7 @@ function CollapsibleToolTray({
       </button>
       {expanded && (
         <div
+          id={detailsId}
           className="mt-1.5 space-y-1 pl-2 border-l"
           style={{ borderColor: alpha(colors.border, 0.55) }}
         >

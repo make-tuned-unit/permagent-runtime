@@ -135,6 +135,9 @@ export interface ChatMessage {
     probed_memories: ProbedMemoryRef[];
     recalled_memories: RecalledMemoryRef[];
   };
+  /** UTF-16 offset of the final answer in a live aggregate, after its most
+   *  recent tool request and the paragraph break before the next segment. */
+  liveAnswerStart?: number;
   /** Transient UI hint: characters already shown in the live aggregate before
    *  Finish split it into authoritative assistant segments. Never persisted. */
   paceInitialVisibleChars?: number;
@@ -2867,7 +2870,10 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
           if (live) {
             if (opts?.paceSegments !== false) {
               const visible = _visibleStreamText.get(retainedId) ?? '';
-              const visiblePoints = Array.from(visible);
+              // The Working disclosure owns the pre-tool prose. The live
+              // answer bubble reports its own visible prefix from this offset.
+              const visibleLength = Array.from(live.content.slice(0, live.liveAnswerStart ?? 0)).length
+                + Array.from(visible).length;
               const livePoints = Array.from(live.content);
               let searchFrom = 0;
               const lastUser = msgs.reduce((last, m, i) => m.role === 'user' ? i : last, -1);
@@ -2884,14 +2890,15 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
                   return { ...m, paceInitialVisibleChars: segment.length };
                 }
                 searchFrom = at + segment.length;
-                const shown = Math.max(0, Math.min(segment.length, visiblePoints.length - at));
+                const shown = Math.max(0, Math.min(segment.length, visibleLength - at));
                 return { ...m, paceInitialVisibleChars: shown };
               });
             }
             let match = -1;
+            const liveAnswer = live.content.slice(live.liveAnswerStart ?? 0);
             const lastUser = msgs.reduce((last, m, i) => m.role === 'user' ? i : last, -1);
             for (let i = msgs.length - 1; i >= 0; i--) {
-              if (i > lastUser && msgs[i].role === 'assistant' && msgs[i].content === live.content) {
+              if (i > lastUser && msgs[i].role === 'assistant' && (msgs[i].content === live.content || (liveAnswer && msgs[i].content === liveAnswer))) {
                 match = i;
                 break;
               }
@@ -3092,8 +3099,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
               chatMessages: st.chatMessages.map(m => {
                 let calls = m.tool_calls;
                 const onLive = !!liveId && m.id === liveId;
-                const hadNewRequest = msg.role === 'assistant' && onLive && requests.length > 0;
-                if (hadNewRequest) {
+                if (msg.role === 'assistant' && onLive) {
                   for (const r of requests) {
                     // A request without an id cannot be joined to its result, and a
                     // repeated frame would add it again: the rehydrate carries it.
@@ -3102,6 +3108,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
                     calls = [...(calls ?? []), { id: r.id, name, arguments: args, live: true }];
                   }
                 }
+                const addedRequest = calls !== m.tool_calls;
                 if (calls && onLive && confirmations.size > 0) {
                   calls = calls.map(c => (c.id && confirmations.has(c.id) && c.live && c.result === undefined && !c.awaitingApproval
                     ? { ...c, awaitingApproval: true, ...(prompts.has(c.id) ? { approvalPrompt: prompts.get(c.id) } : {}) } : c));
@@ -3114,16 +3121,12 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
                     return { ...c, result: view.result, success: view.success, ...(view.images ? { images: view.images } : {}), ...(c.awaitingApproval ? { awaitingApproval: false } : {}) };
                   });
                 }
-                if (calls === m.tool_calls && !hadNewRequest) return m;
-                // Any text streamed before a toolRequest is intermediate narration
-                // ("I'll check..."); clear it on the live placeholder so only the
-                // final post-tool answer streams into the chat bubble (Finish
-                // rehydrates the full intermediate steps into the expandable pill).
-                return {
-                  ...m,
-                  tool_calls: calls,
-                  ...(hadNewRequest && m.content ? { content: '' } : {}),
-                };
+                if (calls === m.tool_calls) return m;
+                if (addedRequest) {
+                  _visibleStreamText.delete(m.id);
+                  return { ...m, tool_calls: calls, liveAnswerStart: m.content ? m.content.length + 2 : 0 };
+                }
+                return { ...m, tool_calls: calls };
               }),
             }));
           }
@@ -3209,11 +3212,12 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
           // pipeline, so synthesizing here would double-speak.
           const voiceConversationLive =
             get().voiceEngine?.handsFree || readLiveConversation() !== null;
-          if (lastAssistant?.content && isLiveTurn && !voiceConversationLive) {
+          const answer = lastAssistant?.content.slice(lastAssistant.liveAnswerStart ?? 0);
+          if (answer && isLiveTurn && !voiceConversationLive) {
             void maybeSpeakReply(
-              lastAssistant.content,
+              answer,
               undefined,
-              replyDedupeKey(get().chatSessionId, lastAssistant.content),
+              replyDedupeKey(get().chatSessionId, answer),
             );
           }
         }

@@ -99,6 +99,29 @@ describe('live stream/history reconciliation', () => {
     expect(messages[2].paceInitialVisibleChars).toBe(0);
   });
 
+  it('preserves the visible post-tool answer when Finish replaces the quiet work group', async () => {
+    const narration = 'Checking 🔎';
+    useCommandCenter.setState({
+      chatMessages: [{
+        id: 'live-turn', role: 'assistant', timestamp: new Date(0).toISOString(),
+        content: narration + '\n\nResults', liveAnswerStart: narration.length + 2,
+      }],
+    });
+    recordStreamVisibleContent('live-turn', 'Res');
+    getSession.mockResolvedValueOnce({
+      id: 'sess-1',
+      conversation: [
+        { id: 'step', role: 'assistant', created: 1, content: [{ type: 'text', text: narration }] },
+        { id: 'answer', role: 'assistant', created: 2, content: [{ type: 'text', text: 'Results' }] },
+      ],
+    });
+
+    await useCommandCenter.getState().loadSessionMessages('sess-1', { retainMessageId: 'live-turn' });
+    const [step, answer] = useCommandCenter.getState().chatMessages;
+    expect(step).toMatchObject({ id: 'step', content: narration });
+    expect(answer).toMatchObject({ id: 'live-turn', content: 'Results', paceInitialVisibleChars: 3 });
+  });
+
   it('reuses the live row id only for an exact authoritative text match', async () => {
     useCommandCenter.setState({
       chatMessages: [{ id: 'live-turn', role: 'assistant', content: 'complete answer', timestamp: new Date(2000).toISOString() }],
