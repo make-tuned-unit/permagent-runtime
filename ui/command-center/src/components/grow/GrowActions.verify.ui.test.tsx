@@ -21,6 +21,7 @@ import React from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react-dom/test-utils';
 
+import { MIN_PENDING_MS } from '../common/Button';
 import { parseRequestBody } from '../../test/parseRequestBody';
 
 const { apiFetch } = vi.hoisted(() => ({ apiFetch: vi.fn<typeof import('../../lib/api').apiFetch>() }));
@@ -555,7 +556,13 @@ describe('Verify change', () => {
 
     select('Target metric', 'pageviews');
     select('Target direction', 'up');
-    await act(async () => { button('Verify change').click(); });
+    vi.useFakeTimers();
+    try {
+      await act(async () => { button('Verify change').click(); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(MIN_PENDING_MS); });
+    } finally {
+      vi.useRealTimers();
+    }
 
     // "Could not confirm" is not "not done" — the checks say which it was.
     expect(container.textContent).toContain('Nothing could confirm the change landed');

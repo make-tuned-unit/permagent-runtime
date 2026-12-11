@@ -213,7 +213,8 @@ describe('shipped-content convention (repo)', () => {
     'crates/goose-server/src/automation/steward.yaml',
   ];
 
-  it('finds no environment leaks in shipped content', () => {
+  // This integration check reads every policy-scoped file in the repository.
+  it('finds no environment leaks in shipped content', { timeout: 120_000 }, () => {
     const { lines, ok } = runShippedContentCheck({ repoRoot: REPO_ROOT, today: '2026-09-22' });
     expect(ok, lines.join('\n')).toBe(true);
     for (const needle of MUST_NOT) {

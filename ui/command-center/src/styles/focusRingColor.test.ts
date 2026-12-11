@@ -42,11 +42,11 @@ function stripBlockComments(text: string): string {
 // triplet (via `_hex()`) rather than a full color — the ones that are only
 // valid wrapped in `rgb(...)`. `--tw-accent-glow` and friends are excluded:
 // they carry full rgba() strings and are valid bare.
-const TRIPLET_VARS = [
+const TRIPLET_VARS = new Set([
   'tw-dark-bg', 'tw-dark-surface', 'tw-dark-surface-2', 'tw-dark-text', 'tw-dark-muted',
   'tw-accent', 'tw-accent-dim', 'tw-input-bg', 'tw-danger', 'tw-success', 'tw-warning',
   'tw-status-ok', 'tw-status-warn', 'tw-status-error', 'tw-status-info',
-];
+]);
 
 function walk(dir: string, out: string[] = []): string[] {
   for (const name of readdirSync(dir)) {
@@ -77,17 +77,12 @@ describe('focus ring: --tw-accent triplet must resolve through rgb()', () => {
     for (const file of walk(SRC_DIR)) {
       if (file === THIS_FILE) continue;
       const text = stripBlockComments(readFileSync(file, 'utf8'));
-      for (const name of TRIPLET_VARS) {
-        // Every occurrence of `var(--name` in the file, with the 6 chars
-        // immediately before it (to check for an `rgb(`/`rgba(` wrapper,
-        // allowing a little whitespace).
-        const re = new RegExp(`(.{0,8})var\\(--${name}(?![\\w-])`, 'g');
-        let m: RegExpExecArray | null;
-        while ((m = re.exec(text))) {
-          const before = m[1];
-          if (!/rgba?\(\s*$/.test(before)) {
-            offenders.push(`${file}: --${name} used unwrapped ("...${before}var(--${name}...")`);
-          }
+      for (const match of text.matchAll(/var\(--([\w-]+)/g)) {
+        const name = match[1];
+        if (!TRIPLET_VARS.has(name)) continue;
+        const before = text.slice(Math.max(0, match.index - 8), match.index);
+        if (!/rgba?\(\s*$/.test(before)) {
+          offenders.push(`${file}: --${name} used unwrapped ("...${before}var(--${name}...")`);
         }
       }
     }

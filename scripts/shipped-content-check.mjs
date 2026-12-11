@@ -448,9 +448,10 @@ export function stripCommentsAndTests(relPath, text) {
 /** Blank every `#[cfg(test)] mod name { ... }` block (brace-matched on comment-free text). */
 function blankTestMods(code) {
   const re = /^[ \t]*#\[cfg\(test\)\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{/gm;
-  const chars = code.split('');
+  let chars;
   let m;
   while ((m = re.exec(code)) !== null) {
+    chars ??= code.split('');
     let depth = 1;
     let j = m.index + m[0].length;
     while (j < code.length && depth > 0) {
@@ -461,7 +462,7 @@ function blankTestMods(code) {
     for (let k = m.index; k < j; k += 1) if (chars[k] !== '\n') chars[k] = ' ';
     re.lastIndex = j;
   }
-  return chars.join('');
+  return chars?.join('') ?? code;
 }
 
 function pathMatchesInclude(relPath, includeGlobs, excludeGlobs = []) {
@@ -488,12 +489,13 @@ function compilePrimitiveMatcher(matcher) {
     };
   }
   const re = parseRegex(matcher.pattern, matcher.flags ?? '', 'matcher');
+  const globalPattern = new RegExp(re.source, `${re.flags}g`);
   return {
     findAll(text) {
       const out = [];
-      const r = new RegExp(re.source, re.flags.includes('g') ? re.flags : `${re.flags}g`);
+      globalPattern.lastIndex = 0;
       let m;
-      while ((m = r.exec(text)) !== null) {
+      while ((m = globalPattern.exec(text)) !== null) {
         out.push({ index: m.index, text: m[0] });
         if (m[0].length === 0) break;
       }

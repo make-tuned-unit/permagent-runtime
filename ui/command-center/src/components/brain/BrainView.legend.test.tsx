@@ -27,19 +27,19 @@ class FakeResizeObserver {
 (globalThis as Record<string, unknown>).ResizeObserver = FakeResizeObserver;
 
 vi.mock('./BrainScene', () => ({
-  BrainScene: vi.fn().mockImplementation(() => ({
-    setData: vi.fn(),
-    setSearch: vi.fn(),
-    setTypeFilter: vi.fn(),
-    setTimeRange: vi.fn(),
-    focusSearchHit: vi.fn(),
-    clearSearchFocus: vi.fn(),
-    setActive: vi.fn(),
-    setSelectedId: vi.fn(),
-    setContentInsets: vi.fn(),
-    resize: vi.fn(),
-    dispose: vi.fn(),
-  })),
+  BrainScene: vi.fn(class {
+    setData = vi.fn();
+    setSearch = vi.fn();
+    setTypeFilter = vi.fn();
+    setTimeRange = vi.fn();
+    focusSearchHit = vi.fn();
+    clearSearchFocus = vi.fn();
+    setActive = vi.fn();
+    setSelectedId = vi.fn();
+    setContentInsets = vi.fn();
+    resize = vi.fn();
+    dispose = vi.fn();
+  }),
 }));
 
 vi.mock('../mobius/Mobius', () => ({ Mobius: () => null }));
@@ -207,7 +207,7 @@ describe('Brain graph key', () => {
     const list = buttons.find(button => button.textContent?.trim() === 'List')!;
     await act(async () => graph.dispatchEvent(new MouseEvent('click', { bubbles: true })));
     expect(BrainScene).toHaveBeenCalledTimes(1);
-    const scene = vi.mocked(BrainScene).mock.results[0].value as { setActive: ReturnType<typeof vi.fn>; setData: ReturnType<typeof vi.fn> };
+    const scene = vi.mocked(BrainScene).mock.instances[0];
     expect(scene.setData).toHaveBeenCalled();
     await act(async () => list.dispatchEvent(new MouseEvent('click', { bubbles: true })));
     expect(scene.setActive).toHaveBeenLastCalledWith(false);
