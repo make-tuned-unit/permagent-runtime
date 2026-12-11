@@ -9472,16 +9472,33 @@ pub(crate) async fn select_worker_detailed(
     let recent_dispatches = cards::recent_worker_dispatches_24h(pool)
         .await
         .unwrap_or_default();
-    let worker_key = goal_state::select_best_worker_with_usage(
+    let cli_keys: Vec<String> = candidates
+        .iter()
+        .filter(|c| c.available && c.cost_tier == "subscription")
+        .map(|c| c.key.clone())
+        .collect();
+    let recent_for_probe = recent_dispatches.clone();
+    let worker_quotas = tokio::task::spawn_blocking(move || {
+        let key_refs: Vec<&str> = cli_keys.iter().map(String::as_str).collect();
+        crate::config::worker_quota::probe_all_worker_quotas(&key_refs, &recent_for_probe)
+    })
+    .await
+    .unwrap_or_default();
+    let worker_key = goal_state::select_best_worker_with_capacity(
         &candidates,
         &ordinary_required_kinds,
         &recent_dispatches,
+        &worker_quotas,
     )?;
     let mut snapshot = build_capability_snapshot(&worker_key, &required_kinds, &candidates);
     if let Some(obj) = snapshot.as_object_mut() {
         obj.insert(
             "recent_dispatches_24h".to_string(),
             serde_json::json!(recent_dispatches),
+        );
+        obj.insert(
+            "worker_quotas".to_string(),
+            serde_json::json!(worker_quotas),
         );
     }
     let snapshot = attach_worker_capabilities(snapshot, &config, &worker_key);
@@ -14487,8 +14504,43 @@ impl OrchestratorClient {
         let outcome = self.check_worker_core(&worker_key).await?;
         self.record_check_worker(&worker_key).await;
 
+        let mut payload = outcome.to_json();
+        if let Some(obj) = payload.as_object_mut() {
+            let dispatches_24h = match self.context.session_manager.pool_clone().await {
+                Ok(pool) => cards::recent_worker_dispatches_24h(&pool)
+                    .await
+                    .unwrap_or_default(),
+                Err(_) => std::collections::HashMap::new(),
+            };
+            let config = agent_identity::load_agent_config();
+            let cli_keys: Vec<String> = config
+                .workers
+                .iter()
+                .filter(|(_, p)| p.engine.label() == "external_cli")
+                .map(|(k, _)| k.clone())
+                .collect();
+            let checked_key = worker_key.clone();
+            let (checked_quota, all_quotas) = tokio::task::spawn_blocking(move || {
+                let key_refs: Vec<&str> = cli_keys.iter().map(String::as_str).collect();
+                let all = crate::config::worker_quota::probe_all_worker_quotas(
+                    &key_refs,
+                    &dispatches_24h,
+                );
+                let checked = all.get(&checked_key).cloned();
+                (checked, all)
+            })
+            .await
+            .unwrap_or_default();
+            if let Some(q) = checked_quota {
+                obj.insert("quota".to_string(), serde_json::json!(q));
+            }
+            if !all_quotas.is_empty() {
+                obj.insert("all_cli_quotas".to_string(), serde_json::json!(all_quotas));
+            }
+        }
+
         Ok(CallToolResult::success(vec![Content::text(
-            serde_json::to_string_pretty(&outcome.to_json()).unwrap_or_default(),
+            serde_json::to_string_pretty(&payload).unwrap_or_default(),
         )]))
     }
 

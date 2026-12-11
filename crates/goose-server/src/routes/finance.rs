@@ -71,6 +71,7 @@ pub fn routes(state: Arc<AppState>) -> Router {
         )
         .route("/api/finance/picker/start", post(start_picker))
         .route("/api/finance/picker/scan", post(scan_picker))
+        .route("/api/finance/picker/judge", post(judge_picker))
         .route("/api/finance/polybot/start", post(start_polybot))
         .route("/api/finance/polybot/pause", post(pause_polybot))
         .route("/api/finance/polybot/scan", post(scan_polybot))
@@ -951,6 +952,25 @@ async fn scan_picker() -> Result<Json<PickerAction>, ApiError> {
             if extras.len() == 1 { "" } else { "s" }
         ),
     }))
+}
+
+async fn judge_picker(State(state): State<Arc<AppState>>) -> Result<Json<DailyPick>, ApiError> {
+    if !picker::is_enabled() && !picker::is_configured() {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Picker is off — turn it on from the Finance tab first".into(),
+        )
+            .into());
+    }
+    let pool = state
+        .session_manager()
+        .pool_clone()
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    financier_close::run_judgement_now(&pool)
+        .await
+        .map(Json)
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e).into())
 }
 
 /// Starting Polybot clears its PAUSED kill switch, and a scan asks a running

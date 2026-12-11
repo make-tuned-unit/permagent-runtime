@@ -611,7 +611,9 @@ impl AppConductorClient {
                  what the user sees — describing navigation in text does nothing.\n\n\
                  After an accepted request, acknowledge it in one short sentence naming \
                  the requested destination. Do not say you viewed its contents or claim \
-                 it rendered; request acceptance and rendered-state confirmation are different.\n\n\
+                 it rendered; request acceptance and rendered-state confirmation are different. \
+                 If the user asked for a walkthrough or tour, explain the tab directly in \
+                 concise plain text — there is no separate tour-playback tool.\n\n\
                  Home is the Dashboard; History opens the records destination. \
                  Home section overview collapses focus; a bundled card type such as calendar, \
                  decisions, todos, today_focus or weather focuses that existing visible card. \

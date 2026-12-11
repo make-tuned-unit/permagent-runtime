@@ -1268,9 +1268,9 @@ fn block_message(signal: Signal, name: &str, action: LoopAction) -> String {
     match (signal, action) {
         (Signal::SameFailure, _) => format!(
             "BLOCKED by the runaway-loop guard: `{bare}` has already failed the same way \
-             repeatedly. Retrying it identically will not help. Stop and either try a \
-             fundamentally different approach, fix the underlying cause, or explain what is \
-             blocking you."
+             repeatedly. STOP calling `{bare}` — do not retry it on the next step. Either take a \
+             fundamentally different approach, fix the underlying cause, or summarize what you \
+             already know and reply to the user now."
         ),
         (Signal::VerifyLoop, _) => format!(
             "BLOCKED by the runaway-loop guard: `{bare}` keeps failing the SAME way across \
@@ -1282,8 +1282,9 @@ fn block_message(signal: Signal, name: &str, action: LoopAction) -> String {
         (_, LoopAction::Escalate(_)) => format!(
             "BLOCKED by the runaway-loop guard: `{bare}` with these exact arguments has already \
              run several times with no change in result. This loop has been stopped and your \
-             work so far is preserved. Do not repeat it — take a genuinely different approach, \
-             or stop and explain what is blocking you."
+             work so far is preserved. STOP calling `{bare}` — do not retry it on the next step \
+             even if you think it is a fresh check. Summarize the latest result you already have \
+             and reply to the user now."
         ),
         (Signal::RepeatedCall, LoopAction::Nudge(_)) if matches!(bare, "edit" | "write") => {
             format!(
@@ -1294,8 +1295,9 @@ fn block_message(signal: Signal, name: &str, action: LoopAction) -> String {
         }
         _ => format!(
             "BLOCKED by the runaway-loop guard: `{bare}` with these exact arguments just ran and \
-             produced the same result. Repeating it will not make progress — try different \
-             arguments, a different tool, or explain what is blocking you."
+             produced the same result. STOP calling `{bare}` — do not retry it on the next step. \
+             Either use different arguments or a different tool, or summarize the latest result \
+             you already have and reply to the user now."
         ),
     }
 }
@@ -2175,6 +2177,31 @@ mod tests {
             LoopAction::Escalate(Signal::RepeatedCall),
         );
         assert!(stop.contains("loop has been stopped"));
+    }
+
+    #[test]
+    fn repeated_call_blocks_instruct_model_to_stop_and_reply() {
+        for (signal, action) in [
+            (
+                Signal::RepeatedCall,
+                LoopAction::Nudge(Signal::RepeatedCall),
+            ),
+            (
+                Signal::RepeatedCall,
+                LoopAction::Escalate(Signal::RepeatedCall),
+            ),
+            (
+                Signal::SameFailure,
+                LoopAction::Escalate(Signal::SameFailure),
+            ),
+        ] {
+            let msg = block_message(signal, "finance__picker_status", action);
+            assert!(
+                msg.contains("STOP calling `picker_status`")
+                    && msg.contains("reply to the user now"),
+                "block message should tell the model to stop retrying and reply: {msg}"
+            );
+        }
     }
 
     #[test]

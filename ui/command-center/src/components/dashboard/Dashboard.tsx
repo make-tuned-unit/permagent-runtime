@@ -19,6 +19,7 @@ import { CustomizeButton } from './CustomizeButton';
 import { MissingCard } from './MissingCard';
 import { Echo } from './Echo';
 import { HomeAgentTop } from './HomeAgentTop';
+import { HarnessCapacityStrip } from './HarnessCapacityStrip';
 import { LearnNext } from './LearnNext';
 import { isDefaultHomeLayout, isUntouchedHomeData } from './homeFirstAction';
 import { navigateToTool, useCommandCenter } from '../../lib/store';
@@ -525,6 +526,7 @@ export function Dashboard() {
           fully customizable. Hidden while a card is expanded and on the
           first-run screen above. */}
       {!firstAction && !focusMode && <HomeAgentTop data={data} failing={failing} lastOkAt={lastOkAt} />}
+      {!firstAction && !focusMode && <HarnessCapacityStrip />}
 
       {/* CSS Grid — reflows natively with the container, no JS width measurement */}
       <div

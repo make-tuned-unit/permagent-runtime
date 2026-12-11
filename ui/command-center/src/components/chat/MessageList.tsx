@@ -5,6 +5,7 @@ import { font, radius, space, textSize, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { BUBBLE_MAX_WIDTH, MessageBubble } from './MessageBubble';
+import { AssistantWorkGroup, groupChatItems } from './AssistantWorkGroup';
 import { StreamingIndicator } from './StreamingIndicator';
 import { usePersona } from '../settings/useSettings';
 import { useVoicePreview } from '../../lib/useVoices';
@@ -224,6 +225,10 @@ export function MessageList() {
   // splits the one live aggregate into several rows (text, tools, text), none
   // of which is new to the owner.
   const slotKeys = useMemo(() => turnSlotKeys(renderable), [renderable]);
+  const groupedItems = useMemo(
+    () => groupChatItems(renderable, slotKeys, isStreaming),
+    [renderable, slotKeys, isStreaming],
+  );
   const entering = useEnteringIds(`chat:${chatSessionId ?? ''}`, chatHistoryLoaded ? [...new Set(slotKeys)] : null);
 
   // Tool calls: a live call without a result is running (never one from history, never one waiting for approval); when its result lands it is
@@ -397,9 +402,22 @@ export function MessageList() {
           )
         )}
 
-        {renderable.map((msg, i) => (
-          <MessageBubble key={msg.id} message={msg} entering={entering.has(slotKeys[i])} />
-        ))}
+        {groupedItems.map(item =>
+          item.kind === 'work_group' ? (
+            <AssistantWorkGroup
+              key={item.id}
+              messages={item.messages}
+              active={item.active}
+              entering={entering.has(item.slotKey)}
+            />
+          ) : (
+            <MessageBubble
+              key={item.message.id}
+              message={item.message}
+              entering={entering.has(item.slotKey)}
+            />
+          ),
+        )}
 
         {showStreamingIndicator && <StreamingIndicator />}
       </div>

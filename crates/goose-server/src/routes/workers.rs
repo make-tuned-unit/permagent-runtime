@@ -6,6 +6,7 @@ use axum::{
 };
 use permagent::config::agent_identity::{self, WorkerPersona};
 use permagent::config::worker_probe;
+use permagent::config::worker_quota::{self, WorkerQuota};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -22,14 +23,25 @@ struct WorkerResponse {
     tone: String,
     /// How this worker is run: "internal_subagent" | "external_cli" | "pending".
     engine: String,
+    /// Cost tier ("local_free" | "subscription" | "cheap_api" | "paid_api").
+    cost_tier: String,
     /// Live availability from the worker's probe (e.g. is the CLI on PATH).
     available: bool,
     /// Why unavailable; `None` when available.
     reason: Option<String>,
+    /// Local-first usage/quota snapshot for external coding CLIs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    quota: Option<WorkerQuota>,
 }
 
 impl WorkerResponse {
-    fn from_entry(key: &str, w: &WorkerPersona, available: bool, reason: Option<String>) -> Self {
+    fn from_entry(
+        key: &str,
+        w: &WorkerPersona,
+        available: bool,
+        reason: Option<String>,
+        quota: Option<WorkerQuota>,
+    ) -> Self {
         Self {
             key: key.to_string(),
             first_name: w.first_name.clone(),
@@ -40,8 +52,10 @@ impl WorkerResponse {
             traits: w.traits.clone(),
             tone: w.tone.clone(),
             engine: w.engine.label().to_string(),
+            cost_tier: w.cost_tier.clone(),
             available,
             reason,
+            quota,
         }
     }
 }
@@ -54,14 +68,27 @@ async fn list_workers(State(state): State<Arc<AppState>>) -> Json<HashMap<String
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect()
     };
+    let dispatches_24h = match state.session_manager().pool_clone().await {
+        Ok(pool) => permagent::cards::recent_worker_dispatches_24h(&pool)
+            .await
+            .unwrap_or_default(),
+        Err(_) => HashMap::new(),
+    };
 
-    // Probe off the async runtime — `model_loaded:` does a blocking HTTP call.
+    // Probe off the async runtime — `model_loaded:` does a blocking HTTP call,
+    // and quota readers scan bounded local CLI session logs.
     let map = tokio::task::spawn_blocking(move || {
         workers
             .into_iter()
             .map(|(k, w)| {
                 let (available, reason) = worker_probe::probe_worker(&w.availability_check);
-                let resp = WorkerResponse::from_entry(&k, &w, available, reason);
+                let quota = if available && w.engine.label() == "external_cli" {
+                    let count = dispatches_24h.get(&k).copied().unwrap_or(0);
+                    Some(worker_quota::probe_worker_quota(&k, count))
+                } else {
+                    None
+                };
+                let resp = WorkerResponse::from_entry(&k, &w, available, reason, quota);
                 (k, resp)
             })
             .collect::<HashMap<_, _>>()
@@ -81,10 +108,22 @@ async fn get_worker(
         ac.workers.get(&key).cloned()
     }
     .ok_or(axum::http::StatusCode::NOT_FOUND)?;
+    let dispatches_24h = match state.session_manager().pool_clone().await {
+        Ok(pool) => permagent::cards::recent_worker_dispatches_24h(&pool)
+            .await
+            .unwrap_or_default(),
+        Err(_) => HashMap::new(),
+    };
 
     let resp = tokio::task::spawn_blocking(move || {
         let (available, reason) = worker_probe::probe_worker(&worker.availability_check);
-        WorkerResponse::from_entry(&key, &worker, available, reason)
+        let quota = if available && worker.engine.label() == "external_cli" {
+            let count = dispatches_24h.get(&key).copied().unwrap_or(0);
+            Some(worker_quota::probe_worker_quota(&key, count))
+        } else {
+            None
+        };
+        WorkerResponse::from_entry(&key, &worker, available, reason, quota)
     })
     .await
     .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -102,7 +141,7 @@ async fn put_worker(
         tokio::task::spawn_blocking(move || worker_probe::probe_worker(&check))
             .await
             .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
-    let response = WorkerResponse::from_entry(&key, &worker, available, reason);
+    let response = WorkerResponse::from_entry(&key, &worker, available, reason, None);
 
     // Update in-memory config
     {

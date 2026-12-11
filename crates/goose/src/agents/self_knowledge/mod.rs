@@ -542,7 +542,21 @@ pub fn dispatchable_workers_from_config(
                 _ => {
                     let (ok, reason) = SELF_KNOWLEDGE_PROBE_CACHE.probe(key, &w.availability_check);
                     if ok {
-                        "available".to_string()
+                        if matches!(w.engine, WorkerEngineKind::ExternalCli { .. }) {
+                            let quota = crate::config::worker_quota::probe_worker_quota(key, 0);
+                            let tag = match quota.status {
+                                crate::config::worker_quota::QuotaStatus::RateLimited => {
+                                    "rate limited — "
+                                }
+                                crate::config::worker_quota::QuotaStatus::NearLimit => {
+                                    "near limit — "
+                                }
+                                _ => "",
+                            };
+                            format!("available ({tag}{})", quota.summary)
+                        } else {
+                            "available".to_string()
+                        }
                     } else {
                         format!(
                             "unavailable: {}",

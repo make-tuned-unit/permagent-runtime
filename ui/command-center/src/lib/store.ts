@@ -3092,7 +3092,8 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
               chatMessages: st.chatMessages.map(m => {
                 let calls = m.tool_calls;
                 const onLive = !!liveId && m.id === liveId;
-                if (msg.role === 'assistant' && onLive) {
+                const hadNewRequest = msg.role === 'assistant' && onLive && requests.length > 0;
+                if (hadNewRequest) {
                   for (const r of requests) {
                     // A request without an id cannot be joined to its result, and a
                     // repeated frame would add it again: the rehydrate carries it.
@@ -3113,7 +3114,16 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
                     return { ...c, result: view.result, success: view.success, ...(view.images ? { images: view.images } : {}), ...(c.awaitingApproval ? { awaitingApproval: false } : {}) };
                   });
                 }
-                return calls === m.tool_calls ? m : { ...m, tool_calls: calls };
+                if (calls === m.tool_calls && !hadNewRequest) return m;
+                // Any text streamed before a toolRequest is intermediate narration
+                // ("I'll check..."); clear it on the live placeholder so only the
+                // final post-tool answer streams into the chat bubble (Finish
+                // rehydrates the full intermediate steps into the expandable pill).
+                return {
+                  ...m,
+                  tool_calls: calls,
+                  ...(hadNewRequest && m.content ? { content: '' } : {}),
+                };
               }),
             }));
           }
