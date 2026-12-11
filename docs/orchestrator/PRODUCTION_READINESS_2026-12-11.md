@@ -19,7 +19,9 @@ The compatible lockfile updates took the Tauri shell from 28 RustSec package/adv
 
 The document libraries still constrain ZIP below the patched version. Update or replace those readers alongside the direct ZIP dependencies. For SQLite, align SQLx, rusqlite and Spectral before exercising existing databases. For MCP, upgrade SACP and the Code Mode dependencies alongside the runtime. For cryptography, verify JWT signing and verification and exercise both supported Mac architectures. The direct lopdf update in Reader and MCP can proceed independently. Refresh RustSec data before tagging.
 
-The Command Center production npm audit returned zero advisories. Migrating Vitest and its coverage plugin to 4.1.12 removed the tinypool dependency. The dev-inclusive audit reported zero critical, six high and six moderate findings after the migration. All 196 cases in the migrated test files passed. The full suite and coverage check apply to the candidate under the existing baseline.
+The Command Center production npm audit returned zero advisories. Migrating Vitest and its coverage plugin to 4.1.12 removed the tinypool dependency. The dev-inclusive audit reported zero critical, six high and six moderate findings after the migration.
+
+Both the regular and instrumented frontend runs passed 7,186 tests with four opt-in tests skipped. The new runner counted 36,728 of 49,881 executable lines as covered, establishing a 73.63% baseline with the existing half-point tolerance. Vitest 1 counted 178,344 lines in the earlier candidate, so percentages across this migration use different denominators. [Frontend tests](https://github.com/make-tuned-unit/permagent-runtime/actions/runs/48831124099/job/150145552127) · [Vitest 4 coverage](https://github.com/make-tuned-unit/permagent-runtime/actions/runs/48831123842/job/150145552560) · [Vitest 1 coverage](https://github.com/make-tuned-unit/permagent-runtime/actions/runs/48817892862/job/150098458438)
 
 ## Performance
 
