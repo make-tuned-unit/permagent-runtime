@@ -1,7 +1,6 @@
 #!/bin/bash
 # Copy the permagentd binary AND its required dylibs to the Tauri sidecar
-# location. Fixes rpaths so the bundled daemon can find its dylibs at
-# @executable_path (inside Contents/MacOS/ in the app bundle).
+# location. The bundled daemon loads its staged dylibs from Contents/Frameworks.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -24,6 +23,7 @@ case "$TARGET_DIR" in
   *) TARGET_DIR="$ROOT/$TARGET_DIR" ;;
 esac
 RELEASE_DIR="$TARGET_DIR/release"
+LIB_DIR="${SHERPA_ONNX_LIB_DIR:-$RELEASE_DIR}"
 SRC="$RELEASE_DIR/permagentd"
 BIN_DIR="$TAURI_DIR/binaries"
 DST="$BIN_DIR/permagentd-$TRIPLE"
@@ -57,7 +57,7 @@ echo "Sidecar copied: $DST ($(du -h "$DST" | cut -f1))"
 DYLIBS=()
 STABLE_ONNX="libonnxruntime.dylib"
 
-SRC_SHERPA="$RELEASE_DIR/libsherpa-onnx-c-api.dylib"
+SRC_SHERPA="$LIB_DIR/libsherpa-onnx-c-api.dylib"
 if [ ! -f "$SRC_SHERPA" ]; then
   echo "ERROR: libsherpa-onnx-c-api.dylib not found at $SRC_SHERPA" >&2
   exit 1
@@ -70,15 +70,16 @@ DYLIBS+=("libsherpa-onnx-c-api.dylib")
 echo "Dylib staged: $BIN_DIR/libsherpa-onnx-c-api.dylib ($(du -h "$BIN_DIR/libsherpa-onnx-c-api.dylib" | cut -f1))"
 
 # Ask the linker record which onnxruntime sherpa actually wants.
-ONNX_REF=$(otool -L "$SRC_SHERPA" | grep -o 'libonnxruntime[^[:space:]]*\.dylib' | head -1)
+ONNX_REF=$(otool -L "$SRC_SHERPA" | awk '$1 ~ /(^|\/)libonnxruntime(\.[0-9]+)*\.dylib$/ {print $1}')
 if [ -z "$ONNX_REF" ]; then
   echo "ERROR: could not determine the libonnxruntime version sherpa-onnx links against" >&2
   exit 1
 fi
 echo "sherpa-onnx requires: $ONNX_REF"
 
-if [ ! -f "$RELEASE_DIR/$ONNX_REF" ]; then
-  echo "ERROR: $ONNX_REF not found at $RELEASE_DIR/$ONNX_REF." >&2
+ONNX_FILE="${ONNX_REF##*/}"
+if [ ! -f "$LIB_DIR/$ONNX_FILE" ]; then
+  echo "ERROR: $ONNX_REF not found at $LIB_DIR/$ONNX_FILE." >&2
   echo "       The daemon cannot launch without it. Rebuild the daemon so cargo" >&2
   echo "       re-stages the matching ONNX Runtime, then re-run this script." >&2
   exit 1
@@ -86,7 +87,7 @@ fi
 
 # Stage under the stable, version-free name and make the dylib's own install
 # name agree, so the referrer below resolves it.
-cp "$RELEASE_DIR/$ONNX_REF" "$BIN_DIR/$STABLE_ONNX"
+cp "$LIB_DIR/$ONNX_FILE" "$BIN_DIR/$STABLE_ONNX"
 install_name_tool -id "@loader_path/$STABLE_ONNX" "$BIN_DIR/$STABLE_ONNX"
 DYLIBS+=("$STABLE_ONNX")
 echo "Dylib staged: $BIN_DIR/$STABLE_ONNX (from $ONNX_REF, $(du -h "$BIN_DIR/$STABLE_ONNX" | cut -f1))"
@@ -94,14 +95,11 @@ echo "Dylib staged: $BIN_DIR/$STABLE_ONNX (from $ONNX_REF, $(du -h "$BIN_DIR/$ST
 # --- Fix rpaths and the daemon's ONNX Runtime load command ---
 # In the app bundle, dylibs land in Contents/Frameworks/ (via tauri.conf.json
 # macOS.frameworks). The daemon is in Contents/MacOS/. Standard macOS convention:
-if ! otool -l "$DST" | grep -Fq "path @executable_path/../Frameworks"; then
+# Read all load commands: an early-exiting grep -q can SIGPIPE otool when the
+# binary has many load commands, turning a match into failure under pipefail.
+if ! otool -l "$DST" | awk '$1 == "path" && $2 == "@executable_path/../Frameworks" {found=1} END {exit !found}'; then
   install_name_tool -add_rpath "@executable_path/../Frameworks" "$DST"
 fi
-if ! otool -l "$DST" | grep -Fq "path @executable_path/../Frameworks"; then
-  echo "ERROR: daemon lacks the Contents/Frameworks runpath" >&2
-  exit 1
-fi
-echo "Added @executable_path/../Frameworks rpath to daemon"
 
 # Dynamic ORT builds can link the daemon directly to a loader-relative library.
 # That reference resolves beside Contents/MacOS/permagentd, while the verified
@@ -129,15 +127,15 @@ fi
 # so @loader_path resolves there regardless of rpath.
 SHERPA_DYLIB="$BIN_DIR/libsherpa-onnx-c-api.dylib"
 install_name_tool -change \
-  "@rpath/$ONNX_REF" \
+  "$ONNX_REF" \
   "@loader_path/$STABLE_ONNX" \
   "$SHERPA_DYLIB"
 echo "Fixed sherpa-onnx -> $STABLE_ONNX reference to @loader_path"
 
 # Verify the rewrite actually landed: a stale reference here is invisible until
 # the daemon fails to launch on a user's machine.
-if otool -L "$SHERPA_DYLIB" | grep -q "@rpath/libonnxruntime"; then
-  echo "ERROR: libsherpa-onnx-c-api.dylib still carries an unresolved @rpath onnxruntime reference:" >&2
+if ! otool -L "$SHERPA_DYLIB" | awk -v expected="@loader_path/$STABLE_ONNX" '$1 == expected {found=1} END {exit !found}'; then
+  echo "ERROR: libsherpa-onnx-c-api.dylib does not link to the bundled ONNX Runtime:" >&2
   otool -L "$SHERPA_DYLIB" | grep "libonnxruntime" >&2
   exit 1
 fi
@@ -145,8 +143,8 @@ fi
 # install_name_tool invalidates the code signature; an unsigned dylib in a
 # signed bundle gets the whole process SIGKILLed at exec with no diagnostic.
 for dylib in "${DYLIBS[@]}"; do
-  codesign --force --sign - "$BIN_DIR/$dylib" 2>/dev/null || true
+  codesign --force --sign - "$BIN_DIR/$dylib"
 done
-codesign --force --sign - "$DST" 2>/dev/null || true
+codesign --force --sign - "$DST"
 
 echo "Done. ${#DYLIBS[@]} dylibs staged alongside daemon."

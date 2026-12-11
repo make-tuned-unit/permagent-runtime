@@ -13,11 +13,12 @@
     "build:mcp-runtime": "scripts/copy-mcp-runtime.sh",
     "build:whisper-model": "scripts/copy-whisper-model.sh",
     "build:icons": "cd ../.. && bash scripts/generate_icons.sh",
-    "build:all": "npm run build:icons && npm run build:ui && npm run build:daemon && npm run build:sidecar && npm run build:cli && npm run build:cli-sidecar && npm run build:mcp-runtime && npm run build:whisper-model && npm run build",
-    "build:all:local": "npm run build:icons && npm run build:ui && npm run build:daemon && npm run build:sidecar && npm run build:cli && npm run build:cli-sidecar && npm run build:mcp-runtime && npm run build:whisper-model && npm run build:local",
+    "build:all": "npm run stage:bundle && npm run build",
+    "build:all:local": "npm run stage:bundle && npm run build:local",
     "build": "npm run build:audiocap && npm run tauri build && python3 scripts/verify-bundle-loader.py",
     "build:local": "npm run build:audiocap && tauri build --config '{\"bundle\":{\"createUpdaterArtifacts\":false}}' && python3 scripts/verify-bundle-loader.py",
-    "build:audiocap": "scripts/build-audiocap.sh"
+    "build:audiocap": "scripts/build-audiocap.sh",
+    "stage:bundle": "npm run build:icons && npm ci --prefix ../command-center && npm run build:daemon && npm run build:sidecar && npm run build:cli && npm run build:cli-sidecar && npm run build:mcp-runtime && npm run build:whisper-model"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2"
