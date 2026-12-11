@@ -3,7 +3,7 @@ use serde_json;
 use std::path::PathBuf;
 use std::process::Command;
 
-const PLIST_LABEL: &str = "ai.permagent.daemon";
+pub(super) const PLIST_LABEL: &str = "ai.permagent.daemon";
 const DEFAULT_PORT: u16 = 3001;
 
 fn plist_path() -> PathBuf {
@@ -24,9 +24,28 @@ fn logs_dir() -> PathBuf {
     home.join(".permagent/logs")
 }
 
+/// The config the daemon port is read from.
+///
+/// Resolved through `Paths`, NOT `$HOME`, so a process running under
+/// `PERMAGENT_PATH_ROOT` (every eval run gets a fresh one) reads its own root's
+/// config and never the operator's. Unrooted it is `~/.permagent/config.yaml`,
+/// exactly as before.
 fn config_path() -> PathBuf {
-    let home = dirs::home_dir().expect("could not determine home directory");
-    home.join(".permagent/config.yaml")
+    permagent::config::paths::Paths::in_config_dir("config.yaml")
+}
+
+/// Where the daemon's bearer token lives.
+///
+/// The daemon WRITES it at `Paths::data_dir()/secrets/daemon_token.json`
+/// (`goose-server/src/state.rs`, `load_or_create_daemon_token`) and `permagent
+/// doctor` already reads it there. This reader used to join `$HOME` by hand,
+/// which ignored `PERMAGENT_PATH_ROOT`: an eval run with a fresh root still
+/// picked up the operator's real token, reached the operator's live daemon over
+/// loopback, and `brain_sync` injected the operator's private Brain recall into
+/// the eval model's prompt (and wrote eval turns and spend back into it). Rooted
+/// here, a fresh root holds no token, so every daemon bridge fails closed.
+fn daemon_token_path() -> PathBuf {
+    permagent::config::paths::Paths::in_data_dir("secrets").join("daemon_token.json")
 }
 
 pub fn read_daemon_port() -> u16 {
@@ -51,10 +70,11 @@ pub fn daemon_ws_url() -> Result<String> {
     Ok(format!("ws://127.0.0.1:{}", port))
 }
 
-/// Loads the daemon token from ~/.permagent/secrets/daemon_token.json.
+/// Loads the daemon token from `<path root>/secrets/daemon_token.json`
+/// (`~/.permagent/secrets/daemon_token.json` when no root is set) — see
+/// `daemon_token_path`.
 pub fn load_daemon_token() -> Result<String> {
-    let home = dirs::home_dir().context("could not determine home directory")?;
-    let path = home.join(".permagent/secrets/daemon_token.json");
+    let path = daemon_token_path();
     let contents = std::fs::read_to_string(&path)
         .with_context(|| format!("failed to read daemon token from {}", path.display()))?;
     let parsed: serde_json::Value =
@@ -239,6 +259,13 @@ pub fn handle_restart() -> Result<()> {
 
 pub fn handle_status() -> Result<()> {
     let port = read_daemon_port();
+    // The desktop app can own the daemon without a launch agent. Check the
+    // listener before deciding whether starting another daemon is appropriate.
+    let listening = Command::new("lsof")
+        .args(["-nP", &format!("-iTCP:{port}"), "-sTCP:LISTEN"])
+        .output()
+        .ok()
+        .and_then(|o| listener_probe_result(o.status.code(), !o.stderr.is_empty()));
 
     // Check launchctl list
     let output = Command::new("launchctl")
@@ -246,62 +273,74 @@ pub fn handle_status() -> Result<()> {
         .output()
         .context("failed to run launchctl list")?;
 
+    anyhow::ensure!(
+        output.status.success(),
+        "launchctl list failed ({}): {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let mut found = false;
-
-    for line in stdout.lines() {
-        if line.contains(PLIST_LABEL) {
-            found = true;
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            let pid = parts.first().unwrap_or(&"-");
-            let exit_code = parts.get(1).unwrap_or(&"-");
-
-            if *pid != "-" {
-                println!("Status:    running");
-                println!("PID:       {pid}");
-                println!("Port:      {port}");
-                // Try to get uptime from ps
-                if let Ok(ps_out) = Command::new("ps")
-                    .args(["-o", "etime=", "-p", pid])
-                    .output()
-                {
-                    let etime = String::from_utf8_lossy(&ps_out.stdout).trim().to_string();
-                    if !etime.is_empty() {
-                        println!("Uptime:    {etime}");
-                    }
+    if let Some((pid, exit_code)) = daemon_job(&stdout) {
+        if pid == "-" {
+            println!("Status:    not running (exit code: {exit_code})");
+            println!("Port:      {port} (configured)");
+        } else {
+            println!("Status:    running");
+            println!("PID:       {pid}");
+            println!("Port:      {port}");
+            if let Ok(ps_out) = Command::new("ps")
+                .args(["-o", "etime=", "-p", pid])
+                .output()
+            {
+                let stdout = String::from_utf8_lossy(&ps_out.stdout);
+                let etime = stdout.trim();
+                if !etime.is_empty() {
+                    println!("Uptime:    {etime}");
                 }
-            } else {
-                println!("Status:    not running (exit code: {exit_code})");
-                println!("Port:      {port} (configured)");
             }
-            break;
         }
-    }
-
-    if !found {
-        println!("Status:    not loaded");
+    } else {
+        println!("Launch agent: not loaded");
         println!("Port:      {port} (configured)");
-        println!("\nRun `permagent start` to start the daemon.");
-        return Ok(());
+        println!("{}", unloaded_status_guidance(listening));
     }
-
-    // Check if port is listening
-    let listening = Command::new("lsof")
-        .args(["-i", &format!(":{port}"), "-sTCP:LISTEN"])
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
 
     println!(
         "Listening:  {}",
-        if listening {
-            format!("yes (port {port})")
-        } else {
-            format!("no (port {port} not open)")
+        match listening {
+            Some(true) => format!("yes (port {port}; listener identity not verified)"),
+            Some(false) => format!("no (port {port} not open)"),
+            None => "unknown (listener probe unavailable)".to_string(),
         }
     );
 
     Ok(())
+}
+
+fn daemon_job(listing: &str) -> Option<(&str, &str)> {
+    listing.lines().find_map(|line| {
+        let mut columns = line.split_whitespace();
+        let pid = columns.next()?;
+        let exit_code = columns.next()?;
+        (columns.next()? == PLIST_LABEL).then_some((pid, exit_code))
+    })
+}
+
+fn listener_probe_result(exit_code: Option<i32>, has_diagnostics: bool) -> Option<bool> {
+    match (exit_code, has_diagnostics) {
+        (Some(0), _) => Some(true),
+        (Some(1), false) => Some(false),
+        _ => None,
+    }
+}
+
+fn unloaded_status_guidance(listening: Option<bool>) -> &'static str {
+    match listening {
+        Some(true) => "Port is occupied; the daemon may be managed by the desktop app. Run `permagent doctor` to verify its identity and health before starting another instance.",
+        Some(false) => "Run `permagent start` to start the daemon.",
+        None => "Listener state is unknown. Run `permagent doctor` before starting another instance.",
+    }
 }
 
 pub fn handle_logs(err: bool) -> Result<()> {
@@ -357,4 +396,42 @@ pub fn handle_open() -> Result<()> {
         .context("failed to open browser")?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::{daemon_job, listener_probe_result, unloaded_status_guidance};
+
+    #[test]
+    fn watchdog_is_a_different_launch_agent() {
+        let watchdog = "38\t0\tai.permagent.daemon-watchdog\n";
+        assert_eq!(daemon_job(watchdog), None);
+        assert_eq!(
+            daemon_job(&format!("{watchdog}-\t78\tai.permagent.daemon\n")),
+            Some(("-", "78"))
+        );
+    }
+
+    #[test]
+    fn failed_listener_probe_is_not_an_absent_listener() {
+        assert_eq!(listener_probe_result(Some(0), false), Some(true));
+        assert_eq!(listener_probe_result(Some(1), false), Some(false));
+        assert_eq!(listener_probe_result(Some(1), true), None);
+        assert_eq!(listener_probe_result(None, false), None);
+    }
+
+    #[test]
+    fn desktop_owned_listener_is_not_reported_as_a_stopped_daemon() {
+        let guidance = unloaded_status_guidance(Some(true));
+        assert!(guidance.contains("desktop app"));
+        assert!(guidance.contains("verify its identity"));
+        assert!(!guidance.contains("Run `permagent start`"));
+    }
+
+    #[test]
+    fn unavailable_probe_does_not_recommend_a_duplicate_start() {
+        assert!(unloaded_status_guidance(None).contains("unknown"));
+        assert!(!unloaded_status_guidance(None).contains("Run `permagent start`"));
+        assert!(unloaded_status_guidance(Some(false)).contains("Run `permagent start`"));
+    }
 }

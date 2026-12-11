@@ -9,28 +9,33 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react-dom/test-utils';
 
-const { apiFetch } = vi.hoisted(() => ({ apiFetch: vi.fn() }));
+const { apiFetch, focusWorldAgent, readConfig, upsertConfig } = vi.hoisted(() => ({
+  apiFetch: vi.fn(), focusWorldAgent: vi.fn(), readConfig: vi.fn(async () => false), upsertConfig: vi.fn(async () => ({})),
+}));
 
 vi.mock('../../lib/api', () => ({
   apiFetch,
   uploadFinanceStatement: vi.fn(),
   api: {
-    readConfig: vi.fn(async () => false),
-    upsertConfig: vi.fn(async () => ({})),
+    readConfig,
+    upsertConfig,
     readSecretConfig: vi.fn(async () => null),
     removeConfig: vi.fn(async () => ({})),
   },
 }));
 
 vi.mock('../../lib/store', () => ({
-  navigateToTool: vi.fn(),
   // FinanceView reads `financeRev` (bumped by livenessSync on finance_changed)
   // only to re-trigger its poll effect; a stable value is enough here.
-  useCommandCenter: vi.fn(() => 0),
+  useCommandCenter: Object.assign(vi.fn(() => 0), {
+    getState: () => ({ focusWorldAgent }),
+  }),
 }));
 
 import { FinanceView } from './FinanceView';
+import { requestFinanceArea, useAppNavigationRequests } from '../../lib/appNavigationRequests';
 import { POLYBOT_DISCLAIMER } from './financeLabs';
+import { WorkspaceVisible } from '../../lib/workspaceVisibility';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -77,7 +82,11 @@ function board(over: Record<string, unknown> = {}) {
 }
 
 beforeEach(() => {
+  useAppNavigationRequests.setState({ financeArea: null });
   apiFetch.mockReset();
+  readConfig.mockReset().mockResolvedValue(false);
+  upsertConfig.mockReset().mockResolvedValue({});
+  focusWorldAgent.mockReset().mockReturnValue(true);
   apiFetch.mockResolvedValue(board());
   container = document.createElement('div');
   document.body.appendChild(container);
@@ -98,6 +107,102 @@ it('hides Polybot and Picker cards until the user turns them on', async () => {
   expect(container.querySelector('[data-testid="finance-enable-polybot"]')).toBeTruthy();
   expect(container.querySelector('[data-testid="finance-enable-picker"]')).toBeTruthy();
   expect(container.textContent).not.toMatch(/POLYBOT/);
+});
+
+it('does not poll while its workspace is hidden and refreshes once when shown', async () => {
+  vi.useFakeTimers();
+  try {
+    await act(async () => {
+      root.render(<WorkspaceVisible.Provider value={false}><FinanceView /></WorkspaceVisible.Provider>);
+    });
+    await flush();
+    expect(apiFetch).not.toHaveBeenCalled();
+    expect(readConfig).not.toHaveBeenCalled();
+
+    await act(async () => {
+      root.render(<WorkspaceVisible.Provider value={true}><FinanceView /></WorkspaceVisible.Provider>);
+    });
+    await flush();
+    expect(apiFetch).toHaveBeenCalledTimes(1);
+    expect(readConfig).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      root.render(<WorkspaceVisible.Provider value={false}><FinanceView /></WorkspaceVisible.Provider>);
+    });
+    await flush();
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+    expect(apiFetch).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      root.render(<WorkspaceVisible.Provider value={true}><FinanceView /></WorkspaceVisible.Provider>);
+    });
+    await flush();
+    expect(apiFetch).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('does not publish a board response that finishes after the workspace is hidden', async () => {
+  let resolveBoard!: (value: ReturnType<typeof board>) => void;
+  apiFetch.mockImplementationOnce(() => new Promise(resolve => { resolveBoard = resolve; }));
+  await act(async () => {
+    root.render(<WorkspaceVisible.Provider value={true}><FinanceView /></WorkspaceVisible.Provider>);
+  });
+  expect(apiFetch).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    root.render(<WorkspaceVisible.Provider value={false}><FinanceView /></WorkspaceVisible.Provider>);
+  });
+  await act(async () => { resolveBoard(board()); await Promise.resolve(); });
+  expect(container.textContent).not.toContain('+$0.00');
+  expect(apiFetch).toHaveBeenCalledTimes(1);
+});
+
+it('does not let an older opt-in config read undo a completed user toggle', async () => {
+  const pendingReads: Array<(value: boolean) => void> = [];
+  readConfig.mockImplementation(() => new Promise(resolve => { pendingReads.push(resolve); }));
+  apiFetch.mockResolvedValue(board({ pickerEnabled: null, polybotEnabled: null }));
+  await act(async () => { root.render(<FinanceView />); });
+  await flush();
+  await act(async () => { (container.querySelector('[data-testid="finance-enable-picker"]') as HTMLButtonElement).click(); });
+  const enable = Array.from(container.querySelectorAll('button')).find(button => button.textContent?.trim() === 'Enable Picker');
+  expect(enable).toBeTruthy();
+  await act(async () => { (enable as HTMLButtonElement).click(); await Promise.resolve(); });
+  await flush();
+  expect(upsertConfig).toHaveBeenCalled();
+  expect(container.querySelector('[data-testid="finance-picker-card"]')).toBeTruthy();
+
+  await act(async () => { pendingReads.forEach(resolve => resolve(false)); await Promise.resolve(); });
+  await flush();
+  expect(container.querySelector('[data-testid="finance-enable-picker"]')).toBeNull();
+  expect(container.querySelector('[data-testid="finance-picker-card"]')).toBeTruthy();
+});
+
+it('does not start a mutation refresh when the workspace hides during the write', async () => {
+  let finishWrite!: () => void;
+  upsertConfig.mockImplementationOnce(() => new Promise(resolve => { finishWrite = () => resolve({}); }));
+  await act(async () => { root.render(<WorkspaceVisible.Provider value={true}><FinanceView /></WorkspaceVisible.Provider>); });
+  await flush();
+  await act(async () => { (container.querySelector('[data-testid="finance-enable-picker"]') as HTMLButtonElement).click(); });
+  const enable = Array.from(container.querySelectorAll('button')).find(button => button.textContent?.trim() === 'Enable Picker')!;
+  await act(async () => { (enable as HTMLButtonElement).click(); await Promise.resolve(); });
+  expect(upsertConfig).toHaveBeenCalledTimes(1);
+
+  await act(async () => { root.render(<WorkspaceVisible.Provider value={false}><FinanceView /></WorkspaceVisible.Provider>); });
+  await act(async () => { finishWrite(); await Promise.resolve(); await Promise.resolve(); });
+  expect(apiFetch).toHaveBeenCalledTimes(1);
+});
+
+
+it('applies a requested Finance research area before acknowledging app navigation', async () => {
+  await act(async () => { root.render(<FinanceView />); });
+  await flush();
+  expect((container.querySelector('button[aria-controls="finance-view-household"]') as HTMLButtonElement).getAttribute('aria-pressed')).toBe('true');
+  act(() => { expect(requestFinanceArea('research')).toBe(true); });
+  await flush();
+  expect((container.querySelector('button[aria-controls="finance-view-research"]') as HTMLButtonElement).getAttribute('aria-pressed')).toBe('true');
+  expect(container.querySelector('#finance-view-research')?.hasAttribute('hidden')).toBe(false);
+  expect(useAppNavigationRequests.getState().financeArea).toBeNull();
 });
 
 it('requires the risk checkbox before Polybot can turn on', async () => {
@@ -141,7 +246,7 @@ it('shows a Financier review badge on the approved pick and previews six rows', 
   await flush();
   const rows = container.querySelectorAll('[data-testid="pick-row"]');
   expect(rows.length).toBe(6);
-  expect(container.querySelector('[data-testid="pick-financier-badge"]')?.textContent).toMatch(/Agent approved/);
+  expect(container.querySelector('[data-testid="pick-financier-badge"]')?.textContent).toMatch(/Agent Approved/);
   expect(container.querySelector('[data-testid="financier-approved"]')).toBeNull();
   expect(container.querySelector('[data-testid="finance-financier-card"]')).toBeNull();
   expect((rows[0] as HTMLElement).getAttribute('data-approved')).toBe('true');
@@ -171,6 +276,8 @@ it('labels the cross-link with what it does, not with who lives there', async ()
   expect(link?.textContent).toBe('View in World');
   act(() => { link.focus(); });
   expect(document.querySelector('[role="tooltip"]')?.textContent).toMatch(/Financier/);
+  await act(async () => { link.click(); });
+  expect(focusWorldAgent).toHaveBeenCalledWith('financier');
 });
 
 it('separates the scanner pool from the tickers the user added', async () => {
@@ -443,4 +550,199 @@ it('a Picker scan reports the scan, not the accept-POST, and names what it found
   } finally {
     vi.useRealTimers();
   }
+});
+
+// ── QA 2026-09-24 (real-size walk at a ~570px Finance column) ─────────────
+
+const PNG_404 = 'market data source answered 404 Not Found: No data found, symbol may be delisted';
+
+function lot(over: Record<string, unknown>) {
+  return {
+    id: String(over.symbol),
+    symbol: 'VST',
+    companyName: 'Vistra',
+    entryDate: '2026-08-01',
+    entryPrice: 150,
+    shares: 10,
+    source: 'ledger',
+    quote: { symbol: String(over.symbol ?? 'VST'), price: 160, currency: 'USD', marketClosed: false },
+    last: 160,
+    unrealized: 100,
+    unrealizedPct: 6.6,
+    rsi: 55,
+    ...over,
+  };
+}
+
+function lotsBoard(rows: Record<string, unknown>[]) {
+  return board({
+    holdings: {
+      source: 'ledger', openCount: rows.length, netUnrealized: 0, netRealized: 0, netPnl: 0, trend: [], rows,
+    },
+  });
+}
+
+it('shows "No price" in the mark cell, not the backend sentence, and hints the exchange suffix on a 404', async () => {
+  apiFetch.mockResolvedValue(lotsBoard([
+    lot({ symbol: 'VST' }),
+    lot({ symbol: 'PNG', quote: null, last: null, unrealized: null, unrealizedPct: null, rsi: null, quoteError: PNG_404 }),
+  ]));
+  await act(async () => { root.render(<FinanceView />); });
+  await flush();
+
+  const cells = container.querySelectorAll('[data-testid="quote-no-price"]');
+  expect(cells).toHaveLength(1);
+  const cell = cells[0] as HTMLElement;
+  // Visible text is the short label; the full reason is screen-reader text only.
+  const visible = Array.from(cell.childNodes)
+    .filter((n) => !(n instanceof HTMLElement && n.classList.contains('sr-only')))
+    .map((n) => n.textContent)
+    .join('');
+  expect(visible.trim()).toBe('No price');
+  expect(cell.querySelector('.sr-only')?.textContent).toContain('404 Not Found');
+  expect(cell.hasAttribute('title')).toBe(false);
+  expect(cell.tabIndex).toBe(0);
+
+  const hints = container.querySelectorAll('[data-testid="lot-symbol-hint"]');
+  expect(hints).toHaveLength(1);
+  expect(hints[0].textContent).toContain('PNG.V');
+  expect(hints[0].textContent).toContain('Edit');
+});
+
+it('does not suggest a suffix when the quote failed for another reason', async () => {
+  apiFetch.mockResolvedValue(lotsBoard([
+    lot({ symbol: 'IREN', quote: null, last: null, quoteError: 'could not reach the market data source: timed out' }),
+  ]));
+  await act(async () => { root.render(<FinanceView />); });
+  await flush();
+  expect(container.querySelector('[data-testid="quote-no-price"]')).toBeTruthy();
+  expect(container.querySelector('[data-testid="lot-symbol-hint"]')).toBeNull();
+});
+
+it('keeps a lot\'s Edit / Close / Remove on one unwrapping line, with Remove named and still visible', async () => {
+  apiFetch.mockResolvedValue(lotsBoard([lot({ symbol: 'BLNE' })]));
+  await act(async () => { root.render(<FinanceView />); });
+  await flush();
+  const actions = container.querySelector('[data-testid="lot-actions"]') as HTMLElement;
+  expect(actions.style.flexWrap).toBe('nowrap');
+  const labels = Array.from(actions.querySelectorAll('button')).map((b) => b.textContent?.trim());
+  expect(labels).toEqual(['Edit', 'Close', 'Remove']);
+  expect(actions.querySelector('button[aria-label="Remove BLNE lot"]')).toBeTruthy();
+});
+
+it('does not reopen the top "Record a trade" form after cancelling a lot edit (regression: stale showForm)', async () => {
+  apiFetch.mockResolvedValue(lotsBoard([lot({ symbol: 'BLNE' })]));
+  await act(async () => { root.render(<FinanceView />); });
+  await flush();
+
+  // Open the top form (as if starting a brand-new trade), without submitting it.
+  const recordBtn = Array.from(container.querySelectorAll('button'))
+    .find((b) => b.textContent === 'Record a trade') as HTMLButtonElement;
+  expect(recordBtn).toBeTruthy();
+  await act(async () => { recordBtn.click(); });
+  expect(container.querySelector('#finance-holdings-form')).toBeTruthy();
+
+  // Switch to editing the existing lot instead — this used to leave the top
+  // form's `showForm` flag stuck `true` even though the row's inline guard
+  // hides it while `editing` is true.
+  const editBtn = Array.from(container.querySelectorAll('button'))
+    .find((b) => b.textContent === 'Edit') as HTMLButtonElement;
+  await act(async () => { editBtn.click(); });
+  expect(container.querySelector('#finance-holdings-form')).toBeNull();
+  expect(container.querySelector('[data-testid="lot-edit-row"]')).toBeTruthy();
+
+  // Cancel the edit via the inline row's own Cancel button.
+  const cancelBtn = Array.from(container.querySelectorAll('[data-testid="lot-edit-row"] button'))
+    .find((b) => b.textContent === 'Cancel') as HTMLButtonElement;
+  expect(cancelBtn).toBeTruthy();
+  await act(async () => { cancelBtn.click(); });
+
+  // The top "Record a trade" form must stay closed — it must not silently
+  // pop back open (with a blanked draft) just because editing ended.
+  expect(container.querySelector('[data-testid="lot-edit-row"]')).toBeNull();
+  expect(container.querySelector('#finance-holdings-form')).toBeNull();
+  const toggleBtn = Array.from(container.querySelectorAll('button'))
+    .find((b) => b.textContent === 'Record a trade' || b.textContent === 'Hide form') as HTMLButtonElement;
+  expect(toggleBtn.textContent).toBe('Record a trade');
+});
+
+it('does not reopen the top form after cancelling a lot edit via the header "Hide form" button', async () => {
+  apiFetch.mockResolvedValue(lotsBoard([lot({ symbol: 'BLNE' })]));
+  await act(async () => { root.render(<FinanceView />); });
+  await flush();
+
+  const recordBtn = Array.from(container.querySelectorAll('button'))
+    .find((b) => b.textContent === 'Record a trade') as HTMLButtonElement;
+  await act(async () => { recordBtn.click(); });
+  expect(container.querySelector('#finance-holdings-form')).toBeTruthy();
+
+  const editBtn = Array.from(container.querySelectorAll('button'))
+    .find((b) => b.textContent === 'Edit') as HTMLButtonElement;
+  await act(async () => { editBtn.click(); });
+  expect(container.querySelector('[data-testid="lot-edit-row"]')).toBeTruthy();
+
+  // Cancel via the card header's own toggle button, which reads "Hide form"
+  // while an edit is in progress.
+  const hideFormBtn = Array.from(container.querySelectorAll('button'))
+    .find((b) => b.textContent === 'Hide form') as HTMLButtonElement;
+  expect(hideFormBtn).toBeTruthy();
+  await act(async () => { hideFormBtn.click(); });
+
+  expect(container.querySelector('[data-testid="lot-edit-row"]')).toBeNull();
+  expect(container.querySelector('#finance-holdings-form')).toBeNull();
+});
+
+it('shows "—" for household figures when no transactions are imported, not a measured zero', async () => {
+  await act(async () => { root.render(<FinanceView />); });
+  await flush();
+  expect(container.textContent).toContain('No imported transactions yet.');
+  for (const label of ['30-day run-rate', '90-day run-rate', 'Spent (window)']) {
+    const labelEl = Array.from(container.querySelectorAll('div')).find((d) => d.textContent === label);
+    expect(labelEl, label).toBeTruthy();
+    expect(labelEl!.nextElementSibling?.textContent).toBe('—');
+  }
+});
+
+it('shows the household run-rate as money once transactions exist', async () => {
+  apiFetch.mockResolvedValue(board({
+    household: {
+      recent: [{
+        id: 't1', date: '2026-09-01', amount: -42.5, payee: 'Grocer', category: 'Groceries', createdAt: '2026-09-01T00:00:00Z',
+      }],
+      forecast: {
+        daysUsed: 30, spend90d: 42.5, runRate30d: 42.5, runRate90d: 14.17,
+        byCategory: [], recurring: [], method: 'trailing run-rate, not a model',
+      },
+    },
+  }));
+  await act(async () => { root.render(<FinanceView />); });
+  await flush();
+  const labelEl = Array.from(container.querySelectorAll('div')).find((d) => d.textContent === '30-day run-rate');
+  expect(labelEl!.nextElementSibling?.textContent).toMatch(/42\.50/);
+});
+
+/**
+ * F1 (dagK UX QA, 2026-09-25): the tab was one flex column capped at 1120px —
+ * a ~690px column once the chat dock took its share — with 1,400+px of empty
+ * gradient beside it on a wide display. jsdom has no layout, so this cannot
+ * prove the grid activates at 1200px of *container* width (a real-browser
+ * screenshot at 1100/1440/2560 does that — see harness-grow.html). What it can
+ * prove: the two columns exist as distinct containers holding the right
+ * sections, in the original top-to-bottom order, and the `@container` rule
+ * that switches them into a grid is actually shipped.
+ */
+it('separates Household, Holdings and Research with no mutation on navigation', async () => {
+  await act(async () => { root.render(<FinanceView />); });
+  await flush();
+  const nav = container.querySelector('nav[aria-label="Finance views"]')!;
+  for (const area of ['household', 'holdings', 'research']) {
+    const button = nav.querySelector(`[aria-controls="finance-view-${area}"]`)!;
+    await act(async () => button.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    for (const other of ['household', 'holdings', 'research']) {
+      expect((container.querySelector(`#finance-view-${other}`) as HTMLElement).hidden).toBe(area !== other);
+    }
+  }
+  expect(container.querySelector('#finance-view-research')!.textContent).toContain('Watchlist');
+  expect(container.querySelector('#finance-view-household')!.textContent).not.toContain('Watchlist');
+  expect(container.querySelector('#finance-view-holdings')!.textContent).toContain('Lots');
 });

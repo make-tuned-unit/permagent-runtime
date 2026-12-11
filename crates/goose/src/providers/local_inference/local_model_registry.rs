@@ -429,11 +429,12 @@ impl LocalModelRegistry {
         Ok(())
     }
 
-    /// Sync registry with featured models:
-    /// add any featured models that are missing, remove non-downloaded non-featured models.
-    pub fn sync_with_featured(&mut self, featured_entries: Vec<LocalModelEntry>) {
+    /// Add each featured entry whose id is not listed yet. Never removes or
+    /// replaces anything, and does not save (the caller does). Returns whether
+    /// anything was added. This is what the automatic seeding paths (daemon
+    /// start, opening Settings → Models) use.
+    pub fn add_missing_featured(&mut self, featured_entries: Vec<LocalModelEntry>) -> bool {
         let mut changed = false;
-
         for mut entry in featured_entries {
             if !self.models.iter().any(|m| m.id == entry.id) {
                 entry.enrich_with_featured_mmproj();
@@ -441,6 +442,13 @@ impl LocalModelRegistry {
                 changed = true;
             }
         }
+        changed
+    }
+
+    /// Sync registry with featured models:
+    /// add any featured models that are missing, remove non-downloaded non-featured models.
+    pub fn sync_with_featured(&mut self, featured_entries: Vec<LocalModelEntry>) {
+        let mut changed = self.add_missing_featured(featured_entries);
 
         let before_len = self.models.len();
         self.models
@@ -503,4 +511,51 @@ impl LocalModelRegistry {
 /// Generate a unique ID for a model from its repo_id and quantization.
 pub fn model_id_from_repo(repo_id: &str, quantization: &str) -> String {
     format!("{}:{}", repo_id, quantization)
+}
+
+#[cfg(test)]
+mod add_missing_featured_tests {
+    use super::*;
+
+    fn entry(id: &str) -> LocalModelEntry {
+        LocalModelEntry {
+            id: id.to_string(),
+            repo_id: "org/repo".to_string(),
+            filename: "x.gguf".to_string(),
+            quantization: "Q4_K_M".to_string(),
+            local_path: PathBuf::from("/nonexistent/permagent-test/x.gguf"),
+            source_url: "https://huggingface.co/org/repo/resolve/main/x.gguf".to_string(),
+            settings: default_settings_for_model(id),
+            size_bytes: 0,
+            mmproj_path: None,
+            mmproj_source_url: None,
+            mmproj_size_bytes: 0,
+            shard_files: vec![],
+        }
+    }
+
+    /// Automatic seeding only adds: a user's non-featured, not-downloaded
+    /// entry (which `sync_with_featured` would prune) survives, and an id that
+    /// is already listed is not replaced.
+    #[test]
+    fn seeding_adds_missing_featured_entries_and_removes_nothing() {
+        let mut registry = LocalModelRegistry {
+            models: vec![entry("someone/custom-GGUF:Q4_K_M")],
+        };
+        let mut duplicate = entry("someone/custom-GGUF:Q4_K_M");
+        duplicate.size_bytes = 42;
+        let featured = vec![entry("org/featured-GGUF:Q4_K_M"), duplicate];
+        let added = registry.add_missing_featured(featured);
+        assert!(added);
+        let ids: Vec<&str> = registry.models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec!["someone/custom-GGUF:Q4_K_M", "org/featured-GGUF:Q4_K_M"]
+        );
+        assert_eq!(
+            registry.models[0].size_bytes, 0,
+            "an existing row is not replaced"
+        );
+        assert!(!registry.add_missing_featured(vec![entry("org/featured-GGUF:Q4_K_M")]));
+    }
 }

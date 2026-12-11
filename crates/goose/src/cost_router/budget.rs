@@ -38,7 +38,7 @@ pub const KEY_SESSION_GATE: &str = "PERMAGENT_BUDGET_SESSION_GATE_USD";
 pub const KEY_SESSION_HARD: &str = "PERMAGENT_BUDGET_SESSION_HARD_USD";
 
 /// Per-scope thresholds in USD, ascending: soft ≤ gate ≤ hard.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BudgetCeilings {
     pub soft: f64,
     pub gate: f64,
@@ -50,6 +50,12 @@ impl BudgetCeilings {
     /// a misconfigured ceiling (e.g. gate below soft) can never invert the
     /// bands. `gate` is lifted to at least `soft`, `hard` to at least `gate`.
     pub fn sanitized(self) -> Self {
+        // Preserve invalid numbers so authorization callers can fail closed.
+        // `f64::max` would otherwise turn some NaN configurations into a
+        // plausible zero/finite ceiling and accidentally authorize work.
+        if !self.soft.is_finite() || !self.gate.is_finite() || !self.hard.is_finite() {
+            return self;
+        }
         let soft = self.soft.max(0.0);
         let gate = self.gate.max(soft);
         let hard = self.hard.max(gate);
@@ -59,25 +65,60 @@ impl BudgetCeilings {
 
 /// Task + session ceilings. CONFIGURABLE — the defaults are the only free
 /// parameters and are the owner's call to tune.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BudgetConfig {
     pub task: BudgetCeilings,
     pub session: BudgetCeilings,
 }
 
 impl Default for BudgetConfig {
-    /// Spec defaults: task $2/$5/$10, session $10/$25/$50 (soft/gate/hard).
+    /// Task $1/$3/$6, session $5/$12/$25 (soft/gate/hard).
+    ///
+    /// These were task $2/$5/$10 and session $10/$25/$50. The user, on seeing a
+    /// status line offering to spend $47.91 more on one session: "It would be
+    /// completely unacceptable to spend $50 on a task. that is absurd."
+    ///
+    /// He is right, and the old numbers were indefensible for this product
+    /// specifically. The harness exists to be cost-optimized — it routes to
+    /// local models, prices every call, and reports spend per turn. A default
+    /// that silently permits fifty dollars before it hard-stops is not a cap,
+    /// it is a formality: the gate at $25 arrives long after the money is
+    /// gone. A default should be the number that would not upset someone who
+    /// never opened the setting.
+    ///
+    /// The ladder keeps its shape (soft alerts, gate pauses for a decision,
+    /// hard stops) so nothing downstream changes; only the ceilings move. A
+    /// long deliberate run raises them explicitly, which is the point — paying
+    /// more should be a thing you chose, through
+    /// `PERMAGENT_BUDGET_TASK_*_USD` / `PERMAGENT_BUDGET_SESSION_*_USD`.
+    ///
+    /// A first cut at $0.50/$1/$2 and $2/$5/$10 deadlocked the harness
+    /// immediately: "task budget gate required before provider call (spent
+    /// $0.12, authorization holds $0.00, requested bound $1.56, ceiling
+    /// $1.00)". The gate is compared against a RESERVATION BOUND, and
+    /// `calculate_bound` prices the model's whole context window
+    /// (`input_tokens = context - output`) no matter how small the actual
+    /// prompt is — that call sent 30k tokens, 7% of context, and cost $0.12,
+    /// while reserving $1.56. So any ceiling under a single call's worst case
+    /// blocks every call, and the tighter the cap the more certainly nothing
+    /// runs at all.
+    ///
+    /// These numbers clear one conservative bound with room for a second, and
+    /// remain far below where this started (session hard $50 → $25, task hard
+    /// $10 → $6). The right long-term fix is to reserve against the actual
+    /// prompt size rather than the full window, which would let the ceilings
+    /// come down again without deadlocking.
     fn default() -> Self {
         Self {
             task: BudgetCeilings {
-                soft: 2.0,
-                gate: 5.0,
-                hard: 10.0,
+                soft: 1.0,
+                gate: 3.0,
+                hard: 6.0,
             },
             session: BudgetCeilings {
-                soft: 10.0,
-                gate: 25.0,
-                hard: 50.0,
+                soft: 5.0,
+                gate: 12.0,
+                hard: 25.0,
             },
         }
     }
@@ -199,14 +240,21 @@ impl BudgetVerdict {
     }
 }
 
+/// Zero-dollar activity does not exhaust a zero-dollar budget. Positive spend
+/// (including reservation exposure) still meets a ceiling inclusively.
+/// Callers validate amounts and ceilings before reservation admission.
+pub(crate) fn ceiling_reached(amount: f64, ceiling: f64) -> bool {
+    amount > 0.0 && amount >= ceiling
+}
+
 /// The band a single scope's spend falls in, plus the threshold it crossed.
 fn band_for(spent: f64, ceilings: BudgetCeilings) -> (BudgetBand, f64) {
     let c = ceilings.sanitized();
-    if spent >= c.hard {
+    if ceiling_reached(spent, c.hard) {
         (BudgetBand::Hard, c.hard)
-    } else if spent >= c.gate {
+    } else if ceiling_reached(spent, c.gate) {
         (BudgetBand::Gate, c.gate)
-    } else if spent >= c.soft {
+    } else if ceiling_reached(spent, c.soft) {
         (BudgetBand::Soft, c.soft)
     } else {
         (BudgetBand::Ok, 0.0)
@@ -216,7 +264,7 @@ fn band_for(spent: f64, ceilings: BudgetCeilings) -> (BudgetBand, f64) {
 /// THE budget check — the pure S8 seam. Evaluates BOTH scopes and returns the
 /// STRICTER (highest-band) verdict; a tie breaks to `Task` (the tighter, more
 /// local ceiling). Thresholds are inclusive (`spent >= threshold`), so the gate
-/// fires exactly AT the gate ceiling.
+/// fires exactly AT a positive gate ceiling. Zero spend remains within a zero cap.
 ///
 /// Spend is a plain `f64` (the caller already has it: `task` spend and the
 /// session's `accumulated_cost_usd`). Unpriced chargeable calls are billed at
@@ -313,6 +361,13 @@ pub fn gate_choice_payload(scope: BudgetScope, spent: f64, increment: f64) -> Ch
         default: Some(GATE_OPTION_STOP.to_string()),
         proposal: None,
         check_approval: None,
+        roadmap_approval: None,
+        // This is the historical SETTLED-spend gate, not the reservation
+        // gate `reservation_gate_decision_request` builds below — leaving
+        // this `None` is what keeps `auto_approve_reservation_gate` from
+        // ever matching it, even though the option ids happen to be
+        // identical.
+        reservation_gate: None,
     }
 }
 
@@ -352,6 +407,98 @@ pub fn gate_decision_request(
     }
 }
 
+/// Build a spend gate for a reservation crossing. Unlike the historical
+/// settled-spend gate, this wording keeps settled dollars, active holds, and
+/// the requested worst-case bound separate; an authorization hold is never
+/// misreported as money already spent.
+// Every argument is a distinct piece of settlement evidence; collapsing them
+// into a struct would only move the same fields behind one more name.
+#[allow(clippy::too_many_arguments)]
+pub fn reservation_gate_decision_request(
+    scope: BudgetScope,
+    settled_usd: f64,
+    held_usd: f64,
+    requested_usd: f64,
+    ceiling_usd: f64,
+    increment: f64,
+    goal_id: Option<String>,
+    project_id: Option<String>,
+) -> NewDecision {
+    let headline = format!("{} budget authorization needs approval", scope.word());
+    let detail = format!(
+        "Provider authorization is paused: settled spend is ${settled_usd:.2}, active authorization holds are ${held_usd:.2}, and this request's worst-case bound is ${requested_usd:.2} against the ${ceiling_usd:.2} {} ceiling. The bound is not recorded as spent. 'increment' raises the ceiling by ${increment:.2}; 'to_completion' lifts the gate for this run; 'stop' halts now.",
+        scope.word(),
+    );
+    NewDecision {
+        kind: "choice".to_string(),
+        goal_id,
+        project_id,
+        headline: Some(headline),
+        detail: Some(detail),
+        payload: serde_json::to_value(ChoicePayload {
+            question: format!(
+                "Approve this {} provider authorization? Settled ${settled_usd:.2}; holds ${held_usd:.2}; bound ${requested_usd:.2}; ceiling ${ceiling_usd:.2}.",
+                scope.word()
+            ),
+            options: vec![
+                ChoiceOption {
+                    id: GATE_OPTION_INCREMENT.to_string(),
+                    label: format!("Add ${increment:.2} to the budget and continue"),
+                },
+                ChoiceOption {
+                    id: GATE_OPTION_TO_COMPLETION.to_string(),
+                    label: "Continue to completion (no further gate this run)".to_string(),
+                },
+                ChoiceOption {
+                    id: GATE_OPTION_STOP.to_string(),
+                    label: "Stop now and keep all changes".to_string(),
+                },
+            ],
+            default: Some(GATE_OPTION_STOP.to_string()),
+            proposal: None,
+            check_approval: None,
+            roadmap_approval: None,
+            // R2 (harness loop, Lane D1): the typed settlement evidence the
+            // headless auto-answer path (`decisions::auto_approve_reservation_gate`)
+            // reads instead of re-parsing `detail`'s prose, and the marker
+            // that shape-scopes that auto-answer to EXACTLY this kind of
+            // gate — never an arbitrary `choice` decision.
+            reservation_gate: Some(decisions::ReservationGatePayload {
+                scope: scope.word().to_string(),
+                settled_usd,
+                held_usd,
+                requested_usd,
+                ceiling_usd,
+                requesting_session_id: None,
+            }),
+        })
+        .unwrap_or_default(),
+        ..Default::default()
+    }
+}
+
+/// I1 (harness loop, 2026-09-10, from M10's forensics): stamp
+/// [`decisions::ReservationGatePayload::requesting_session_id`] onto a
+/// request built by [`reservation_gate_decision_request`] — used only for a
+/// session-scoped gate (a coordinator's own provider call, which carries no
+/// `goal_id`), so [`decisions::find_open_reservation_gate_decision_for_session`]
+/// has something to dedupe on. Silently returns `request` unchanged if its
+/// payload isn't shaped like a reservation-gate `choice` decision —
+/// defensive, never a panic on a caller's own construction.
+pub fn with_requesting_session_id(mut request: NewDecision, session_id: &str) -> NewDecision {
+    let Ok(mut payload) = serde_json::from_value::<ChoicePayload>(request.payload.clone()) else {
+        return request;
+    };
+    let Some(gate) = payload.reservation_gate.as_mut() else {
+        return request;
+    };
+    gate.requesting_session_id = Some(session_id.to_string());
+    if let Ok(v) = serde_json::to_value(payload) {
+        request.payload = v;
+    }
+    request
+}
+
 /// Raise the spend-gate decision in the Decision Inbox and return the created
 /// row. A `choice` with no seeded action-class resolves fail-closed to Tier 2,
 /// so only the user (never Henry-policy) can answer it. The caller pauses the
@@ -368,6 +515,169 @@ pub async fn raise_budget_gate(
     decisions::create_decision(pool, req).await
 }
 
+// ── Unknown-hold sweep ───────────────────────────────────────────────────────
+
+/// Historical grace-window constant kept for compatibility with existing
+/// metrics/tests. Time no longer authorizes releasing unknown holds.
+pub const UNKNOWN_HOLD_GRACE_HOURS: i64 = 6;
+
+/// How often the daemon re-runs [`reconcile_concluded_unknown_holds`] after
+/// its boot pass.
+pub const UNKNOWN_HOLD_SWEEP_INTERVAL_SECS: u64 = 15 * 60;
+
+/// What one sweep did.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct UnknownHoldSweep {
+    /// Expired `pending` holds moved to `unknown`.
+    pub expired_to_unknown: u64,
+    /// `unknown` holds settled to the spend their `cost_ledger` row records.
+    pub settled: u64,
+    /// `unknown` holds released because no ledger row shows they were billed.
+    pub released: u64,
+    /// Unknown holds still retained (no durable settle evidence yet).
+    pub still_held: u64,
+}
+
+/// Resolve every `unknown` provider-spend hold that has durable usage
+/// evidence, across ALL sessions, without waiting for a new call.
+///
+/// Why this exists (E2E QA, 2026-09-18, row
+/// `invocation:e1d47602-5717-47b9-9603-0b86911b4d6f`, session 20260918_7): an
+/// openai stream dropped before any reply started, the call marked its own
+/// $1.56 hold `unknown` (`unknown_marked_at` set, no ledger row), and after
+/// the daemon was redeployed with the session-tree reconcile fix the row was
+/// STILL `unknown` with $1.56 held. The only code that ever resolved an
+/// `unknown` hold ran inside `reserve_provider_invocation`, i.e. on the next
+/// paid call in that chat, so until the user happened to send another turn
+/// the hold kept counting against the session and task budgets (and the
+/// Budget view kept showing money nobody spent). A hold is a claim on
+/// headroom for a call in flight; once the call is known to be over, keeping
+/// it depends on nothing but whether someone speaks again.
+///
+/// The rules are exactly the admission path's, so this never releases
+/// anything that path would keep:
+/// - an expired `pending` hold becomes `unknown` (the provider may still have
+///   accepted it), with `unknown_marked_at` left NULL;
+/// - an `unknown` hold is settled only when a `cost_ledger` row for its
+///   `invocation_id` exists;
+/// - absent that durable usage record, it remains `unknown` (time alone is
+///   not evidence of no provider charge).
+///
+/// Each resolution is guarded by `state = 'unknown'`, so it races safely with
+/// the admission path doing the same work for the same row.
+pub async fn reconcile_concluded_unknown_holds(
+    pool: &Pool<Sqlite>,
+) -> Result<UnknownHoldSweep, sqlx::Error> {
+    reconcile_concluded_unknown_holds_at(pool, chrono::Utc::now()).await
+}
+
+/// [`reconcile_concluded_unknown_holds`] at a fixed instant, for tests.
+pub async fn reconcile_concluded_unknown_holds_at(
+    pool: &Pool<Sqlite>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<UnknownHoldSweep, sqlx::Error> {
+    let now_str = now.to_rfc3339();
+    // Same statement the admission path runs first (the lease strings are
+    // written by `to_rfc3339`, so they compare in time order as text).
+    let expired_to_unknown = sqlx::query(
+        "UPDATE cost_reservations SET state = 'unknown', updated_at = ?
+         WHERE state = 'pending' AND lease_until <= ?",
+    )
+    .bind(&now_str)
+    .bind(&now_str)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    let mut sweep = UnknownHoldSweep {
+        expired_to_unknown,
+        ..UnknownHoldSweep::default()
+    };
+
+    let stale: Vec<(String, String)> = sqlx::query_as(
+        "SELECT reservation_id, invocation_id
+         FROM cost_reservations WHERE state = 'unknown'",
+    )
+    .fetch_all(pool)
+    .await?;
+
+    for (reservation_id, invocation_id) in stale {
+        let mut tx = pool.begin().await?;
+        let ledger_cost: Option<f64> =
+            sqlx::query_scalar("SELECT cost_usd FROM cost_ledger WHERE call_id = ?")
+                .bind(&invocation_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        let resolved = match ledger_cost {
+            Some(cost_usd) => {
+                let n = sqlx::query(
+                    "UPDATE cost_reservations
+                     SET state = 'settled', settled_cost_usd = ?, updated_at = ?
+                     WHERE reservation_id = ? AND state = 'unknown'",
+                )
+                .bind(cost_usd)
+                .bind(&now_str)
+                .bind(&reservation_id)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected();
+                sweep.settled += n;
+                n
+            }
+            None => {
+                sweep.still_held += 1;
+                0
+            }
+        };
+        tx.commit().await?;
+        if resolved > 0 {
+            tracing::info!(
+                target: "permagent::cost_router",
+                reservation_id = %reservation_id,
+                invocation_id = %invocation_id,
+                settled_from_ledger = ledger_cost.is_some(),
+                "sweep resolved an unknown provider-spend hold without waiting for a new call"
+            );
+        }
+    }
+    Ok(sweep)
+}
+
+/// Run [`reconcile_concluded_unknown_holds`] once now and then every
+/// [`UNKNOWN_HOLD_SWEEP_INTERVAL_SECS`], for the life of the daemon. The boot
+/// pass is what clears a hold a redeploy left behind (the E2E row above); the
+/// interval settles holds as ledger evidence arrives. Failures are logged and
+/// retried on the next tick.
+pub fn spawn_unknown_hold_sweeper(pool: Pool<Sqlite>) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(
+            UNKNOWN_HOLD_SWEEP_INTERVAL_SECS,
+        ));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            // The first tick completes immediately: that is the boot pass.
+            tick.tick().await;
+            match reconcile_concluded_unknown_holds(&pool).await {
+                Ok(sweep) if sweep.settled + sweep.released + sweep.expired_to_unknown > 0 => {
+                    tracing::info!(
+                        target: "permagent::cost_router",
+                        expired_to_unknown = sweep.expired_to_unknown,
+                        settled = sweep.settled,
+                        released = sweep.released,
+                        still_held = sweep.still_held,
+                        "unknown provider-spend hold sweep"
+                    );
+                }
+                Ok(_) => {}
+                Err(e) => tracing::warn!(
+                    target: "permagent::cost_router",
+                    error = %e,
+                    "unknown provider-spend hold sweep failed; will retry"
+                ),
+            }
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -381,19 +691,72 @@ mod tests {
     #[test]
     fn defaults_match_the_spec() {
         let d = BudgetConfig::default();
-        approx(d.task.soft, 2.0);
-        approx(d.task.gate, 5.0);
-        approx(d.task.hard, 10.0);
-        approx(d.session.soft, 10.0);
-        approx(d.session.gate, 25.0);
-        approx(d.session.hard, 50.0);
+        approx(d.task.soft, 1.0);
+        approx(d.task.gate, 3.0);
+        approx(d.task.hard, 6.0);
+        approx(d.session.soft, 5.0);
+        approx(d.session.gate, 12.0);
+        approx(d.session.hard, 25.0);
+    }
+
+    #[test]
+    fn reservation_gate_distinguishes_holds_from_settled_spend() {
+        let d = reservation_gate_decision_request(
+            BudgetScope::Task,
+            1.25,
+            2.50,
+            3.75,
+            5.00,
+            5.00,
+            Some("goal-1".to_string()),
+            None,
+        );
+        assert!(d
+            .detail
+            .as_deref()
+            .unwrap()
+            .contains("settled spend is $1.25"));
+        assert!(d
+            .detail
+            .as_deref()
+            .unwrap()
+            .contains("authorization holds are $2.50"));
+        assert!(d
+            .detail
+            .as_deref()
+            .unwrap()
+            .contains("worst-case bound is $3.75"));
+        assert!(!d.detail.as_deref().unwrap().contains("$3.75 spent"));
+    }
+
+    /// An explicit ladder for the band tests.
+    ///
+    /// These tests are about where the bands fire, not about what the product
+    /// ships as a default — they only ever used `default()` because the two
+    /// happened to coincide. When the defaults were lowered (task $2/$5/$10 →
+    /// $0.50/$1/$2) six of them failed despite the band logic being untouched,
+    /// which is a test telling you about the wrong thing. `defaults_match_the_spec`
+    /// is the one place that pins the shipped numbers.
+    fn ladder() -> BudgetConfig {
+        BudgetConfig {
+            task: BudgetCeilings {
+                soft: 2.0,
+                gate: 5.0,
+                hard: 10.0,
+            },
+            session: BudgetCeilings {
+                soft: 10.0,
+                gate: 25.0,
+                hard: 50.0,
+            },
+        }
     }
 
     // ── Soft / gate / hard fire at the thresholds ──────────────────────────
 
     #[test]
     fn task_bands_at_the_thresholds() {
-        let c = BudgetConfig::default();
+        let c = ladder();
         assert_eq!(budget_verdict(0.0, 0.0, &c).band, BudgetBand::Ok);
         assert_eq!(budget_verdict(1.99, 0.0, &c).band, BudgetBand::Ok);
         assert_eq!(budget_verdict(2.0, 0.0, &c).band, BudgetBand::Soft);
@@ -407,7 +770,7 @@ mod tests {
 
     #[test]
     fn gate_verdict_reports_scope_spend_and_threshold() {
-        let c = BudgetConfig::default();
+        let c = ladder();
         let v = budget_verdict(5.0, 0.0, &c);
         assert!(v.needs_gate());
         assert!(!v.must_stop());
@@ -418,7 +781,7 @@ mod tests {
 
     #[test]
     fn hard_verdict_says_stop() {
-        let c = BudgetConfig::default();
+        let c = ladder();
         let v = budget_verdict(0.0, 50.0, &c);
         assert!(v.must_stop());
         assert_eq!(v.band, BudgetBand::Hard);
@@ -429,7 +792,7 @@ mod tests {
 
     #[test]
     fn session_can_gate_while_task_is_fine() {
-        let c = BudgetConfig::default();
+        let c = ladder();
         // Task ok ($1), session at its gate ($25) → Gate on the session.
         let v = budget_verdict(1.0, 25.0, &c);
         assert_eq!(v.band, BudgetBand::Gate);
@@ -438,7 +801,7 @@ mod tests {
 
     #[test]
     fn stricter_scope_wins_and_ties_break_to_task() {
-        let c = BudgetConfig::default();
+        let c = ladder();
         // Task hard ($10) beats session soft ($10) → Hard/Task.
         let v = budget_verdict(10.0, 10.0, &c);
         assert_eq!(v.band, BudgetBand::Hard);
@@ -458,7 +821,7 @@ mod tests {
         approx(c.task.gate, 3.0);
         approx(c.task.hard, 7.0);
         // Session untouched → spec defaults.
-        approx(c.session.gate, 25.0);
+        approx(c.session.gate, BudgetConfig::default().session.gate);
     }
 
     #[test]
@@ -471,6 +834,15 @@ mod tests {
                                   // A sanitized config never inverts a verdict.
         let v = budget_verdict(1.0, 0.0, &c);
         assert!(matches!(v.band, BudgetBand::Gate | BudgetBand::Hard));
+    }
+
+    #[test]
+    fn non_finite_ceilings_remain_invalid_for_fail_closed_callers() {
+        let c = budget_config_from(Some(f64::NAN), None, None, None, None, None);
+        assert!(c.task.soft.is_nan());
+
+        let c = budget_config_from(None, Some(f64::INFINITY), None, None, None, None);
+        assert!(c.task.gate.is_infinite());
     }
 
     // ── The Decision-Inbox gate request ────────────────────────────────────
@@ -495,7 +867,7 @@ mod tests {
 
     #[test]
     fn gate_request_is_a_valid_choice_with_a_short_headline() {
-        let c = BudgetConfig::default();
+        let c = ladder();
         let v = budget_verdict(0.0, 25.0, &c); // session gate
         let req = gate_decision_request(v, 10.0, Some("goal-1".into()), None);
         assert_eq!(req.kind, "choice");
@@ -516,7 +888,7 @@ mod tests {
 
     #[test]
     fn unpriced_calls_lift_ok_to_soft_and_never_past_it() {
-        let c = BudgetConfig::default();
+        let c = ladder();
         // Zero spend + unpriced → Soft alert (visible floor), not Ok.
         let v = budget_verdict_with_unpriced(0.0, 0.0, 3, &c);
         assert_eq!(v.band, BudgetBand::Soft);
@@ -535,7 +907,7 @@ mod tests {
 
     #[test]
     fn gate_detail_names_unpriced_calls_only_when_present() {
-        let c = BudgetConfig::default();
+        let c = ladder();
         let priced = budget_verdict(0.0, 25.0, &c);
         let req = gate_decision_request(priced, 10.0, None, None);
         let detail = req.detail.as_deref().unwrap();
@@ -553,5 +925,233 @@ mod tests {
         );
         // Headline stays short (Decision Inbox 80-char cap).
         assert!(req.headline.as_deref().unwrap().chars().count() <= 80);
+    }
+}
+
+#[cfg(test)]
+mod unknown_hold_sweep_tests {
+    use super::*;
+    use chrono::{DateTime, Duration, TimeZone, Utc};
+
+    // One connection: every `sqlite::memory:` connection is its own database.
+    async fn pool() -> Pool<Sqlite> {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        // The ledger schema adds its rollup columns to `sessions`, so the
+        // base schema has to exist first, exactly as it does in the daemon.
+        crate::session::spectral_schema::init_spectral_db(&pool)
+            .await
+            .unwrap();
+        crate::session::spectral_schema::apply_cost_ledger_schema(&pool)
+            .await
+            .unwrap();
+        crate::session::spectral_schema::apply_cost_reservations_schema(&pool)
+            .await
+            .unwrap();
+        pool
+    }
+
+    /// 2026-09-18T22:30Z: after the E2E row's 20:07Z lease, inside the 6h
+    /// grace a lease-only hold would still get.
+    fn now() -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 9, 18, 22, 30, 0).unwrap()
+    }
+
+    async fn hold(
+        pool: &Pool<Sqlite>,
+        invocation: &str,
+        state: &str,
+        amount: f64,
+        lease_until: DateTime<Utc>,
+        marked: bool,
+    ) {
+        sqlx::query(
+            "INSERT INTO cost_reservations
+                 (reservation_id, invocation_id, session_id, task_id, amount_usd,
+                  state, lease_until, created_at, updated_at, unknown_marked_at)
+             VALUES (?, ?, '20260918_7', 'task-1', ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(format!("invocation:{invocation}"))
+        .bind(invocation)
+        .bind(amount)
+        .bind(state)
+        .bind(lease_until.to_rfc3339())
+        .bind((lease_until - Duration::hours(2)).to_rfc3339())
+        .bind((lease_until - Duration::hours(2)).to_rfc3339())
+        .bind(marked.then(|| "2026-09-18 18:07:00".to_string()))
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    async fn state_of(pool: &Pool<Sqlite>, invocation: &str) -> (String, Option<f64>) {
+        sqlx::query_as(
+            "SELECT state, settled_cost_usd FROM cost_reservations WHERE invocation_id = ?",
+        )
+        .bind(invocation)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    /// What the Budget view and the admission check both count as held.
+    async fn held_usd(pool: &Pool<Sqlite>) -> f64 {
+        sqlx::query_scalar(
+            "SELECT CAST(COALESCE(SUM(amount_usd), 0.0) AS REAL) FROM cost_reservations
+             WHERE session_id = '20260918_7' AND state IN ('pending', 'unknown')",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    /// The E2E row: marked `unknown` by the call that dropped (no ledger row),
+    /// lease expired 20:07Z, $1.56 held. The sweep keeps holding it because
+    /// there is no durable evidence either way yet.
+    #[tokio::test]
+    async fn the_reported_concluded_hold_is_retained_without_a_new_turn() {
+        let pool = pool().await;
+        let lease = Utc.with_ymd_and_hms(2026, 9, 18, 20, 7, 0).unwrap();
+        let id = "e1d47602-5717-47b9-9603-0b86911b4d6f";
+        hold(&pool, id, "unknown", 1.56, lease, true).await;
+        assert!((held_usd(&pool).await - 1.56).abs() < 1e-9);
+
+        let sweep = reconcile_concluded_unknown_holds_at(&pool, now())
+            .await
+            .unwrap();
+
+        assert_eq!(sweep.released, 0);
+        assert_eq!(sweep.settled, 0);
+        assert_eq!(sweep.still_held, 1);
+        assert_eq!(state_of(&pool, id).await, ("unknown".to_string(), None));
+        assert!((held_usd(&pool).await - 1.56).abs() < 1e-9);
+
+        // Idempotent: a second pass finds nothing to do.
+        let again = reconcile_concluded_unknown_holds_at(&pool, now())
+            .await
+            .unwrap();
+        assert_eq!(again.expired_to_unknown, 0);
+        assert_eq!(again.settled, 0);
+        assert_eq!(again.released, 0);
+        assert_eq!(again.still_held, 1);
+    }
+
+    /// A concluded hold whose call DID bill is settled to the ledger's real
+    /// spend, never dropped: that spend keeps counting toward the ceilings.
+    #[tokio::test]
+    async fn a_concluded_hold_with_a_ledger_row_settles_to_the_recorded_spend() {
+        let pool = pool().await;
+        hold(
+            &pool,
+            "billed",
+            "unknown",
+            1.56,
+            now() - Duration::hours(1),
+            true,
+        )
+        .await;
+        sqlx::query(
+            "INSERT INTO cost_ledger (call_id, ts, session_id, task_id, cost_usd)
+             VALUES ('billed', ?, '20260918_7', 'task-1', 0.12)",
+        )
+        .bind(now().to_rfc3339())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let sweep = reconcile_concluded_unknown_holds_at(&pool, now())
+            .await
+            .unwrap();
+
+        assert_eq!(sweep.settled, 1);
+        assert_eq!(sweep.released, 0);
+        assert_eq!(
+            state_of(&pool, "billed").await,
+            ("settled".to_string(), Some(0.12))
+        );
+    }
+
+    /// A hold that is `unknown` only because its lease ran out still may have
+    /// billable usage; elapsed time alone never converts it to released.
+    #[tokio::test]
+    async fn a_lease_only_hold_is_retained_even_after_grace_window() {
+        let pool = pool().await;
+        let lease = now() - Duration::hours(1);
+        hold(&pool, "maybe-live", "unknown", 0.61, lease, false).await;
+
+        let early = reconcile_concluded_unknown_holds_at(&pool, now())
+            .await
+            .unwrap();
+        assert_eq!(early.still_held, 1);
+        assert_eq!(early.released, 0);
+        assert_eq!(state_of(&pool, "maybe-live").await.0, "unknown");
+
+        let late = reconcile_concluded_unknown_holds_at(
+            &pool,
+            lease + Duration::hours(UNKNOWN_HOLD_GRACE_HOURS),
+        )
+        .await
+        .unwrap();
+        assert_eq!(late.released, 0);
+        assert_eq!(late.still_held, 1);
+        assert_eq!(state_of(&pool, "maybe-live").await.0, "unknown");
+    }
+
+    /// An expired `pending` hold goes to lease-only `unknown` (held, not
+    /// released); a live `pending` hold and already-final rows are untouched.
+    #[tokio::test]
+    async fn expired_pending_becomes_held_unknown_and_live_rows_are_untouched() {
+        let pool = pool().await;
+        hold(
+            &pool,
+            "expired",
+            "pending",
+            0.61,
+            now() - Duration::minutes(5),
+            false,
+        )
+        .await;
+        hold(
+            &pool,
+            "live",
+            "pending",
+            0.61,
+            now() + Duration::hours(1),
+            false,
+        )
+        .await;
+        hold(
+            &pool,
+            "done",
+            "settled",
+            0.61,
+            now() - Duration::hours(9),
+            false,
+        )
+        .await;
+        hold(
+            &pool,
+            "freed",
+            "released",
+            0.61,
+            now() - Duration::hours(9),
+            true,
+        )
+        .await;
+
+        let sweep = reconcile_concluded_unknown_holds_at(&pool, now())
+            .await
+            .unwrap();
+
+        assert_eq!(sweep.expired_to_unknown, 1);
+        assert_eq!(sweep.still_held, 1);
+        assert_eq!(sweep.released, 0);
+        assert_eq!(state_of(&pool, "expired").await.0, "unknown");
+        assert_eq!(state_of(&pool, "live").await.0, "pending");
+        assert_eq!(state_of(&pool, "done").await.0, "settled");
+        assert_eq!(state_of(&pool, "freed").await.0, "released");
     }
 }

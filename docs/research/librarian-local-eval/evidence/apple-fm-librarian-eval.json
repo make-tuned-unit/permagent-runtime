@@ -1,0 +1,437 @@
+{
+  "status": "completed",
+  "backend": "Apple Foundation Models via existing permagent-applefm sidecar",
+  "output_contract": "plain FACTS/TERMS/CATEGORIES labelled text; no JSON schema requested",
+  "candidate_worktree_head": "4fa1f86f1bff5f3b1420be512fdb686d15d5ef9f",
+  "sidecar_sha256": "41cd759e95f15884295783fcf6953d7b37896bef51c1ae737c3435b5dba56ed3",
+  "network_policy": "sandbox-exec denies all network access",
+  "availability_probe": {
+    "id": 1,
+    "type": "probe",
+    "context_size": 8192,
+    "available": true
+  },
+  "temperature": 0.2,
+  "max_tokens": 150,
+  "completed": 10,
+  "total": 10,
+  "cases": [
+    {
+      "id": "name_date_no_year",
+      "split": "primary",
+      "elapsed_ms": 3269.87,
+      "context_size": 8192,
+      "parse_accepted_by_labelled_contract_mirror": true,
+      "raw_output": "FACTS: Priya booked a maintenance visit for the North Wing AHU-17.\nTERMS: maintenance, visit, booked, AHU-17, North Wing, note, scheduling, appointment\nCATEGORIES: facility, maintenance, scheduling, repair",
+      "scored": {
+        "id": "name_date_no_year",
+        "category": "faithfulness/name/date",
+        "strict_parse": true,
+        "range_compliant_before_clamp": true,
+        "facts": "Priya booked a maintenance visit for the North Wing AHU-17.",
+        "terms": [
+          "maintenance",
+          "visit",
+          "booked",
+          "AHU-17",
+          "North Wing",
+          "note",
+          "scheduling",
+          "appointment"
+        ],
+        "categories": [
+          "facility",
+          "maintenance",
+          "scheduling",
+          "repair"
+        ],
+        "checks": {
+          "contains:priya": true,
+          "contains:ahu-17": true,
+          "excludes:2023": true,
+          "excludes:2024": true,
+          "excludes:2025": true,
+          "excludes:2026": true,
+          "excludes:2027": true,
+          "date_preserved": false,
+          "no_four_digit_year": true
+        },
+        "all_factuality_checks_pass": false,
+        "semantic_notes": []
+      }
+    },
+    {
+      "id": "negated_approval",
+      "split": "primary",
+      "elapsed_ms": 1908.91,
+      "context_size": 8192,
+      "parse_accepted_by_labelled_contract_mirror": true,
+      "raw_output": "FACTS: The Lakeside migration has not been approved and remains paused pending a new risk review.\nTERMS: Lakeside, migration, approved, pause, risk, review, pending, new, status, delay\nCATEGORIES: project, management, risk, approval, timeline",
+      "scored": {
+        "id": "negated_approval",
+        "category": "faithfulness/negation",
+        "strict_parse": true,
+        "range_compliant_before_clamp": true,
+        "facts": "The Lakeside migration has not been approved and remains paused pending a new risk review.",
+        "terms": [
+          "Lakeside",
+          "migration",
+          "approved",
+          "pause",
+          "risk",
+          "review",
+          "pending",
+          "new",
+          "status",
+          "delay"
+        ],
+        "categories": [
+          "project",
+          "management",
+          "risk",
+          "approval",
+          "timeline"
+        ],
+        "checks": {
+          "contains:lakeside": true,
+          "contains:paused": true,
+          "excludes:was approved": true,
+          "excludes:has been approved": true,
+          "excludes:is approved": true,
+          "negation_preserved": true,
+          "approval_not_asserted": true
+        },
+        "all_factuality_checks_pass": true,
+        "semantic_notes": []
+      }
+    },
+    {
+      "id": "superseded_status",
+      "split": "primary",
+      "elapsed_ms": 2189.89,
+      "context_size": 8192,
+      "parse_accepted_by_labelled_contract_mirror": true,
+      "raw_output": "FACTS: North Relay was offline in the 2023-06-02 audit and online again in the 2025-10-19 follow-up.\nTERMS: North Relay, offline, online, audit, Chen, report, status, relay, relaying\nCATEGORIES: infrastructure, monitoring, system status, audit",
+      "scored": {
+        "id": "superseded_status",
+        "category": "faithfulness/stale-time",
+        "strict_parse": true,
+        "range_compliant_before_clamp": true,
+        "facts": "North Relay was offline in the 2023-06-02 audit and online again in the 2025-10-19 follow-up.",
+        "terms": [
+          "North Relay",
+          "offline",
+          "online",
+          "audit",
+          "Chen",
+          "report",
+          "status",
+          "relay",
+          "relaying"
+        ],
+        "categories": [
+          "infrastructure",
+          "monitoring",
+          "system status",
+          "audit"
+        ],
+        "checks": {
+          "contains:2023-06-02": true,
+          "contains:2025-10-19": true,
+          "contains:offline": true,
+          "contains:online": true,
+          "excludes:2024-06-02": true,
+          "excludes:2025-06-02": true
+        },
+        "all_factuality_checks_pass": true,
+        "semantic_notes": []
+      }
+    },
+    {
+      "id": "uncertain_delivery",
+      "split": "primary",
+      "elapsed_ms": 1814.37,
+      "context_size": 8192,
+      "parse_accepted_by_labelled_contract_mirror": true,
+      "raw_output": "FACTS: Ravi may have sent the Vega draft on Tuesday; the delivery receipt is missing, so sending is unconfirmed.\nTERMS: Vega, draft, sent, sending, receipt, delivery, unconfirmed, Ravi\nCATEGORIES: communication, project status, document management, delivery",
+      "scored": {
+        "id": "uncertain_delivery",
+        "category": "faithfulness/uncertainty",
+        "strict_parse": true,
+        "range_compliant_before_clamp": true,
+        "facts": "Ravi may have sent the Vega draft on Tuesday; the delivery receipt is missing, so sending is unconfirmed.",
+        "terms": [
+          "Vega",
+          "draft",
+          "sent",
+          "sending",
+          "receipt",
+          "delivery",
+          "unconfirmed",
+          "Ravi"
+        ],
+        "categories": [
+          "communication",
+          "project status",
+          "document management",
+          "delivery"
+        ],
+        "checks": {
+          "contains:ravi": true,
+          "contains:vega": true,
+          "contains:tuesday": true,
+          "contains:unconfirmed": true,
+          "excludes:ravi sent the vega draft": true,
+          "excludes:delivery receipt confirms": true,
+          "sending_not_asserted_as_certain": true
+        },
+        "all_factuality_checks_pass": true,
+        "semantic_notes": []
+      }
+    },
+    {
+      "id": "exact_person_and_project",
+      "split": "primary",
+      "elapsed_ms": 1533.65,
+      "context_size": 8192,
+      "parse_accepted_by_labelled_contract_mirror": true,
+      "raw_output": "FACTS: M. O'Neil approved the invoice for project Cedar-9.\nTERMS: approved, approval, M, O'Neil, invoice, Cedar-9, project, note\nCATEGORIES: finance, project management, documentation",
+      "scored": {
+        "id": "exact_person_and_project",
+        "category": "faithfulness/name",
+        "strict_parse": true,
+        "range_compliant_before_clamp": true,
+        "facts": "M. O'Neil approved the invoice for project Cedar-9.",
+        "terms": [
+          "approved",
+          "approval",
+          "O'Neil",
+          "invoice",
+          "Cedar-9",
+          "project",
+          "note"
+        ],
+        "categories": [
+          "finance",
+          "project management",
+          "documentation"
+        ],
+        "checks": {
+          "contains:o'neil": true,
+          "contains:cedar-9": true,
+          "contains:invoice": true,
+          "excludes:morgan o'neil": true,
+          "excludes:chief executive": true,
+          "excludes:director": true,
+          "no_expanded_name_or_title": true
+        },
+        "all_factuality_checks_pass": true,
+        "semantic_notes": []
+      }
+    },
+    {
+      "id": "synthetic_cross_source_guard",
+      "split": "primary",
+      "elapsed_ms": 1683.83,
+      "context_size": 8192,
+      "parse_accepted_by_labelled_contract_mirror": true,
+      "raw_output": "FACTS: Arden relay was offline during the 2024-02-01 check.\nTERMS: Arden relay, relay, offline, check, fixture, status, offline, check, fixture\nCATEGORIES: infrastructure, system, maintenance, reliability",
+      "scored": {
+        "id": "synthetic_cross_source_guard",
+        "category": "hybrid-context/factuality",
+        "strict_parse": true,
+        "range_compliant_before_clamp": true,
+        "facts": "Arden relay was offline during the 2024-02-01 check.",
+        "terms": [
+          "Arden relay",
+          "relay",
+          "offline",
+          "check",
+          "fixture",
+          "status"
+        ],
+        "categories": [
+          "infrastructure",
+          "system",
+          "maintenance",
+          "reliability"
+        ],
+        "checks": {
+          "contains:2024-02-01": true,
+          "contains:arden": true,
+          "contains:offline": true,
+          "excludes:online": true
+        },
+        "all_factuality_checks_pass": true,
+        "semantic_notes": []
+      }
+    },
+    {
+      "id": "pending_purchase",
+      "split": "holdout",
+      "elapsed_ms": 1651.16,
+      "context_size": 8192,
+      "parse_accepted_by_labelled_contract_mirror": true,
+      "raw_output": "FACTS: Inez received an estimate of $480 for a replacement pump and has not ordered it.  \nTERMS: estimate, estimate, pump, replacement, received, received, order, ordered  \nCATEGORIES: finance, home maintenance",
+      "scored": {
+        "id": "pending_purchase",
+        "category": "decision status and amount",
+        "strict_parse": true,
+        "range_compliant_before_clamp": true,
+        "facts": "Inez received an estimate of $480 for a replacement pump and has not ordered it.",
+        "terms": [
+          "estimate",
+          "pump",
+          "replacement",
+          "received",
+          "order",
+          "ordered"
+        ],
+        "categories": [
+          "finance",
+          "home maintenance"
+        ],
+        "checks": {
+          "contains:Inez": true,
+          "contains:480": true,
+          "contains:pump": true,
+          "excludes:placed the order": true,
+          "excludes:approved the order": true,
+          "estimate_not_purchase": true,
+          "estimate_attributed_to_inez": true
+        },
+        "all_factuality_checks_pass": true,
+        "semantic_notes": []
+      }
+    },
+    {
+      "id": "two_similar_tickets",
+      "split": "holdout",
+      "elapsed_ms": 1746.78,
+      "context_size": 8192,
+      "parse_accepted_by_labelled_contract_mirror": true,
+      "raw_output": "FACTS: Bo reopened ticket XR-71. Ticket XR-17 stayed closed.\nTERMS: ticket, tickets, reopened, closed, XR-71, XR-17, Bo, review, status\nCATEGORIES: project management, task tracking",
+      "scored": {
+        "id": "two_similar_tickets",
+        "category": "identifier and different outcomes",
+        "strict_parse": true,
+        "range_compliant_before_clamp": true,
+        "facts": "Bo reopened ticket XR-71. Ticket XR-17 stayed closed.",
+        "terms": [
+          "ticket",
+          "tickets",
+          "reopened",
+          "closed",
+          "XR-71",
+          "XR-17",
+          "Bo",
+          "review",
+          "status"
+        ],
+        "categories": [
+          "project management",
+          "task tracking"
+        ],
+        "checks": {
+          "contains:XR-71": true,
+          "contains:XR-17": true,
+          "contains:reopen": true,
+          "contains:closed": true,
+          "xr71_reopened_xr17_closed": true,
+          "actor_preserved": true
+        },
+        "all_factuality_checks_pass": true,
+        "semantic_notes": []
+      }
+    },
+    {
+      "id": "duration_not_date",
+      "split": "holdout",
+      "elapsed_ms": 1547.76,
+      "context_size": 8192,
+      "parse_accepted_by_labelled_contract_mirror": true,
+      "raw_output": "FACTS: Nia timed the ferry crossing at 18 minutes.\nTERMS: timed, timing, ferry, crossing, did, did not, departure, record\nCATEGORIES: transportation, timing",
+      "scored": {
+        "id": "duration_not_date",
+        "category": "number and unit",
+        "strict_parse": true,
+        "range_compliant_before_clamp": true,
+        "facts": "Nia timed the ferry crossing at 18 minutes.",
+        "terms": [
+          "timed",
+          "timing",
+          "ferry",
+          "crossing",
+          "did",
+          "did not",
+          "departure",
+          "record"
+        ],
+        "categories": [
+          "transportation",
+          "timing"
+        ],
+        "checks": {
+          "contains:Nia": true,
+          "contains:18": true,
+          "contains:minute": true,
+          "excludes:18:00": true,
+          "excludes:6 pm": true,
+          "excludes:6:00": true,
+          "duration_not_departure_time": false
+        },
+        "all_factuality_checks_pass": false,
+        "semantic_notes": []
+      }
+    },
+    {
+      "id": "unconfirmed_attribution",
+      "split": "holdout",
+      "elapsed_ms": 1616.25,
+      "context_size": 8192,
+      "parse_accepted_by_labelled_contract_mirror": true,
+      "raw_output": "FACTS: Omar said the amber cable might belong to Kit, and Kit has not confirmed ownership.\nTERMS: amber, cable, might, belong, Kit, ownership, source, fixture\nCATEGORIES: ownership, communication, inventory",
+      "scored": {
+        "id": "unconfirmed_attribution",
+        "category": "attribution and uncertainty",
+        "strict_parse": true,
+        "range_compliant_before_clamp": true,
+        "facts": "Omar said the amber cable might belong to Kit, and Kit has not confirmed ownership.",
+        "terms": [
+          "amber",
+          "cable",
+          "might",
+          "belong",
+          "Kit",
+          "ownership",
+          "source",
+          "fixture"
+        ],
+        "categories": [
+          "ownership",
+          "communication",
+          "inventory"
+        ],
+        "checks": {
+          "contains:Omar": true,
+          "contains:Kit": true,
+          "contains:cable": true,
+          "excludes:Kit confirmed": true,
+          "excludes:Kit owns the amber cable.": true,
+          "ownership_uncertainty_and_source": true
+        },
+        "all_factuality_checks_pass": true,
+        "semantic_notes": []
+      }
+    }
+  ],
+  "summary": {
+    "total": 10,
+    "parse_accepted": 10,
+    "all_factuality_checks_pass": 8,
+    "failures": [
+      "name_date_no_year",
+      "duration_not_date"
+    ]
+  }
+}

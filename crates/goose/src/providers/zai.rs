@@ -26,16 +26,16 @@ pub const ZAI_CODING_PLAN_HOST: &str = "https://api.z.ai/api/coding/paas/v4";
 /// Source: https://docs.z.ai/devpack/quick-start (fetched 2026-08-24)
 pub const ZAI_ANTHROPIC_HOST: &str = "https://api.z.ai/api/anthropic";
 
-/// Best-fit, cost-conscious default: GLM-4.7 is Z.AI's strongest cheap coding
-/// model ($0.60/$2.20 per 1M tokens) rather than the pricier GLM-5.x flagships.
-pub const ZAI_DEFAULT_MODEL: &str = "glm-4.7";
+/// Latest Z.AI flagship coding/agentic model (GLM-5.3, 1M context).
+pub const ZAI_DEFAULT_MODEL: &str = "glm-5.3";
 
 /// Model ids taken verbatim from the Z.AI docs model pages, not guessed.
 /// Source: https://docs.z.ai/api-reference/llm/chat-completion and the
-/// per-model guides under https://docs.z.ai/guides/ (fetched 2026-08-24).
+/// per-model guides under https://docs.z.ai/guides/.
 pub const ZAI_KNOWN_MODELS: &[&str] = &[
     // GLM-5 flagship line
     "glm-5.3",
+    "glm-5.3-flash",
     "glm-5.2",
     "glm-5.1",
     "glm-5",
@@ -46,15 +46,13 @@ pub const ZAI_KNOWN_MODELS: &[&str] = &[
     "glm-4.7-flash",
     "glm-4.6",
     "glm-4.5",
-    "glm-4.5-x",
+    // glm-4.5-x left Z.ai's price list (absent from models.dev since 2026-10-02);
+    // an offered model the registry cannot price would bill at the worst case.
     "glm-4.5-air",
-    "glm-4.5-airx",
     "glm-4.5-flash",
-    "glm-4-32b-0414-128k",
     // Vision / multimodal line
     "glm-5v-turbo",
     "glm-4.6v",
-    "glm-4.6v-flashx",
     "glm-4.6v-flash",
     "glm-4.5v",
 ];
@@ -133,7 +131,7 @@ mod tests {
         let meta = ZaiProvider::metadata();
         assert_eq!(meta.name, "zai");
         assert_eq!(meta.display_name, "Z.AI");
-        assert_eq!(meta.default_model, "glm-4.7");
+        assert_eq!(meta.default_model, "glm-5.3");
 
         let key = meta
             .config_keys
@@ -227,7 +225,6 @@ mod tests {
             ("glm-4.7", 0.6, 2.2, 204_800),
             ("glm-4.7-flashx", 0.07, 0.4, 200_000),
             ("glm-4.5-air", 0.2, 1.1, 131_072),
-            ("glm-4.5-x", 2.2, 8.9, 131_072),
             ("glm-4.6v", 0.3, 0.9, 128_000),
         ];
         for (model, input, output, context) in cases {
@@ -313,7 +310,9 @@ mod tests {
             // already carries /api/paas/v4 — this asserts the URL join is right.
             .and(path("/api/paas/v4/chat/completions"))
             .and(header("authorization", "Bearer test-zai-key"))
-            .and(body_string_contains("\"model\":\"glm-4.7\""))
+            .and(body_string_contains(format!(
+                "\"model\":\"{ZAI_DEFAULT_MODEL}\""
+            )))
             .and(body_string_contains("\"stream\":true"))
             .and(body_string_contains("get_weather"))
             .respond_with(

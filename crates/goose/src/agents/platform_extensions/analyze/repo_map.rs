@@ -27,8 +27,9 @@
 //! We use petgraph for the graph structure and implement the personalized,
 //! weighted power iteration ([`personalized_pagerank`]) on top of it.
 //!
-//! This is a standalone, testable capability. It is intentionally **not** wired
-//! into any coding loop or context-injection path yet.
+//! Consumers: the coding harness's session-start map ([`coding_context_block`])
+//! and, through [`render_ranked_tags`], the dispatch-time worker brief map and
+//! `map_query`'s live fallback ([`super::live_map`]).
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -471,7 +472,7 @@ fn rank_tags(
 /// One-line signature label for a definition, matching the `analyze` tool's
 /// house style (`Parent.name(sig)->Ret:line` for fns, `Name:line(detail)` for
 /// classes).
-fn def_label(d: &Def) -> String {
+pub(crate) fn def_label(d: &Def) -> String {
     match d.kind {
         DefKind::Function => {
             let mut s = String::new();
@@ -631,10 +632,6 @@ impl RepoMap {
         mentioned: &[String],
     ) -> String {
         let tags = self.collect_tags(files);
-        let focus_set: HashSet<PathBuf> = focus_files.iter().cloned().collect();
-        let mentioned_set: HashSet<String> = mentioned.iter().cloned().collect();
-        let ranked = rank_tags(&tags, &focus_set, &mentioned_set);
-
         let budget = if focus_files.is_empty() && mentioned.is_empty() {
             self.config
                 .max_map_tokens
@@ -642,7 +639,14 @@ impl RepoMap {
         } else {
             self.config.max_map_tokens
         };
-        fill_budget(&ranked, budget, root, self.config.chars_per_token)
+        render_ranked_tags(
+            root,
+            &tags,
+            focus_files,
+            mentioned,
+            budget,
+            self.config.chars_per_token,
+        )
     }
 
     /// Extract tags for every file, honoring the mtime cache. Records the number
@@ -680,6 +684,34 @@ fn file_mtime(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
+/// Rank already-extracted `tags` (keyed by absolute path under `root`) toward
+/// `focus_files` (absolute paths) and `mentioned` identifiers, and render the
+/// largest prefix that fits `budget_tokens` (estimated at `chars_per_token`).
+/// The ranking + budget half of [`RepoMap::map_files`], split out so a caller
+/// that already holds parsed tags (the process-wide live map,
+/// [`super::live_map`]) renders exactly what `RepoMap` would, without parsing
+/// the tree a second time. Never exceeds the budget.
+pub fn render_ranked_tags(
+    root: &Path,
+    tags: &HashMap<PathBuf, FileTags>,
+    focus_files: &[PathBuf],
+    mentioned: &[String],
+    budget_tokens: usize,
+    chars_per_token: usize,
+) -> String {
+    let focus_set: HashSet<PathBuf> = focus_files.iter().cloned().collect();
+    let mentioned_set: HashSet<String> = mentioned.iter().cloned().collect();
+    let ranked = rank_tags(tags, &focus_set, &mentioned_set);
+    fill_budget(&ranked, budget_tokens, root, chars_per_token)
+}
+
+/// Deterministic token estimate shared with the live map's budget checks
+/// (`ceil(chars / chars_per_token)`, the same heuristic [`fill_budget`] uses).
+#[cfg(test)]
+pub(crate) fn estimated_tokens(s: &str, chars_per_token: usize) -> usize {
+    estimate_tokens(s, chars_per_token)
+}
+
 // ── Coding-harness context injection ────────────────────────────────────
 
 /// Build the coding harness's repo-map context block for the tree rooted at
@@ -704,7 +736,21 @@ pub fn coding_context_block(root: &Path, max_map_tokens: usize) -> Option<String
         no_focus_multiplier: 1,
         ..RepoMapConfig::default()
     };
-    let map = RepoMap::with_config(config).map(root, &[], &[]);
+    // Parse through the process-wide live map cache when it can be built, so
+    // the goal workers this session later dispatches over the same tree
+    // (`super::live_map`, the dispatch-time brief map) reuse this parse
+    // instead of repeating it. Same tags, same ranking, same render.
+    let map = match super::live_map::live_map(root) {
+        Ok(live) => render_ranked_tags(
+            &live.root,
+            &live.tags,
+            &[],
+            &[],
+            config.max_map_tokens,
+            config.chars_per_token,
+        ),
+        Err(_) => RepoMap::with_config(config).map(root, &[], &[]),
+    };
     if map.trim().is_empty() {
         return None;
     }

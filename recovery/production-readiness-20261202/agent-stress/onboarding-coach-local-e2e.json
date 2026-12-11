@@ -1,0 +1,39 @@
+{
+  "candidateDaemonSha256": "5581a906c946eb030377d0aacd0446dbe223d6bef60736173c7e566b84cdefc3",
+  "provider": "deterministic local OpenAI-compatible fixture; no real model invoked",
+  "profile": "fresh disposable profile; external network denied by Seatbelt; user/keychain credentials absent",
+  "ordinaryUiAction": "Learn Next Show me text sent through /sessions/{id}/reply with origin=composed",
+  "initialLearnNext": "brain",
+  "lessonToolCalls": 1,
+  "ordinarySessionFinished": true,
+  "lessonContentReadback": true,
+  "settingsFeatureUsageReadback": {
+    "brain": {
+      "taught": true
+    }
+  },
+  "onboardingStatusAfterLesson": {
+    "usedBrainTaught": true,
+    "brainStillLearnNext": false
+  },
+  "onboardingStatusAfterRestart": {
+    "usedBrainTaught": true,
+    "brainStillLearnNext": false
+  },
+  "nextOfferAfterRestart": {
+    "present": true,
+    "mentionsAcceptedBrain": false,
+    "offersProjects": false,
+    "target": "Projects workspace",
+    "note": "Once-daily offer may have been consumed by the first turn; Projects is informational, not required."
+  },
+  "activityKindsBeforeRestart": [],
+  "activityKindsAfterRestart": [],
+  "activityRouteReadAfterRestart": {
+    "httpStatus": 200,
+    "itemsReturned": 0,
+    "chatTurnCompletionRowsExpected": false
+  },
+  "modelRequests": 3,
+  "rawPromptsStored": false
+}

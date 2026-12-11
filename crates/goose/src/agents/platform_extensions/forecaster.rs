@@ -68,8 +68,12 @@ struct SeriesParams {
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 struct ForecastParams {
-    /// The series id, from forecaster_series.
-    series_id: String,
+    /// Project ID or slug from the owner. Required when using a series name.
+    project: Option<String>,
+    /// Exact display label or subject from the project listing. Prefer this for named targets.
+    series_name: Option<String>,
+    /// A listed series ID. If a name is also supplied, the ID must match it.
+    series_id: Option<String>,
     /// Steps ahead. Omit for one week at the series' own cadence.
     horizon: Option<u32>,
 }
@@ -138,7 +142,13 @@ pub fn describe_verdict(s: &store::SeriesSummary) -> String {
         },
         Verdict::NotBound => format!("{} — awaiting approval", s.status.as_str()),
     };
-    let mut line = format!("- {head}: {body}");
+    // The forecast tool takes this exact ID. Keep it beside the human-readable
+    // label so a normal Chat turn can chain series -> forecast without guessing.
+    let mut line = format!(
+        "- {head} [series_id: {}] [series_name: {}]: {body}",
+        s.series_id,
+        serde_json::Value::String(s.label.clone())
+    );
     if s.snapshot_only {
         line.push_str(" [snapshot-only source: no past to backfill, one point per sweep]");
     }
@@ -323,8 +333,26 @@ impl ForecasterClient {
                 .map_err(|e| e.to_string())?;
         let pool = self.pool().await?;
         let horizon = params.horizon.map(|h| h as usize);
-        match forecast::forecast_series(&pool, &params.series_id, horizon, chrono::Utc::now()).await
+        let project = match params.project.as_deref() {
+            Some(raw) => Some(self.resolve_project(&pool, raw.trim()).await?.id),
+            None => None,
+        };
+        let series_id = match store::resolve_forecast_target(
+            &pool,
+            project.as_deref(),
+            params.series_id.as_deref(),
+            params.series_name.as_deref(),
+        )
+        .await
         {
+            Ok(id) => id,
+            Err(reason) => {
+                return Ok(CallToolResult::success(vec![Content::text(format!(
+                    "No forecast: {reason}"
+                ))]))
+            }
+        };
+        match forecast::forecast_series(&pool, &series_id, horizon, chrono::Utc::now()).await {
             Ok(f) => {
                 // Persisted so the Market card and the brief read the same
                 // numbers this answer just gave.
@@ -340,7 +368,7 @@ impl ForecasterClient {
             // retrying rather than reporting.
             Err(refusal) => Ok(CallToolResult::success(vec![Content::text(format!(
                 "No forecast for {}: {refusal}. Do not describe a direction for this series.",
-                params.series_id
+                series_id
             ))])),
         }
     }
@@ -473,7 +501,8 @@ impl ForecasterClient {
         vec![
             Tool::new(
                 "forecaster_series".to_string(),
-                "List every bound market series for a project — competitor package downloads, \
+                "List every bound market series for a project — including the exact series ID \
+                 required by forecaster_forecast — competitor package downloads, \
                  category pageviews, Hacker News mentions — with its real point count, its \
                  span in days, and a verdict: forecastable, too short (and by exactly how \
                  much), collector stale, or awaiting approval. Call this BEFORE saying \
@@ -496,7 +525,8 @@ impl ForecasterClient {
             ),
             Tool::new(
                 "forecaster_forecast".to_string(),
-                "Forecast one bound series and report the point estimate, the 80% interval, and \
+                "For a named series, use its project and exact listed series_name. An ID, when supplied, must match. \
+                 Forecast one bound series and report the point estimate, the 80% interval, and \
                  the METHOD that produced them. The method label is mandatory and always \
                  accurate: a forecast served by the seasonal-naive baseline says so, and you \
                  must repeat that when you report it. Below the minimum history, or with a \
@@ -676,6 +706,11 @@ mod tests {
         ));
         assert!(line.contains("42 of 180"), "{line}");
         assert!(line.contains("too short"), "{line}");
+        assert!(line.contains("[series_id: s1]"), "{line}");
+        assert!(
+            line.contains(r#"[series_name: "langchain — npm downloads"]"#),
+            "{line}"
+        );
     }
 
     #[test]

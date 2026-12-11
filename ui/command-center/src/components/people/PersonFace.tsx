@@ -64,7 +64,11 @@ export function PersonFace({
     fontWeight: 600,
     color: colors.text,
     flexShrink: 0,
-    opacity: visuals.opacity,
+    // Never the whole disc: dimming a quiet face's element took its ring and
+    // its initials to 0.42 of ink, ~1.5:1 on the dark field. A quiet person is
+    // dimmed through the PHOTO only; ring and initials stay at full on-glass
+    // ink (textMuted/text), which holds the contrast tokens.
+    opacity: 1,
     boxShadow: visuals.boxShadow,
     transform: visuals.transform,
     transition: visuals.transition,
@@ -75,7 +79,7 @@ export function PersonFace({
       alt=""
       referrerPolicy="no-referrer"
       onError={() => setBroken(true)}
-      style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+      style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block', opacity: visuals.opacity }}
     />
   ) : (
     personInitials(name)
@@ -96,10 +100,12 @@ export function PersonFace({
       </Tooltip>
     );
   }
+  // R3: with no action the avatar is not a tab stop — it was one per avatar,
+  // a stop that only showed a tooltip. Its name is the image's label.
   return (
     <Tooltip content={name}>
-      <span tabIndex={0} style={{ outline: 'none' }}>
-        <div aria-label={name} style={style}>
+      <span>
+        <div role="img" aria-label={name} style={style}>
           {inner}
         </div>
       </span>

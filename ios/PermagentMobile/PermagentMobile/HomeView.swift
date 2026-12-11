@@ -21,23 +21,15 @@ struct ActivityRow: Decodable, Identifiable {
     let title: String
 }
 
-/// Springy press affordance shared by every tappable card — the card gives
-/// slightly under the finger, so "this is a door" needs no chevron lecture.
-struct PressableCard: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? 0.97 : 1)
-            .opacity(configuration.isPressed ? 0.92 : 1)
-            .animation(.spring(response: 0.28, dampingFraction: 0.7), value: configuration.isPressed)
-    }
-}
-
 struct HomeView: View {
     @ObservedObject private var identity = AgentIdentity.shared
     @EnvironmentObject var session: HubSession
     @Binding var tab: AppTab
     @State private var snap = HubSnapshot()
     @State private var taps = 0
+    /// The host the health check just tried (host only; never the token).
+    @State private var triedHost: String?
+    @State private var showingRepair = false
 
     var body: some View {
         NavigationStack {
@@ -47,29 +39,50 @@ struct HomeView: View {
                     RaisedCard {
                         HStack(spacing: 10) {
                             Circle()
-                                .fill(snap.healthy == false ? Brand.danger : ChatSurface.spark)
+                                .fill(snap.healthy == nil ? Brand.textMuted : (snap.healthy == false ? Brand.danger : Brand.cyanInk))
                                 .frame(width: 9, height: 9)
                                 .shadow(color: Brand.cyanGlow, radius: snap.healthy == false ? 0 : 6)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(snap.healthy == false ? "Hub unreachable" : "Hub online")
+                                Text(DesignPolicy.hubStatus(snap.healthy))
                                     .font(.brandHeadline)
                                     .foregroundStyle(ChatSurface.text)
-                                Text(snap.healthy == false
-                                     ? "Check that your Mac is awake and on the tailnet."
-                                     : "Your Mac is holding the fort — Brain, models, and memory all live.")
+                                Text(hubHint)
                                     .font(.brandCaption)
                                     .foregroundStyle(ChatSurface.muted)
                             }
                             Spacer()
                         }
+                        if snap.healthy == false {
+                            Button {
+                                showingRepair = true
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "qrcode.viewfinder").font(.caption.weight(.semibold))
+                                    Text("Pair again").font(.subheadline.weight(.semibold))
+                                }
+                                .foregroundStyle(Brand.cyanInk)
+                                .padding(.horizontal, 14)
+                                .frame(minHeight: DesignPolicy.controlSize)
+                                .background(ChatSurface.control, in: Capsule())
+                            }
+                            .buttonStyle(.pressable)
+                            .transition(.enterScaleFade)
+                        }
+                    }
+                    .motion(Motion.enter, value: snap.healthy)
+                    .sheet(isPresented: $showingRepair) {
+                        PairingView(repairing: true,
+                                    onCancel: { showingRepair = false },
+                                    onPaired: { showingRepair = false })
+                            .environmentObject(session)
                     }
 
                     // The two numbers that matter — each one a door.
                     HStack(spacing: 14) {
                         statTile("Decisions", value: snap.decisionsPending, accent: Brand.violet,
                                  hint: "waiting for you", destination: .decisions)
-                        statTile("In flight", value: snap.goalsActive, accent: ChatSurface.spark,
-                                 hint: "goals running", destination: .goals)
+                        statTile("In flight", value: snap.goalsActive, accent: Brand.cyanInk,
+                                 hint: "ready or in progress", destination: .goals)
                     }
 
                     // To-dos — the desktop dashboard's due list, in your pocket.
@@ -89,6 +102,7 @@ struct HomeView: View {
                                             .monospacedDigit()
                                             .foregroundStyle(ChatSurface.spark)
                                             .contentTransition(.numericText())
+                                            .transition(.enterScaleFade)
                                     }
                                     Image(systemName: "chevron.right")
                                         .font(.caption2)
@@ -98,6 +112,7 @@ struct HomeView: View {
                                     Text("Nothing due. Dated cards from any project land here.")
                                         .font(.brandCaption)
                                         .foregroundStyle(ChatSurface.muted)
+                                        .transition(.enterScaleFade)
                                 } else {
                                     ForEach(snap.todos.prefix(3)) { todo in
                                         HStack(spacing: 8) {
@@ -113,12 +128,17 @@ struct HomeView: View {
                                                 .font(.inter(11, weight: .semibold))
                                                 .foregroundStyle(dueBucket(todo.dueDate).accent)
                                         }
+                                        .transition(.enterScaleFade)
                                     }
                                 }
                             }
+                            .clipped()
                         }
                     }
-                    .buttonStyle(PressableCard())
+                    .buttonStyle(.pressable)
+
+                    // Captures — what was shared to Permagent from other apps.
+                    CapturesCard()
 
                     // Recent activity (the hub's durable journal). Rows land
                     // where the event lives.
@@ -131,12 +151,15 @@ struct HomeView: View {
                                 Text("All quiet. \(identity.nameCapitalized) will note goal moves, decisions, and Librarian passes here.")
                                     .font(.brandCaption)
                                     .foregroundStyle(ChatSurface.muted)
+                                    .transition(.enterScaleFade)
                             } else {
                                 ForEach(snap.activity.prefix(8)) { row in
                                     activityRow(row)
+                                        .transition(.enterScaleFade)
                                 }
                             }
                         }
+                        .clipped()
                     }
 
                     // The companion superpower, said plainly — and a door to it.
@@ -156,15 +179,15 @@ struct HomeView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
-                    .buttonStyle(PressableCard())
+                    .buttonStyle(.pressable)
                 }
                 .padding()
             }
-            .background(ChatSurface.bg.ignoresSafeArea())
+            .background { AppBackdrop() }
             .toolbar(.hidden, for: .navigationBar)
             .safeAreaInset(edge: .top, spacing: 0) { pageHeader }
             .refreshable { await load() }
-            .task { await load() }
+            .task(id: session.pairingEpoch) { await load() }
             // Tactile: navigation taps land with a light tap.
             .sensoryFeedback(.impact(weight: .light), trigger: taps)
         }
@@ -178,9 +201,9 @@ struct HomeView: View {
                 .foregroundStyle(ChatSurface.text)
             Spacer()
         }
-        .padding(.horizontal, 18)
-        .padding(.top, 6)
-        .padding(.bottom, 8)
+        .padding(.horizontal, DesignPolicy.pageHeaderHorizontalPadding)
+        .padding(.top, DesignPolicy.pageHeaderTopPadding)
+        .padding(.bottom, DesignPolicy.pageHeaderBottomPadding)
         .background(ChatSurface.bg)
     }
 
@@ -213,7 +236,7 @@ struct HomeView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .buttonStyle(PressableCard())
+        .buttonStyle(.pressable)
         .accessibilityLabel("\(label): \(value.map(String.init) ?? "unknown"), \(hint). Opens \(label).")
     }
 
@@ -258,7 +281,7 @@ struct HomeView: View {
                 taps += 1
                 tab = dest
             } label: { content }
-            .buttonStyle(.plain)
+            .buttonStyle(.pressable)
         } else {
             content
         }
@@ -277,7 +300,30 @@ struct HomeView: View {
         }
     }
 
+    private var hubHint: String {
+        switch snap.healthy {
+        case nil: "Checking the connection to your Mac…"
+        case false?:
+            if let triedHost {
+                "Tried \(triedHost). Check that your Mac is awake and on the tailnet, or pair again if its address changed."
+            } else {
+                "Check that your Mac is awake and on the tailnet."
+            }
+        case true?: "Connected to your Mac. Your workspace is within reach."
+        }
+    }
+
     private func load() async {
+        #if DEBUG
+        if let sample = DesignPreview.hubLinkSample {
+            triedHost = sample.host
+            snap.healthy = sample.connected
+            return
+        }
+        #endif
+        if let config = await APIClient.shared.currentConfig() {
+            triedHost = HubAddress.displayHost(for: config.baseURL)
+        }
         // The inbox returns { items, summary:{ total_pending } } — the count
         // lives under summary (was read at top level, so it always showed "–").
         struct Summary: Decodable { let total_pending: Int? }
@@ -296,19 +342,22 @@ struct HomeView: View {
         // being asked. Never reintroduce a decode here: a health check that
         // fails on payload shape cannot distinguish "hub is down" from "hub
         // answered in a format I didn't expect", and those need opposite fixes.
-        snap.healthy = ((try? await APIClient.shared.send("/status", method: "GET")) != nil)
-        if let d = try? await APIClient.shared.get("/api/decisions", as: Decisions.self) {
-            withAnimation(Motion.spring) { snap.decisionsPending = d.summary?.total_pending }
-        }
-        if let g = try? await APIClient.shared.get("/api/goals/active", as: Goals.self) {
-            withAnimation(Motion.spring) { snap.goalsActive = g.goals.count }
-        }
-        // The durable journal (#619); tolerant of the route not being live yet.
-        if let a = try? await APIClient.shared.get("/api/activity", as: Activity.self) {
-            snap.activity = a.items ?? []
-        }
-        if let due = try? await APIClient.shared.get("/api/cards/due", as: [DueCard].self) {
-            withAnimation(Motion.spring) { snap.todos = due }
+        async let health: Void? = try? APIClient.shared.send("/status", method: "GET")
+        async let decisions = try? APIClient.shared.get("/api/decisions", as: Decisions.self)
+        async let goals = try? APIClient.shared.get("/api/goals/active", as: Goals.self)
+        async let activity = try? APIClient.shared.get("/api/activity", as: Activity.self)
+        async let todos = try? APIClient.shared.get("/api/cards/due", as: [DueCard].self)
+
+        let healthy = await health != nil
+        guard !Task.isCancelled else { return }
+        Motion.animate(Motion.enter) { snap.healthy = healthy }
+        let (d, g, a, due) = await (decisions, goals, activity, todos)
+        guard !Task.isCancelled else { return }
+        Motion.animate(Motion.expand) {
+            if let d { snap.decisionsPending = d.summary?.total_pending }
+            if let g { snap.goalsActive = g.goals.count }
+            if let a { snap.activity = a.items ?? [] }
+            if let due { snap.todos = due }
         }
     }
 }

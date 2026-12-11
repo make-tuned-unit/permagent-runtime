@@ -259,6 +259,7 @@ async fn provider_park_files_decision_and_inbox_answer_unparks_provider() {
                     principal_type: PrincipalType::Tool,
                     permission: Permission::AllowOnce,
                 },
+                permagent::permission::permission_confirmation::ConfirmationProvenance::Bearer,
             )
             .await;
         assert!(
@@ -283,6 +284,7 @@ async fn provider_park_files_decision_and_inbox_answer_unparks_provider() {
                     principal_type: PrincipalType::Tool,
                     permission: Permission::AllowOnce,
                 },
+                permagent::permission::permission_confirmation::ConfirmationProvenance::Bearer,
             )
             .await;
         assert!(
@@ -363,4 +365,12 @@ async fn headless_provider_park_auto_denies_completes_and_files_nothing() {
             .is_none(),
         "headless agents must never file a tool_approval decision"
     );
+}
+
+/// Test binaries and examples never act on real machine state (launchd,
+/// LaunchAgent plists, the user's trading bot): see
+/// `permagent::config::base::real_side_effects_forbidden`.
+#[ctor::ctor(unsafe)]
+fn forbid_real_side_effects_in_this_binary() {
+    permagent::config::base::forbid_real_side_effects();
 }

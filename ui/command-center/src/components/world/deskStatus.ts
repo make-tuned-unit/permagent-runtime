@@ -38,7 +38,7 @@ export function polybotStatus(reading: FinanceDeskReading): DeskStatus {
   if (board === null) {
     return error === null
       ? CHECKING
-      : { label: 'NO ANSWER', live: false, pulse: false, unreachable: true };
+      : { label: 'No Answer', live: false, pulse: false, unreachable: true };
   }
   // A setting, not a status — the Guard's HUD draws its own OFF the same way.
   if (board.polybotEnabled === false) {
@@ -47,12 +47,12 @@ export function polybotStatus(reading: FinanceDeskReading): DeskStatus {
   const p = board.polybot;
   if (!p) return CHECKING;
   const live = asOf !== null;
-  if (!p.found) return { label: 'NOT INSTALLED', live: false, pulse: false, unreachable: false };
-  if (p.paused) return { label: 'PAUSED', live, pulse: false, unreachable: false };
-  if (p.running !== true) return { label: 'STOPPED', live, pulse: false, unreachable: false };
+  if (!p.found) return { label: 'Not Installed', live: false, pulse: false, unreachable: false };
+  if (p.paused) return { label: 'Paused', live, pulse: false, unreachable: false };
+  if (p.running !== true) return { label: 'Stopped', live, pulse: false, unreachable: false };
   // Up. NOT pulsing: the board says the process exists, which is not the same
   // as saying it is doing something this second — no emitter reports that yet.
-  return { label: 'RUNNING', live, pulse: false, unreachable: false };
+  return { label: 'Running', live, pulse: false, unreachable: false };
 }
 
 export function pickerStatus(reading: FinanceDeskReading): DeskStatus {
@@ -60,7 +60,7 @@ export function pickerStatus(reading: FinanceDeskReading): DeskStatus {
   if (board === null) {
     return error === null
       ? CHECKING
-      : { label: 'NO ANSWER', live: false, pulse: false, unreachable: true };
+      : { label: 'No Answer', live: false, pulse: false, unreachable: true };
   }
   if (board.pickerEnabled === false) {
     return { label: 'OFF', live: false, pulse: false, unreachable: false };
@@ -69,12 +69,12 @@ export function pickerStatus(reading: FinanceDeskReading): DeskStatus {
   if (!p) return CHECKING;
   const live = asOf !== null;
   if (!p.reachable) {
-    return { label: 'SCANNER DOWN', live, pulse: false, unreachable: true };
+    return { label: 'Scanner Down', live, pulse: false, unreachable: true };
   }
   // The one genuine in-flight claim these desks can make: the scanner itself
   // reports `scan_in_progress`, read fresh from the board.
-  if (p.scanInProgress) return { label: 'SCANNING', live, pulse: true, unreachable: false };
-  return { label: 'READY', live, pulse: false, unreachable: false };
+  if (p.scanInProgress) return { label: 'Scanning', live, pulse: true, unreachable: false };
+  return { label: 'Ready', live, pulse: false, unreachable: false };
 }
 
 /**

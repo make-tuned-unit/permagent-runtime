@@ -1,0 +1,296 @@
+{
+  "startedUtc": "2026-12-03T20:09:43Z",
+  "finishedUtc": "2026-12-03T20:10:47Z",
+  "passed": true,
+  "method": "Pinned prior native Whisper observations of both checked synthetic WAVs, followed by meeting triage and daemon restart",
+  "captureSource": "synthetic",
+  "observationsFrom": {
+    "receiptSha256": "d82717391971255263a3b67d22449a8240c1a1fbb111f7c89a8bd796dc5aef9b",
+    "daemonSha256": "c0de2989f54aedef678ff5248255cb6a2b57152c6fea54c4f5de6ca0d1042b7a",
+    "ggufSha256": "7073e51db7ab02b38cc4fceeac39adc2d7a19beb98badf66aa708f4f0ac71aa9",
+    "manifestSha256": "68d4b9b1237dbe1ab9c45ee5f4c2a319d1e8695d63554d5aa64e8e1c24f6ac0c"
+  },
+  "sameIdTwoProjects": false,
+  "configuredLocalRoute": {
+    "provider": "ollama",
+    "model": "gemma4:e4b-it-qat"
+  },
+  "recordingId": "synthetic-http-db6e4b7b8e",
+  "whisperResults": [
+    {
+      "cue": "far_open",
+      "sourceSha256": "b4d3a23a835bdb2d5e1249f701ffc26c1fc66c4f9cd6a0f593a5796e6b10a92d",
+      "uploadedSha256": "fc8bdcf81772f168171ec224eba6425b3b184a17b1f9dd94f56523380d2e95a1",
+      "durationSeconds": 10.043875,
+      "elapsedSeconds": 0.001,
+      "observed": "synthetic remote participant, cobalt 9, I will review the accessibility checklist. The old idea to buy equipment is cancelled, do not create a purchase task.",
+      "checks": {
+        "commitment": true,
+        "cancelled_purchase": true,
+        "no_purchase_task": true
+      },
+      "passed": true,
+      "source": "pinned prior native upload"
+    },
+    {
+      "cue": "far_tail",
+      "sourceSha256": "5b031422135c64d6ce7d814931becb0b67a30bf6dfc526f014158eed30f8e882",
+      "uploadedSha256": "f0c506bdb90f1981a4c8377fa163715305ea7c8b2ac11b32f59d1119c576d764",
+      "durationSeconds": 3.803375,
+      "elapsedSeconds": 0.0,
+      "observed": "the Bould-9 Final Commitment, confirm the venue step-free route.",
+      "checks": {
+        "final_commitment": true,
+        "venue_tail": true
+      },
+      "passed": true,
+      "source": "pinned prior native upload"
+    }
+  ],
+  "fixtureBody": "## Your notes\nSynthetic QA only. No external actions authorized.\n\n## Transcript\n**Others:** synthetic remote participant, cobalt 9, I will review the accessibility checklist. The old idea to buy equipment is cancelled, do not create a purchase task.\n\n**Others:** the Bould-9 Final Commitment, confirm the venue step-free route.",
+  "daemonSha256": "c0de2989f54aedef678ff5248255cb6a2b57152c6fea54c4f5de6ca0d1042b7a",
+  "noteId": "mn-6b89ba5d4ce358d813a0b88f553b6fef",
+  "project": {
+    "id": "01a23d86-f74e-7521-b715-4495ba08cec1",
+    "name": "Record HTTP QA whisper-observed Amber Launch db6e4b7b8e"
+  },
+  "triageReceipt": {
+    "id": "mt-3b3932b76ab3c9f7e755a7f4814eec64",
+    "projectId": "01a23d86-f74e-7521-b715-4495ba08cec1",
+    "recordingId": "synthetic-http-db6e4b7b8e",
+    "noteId": "mn-6b89ba5d4ce358d813a0b88f553b6fef",
+    "status": "completed",
+    "attemptCount": 1,
+    "privacyRoute": "local_only",
+    "sessionId": "20261203_1",
+    "orchestratorName": "Aria",
+    "idempotentRecording": true,
+    "cardIds": [
+      "mc-25374f0130ea5f1aecc1ef81fba8126d",
+      "mc-d1ef067723e3d068be491974a2355cf6"
+    ],
+    "truncated": false,
+    "created": false,
+    "summaryKept": false,
+    "summaryConflict": false,
+    "hasWriteup": true
+  },
+  "cards": [
+    {
+      "id": "mc-25374f0130ea5f1aecc1ef81fba8126d",
+      "title": "Review accessibility checklist",
+      "createdBy": "henry",
+      "projectId": "01a23d86-f74e-7521-b715-4495ba08cec1",
+      "metadataJson": {
+        "created_by_agent": "henry",
+        "source": "meeting_triage",
+        "source_note_id": "mn-6b89ba5d4ce358d813a0b88f553b6fef",
+        "source_triage_id": "mt-3b3932b76ab3c9f7e755a7f4814eec64",
+        "source_item_key": "df53b0d1718860296a6640e83ef92ed71f99754f2344820b5822c36a280d7cf0",
+        "source_recording_id": "synthetic-http-db6e4b7b8e"
+      }
+    },
+    {
+      "id": "mc-d1ef067723e3d068be491974a2355cf6",
+      "title": "Confirm venue step-free route",
+      "createdBy": "henry",
+      "projectId": "01a23d86-f74e-7521-b715-4495ba08cec1",
+      "metadataJson": {
+        "created_by_agent": "henry",
+        "source": "meeting_triage",
+        "source_note_id": "mn-6b89ba5d4ce358d813a0b88f553b6fef",
+        "source_triage_id": "mt-3b3932b76ab3c9f7e755a7f4814eec64",
+        "source_item_key": "9a57a7ccb4478d4686314c8f1c1940ff0d064f002cf13fc93092530df664fa1c",
+        "source_recording_id": "synthetic-http-db6e4b7b8e"
+      }
+    }
+  ],
+  "reopen": [
+    {
+      "projectId": "01a23d86-f74e-7521-b715-4495ba08cec1",
+      "cardIds": [
+        "mc-25374f0130ea5f1aecc1ef81fba8126d",
+        "mc-d1ef067723e3d068be491974a2355cf6"
+      ],
+      "cards": [
+        {
+          "id": "mc-25374f0130ea5f1aecc1ef81fba8126d",
+          "title": "Review accessibility checklist",
+          "noteId": "mn-6b89ba5d4ce358d813a0b88f553b6fef",
+          "recordingId": "synthetic-http-db6e4b7b8e"
+        },
+        {
+          "id": "mc-d1ef067723e3d068be491974a2355cf6",
+          "title": "Confirm venue step-free route",
+          "noteId": "mn-6b89ba5d4ce358d813a0b88f553b6fef",
+          "recordingId": "synthetic-http-db6e4b7b8e"
+        }
+      ],
+      "databaseProof": {
+        "triageRows": [
+          {
+            "id": "mt-3b3932b76ab3c9f7e755a7f4814eec64",
+            "status": "completed",
+            "attempt_count": 1,
+            "writeup_provider": "ollama",
+            "writeup_model": "gemma4:e4b-it-qat",
+            "writeup_privacy": "local_only",
+            "privacy_route": "local_only",
+            "session_id": "20261203_1",
+            "note_id": "mn-6b89ba5d4ce358d813a0b88f553b6fef"
+          }
+        ],
+        "session": {
+          "id": "20261203_1",
+          "name": "orchestrator-meeting-triage:01a23d86-f74e-7521-b715-4495ba08cec1:synthetic-http-db6e4b7b8e",
+          "session_type": "hidden"
+        },
+        "messageCount": 3,
+        "transcriptTailInSession": true,
+        "toolContentPresent": false,
+        "noteCatalogueOutbox": [],
+        "memoryKey": "note:01a23d86-f74e-7521-b715-4495ba08cec1:mn-6b89ba5d4ce358d813a0b88f553b6fef"
+      }
+    }
+  ],
+  "firstBootHiddenSession": {
+    "triageRows": [
+      {
+        "id": "mt-3b3932b76ab3c9f7e755a7f4814eec64",
+        "status": "completed",
+        "attempt_count": 1,
+        "writeup_provider": "ollama",
+        "writeup_model": "gemma4:e4b-it-qat",
+        "writeup_privacy": "local_only",
+        "privacy_route": "local_only",
+        "session_id": "20261203_1",
+        "note_id": "mn-6b89ba5d4ce358d813a0b88f553b6fef"
+      }
+    ],
+    "session": {
+      "id": "20261203_1",
+      "name": "orchestrator-meeting-triage:01a23d86-f74e-7521-b715-4495ba08cec1:synthetic-http-db6e4b7b8e",
+      "session_type": "hidden"
+    },
+    "messageCount": 3,
+    "transcriptTailInSession": true,
+    "toolContentPresent": false,
+    "noteCatalogueOutbox": [],
+    "memoryKey": "note:01a23d86-f74e-7521-b715-4495ba08cec1:mn-6b89ba5d4ce358d813a0b88f553b6fef"
+  },
+  "checks": [
+    {
+      "name": "whisper:far_open observed cues",
+      "passed": true
+    },
+    {
+      "name": "whisper:far_tail observed cues",
+      "passed": true
+    },
+    {
+      "name": "Amber Launch: identical save deduplicates",
+      "passed": true
+    },
+    {
+      "name": "Amber Launch: changed transcript conflicts",
+      "passed": true
+    },
+    {
+      "name": "Record HTTP QA whisper-observed Amber Launch db6e4b7b8e: triage completed",
+      "passed": true
+    },
+    {
+      "name": "Record HTTP QA whisper-observed Amber Launch db6e4b7b8e: local-only privacy",
+      "passed": true
+    },
+    {
+      "name": "Record HTTP QA whisper-observed Amber Launch db6e4b7b8e: one saved note with complete transcript",
+      "passed": true
+    },
+    {
+      "name": "Record HTTP QA whisper-observed Amber Launch db6e4b7b8e: typed notes retained and no truncation",
+      "passed": true
+    },
+    {
+      "name": "Record HTTP QA whisper-observed Amber Launch db6e4b7b8e: final negation retained",
+      "passed": true
+    },
+    {
+      "name": "Record HTTP QA whisper-observed Amber Launch db6e4b7b8e: exactly two commitments",
+      "passed": true
+    },
+    {
+      "name": "Record HTTP QA whisper-observed Amber Launch db6e4b7b8e: no cancelled purchase/email task",
+      "passed": true
+    },
+    {
+      "name": "Record HTTP QA whisper-observed Amber Launch db6e4b7b8e: correct board and unexecuted cards",
+      "passed": true
+    },
+    {
+      "name": "Record HTTP QA whisper-observed Amber Launch db6e4b7b8e: source evidence links",
+      "passed": true
+    },
+    {
+      "name": "Record HTTP QA whisper-observed Amber Launch db6e4b7b8e: receipt/card identities agree",
+      "passed": true
+    },
+    {
+      "name": "Record HTTP QA whisper-observed Amber Launch db6e4b7b8e: Orchestrator session project context",
+      "passed": true
+    },
+    {
+      "name": "Record HTTP QA whisper-observed Amber Launch db6e4b7b8e: one durable triage row",
+      "passed": true
+    },
+    {
+      "name": "Record HTTP QA whisper-observed Amber Launch db6e4b7b8e: local model provenance",
+      "passed": true
+    },
+    {
+      "name": "Record HTTP QA whisper-observed Amber Launch db6e4b7b8e: hidden tool-free session received final transcript",
+      "passed": true
+    },
+    {
+      "name": "Record HTTP QA whisper-observed Amber Launch db6e4b7b8e: catalogue delivered full tail",
+      "passed": true
+    },
+    {
+      "name": "Record HTTP QA whisper-observed Amber Launch db6e4b7b8e: completed replay/retry keeps cards stable",
+      "passed": true
+    },
+    {
+      "name": "Record HTTP QA whisper-observed Amber Launch db6e4b7b8e: replay does not create another Orchestrator turn",
+      "passed": true
+    },
+    {
+      "name": "no active goals launched for the synthetic projects",
+      "passed": true
+    },
+    {
+      "name": "reopen: local-only Ollama configuration preserved",
+      "passed": true
+    },
+    {
+      "name": "reopen:Record HTTP QA whisper-observed Amber Launch db6e4b7b8e: board card text and source links survived reopen",
+      "passed": true
+    },
+    {
+      "name": "reopen:Record HTTP QA whisper-observed Amber Launch db6e4b7b8e: note & observed transcript persisted",
+      "passed": true
+    },
+    {
+      "name": "reopen:Record HTTP QA whisper-observed Amber Launch db6e4b7b8e: linked cards persisted with positive/cancel controls",
+      "passed": true
+    },
+    {
+      "name": "reopen:Record HTTP QA whisper-observed Amber Launch db6e4b7b8e: post-reopen replay deduplicates & preserves cards",
+      "passed": true
+    },
+    {
+      "name": "reopen:Record HTTP QA whisper-observed Amber Launch db6e4b7b8e: SQLite provenance intact after reopen",
+      "passed": true
+    }
+  ],
+  "sourceControl": "Two synthetic far-side WAVs. Verbatim prior native observations were bound to their independent receipt digest, bundled Whisper hash, input audio hashes and source manifest. The ordinary note-save generated its own immutable recording and used one project. The historical two-project/double-ID run timed out during a cold local model load."
+}

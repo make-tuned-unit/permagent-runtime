@@ -3,6 +3,9 @@ import type { CSSProperties } from 'react';
 import { font, radius, space, textSize, type } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
+import { slabAttrs } from '../common/Slab';
+import { TextArea, TextField } from '../common/Field';
+import { ToggleLabelContext } from '../common/Toggle';
 
 /**
  * The Settings visual language, in one file.
@@ -31,8 +34,30 @@ import { Button } from '../common/Button';
  */
 
 /**
- * The two things inline styles cannot say: a separator on every row but the
- * first, and a hover fill on a row that is actually a target.
+ * The label column of a `Row`, and the group width below which a row stops
+ * being two columns and stacks its label above its control.
+ *
+ * The threshold is a CONTAINER width, not a viewport width. How wide the
+ * settings column is depends on whether the chat panel is docked beside it,
+ * not on the window: at 1162px with chat docked the column is under 400px, and
+ * a 196px label plus a 24px gap plus the row padding left the control ~50px —
+ * inputs vanished off the card's edge and selects ran past it. 520 is the
+ * label column, the gap and the padding plus room for a 240px select.
+ */
+const ROW_LABEL_WIDTH = 196;
+const ROW_STACK_BELOW = 520;
+
+/**
+ * The things inline styles cannot say: a separator on every row but the
+ * first, a hover fill on a row that is actually a target, and a row layout
+ * that answers to the width of the group it sits in (`@container`, with the
+ * group as the container — an inline `display: flex` could not be overridden
+ * by the query, so the row's layout lives here rather than on the element).
+ *
+ * `.pa-set-egress` is the Privacy pane's egress-audit table on the same rule:
+ * four fixed columns needed ~460px and, in a narrow column, scrolled sideways
+ * inside the card so its RESULT pills read as clipped. Narrow, it drops the
+ * Kind column (`.pa-set-wide-only`; the kind moves into the row's tooltip).
  *
  * Injected once, from the module, rather than added to `index.css` — this is
  * the Settings surface's own vocabulary and it should travel with the file that
@@ -40,7 +65,20 @@ import { Button } from '../common/Button';
  * carry the live theme without the stylesheet knowing anything about themes.
  */
 const SETTINGS_CSS = `
+.pa-set-group { container-type: inline-size; }
+.pa-set-body { padding: 32px 40px 60px; }
+@container (max-width: 560px) { .pa-set-body { padding: ${space.huge}px ${space.xxxl}px 40px; } }
 .pa-set-group > * + * { border-top: 1px solid var(--pa-set-sep); }
+.pa-set-row { display: flex; align-items: flex-start; gap: ${space.huge}px; }
+.pa-set-row-label { width: ${ROW_LABEL_WIDTH}px; flex-shrink: 0; padding-top: ${space.xs}px; }
+.pa-set-row-control { flex: 1; min-width: 0; }
+.pa-set-egress { display: grid; grid-template-columns: 150px minmax(0, 1fr) 90px 80px; gap: ${space.xl}px; align-items: center; }
+@container (max-width: ${ROW_STACK_BELOW}px) {
+  .pa-set-row { flex-direction: column; align-items: stretch; gap: ${space.md}px; }
+  .pa-set-row-label { width: auto; padding-top: 0; }
+  .pa-set-egress { grid-template-columns: 64px minmax(0, 1fr) 80px; gap: ${space.md}px; }
+  .pa-set-wide-only { display: none; }
+}
 .pa-set-row-tap { cursor: pointer; transition: background var(--pa-set-dur) var(--pa-set-ease); }
 .pa-set-row-tap:hover { background: var(--pa-set-hover); }
 .pa-set-row-tap:active { background: var(--pa-set-active); }
@@ -62,14 +100,15 @@ ensureSettingsStyles();
  * Watcher and Librarian panes moved out to Agents and needed the same
  * controls — one definition, so a relocated setting cannot look relocated.
  */
-export function selectStyle(colors: ReturnType<typeof useTheme>['colors']): CSSProperties {
-  return {
-    height: 30, padding: `0 ${space.lg}px`, borderRadius: radius.sm,
-    background: colors.inputBg, border: `1px solid ${colors.border}`,
-    color: colors.text, fontFamily: font.body, fontSize: textSize.small,
-    minWidth: 240, cursor: 'pointer',
-  };
-}
+/**
+ * Layout for a Settings `<Select>` (its `wrapperStyle`). C5: the look — 30px
+ * box, 1px border, 6px corner, fill, type — is the Field primitive's now
+ * (24px field, rim, hover rim, the global focus ring); this was
+ * `selectStyle(colors)`, which carried all of it on a raw select element.
+ * `min(…, 100%)`: a select never asks for more room than its row has. A bare
+ * 240 pushed "Open on launch" past the card edge in a narrow column.
+ */
+export const SELECT_LAYOUT: CSSProperties = { minWidth: 'min(240px, 100%)', maxWidth: '100%' };
 
 /** Whether an Ollama model is loaded, on disk, or absent. Shared by the Models
  *  pane's model table and the Librarian's schedule, wherever it lives. */
@@ -138,6 +177,7 @@ export function Section({ title, sub, children }: { title: string; sub?: string;
       )}
       <div
         className="pa-set-group"
+        {...slabAttrs}
         style={{
           '--pa-set-sep': colors.border,
           borderRadius: radius.lg,
@@ -160,31 +200,37 @@ export function Section({ title, sub, children }: { title: string; sub?: string;
  * what is clickable, and Mac users read a hover highlight as "this is a
  * button". Rows that merely HOLD a control leave the feedback to the control.
  */
-export function Row({ label, hint, children, onClick }: {
+export function Row({ label, hint, children, onClick, dim }: {
   label: string; hint?: string; children?: React.ReactNode; onClick?: () => void;
+  /** Fades the row for something never seen / not yet real — R3: honest, not
+   *  hidden. A never-paired device or an inert integration is still LISTED,
+   *  just visually secondary to the rows that are actually happening. */
+  dim?: boolean;
 }) {
   const { colors } = useTheme();
   return (
     <div
-      className={onClick ? 'pa-set-row-tap' : undefined}
+      className={onClick ? 'pa-set-row pa-set-row-tap' : 'pa-set-row'}
       onClick={onClick}
       role={onClick ? 'button' : undefined}
       tabIndex={onClick ? 0 : undefined}
       onKeyDown={onClick ? e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onClick(); } } : undefined}
       style={{
-        display: 'flex', alignItems: 'flex-start', gap: space.huge,
         padding: `${space.xl}px ${space.xxl}px`,
+        opacity: dim ? 0.6 : 1,
         '--pa-set-hover': colors.fillHover,
         '--pa-set-active': colors.fillActive,
         '--pa-set-dur': '160ms',
         '--pa-set-ease': 'var(--pa-ease-smooth, cubic-bezier(0.22, 1, 0.36, 1))',
       } as CSSProperties}
     >
-      <div style={{ width: 196, flexShrink: 0, paddingTop: space.xs }}>
+      <div className="pa-set-row-label">
         <div style={{ fontSize: textSize.small, fontWeight: 500, color: colors.text }}>{label}</div>
         {hint && <div style={{ fontSize: textSize.micro, color: colors.textMuted, marginTop: space.xs, lineHeight: 1.45 }}>{hint}</div>}
       </div>
-      <div style={{ flex: 1, minWidth: 0 }}>{children}</div>
+      <div className="pa-set-row-control">
+        <ToggleLabelContext.Provider value={label}>{children}</ToggleLabelContext.Provider>
+      </div>
     </div>
   );
 }
@@ -195,25 +241,23 @@ export function Block({ children }: { children: React.ReactNode }) {
   return <div style={{ padding: `${space.xl}px ${space.xxl}px` }}>{children}</div>;
 }
 
+/**
+ * The Settings text field, on the Field primitive (C5): the 24px field (a
+ * textarea grows from 80px and resizes vertically), rim, hover rim,
+ * disabled, and the global focus ring — it suppressed its ring inline and
+ * drew a 1px border on a hand-set box. `mono` keeps the monospaced face for
+ * keys and references; size and colour are the field's.
+ */
 export function TextInput({ value, onChange, placeholder, mono, multi, disabled = false }: {
   value: string; onChange?: (v: string) => void; placeholder?: string; mono?: boolean; multi?: boolean; disabled?: boolean;
 }) {
-  const { colors } = useTheme();
-  const Tag = multi ? 'textarea' : 'input';
-  return (
-    <Tag
-      value={value} placeholder={placeholder} disabled={disabled}
-      onChange={e => onChange?.(e.target.value)}
-      style={{
-        width: '100%', padding: multi ? space.lg : `${space.md}px ${space.lg}px`,
-        background: colors.inputBg, border: `1px solid ${colors.border}`,
-        borderRadius: radius.sm, color: colors.text,
-        fontFamily: mono ? font.mono : font.body,
-        fontSize: mono ? textSize.caption : textSize.small, outline: 'none',
-        minHeight: multi ? 80 : 'auto', resize: multi ? 'vertical' : 'none',
-        cursor: disabled ? 'not-allowed' : 'text', opacity: disabled ? 0.55 : 1,
-      } as React.CSSProperties}
-    />
+  const layout: CSSProperties = { width: '100%', fontFamily: mono ? font.mono : font.body };
+  return multi ? (
+    <TextArea value={value} placeholder={placeholder} disabled={disabled}
+      onChange={e => onChange?.(e.target.value)} style={{ ...layout, minHeight: 80 }} />
+  ) : (
+    <TextField value={value} placeholder={placeholder} disabled={disabled}
+      onChange={e => onChange?.(e.target.value)} style={layout} />
   );
 }
 
@@ -225,22 +269,20 @@ export function TextInput({ value, onChange, placeholder, mono, multi, disabled 
 export function Chip({ on, onClick, children }: { on: boolean; onClick?: () => void; children: React.ReactNode }) {
   const { colors } = useTheme();
   return (
-    <Button
+    <Button size="regular"
       colors={colors}
       variant={on ? 'ghostOn' : 'ghost'}
       onClick={onClick}
       style={{
         '--pa-btn-bg': on ? colors.cyanSoft : 'transparent',
-        '--pa-btn-fg': on ? colors.cyan : colors.textMuted,
+        '--pa-btn-fg': on ? colors.accentText : colors.textMuted,
         '--pa-btn-border': on ? colors.borderHi : colors.border,
         '--pa-btn-bg-hover': on ? colors.cyanSoft : colors.fillHover,
-        '--pa-btn-fg-hover': on ? colors.cyan : colors.text,
+        '--pa-btn-fg-hover': on ? colors.accentText : colors.text,
         '--pa-btn-border-hover': on ? colors.cyan : colors.borderHi,
-        '--pa-btn-pad': '6px 12px',
         '--pa-btn-radius': `${radius.pill}px`,
         '--pa-btn-weight': 500,
         fontFamily: font.body,
-        fontSize: textSize.caption,
       } as CSSProperties}
     >
       {children}
@@ -292,12 +334,18 @@ export function SaveButton({ onClick, disabled, saving }: {
     // caller's handler, so it arrives as `pending` (the form-submit shape): the
     // button reads as busy rather than merely unavailable while it writes, and
     // the pending floor keeps a 30ms save from flashing past unreadably.
-    <Button
+    <Button size="large"
       colors={colors}
       variant="primary"
       onClick={onClick}
       disabled={disabled}
       pending={saving}
+      // An ordinary "nothing to save yet" disabled state, not a dead preview
+      // control — the settings-surface fitness scan (settingsPalette /
+      // SettingsView.preview-controls.test.tsx) only allows a disabled
+      // control that says why, so every `SaveButton` caller gets that for
+      // free instead of re-deriving it per panel.
+      data-disabled-reason={disabled ? (saving ? 'saving' : 'no changes to save') : undefined}
       style={{
         '--pa-btn-bg': disabled ? colors.cyanSoft : colors.cyan,
         // `textOnCyan`, not `textOnAccent`: the fill here is flat `colors.cyan`,
@@ -307,13 +355,40 @@ export function SaveButton({ onClick, disabled, saving }: {
         '--pa-btn-fg': disabled ? colors.textDim : colors.textOnCyan,
         '--pa-btn-bg-hover': disabled ? colors.cyanSoft : colors.cyan,
         '--pa-btn-bg-active': disabled ? colors.cyanSoft : colors.cyan,
-        '--pa-btn-pad': '8px 20px',
-        '--pa-btn-radius': `${radius.md}px`,
         fontFamily: font.body,
-        fontSize: textSize.small,
       } as CSSProperties}
     >
       {saving ? 'Saving...' : 'Save'}
     </Button>
+  );
+}
+
+/**
+ * Technical detail behind a disclosure (R3, UX_STANDARD.md).
+ *
+ * Several Section `sub` paragraphs used to be the whole explanation — crate
+ * names, socket requirements, scanner internals — in the ONE line every
+ * visitor reads before deciding whether the section is theirs. A plain-language
+ * `sub` on the caller stays the default; this holds what a curious operator
+ * (not everyone) needs. Native `<details>`/`<summary>`: free keyboard support
+ * (Enter/Space toggle, Tab reaches it) and a platform disclosure triangle
+ * rather than a hand-rolled chevron plus ARIA.
+ */
+export function Details({ summary, children }: { summary: string; children: React.ReactNode }) {
+  const { colors } = useTheme();
+  return (
+    <details style={{ marginTop: space.md, marginBottom: space.huge }}>
+      <summary
+        style={{
+          cursor: 'pointer', fontSize: textSize.micro, color: colors.textMuted,
+          fontFamily: font.body, userSelect: 'none',
+        }}
+      >
+        {summary}
+      </summary>
+      <div style={{ marginTop: space.sm, fontSize: textSize.caption, color: colors.textMuted, lineHeight: 1.55 }}>
+        {children}
+      </div>
+    </details>
   );
 }

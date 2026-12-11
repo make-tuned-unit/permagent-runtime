@@ -14,6 +14,8 @@ fn ev(name: &str, args: Value, result_hash: u64, is_error: bool) -> ToolEvent {
         result_hash,
         is_error,
         is_mutating: permagent::tool_monitor::is_mutating(name),
+        is_ac_validation_error: false,
+        is_guard_block: false,
     }
 }
 
@@ -102,4 +104,12 @@ fn wait_poll_tools_are_exempt() {
         LoopAction::Pass,
         "a legit long-poll must never be blocked"
     );
+}
+
+/// Test binaries and examples never act on real machine state (launchd,
+/// LaunchAgent plists, the user's trading bot): see
+/// `permagent::config::base::real_side_effects_forbidden`.
+#[ctor::ctor(unsafe)]
+fn forbid_real_side_effects_in_this_binary() {
+    permagent::config::base::forbid_real_side_effects();
 }

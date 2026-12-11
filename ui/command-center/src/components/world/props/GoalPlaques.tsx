@@ -12,9 +12,10 @@ import { Html } from '@react-three/drei';
 import { useActiveGoals, type ActiveGoalLite } from '../agents/goalActivity';
 import { ENV } from '../shared/palette';
 import { useCommandCenter, navigateToTool } from '../../../lib/store';
-import { radius, space } from '../../../styles/tokens';
+import { radius, space, font, transition, textSize } from '../../../styles/tokens';
 
 import { Tooltip } from '../../common/Tooltip';
+import { pressable } from '../../common/pressable';
 const ROW_Z = [0, -3.0];
 const STATION_X = [-2.4, 0, 2.4];
 const PLAQUE_Y = 2.35;
@@ -84,7 +85,15 @@ function PlaqueCard({
     <Html position={position} center distanceFactor={14} style={{ pointerEvents: 'none' }}>
       <Tooltip content="Open goal detail">
         <div
-          onClick={openDetail}
+          {...pressable(openDetail, { label: `Open goal detail: ${goal.title}` })}
+          // No `.pa-pressable` class: this card is a drei `<Html>` overlay
+          // positioned in 3D screen-space (`center distanceFactor={14}`), and
+          // the shared press-dip's `transform: scale()` would fight the
+          // wrapper's own centering transform and visibly misplace the
+          // plaque on click. Role/tabIndex/Enter+Space still come from the
+          // primitive; hover/press feedback here is the existing glow/border
+          // state below instead.
+          className=""
           onPointerEnter={() => setHover(true)}
           onPointerLeave={() => setHover(false)}
           style={{
@@ -94,8 +103,8 @@ function PlaqueCard({
             border: `1px solid ${accent}${hover ? 'aa' : '55'}`,
             boxShadow: `0 0 ${hover ? 16 : 10}px ${accent}${hover ? '55' : '33'}`,
             color: '#E8E4DD',
-            fontFamily: 'JetBrains Mono, monospace',
-            fontSize: 10,
+            fontFamily: font.mono,
+            fontSize: textSize.micro,
             maxWidth: 150,
             whiteSpace: 'nowrap',
             overflow: 'hidden',
@@ -103,7 +112,7 @@ function PlaqueCard({
             textAlign: 'center',
             pointerEvents: 'auto',
             cursor: 'pointer',
-            transition: 'border-color 120ms, box-shadow 120ms, background 120ms',
+            transition: transition('hover', 'border-color', 'box-shadow', 'background-color'),
           }}
         >
           <span style={{ color: accent, marginRight: space.xs }}>{working ? '⚒' : '◇'}</span>

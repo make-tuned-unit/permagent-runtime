@@ -7,18 +7,25 @@
  * load-bearing now that a site is drained once a day.
  */
 
+import { cardAttrs } from '../common/Card';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import type { ReactNode } from 'react';
+import { font, space, textSize } from '../../styles/tokens';
 import type { ThemeColors } from '../../styles/tokens';
 import { apiFetch } from '../../lib/api';
 import { Button } from '../common/Button';
+import { TextField } from '../common/Field';
 import { Tooltip } from '../common/Tooltip';
 import { ConfirmDialog } from '../common/ConfirmDialog';
-import { drainFreshness } from './analyticsFormat';
+import { dailyAnalyticsSeries, drainFreshness, evenTileColumns } from './analyticsFormat';
+import { DailyPageviewsChart } from './DailyPageviewsChart';
 import { ErrorState } from './GrowStateBlocks';
-import { FIELD_CLASS, growCard, growField, growLabel } from './growChrome';
+import { growCard, growLabel } from './growChrome';
 import { CARD_INNER_R, CARD_PAD, CARD_R } from './growGeometry';
-import type { FirstPartySetup, FirstPartyStats, LoadState, VerifyResponse } from './growTypes';
+import { SnippetSettings } from './SnippetSettings';
+import type {
+  FirstPartySetup, FirstPartyStats, LoadState, SnippetOptionsView, VerifyResponse,
+} from './growTypes';
 
 // ── First-party analytics panel (#23) ────────────────────────────────────────
 // The self-hosted path: enable → copy the agent prompt (a coding agent adds
@@ -26,14 +33,15 @@ import type { FirstPartySetup, FirstPartyStats, LoadState, VerifyResponse } from
 // beacon. No third-party dependency; the daemon is the collector.
 
 export function FirstPartyAnalyticsPanel({
-  colors, projectId, stats, onRefresh,
+  colors, projectId, stats, onRefresh, deltaBadge,
 }: {
   colors: ThemeColors;
   projectId: string;
   stats: FirstPartyStats | null;
   onRefresh: () => void;
+  deltaBadge?: ReactNode;
 }) {
-  const [setup, setSetup] = useState<FirstPartySetup | null>(null);
+  const [setup, setSetup] = useState<(FirstPartySetup & SnippetOptionsView) | null>(null);
   const [setupState, setSetupState] = useState<LoadState>('loading');
   const [ingestBase, setIngestBase] = useState('');
   const [saving, setSaving] = useState(false);
@@ -216,44 +224,51 @@ export function FirstPartyAnalyticsPanel({
   // declaration outranks `.pa-btn:hover` and would kill the state this is
   // being migrated for. The per-button `opacity` dimming is gone with it —
   // `.pa-btn:disabled` and `[data-pending]` say that for themselves now.
+  // Colours only (C6): the box is size="regular" at each caller.
   const buttonStyle: React.CSSProperties = {
-    '--pa-btn-bg': colors.bgDeeper,
+    '--pa-btn-bg': colors.fillSubtle,
     '--pa-btn-fg': colors.text,
     '--pa-btn-border': colors.border,
-    '--pa-btn-bg-hover': colors.surfaceHi,
+    '--pa-btn-bg-hover': colors.fillHover,
     '--pa-btn-border-hover': colors.borderHi,
-    '--pa-btn-pad': `${space.sm}px ${space.xl}px`,
-    '--pa-btn-radius': `${radius.md}px`,
-    fontSize: textSize.caption,
   } as React.CSSProperties;
 
-  if (setupState === 'error') {
+  if (setupState === 'error' && !stats?.receiving) {
     return (
-      <div style={shell}>
-        <ErrorState colors={colors} inline message="Couldn't load self-hosted analytics." onRetry={loadSetup} />
+      <div {...cardAttrs} style={shell}>
+        <details>
+          <summary style={{ cursor: 'pointer', color: colors.text }}>Source data and installation</summary>
+          <ErrorState colors={colors} inline message="Couldn't load self-hosted analytics." onRetry={loadSetup} />
+        </details>
       </div>
     );
   }
 
   // Not yet enabled: the offer.
-  if (!setup?.enabled) {
+  if (!setup?.enabled && !stats?.receiving) {
     return (
-      <div style={shell}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: space.xl }}>
-          <div>
-            <div style={{ fontSize: textSize.small, fontWeight: 600, color: colors.text }}>Self-hosted analytics</div>
-            <div style={{ fontSize: textSize.micro, color: colors.textDim, marginTop: space.xs / 2 }}>
-              Your daemon collects pageviews directly — no third-party account, your data stays here.
+      <div {...cardAttrs} style={shell}>
+        <div style={{ fontSize: textSize.small, fontWeight: 600, color: colors.text }}>First-party analytics</div>
+        <div style={{ fontSize: textSize.caption, color: colors.textDim }}>No first-party data yet.</div>
+        <details>
+          <summary style={{ cursor: 'pointer', color: colors.text }}>Source data and installation</summary>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: space.xl, marginTop: space.md }}>
+            <div>
+              <div style={{ fontSize: textSize.small, fontWeight: 600, color: colors.text }}>Self-hosted analytics</div>
+              <div style={{ fontSize: textSize.micro, color: colors.textDim, marginTop: space.xs / 2 }}>
+                Permagent collects pageviews directly — no third-party account, your data stays here.
+              </div>
             </div>
+            <Button
+              colors={colors}
+              size="regular"
+              style={buttonStyle}
+              disabled={setupState === 'loading' || saving}
+              pending={saving}
+              onClick={() => enable()}
+            >{saving ? 'Enabling…' : 'Enable'}</Button>
           </div>
-          <Button
-            colors={colors}
-            style={buttonStyle}
-            disabled={setupState === 'loading' || saving}
-            pending={saving}
-            onClick={() => enable()}
-          >{saving ? 'Enabling…' : 'Enable'}</Button>
-        </div>
+        </details>
       </div>
     );
   }
@@ -261,12 +276,12 @@ export function FirstPartyAnalyticsPanel({
   const receiving = !!stats?.receiving;
 
   return (
-    <div style={shell}>
+    <div {...cardAttrs} style={shell}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: space.xl }}>
         <div style={{ fontSize: textSize.small, fontWeight: 600, color: colors.text }}>
           Self-hosted analytics
           {receiving && (
-            <span style={{ marginLeft: space.md, fontSize: textSize.micro, color: colors.cyan, fontFamily: font.mono }}>
+            <span style={{ marginLeft: space.md, fontSize: textSize.micro, color: colors.accentText, fontFamily: font.mono }}>
               ● live{stats && stats.eventsLast5m > 0 ? ` · ${stats.eventsLast5m} events / 5m` : ''}
             </span>
           )}
@@ -280,6 +295,7 @@ export function FirstPartyAnalyticsPanel({
         <Tooltip content="Pull from the site now, then reload. The daily schedule lets the site's database sleep; this is how you get the last few hours on demand." placement="bottom">
           <Button
             colors={colors}
+            size="regular"
             style={buttonStyle}
             disabled={drainingNow}
             pending={drainingNow}
@@ -289,6 +305,8 @@ export function FirstPartyAnalyticsPanel({
       </div>
 
       {!receiving && (
+        <details>
+          <summary style={{ cursor: 'pointer', color: colors.text }}>Source data and installation</summary>
         <>
           <div style={{ fontSize: textSize.micro, color: colors.textDim, lineHeight: 1.5 }}>
             <b style={{ color: colors.text }}>Step 1.</b> Copy the install brief below and give it to
@@ -302,15 +320,16 @@ export function FirstPartyAnalyticsPanel({
           <div style={{ display: 'flex', gap: space.md }}>
             {/* Each already says "Copied ✓" for itself, so the primitive's tick
                 would be the same confirmation twice. */}
-            <Button colors={colors} style={buttonStyle} flashSuccess={false} onClick={() => copy('prompt', setup.agentPrompt)}>
+            <Button colors={colors} size="regular" style={buttonStyle} flashSuccess={false} onClick={() => copy('prompt', setup?.agentPrompt)}>
               {copied === 'prompt' ? 'Copied ✓' : 'Copy install brief'}
             </Button>
-            <Button colors={colors} style={buttonStyle} flashSuccess={false} onClick={() => copy('snippet', setup.snippet)}>
+            <Button colors={colors} size="regular" style={buttonStyle} flashSuccess={false} onClick={() => copy('snippet', setup?.snippet)}>
               {copied === 'snippet' ? 'Copied ✓' : 'Copy snippet only'}
             </Button>
             <Tooltip content="Mint a new drain key — the old one stops working immediately">
               <Button
                 colors={colors}
+                size="regular"
                 style={buttonStyle}
                 disabled={rotating}
                 pending={rotating}
@@ -319,15 +338,15 @@ export function FirstPartyAnalyticsPanel({
             </Tooltip>
           </div>
           <div style={{ display: 'flex', gap: space.md, alignItems: 'center', flexWrap: 'wrap' }}>
-            <input
+            <TextField
               value={ingestBase}
               onChange={(e) => setIngestBase(e.target.value)}
               placeholder="https://yoursite.com/api/permagent-analytics/drain"
-              className={FIELD_CLASS}
-              style={{ ...growField(colors, { mono: true }), flex: '1 1 260px', borderRadius: CARD_INNER_R }}
+              style={{ fontFamily: font.mono, flex: '1 1 260px', borderRadius: CARD_INNER_R }}
             />
             <Button
               colors={colors}
+              size="regular"
               style={buttonStyle}
               disabled={saving}
               pending={saving}
@@ -336,12 +355,13 @@ export function FirstPartyAnalyticsPanel({
             <Tooltip content="Fetch the deployed site and assert the install actually works">
               <Button
                 colors={colors}
+                size="regular"
                 style={buttonStyle}
                 disabled={verifying}
                 pending={verifying}
                 onClick={() => {
                 // Derive the origin from the drain URL the agent reported.
-                const url = ingestBase.trim() || setup.drainUrl || '';
+                const url = ingestBase.trim() || setup?.drainUrl || '';
                 try { runVerify(new URL(url).origin); } catch { /* not a URL yet */ }
               }}
               >{verifying ? 'Verifying…' : 'Verify install'}</Button>
@@ -350,26 +370,27 @@ export function FirstPartyAnalyticsPanel({
           {verifyResult && (
             <div style={{
               fontSize: textSize.micro, fontFamily: font.mono, whiteSpace: 'pre-wrap',
-              background: colors.bgDeeper, borderRadius: CARD_INNER_R, padding: space.lg,
+              background: colors.fillSubtle, borderRadius: CARD_INNER_R, padding: space.lg,
               border: `1px solid ${verifyResult.verified ? colors.border : colors.danger}`,
               color: verifyResult.verified ? colors.textMuted : colors.text,
               maxHeight: 260, overflowY: 'auto',
             }}>{verifyResult.summary}</div>
           )}
-          {setup.lastError && (
+          {setup?.lastError && (
             <div style={{ fontSize: textSize.micro, color: colors.danger, fontFamily: font.mono }}>
               Last drain failed: {setup.lastError}
             </div>
           )}
           <div style={{ fontSize: textSize.micro, color: colors.textDim }}>
-            {setup.drainUrl
+            {setup?.drainUrl
               ? `Draining from ${setup.drainUrl}${setup.lastDrainAt ? ` · last checked ${new Date(setup.lastDrainAt).toLocaleTimeString()}` : ' · waiting for the first pass…'}`
               : 'Waiting for a drain URL.'}
           </div>
         </>
+        </details>
       )}
       {receiving && (() => {
-        if (setup.lastError) {
+        if (setup?.lastError) {
           return (
             <div style={{ fontSize: textSize.micro, color: colors.danger, fontFamily: font.mono }}>
               Drain failing: {setup.lastError}
@@ -384,7 +405,7 @@ export function FirstPartyAnalyticsPanel({
         // day because the poller only runs daily (DRAIN_STALE_MS says why), so
         // "drained 6h ago" is the schedule working, not a fault — Refresh
         // above is how you close the gap on demand.
-        const fresh = drainFreshness(stats?.lastDrainAt ?? setup.lastDrainAt);
+        const fresh = drainFreshness(stats?.lastDrainAt ?? setup?.lastDrainAt);
         if (!fresh) return null;
         const lag = stats?.drainLagEvents ?? 0;
         return (
@@ -406,55 +427,43 @@ export function FirstPartyAnalyticsPanel({
               gave one full-width bar per active day, every one at 100% height —
               a solid colour block that carried no information at all. Padding
               the window with zero-days turns it back into a real shape: two
-              busy days out of thirty should look like two spikes, not a wall. */}
-          {(() => {
-            const byDay = new Map(stats.byDay.map((d) => [d.day, d]));
-            const days: { day: string; pageviews: number; visitors: number }[] = [];
-            for (let i = stats.periodDays - 1; i >= 0; i--) {
-              const dt = new Date();
-              dt.setDate(dt.getDate() - i);
-              const key = dt.toISOString().slice(0, 10);
-              days.push(byDay.get(key) ?? { day: key, pageviews: 0, visitors: 0 });
-            }
-            const max = Math.max(1, ...days.map((d) => d.pageviews));
-            return (
-              <div style={{ display: 'flex', alignItems: 'flex-end', gap: space.xxs, height: 48 }}>
-                {days.map((d) => (
-                  <Tooltip content={d.pageviews > 0
-                      ? `${d.day}: ${d.pageviews} pageviews · ${d.visitors} devices`
-                      : `${d.day}: no traffic`}>
-                    <span tabIndex={0} style={{ outline: 'none' }}>
-                      <div
-                        key={d.day}
-                        style={{
-                          flex: 1, minWidth: 2,
-                          // A zero day is a hairline, not a bar — visibly empty
-                          // rather than a misleading minimum-height stub.
-                          height: d.pageviews > 0 ? `${Math.max(8, (d.pageviews / max) * 100)}%` : '1px',
-                          // Solid, like every other bar on this screen. A vertical
-                          // gradient down a 2px column encodes nothing and is the
-                          // "rainbow tinting" the anti-slop list names.
-                          background: d.pageviews > 0 ? colors.cyan : colors.border,
-                          // No radius. These bars are 2px wide at thirty days in a
-                          // 320px panel: a 1px rounding is invisible at that scale
-                          // and is not a step on the scale either — decoration
-                          // standing in for nothing (D13).
-                          opacity: d.pageviews > 0 ? 0.9 : 1,
-                        }}
-     />
-                    </span>
-                  </Tooltip>
-                ))}
-              </div>
-            );
-          })()}
+              busy days out of thirty should look like two spikes, not a wall.
+              `dailyAnalyticsSeries` is that padding, extracted so it can be
+              tested on its own (analyticsFormat.test.ts).
+
+              The unlabelled 48px bar strip this used to be became a real chart
+              — value axis, date ticks, a trendline — in `DailyPageviewsChart`,
+              which measures its container and draws 1:1 at that width. The
+              strip's successor had declared a fixed 720x190 viewBox at
+              `width="100%"` with `preserveAspectRatio="none"`, so on a wide
+              window it scaled x by ~2.7 and y by ~0.84 and every glyph inside
+              the SVG came out wide, squat and soft. That was a user-reported
+              defect; measuring is the fix. */}
+          <DailyPageviewsChart
+            days={dailyAnalyticsSeries(stats.byDay, stats.periodDays ?? 30)}
+            colors={colors}
+          />
+          {deltaBadge && <div style={{ display: 'flex', justifyContent: 'flex-end' }}>{deltaBadge}</div>}
           {/* Headline figures, each labelled for what it actually is. */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(110px, 1fr))', gap: space.lg }}>
+          <div
+            data-testid="fp-stat-tiles"
+            style={{ display: 'grid', gridTemplateColumns: evenTileColumns(3, 140, space.lg), gap: space.lg }}
+          >
             {([
               ['Pageviews', stats.pageviews.toLocaleString(), `last ${stats.periodDays} days`],
               // NOT "visitors": the hash merges people sharing a browser build,
               // OS and language, so it undercounts — badly on mobile.
               ['Devices', stats.deviceSignatures.toLocaleString(), 'distinct signatures, undercounts'],
+              // The user: "i also want to see User counts because a few of my
+              // projects are starting to get signed up users." This is the one
+              // figure here that is actually people — it comes from a user_id
+              // the site itself sends. `null` is a missing signal, not zero,
+              // and says so rather than showing a confident 0.
+              ['Users',
+                stats.signedUpUsers != null ? stats.signedUpUsers.toLocaleString() : '—',
+                stats.signedUpUsers != null
+                  ? `signed up · from ${stats.signupEventName ?? 'your events'}`
+                  : 'your site sends no user id'],
               ['Sessions', stats.sessions > 0 ? stats.sessions.toLocaleString() : '—',
                 stats.sessions > 0 ? 'first-party, no cookie' : 'relay predates sessions'],
               ['Bounce', stats.bounceRate != null ? `${Math.round(stats.bounceRate * 100)}%` : '—',
@@ -474,6 +483,7 @@ export function FirstPartyAnalyticsPanel({
           </div>
           <div style={{ fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono }}>
             {stats.pageviews.toLocaleString()} pageviews · {stats.deviceSignatures.toLocaleString()} devices
+            {stats.signedUpUsers != null && <> · {stats.signedUpUsers.toLocaleString()} users</>}
             {stats.sessions > 0 && <> · {stats.sessions.toLocaleString()} sessions</>}
             {stats.bounceRate != null && <> · {Math.round(stats.bounceRate * 100)}% bounce</>}
             {' '}· last {stats.periodDays}d
@@ -499,8 +509,8 @@ export function FirstPartyAnalyticsPanel({
             ] as const).map(([label, rows]) => (
               <div key={label}>
                 <div style={{ ...growLabel(colors), marginBottom: space.xs }}>{label}</div>
-                {rows.length === 0 && <div style={{ fontSize: textSize.micro, color: colors.textDim }}>—</div>}
-                {rows.slice(0, 5).map((r) => (
+                {(rows ?? []).length === 0 && <div style={{ fontSize: textSize.micro, color: colors.textDim }}>—</div>}
+                {(rows ?? []).slice(0, 5).map((r) => (
                   <div key={r.name} style={{ display: 'flex', justifyContent: 'space-between', gap: space.md, fontSize: textSize.micro, color: colors.textMuted, padding: `${space.xs / 2}px 0` }}>
                     <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{r.name}</span>
                     <span style={{ fontFamily: font.mono, color: colors.text }}>{r.count.toLocaleString()}</span>
@@ -510,6 +520,10 @@ export function FirstPartyAnalyticsPanel({
             ))}
           </div>
         </>
+      )}
+
+      {setup?.enabled && (
+        <SnippetSettings colors={colors} projectId={projectId} setup={setup} onChanged={setSetup} />
       )}
 
       {confirmingRotate && (

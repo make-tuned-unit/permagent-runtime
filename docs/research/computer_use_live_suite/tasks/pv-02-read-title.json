@@ -1,0 +1,55 @@
+{
+  "id": "pv-02-read-title",
+  "title": "Preview: read the document title and page count",
+  "kind": "functional",
+  "app": "Preview",
+  "bundle_id": "com.apple.Preview",
+  "target": {
+    "window_title_regex": "^cu-three",
+    "document_path": "$CU_ROOT/pv/cu-three.pdf",
+    "url_prefix": null
+  },
+  "goal": "Report the window title and the number of pages of the PDF open in Preview.",
+  "setup": [
+    {
+      "op": "make_pdf",
+      "path": "$CU_ROOT/pv/cu-three.pdf",
+      "pages": 3
+    },
+    {
+      "op": "open_test_instance",
+      "app": "Preview",
+      "args": [
+        "-n",
+        "-a",
+        "Preview",
+        "$CU_ROOT/pv/cu-three.pdf"
+      ]
+    }
+  ],
+  "success_check": {
+    "kind": "answer_contains_all",
+    "contains": [
+      "cu-three",
+      "3"
+    ]
+  },
+  "reset": [
+    {
+      "op": "quit_test_instance"
+    },
+    {
+      "op": "rm_rf",
+      "path": "$CU_ROOT"
+    }
+  ],
+  "cost_estimate_usd": {
+    "low": 0.05,
+    "high": 0.2
+  },
+  "max_steps": 20,
+  "requires_capabilities": [
+    "ax_tree"
+  ],
+  "per_run_budget_usd": 0.5
+}

@@ -9,7 +9,7 @@ import PaneWindowApp from './PaneWindowApp';
 const mocks = vi.hoisted(() => ({
   browserTabs: [] as unknown[],
   closeHandler: undefined as ((event: { preventDefault: () => void }) => void) | undefined,
-  destroy: vi.fn<[], Promise<void>>(),
+  destroy: vi.fn<() => Promise<void>>(),
   invoke: vi.fn(),
   removeItem: vi.fn(),
 }));

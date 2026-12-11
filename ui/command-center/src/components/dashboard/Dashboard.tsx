@@ -1,26 +1,50 @@
+import { useAppNavigationRequests, consumeNavigationRequest } from '../../lib/appNavigationRequests';
 import { FiEdit2, FiX, FiPlus, FiRotateCcw, FiCornerRightDown } from 'react-icons/fi';
 
-import { concentric, duration, ease, font, radius, space, textSize } from '../../styles/tokens';
+import { concentric, duration, ease, font, shape, space, textSize, alpha, transition, pageInset } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Mobius } from '../mobius/Mobius';
 import { useDashboard } from './useDashboard';
 import { useLiveGoals } from '../../lib/useLiveGoals';
+import { createVelocityTracker, ghostPosition, useGhostSettle } from '../../lib/dragGhost';
 import { useDueTodos } from '../../lib/useDueTodos';
-import { useLayout, reflow, DEFAULT_LAYOUT, type DashboardLayoutData, type DashboardCardLayout } from './useLayout';
+import {
+  useLayout, reflow, layoutForDisplay, isDailyHomeLayout, minSpanForWidth, DEFAULT_LAYOUT,
+  type DashboardLayoutData, type DashboardCardLayout,
+} from './useLayout';
 import { useCardRegistry } from './cards/useCardRegistry';
 import { AddCardPicker } from './AddCardPicker';
 import { DashboardOverflowMenu } from './DashboardOverflowMenu';
 import { CustomizeButton } from './CustomizeButton';
 import { MissingCard } from './MissingCard';
 import { Echo } from './Echo';
+import { HomeAgentTop } from './HomeAgentTop';
+import { HarnessCapacityStrip } from './HarnessCapacityStrip';
 import { LearnNext } from './LearnNext';
+import { isDefaultHomeLayout, isUntouchedHomeData } from './homeFirstAction';
+import { navigateToTool, useCommandCenter } from '../../lib/store';
+import { openChatModelSetup } from '../chat/ChatSetupCard';
 import { ViewHeader } from '../common/ViewHeader';
+import { HeaderAgentStatus } from '../sidebar/NavAgentStatus';
 import { ConfirmDialog } from '../common/ConfirmDialog';
 import { Button } from '../common/Button';
 import { AsOf } from '../common/AsOf';
-import { useState, useCallback, useRef, useMemo, type CSSProperties } from 'react';
+import { Fragment, useState, useCallback, useEffect, useRef, useMemo, type CSSProperties } from 'react';
+import { FiLayout } from 'react-icons/fi';
+import { LayoutsGallery } from './LayoutsGallery';
+import { LayoutPreviewOverlay } from './LayoutPreviewOverlay';
+import { comingSoonCards, DASHBOARD_TEMPLATES } from './templates';
+import { useDashboardLayoutPreviewEvent, clearDashboardLayoutPreview } from './dashboardLayoutPreviewEvent';
 
+import './homeOverview.css';
 import { Tooltip } from '../common/Tooltip';
+import { IconButton } from '../common/IconButton';
+import {
+  CardPresentationProvider, ExpandCardButton, FocusBar, supportsFocusMorph, useHomeFocus,
+  type CardPresentation,
+} from './homeFocus';
+import { GlassView } from '../common/GlassView';
+import { slabAttrs } from '../common/Slab';
 type SaveState = 'idle' | 'saving' | 'saved' | 'error';
 
 function persistAndNotify(
@@ -37,12 +61,29 @@ function persistAndNotify(
 
 const ROW_HEIGHT = 60;
 const GAP = space.xxl;
+/** Height of a compact tile while another card is focused: three of the
+ *  old grid rows — room for a card's heading and its first few rows, which
+ *  its own scroll body continues below. */
+const COMPACT_TILE_PX = 3 * ROW_HEIGHT + 2 * GAP;
+/** Compact tiles are this many columns wide where the grid allows it (four
+ *  to a row), wider where `minSpanForWidth` says that would be too narrow. */
+const COMPACT_TILE_SPAN = 3;
 
 export function Dashboard() {
-  const { gradient, colors, reduceMotion } = useTheme();
+  const { colors, reduceMotion } = useTheme();
   const { data, loading, error, lastOkAt, failing, retry, refresh } = useDashboard();
-  // One shared live-goal subscription for every "in flight" surface (count,
-  // list, header, status) so they always agree. Sessions are a separate stat.
+  const currentModel = useCommandCenter(s => s.currentModel);
+  const chatRoute = useCommandCenter(s => s.chatResolvedRoute);
+  const providersError = useCommandCenter(s => s.providersError);
+  const loadProviders = useCommandCenter(s => s.loadProviders);
+  const configRev = useCommandCenter(s => s.configRev);
+  // Home can be the first surface after setup, before Chat has ever mounted.
+  // Confirm configuration here rather than treating the store's null as empty.
+  useEffect(() => { void loadProviders(); }, [loadProviders, configRev]);
+  const hasModel = Boolean(currentModel || (chatRoute?.source !== 'unconfigured' && chatRoute?.model));
+  // One shared live-goal subscription for the active-goal list and count.
+  // These are board lifecycle states; `data.in_flight` separately represents
+  // turns that are actually running in chat sessions.
   const { goals: activeGoals, activeCount } = useLiveGoals();
   // Stable props identity for the memoized InFlightCard — only changes when the
   // (deduped) goal list actually changes, so a benign refetch never re-renders it.
@@ -51,23 +92,106 @@ export function Dashboard() {
   // the goal subscription above — the card must not fetch per render.
   const dueTodos = useDueTodos();
   const todosProps = useMemo(() => ({ todos: dueTodos }), [dueTodos]);
-  const { layout, persistLayout } = useLayout();
+  const { layout, layoutLoaded, persistLayout, revertLayout } = useLayout();
   // Rendered registry = first-party code cards + daemon-served manifest cards.
   const { registry, status: registryStatus } = useCardRegistry();
   const [isEditMode, setIsEditMode] = useState(false);
   const [saveState, setSaveState] = useState<SaveState>('idle');
   const [showPicker, setShowPicker] = useState(false);
   const [showResetConfirm, setShowResetConfirm] = useState(false);
+  const [showLayouts, setShowLayouts] = useState(false);
+  const [decisionsEmpty, setDecisionsEmpty] = useState(false);
+  // dagK home-templates lane: the agent's preview_dashboard_layout tool
+  // proposes via a `dashboard_layout_preview` event rather than the gallery —
+  // this surfaces it the same way the gallery's own "Try" does (P9: always an
+  // inspectable overlay, never a silent write).
+  const agentPreview = useDashboardLayoutPreviewEvent();
+  const agentPreviewTemplate = agentPreview?.templateId
+    ? DASHBOARD_TEMPLATES.find(t => t.id === agentPreview.templateId)
+    : undefined;
   const [dragSrcId, setDragSrcId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
   const [dragPos, setDragPos] = useState<{ x: number; y: number } | null>(null);
   const dragGhostSize = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
   const cardRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  // Motion rules 6, 9, 10: the ghost rides a transform, rubber-bands at the
+  // window edge, and on release glides (release spring + pointer velocity) to
+  // where the card lands. Decorative only; the drop logic below is unchanged.
+  const dragVelocity = useRef(createVelocityTracker());
+  const ghostName = useRef('');
+  const { position: settlePos, start: startSettle, cancel: cancelSettle } = useGhostSettle();
   const gridRef = useRef<HTMLDivElement>(null);
+  const cellRefFns = useRef<Map<string, (el: HTMLDivElement | null) => void>>(new Map());
+
+  // Focus mode (homeFocus.tsx): one card expanded, the rest compact. Display
+  // only — never persisted. Customize turns it off.
+  const rootRef = useRef<HTMLDivElement>(null);
+  const getCell = useCallback((id: string) => cardRefs.current.get(id), []);
+  const visibleIds = layout.cards.filter(c => c.visible).map(c => c.id);
+  const { focusedId, expand, collapse } = useHomeFocus({
+    ids: visibleIds, disabled: isEditMode, rootRef, getCell,
+  });
+  const focusMode = focusedId !== null && !isEditMode;
+  const requestedFocus = useAppNavigationRequests(s => s.homeFocus);
+  const [navigationNotice, setNavigationNotice] = useState<string | null>(null);
+  useEffect(() => {
+    // Wait for the real layout and grid; never focus an initial DEFAULT_LAYOUT card.
+    if (!requestedFocus || !layoutLoaded || loading || !data) return;
+    // Bundled code cards and collapse do not depend on the manifest request.
+    // Wait only when the requested renderer could still arrive from it.
+    if (!isEditMode && requestedFocus.section !== 'overview' && !registry[requestedFocus.section] && registryStatus === 'loading') return;
+    const section = requestedFocus.section;
+    if (isEditMode) {
+      setNavigationNotice('Finish Customize before focusing a Home card. Your layout was not changed.');
+    } else if (section === 'overview') {
+      setNavigationNotice(null);
+      collapse();
+    } else {
+      const card = layout.cards.find(c => c.visible && c.type === section);
+      if (!card || !registry[section]) {
+        setNavigationNotice(`The ${registry[section]?.name ?? section} card is not available in this Home layout. No card was added.`);
+      } else {
+        setNavigationNotice(null);
+        expand(card.id);
+      }
+    }
+    consumeNavigationRequest('homeFocus', requestedFocus);
+  }, [requestedFocus, layoutLoaded, loading, data, registryStatus, isEditMode, layout.cards, registry, expand, collapse]);
+
+  // Keep stable refs for focus and drag operations without measuring content
+  // back into the layout. Saved dimensions apply in both overview and Customize.
+  const getCellRef = useCallback((id: string) => {
+    let fn = cellRefFns.current.get(id);
+    if (!fn) {
+      fn = (el: HTMLDivElement | null) => {
+        if (el) cardRefs.current.set(id, el);
+        else cardRefs.current.delete(id);
+      };
+      cellRefFns.current.set(id, fn);
+    }
+    return fn;
+  }, []);
   // Resize state
   const [resizeId, setResizeId] = useState<string | null>(null);
   const resizeStart = useRef<{ pointerId: number; startX: number; startY: number; origW: number; origH: number; colPx: number }>({ pointerId: 0, startX: 0, startY: 0, origW: 0, origH: 0, colPx: 0 });
   const [resizePreview, setResizePreview] = useState<{ w: number; h: number } | null>(null);
+  // The grid's own width, so cards can be drawn no narrower than is readable
+  // (see minSpanForWidth). Observed rather than read once: the chat dock and
+  // sidebar change it without a window resize.
+  const [gridWidth, setGridWidth] = useState(0);
+  const gridMounted = !loading && !!data;
+  useEffect(() => {
+    const el = gridRef.current;
+    if (!el) return;
+    setGridWidth(el.getBoundingClientRect().width);
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(entries => {
+      const w = entries[0]?.contentRect.width;
+      if (w) setGridWidth(w);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [gridMounted]);
 
   const reorderCards = useCallback((srcId: string, targetId: string) => {
     if (srcId === targetId) return;
@@ -123,11 +247,15 @@ export function Dashboard() {
     dragGhostSize.current = { w: rect.width, h: rect.height };
     setDragSrcId(cardId);
     setDragPos({ x: e.clientX, y: e.clientY });
-  }, [isEditMode]);
+    cancelSettle();
+    dragVelocity.current.reset();
+    dragVelocity.current.push({ x: e.clientX, y: e.clientY }, e.timeStamp);
+  }, [isEditMode, cancelSettle]);
 
   const handlePointerMove = useCallback((e: React.PointerEvent) => {
     if (!dragSrcId) return;
     setDragPos({ x: e.clientX, y: e.clientY });
+    dragVelocity.current.push({ x: e.clientX, y: e.clientY }, e.timeStamp);
     const over = findCardAtPoint(e.clientX, e.clientY);
     setDragOverId(over && over !== dragSrcId ? over : null);
   }, [dragSrcId, findCardAtPoint]);
@@ -136,10 +264,18 @@ export function Dashboard() {
     if (dragSrcId && dragOverId) {
       reorderCards(dragSrcId, dragOverId);
     }
+    // Glide the ghost to the card's resting place (the one it was dropped on,
+    // else the one it came from). Purely visual; nothing below depends on it.
+    const landing = cardRefs.current.get(dragOverId ?? dragSrcId ?? '')?.getBoundingClientRect();
+    if (dragSrcId && dragPos && landing) {
+      const gh = dragGhostSize.current;
+      const from = ghostPosition(dragPos, { x: -gh.w / 2, y: -20 }, { w: gh.w, h: Math.min(gh.h, 80) }, { w: window.innerWidth, h: window.innerHeight });
+      startSettle(from, { x: landing.left, y: landing.top }, dragVelocity.current.velocity());
+    }
     setDragSrcId(null);
     setDragOverId(null);
     setDragPos(null);
-  }, [dragSrcId, dragOverId, reorderCards]);
+  }, [dragSrcId, dragOverId, dragPos, reorderCards, startSettle]);
 
   const handleResizeDown = useCallback((cardId: string, e: React.PointerEvent) => {
     e.stopPropagation();
@@ -176,7 +312,7 @@ export function Dashboard() {
 
   if (loading || !data) {
     return (
-      <div style={{ width: '100%', height: '100%', background: colors.bg, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+      <GlassView style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
         {!loading && error ? (
           // Initial load failed with nothing to show — an explicit, recoverable
           // dead-end instead of a spinner that never resolves.
@@ -189,18 +325,17 @@ export function Dashboard() {
               colors={colors}
               type="button"
               onClick={retry}
+              size="regular"
               style={{
                 '--pa-btn-bg': colors.cyanSoft,
-                '--pa-btn-fg': colors.cyan,
+                '--pa-btn-fg': colors.accentText,
                 '--pa-btn-border': colors.borderHi,
                 '--pa-btn-bg-hover': colors.cyanSoft,
-                '--pa-btn-fg-hover': colors.cyan,
+                '--pa-btn-fg-hover': colors.accentText,
                 '--pa-btn-border-hover': colors.cyan,
                 '--pa-btn-bg-active': colors.cyanGlow,
-                '--pa-btn-pad': '5px 14px',
-                '--pa-btn-radius': `${radius.sm}px`,
                 '--pa-btn-weight': 600,
-                marginTop: space.sm, fontSize: textSize.micro, fontFamily: font.body,
+                marginTop: space.sm, fontFamily: font.body,
               } as CSSProperties}
             >
               Try again
@@ -209,10 +344,12 @@ export function Dashboard() {
         ) : (
           <Mobius size={120} state="thinking" />
         )}
-      </div>
+      </GlassView>
     );
   }
 
+  const dailyLayout = isDailyHomeLayout(layout);
+  const dailyOverview = dailyLayout && !focusMode;
   const cardDataMap: Record<string, any> = {
     stats: { stats: data.stats },
     in_flight: inFlightProps,
@@ -221,22 +358,43 @@ export function Dashboard() {
     todos: todosProps,
   };
 
-  const visibleCards = layout.cards.filter(c => c.visible);
+  const untouched = !hasModel && chatRoute?.source === 'unconfigured' && !providersError && !failing
+    && isUntouchedHomeData(data) && activeCount === 0 && dueTodos.todos.length === 0;
+  const firstAction = untouched && layoutLoaded && !isEditMode;
+  const visibleCards = firstAction && isDefaultHomeLayout(layout) ? [] : layout.cards.filter(c => c.visible);
+  // One geometry for viewing and editing: Done removes the editing controls,
+  // without repacking or shrinking the cards the user just arranged.
+  const cells = layoutForDisplay(
+    visibleCards.map(c => (resizeId === c.id && resizePreview ? { id: c.id, size: resizePreview } : c)),
+    {
+      minSpan: minSpanForWidth(gridWidth, GAP),
+      fill: false,
+      splitFullWidth: false,
+    },
+  );
   const canRemove = visibleCards.length > 1;
   const currentTypes = layout.cards.map(c => c.type);
 
   return (
-    <div
+    <GlassView
+      ref={rootRef}
+      // No fill of its own: the glass field is painted once on the app canvas.
       style={{
         width: '100%', height: '100%', display: 'flex', flexDirection: 'column',
-        background: gradient.workspace,
       }}
     >
+      {navigationNotice && <div role="status" style={{ padding: `${space.sm}px ${space.xl}px`, fontFamily: font.body, fontSize: textSize.small, color: colors.textMuted }}>{navigationNotice}</div>}
       {/* Home had no title at all — the one view of the four that never named
           itself, and its controls were sticky INSIDE the scroller. Both now
           match every other view. */}
       <ViewHeader
         title="Home"
+        // The agent's status, beside the name of the view it belongs to. It
+        // used to live in the rail: a second line under the Home row when the
+        // sidebar was open, and a loose green dot beside the icon when it was
+        // closed — which marked a row without saying anything. Here it has
+        // room for the name and the word, not just the colour.
+        afterTitle={<HeaderAgentStatus data={data} error={error} />}
         // A failed poll keeps the last good payload, which is right — and
         // silent, which is not. Once the figures below stop being refreshed the
         // header says how old they are and offers the way back. Said in the
@@ -262,6 +420,7 @@ export function Dashboard() {
           <Button
             colors={colors}
             type="button"
+            size="regular"
             flashSuccess={false}
             onClick={() => refresh()}
           >
@@ -269,11 +428,42 @@ export function Dashboard() {
           </Button>
         )}
         <SaveIndicator state={saveState} />
-        {isEditMode && (
-          <DashboardOverflowMenu items={[
-            { label: 'Reset to default', icon: <FiRotateCcw size={14} />, onClick: () => setShowResetConfirm(true) },
-          ]} />
-        )}
+        <DashboardOverflowMenu items={[
+          {
+            label: 'Revert to previous layout',
+            icon: <FiRotateCcw size={14} />,
+            // Reverts at once (no confirm): not the menu's first focus.
+            mutating: true,
+            onClick: () => {
+              setSaveState('saving');
+              revertLayout()
+                .then(() => { setSaveState('saved'); setTimeout(() => setSaveState('idle'), 1000); })
+                .catch(() => { setSaveState('error'); setTimeout(() => setSaveState('idle'), 2000); });
+            },
+          },
+          ...(isEditMode
+            ? [{ label: 'Reset to default', icon: <FiRotateCcw size={14} />, onClick: () => setShowResetConfirm(true) }]
+            : []),
+        ]} />
+        <Button
+          colors={colors}
+          type="button"
+          onClick={() => setShowLayouts(true)}
+          size="regular"
+          style={{
+            '--pa-btn-bg': colors.surface,
+            '--pa-btn-fg': colors.textMuted,
+            '--pa-btn-border': colors.border,
+            '--pa-btn-bg-hover': colors.surfaceHi,
+            '--pa-btn-fg-hover': colors.text,
+            '--pa-btn-border-hover': colors.borderHi,
+            fontFamily: font.body,
+          } as CSSProperties}
+        >
+          <span style={{ display: 'flex', alignItems: 'center', gap: space.sm }}>
+            <FiLayout size={14} /> Layouts
+          </span>
+        </Button>
         <CustomizeButton
           editing={isEditMode}
           onToggle={() => setIsEditMode(!isEditMode)}
@@ -288,9 +478,9 @@ export function Dashboard() {
         // chrome. This names both so "shape cards into columns or rows" is not
         // a hidden feature.
         <div style={{
-          flexShrink: 0, padding: `${space.md}px ${space.huge}px`,
+          flexShrink: 0, padding: `${space.md}px ${pageInset.x}px`,
           background: colors.cyanSoft, borderBottom: `1px solid ${colors.border}`,
-          fontFamily: font.body, fontSize: textSize.caption, color: colors.cyan,
+          fontFamily: font.body, fontSize: textSize.caption, color: colors.accentText,
           display: 'flex', alignItems: 'center', gap: space.md,
         }}>
           <FiEdit2 size={12} />
@@ -304,7 +494,8 @@ export function Dashboard() {
       {/* 28/32/40 measured close to `huge` (24) but past its ceiling — the
           space scale caps at panel-scale padding, and this is exactly that:
           round to the ceiling rather than add a step for one caller. */}
-      <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', padding: `${space.huge}px` }}>
+      <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', padding: `${space.huge}px ${pageInset.x}px` }}>
+      <div className="pa-home-content">
 
       {/* The banner slot (C8): ONE of these is on screen at a time, never both.
           Echo resurfaces a dormant Brain thread; Learn next coaches an untried
@@ -312,24 +503,52 @@ export function Dashboard() {
           simultaneously in identical shells, which read as one banner split in
           two — `bannerSlot` now hands the slot to whichever has something to
           say, Learn next first. Both are hidden while arranging cards. */}
-      {!isEditMode && <LearnNext />}
-      {!isEditMode && <Echo />}
+      {firstAction && <section aria-label="Get started" {...slabAttrs} style={{
+        padding: space.huge, marginBottom: space.xxxl, borderRadius: shape.card,
+        border: `1px solid ${colors.border}`, background: colors.surface, fontFamily: font.body,
+      }}>
+        <h2 style={{ margin: 0, fontFamily: font.display, fontSize: textSize.title, color: colors.text }}>Start with a model</h2>
+        <p style={{ margin: `${space.xl}px 0`, fontSize: textSize.body, lineHeight: 1.5, color: colors.textMuted }}>
+          Choose a hosted model or one on this Mac to start working with your agent.
+        </p>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.md }}>
+          <Button colors={colors} variant="primary" size="large" flashSuccess={false} onClick={() => { void openChatModelSetup(); }}>Choose a model</Button>
+          <Button colors={colors} variant="ghost" size="large" flashSuccess={false} onClick={() => { navigateToTool('world'); }}>Explore World</Button>
+        </div>
+        <p style={{ margin: `${space.xxl}px 0 0`, fontSize: textSize.small, color: colors.textMuted }}>
+          No runs or memories yet. Your activity will appear here as you work.
+        </p>
+      </section>}
+
+      {/* The agent-first top: greeting, one honest line, the briefing. Fixed
+          (not a card) so Home always opens on what matters; the cards below —
+          Waiting for you, Calendar, To-dos, goals, conversations — stay
+          fully customizable. Hidden while a card is expanded and on the
+          first-run screen above. */}
+      {!firstAction && !focusMode && <HomeAgentTop data={data} failing={failing} lastOkAt={lastOkAt} />}
+      {!firstAction && !focusMode && <HarnessCapacityStrip />}
 
       {/* CSS Grid — reflows natively with the container, no JS width measurement */}
       <div
         ref={gridRef}
+        data-testid="home-grid"
+        className={dailyOverview ? 'pa-home-overview' : undefined}
         onPointerMove={dragSrcId ? handlePointerMove : resizeId ? handleResizeMove : undefined}
         onPointerUp={dragSrcId ? handlePointerUp : resizeId ? handleResizeUp : undefined}
         style={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(12, 1fr)',
-          gridAutoRows: ROW_HEIGHT,
+          gridTemplateColumns: 'repeat(12, minmax(0, 1fr))',
+          // Both modes reserve the same saved card space. Daily section
+          // headings use auto rows; their cards get the equivalent fixed height.
+          // Focus is the only presentation that changes card geometry.
+          gridAutoRows: focusMode || dailyOverview ? 'auto' : ROW_HEIGHT,
+          gridAutoFlow: 'row',
           gap: GAP,
           touchAction: isEditMode ? 'none' : 'auto',
           userSelect: (dragSrcId || resizeId) ? 'none' : 'auto',
         }}
       >
-        {visibleCards.map(card => {
+        {visibleCards.map((card, index) => {
           const entry = registry[card.type];
           // A card in the layout with no registry entry used to `return null`:
           // it left a hole in the grid and no explanation. Two of the default
@@ -339,23 +558,55 @@ export function Dashboard() {
           const Component = entry?.component;
           // Manifest cards self-fetch and only need their manifest; first-party
           // code cards read pre-fetched data from cardDataMap.
-          const props = entry?.manifest ? { manifest: entry.manifest } : (cardDataMap[card.type] || {});
-          const { x, y } = card.position;
+          const props = entry?.manifest ? { manifest: entry.manifest } : {
+            ...(cardDataMap[card.type] || {}),
+            ...(card.type === 'decisions' ? { onEmptyChange: setDecisionsEmpty } : {}),
+          };
+          const { x, y, w, h } = cells[index];
           const isResizing = resizeId === card.id;
-          const w = isResizing && resizePreview ? resizePreview.w : card.size.w;
-          const h = isResizing && resizePreview ? resizePreview.h : card.size.h;
           const isDragging = dragSrcId === card.id;
           const isDragTarget = dragOverId === card.id && !isDragging;
+          const presentation: CardPresentation = !focusMode ? 'overview' : focusedId === card.id ? 'focused' : 'compact';
+          const name = entry?.name ?? card.type;
+          const cellId = `home-card-${index}`;
+          // Focus-mode geometry, drawn without explicit starts so the dense
+          // flow packs the compact tiles under the focused card (CSS `order`
+          // lifts it to the top without reordering the DOM or the layout).
+          const focusGeometry: CSSProperties | null = presentation === 'focused'
+            ? { gridColumn: '1 / -1', gridRow: 'auto', order: -1, maxHeight: undefined, display: 'flex', flexDirection: 'column' }
+            : presentation === 'compact'
+              ? { gridColumn: `span ${Math.max(COMPACT_TILE_SPAN, minSpanForWidth(gridWidth, GAP, 220))}`, gridRow: 'auto', height: COMPACT_TILE_PX, maxHeight: undefined }
+              : null;
           return (
+            <Fragment key={card.id}>
+            {dailyOverview && (card.type === 'calendar' || card.type === 'in_flight') && (
+              <h2 className="pa-home-section-title" style={{ color: colors.textMuted, fontFamily: font.display, fontSize: textSize.small }}>
+                {card.type === 'calendar' ? 'Today' : 'Activity'}
+              </h2>
+            )}
             <div
-              key={card.id}
-              ref={el => { if (el) cardRefs.current.set(card.id, el); else cardRefs.current.delete(card.id); }}
+              id={cellId}
+              data-testid={`dashboard-cell-${card.id}`}
+              data-presentation={presentation}
+              data-home-expandable={!isEditMode && presentation !== 'focused' && Component ? '' : undefined}
+              data-home-section={dailyLayout ? (card.type === 'decisions' ? 'attention' : ['calendar', 'todos'].includes(card.type) ? 'today' : 'activity') : undefined}
+              className={`pa-home-cell${presentation === 'focused' && !supportsFocusMorph() ? ' pa-home-focus-enter' : ''}`}
+              role={presentation === 'focused' ? 'region' : undefined}
+              aria-label={presentation === 'focused' ? `${name}, expanded` : undefined}
+              ref={getCellRef(card.id)}
               onPointerDown={isEditMode && !resizeId ? (e) => handlePointerDown(card.id, e) : undefined}
               style={{
-                gridColumn: `${x + 1} / span ${w}`,
-                gridRow: `${y + 1} / span ${h}`,
+                '--pa-home-vt-name': `pa-home-cell-${index}`,
+                gridColumn: dailyOverview ? (w === 12 ? '1 / -1' : `span ${w}`) : `${x + 1} / span ${w}`,
+                gridRow: dailyOverview ? 'auto' : `${y + 1} / span ${h}`,
+                height: dailyOverview && !(card.type === 'decisions' && !isEditMode && decisionsEmpty)
+                  ? h * ROW_HEIGHT + (h - 1) * GAP : undefined,
+                alignSelf: 'stretch',
                 cursor: isEditMode ? (isDragging ? 'grabbing' : 'grab') : 'default',
-                borderRadius: radius.lg,
+                // The cell clips the card it holds at zero inset, so its
+                // corner IS the card's (concentric: r − 0) — shape.card, not
+                // a second radius chosen beside it.
+                borderRadius: shape.card,
                 outline: isDragTarget
                   ? `2px solid ${colors.cyan}`
                   : isResizing ? `2px solid ${colors.cyan}`
@@ -367,25 +618,50 @@ export function Dashboard() {
                 // spring. `reduceMotion` drops the scale outright rather than
                 // just shortening it — a card that visibly grows and shrinks
                 // is exactly the motion that setting asks to lose.
-                boxShadow: isDragging
-                  ? colors.elevationFloating
-                  : isEditMode ? `0 0 ${space.xl}px ${colors.cyanGlow}` : 'none',
-                transform: !reduceMotion && isDragging ? 'scale(1.02)' : 'scale(1)',
+                // C2: edit mode no longer wears a cyanGlow halo (neon glow,
+                // A7/D13) — the 1px accent outline above already says it.
+                boxShadow: isDragging ? colors.elevationFloating : 'none',
+                // 'none' at rest, never 'scale(1)': any transform makes the card
+                // the containing block for fixed descendants, so a modal opened
+                // inside it would be trapped in the card (DetailModal also portals).
+                transform: !reduceMotion && isDragging ? 'scale(1.02)' : 'none',
                 opacity: isDragging ? 0.5 : 1,
+                // Composited properties only (spec §4.3): the outline width
+                // change is applied, not tweened. Pick-up on the snappy
+                // spring, the settle on the smooth one, each at its own
+                // settle time via transition().
                 transition: reduceMotion || isResizing
                   ? 'none'
                   : isDragging
-                    ? `outline ${duration.fast}ms ${ease.out}, box-shadow ${duration.snappy}ms ${ease.snappy}, transform ${duration.snappy}ms ${ease.snappy}, opacity ${duration.fast}ms ${ease.out}`
-                    : `outline ${duration.fast}ms ${ease.out}, box-shadow ${duration.smooth}ms ${ease.smooth}, transform ${duration.smooth}ms ${ease.smooth}, opacity ${duration.fast}ms ${ease.out}`,
+                    ? `${transition('release', 'box-shadow', 'transform')}, ${transition('hover', 'opacity')}`
+                    : `${transition('selection', 'box-shadow', 'transform')}, ${transition('hover', 'opacity')}`,
                 position: 'relative',
-                minHeight: 0,
+                minWidth: 0, minHeight: 0,
                 overflow: 'hidden',
+                display: 'flex', flexDirection: 'column',
                 userSelect: isEditMode ? 'none' : 'auto',
-              }}
+                ...focusGeometry,
+              } as CSSProperties}
             >
-              {Component
-                ? <Component {...props} />
-                : <MissingCard type={card.type} status={registryStatus} />}
+              {presentation === 'focused' && (
+                <FocusBar name={name} cellId={cellId} onCollapse={collapse} />
+              )}
+              <CardPresentationProvider value={{ presentation, expand: () => expand(card.id), collapse }}>
+                {/* Keep the card mounted as its presentation changes. In
+                    overview/compact, contents preserves its original box and
+                    height:100% sizing against the saved cell dimensions.
+                    Focus needs a flex body below the focus bar. */}
+                <div data-home-card-body="" style={presentation === 'focused'
+                  ? { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }
+                  : { display: 'contents' }}>
+                  {Component
+                    ? <Component {...props} />
+                    : <MissingCard type={card.type} status={registryStatus} />}
+                </div>
+              </CardPresentationProvider>
+              {!isEditMode && presentation !== 'focused' && Component && (
+                <ExpandCardButton name={name} cellId={cellId} onExpand={() => expand(card.id)} />
+              )}
               {isEditMode && (
                 <RemoveButton
                   disabled={!canRemove}
@@ -398,67 +674,81 @@ export function Dashboard() {
                 />
               )}
             </div>
+            </Fragment>
           );
         })}
       </div>
+      {!isEditMode && <div style={{ marginTop: space.xxl }}>
+        <LearnNext modelConfigured={hasModel} />
+        <Echo />
+      </div>}
 
-      {/* Drag ghost — follows pointer during reorder */}
-      {dragSrcId && dragPos && (() => {
-        const srcCard = visibleCards.find(c => c.id === dragSrcId);
+      {/* Drag ghost — follows pointer during reorder (transform, not left/top) */}
+      {((dragSrcId && dragPos) || settlePos) && (() => {
+        const srcCard = dragSrcId ? visibleCards.find(c => c.id === dragSrcId) : null;
         const entry = srcCard ? registry[srcCard.type] : null;
-        if (!entry) return null;
+        if (entry) ghostName.current = entry.name;
+        if (!entry && !settlePos) return null;
         const gh = dragGhostSize.current;
+        const size = { w: gh.w, h: Math.min(gh.h, 80) };
+        const at = settlePos ?? ghostPosition(dragPos!, { x: -gh.w / 2, y: -20 }, size, { w: window.innerWidth, h: window.innerHeight });
         return (
           <div style={{
             position: 'fixed',
-            left: dragPos.x - gh.w / 2,
-            top: dragPos.y - 20,
+            left: 0,
+            top: 0,
+            transform: `translate3d(${at.x}px, ${at.y}px, 0)`,
+            willChange: 'transform',
             width: gh.w,
-            height: Math.min(gh.h, 80),
+            height: size.h,
             background: colors.surface,
             border: `1px solid ${colors.cyan}`,
-            borderRadius: radius.lg,
+            borderRadius: shape.card,
             opacity: 0.85,
             pointerEvents: 'none',
             zIndex: 100,
             display: 'flex', alignItems: 'center', justifyContent: 'center',
             fontFamily: font.body, fontSize: textSize.caption, fontWeight: 600,
-            color: colors.cyan,
+            color: colors.accentText,
             boxShadow: colors.elevationOverlay,
           }}>
-            {entry.name}
+            {entry ? entry.name : ghostName.current}
           </div>
         );
       })()}
 
       {/* Add card placeholder — edit mode only */}
+      {/* C2: the add-card slot is a ghost Button — the accent border on
+          hover is the primitive's --pa-btn-border-hover (it was two
+          currentTarget.style handlers), with its press and focus ring.
+          Card-shaped: the slot stands where a card will go. */}
       {isEditMode && (
-        <div
+        <Button
+          colors={colors}
+          type="button"
+          size="large"
+          className="pa-btn--row"
           onClick={() => setShowPicker(true)}
           style={{
-            marginTop: space.xxl,
-            height: 80, borderRadius: radius.lg,
-            border: `1px dashed ${colors.border}`,
-            background: colors.cyanSoft,
-            display: 'flex', alignItems: 'center', justifyContent: 'center',
-            gap: space.md, cursor: 'pointer',
-            transition: reduceMotion ? 'none' : `border-color ${duration.fast}ms ${ease.out}, background ${duration.fast}ms ${ease.out}`,
-          }}
-          onMouseEnter={e => {
-            e.currentTarget.style.borderColor = colors.cyan;
-            e.currentTarget.style.background = colors.cyanSoft;
-          }}
-          onMouseLeave={e => {
-            e.currentTarget.style.borderColor = colors.border;
-            e.currentTarget.style.background = colors.cyanSoft;
-          }}
+            '--pa-btn-bg': colors.cyanSoft,
+            '--pa-btn-bg-hover': colors.cyanSoft,
+            '--pa-btn-bg-active': colors.cyanGlow,
+            '--pa-btn-fg': colors.textMuted,
+            '--pa-btn-border': colors.border,
+            '--pa-btn-border-hover': colors.cyan,
+            '--pa-btn-radius': `${shape.card}px`,
+            '--pa-btn-weight': 400,
+            borderStyle: 'dashed',
+            width: '100%', height: 80, marginTop: space.xxl,
+            gap: space.md, fontFamily: font.body,
+          } as CSSProperties}
         >
-          <FiPlus size={16} style={{ color: colors.textMuted }} />
-          <span style={{ fontFamily: font.body, fontSize: textSize.small, color: colors.textMuted }}>
-            Add card
-          </span>
-        </div>
+          <FiPlus size={16} />
+          Add card
+        </Button>
       )}
+
+      </div>
 
       </div>
 
@@ -485,7 +775,29 @@ export function Dashboard() {
           onCancel={() => setShowResetConfirm(false)}
         />
       )}
-    </div>
+
+      {showLayouts && (
+        <LayoutsGallery
+          currentLayout={layout}
+          onApply={async (next) => { await persistLayout(next); }}
+          onClose={() => setShowLayouts(false)}
+        />
+      )}
+
+      {/* The agent's preview_dashboard_layout tool proposed a layout — shown
+          as the same overlay the gallery's own "Try" uses (R7), regardless of
+          whether Layouts is open. Never applies on its own (P9). */}
+      {!showLayouts && agentPreview && (
+        <LayoutPreviewOverlay
+          current={layout}
+          proposed={agentPreview.layout}
+          reason={agentPreview.reason}
+          comingSoon={agentPreviewTemplate ? comingSoonCards(agentPreviewTemplate) : []}
+          onApply={async () => { await persistLayout(agentPreview.layout); clearDashboardLayoutPreview(); }}
+          onKeepCurrent={() => clearDashboardLayoutPreview()}
+        />
+      )}
+    </GlassView>
   );
 }
 
@@ -499,61 +811,60 @@ function RemoveButton({ disabled, onClick }: { disabled: boolean; onClick: () =>
     // primitive's `--pa-btn-*-hover` pair, held at the resting values when the
     // last card can't be removed.
     <Tooltip content={disabled ? 'Dashboard needs at least one card' : 'Remove this card'}>
-      <Button
+      <IconButton
         colors={colors}
-        variant="bare"
+        size="regular"
         type="button"
         onClick={e => { e.stopPropagation(); if (!disabled) onClick(); }}
-        aria-label="Remove this card"
+        label="Remove this card"
         style={{
           '--pa-btn-bg': disabled ? colors.cyanSoft : colors.surface,
           '--pa-btn-fg': disabled ? colors.textDim : colors.textMuted,
-          '--pa-btn-border': 'transparent',
-          '--pa-btn-bg-hover': disabled ? colors.cyanSoft : colors.danger + '26',
+          '--pa-btn-bg-hover': disabled ? colors.cyanSoft : alpha(colors.danger, 0.149),
           '--pa-btn-fg-hover': disabled ? colors.textDim : colors.danger,
-          '--pa-btn-bg-active': disabled ? colors.cyanSoft : colors.danger + '26',
-          '--pa-btn-pad': '0',
-          '--pa-btn-radius': '50%',
+          '--pa-btn-bg-active': disabled ? colors.cyanSoft : alpha(colors.danger, 0.149),
+          // Round over the card's corner: the capsule role on a square box.
+          '--pa-btn-radius': `${shape.capsule}px`,
           position: 'absolute', top: space.md, right: space.md, zIndex: 5,
-          width: 24, height: 24,
           cursor: disabled ? 'not-allowed' : 'pointer',
         } as CSSProperties}
       >
         <FiX size={14} />
-      </Button>
+      </IconButton>
     </Tooltip>
   );
 }
 
 function ResizeHandle({ onPointerDown }: { onPointerDown: (e: React.PointerEvent) => void }) {
-  const { colors, reduceMotion } = useTheme();
-  const [hover, setHover] = useState(false);
+  const { colors } = useTheme();
+  // C2: one element. The tab stop (for the tip, on keyboard focus) IS the
+  // handle, so it shows the global focus ring (the wrapper's inline
+  // outline:none is gone), and the hover wash is a CSS hover group — on
+  // :hover and on keyboard focus alike, instant — not a JS flag.
   return (
     <Tooltip content="Drag to resize — wider for a row, taller for a column">
-      <span tabIndex={0} style={{ outline: 'none' }}>
-        <div
-          onPointerDown={onPointerDown}
-          onMouseEnter={() => setHover(true)}
-          onMouseLeave={() => setHover(false)}
-          style={{
-            position: 'absolute', bottom: space.xs, right: space.xs, width: 22, height: 22,
-            cursor: 'nwse-resize', zIndex: 5,
-            // Concentric to the card's own radius.lg corner, 4px in — the one
-            // clean corner-offset relationship in this file (D4).
-            borderRadius: concentric(radius.lg, 4),
-            background: hover ? colors.cyanGlow : colors.cyanSoft,
-            border: `1px solid ${colors.cyan}`,
-            display: 'flex', alignItems: 'center', justifyContent: 'center',
-            transition: reduceMotion ? 'none' : `background ${duration.fast}ms ${ease.out}`,
-          }}
-        >
-          {/* Was a hand-drawn <svg> (two diagonal strokes). Feather has no
-              resize-handle glyph, but a corner arrow is the conventional
-              substitute and IS a glyph Feather has a name for — the
-              one-icon-system gate's own test: "ask whether Feather would have
-              a word for it; if it would, use Feather's." */}
-          <FiCornerRightDown size={12} color={colors.cyan} />
-        </div>
+      <span
+        tabIndex={0}
+        className="pa-hover-group"
+        onPointerDown={onPointerDown}
+        style={{
+          '--pa-hover-bg': colors.cyanSoft,
+          '--pa-hover-fill': colors.cyanGlow,
+          position: 'absolute', bottom: space.xs, right: space.xs, width: 22, height: 22,
+          boxSizing: 'border-box',
+          cursor: 'nwse-resize', zIndex: 5,
+          // Concentric to the card's own corner, 4px in (D4).
+          borderRadius: concentric(shape.card, space.xs),
+          border: `1px solid ${colors.cyan}`,
+          display: 'flex', alignItems: 'center', justifyContent: 'center',
+        } as CSSProperties}
+      >
+        {/* Was a hand-drawn <svg> (two diagonal strokes). Feather has no
+            resize-handle glyph, but a corner arrow is the conventional
+            substitute and IS a glyph Feather has a name for — the
+            one-icon-system gate's own test: "ask whether Feather would have
+            a word for it; if it would, use Feather's." */}
+        <FiCornerRightDown size={12} color={colors.cyan} />
       </span>
     </Tooltip>
   );

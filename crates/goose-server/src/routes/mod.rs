@@ -14,6 +14,7 @@ pub mod brain;
 pub mod browser_act;
 pub mod browser_content;
 pub mod browser_state;
+pub mod captures;
 pub mod cards;
 pub mod coding_session;
 pub mod config_management;
@@ -37,7 +38,10 @@ pub mod grow;
 pub mod grow_analytics;
 pub mod grow_media;
 pub mod growth_actions;
+pub mod growth_evidence;
+pub mod growth_source;
 pub mod growth_verify;
+pub mod guard;
 pub mod henry_status;
 pub mod identity;
 pub mod inbox;
@@ -47,16 +51,23 @@ pub mod job_health;
 pub mod librarian;
 #[cfg(feature = "local-inference")]
 pub mod local_inference;
+pub mod meetings;
+pub mod model_discovery;
+pub mod model_review;
 pub mod ollama;
 pub mod onboarding;
+pub mod owner;
 pub mod packs;
 pub mod people;
+pub mod program;
+mod project_stack_detection;
 pub mod projects;
 pub mod prompts;
 pub mod public_apis;
 pub mod reader;
 pub mod recipe;
 pub mod recipe_utils;
+pub mod relationship_strength;
 pub mod reply;
 pub mod runs;
 pub mod sampling;
@@ -75,6 +86,7 @@ pub mod tunnel;
 pub mod utils;
 pub mod version;
 pub mod voice;
+pub mod voice_home;
 pub mod workers;
 pub mod workspaces;
 pub mod world;
@@ -170,6 +182,7 @@ pub fn configure(state: Arc<crate::state::AppState>) -> Router {
         .merge(coding_session::routes(state.clone()))
         .merge(security::routes(state.clone()))
         .merge(prompts::routes())
+        .merge(program::routes(state.clone()))
         .merge(recipe::routes(state.clone()))
         .merge(session::routes(state.clone()))
         .merge(schedule::routes(state.clone()))
@@ -198,12 +211,16 @@ pub fn configure(state: Arc<crate::state::AppState>) -> Router {
         .merge(brain::routes(state.clone()))
         .merge(people::routes(state.clone()))
         .merge(inbox::routes(state.clone()))
+        .merge(captures::routes(state.clone()))
         .merge(dashboard::routes(state.clone()))
         .merge(dashboard_cards::routes(state.clone()))
         .merge(council::routes(state.clone()))
         .merge(identity::routes(state.clone()))
+        .merge(owner::routes(state.clone()))
         .merge(workers::routes(state.clone()))
         .merge(findings::routes(state.clone()))
+        .merge(model_review::routes(state.clone()))
+        .merge(model_discovery::routes())
         .merge(storage::routes(state.clone()))
         .merge(ollama::routes(state.clone()))
         .merge(packs::routes())
@@ -212,11 +229,13 @@ pub fn configure(state: Arc<crate::state::AppState>) -> Router {
         .merge(runs::routes(state.clone()))
         .merge(world::routes(state.clone()))
         .merge(projects::routes(state.clone()))
+        .merge(meetings::routes(state.clone()))
         .merge(cards::routes(state.clone()))
         .merge(grow::routes(state.clone()))
         .merge(grow_analytics::routes(state.clone()))
         .merge(grow_media::routes(state.clone()))
         .merge(growth_actions::routes(state.clone()))
+        .merge(guard::routes(state.clone()))
         .merge(first_party_analytics::routes(state.clone()))
         .merge(governance::routes(state.clone()))
         .merge(decisions::routes(state.clone()))
@@ -226,6 +245,7 @@ pub fn configure(state: Arc<crate::state::AppState>) -> Router {
         // Voice HTTP endpoints — on-demand model downloader + synth primitive
         // (the public `/voice` WS is merged above; these are bearer-protected).
         .merge(voice::http_routes(state.clone()))
+        .merge(voice_home::routes(state.clone()))
         .merge(crate::app_catalog::routes(state.clone()));
 
     #[cfg(feature = "local-inference")]
@@ -299,10 +319,16 @@ fn ui_dist_path() -> Option<std::path::PathBuf> {
         }
     }
 
-    // 2. Relative to current exe (../share/permagent/ui or sibling)
+    // 2. In the macOS application bundle. Tauri stages this directory as
+    // Contents/Resources/ui so the daemon can serve pairing/companion pages
+    // without the source checkout or an environment override.
     if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = packaged_ui_dir(&exe) {
+            return Some(dir);
+        }
+
+        // 3. Development: locate the command center dist relative to the exe.
         if let Some(parent) = exe.parent() {
-            // Development: repo root / ui/command-center/dist
             for ancestor in parent.ancestors().take(5) {
                 let candidate = ancestor.join("ui/command-center/dist");
                 if candidate.join("index.html").exists() {
@@ -313,4 +339,42 @@ fn ui_dist_path() -> Option<std::path::PathBuf> {
     }
 
     None
+}
+
+/// Resolve the explicitly staged UI path for `Contents/MacOS/<daemon>`.
+fn packaged_ui_dir(exe: &std::path::Path) -> Option<std::path::PathBuf> {
+    let contents = exe.parent()?.parent()?;
+    let ui = contents.join("Resources").join("ui");
+    ui.join("index.html").is_file().then_some(ui)
+}
+
+#[cfg(test)]
+mod packaged_ui_tests {
+    use super::packaged_ui_dir;
+
+    #[test]
+    fn finds_ui_staged_in_macos_bundle_resources_without_checkout() {
+        let root = tempfile::tempdir().unwrap();
+        let contents = root.path().join("Permagent.app/Contents");
+        let executable = contents.join("MacOS/permagentd");
+        let ui = contents.join("Resources/ui");
+        std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&ui).unwrap();
+        std::fs::write(&executable, b"fixture daemon").unwrap();
+        std::fs::write(ui.join("index.html"), b"<html>fixture</html>").unwrap();
+
+        assert_eq!(packaged_ui_dir(&executable), Some(ui));
+    }
+
+    #[test]
+    fn ignores_incomplete_bundle_ui_resource() {
+        let root = tempfile::tempdir().unwrap();
+        let contents = root.path().join("Permagent.app/Contents");
+        let executable = contents.join("MacOS/permagentd");
+        std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(contents.join("Resources/ui")).unwrap();
+        std::fs::write(&executable, b"fixture daemon").unwrap();
+
+        assert_eq!(packaged_ui_dir(&executable), None);
+    }
 }

@@ -15,7 +15,6 @@ import {
   draftKey,
   farPartsFor,
   migrateLegacyDraft,
-  pruneDrafts,
   readDrafts,
   type MeetingDraft,
 } from './useMeetingDictation';
@@ -68,26 +67,12 @@ describe('readDrafts', () => {
   });
 });
 
-describe('pruneDrafts', () => {
-  it('bounds the stash and never evicts the recording being written', () => {
-    // Oldest first so the live one is also the oldest — the case a naive
-    // "drop the oldest" would get wrong.
-    const live = '2026-08-07T00:00:00.000Z';
-    stash(draft(live));
+describe('recovery capacity', () => {
+  it('retains every draft when old data already exceeds the new start limit', () => {
     for (let i = 1; i <= MAX_DRAFTS + 3; i++) {
       stash(draft(`2026-08-07T0${i}:00:00.000Z`));
     }
-    pruneDrafts(live);
-    const kept = readDrafts().map(d => d.startedAt);
-    expect(kept).toHaveLength(MAX_DRAFTS);
-    expect(kept).toContain(live);
-  });
-
-  it('leaves a stash that is already within bounds alone', () => {
-    stash(draft('2026-08-07T09:00:00.000Z'));
-    stash(draft('2026-08-07T10:00:00.000Z'));
-    pruneDrafts('2026-08-07T10:00:00.000Z');
-    expect(readDrafts()).toHaveLength(2);
+    expect(readDrafts()).toHaveLength(MAX_DRAFTS + 3);
   });
 });
 

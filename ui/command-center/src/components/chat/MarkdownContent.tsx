@@ -1,13 +1,77 @@
-import ReactMarkdown from 'react-markdown';
+import { isValidElement, type ReactNode } from 'react';
+import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { CodeBlock } from './CodeBlock';
-import { font } from '../../styles/tokens';
+import { font, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { useBrowserNavigate } from '../../hooks/useBrowserNavigate';
+import { stripVoiceDeliveryTags } from '../../lib/voiceDeliveryTags';
 
-export function MarkdownContent({ content }: { content: string }) {
+/** Visible link text that reads as a URL or host (so it can disguise where the
+ *  link really goes). */
+const URLISH_TEXT = /^(?:https?:\/\/)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?(?:[/?#]|$)/i;
+
+function nodeText(node: ReactNode): string {
+  if (node == null || typeof node === 'boolean') return '';
+  if (typeof node === 'string' || typeof node === 'number') return String(node);
+  if (Array.isArray(node)) return node.map(nodeText).join('');
+  if (isValidElement(node)) return nodeText((node.props as { children?: ReactNode }).children);
+  return '';
+}
+
+function hostOf(url: string): string | null {
+  try { return new URL(url).host.toLowerCase(); } catch { return null; }
+}
+
+/**
+ * `untrusted` is for text that other people or a model wrote (meeting notes,
+ * transcripts): it never fetches or links anything beyond a plain http(s)
+ * link. Images render as inert text (alt + URL); only `http:`/`https:` hrefs
+ * become links (everything else is text); a link whose visible text looks like
+ * a different URL shows its real host; voice-delivery tags are kept as written;
+ * and single line breaks are preserved. Default false: chat and every other
+ * caller render exactly as before.
+ */
+export function MarkdownContent({ content, untrusted = false }: { content: string; untrusted?: boolean }) {
   const { colors } = useTheme();
   const openInBrowser = useBrowserNavigate();
+  const untrustedComponents: Components = untrusted ? {
+    img({ src, alt }) {
+      const url = typeof src === 'string' ? src : '';
+      return <span>{`[image: ${alt || 'untitled'}${url ? ` ${url}` : ''}]`}</span>;
+    },
+    a({ href, children }) {
+      const host = typeof href === 'string' && /^https?:\/\//i.test(href) ? hostOf(href) : null;
+      if (!host) return <span>{children}</span>;
+      const text = nodeText(children).trim();
+      const textHost = URLISH_TEXT.test(text) ? hostOf(/^https?:\/\//i.test(text) ? text : `http://${text}`) : null;
+      // `host` never includes userinfo (`https://zoom.us@evil.example` is evil.example).
+      let hasUserinfo = false;
+      try { const u = new URL(href!); hasUserinfo = !!(u.username || u.password); } catch { /* host parsed above */ }
+      // Anything whose visible text is not exactly where it goes shows the real host.
+      const mismatch = hasUserinfo || !(text === href || (textHost !== null && textHost === host));
+      return (
+        <>
+          <a
+            href={href}
+            rel="noopener noreferrer"
+            onClick={(e) => { e.preventDefault(); openInBrowser(href!); }}
+            className="underline transition-colors cursor-pointer hover:opacity-80"
+            style={{ color: colors.accentText }}
+          >
+            {children}
+          </a>
+          {mismatch && <span style={{ opacity: 0.7 }}>{` (${host})`}</span>}
+        </>
+      );
+    },
+    p({ children }) {
+      return <p className="my-1" style={{ whiteSpace: 'pre-line' }}>{children}</p>;
+    },
+    li({ children }) {
+      return <li style={{ whiteSpace: 'pre-line' }}>{children}</li>;
+    },
+  } : {};
   return (
     <ReactMarkdown
       remarkPlugins={[remarkGfm]}
@@ -18,7 +82,7 @@ export function MarkdownContent({ content }: { content: string }) {
           if (inline) {
             return (
               <code
-                className="rounded px-1 py-0.5 text-[12px]"
+                className="rounded px-1 py-0.5 text-pa-caption"
                 style={{ backgroundColor: colors.codeBg, color: colors.codeText, wordBreak: 'break-all', fontFamily: font.mono }}
                 {...props}
               >
@@ -42,10 +106,8 @@ export function MarkdownContent({ content }: { content: string }) {
               target={isWeb ? undefined : '_blank'}
               rel="noopener noreferrer"
               onClick={isWeb ? (e) => { e.preventDefault(); openInBrowser(href!); } : undefined}
-              className="underline transition-colors cursor-pointer"
-              style={{ color: colors.cyan }}
-              onMouseEnter={e => (e.currentTarget.style.opacity = '0.8')}
-              onMouseLeave={e => (e.currentTarget.style.opacity = '1')}
+              className="underline transition-colors cursor-pointer hover:opacity-80"
+              style={{ color: colors.accentText }}
             >
               {children}
             </a>
@@ -54,7 +116,7 @@ export function MarkdownContent({ content }: { content: string }) {
         table({ children }) {
           return (
             <div className="overflow-x-auto my-2">
-              <table className="min-w-full text-[11px]" style={{ border: `1px solid ${colors.border}` }}>{children}</table>
+              <table className="min-w-full text-pa-micro" style={{ border: `1px solid ${colors.border}` }}>{children}</table>
             </div>
           );
         },
@@ -81,7 +143,7 @@ export function MarkdownContent({ content }: { content: string }) {
           return (
             <blockquote
               className="pl-3 my-2 italic"
-              style={{ borderLeft: `2px solid ${colors.cyan}66`, color: colors.textMuted }}
+              style={{ borderLeft: `2px solid ${alpha(colors.cyan, 0.4)}`, color: colors.textMuted }}
             >
               {children}
             </blockquote>
@@ -93,9 +155,10 @@ export function MarkdownContent({ content }: { content: string }) {
         hr() {
           return <hr className="my-2" style={{ borderColor: colors.border }} />;
         },
+        ...untrustedComponents,
       }}
     >
-      {content}
+      {untrusted ? content : stripVoiceDeliveryTags(content)}
     </ReactMarkdown>
   );
 }

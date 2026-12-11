@@ -14,11 +14,17 @@ use crate::agents::self_knowledge::{
 };
 use crate::config::Config;
 
+pub mod admission;
 pub mod brief;
+pub mod convene_plan;
 pub mod debate;
 pub mod deliver;
 pub mod due;
+/// Grow's consultation: a debate over one review's candidate actions.
+pub mod grow;
 pub mod membership;
+pub mod plan;
+pub mod preparation;
 pub mod store;
 pub mod verdict;
 
@@ -54,9 +60,9 @@ pub const SELF_KNOWLEDGE_FEATURE: FeatureDescriptor = FeatureDescriptor {
         TeachingStep {
             title: "The user flips the switch",
             body: "The Council is off until the user turns on council_enabled under \
-                   Settings → Features. A scanner of every connected chat model is \
+                   Settings → Agents. A scanner of every connected chat model is \
                    switched on by them, never by you. Coding CLIs are not seats; \
-                   membership checkboxes on that same Features row exclude a provider. \
+                   membership checkboxes on that same Agents row exclude a provider. \
                    Tell them plainly that each session spends API credits on every \
                    seated model.",
             open_surface: Some(SurfaceRef {
@@ -100,10 +106,31 @@ pub const SELF_KNOWLEDGE_FEATURE: FeatureDescriptor = FeatureDescriptor {
     ],
 };
 
+#[cfg(test)]
+fn test_lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
 /// Process-wide lock so Henry and the Sunday sweep cannot overlap.
 fn session_lock() -> &'static tokio::sync::Mutex<()> {
     static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+/// A process-wide permit shared by scheduled, tool-driven, and HTTP Council
+/// entry points. Reserving before an HTTP 202 makes acceptance truthful: no
+/// weekly sweep can win the lock between the route check and its spawned task.
+#[must_use = "dropping the reservation releases the Council slot"]
+pub struct ConveneReservation {
+    _guard: tokio::sync::MutexGuard<'static, ()>,
+}
+
+pub fn try_reserve() -> Result<ConveneReservation, String> {
+    session_lock()
+        .try_lock()
+        .map(|guard| ConveneReservation { _guard: guard })
+        .map_err(|_| "a council session is already running".to_string())
 }
 
 #[derive(Debug, Clone)]
@@ -125,23 +152,82 @@ pub async fn convene(
     caller: &dyn debate::MemberCaller,
 ) -> Result<Convened, String> {
     if !is_enabled() {
-        return Err("council_enabled is off — turn it on under Settings → Features".to_string());
+        return Err("council_enabled is off — turn it on under Settings → Agents".to_string());
     }
-    let _guard = session_lock()
-        .try_lock()
-        .map_err(|_| "a council session is already running".to_string())?;
-    if store::has_running(pool).await? {
-        return Err("a council session is already running".to_string());
-    }
+    let reservation = try_reserve()?;
+    convene_reserved(pool, trigger, extra_question, None, caller, reservation).await
+}
 
-    let members = membership::resolve_members().await;
-    if members.is_empty() {
-        return Err(
-            "no connected chat providers sit on the Council (connect a key, or un-exclude a seat)"
-                .to_string(),
-        );
-    }
+/// Convene one on-demand session after an explicit per-run approval.
+///
+/// The global feature flag controls automatic weekly runs and unprompted tool
+/// calls. A click on Build's "Convene Council" button is a narrower authority:
+/// it requests this one convene without silently enabling the weekly schedule.
+/// Budget admission is still required before dispatch.
+pub async fn convene_approved(
+    pool: &Pool<Sqlite>,
+    extra_question: Option<&str>,
+    project_hint: Option<&str>,
+    caller: &dyn debate::MemberCaller,
+) -> Result<Convened, String> {
+    let reservation = try_reserve()?;
+    convene_approved_reserved(pool, extra_question, project_hint, caller, reservation).await
+}
 
+/// Run an explicitly approved pass using a slot already reserved by the HTTP
+/// acceptor. Callers must obtain the permit with [`try_reserve`] before they
+/// tell a user the work was accepted.
+pub async fn convene_approved_reserved(
+    pool: &Pool<Sqlite>,
+    extra_question: Option<&str>,
+    project_hint: Option<&str>,
+    caller: &dyn debate::MemberCaller,
+    reservation: ConveneReservation,
+) -> Result<Convened, String> {
+    convene_reserved(
+        pool,
+        store::Trigger::OnDemand,
+        extra_question,
+        project_hint,
+        caller,
+        reservation,
+    )
+    .await
+}
+
+async fn convene_reserved(
+    pool: &Pool<Sqlite>,
+    trigger: store::Trigger,
+    extra_question: Option<&str>,
+    project_hint: Option<&str>,
+    caller: &dyn debate::MemberCaller,
+    _reservation: ConveneReservation,
+) -> Result<Convened, String> {
+    let prepared = preparation::prepare(
+        pool,
+        trigger,
+        extra_question,
+        project_hint,
+        caller,
+        _reservation,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    execute_prepared(pool, caller, prepared).await
+}
+
+/// Executes exactly the plan admitted before HTTP acceptance. No roster,
+/// chair, or limit resolution belongs on this side of the boundary.
+pub async fn execute_prepared(
+    pool: &Pool<Sqlite>,
+    caller: &dyn debate::MemberCaller,
+    prepared: preparation::PreparedConvene,
+) -> Result<Convened, String> {
+    let _reservation = &prepared.reservation;
+    let planned_caller = preparation::PlannedCaller {
+        caller,
+        prepared: &prepared,
+    };
     // Past the refusals: from here a session really is running, and it runs for
     // minutes — two rounds across every connected provider, then a chair. The
     // World had no way to know that (no council event constructor existed at
@@ -150,7 +236,10 @@ pub async fn convene(
     // that was refused for being off, locked, or unseated did no work, and
     // `Err` before this line must stay silent.
     announce("working");
-    let convened = run_session(pool, trigger, extra_question, caller, members).await;
+    let convened = run_session(pool, &prepared, &planned_caller).await;
+    if let Err(error) = prepared.permit.close().await {
+        tracing::error!(request_id = %prepared.plan.request_id(), %error, "Council batch close failed; claimed holds stay funded");
+    }
     // Any transition off `working` is also the Council HUD's cue to re-read
     // `/api/council/latest` — the report, if there is one, is written by now.
     announce(end_state(&convened));
@@ -182,16 +271,18 @@ fn end_state(convened: &Result<Convened, String>) -> &'static str {
 
 async fn run_session(
     pool: &Pool<Sqlite>,
-    trigger: store::Trigger,
-    extra_question: Option<&str>,
+    prepared: &preparation::PreparedConvene,
     caller: &dyn debate::MemberCaller,
-    members: Vec<membership::Member>,
 ) -> Result<Convened, String> {
-    let snapshot = brief::assemble(pool, extra_question).await?;
+    let trigger = prepared.trigger;
+    let extra_question = prepared.question.as_deref();
+    let project_hint = prepared.project.as_deref();
+    let members = &prepared.plan.members;
+    let snapshot = brief::assemble_for_project(pool, extra_question, project_hint).await?;
     let brief_value = serde_json::to_value(&snapshot).unwrap_or(serde_json::json!({}));
     let session_id = store::insert_session(pool, trigger, extra_question, &brief_value).await?;
 
-    let round1 = debate::run_round1_parallel(caller, &members, &snapshot.markdown).await;
+    let round1 = debate::run_round1_parallel(caller, members, &snapshot.markdown).await;
     for r in &round1 {
         let _ = store::insert_position(
             pool,
@@ -250,13 +341,10 @@ async fn run_session(
         .await;
     }
 
-    let (chair_provider, chair_model) = membership::chair_route();
-    let chair = membership::Member {
-        provider: chair_provider.clone(),
-        display_name: "Chair".to_string(),
-        model: chair_model.clone(),
-    };
-    let report = match debate::run_chair(caller, &chair, &snapshot.markdown, &round1, &round2).await
+    let chair = &prepared.plan.chair;
+    let chair_provider = chair.provider.clone();
+    let chair_model = chair.model.clone();
+    let report = match debate::run_chair(caller, chair, &snapshot.markdown, &round1, &round2).await
     {
         Ok(r) => r,
         Err(e) => {
@@ -282,11 +370,25 @@ async fn run_session(
         }
     };
 
-    let actions: Vec<serde_json::Value> = report
+    let plan = validated_build_plan(
+        pool,
+        &session_id,
+        &snapshot,
+        project_hint,
+        report.dag.as_ref(),
+    )
+    .await;
+    let mut actions: Vec<serde_json::Value> = report
         .actions
         .iter()
         .map(|a| serde_json::to_value(a).unwrap_or(serde_json::Value::Null))
         .collect();
+    if let Some(proposal) = &plan {
+        actions.insert(
+            0,
+            serde_json::json!({"kind": "council_dag", "proposal": proposal}),
+        );
+    }
     let _ = store::insert_report(
         pool,
         store::NewReport {
@@ -318,9 +420,16 @@ async fn run_session(
     )
     .await;
 
-    let action_ids = deliver::file_actions(pool, &session_id, &report)
-        .await
-        .unwrap_or_default();
+    let action_ids = if let Some(proposal) = plan {
+        deliver::file_plan(pool, &session_id, &report.headline, proposal)
+            .await
+            .map(|id| vec![id])
+            .unwrap_or_default()
+    } else {
+        deliver::file_actions(pool, &session_id, &report)
+            .await
+            .unwrap_or_default()
+    };
     deliver::file_briefing(
         pool,
         &session_id,
@@ -341,6 +450,108 @@ async fn run_session(
         n_actions: action_ids.len(),
         error: None,
     })
+}
+
+async fn validated_build_plan(
+    pool: &Pool<Sqlite>,
+    session_id: &str,
+    snapshot: &brief::PortfolioBrief,
+    project_hint: Option<&str>,
+    draft: Option<&plan::CouncilDagDraft>,
+) -> Option<plan::CouncilProposal> {
+    let hint = project_hint?.trim();
+    let draft = draft?.clone();
+    let project = brief::resolve_project(pool, hint).await.ok().flatten()?;
+    let program_manifest = draft.program_manifest.clone();
+    let program_manifest_sha256 = if let Some(manifest) = program_manifest.as_deref() {
+        let program = permagent_eval::ProgramDag::from_yaml(manifest).ok()?;
+        program.validate().ok()?;
+        let council_ids = draft
+            .nodes
+            .iter()
+            .map(|node| node.id.as_str())
+            .collect::<std::collections::BTreeSet<_>>();
+        let program_ids = program
+            .nodes
+            .iter()
+            .map(|node| node.id.as_str())
+            .collect::<std::collections::BTreeSet<_>>();
+        if council_ids != program_ids {
+            tracing::warn!(
+                target: "permagent::council",
+                "optional ProgramDag contract node ids do not match the Council DAG"
+            );
+            return None;
+        }
+        for council_node in &draft.nodes {
+            let program_node = program
+                .nodes
+                .iter()
+                .find(|node| node.id == council_node.id)?;
+            if program_node.depends_on != council_node.dependencies {
+                tracing::warn!(
+                    target: "permagent::council",
+                    node_id = %council_node.id,
+                    "optional ProgramDag contract dependencies do not match the Council DAG"
+                );
+                return None;
+            }
+            if program_node.exit_gate.iter().any(|gate| {
+                !council_node
+                    .acceptance_criteria
+                    .iter()
+                    .any(|criterion| criterion == gate)
+            }) {
+                tracing::warn!(
+                    target: "permagent::council",
+                    node_id = %council_node.id,
+                    "optional ProgramDag exit gates must have exact Council acceptance-criterion parity"
+                );
+                return None;
+            }
+        }
+        crate::agents::platform_extensions::program_bridge::manifest_identity_hash(&program).ok()
+    } else {
+        None
+    };
+    let memory_ids =
+        crate::project_association::list_project_memory_associations(pool, &project.id)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .take(12)
+            .map(|association| association.memory_id)
+            .collect();
+    let proposal = plan::CouncilProposal {
+        proposal_id: format!("council-{session_id}"),
+        project: plan::ProjectContext {
+            project_id: project.id,
+            project_name: project.name,
+            summary: snapshot.markdown.clone(),
+            memory_ids,
+            playbook_briefing: if crate::playbook::is_enabled() {
+                Some("Project playbook hints are embedded in the frozen summary.".to_string())
+            } else {
+                None
+            },
+        },
+        nodes: draft.nodes,
+        budget_limit: draft.budget_limit,
+        program_manifest_sha256,
+        program_manifest,
+    };
+    let report = plan::validate(&proposal, &plan::configured_worker_capabilities());
+    if report.is_valid() {
+        Some(proposal)
+    } else {
+        tracing::warn!(
+            target: "permagent::council",
+            proposal_id = %proposal.proposal_id,
+            errors = ?report.errors,
+            "Council DAG rejected before it reached the approval inbox"
+        );
+        None
+    }
 }
 
 pub async fn format_report(
@@ -468,14 +679,14 @@ fn render_status(view: &StatusView) -> String {
         out.push_str("The Council is ON (council_enabled).\n");
     } else {
         out.push_str(
-            "The Council is OFF (council_enabled=false). Flip Settings → Features to turn it on. \
+            "The Council is OFF (council_enabled=false). Flip Settings → Agents to turn it on. \
              council_status and council_report still work; council_convene refuses until the flag is on.\n",
         );
     }
     if view.seated.is_empty() {
         out.push_str(
             "Seated: none — connect a chat-completion provider key, or un-exclude a seat \
-             under Settings → Features. Coding CLIs are not seats.\n",
+             under Settings → Agents. Coding CLIs are not seats.\n",
         );
     } else {
         out.push_str(&format!(
@@ -664,7 +875,7 @@ mod tests {
         assert!(lesson.contains("council_report"));
         assert!(lesson.contains("council_convene"));
         assert!(lesson.contains("council_enabled"));
-        assert!(lesson.contains("Settings → Features"));
+        assert!(lesson.contains("Settings → Agents"));
     }
 
     /// D-N5-1: the Council had no event of any kind, so the World seat could
@@ -672,6 +883,7 @@ mod tests {
     /// seat is keyed to — and only around a session that is really running.
     #[tokio::test]
     async fn convening_announces_on_the_council_id() {
+        let _serial = test_lock().lock().await;
         let mut bus = crate::events::subscribe();
         announce("working");
         let evt = bus.try_recv().expect("convening must reach the bus");

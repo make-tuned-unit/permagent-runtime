@@ -1,0 +1,61 @@
+{
+  "result": "passed",
+  "scenario": "in-flight-compute-consent-withdrawal",
+  "hardware": "one Apple Silicon Mac; two isolated Chromium profiles and two MLX processes",
+  "model": "SmolLM2-135M-Instruct",
+  "revision": "422de227b90002f443a21a58b1087f6ee7632731",
+  "layers": [
+    [
+      0,
+      14
+    ],
+    [
+      15,
+      29
+    ]
+  ],
+  "origin": "loopback",
+  "prompt": "What is 2 + 2? Answer with one number.",
+  "withdrawingHolder": "peer (rank1) via ordinary browser Compute participation button in second tab",
+  "barrier": {
+    "stage": "rank1",
+    "jobId": "75ac30cc-8ee3-4ee4-92e7-5ebd3ae2a36e",
+    "sequence": 5,
+    "httpStatus": 200,
+    "realTokenIdBeforeWithdrawal": 34
+  },
+  "noLateVisibleReply": true,
+  "settleWindowMs": 1500,
+  "rank1ReceivedPrompt": false,
+  "bothCachesClosed": true,
+  "closedJobProbes": [
+    {
+      "rank": 0,
+      "status": 400,
+      "error": "This job expired or was closed."
+    },
+    {
+      "rank": 1,
+      "status": 400,
+      "error": "This job expired or was closed."
+    }
+  ],
+  "stages": [
+    {
+      "admissions": 1,
+      "steps": 6,
+      "intermediatePrefill": 0,
+      "tokens": [],
+      "explicitlyClosed": 2
+    },
+    {
+      "admissions": 1,
+      "steps": 6,
+      "intermediatePrefill": 5,
+      "tokens": [
+        34
+      ],
+      "explicitlyClosed": 2
+    }
+  ]
+}

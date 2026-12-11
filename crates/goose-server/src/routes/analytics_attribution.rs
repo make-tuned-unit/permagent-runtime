@@ -2,11 +2,14 @@
 //!
 //! Prefer the first `session_attribution` event in a browser session as
 //! first-touch source/medium. When a project has not emitted that event yet,
-//! fall back to the first pageview's `referrer` via the shared hostname map in
-//! [`analytics_classify`]. Never require `utm_*` to populate Traffic sources.
+//! fall back to the session's earliest pageview: its `utm_source` /
+//! `utm_medium` when present, with the `referrer` and the shared hostname map
+//! in [`analytics_classify`] filling whichever half is missing. `utm_*` is never
+//! required to populate Traffic sources.
 
 use crate::routes::analytics_classify::{
-    attribute_from_referrer, attribute_from_session_props, TrafficAttribution,
+    attribute_from_first_pageview, attribute_from_referrer, attribute_from_session_props,
+    TrafficAttribution,
 };
 use sqlx::{Pool, Sqlite};
 use std::collections::HashMap;
@@ -75,25 +78,33 @@ pub async fn rollup_traffic_sources(
         by_session.insert(sid.to_string(), attr);
     }
 
-    // 2) First pageview referrer per session — fill gaps only.
-    let pv_rows =
-        sqlx::query_as::<_, (Option<String>, Option<String>, i64)>(sqlx::AssertSqlSafe(format!(
-            "SELECT session_id, referrer, id FROM analytics_events
+    // 2) First pageview (referrer + utm) per session — fill gaps only.
+    let pv_rows = sqlx::query_as::<
+        _,
+        (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            i64,
+        ),
+    >(sqlx::AssertSqlSafe(format!(
+        "SELECT session_id, referrer, utm_source, utm_medium, id FROM analytics_events
          WHERE project_id = ?1 AND kind = 'pageview'
            AND created_at >= datetime('now', ?2){bot_filter}
          ORDER BY id ASC"
-        )))
-        .bind(project_id)
-        .bind(since)
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default();
+    )))
+    .bind(project_id)
+    .bind(since)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
 
     let mut session_counted: HashMap<String, bool> = HashMap::new();
     let mut counts: HashMap<String, i64> = HashMap::new();
     let mut aeo_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
 
-    for (session_id, referrer, _) in &pv_rows {
+    for (session_id, referrer, utm_source, utm_medium, _) in &pv_rows {
         match session_id.as_deref().filter(|s| !s.is_empty()) {
             Some(sid) => {
                 if session_counted.contains_key(sid) {
@@ -102,7 +113,13 @@ pub async fn rollup_traffic_sources(
                 session_counted.insert(sid.to_string(), true);
                 let attr = by_session
                     .entry(sid.to_string())
-                    .or_insert_with(|| attribute_from_referrer(referrer.as_deref()))
+                    .or_insert_with(|| {
+                        attribute_from_first_pageview(
+                            referrer.as_deref(),
+                            utm_source.as_deref(),
+                            utm_medium.as_deref(),
+                        )
+                    })
                     .clone();
                 *counts.entry(attr.label()).or_default() += 1;
                 if attr.is_aeo() {
@@ -110,9 +127,13 @@ pub async fn rollup_traffic_sources(
                 }
             }
             None => {
-                // Sessionless pageviews still contribute via referrer so legacy
-                // relays without session ids are not invisible.
-                let attr = attribute_from_referrer(referrer.as_deref());
+                // Sessionless pageviews still contribute via referrer + utm so
+                // legacy relays without session ids are not invisible.
+                let attr = attribute_from_first_pageview(
+                    referrer.as_deref(),
+                    utm_source.as_deref(),
+                    utm_medium.as_deref(),
+                );
                 *counts.entry(attr.label()).or_default() += 1;
                 if attr.is_aeo() {
                     aeo_keys.insert(format!(
@@ -230,16 +251,37 @@ mod tests {
         session_id: Option<&str>,
         properties: Option<&str>,
     ) {
+        insert_utm(
+            pool, kind, name, referrer, session_id, properties, None, None,
+        )
+        .await;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn insert_utm(
+        pool: &Pool<Sqlite>,
+        kind: &str,
+        name: Option<&str>,
+        referrer: Option<&str>,
+        session_id: Option<&str>,
+        properties: Option<&str>,
+        utm_source: Option<&str>,
+        utm_medium: Option<&str>,
+    ) {
         sqlx::query(
             "INSERT INTO analytics_events
-                (project_id, kind, path, referrer, name, session_id, properties, is_bot, created_at)
-             VALUES ('p1', ?1, '/', ?2, ?3, ?4, ?5, 0, strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+                (project_id, kind, path, referrer, name, session_id, properties, is_bot,
+                 utm_source, utm_medium, created_at)
+             VALUES ('p1', ?1, '/', ?2, ?3, ?4, ?5, 0, ?6, ?7,
+                     strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
         )
         .bind(kind)
         .bind(referrer)
         .bind(name)
         .bind(session_id)
         .bind(properties)
+        .bind(utm_source)
+        .bind(utm_medium)
         .execute(pool)
         .await
         .unwrap();
@@ -316,6 +358,96 @@ mod tests {
             Some("reddit / social".into())
         );
         assert_eq!(rollup.top_sources[0].0, "reddit / social");
+    }
+
+    #[tokio::test]
+    async fn first_pageview_utm_source_and_medium_roll_up() {
+        let pool = mem_pool().await;
+        insert_utm(
+            &pool,
+            "pageview",
+            None,
+            None,
+            Some("s1"),
+            None,
+            Some("newsletter"),
+            Some("email"),
+        )
+        .await;
+        let rollup = rollup_traffic_sources(&pool, "p1", "-30 days", false).await;
+        assert_eq!(rollup.top_sources[0], ("newsletter / email".into(), 1));
+    }
+
+    #[tokio::test]
+    async fn utm_source_only_takes_medium_from_the_referrer() {
+        let pool = mem_pool().await;
+        insert_utm(
+            &pool,
+            "pageview",
+            None,
+            Some("https://www.google.com/"),
+            Some("s1"),
+            None,
+            Some("newsletter"),
+            None,
+        )
+        .await;
+        let rollup = rollup_traffic_sources(&pool, "p1", "-30 days", false).await;
+        assert_eq!(rollup.top_sources[0], ("newsletter / organic".into(), 1));
+    }
+
+    #[tokio::test]
+    async fn session_attribution_event_beats_a_later_pageview_utm() {
+        let pool = mem_pool().await;
+        insert(
+            &pool,
+            "event",
+            Some(SESSION_ATTRIBUTION_EVENT),
+            None,
+            Some("s1"),
+            Some(r#"{"source":"reddit","medium":"social"}"#),
+        )
+        .await;
+        insert_utm(
+            &pool,
+            "pageview",
+            None,
+            None,
+            Some("s1"),
+            None,
+            Some("newsletter"),
+            Some("email"),
+        )
+        .await;
+        let rollup = rollup_traffic_sources(&pool, "p1", "-30 days", false).await;
+        assert_eq!(rollup.top_sources[0], ("reddit / social".into(), 1));
+    }
+
+    #[tokio::test]
+    async fn the_earliest_pageview_wins_over_a_later_utm() {
+        let pool = mem_pool().await;
+        insert(
+            &pool,
+            "pageview",
+            None,
+            Some("https://www.google.com/"),
+            Some("s1"),
+            None,
+        )
+        .await;
+        insert_utm(
+            &pool,
+            "pageview",
+            None,
+            None,
+            Some("s1"),
+            None,
+            Some("newsletter"),
+            Some("email"),
+        )
+        .await;
+        let rollup = rollup_traffic_sources(&pool, "p1", "-30 days", false).await;
+        assert_eq!(rollup.top_sources, vec![("google / organic".into(), 1)]);
     }
 
     #[tokio::test]

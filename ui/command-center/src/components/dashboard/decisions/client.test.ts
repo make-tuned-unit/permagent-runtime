@@ -15,7 +15,7 @@ vi.mock('../../../lib/api', () => ({
 }));
 
 import { realDecisionsClient } from './client';
-import { DecisionConflictError, choiceOptions, deadLetterText, draftText, recommendedChoiceId, resolutionText } from './types';
+import { CONFLICT_REASON_MAX, DecisionConflictError, approveStartsReview, choiceOptions, conflictReasonFrom, deadLetterText, draftText, recommendedChoiceId, resolutionText } from './types';
 import type { Decision, HistoryItem } from './types';
 
 const wireDecision = {
@@ -119,6 +119,8 @@ describe('realDecisionsClient.answer', () => {
     expect(body.choice_id).toBeUndefined();
     expect(body.input_text).toBeUndefined();
 
+    expect(res.kind).toBe('answered');
+    if (res.kind !== 'answered') return;
     expect(res.decision.answer).toBe('choice');
     expect(res.effect).toBeNull();
     expect(res.effect_error).toBeNull();
@@ -146,6 +148,7 @@ describe('realDecisionsClient.answer', () => {
     // The revised draft rides in inputText (AnswerRequest camelCase); the daemon
     // stores answer='edit' and learns the correction.
     expect(body).toEqual({ answer: 'edit', inputText: 'git status && git pull --rebase' });
+    if (res.kind !== 'answered') throw new Error('expected a 200 answer');
     expect(res.decision.answer).toBe('edit');
     expect(res.effect).toBe('automation proposal approved with edits');
   });
@@ -157,6 +160,7 @@ describe('realDecisionsClient.answer', () => {
       effectError: 'dependents promotion failed',
     }));
     const res = await realDecisionsClient.answer('d-1', { answer: 'approve' });
+    if (res.kind !== 'answered') throw new Error('expected a 200 answer');
     expect(res.effect).toBe('goal approved: Review → Complete');
     expect(res.effect_error).toBe('dependents promotion failed');
   });
@@ -165,6 +169,42 @@ describe('realDecisionsClient.answer', () => {
     fetchMock.mockResolvedValueOnce(jsonResponse('Decision already resolved (status: answered)', 409));
     await expect(realDecisionsClient.answer('d-1', { answer: 'approve' }))
       .rejects.toBeInstanceOf(DecisionConflictError);
+  });
+
+  // C8: the daemon's 409 body is its reason (text/plain from
+  // `(StatusCode::CONFLICT, String)`); the error carries it for the card.
+  it("carries a 409's plain-text reason on the error", async () => {
+    fetchMock.mockResolvedValueOnce(new Response('This goal needs an independent review before it can land.', {
+      status: 409, headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+    }));
+    const error = await realDecisionsClient.answer('d-1', { answer: 'approve' }).catch(e => e);
+    expect(error).toBeInstanceOf(DecisionConflictError);
+    expect(error.reason).toBe('This goal needs an independent review before it can land.');
+  });
+
+  it('a 409 with an empty body carries no reason', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('', { status: 409 }));
+    const error = await realDecisionsClient.answer('d-1', { answer: 'approve' }).catch(e => e);
+    expect(error).toBeInstanceOf(DecisionConflictError);
+    expect(error.reason).toBeNull();
+  });
+
+  // A hold flushed on pagehide: the request must be `keepalive` (so it
+  // outlives the page) and be ISSUED inside the handler, not in a later
+  // continuation the closing page may never run.
+  it('a keepalive answer is sent as keepalive, synchronously, with the Bearer token', async () => {
+    fetchMock.mockImplementation(async () => jsonResponse({ decision: { ...wireDecision, status: 'answered' }, effect: null, effectError: null }));
+    await realDecisionsClient.answer('d-0', { answer: 'approve' });
+    fetchMock.mockClear();
+    const pending = realDecisionsClient.answer('d-1', { answer: 'approve' }, { keepalive: true });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('http://daemon.test/api/decisions/d-1/answer');
+    expect(init.keepalive).toBe(true);
+    expect((init.headers as Record<string, string>).Authorization).toBe('Bearer tok-123');
+    await pending;
+    await realDecisionsClient.answer('d-2', { answer: 'approve' });
+    expect(fetchMock.mock.calls[1][1].keepalive).toBeUndefined();
   });
 });
 
@@ -226,7 +266,7 @@ describe('realDecisionsClient.evidence', () => {
       checks: [],
       diff: { files_changed: 14, insertions: 482, deletions: 97, per_file: [] },
       out_of_path_files: [],
-      verifier: { status: 'pass', rationale: 'Looks right.', model: 'qwen2.5:7b', degraded_reason: null },
+      verifier: { status: 'pass', rationale: 'Looks right.', model: 'localmodel:7b', degraded_reason: null },
       started_at: 't0',
       finished_at: 't1',
     };
@@ -309,9 +349,9 @@ describe('payload helpers', () => {
   it('resolutionText maps the answer enum without inventing content', () => {
     expect(resolutionText({ ...wireDecision, answer: 'approve', acted_by: 'henry-policy' } as Decision))
       .toBe('Approved by your agent');
-    expect(resolutionText({ ...wireDecision, answer: 'reject', acted_by: 'jesse', answer_note: 'not yet' } as Decision))
+    expect(resolutionText({ ...wireDecision, answer: 'reject', acted_by: 'owner', answer_note: 'not yet' } as Decision))
       .toBe('Rejected — note: not yet');
-    expect(resolutionText({ ...wireDecision, answer: 'edit', acted_by: 'jesse' } as Decision))
+    expect(resolutionText({ ...wireDecision, answer: 'edit', acted_by: 'owner' } as Decision))
       .toBe('Accepted with edits');
   });
 
@@ -320,10 +360,10 @@ describe('payload helpers', () => {
       ...wireDecision,
       status: 'answered',
       answer: 'approve',
-      acted_by: 'jesse',
+      acted_by: 'owner',
       seq: 1,
       outcome,
-      audit_acted_by: 'jesse',
+      audit_acted_by: 'owner',
       audit_created_at: '2026-06-12T00:05:00Z',
     } as HistoryItem);
 
@@ -353,5 +393,196 @@ describe('payload helpers', () => {
     expect(draftText({ ...wireDecision } as Decision)).toBeNull();
     expect(draftText({ ...withDraft, payload: { draft: '   ' } } as Decision)).toBeNull();
     expect(draftText({ ...withDraft, payload: { draft: 42 } } as Decision)).toBeNull();
+  });
+});
+
+describe('conflictReasonFrom (C8)', () => {
+  it('keeps plain text, collapsing whitespace and control characters', () => {
+    expect(conflictReasonFrom('  Needs review.\n\tThen land. \u0007')).toBe('Needs review. Then land.');
+  });
+  it('reads message/error/reason from a JSON body', () => {
+    expect(conflictReasonFrom(JSON.stringify({ message: 'Already answered.' }))).toBe('Already answered.');
+    expect(conflictReasonFrom(JSON.stringify({ error: 'Gate not cleared.' }))).toBe('Gate not cleared.');
+    expect(conflictReasonFrom(JSON.stringify({ code: 7 }))).toBeNull();
+  });
+  it('refuses markup and nothing', () => {
+    expect(conflictReasonFrom('<html><body>502 Bad Gateway</body></html>')).toBeNull();
+    expect(conflictReasonFrom('<b>bold</b> claim')).toBeNull();
+    expect(conflictReasonFrom('')).toBeNull();
+    expect(conflictReasonFrom('   ')).toBeNull();
+    expect(conflictReasonFrom(null)).toBeNull();
+  });
+  it('bounds the length', () => {
+    const out = conflictReasonFrom('x'.repeat(1000))!;
+    expect(out.length).toBe(CONFLICT_REASON_MAX);
+    expect(out.endsWith('…')).toBe(true);
+  });
+  it('drops bidi override/isolate controls', () => {
+    expect(conflictReasonFrom('Needs \u202Eweiver\u202C review \u2066x\u2069.')).toBe('Needs weiver review x.');
+  });
+  it('cuts on a grapheme boundary, never inside an emoji', () => {
+    const family = '👨‍👩‍👧';
+    const out = conflictReasonFrom(family.repeat(400))!;
+    expect(out.endsWith('…')).toBe(true);
+    expect(out.slice(0, -1)).toBe(family.repeat(CONFLICT_REASON_MAX - 1));
+  });
+});
+
+// ── Approve-then-review: the answer's status decides what happened ─────────
+
+const wireReview = {
+  jobId: 'job-1', decisionId: 'd-1', goalId: 'g-1', state: 'running', outcome: null, reason: null, findings: [],
+  candidateHead: 'abc', trunkHead: 'def', createdAt: '2026-06-12T00:00:00Z', startedAt: '2026-06-12T00:00:01Z',
+  finishedAt: null, elapsedSecs: 12, timeLimitSecs: 600, currentReviewer: 'acme/reviewer-1', spentUsd: 0.02,
+  heldUsd: 0.1, commitSpentUsd: 0.02, reviewsOfThisCommit: 1, maxReviewsPerCommit: 3, canReviewAgain: false,
+  cancelNote: 'Spend already made is not refunded.',
+};
+
+describe('realDecisionsClient.answer: 200 / 202 / 422 / 409', () => {
+  it('200 is an answered decision, as before', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ decision: { ...wireDecision, status: 'answered' }, effect: 'landed', effectError: null }));
+    const res = await realDecisionsClient.answer('d-1', { answer: 'approve' });
+    expect(res).toMatchObject({ kind: 'answered', effect: 'landed', effect_error: null });
+  });
+
+  it('202 is a review in progress: the decision stays open and carries the review', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ decision: wireDecision, effect: null, effectError: null, review: wireReview }, 202));
+    const res = await realDecisionsClient.answer('d-1', { answer: 'approve' });
+    expect(res.kind).toBe('review');
+    if (res.kind !== 'review') return;
+    expect(res.decision?.status).toBe('open');
+    expect(res.review?.jobId).toBe('job-1');
+    expect(res.review?.state).toBe('running');
+  });
+
+  it('422 is a refusal with its reason; the decision is still open', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ decision: wireDecision, effect: null, effectError: null, refused: true, reason: 'Verification is not ready.' }, 422));
+    const res = await realDecisionsClient.answer('d-1', { answer: 'approve' });
+    expect(res).toMatchObject({ kind: 'refused', reason: 'Verification is not ready.' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('202 with an empty body is still a review in progress, never an answer', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('', { status: 202 }));
+    expect(await realDecisionsClient.answer('d-1', { answer: 'approve' }))
+      .toMatchObject({ kind: 'review', review: null, decision: null });
+  });
+
+  it('202 with a non-JSON body or an invalid review is still a review in progress', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('accepted', { status: 202 }));
+    expect((await realDecisionsClient.answer('d-1', { answer: 'approve' })).kind).toBe('review');
+    fetchMock.mockResolvedValueOnce(jsonResponse({ decision: wireDecision, review: 'nope' }, 202));
+    expect(await realDecisionsClient.answer('d-1', { answer: 'approve' })).toMatchObject({ kind: 'review', review: null });
+  });
+
+  it('422 without {reason} shows the message or error it did send', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ message: 'Verification is stale.' }, 422));
+    expect(await realDecisionsClient.answer('d-1', { answer: 'approve' })).toMatchObject({ kind: 'refused', reason: 'Verification is stale.' });
+    fetchMock.mockResolvedValueOnce(jsonResponse({ error: 'No candidate.' }, 422));
+    expect(await realDecisionsClient.answer('d-1', { answer: 'approve' })).toMatchObject({ kind: 'refused', reason: 'No candidate.' });
+    fetchMock.mockResolvedValueOnce(new Response('', { status: 422 }));
+    expect(await realDecisionsClient.answer('d-1', { answer: 'approve' })).toMatchObject({ kind: 'refused', reason: null });
+  });
+
+  it('any other 2xx is not claimed as an answer', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('{}', { status: 201 }));
+    await expect(realDecisionsClient.answer('d-1', { answer: 'approve' })).rejects.toThrow(/201/);
+  });
+
+  it('409 still throws DecisionConflictError', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse('Decision already resolved', 409));
+    await expect(realDecisionsClient.answer('d-1', { answer: 'approve' })).rejects.toBeInstanceOf(DecisionConflictError);
+  });
+
+  it('other failures still throw', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ message: 'boom' }, 500));
+    await expect(realDecisionsClient.answer('d-1', { answer: 'approve' })).rejects.toThrow('boom');
+  });
+
+  it('a text/plain failure says what the daemon said, not "Unknown error"', async () => {
+    const plain = (body: string, status: number) => new Response(body, { status, headers: { 'Content-Type': 'text/plain' } });
+    fetchMock.mockResolvedValueOnce(plain('Tier-2 decisions require the owner', 403));
+    await expect(realDecisionsClient.answer('d-1', { answer: 'approve' })).rejects.toThrow('Tier-2 decisions require the owner');
+    fetchMock.mockResolvedValueOnce(plain('x'.repeat(2000), 500));
+    const long = await realDecisionsClient.answer('d-1', { answer: 'approve' }).catch((e: Error) => e.message);
+    expect(String(long).length).toBeLessThanOrEqual(281);
+    // An HTML error page or an empty body is not shown: the status is.
+    fetchMock.mockResolvedValueOnce(plain('<html><body>Bad gateway</body></html>', 502));
+    await expect(realDecisionsClient.answer('d-1', { answer: 'approve' })).rejects.toThrow('HTTP 502');
+    fetchMock.mockResolvedValueOnce(plain('', 500));
+    await expect(realDecisionsClient.answer('d-1', { answer: 'approve' })).rejects.toThrow('HTTP 500');
+  });
+});
+
+describe('realDecisionsClient reviews', () => {
+  it('list() carries ownerReviews so a reloaded window restores the pending state', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      items: [wireDecision],
+      summary: { total_pending: 1, handled_count: 0, goals_in_flight: 0, goals_needing_attention: 0, oldest_pending_at: null },
+      ownerReviews: [wireReview],
+    }));
+    const res = await realDecisionsClient.list();
+    expect(res.owner_reviews?.map(r => r.jobId)).toEqual(['job-1']);
+  });
+
+  it('list() without ownerReviews gives an empty list (older daemons)', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      items: [], summary: { total_pending: 0, handled_count: 0, goals_in_flight: 0, goals_needing_attention: 0, oldest_pending_at: null },
+    }));
+    expect((await realDecisionsClient.list()).owner_reviews).toEqual([]);
+  });
+
+  it('review() returns the view, or null on 404', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse(wireReview));
+    expect((await realDecisionsClient.review('d-1'))?.state).toBe('running');
+    expect(fetchMock.mock.calls[0][0]).toBe('http://daemon.test/api/decisions/d-1/review');
+    fetchMock.mockResolvedValueOnce(jsonResponse({ message: 'none' }, 404));
+    expect(await realDecisionsClient.review('d-1')).toBeNull();
+  });
+
+  it('coerces numbers and bounds the reviewer so formatting can never throw', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      ...wireReview, spentUsd: '0.05', elapsedSecs: 'abc', heldUsd: null, reviewsOfThisCommit: undefined,
+      maxReviewsPerCommit: '3', currentReviewer: `\u202eevil${'m'.repeat(200)}`, timeLimitSecs: Infinity,
+    }));
+    const r = (await realDecisionsClient.review('d-1'))!;
+    expect(r.spentUsd).toBe(0.05);
+    expect(r.elapsedSecs).toBeNull();
+    expect(r.heldUsd).toBeNull();
+    expect(r.reviewsOfThisCommit).toBe(0);
+    expect(r.maxReviewsPerCommit).toBe(3);
+    expect(r.currentReviewer!.length).toBeLessThanOrEqual(80);
+    expect(r.currentReviewer).not.toContain('\u202e');
+    expect(() => (r.spentUsd ?? 0).toFixed(2)).not.toThrow();
+  });
+
+  it('list() passes approveStartsReview through per item', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      items: [{ ...wireDecision, approveStartsReview: true }, { ...wireDecision, id: 'd-2', approveStartsReview: false }, { ...wireDecision, id: 'd-3' }],
+      summary: { total_pending: 3, handled_count: 0, goals_in_flight: 0, goals_needing_attention: 0, oldest_pending_at: null },
+    }));
+    const res = await realDecisionsClient.list();
+    expect(res.decisions.map(d => approveStartsReview(d))).toEqual([true, false, false]);
+  });
+
+  it('reads reviewAgainBlocked, and only the two known reasons', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ ...wireReview, state: 'not_approved', reviewAgainBlocked: 'changes_requested' }));
+    expect((await realDecisionsClient.review('d-1'))!.reviewAgainBlocked).toBe('changes_requested');
+    fetchMock.mockResolvedValueOnce(jsonResponse({ ...wireReview, state: 'uncertain', reviewAgainBlocked: 'cap_reached' }));
+    expect((await realDecisionsClient.review('d-1'))!.reviewAgainBlocked).toBe('cap_reached');
+    fetchMock.mockResolvedValueOnce(jsonResponse({ ...wireReview, reviewAgainBlocked: '<b>something else</b>' }));
+    expect((await realDecisionsClient.review('d-1'))!.reviewAgainBlocked).toBeNull();
+    fetchMock.mockResolvedValueOnce(jsonResponse(wireReview));
+    expect((await realDecisionsClient.review('d-1'))!.reviewAgainBlocked).toBeNull();
+  });
+
+  it('bounds the reason and findings', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      ...wireReview, state: 'not_approved', reason: 'x'.repeat(900),
+      findings: Array.from({ length: 14 }, (_, i) => `finding ${i}`),
+    }));
+    const r = (await realDecisionsClient.review('d-1'))!;
+    expect(r.reason!.length).toBeLessThanOrEqual(601);
+    expect(r.findings).toHaveLength(10);
   });
 });

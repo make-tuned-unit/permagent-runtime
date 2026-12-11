@@ -18,9 +18,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react-dom/test-utils';
 
+// The tray's Decision Inbox row reads the real queue; these tests are about
+// the toast stack and the overlay, so it gets a still-loading one (no network).
+vi.mock('../dashboard/decisions/useDecisions', () => ({
+  useDecisions: () => ({ data: null, loading: true, error: false }),
+}));
+
 import { NotificationHost } from './NotificationHost';
-import { setTrayOpen, toast } from '../../lib/notifications';
-import { radius, setReduceMotion } from '../../styles/tokens';
+import { setTrayOpen, toast, markAllRead, markRead, useNotifications } from '../../lib/notifications';
+import { setReduceMotion, shape } from '../../styles/tokens';
 import { useCommandCenter } from '../../lib/store';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -132,21 +138,76 @@ describe('NotificationHost — browser overlay push', () => {
 });
 
 describe('NotificationHost — floating-glass radius (D4)', () => {
-  it('the tray takes the outermost floating-glass step, not an uncoordinated radius', async () => {
+  it('the tray takes the toast\'s popover corner, with no border over the glass rim (X1)', async () => {
     setTrayOpen(true);
     await act(async () => {
       root.render(<NotificationHost />);
     });
     const tray = container.querySelector<HTMLElement>('[data-notifications-ui]')!;
-    expect(tray.style.borderRadius).toBe(`${radius.glass}px`);
+    expect(tray.style.borderRadius).toBe(`${shape.popover}px`);
+    // The tier's own rim is the edge: the 1px border stays (same box) but
+    // draws nothing — never the cyan borderHi it used to wear.
+    expect(tray.style.borderColor).toBe('transparent');
   });
 
-  it('a toast\'s outer surface takes the same floating-glass step', async () => {
+  it('a toast\'s outer surface takes the popover corner (R1-D2)', async () => {
     toast('Same material family as the tray');
     await act(async () => {
       root.render(<NotificationHost />);
     });
-    const toastButton = container.querySelector<HTMLElement>('[role="status"] button')!;
-    expect(toastButton.style.borderRadius).toBe(`${radius.glass}px`);
+    // R8: the glass surface (border/shadow/radius) moved from the inner
+    // `<button>` to its wrapping `<div>` so an Undo action can render as a
+    // sibling instead of a `<button>` nested inside a `<button>` (invalid
+    // DOM). The card's outer radius is unchanged, just on a different node.
+    const toastShell = container.querySelector<HTMLElement>('[role="status"] > div')!;
+    expect(toastShell.style.borderRadius).toBe(`${shape.popover}px`);
+  });
+});
+
+
+function UnreadProbe() {
+  const { items, unread } = useNotifications();
+  return <output data-testid="unread" data-count={unread}>{items.filter(i => !i.read).map(i => i.title).join('|')}</output>;
+}
+
+describe('notification acknowledgement is scoped to intent', () => {
+  it('dismissal preserves unread events; selecting one keeps its sibling unread', async () => {
+    markAllRead();
+    const open = vi.fn();
+    await act(async () => {
+      toast('Unread sibling');
+      toast('Selected event', '', open);
+      setTrayOpen(true);
+      root.render(<><NotificationHost /><UnreadProbe /></>);
+    });
+    // C6: click-away closes on the click, not the press.
+    await act(async () => {
+      document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+      document.body.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+      document.body.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(container.querySelector('output')!.getAttribute('data-count')).toBe('2');
+    await act(async () => setTrayOpen(true));
+    // X1: tray rows are ListRows (role=button rows with their own body).
+    const row = [...container.querySelectorAll('[data-notifications-ui] [role="button"]')].find(b => b.textContent?.includes('Selected event'))!;
+    await act(async () => row.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('output')!.textContent).toBe('Unread sibling');
+    await act(async () => setTrayOpen(true));
+    const all = [...container.querySelectorAll('button')].find(b => b.textContent === 'Mark all read')!;
+    await act(async () => all.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    expect(container.querySelector('output')!.getAttribute('data-count')).toBe('0');
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+
+  it('read is idempotent and unread counts stay bounded by retained events', async () => {
+    markAllRead();
+    await act(async () => {
+      root.render(<UnreadProbe />);
+      for (let i = 0; i < 55; i++) toast(`Bounded ${i}`);
+    });
+    expect(container.querySelector('output')!.getAttribute('data-count')).toBe('50');
+    await act(async () => { markRead('missing'); });
+    expect(container.querySelector('output')!.getAttribute('data-count')).toBe('50');
   });
 });

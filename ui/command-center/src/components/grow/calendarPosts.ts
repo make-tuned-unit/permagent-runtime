@@ -1,7 +1,9 @@
 /** Pure helpers for Grow content-calendar grouping. Kept out of GrowView so
  *  the lens can stay honest about schedule/status without growing the view. */
 
-export type PostStatus = 'draft' | 'scheduled' | 'posted';
+import { isSafeHttpUrl } from '../../lib/url';
+
+export type PostStatus = 'draft' | 'scheduled' | 'posted' | 'publish_failed' | 'publish_unconfirmed';
 export type MediaStatus = 'queued' | 'generating' | 'ready' | 'failed';
 
 export interface SocialCard {
@@ -12,7 +14,7 @@ export interface SocialCard {
   metadataJson?: Record<string, unknown> | null;
 }
 
-const STATUSES: PostStatus[] = ['draft', 'scheduled', 'posted'];
+const STATUSES: PostStatus[] = ['draft', 'scheduled', 'posted', 'publish_failed', 'publish_unconfirmed'];
 const MEDIA_STATUSES: MediaStatus[] = ['queued', 'generating', 'ready', 'failed'];
 
 export interface PostMedia {
@@ -25,6 +27,22 @@ export interface PostMedia {
 export function readPostMeta(card: SocialCard): {
   scheduledFor: string | null;
   status: PostStatus;
+  /** The most recent failed publish attempt's error, verbatim. Present only
+   *  while `status === 'publish_failed'`; a card whose last attempt succeeded
+   *  (or never attempted) has none. */
+  lastPublishError: string | null;
+  /** When the most recent publish attempt happened (ISO), success or
+   *  failure. Pairs with `lastPublishError` so Calendar can say WHEN, not
+   *  just that it failed. */
+  lastPublishAttemptAt: string | null;
+  /** Postiz submission receipt and latest explicitly refreshed delivery state. */
+  publisherPostId: string | null;
+  publisherState: string | null;
+  publisherError: string | null;
+  publisherPublishDate: string | null;
+  publisherReleaseUrl: string | null;
+  publisherLastCheckedAt: string | null;
+  publisherRefreshError: string | null;
 } {
   const meta = card.metadataJson;
   const rawStatus = meta && typeof meta.postStatus === 'string' ? meta.postStatus : null;
@@ -33,7 +51,33 @@ export function readPostMeta(card: SocialCard): {
   const rawWhen = meta && typeof meta.scheduledFor === 'string' ? meta.scheduledFor : null;
   const scheduledFor =
     rawWhen && !Number.isNaN(Date.parse(rawWhen)) ? rawWhen : null;
-  return { scheduledFor, status };
+  const lastPublishError =
+    meta && typeof meta.lastPublishError === 'string' && meta.lastPublishError.trim()
+      ? meta.lastPublishError
+      : null;
+  const rawAttemptAt = meta && typeof meta.lastPublishAttemptAt === 'string' ? meta.lastPublishAttemptAt : null;
+  const lastPublishAttemptAt =
+    rawAttemptAt && !Number.isNaN(Date.parse(rawAttemptAt)) ? rawAttemptAt : null;
+  const stringMeta = (key: string) =>
+    meta && typeof meta[key] === 'string' && (meta[key] as string).trim() ? (meta[key] as string) : null;
+  const rawPublishDate = stringMeta('publisherPublishDate');
+  const publisherPublishDate = rawPublishDate && !Number.isNaN(Date.parse(rawPublishDate)) ? rawPublishDate : null;
+  const releaseUrl = stringMeta('publisherReleaseUrl');
+  const rawCheckedAt = stringMeta('publisherLastCheckedAt');
+  const publisherLastCheckedAt = rawCheckedAt && !Number.isNaN(Date.parse(rawCheckedAt)) ? rawCheckedAt : null;
+  return {
+    scheduledFor,
+    status: status === 'publish_failed' && meta?.publishRetrySafe !== true ? 'publish_unconfirmed' : status,
+    lastPublishError,
+    lastPublishAttemptAt,
+    publisherPostId: stringMeta('publisherPostId'),
+    publisherState: stringMeta('publisherState'),
+    publisherError: stringMeta('publisherError'),
+    publisherPublishDate,
+    publisherReleaseUrl: releaseUrl && isSafeHttpUrl(releaseUrl) ? releaseUrl : null,
+    publisherLastCheckedAt,
+    publisherRefreshError: stringMeta('publisherRefreshError'),
+  };
 }
 
 export function readMediaMeta(card: SocialCard): {
@@ -55,6 +99,11 @@ export function readMediaMeta(card: SocialCard): {
   format: string | null;
   channel: string | null;
   mediaFeedback: string;
+  /** When the still was generated (ISO), or null for a still made before the
+   *  generator recorded it. */
+  stillGeneratedAt: string | null;
+  /** `mflux` (the image model) or `compose` (the branded fallback), when known. */
+  stillSource: string | null;
 } {
   const meta = card.metadataJson;
   const raw = meta && typeof meta.mediaStatus === 'string' ? meta.mediaStatus : null;
@@ -82,6 +131,11 @@ export function readMediaMeta(card: SocialCard): {
     format: meta && typeof meta.format === 'string' ? meta.format : null,
     channel: meta && typeof meta.channel === 'string' ? meta.channel : null,
     mediaFeedback,
+    stillGeneratedAt:
+      still && typeof still.generatedAt === 'string' && !Number.isNaN(Date.parse(still.generatedAt))
+        ? still.generatedAt
+        : null,
+    stillSource: still && typeof still.source === 'string' ? still.source : null,
   };
 }
 
@@ -130,6 +184,60 @@ export function groupPostsByDay(posts: SocialCard[]): DayGroup[] {
   }));
 }
 
+/**
+ * The calendar's status filter (UX_BENCHMARK_RESEARCH §9, dagK 2026-09-25:
+ * Buffer's queue — one list, filtered by status, rather than scattered
+ * states). `attention` is not a `PostStatus` — it is a VIEW over two
+ * different facts that can each independently go wrong on the same card: the
+ * still's generation (`mediaStatus === 'failed'`) and the publish attempt
+ * itself (`postStatus === 'publish_failed'`, dagK grow-deltas 2026-09-26).
+ * Either one needs the user's eyes regardless of the other.
+ */
+export type QueueFilter = 'all' | 'draft' | 'scheduled' | 'posted' | 'attention';
+
+export const QUEUE_FILTERS: { id: QueueFilter; label: string }[] = [
+  { id: 'all', label: 'All' },
+  { id: 'draft', label: 'Draft' },
+  { id: 'scheduled', label: 'Scheduled' },
+  { id: 'posted', label: 'Posted' },
+  { id: 'attention', label: 'Needs attention' },
+];
+
+/** Whether a card needs the user's eyes: media generation, Postiz submission,
+ *  or a refreshed external delivery receipt needs review. */
+export function needsAttention(card: SocialCard): boolean {
+  const post = readPostMeta(card);
+  return readMediaMeta(card).mediaStatus === 'failed'
+    || post.status === 'publish_failed' || post.status === 'publish_unconfirmed'
+    || post.publisherState?.toUpperCase() === 'ERROR'
+    || post.publisherState === 'not_found'
+    || post.publisherRefreshError !== null;
+}
+
+/** One bucket per card — `attention` takes priority over its schedule status,
+ *  since media and provider receipts need a look whatever the schedule says. */
+export function queueBucket(card: SocialCard): Exclude<QueueFilter, 'all'> {
+  if (needsAttention(card)) return 'attention';
+  const status = readPostMeta(card).status;
+  // `publish_failed` always trips `needsAttention` above; this branch is for
+  // TypeScript's exhaustiveness only (it cannot see across the two calls) —
+  // `queueBucket` itself has no `publish_failed` bucket, `attention` is it.
+  return status === 'publish_failed' || status === 'publish_unconfirmed' ? 'attention' : status;
+}
+
+export function queueCounts(posts: SocialCard[]): Record<Exclude<QueueFilter, 'all'>, number> {
+  const counts: Record<Exclude<QueueFilter, 'all'>, number> = {
+    draft: 0, scheduled: 0, posted: 0, attention: 0,
+  };
+  for (const post of posts) counts[queueBucket(post)] += 1;
+  return counts;
+}
+
+export function filterByQueue(posts: SocialCard[], filter: QueueFilter): SocialCard[] {
+  if (filter === 'all') return posts;
+  return posts.filter((p) => queueBucket(p) === filter);
+}
+
 function formatDayHeading(day: string): string {
   const [y, m, d] = day.split('-').map(Number);
   if (!y || !m || !d) return day;
@@ -157,4 +265,28 @@ export function fromDatetimeLocalValue(local: string): string | null {
   const t = Date.parse(local);
   if (Number.isNaN(t)) return null;
   return new Date(t).toISOString();
+}
+
+/**
+ * The one line under a post's still: what made it and when.
+ *
+ * "compose" is the branded fallback the generator draws when the image model
+ * is unavailable — worth saying, because it is the reason a still can look
+ * plain. A still from before the generator recorded a time says so rather
+ * than inventing one.
+ */
+export function stillProvenance(
+  media: { stillGeneratedAt: string | null; stillSource: string | null },
+  now: number = Date.now(),
+): string {
+  const what = media.stillSource === 'compose'
+    ? 'Locally composed image'
+    : media.stillSource === 'mflux' ? 'AI still' : 'Still';
+  if (!media.stillGeneratedAt) return what;
+  const then = Date.parse(media.stillGeneratedAt);
+  const days = Math.floor((now - then) / 86_400_000);
+  const when = days <= 0
+    ? 'today'
+    : days === 1 ? 'yesterday' : `${days} days ago`;
+  return `${what} · made ${when}`;
 }

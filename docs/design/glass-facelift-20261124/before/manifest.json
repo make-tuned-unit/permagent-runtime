@@ -1,0 +1,1312 @@
+{
+ "sha": "ae840cd07",
+ "when": "2026-11-24T17:41:29.681Z",
+ "viewport": "1280x800@2x",
+ "mode": "native",
+ "shots": [
+  {
+   "id": "boot-unpaired",
+   "group": "Boot",
+   "how": "Open /ui/ in a browser with no stored token (phone / remote pairing page)",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/boot-unpaired.png"
+  },
+  {
+   "id": "wizard-welcome",
+   "group": "Boot",
+   "how": "First run: /config/startup lacks wizard_complete (harness stubs the response)",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/wizard-welcome.png"
+  },
+  {
+   "id": "wizard-step-2",
+   "group": "Boot",
+   "how": "Wizard, \"Get started\" then step 2",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/wizard-step-2.png"
+  },
+  {
+   "id": "chat-window",
+   "group": "Chat",
+   "how": "Detached chat window: /ui/?view=chat",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/chat-window.png"
+  },
+  {
+   "id": "pane-window",
+   "group": "Chat",
+   "how": "Detached pane window: /ui/?view=pane (no pane payload; shows its empty state)",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/pane-window.png"
+  },
+  {
+   "id": "home",
+   "group": "Workspaces",
+   "how": "Sidebar Home (default landing)",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/home.png"
+  },
+  {
+   "id": "home-layouts",
+   "group": "Home overlays",
+   "how": "Home header, \"Layouts\" popover",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/home-layouts.png"
+  },
+  {
+   "id": "home-overflow-menu",
+   "group": "Home overlays",
+   "how": "Home header, the three-dot overflow menu",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/home-overflow-menu.png"
+  },
+  {
+   "id": "home-customize",
+   "group": "Home overlays",
+   "how": "Home header, \"Customize\" (edit mode + add-card picker)",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/home-customize.png"
+  },
+  {
+   "id": "projects",
+   "group": "Workspaces",
+   "how": "Sidebar Projects",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/projects.png"
+  },
+  {
+   "id": "project-overview",
+   "group": "Workspaces",
+   "how": "Projects, open a project card (Overview tab)",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/project-overview.png"
+  },
+  {
+   "id": "project-details",
+   "group": "Workspaces",
+   "how": "Project, \"Details\" tab",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/project-details.png"
+  },
+  {
+   "id": "project-kanban",
+   "group": "Workspaces",
+   "how": "Project, \"Kanban\" tab",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/project-kanban.png"
+  },
+  {
+   "id": "card-detail-modal",
+   "group": "Modals",
+   "how": "Project Kanban, click a card (CardDetailModal)",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/card-detail-modal.png"
+  },
+  {
+   "id": "people",
+   "group": "Workspaces",
+   "how": "Sidebar People",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/people.png"
+  },
+  {
+   "id": "people-list",
+   "group": "Workspaces",
+   "how": "People, \"List\" segment (directory)",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/people-list.png"
+  },
+  {
+   "id": "person-detail-modal",
+   "group": "Modals",
+   "how": "People, List, click a person (PersonDetailModal)",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/person-detail-modal.png"
+  },
+  {
+   "id": "build",
+   "group": "Workspaces",
+   "how": "Sidebar Build",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/build.png"
+  },
+  {
+   "id": "grow-actions",
+   "group": "Workspaces",
+   "how": "Sidebar Grow, then the \"Actions\" tab",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/grow-actions.png"
+  },
+  {
+   "id": "grow-results",
+   "group": "Workspaces",
+   "how": "Sidebar Grow, then the \"Results\" tab",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/grow-results.png"
+  },
+  {
+   "id": "grow-strategy",
+   "group": "Workspaces",
+   "how": "Sidebar Grow, then the \"Strategy\" tab",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/grow-strategy.png"
+  },
+  {
+   "id": "grow-calendar",
+   "group": "Workspaces",
+   "how": "Sidebar Grow, then the \"Calendar\" tab",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/grow-calendar.png"
+  },
+  {
+   "id": "grow-analytics",
+   "group": "Workspaces",
+   "how": "Sidebar Grow, then the \"Analytics\" tab",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/grow-analytics.png"
+  },
+  {
+   "id": "finance-household",
+   "group": "Workspaces",
+   "how": "Sidebar Finance, \"Household\" tab",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/finance-household.png"
+  },
+  {
+   "id": "finance-holdings",
+   "group": "Workspaces",
+   "how": "Finance, \"Holdings\" tab",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/finance-holdings.png"
+  },
+  {
+   "id": "finance-research",
+   "group": "Workspaces",
+   "how": "Finance, \"Research\" tab",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/finance-research.png"
+  },
+  {
+   "id": "automate-automations",
+   "group": "Workspaces",
+   "how": "Sidebar Automate, \"Automations\" tab",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/automate-automations.png"
+  },
+  {
+   "id": "automate-activity",
+   "group": "Workspaces",
+   "how": "Automate, \"Activity\" tab",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/automate-activity.png"
+  },
+  {
+   "id": "automate-skills",
+   "group": "Workspaces",
+   "how": "Automate, \"Skills\" tab",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/automate-skills.png"
+  },
+  {
+   "id": "world",
+   "group": "Workspaces",
+   "how": "Sidebar World (Solar Forum, WebGL; may render software-only)",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/world.png"
+  },
+  {
+   "id": "brain",
+   "group": "Workspaces",
+   "how": "Sidebar Brain",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/brain.png"
+  },
+  {
+   "id": "meeting-start-popover",
+   "group": "Overlays",
+   "how": "Sidebar Meetings row (MeetingStartPopover: pick project, Start)",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/meeting-start-popover.png"
+  },
+  {
+   "id": "meetings-library",
+   "group": "Overlays",
+   "how": "Sidebar, the list icon beside the Meetings row (\"All meetings\", activePanel=meetings)",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/meetings-library.png"
+  },
+  {
+   "id": "meeting-page",
+   "group": "Overlays",
+   "how": "All meetings, open a meeting row (MeetingPage)",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/meeting-page.png"
+  },
+  {
+   "id": "history-sessions",
+   "group": "History",
+   "how": "Sidebar History, then the \"Sessions\" segment",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/history-sessions.png"
+  },
+  {
+   "id": "history-downloads",
+   "group": "History",
+   "how": "Sidebar History, then the \"Downloads\" segment",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/history-downloads.png"
+  },
+  {
+   "id": "history-activity",
+   "group": "History",
+   "how": "Sidebar History, then the \"Activity\" segment",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/history-activity.png"
+  },
+  {
+   "id": "history-spend",
+   "group": "History",
+   "how": "Sidebar History, then the \"Spend\" segment",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/history-spend.png"
+  },
+  {
+   "id": "notifications-tray",
+   "group": "Overlays",
+   "how": "Sidebar Notifications (tray)",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/notifications-tray.png"
+  },
+  {
+   "id": "settings-preferences",
+   "group": "Settings",
+   "how": "Sidebar Settings, then \"Preferences\" in the Settings rail",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/settings-preferences.png"
+  },
+  {
+   "id": "settings-agent",
+   "group": "Settings",
+   "how": "Sidebar Settings, then \"Persona\" in the Settings rail",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/settings-agent.png"
+  },
+  {
+   "id": "settings-agents",
+   "group": "Settings",
+   "how": "Sidebar Settings, then \"Agents\" in the Settings rail",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/settings-agents.png"
+  },
+  {
+   "id": "settings-memory",
+   "group": "Settings",
+   "how": "Sidebar Settings, then \"Memory\" in the Settings rail",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/settings-memory.png"
+  },
+  {
+   "id": "settings-autonomy",
+   "group": "Settings",
+   "how": "Sidebar Settings, then \"Autonomy\" in the Settings rail",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/settings-autonomy.png"
+  },
+  {
+   "id": "settings-tools",
+   "group": "Settings",
+   "how": "Sidebar Settings, then \"Tools\" in the Settings rail",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/settings-tools.png"
+  },
+  {
+   "id": "settings-models",
+   "group": "Settings",
+   "how": "Sidebar Settings, then \"Models\" in the Settings rail",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/settings-models.png"
+  },
+  {
+   "id": "settings-services",
+   "group": "Settings",
+   "how": "Sidebar Settings, then \"Services\" in the Settings rail",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/settings-services.png"
+  },
+  {
+   "id": "settings-appearance",
+   "group": "Settings",
+   "how": "Sidebar Settings, then \"Appearance\" in the Settings rail",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/settings-appearance.png"
+  },
+  {
+   "id": "settings-shortcuts",
+   "group": "Settings",
+   "how": "Sidebar Settings, then \"Shortcuts\" in the Settings rail",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/settings-shortcuts.png"
+  },
+  {
+   "id": "chat-launcher",
+   "group": "Chat",
+   "how": "Floating \"Chat with <agent>\" button, bottom right (visible on Home)",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/chat-launcher.png"
+  },
+  {
+   "id": "chat-dock-open",
+   "group": "Chat",
+   "how": "Click \"Chat with <agent>\" (ChatDock opens at the right)",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/chat-dock-open.png"
+  },
+  {
+   "id": "chat-dock-session-picker",
+   "group": "Chat",
+   "how": "Chat dock, session picker",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/chat-dock-session-picker.png"
+  },
+  {
+   "id": "boot-unpaired",
+   "group": "Boot",
+   "how": "Open /ui/ in a browser with no stored token (phone / remote pairing page)",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/boot-unpaired.png"
+  },
+  {
+   "id": "wizard-welcome",
+   "group": "Boot",
+   "how": "First run: /config/startup lacks wizard_complete (harness stubs the response)",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/wizard-welcome.png"
+  },
+  {
+   "id": "wizard-step-2",
+   "group": "Boot",
+   "how": "Wizard, \"Get started\" then step 2",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/wizard-step-2.png"
+  },
+  {
+   "id": "chat-window",
+   "group": "Chat",
+   "how": "Detached chat window: /ui/?view=chat",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/chat-window.png"
+  },
+  {
+   "id": "pane-window",
+   "group": "Chat",
+   "how": "Detached pane window: /ui/?view=pane (no pane payload; shows its empty state)",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/pane-window.png"
+  },
+  {
+   "id": "home",
+   "group": "Workspaces",
+   "how": "Sidebar Home (default landing)",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/home.png"
+  },
+  {
+   "id": "home-layouts",
+   "group": "Home overlays",
+   "how": "Home header, \"Layouts\" popover",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/home-layouts.png"
+  },
+  {
+   "id": "home-overflow-menu",
+   "group": "Home overlays",
+   "how": "Home header, the three-dot overflow menu",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/home-overflow-menu.png"
+  },
+  {
+   "id": "home-customize",
+   "group": "Home overlays",
+   "how": "Home header, \"Customize\" (edit mode + add-card picker)",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/home-customize.png"
+  },
+  {
+   "id": "projects",
+   "group": "Workspaces",
+   "how": "Sidebar Projects",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/projects.png"
+  },
+  {
+   "id": "project-overview",
+   "group": "Workspaces",
+   "how": "Projects, open a project card (Overview tab)",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/project-overview.png"
+  },
+  {
+   "id": "project-details",
+   "group": "Workspaces",
+   "how": "Project, \"Details\" tab",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/project-details.png"
+  },
+  {
+   "id": "project-kanban",
+   "group": "Workspaces",
+   "how": "Project, \"Kanban\" tab",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/project-kanban.png"
+  },
+  {
+   "id": "card-detail-modal",
+   "group": "Modals",
+   "how": "Project Kanban, click a card (CardDetailModal)",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/card-detail-modal.png"
+  },
+  {
+   "id": "people",
+   "group": "Workspaces",
+   "how": "Sidebar People",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/people.png"
+  },
+  {
+   "id": "people-list",
+   "group": "Workspaces",
+   "how": "People, \"List\" segment (directory)",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/people-list.png"
+  },
+  {
+   "id": "person-detail-modal",
+   "group": "Modals",
+   "how": "People, List, click a person (PersonDetailModal)",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/person-detail-modal.png"
+  },
+  {
+   "id": "build",
+   "group": "Workspaces",
+   "how": "Sidebar Build",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/build.png"
+  },
+  {
+   "id": "grow-actions",
+   "group": "Workspaces",
+   "how": "Sidebar Grow, then the \"Actions\" tab",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/grow-actions.png"
+  },
+  {
+   "id": "grow-results",
+   "group": "Workspaces",
+   "how": "Sidebar Grow, then the \"Results\" tab",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/grow-results.png"
+  },
+  {
+   "id": "grow-strategy",
+   "group": "Workspaces",
+   "how": "Sidebar Grow, then the \"Strategy\" tab",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/grow-strategy.png"
+  },
+  {
+   "id": "grow-calendar",
+   "group": "Workspaces",
+   "how": "Sidebar Grow, then the \"Calendar\" tab",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/grow-calendar.png"
+  },
+  {
+   "id": "grow-analytics",
+   "group": "Workspaces",
+   "how": "Sidebar Grow, then the \"Analytics\" tab",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/grow-analytics.png"
+  },
+  {
+   "id": "finance-household",
+   "group": "Workspaces",
+   "how": "Sidebar Finance, \"Household\" tab",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/finance-household.png"
+  },
+  {
+   "id": "finance-holdings",
+   "group": "Workspaces",
+   "how": "Finance, \"Holdings\" tab",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/finance-holdings.png"
+  },
+  {
+   "id": "finance-research",
+   "group": "Workspaces",
+   "how": "Finance, \"Research\" tab",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/finance-research.png"
+  },
+  {
+   "id": "automate-automations",
+   "group": "Workspaces",
+   "how": "Sidebar Automate, \"Automations\" tab",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/automate-automations.png"
+  },
+  {
+   "id": "automate-activity",
+   "group": "Workspaces",
+   "how": "Automate, \"Activity\" tab",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/automate-activity.png"
+  },
+  {
+   "id": "automate-skills",
+   "group": "Workspaces",
+   "how": "Automate, \"Skills\" tab",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/automate-skills.png"
+  },
+  {
+   "id": "world",
+   "group": "Workspaces",
+   "how": "Sidebar World (Solar Forum, WebGL; may render software-only)",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/world.png"
+  },
+  {
+   "id": "brain",
+   "group": "Workspaces",
+   "how": "Sidebar Brain",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/brain.png"
+  },
+  {
+   "id": "meeting-start-popover",
+   "group": "Overlays",
+   "how": "Sidebar Meetings row (MeetingStartPopover: pick project, Start)",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/meeting-start-popover.png"
+  },
+  {
+   "id": "meetings-library",
+   "group": "Overlays",
+   "how": "Sidebar, the list icon beside the Meetings row (\"All meetings\", activePanel=meetings)",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/meetings-library.png"
+  },
+  {
+   "id": "meeting-page",
+   "group": "Overlays",
+   "how": "All meetings, open a meeting row (MeetingPage)",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/meeting-page.png"
+  },
+  {
+   "id": "history-sessions",
+   "group": "History",
+   "how": "Sidebar History, then the \"Sessions\" segment",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/history-sessions.png"
+  },
+  {
+   "id": "history-downloads",
+   "group": "History",
+   "how": "Sidebar History, then the \"Downloads\" segment",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/history-downloads.png"
+  },
+  {
+   "id": "history-activity",
+   "group": "History",
+   "how": "Sidebar History, then the \"Activity\" segment",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/history-activity.png"
+  },
+  {
+   "id": "history-spend",
+   "group": "History",
+   "how": "Sidebar History, then the \"Spend\" segment",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/history-spend.png"
+  },
+  {
+   "id": "notifications-tray",
+   "group": "Overlays",
+   "how": "Sidebar Notifications (tray)",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/notifications-tray.png"
+  },
+  {
+   "id": "settings-preferences",
+   "group": "Settings",
+   "how": "Sidebar Settings, then \"Preferences\" in the Settings rail",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/settings-preferences.png"
+  },
+  {
+   "id": "settings-agent",
+   "group": "Settings",
+   "how": "Sidebar Settings, then \"Persona\" in the Settings rail",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/settings-agent.png"
+  },
+  {
+   "id": "settings-agents",
+   "group": "Settings",
+   "how": "Sidebar Settings, then \"Agents\" in the Settings rail",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/settings-agents.png"
+  },
+  {
+   "id": "settings-memory",
+   "group": "Settings",
+   "how": "Sidebar Settings, then \"Memory\" in the Settings rail",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/settings-memory.png"
+  },
+  {
+   "id": "settings-autonomy",
+   "group": "Settings",
+   "how": "Sidebar Settings, then \"Autonomy\" in the Settings rail",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/settings-autonomy.png"
+  },
+  {
+   "id": "settings-tools",
+   "group": "Settings",
+   "how": "Sidebar Settings, then \"Tools\" in the Settings rail",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/settings-tools.png"
+  },
+  {
+   "id": "settings-models",
+   "group": "Settings",
+   "how": "Sidebar Settings, then \"Models\" in the Settings rail",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/settings-models.png"
+  },
+  {
+   "id": "settings-services",
+   "group": "Settings",
+   "how": "Sidebar Settings, then \"Services\" in the Settings rail",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/settings-services.png"
+  },
+  {
+   "id": "settings-appearance",
+   "group": "Settings",
+   "how": "Sidebar Settings, then \"Appearance\" in the Settings rail",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/settings-appearance.png"
+  },
+  {
+   "id": "settings-shortcuts",
+   "group": "Settings",
+   "how": "Sidebar Settings, then \"Shortcuts\" in the Settings rail",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/settings-shortcuts.png"
+  },
+  {
+   "id": "chat-launcher",
+   "group": "Chat",
+   "how": "Floating \"Chat with <agent>\" button, bottom right (visible on Home)",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/chat-launcher.png"
+  },
+  {
+   "id": "chat-dock-open",
+   "group": "Chat",
+   "how": "Click \"Chat with <agent>\" (ChatDock opens at the right)",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/chat-dock-open.png"
+  },
+  {
+   "id": "chat-dock-session-picker",
+   "group": "Chat",
+   "how": "Chat dock, session picker",
+   "theme": "aurora",
+   "backdrop": "dark",
+   "file": "dark-backdrop/aurora/chat-dock-session-picker.png"
+  },
+  {
+   "id": "boot-unpaired",
+   "group": "Boot",
+   "how": "Open /ui/ in a browser with no stored token (phone / remote pairing page)",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/boot-unpaired.png"
+  },
+  {
+   "id": "wizard-welcome",
+   "group": "Boot",
+   "how": "First run: /config/startup lacks wizard_complete (harness stubs the response)",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/wizard-welcome.png"
+  },
+  {
+   "id": "wizard-step-2",
+   "group": "Boot",
+   "how": "Wizard, \"Get started\" then step 2",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/wizard-step-2.png"
+  },
+  {
+   "id": "chat-window",
+   "group": "Chat",
+   "how": "Detached chat window: /ui/?view=chat",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/chat-window.png"
+  },
+  {
+   "id": "pane-window",
+   "group": "Chat",
+   "how": "Detached pane window: /ui/?view=pane (no pane payload; shows its empty state)",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/pane-window.png"
+  },
+  {
+   "id": "home",
+   "group": "Workspaces",
+   "how": "Sidebar Home (default landing)",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/home.png"
+  },
+  {
+   "id": "home-layouts",
+   "group": "Home overlays",
+   "how": "Home header, \"Layouts\" popover",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/home-layouts.png"
+  },
+  {
+   "id": "home-overflow-menu",
+   "group": "Home overlays",
+   "how": "Home header, the three-dot overflow menu",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/home-overflow-menu.png"
+  },
+  {
+   "id": "home-customize",
+   "group": "Home overlays",
+   "how": "Home header, \"Customize\" (edit mode + add-card picker)",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/home-customize.png"
+  },
+  {
+   "id": "projects",
+   "group": "Workspaces",
+   "how": "Sidebar Projects",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/projects.png"
+  },
+  {
+   "id": "project-overview",
+   "group": "Workspaces",
+   "how": "Projects, open a project card (Overview tab)",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/project-overview.png"
+  },
+  {
+   "id": "project-details",
+   "group": "Workspaces",
+   "how": "Project, \"Details\" tab",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/project-details.png"
+  },
+  {
+   "id": "project-kanban",
+   "group": "Workspaces",
+   "how": "Project, \"Kanban\" tab",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/project-kanban.png"
+  },
+  {
+   "id": "card-detail-modal",
+   "group": "Modals",
+   "how": "Project Kanban, click a card (CardDetailModal)",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/card-detail-modal.png"
+  },
+  {
+   "id": "people",
+   "group": "Workspaces",
+   "how": "Sidebar People",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/people.png"
+  },
+  {
+   "id": "people-list",
+   "group": "Workspaces",
+   "how": "People, \"List\" segment (directory)",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/people-list.png"
+  },
+  {
+   "id": "person-detail-modal",
+   "group": "Modals",
+   "how": "People, List, click a person (PersonDetailModal)",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/person-detail-modal.png"
+  },
+  {
+   "id": "build",
+   "group": "Workspaces",
+   "how": "Sidebar Build",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/build.png"
+  },
+  {
+   "id": "grow-actions",
+   "group": "Workspaces",
+   "how": "Sidebar Grow, then the \"Actions\" tab",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/grow-actions.png"
+  },
+  {
+   "id": "grow-results",
+   "group": "Workspaces",
+   "how": "Sidebar Grow, then the \"Results\" tab",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/grow-results.png"
+  },
+  {
+   "id": "grow-strategy",
+   "group": "Workspaces",
+   "how": "Sidebar Grow, then the \"Strategy\" tab",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/grow-strategy.png"
+  },
+  {
+   "id": "grow-calendar",
+   "group": "Workspaces",
+   "how": "Sidebar Grow, then the \"Calendar\" tab",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/grow-calendar.png"
+  },
+  {
+   "id": "grow-analytics",
+   "group": "Workspaces",
+   "how": "Sidebar Grow, then the \"Analytics\" tab",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/grow-analytics.png"
+  },
+  {
+   "id": "finance-household",
+   "group": "Workspaces",
+   "how": "Sidebar Finance, \"Household\" tab",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/finance-household.png"
+  },
+  {
+   "id": "finance-holdings",
+   "group": "Workspaces",
+   "how": "Finance, \"Holdings\" tab",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/finance-holdings.png"
+  },
+  {
+   "id": "finance-research",
+   "group": "Workspaces",
+   "how": "Finance, \"Research\" tab",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/finance-research.png"
+  },
+  {
+   "id": "automate-automations",
+   "group": "Workspaces",
+   "how": "Sidebar Automate, \"Automations\" tab",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/automate-automations.png"
+  },
+  {
+   "id": "automate-activity",
+   "group": "Workspaces",
+   "how": "Automate, \"Activity\" tab",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/automate-activity.png"
+  },
+  {
+   "id": "automate-skills",
+   "group": "Workspaces",
+   "how": "Automate, \"Skills\" tab",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/automate-skills.png"
+  },
+  {
+   "id": "world",
+   "group": "Workspaces",
+   "how": "Sidebar World (Solar Forum, WebGL; may render software-only)",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/world.png"
+  },
+  {
+   "id": "brain",
+   "group": "Workspaces",
+   "how": "Sidebar Brain",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/brain.png"
+  },
+  {
+   "id": "meeting-start-popover",
+   "group": "Overlays",
+   "how": "Sidebar Meetings row (MeetingStartPopover: pick project, Start)",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/meeting-start-popover.png"
+  },
+  {
+   "id": "meetings-library",
+   "group": "Overlays",
+   "how": "Sidebar, the list icon beside the Meetings row (\"All meetings\", activePanel=meetings)",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/meetings-library.png"
+  },
+  {
+   "id": "meeting-page",
+   "group": "Overlays",
+   "how": "All meetings, open a meeting row (MeetingPage)",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/meeting-page.png"
+  },
+  {
+   "id": "history-sessions",
+   "group": "History",
+   "how": "Sidebar History, then the \"Sessions\" segment",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/history-sessions.png"
+  },
+  {
+   "id": "history-downloads",
+   "group": "History",
+   "how": "Sidebar History, then the \"Downloads\" segment",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/history-downloads.png"
+  },
+  {
+   "id": "history-activity",
+   "group": "History",
+   "how": "Sidebar History, then the \"Activity\" segment",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/history-activity.png"
+  },
+  {
+   "id": "history-spend",
+   "group": "History",
+   "how": "Sidebar History, then the \"Spend\" segment",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/history-spend.png"
+  },
+  {
+   "id": "notifications-tray",
+   "group": "Overlays",
+   "how": "Sidebar Notifications (tray)",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/notifications-tray.png"
+  },
+  {
+   "id": "settings-preferences",
+   "group": "Settings",
+   "how": "Sidebar Settings, then \"Preferences\" in the Settings rail",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/settings-preferences.png"
+  },
+  {
+   "id": "settings-agent",
+   "group": "Settings",
+   "how": "Sidebar Settings, then \"Persona\" in the Settings rail",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/settings-agent.png"
+  },
+  {
+   "id": "settings-agents",
+   "group": "Settings",
+   "how": "Sidebar Settings, then \"Agents\" in the Settings rail",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/settings-agents.png"
+  },
+  {
+   "id": "settings-memory",
+   "group": "Settings",
+   "how": "Sidebar Settings, then \"Memory\" in the Settings rail",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/settings-memory.png"
+  },
+  {
+   "id": "settings-autonomy",
+   "group": "Settings",
+   "how": "Sidebar Settings, then \"Autonomy\" in the Settings rail",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/settings-autonomy.png"
+  },
+  {
+   "id": "settings-tools",
+   "group": "Settings",
+   "how": "Sidebar Settings, then \"Tools\" in the Settings rail",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/settings-tools.png"
+  },
+  {
+   "id": "settings-models",
+   "group": "Settings",
+   "how": "Sidebar Settings, then \"Models\" in the Settings rail",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/settings-models.png"
+  },
+  {
+   "id": "settings-services",
+   "group": "Settings",
+   "how": "Sidebar Settings, then \"Services\" in the Settings rail",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/settings-services.png"
+  },
+  {
+   "id": "settings-appearance",
+   "group": "Settings",
+   "how": "Sidebar Settings, then \"Appearance\" in the Settings rail",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/settings-appearance.png"
+  },
+  {
+   "id": "settings-shortcuts",
+   "group": "Settings",
+   "how": "Sidebar Settings, then \"Shortcuts\" in the Settings rail",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/settings-shortcuts.png"
+  },
+  {
+   "id": "chat-launcher",
+   "group": "Chat",
+   "how": "Floating \"Chat with <agent>\" button, bottom right (visible on Home)",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/chat-launcher.png"
+  },
+  {
+   "id": "chat-dock-open",
+   "group": "Chat",
+   "how": "Click \"Chat with <agent>\" (ChatDock opens at the right)",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/chat-dock-open.png"
+  },
+  {
+   "id": "chat-dock-session-picker",
+   "group": "Chat",
+   "how": "Chat dock, session picker",
+   "theme": "silver",
+   "backdrop": "bright",
+   "file": "bright-backdrop/silver/chat-dock-session-picker.png"
+  }
+ ],
+ "skipped": [
+  {
+   "id": "settings-keys",
+   "theme": "dark",
+   "reason": "sensitive (hostname / keys / pairing); pass --include-sensitive"
+  },
+  {
+   "id": "settings-devices",
+   "theme": "dark",
+   "reason": "sensitive (hostname / keys / pairing); pass --include-sensitive"
+  },
+  {
+   "id": "settings-privacy",
+   "theme": "dark",
+   "reason": "sensitive (hostname / keys / pairing); pass --include-sensitive"
+  },
+  {
+   "id": "settings-keys",
+   "theme": "aurora",
+   "reason": "sensitive (hostname / keys / pairing); pass --include-sensitive"
+  },
+  {
+   "id": "settings-devices",
+   "theme": "aurora",
+   "reason": "sensitive (hostname / keys / pairing); pass --include-sensitive"
+  },
+  {
+   "id": "settings-privacy",
+   "theme": "aurora",
+   "reason": "sensitive (hostname / keys / pairing); pass --include-sensitive"
+  },
+  {
+   "id": "settings-keys",
+   "theme": "silver",
+   "reason": "sensitive (hostname / keys / pairing); pass --include-sensitive"
+  },
+  {
+   "id": "settings-devices",
+   "theme": "silver",
+   "reason": "sensitive (hostname / keys / pairing); pass --include-sensitive"
+  },
+  {
+   "id": "settings-privacy",
+   "theme": "silver",
+   "reason": "sensitive (hostname / keys / pairing); pass --include-sensitive"
+  }
+ ],
+ "notCaptured": [
+  "Toast stack and the activePanel=skills overlay: only reachable through the zustand store / agent events, which the bundle does not expose to the page.",
+  "Goal detail modal (GoalDetailModalHost): needs a goal card in Review; no fixture seeded.",
+  "Decision inbox / review (dashboard/decisions): needs pending decisions; seed more via sqlite to capture.",
+  "Terminal and Browser panes (terminal/, browser/): native Tauri webviews / PTY, not renderable in a browser.",
+  "Call-offer rail and meeting recorder popovers (voice/): need native call detection / microphone.",
+  "Provider modals (ConfigureProviderModal, AddCustomProviderModal): reachable from Settings > Models with provider rows; not scripted.",
+  "World sub-places (PlacePanel, WorldAppearance, PickerHUD): WebGL; only the World entry view is captured."
+ ]
+}

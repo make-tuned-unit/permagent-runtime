@@ -27,6 +27,114 @@ fn write_secrets_file(path: &Path, content: &str) -> std::io::Result<()> {
 
 const KEYRING_SERVICE: &str = "permagent";
 const KEYRING_USERNAME: &str = "secrets";
+
+/// The Keychain service this process's secrets blob lives under.
+///
+/// 2026-11-06 (QA flow tests, P0 #3 "Secrets", Areas 1/4/7): a scratch, eval or
+/// test daemon started with `PERMAGENT_PATH_ROOT` pointing somewhere else used
+/// to share the service `"permagent"` with the user's real install — it read
+/// the real keys (and spent them), and its `set_secret` rewrote the real blob.
+/// The default root keeps `"permagent"` exactly as before; any other root gets
+/// its own `"permagent:<hash of the root>"` service that starts EMPTY. Nothing
+/// is copied from the live blob: a non-default profile must not import live
+/// secrets — unless the caller opts in explicitly with [`KEYRING_SERVICE_ENV`].
+pub fn keyring_service() -> String {
+    keyring_service_choice().service
+}
+
+/// Explicit opt-in naming the Keychain service to read, overriding the per-root
+/// choice of [`keyring_service`]. Never inferred from anything else.
+///
+/// 2026-11-06 (QA P0 #3 repair): the harness / bench / eval runners give every
+/// run a fresh `PERMAGENT_PATH_ROOT` but deliberately take provider keys from
+/// the live blob through the signed CLI (`permagent-eval --use-keyring`,
+/// `scripts/bench/model_defaults_*.py`). Per-root isolation alone would hand
+/// each run an empty, never-seedable service, so those runners set
+/// `PERMAGENT_KEYRING_SERVICE=permagent`. When the override names a service
+/// other than the root's own, the blob is READ-ONLY for this process: an eval
+/// run can spend the live keys it was pointed at but can never rewrite them.
+pub const KEYRING_SERVICE_ENV: &str = "PERMAGENT_KEYRING_SERVICE";
+
+/// Which Keychain service this process uses, and whether it may write to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyringServiceChoice {
+    pub service: String,
+    /// True when [`KEYRING_SERVICE_ENV`] borrowed another root's service.
+    pub read_only: bool,
+}
+
+/// [`keyring_service`] plus the read-only bit, from the process environment.
+pub fn keyring_service_choice() -> KeyringServiceChoice {
+    let default_root = dirs::home_dir().map(|h| h.join(".permagent"));
+    keyring_service_choice_for(
+        env::var(KEYRING_SERVICE_ENV).ok().as_deref(),
+        env::var_os("PERMAGENT_PATH_ROOT").as_deref().map(Path::new),
+        default_root.as_deref(),
+    )
+}
+
+/// Pure half of [`keyring_service_choice`]. `service_override` is the value of
+/// [`KEYRING_SERVICE_ENV`] (None / blank = no override).
+pub fn keyring_service_choice_for(
+    service_override: Option<&str>,
+    root: Option<&Path>,
+    default_root: Option<&Path>,
+) -> KeyringServiceChoice {
+    let own = keyring_service_for_root(root, default_root);
+    match service_override.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(chosen) => KeyringServiceChoice {
+            read_only: chosen != own,
+            service: chosen.to_string(),
+        },
+        None => KeyringServiceChoice {
+            service: own,
+            read_only: false,
+        },
+    }
+}
+
+/// Pure half of [`keyring_service`]: `root` is `PERMAGENT_PATH_ROOT` (None or
+/// empty = the default root), `default_root` is `~/.permagent`.
+pub fn keyring_service_for_root(root: Option<&Path>, default_root: Option<&Path>) -> String {
+    use sha2::{Digest, Sha256};
+
+    let Some(root) = root.filter(|r| !r.as_os_str().is_empty()) else {
+        return KEYRING_SERVICE.to_string();
+    };
+    // Lexical normalisation only (absolute + no trailing `/`, `.`), so the name
+    // is stable whether or not the directory exists yet. A root that names the
+    // default directory explicitly is still the default profile.
+    let lexical = |p: &Path| -> PathBuf {
+        std::path::absolute(p)
+            .unwrap_or_else(|_| p.to_path_buf())
+            .components()
+            .collect()
+    };
+    let normalised = lexical(root);
+    if let Some(default_root) = default_root {
+        let default_lexical = lexical(default_root);
+        let same_dir = match (normalised.canonicalize(), default_lexical.canonicalize()) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        };
+        if normalised == default_lexical || same_dir {
+            return KEYRING_SERVICE.to_string();
+        }
+    }
+    let digest = Sha256::digest(normalised.to_string_lossy().as_bytes());
+    // The first 6 bytes are the first 12 hex characters: the same service name.
+    format!("{KEYRING_SERVICE}:{}", hex::encode(&digest[..6]))
+}
+
+/// Serialises every secrets-blob read-modify-write in THIS process, across all
+/// `Config` instances (the per-instance `guard` only covers one instance).
+///
+/// 2026-11-06 (QA P0 #3): the blob is one JSON value, so two writers that each
+/// read, insert their key and write back can drop each other's key. Inside this
+/// lock the writer also re-reads the store fresh (not the cache) before
+/// writing. Cross-process writers (two daemons on one root) are NOT covered —
+/// that needs a cross-process lock or per-key Keychain items (follow-up).
+static SECRET_BLOB_WRITE_LOCK: Mutex<()> = Mutex::new(());
 /// Longest we wait for one system-keychain operation before reporting it as
 /// failed.
 ///
@@ -203,12 +311,46 @@ pub struct Config {
 }
 
 enum SecretStorage {
-    Keyring { service: String },
-    File { path: PathBuf },
+    /// `read_only`: set_secret/delete_secret refuse (see [`KEYRING_SERVICE_ENV`]).
+    Keyring {
+        service: String,
+        read_only: bool,
+    },
+    File {
+        path: PathBuf,
+    },
 }
 
 // Global instance
 static GLOBAL_CONFIG: OnceCell<Config> = OnceCell::new();
+
+thread_local! {
+    /// Config lock files THIS thread already holds. The cross-process config
+    /// lock is reentrant per thread: `set_param` holds it across its whole
+    /// read-modify-write, and the load inside may itself save (migrations,
+    /// backup restore) — re-taking a `flock` on a second descriptor from the
+    /// same thread would deadlock against itself.
+    static HELD_CONFIG_LOCKS: std::cell::RefCell<Vec<PathBuf>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Releases a held config lock: forget it for reentrancy, then close the
+/// descriptor (which drops the `flock`).
+struct ConfigLockGuard {
+    path: PathBuf,
+    _file: std::fs::File,
+}
+
+impl Drop for ConfigLockGuard {
+    fn drop(&mut self) {
+        HELD_CONFIG_LOCKS.with(|held| {
+            let mut held = held.borrow_mut();
+            if let Some(i) = held.iter().rposition(|p| p == &self.path) {
+                held.remove(i);
+            }
+        });
+    }
+}
 
 /// The directory every config read in this test binary resolves under.
 #[doc(hidden)]
@@ -240,6 +382,8 @@ pub fn test_config_root() -> PathBuf {
 /// loud and immediate, not silent corruption.
 #[doc(hidden)]
 pub fn pin_config_to_temp_root_for_tests() {
+    forbid_real_side_effects();
+    preserve_real_toolchain_homes();
     let root = test_config_root();
     // A pid can be reused; start from an empty directory so a previous run's
     // leftovers cannot decide this one's results.
@@ -247,6 +391,79 @@ pub fn pin_config_to_temp_root_for_tests() {
     std::fs::create_dir_all(&root).expect("test config root");
     env::set_var("PERMAGENT_PATH_ROOT", &root);
     Config::init_for_tests(&root);
+}
+
+/// Set by [`pin_config_to_temp_root_for_tests`], which every dependent test
+/// binary's config pin runs (their `cfg(test)` never reaches this crate).
+static REAL_SIDE_EFFECTS_FORBIDDEN: AtomicBool = AtomicBool::new(false);
+
+/// True in a test binary. Code that would act on real machine state outside
+/// the test root (launchd jobs, LaunchAgent plists, `pip` installs, the user's
+/// trading-bot checkout) checks this and refuses, whatever a test configured.
+/// Three ways in, so no kind of test binary is missed:
+/// - this crate's own `cfg(test)` build;
+/// - the `test-side-effect-gate` feature, which every dependent crate enables
+///   from its `[dev-dependencies]` (daemon, CLI, brain tests);
+/// - [`forbid_real_side_effects`], which every `tests/*.rs` and `examples/*.rs`
+///   of THIS crate calls from a `#[ctor]` (a test enforces it). A self
+///   dev-dependency enabling the feature would add an edge to `Cargo.lock`,
+///   and builds run `--locked`.
+pub fn real_side_effects_forbidden() -> bool {
+    cfg!(test)
+        || cfg!(feature = "test-side-effect-gate")
+        || REAL_SIDE_EFFECTS_FORBIDDEN.load(Ordering::SeqCst)
+}
+
+/// Arm [`real_side_effects_forbidden`] for this process. For test binaries and
+/// examples; [`pin_config_to_temp_root_for_tests`] calls it too.
+#[doc(hidden)]
+pub fn forbid_real_side_effects() {
+    REAL_SIDE_EFFECTS_FORBIDDEN.store(true, Ordering::SeqCst);
+}
+
+/// Pin the toolchain managers to their real homes, before any test points
+/// `HOME` at a temporary directory.
+///
+/// Many tests redirect the process-wide `HOME` (`env_lock`, `set_var`) while
+/// other tests in the same process run `cargo`, `rustc` or `rustfmt` through
+/// the repository's hermit shims. A shim finds its state and its rustup
+/// toolchain under `HOME`, so under a temporary `HOME` it downloaded hermit,
+/// rustup and a whole toolchain (about 1.5 GiB) into that temporary directory,
+/// which then could not be removed while the download was still writing. Each
+/// leaked directory held a full toolchain (18 of them, 26 GiB, on 2026-09-29).
+/// Exporting the real locations once, at process start, makes every child
+/// process reuse them whatever `HOME` is later. A variable already set, or a
+/// location that does not exist, is left alone.
+///
+/// Public because the lib ctor below covers only this crate's own unit tests:
+/// every integration-test binary (`crates/*/tests/*.rs`) links the library
+/// without `cfg(test)`, so one that points `HOME` at a tempdir must call this
+/// first, before it sets `HOME`.
+#[doc(hidden)]
+pub fn preserve_real_toolchain_homes() {
+    let Some(home) = env::var_os("HOME").map(PathBuf::from) else {
+        return;
+    };
+    let homes: [(&str, &[&str]); 3] = [
+        ("RUSTUP_HOME", &[".rustup"]),
+        ("CARGO_HOME", &[".cargo"]),
+        (
+            "HERMIT_STATE_DIR",
+            &["Library/Caches/hermit", ".cache/hermit"],
+        ),
+    ];
+    for (var, candidates) in homes {
+        if env::var_os(var).is_some() {
+            continue;
+        }
+        if let Some(dir) = candidates
+            .iter()
+            .map(|candidate| home.join(candidate))
+            .find(|dir| dir.is_dir())
+        {
+            env::set_var(var, dir);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -278,8 +495,10 @@ impl Default for Config {
                 path: config_dir.join("secrets.yaml"),
             }
         } else {
+            let choice = keyring_service_choice();
             SecretStorage::Keyring {
-                service: KEYRING_SERVICE.to_string(),
+                service: choice.service,
+                read_only: choice.read_only,
             }
         };
         Config {
@@ -310,6 +529,17 @@ fn announce_config_change<S: AsRef<str>>(keys: &[S], change: &str, secret: bool,
     if !changed || keys.is_empty() {
         return;
     }
+    // Keep routing caches coherent for every successful config writer, not
+    // only the Settings HTTP handlers. In particular, approved config/model
+    // changes and CLI/configure flows write through this same Config API.
+    // Only key names are inspected; secret values never cross this boundary.
+    // Config is also the input to adapter endpoint/auth/billing resolvers and
+    // inventory policy keys; provider config-key schemas evolve independently
+    // from this module. Invalidate after every actual Config mutation so new
+    // routing-relevant keys cannot leave a stale candidate snapshot behind.
+    // This runs only after a successful, non-noop mutation; values are never
+    // logged here.
+    crate::cost_router::invalidate_derived_role_map();
     crate::events::emit(crate::events::config_changed(keys, change, secret));
 }
 
@@ -441,6 +671,7 @@ impl Config {
             defaults_path: None,
             secrets: SecretStorage::Keyring {
                 service: service.to_string(),
+                read_only: false,
             },
             keyring_fallback_active: AtomicBool::new(false),
             guard: Mutex::new(()),
@@ -570,6 +801,24 @@ impl Config {
 
     fn load_values_with_recovery(&self) -> Result<Mapping, ConfigError> {
         let file_content = std::fs::read_to_string(&self.config_path)?;
+
+        // A 0-byte / whitespace-only file is the signature of a truncated
+        // write, not a user's choice: every config this code writes, even an
+        // empty one, serialises as at least `{}`. serde_yaml reads a blank
+        // document as a VALID empty mapping, so without this check the next
+        // `set_param` saved `{extensions, <key>}` and every other key was gone
+        // (the Sep 2026 loss of strix_docker_ssh / GOOSE_TELEMETRY_ENABLED).
+        if file_content.trim().is_empty() {
+            tracing::error!(
+                "Config file {:?} is empty (a truncated write?) — restoring from backup \
+                 rather than treating it as a blank configuration",
+                self.config_path
+            );
+            if let Ok(backup_values) = self.try_restore_from_backup() {
+                return Ok(backup_values);
+            }
+            return Ok(Mapping::new());
+        }
 
         match parse_yaml_content(&file_content) {
             Ok(values) => Ok(values),
@@ -716,7 +965,76 @@ impl Config {
         }
     }
 
+    /// `<config>.lock`, beside the config file. A stable path every writer
+    /// agrees on — the old lock was taken on the temp file, which each writer
+    /// had already truncated before locking, so it excluded nothing.
+    fn lock_path(&self) -> PathBuf {
+        let mut name = self
+            .config_path
+            .file_name()
+            .map(|n| n.to_os_string())
+            .unwrap_or_else(|| CONFIG_YAML_NAME.into());
+        name.push(".lock");
+        self.config_path.with_file_name(name)
+    }
+
+    /// Run `f` holding an exclusive advisory lock on [`Self::lock_path`].
+    ///
+    /// This is what makes a read-modify-write safe ACROSS PROCESSES (the
+    /// daemon, CLI sessions, harness runs and test binaries each hold their
+    /// own `Config`, whose in-process `guard` mutex protects nothing from the
+    /// others) and across `Config` instances in one process: `flock` locks
+    /// conflict per open descriptor, so a second instance or thread blocks
+    /// until the first has re-read, merged and written. Reentrant per thread.
+    fn with_file_lock<R>(
+        &self,
+        f: impl FnOnce() -> Result<R, ConfigError>,
+    ) -> Result<R, ConfigError> {
+        let lock_path = self.lock_path();
+        if HELD_CONFIG_LOCKS.with(|held| held.borrow().contains(&lock_path)) {
+            return f();
+        }
+        if let Some(parent) = lock_path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| ConfigError::DirectoryError(e.to_string()))?;
+        }
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)?;
+        FileExt::lock_exclusive(&file).map_err(|e| ConfigError::LockError(e.to_string()))?;
+        HELD_CONFIG_LOCKS.with(|held| held.borrow_mut().push(lock_path.clone()));
+        let _release = ConfigLockGuard {
+            path: lock_path,
+            _file: file,
+        };
+        f()
+    }
+
+    /// Re-read the config under the cross-process lock, apply `mutate`, and
+    /// write the result before releasing the lock. Every non-secret writer goes
+    /// through here, so a save can never be built from a snapshot another
+    /// process has since changed (the lost update that dropped keys).
+    fn modify_values<R>(
+        &self,
+        mutate: impl FnOnce(&mut Mapping) -> Result<R, ConfigError>,
+    ) -> Result<R, ConfigError> {
+        let _guard = self.guard.lock().unwrap();
+        self.with_file_lock(|| {
+            let mut values = self.load_raw()?;
+            let out = mutate(&mut values)?;
+            self.save_values(&values)?;
+            Ok(out)
+        })
+    }
+
     fn save_values(&self, values: &Mapping) -> Result<(), ConfigError> {
+        self.with_file_lock(|| self.save_values_locked(values))
+    }
+
+    fn save_values_locked(&self, values: &Mapping) -> Result<(), ConfigError> {
         // Create backup before writing new config
         self.create_backup_if_needed()?;
 
@@ -730,40 +1048,52 @@ impl Config {
                 .map_err(|e| ConfigError::DirectoryError(e.to_string()))?;
         }
 
-        // Write to a temporary file first for atomic operation
-        let temp_path = target_path.with_extension("tmp");
+        // Write to a temporary file first for atomic operation. The name is
+        // unique per writer: the old shared `config.tmp` let writer B's
+        // `open(truncate)` empty writer A's finished temp file just before A
+        // renamed it into place — publishing a 0-byte config.yaml, which
+        // parses as a VALID empty config (see `load_values_with_recovery`).
+        // Binaries built before this fix still use `config.tmp` and do not
+        // take the lock, so the unique name is what protects us from them.
+        let temp_path = {
+            let mut name = target_path
+                .file_name()
+                .map(|n| n.to_os_string())
+                .unwrap_or_else(|| CONFIG_YAML_NAME.into());
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            name.push(format!(".tmp.{}.{}", std::process::id(), nanos));
+            target_path.with_file_name(name)
+        };
 
-        {
+        let written = (|| -> Result<(), ConfigError> {
             let mut file = OpenOptions::new()
                 .write(true)
-                .create(true)
-                .truncate(true)
+                .create_new(true)
                 .open(&temp_path)?;
-
-            // Acquire an exclusive lock
-            file.lock_exclusive()
-                .map_err(|e| ConfigError::LockError(e.to_string()))?;
-
-            // Write the contents using the same file handle
             file.write_all(yaml_value.as_bytes())?;
             file.sync_all()?;
-
-            // Unlock is handled automatically when file is dropped
+            // Atomically replace the original file
+            std::fs::rename(&temp_path, &target_path)?;
+            Ok(())
+        })();
+        if written.is_err() {
+            let _ = std::fs::remove_file(&temp_path);
         }
-
-        // Atomically replace the original file
-        std::fs::rename(&temp_path, &target_path)?;
-
-        Ok(())
+        written
     }
 
     pub fn initialize_if_empty(&self, values: Mapping) -> Result<(), ConfigError> {
         let _guard = self.guard.lock().unwrap();
-        if !self.exists() {
-            self.save_values(&values)
-        } else {
-            Ok(())
-        }
+        self.with_file_lock(|| {
+            if !self.exists() {
+                self.save_values(&values)
+            } else {
+                Ok(())
+            }
+        })
     }
 
     // Create backup of current config file if it exists and is valid
@@ -776,6 +1106,12 @@ impl Config {
         let current_content = std::fs::read_to_string(&self.config_path)?;
         if parse_yaml_content(&current_content).is_err() {
             // Don't back up corrupted files
+            return Ok(());
+        }
+        if current_content.trim().is_empty() {
+            // A blank file parses as an empty config, so it used to be
+            // "backed up" right over the last good copy — the one save that
+            // persisted a truncation also destroyed the only way back.
             return Ok(());
         }
 
@@ -805,7 +1141,7 @@ impl Config {
             tracing::debug!("secrets cache miss, fetching from storage");
 
             let loaded = match &self.secrets {
-                SecretStorage::Keyring { service } => {
+                SecretStorage::Keyring { service, .. } => {
                     let result =
                         self.handle_keyring_operation(|entry| entry.get_password(), service, None);
 
@@ -953,18 +1289,87 @@ impl Config {
     /// - There is an error reading or writing the config file
     /// - There is an error serializing the value
     pub fn set_param<V: Serialize>(&self, key: &str, value: V) -> Result<(), ConfigError> {
-        let changed = {
-            let _guard = self.guard.lock().unwrap();
-            let mut values = self.load_raw()?;
-            let yaml_key = serde_yaml::to_value(key)?;
-            let yaml_value = serde_yaml::to_value(value)?;
+        let yaml_key = serde_yaml::to_value(key)?;
+        let yaml_value = serde_yaml::to_value(value)?;
+        let changed = self.modify_values(|values| {
             let changed = values.get(&yaml_key) != Some(&yaml_value);
             values.insert(yaml_key, yaml_value);
-            self.save_values(&values)?;
-            changed
-        };
+            Ok(changed)
+        })?;
         announce_config_change(&[key], "set", false, changed);
         Ok(())
+    }
+
+    /// Update a locally stored connector credential under the same lock as other settings.
+    /// A missing entry stays absent when cleaning up an old credential.
+    pub fn set_integration_credential(
+        &self,
+        provider: &str,
+        token_path: Option<&Path>,
+    ) -> Result<(), ConfigError> {
+        let _guard = self.guard.lock().unwrap();
+        self.with_file_lock(|| {
+            // A credential cleanup must preserve a malformed operator config for repair.
+            let mut values = match std::fs::read_to_string(&self.config_path) {
+                Ok(content) => parse_yaml_content(&content)?,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Mapping::new(),
+                Err(error) => return Err(error.into()),
+            };
+            if let Some(path) = token_path {
+                let integrations = values
+                    .entry("integrations".into())
+                    .or_insert_with(|| serde_yaml::Value::Mapping(Mapping::new()))
+                    .as_mapping_mut()
+                    .ok_or_else(|| {
+                        ConfigError::DeserializeError("integrations must be a mapping".into())
+                    })?;
+                let entry = integrations
+                    .entry(provider.into())
+                    .or_insert_with(|| serde_yaml::Value::Mapping(Mapping::new()))
+                    .as_mapping_mut()
+                    .ok_or_else(|| {
+                        ConfigError::DeserializeError(format!(
+                            "integrations.{provider} must be a mapping"
+                        ))
+                    })?;
+                entry.insert("enabled".into(), true.into());
+                entry.insert("token_path".into(), serde_yaml::to_value(path)?);
+                entry
+                    .entry("type".into())
+                    .or_insert_with(|| "credential".into());
+            } else {
+                let sections = if provider == "gmail" {
+                    &["integrations", "extensions"][..]
+                } else {
+                    &["integrations"][..]
+                };
+                let mut changed = false;
+                for &section in sections {
+                    let Some(entries) = values.get_mut(section) else {
+                        continue;
+                    };
+                    let entries = entries.as_mapping_mut().ok_or_else(|| {
+                        ConfigError::DeserializeError(format!("{section} must be a mapping"))
+                    })?;
+                    let Some(entry) = entries.get_mut(provider) else {
+                        continue;
+                    };
+                    let entry = entry.as_mapping_mut().ok_or_else(|| {
+                        ConfigError::DeserializeError(format!(
+                            "{section}.{provider} must be a mapping"
+                        ))
+                    })?;
+                    if entry.get("enabled").and_then(serde_yaml::Value::as_bool) != Some(false) {
+                        entry.insert("enabled".into(), false.into());
+                        changed = true;
+                    }
+                }
+                if !changed {
+                    return Ok(());
+                }
+            }
+            self.save_values_locked(&values)
+        })
     }
 
     /// Set several non-secret configuration values with one atomic file write.
@@ -974,21 +1379,24 @@ impl Config {
         K: AsRef<str>,
         V: Serialize,
     {
-        let changed_keys = {
-            let _guard = self.guard.lock().unwrap();
-            let mut values = self.load_raw()?;
+        let mut pairs: Vec<(String, serde_yaml::Value, serde_yaml::Value)> = Vec::new();
+        for (key, value) in params {
+            pairs.push((
+                key.as_ref().to_string(),
+                serde_yaml::to_value(key.as_ref())?,
+                serde_yaml::to_value(value)?,
+            ));
+        }
+        let changed_keys = self.modify_values(|values| {
             let mut changed_keys: Vec<String> = Vec::new();
-            for (key, value) in params {
-                let yaml_key = serde_yaml::to_value(key.as_ref())?;
-                let yaml_value = serde_yaml::to_value(value)?;
+            for (key, yaml_key, yaml_value) in pairs {
                 if values.get(&yaml_key) != Some(&yaml_value) {
-                    changed_keys.push(key.as_ref().to_string());
+                    changed_keys.push(key);
                 }
                 values.insert(yaml_key, yaml_value);
             }
-            self.save_values(&values)?;
-            changed_keys
-        };
+            Ok(changed_keys)
+        })?;
         announce_config_change(&changed_keys, "set", false, !changed_keys.is_empty());
         Ok(())
     }
@@ -1007,16 +1415,8 @@ impl Config {
     /// - There is an error reading or writing the config file
     /// - There is an error serializing the value
     pub fn delete(&self, key: &str) -> Result<(), ConfigError> {
-        let existed = {
-            // Lock before reading to prevent race condition.
-            let _guard = self.guard.lock().unwrap();
-
-            let mut values = self.load_raw()?;
-            let existed = values.shift_remove(key).is_some();
-
-            self.save_values(&values)?;
-            existed
-        };
+        // Re-read and write under the cross-process lock (see `modify_values`).
+        let existed = self.modify_values(|values| Ok(values.shift_remove(key).is_some()))?;
         announce_config_change(&[key], "deleted", false, existed);
         Ok(())
     }
@@ -1292,6 +1692,7 @@ impl Config {
     where
         V: Serialize,
     {
+        self.refuse_read_only_blob(key)?;
         // Refuse to write a key that is READ from somewhere else.
         //
         // The write would succeed, the keychain would hold a value nobody ever
@@ -1315,6 +1716,12 @@ impl Config {
 
         // Lock before reading to prevent race condition.
         let _guard = self.guard.lock().unwrap();
+        let _blob = SECRET_BLOB_WRITE_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // Fresh read inside the lock (QA 2026-11-06): a cached map can predate
+        // another writer's key, and writing it back would erase that key.
+        self.invalidate_secrets_cache();
 
         let mut values = self.all_secrets()?;
         let new_value = serde_json::to_value(value)?;
@@ -1322,7 +1729,7 @@ impl Config {
         values.insert(key.to_string(), new_value);
 
         match &self.secrets {
-            SecretStorage::Keyring { service } => {
+            SecretStorage::Keyring { service, .. } => {
                 let json_value = serde_json::to_string(&values)?;
                 match self.handle_keyring_operation(
                     move |entry| entry.set_password(&json_value),
@@ -1358,14 +1765,20 @@ impl Config {
     /// - There is an error accessing the keyring
     /// - There is an error serializing the remaining values
     pub fn delete_secret(&self, key: &str) -> Result<(), ConfigError> {
+        self.refuse_read_only_blob(key)?;
         // Lock before reading to prevent race condition.
         let _guard = self.guard.lock().unwrap();
+        let _blob = SECRET_BLOB_WRITE_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // Fresh read inside the lock — see `set_secret`.
+        self.invalidate_secrets_cache();
 
         let mut values = self.all_secrets()?;
         let existed = values.remove(key).is_some();
 
         match &self.secrets {
-            SecretStorage::Keyring { service } => {
+            SecretStorage::Keyring { service, .. } => {
                 let json_value = serde_json::to_string(&values)?;
                 match self.handle_keyring_operation(
                     move |entry| entry.set_password(&json_value),
@@ -1387,6 +1800,21 @@ impl Config {
 
         announce_config_change(&[key], "deleted", true, existed);
         Ok(())
+    }
+
+    /// 2026-11-06 (QA P0 #3 repair): a blob borrowed via [`KEYRING_SERVICE_ENV`]
+    /// is never written — fail loudly rather than touch the live secrets.
+    fn refuse_read_only_blob(&self, key: &str) -> Result<(), ConfigError> {
+        match &self.secrets {
+            SecretStorage::Keyring {
+                service,
+                read_only: true,
+            } => Err(ConfigError::KeyringError(format!(
+                "not saving '{key}': Keychain service '{service}' is read-only in this process \
+                 ({KEYRING_SERVICE_ENV} borrows another data root's secrets)"
+            ))),
+            _ => Ok(()),
+        }
     }
 
     /// Read secrets from a YAML file
@@ -1704,6 +2132,44 @@ pub fn load_init_config_from_workspace() -> Result<Mapping, ConfigError> {
 }
 
 #[cfg(test)]
+mod side_effect_gate_tests {
+    use std::path::Path;
+
+    /// Every integration-test binary and example of this crate arms the
+    /// side-effect gate at load time: their `cfg(test)` never reaches this lib.
+    #[test]
+    fn every_test_binary_and_example_forbids_real_side_effects() {
+        let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut checked = 0;
+        let mut missing = Vec::new();
+        for dir in ["tests", "examples"] {
+            for entry in std::fs::read_dir(crate_dir.join(dir)).unwrap() {
+                let path = entry.unwrap().path();
+                if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+                    continue;
+                }
+                checked += 1;
+                let source = std::fs::read_to_string(&path).unwrap();
+                if !(source.contains("#[ctor::ctor(unsafe)]")
+                    && source.contains("permagent::config::base::forbid_real_side_effects();"))
+                {
+                    missing.push(path.display().to_string());
+                }
+            }
+        }
+        assert!(
+            checked > 30,
+            "found only {checked} files; did the layout move?"
+        );
+        assert!(
+            missing.is_empty(),
+            "these test binaries or examples do not call forbid_real_side_effects from a \
+             #[ctor]: {missing:?}"
+        );
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::cell::Cell;
@@ -1861,6 +2327,28 @@ mod tests {
             matches!(refused, Ok(Err(keyring::Error::PlatformFailure(_)))),
             "got {refused:?}"
         );
+    }
+
+    /// Regression, 2026-10-20. Lib tests point `HOME` at a temporary directory
+    /// while a sibling test runs a hermit shim (`cargo`, `rustc`, `rustfmt`);
+    /// the shim then installed hermit, rustup and a whole toolchain (about
+    /// 1.4 GiB, every ~40 s) under that fake `HOME` and the disk filled. The
+    /// ctor exports the real toolchain homes first, so a faked `HOME` must not
+    /// change where a child process would look.
+    #[test]
+    fn a_lib_test_that_fakes_home_still_sees_the_real_toolchain_homes_20261020() {
+        let fake = tempfile::tempdir().unwrap();
+        let _guard = env_lock::lock_env([("HOME", Some(fake.path().to_str().unwrap()))]);
+        for var in ["RUSTUP_HOME", "CARGO_HOME", "HERMIT_STATE_DIR"] {
+            let Some(value) = env::var_os(var) else {
+                // Not set only when the real location does not exist on this machine.
+                continue;
+            };
+            assert!(
+                !PathBuf::from(&value).starts_with(fake.path()),
+                "{var} follows the faked HOME: {value:?}"
+            );
+        }
     }
 
     /// The suite must never read the config of whoever launched it. If this
@@ -2485,6 +2973,42 @@ mod tests {
     }
 
     #[test]
+    fn updating_an_integration_preserves_other_settings_and_custom_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config::new_with_file_secrets(
+            dir.path().join("config.yaml"),
+            dir.path().join("secrets.yaml"),
+        )
+        .unwrap();
+        config.set_param("model", "local-test").unwrap();
+        config
+            .set_param(
+                "integrations",
+                serde_json::json!({
+                    "slack": {"type": "stdio", "custom": "keep"},
+                    "other": {"enabled": true}
+                }),
+            )
+            .unwrap();
+        let token = dir.path().join("secrets/slack_token.json");
+        config
+            .set_integration_credential("slack", Some(&token))
+            .unwrap();
+        config.set_integration_credential("gmail", None).unwrap();
+        config.set_integration_credential("slack", None).unwrap();
+        let raw = std::fs::read_to_string(dir.path().join("config.yaml")).unwrap();
+        let doc: serde_yaml::Value = serde_yaml::from_str(&raw).unwrap();
+        let saved = &doc["integrations"];
+        assert_eq!(saved["slack"]["enabled"].as_bool(), Some(false));
+        assert_eq!(saved["slack"]["token_path"], token.to_str().unwrap());
+        assert_eq!(saved["slack"]["custom"], "keep");
+        assert_eq!(saved["slack"]["type"], "stdio");
+        assert_eq!(saved["other"]["enabled"].as_bool(), Some(true));
+        assert!(saved.get("gmail").is_none());
+        assert_eq!(doc["model"], "local-test");
+    }
+
+    #[test]
     fn test_atomic_write_prevents_corruption() -> Result<(), ConfigError> {
         let config_file = NamedTempFile::new().unwrap();
         let secrets_file = NamedTempFile::new().unwrap();
@@ -2761,6 +3285,37 @@ mod tests {
         std::env::remove_var("TEST_PRECEDENCE");
 
         Ok(())
+    }
+
+    #[test]
+    fn toolchain_homes_guard_keeps_preset_vars_and_pins_only_existing_real_dirs() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir(home.path().join(".rustup")).unwrap();
+        std::fs::create_dir(home.path().join(".cargo")).unwrap();
+        // Neither Library/Caches/hermit nor .cache/hermit exists under this HOME.
+        let _guard = env_lock::lock_env([
+            ("HOME", Some(home.path().to_str().unwrap())),
+            ("RUSTUP_HOME", None),
+            ("CARGO_HOME", Some("/already/chosen")),
+            ("HERMIT_STATE_DIR", None),
+        ]);
+
+        preserve_real_toolchain_homes();
+
+        assert_eq!(
+            env::var_os("RUSTUP_HOME"),
+            Some(home.path().join(".rustup").into_os_string()),
+            "a missing variable is pinned to the real directory that exists"
+        );
+        assert_eq!(
+            env::var("CARGO_HOME").unwrap(),
+            "/already/chosen",
+            "a variable already set is left alone even when ~/.cargo exists"
+        );
+        assert!(
+            env::var_os("HERMIT_STATE_DIR").is_none(),
+            "a location that does not exist is not pinned"
+        );
     }
 
     #[test]
@@ -3120,6 +3675,100 @@ mod tests {
         );
     }
 
+    /// Lost update across processes: each process (daemon, CLI, harness, a
+    /// test binary) has its OWN `Config`, so the in-process `guard` mutex
+    /// never serialised them — two read-modify-writes could interleave and the
+    /// later save dropped the earlier one's key. Separate instances on one
+    /// file stand in for separate processes (`flock` conflicts per open
+    /// descriptor either way). Every key written must survive.
+    #[test]
+    fn separate_config_instances_never_lose_each_others_writes() {
+        use std::sync::{Arc, Barrier};
+
+        let dir = TempDir::new().unwrap();
+        let config_path = dir.path().join("config.yaml");
+        let secrets_path = dir.path().join("secrets.yaml");
+        const WRITERS: usize = 6;
+        const KEYS_EACH: usize = 8;
+        let barrier = Arc::new(Barrier::new(WRITERS));
+        let handles: Vec<_> = (0..WRITERS)
+            .map(|w| {
+                let (config_path, secrets_path) = (config_path.clone(), secrets_path.clone());
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    let config = Config::new_with_file_secrets(&config_path, &secrets_path)
+                        .expect("config instance");
+                    barrier.wait();
+                    for k in 0..KEYS_EACH {
+                        config
+                            .set_param(&format!("lost_update_probe_{w}_{k}"), k as i64)
+                            .expect("set_param");
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+
+        let reader = Config::new_with_file_secrets(&config_path, &secrets_path).unwrap();
+        let values = reader.all_values().unwrap();
+        let missing: Vec<String> = (0..WRITERS)
+            .flat_map(|w| (0..KEYS_EACH).map(move |k| format!("lost_update_probe_{w}_{k}")))
+            .filter(|key| !values.contains_key(key))
+            .collect();
+        assert!(missing.is_empty(), "lost updates: {missing:?}");
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.contains(".tmp"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "temp files left behind: {leftovers:?}"
+        );
+    }
+
+    /// A 0-byte config.yaml (a truncated publish) parsed as a VALID empty
+    /// config: the next save wrote `{extensions, <key>}` and backed the blank
+    /// file up over the last good copy. It must restore from the backup
+    /// instead, and must never back a blank file up.
+    #[test]
+    fn a_blank_config_file_restores_from_backup_instead_of_wiping_keys() {
+        let dir = TempDir::new().unwrap();
+        let config_path = dir.path().join("config.yaml");
+        let config =
+            Config::new_with_file_secrets(&config_path, dir.path().join("secrets.yaml")).unwrap();
+        config.set_param("blank_probe_ssh_target", "me@m1").unwrap();
+        // This save backs up the file holding the key above.
+        config.set_param("blank_probe_second", 2).unwrap();
+        let backup = config.get_backup_paths()[0].clone();
+        assert!(std::fs::read_to_string(&backup)
+            .unwrap()
+            .contains("blank_probe_ssh_target"));
+
+        std::fs::write(&config_path, "").unwrap();
+        config.set_param("blank_probe_after", "t").unwrap();
+
+        assert_eq!(
+            config
+                .get_param::<String>("blank_probe_ssh_target")
+                .unwrap(),
+            "me@m1",
+            "a key that was in the last good copy must survive a truncated file"
+        );
+        assert_eq!(
+            config.get_param::<String>("blank_probe_after").unwrap(),
+            "t"
+        );
+        let backup_now = std::fs::read_to_string(&backup).unwrap();
+        assert!(
+            !backup_now.trim().is_empty(),
+            "the blank file must never be backed up over the last good copy"
+        );
+    }
+
     /// The 2026-08-06 config destruction: a corrupted config recovered to
     /// defaults with the original bytes written over — the user's provider,
     /// model, and wizard state gone with no copy anywhere. Recovery must
@@ -3268,6 +3917,161 @@ mod tests {
         let mode = std::fs::metadata(&secrets_path)?.permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
 
+        Ok(())
+    }
+
+    // ── QA 2026-11-06 P0 #3: per-root Keychain service + blob write safety ──
+
+    #[test]
+    fn default_root_keeps_the_live_keychain_service() {
+        let home = Path::new("/Users/someone/.permagent");
+        assert_eq!(keyring_service_for_root(None, Some(home)), KEYRING_SERVICE);
+        assert_eq!(
+            keyring_service_for_root(Some(Path::new("")), Some(home)),
+            KEYRING_SERVICE
+        );
+        // Naming the default directory explicitly is still the default profile.
+        assert_eq!(
+            keyring_service_for_root(Some(home), Some(home)),
+            KEYRING_SERVICE
+        );
+        assert_eq!(
+            keyring_service_for_root(Some(Path::new("/Users/someone/.permagent/")), Some(home)),
+            KEYRING_SERVICE
+        );
+        assert_eq!(
+            KEYRING_SERVICE, "permagent",
+            "the live service name is unchanged"
+        );
+    }
+
+    #[test]
+    fn non_default_root_gets_its_own_stable_keychain_service() {
+        let home = Path::new("/Users/someone/.permagent");
+        let a = keyring_service_for_root(Some(Path::new("/tmp/eval-run-1")), Some(home));
+        let a_again = keyring_service_for_root(Some(Path::new("/tmp/eval-run-1/")), Some(home));
+        let b = keyring_service_for_root(Some(Path::new("/tmp/eval-run-2")), Some(home));
+        assert_ne!(a, KEYRING_SERVICE);
+        assert!(a.starts_with("permagent:"), "{a}");
+        assert_eq!(a.len(), "permagent:".len() + 12, "{a}");
+        assert_eq!(a, a_again, "the name must be stable for one root");
+        assert_ne!(a, b, "two roots must not share a blob");
+        // No home dir known: an explicit root is still isolated.
+        assert_ne!(
+            keyring_service_for_root(Some(Path::new("/tmp/eval-run-1")), None),
+            KEYRING_SERVICE
+        );
+    }
+
+    #[test]
+    fn this_test_binary_does_not_resolve_the_live_service() {
+        // The ctor pins PERMAGENT_PATH_ROOT to a temp root, so the resolver
+        // `Config::default` uses must not name the user's real blob.
+        let _guard = env_lock::lock_env([(KEYRING_SERVICE_ENV, None::<&str>)]);
+        assert_ne!(keyring_service(), KEYRING_SERVICE);
+    }
+
+    #[test]
+    fn explicit_service_override_borrows_the_live_blob_read_only() {
+        let home = Path::new("/Users/someone/.permagent");
+        let eval_root = Some(Path::new("/tmp/eval-run-1"));
+        let own = keyring_service_for_root(eval_root, Some(home));
+
+        // No override (or a blank one): the root's own, writable service.
+        for none in [None, Some(""), Some("  ")] {
+            assert_eq!(
+                keyring_service_choice_for(none, eval_root, Some(home)),
+                KeyringServiceChoice {
+                    service: own.clone(),
+                    read_only: false
+                }
+            );
+        }
+        // The bench/eval opt-in: an eval root reads the live service, read-only.
+        assert_eq!(
+            keyring_service_choice_for(Some("permagent"), eval_root, Some(home)),
+            KeyringServiceChoice {
+                service: KEYRING_SERVICE.to_string(),
+                read_only: true
+            }
+        );
+        // Naming the root's own service is a no-op: still writable.
+        assert_eq!(
+            keyring_service_choice_for(Some("permagent"), None, Some(home)),
+            KeyringServiceChoice {
+                service: KEYRING_SERVICE.to_string(),
+                read_only: false
+            }
+        );
+        assert!(!keyring_service_choice_for(Some(&own), eval_root, Some(home)).read_only);
+    }
+
+    #[test]
+    fn env_override_is_read_by_the_process_resolver() {
+        let _guard = env_lock::lock_env([(KEYRING_SERVICE_ENV, Some("permagent"))]);
+        // The ctor pins PERMAGENT_PATH_ROOT to a temp root, so this borrows.
+        assert_eq!(
+            keyring_service_choice(),
+            KeyringServiceChoice {
+                service: KEYRING_SERVICE.to_string(),
+                read_only: true
+            }
+        );
+    }
+
+    #[test]
+    fn read_only_keyring_refuses_writes_before_touching_the_keychain() -> Result<(), ConfigError> {
+        let config_file = NamedTempFile::new().unwrap();
+        let mut config = Config::new(config_file.path(), "permagent-test-never-touched")?;
+        config.secrets = SecretStorage::Keyring {
+            service: "permagent-test-never-touched".to_string(),
+            read_only: true,
+        };
+        for result in [
+            config.set_secret("OPENAI_API_KEY", &"sk-nope"),
+            config.delete_secret("OPENAI_API_KEY"),
+        ] {
+            match result {
+                Err(ConfigError::KeyringError(msg)) => {
+                    assert!(msg.contains("read-only"), "{msg}");
+                    assert!(msg.contains(KEYRING_SERVICE_ENV), "{msg}");
+                }
+                other => panic!("expected a read-only refusal, got {other:?}"),
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn two_writers_on_one_blob_both_keep_their_keys() -> Result<(), ConfigError> {
+        let dir = TempDir::new().unwrap();
+        let secrets_path = dir.path().join("secrets.yaml");
+        let a = Config::new_with_file_secrets(NamedTempFile::new().unwrap().path(), &secrets_path)?;
+        let b = Config::new_with_file_secrets(NamedTempFile::new().unwrap().path(), &secrets_path)?;
+
+        // A caches the (empty) blob, then B writes; A's write must re-read
+        // fresh instead of writing its stale map back over B's key.
+        assert!(a.all_secrets()?.is_empty());
+        b.set_secret("FIRST_KEY", &"one")?;
+        a.set_secret("SECOND_KEY", &"two")?;
+        a.set_secret("THIRD_KEY", &"three")?;
+
+        let fresh =
+            Config::new_with_file_secrets(NamedTempFile::new().unwrap().path(), &secrets_path)?;
+        let all = fresh.all_secrets()?;
+        assert_eq!(all.get("FIRST_KEY"), Some(&Value::from("one")));
+        assert_eq!(all.get("SECOND_KEY"), Some(&Value::from("two")));
+        assert_eq!(all.get("THIRD_KEY"), Some(&Value::from("three")));
+
+        // Same for delete: B's cached view must neither resurrect the removed
+        // key nor drop one written since.
+        assert_eq!(b.all_secrets()?.len(), 3);
+        a.delete_secret("THIRD_KEY")?;
+        b.set_secret("FOURTH_KEY", &"four")?;
+        fresh.invalidate_secrets_cache();
+        let all = fresh.all_secrets()?;
+        assert!(!all.contains_key("THIRD_KEY"), "{all:?}");
+        assert_eq!(all.len(), 3, "{all:?}");
         Ok(())
     }
 }

@@ -108,13 +108,10 @@ pub fn load_token_with(config: &Config, legacy_path: &Path) -> Option<String> {
 /// [`delete_token`] with injectable config and legacy path (used by tests).
 pub fn delete_token_with(config: &Config, legacy_path: &Path) -> Result<(), ConfigError> {
     let result = config.delete_secret(GMAIL_OAUTH_TOKEN_KEY);
-    if legacy_path.exists() {
-        if let Err(e) = std::fs::remove_file(legacy_path) {
-            tracing::warn!(
-                "Failed to remove legacy Gmail token file {}: {e}",
-                legacy_path.display()
-            );
-        }
+    match std::fs::remove_file(legacy_path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
     }
     result
 }
@@ -267,6 +264,16 @@ mod tests {
 
         assert!(!legacy.exists());
         assert_eq!(load_token_with(&config, &legacy), None);
+    }
+
+    #[test]
+    fn deletion_reports_when_the_legacy_path_cannot_be_removed() {
+        let dir = TempDir::new().unwrap();
+        let config = test_config(&dir);
+        let legacy = dir.path().join("gmail_token.json");
+        std::fs::create_dir(&legacy).unwrap();
+        assert!(delete_token_with(&config, &legacy).is_err());
+        assert!(legacy.is_dir());
     }
 
     /// Test-only presence helper mirroring [`token_present`].

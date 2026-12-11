@@ -1,0 +1,23 @@
+{
+  "checked_utc": "2026-12-02T18:54:26.248221+00:00",
+  "schedule": {
+    "enabled": false,
+    "model": "gemma4:e4b-it-qat",
+    "start_time": "02:00",
+    "duration_minutes": 240,
+    "pruning_enabled": true,
+    "run_if_launched_in_window": true
+  },
+  "ollama_model": {
+    "name": "gemma4:e4b-it-qat",
+    "digest": "ee665637121887cf3befff38abbb1be4ee117c7db867d97a67e29049ecd7e15f",
+    "size": 6146501801
+  },
+  "scope": "Authenticated read-only schedule and loopback catalog. Owner memory content was not queried.",
+  "advertised_status": {
+    "state": "idle",
+    "model": "gemma4:e4b-it-qat",
+    "provider": "ollama"
+  },
+  "verified_by": "Actual generator identity and search results were separately checked through a disposable daemon and loopback recorder."
+}

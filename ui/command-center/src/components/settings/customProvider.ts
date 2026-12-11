@@ -20,6 +20,7 @@ export interface CustomProviderForm {
   /** Comma- or newline-separated model ids. */
   models: string;
   requiresAuth: boolean;
+  costTier: 'local_free' | 'subscription' | 'paid_api';
 }
 
 export type BuildResult =
@@ -34,6 +35,7 @@ export function emptyCustomProviderForm(): CustomProviderForm {
     apiKey: '',
     models: '',
     requiresAuth: true,
+    costTier: 'paid_api',
   };
 }
 
@@ -93,6 +95,7 @@ export function buildCustomProviderPayload(form: CustomProviderForm): BuildResul
       api_key: apiKey,
       models,
       requires_auth: form.requiresAuth,
+      ...(form.engine === 'openai_compatible' ? { cost_tier: form.costTier } : {}),
     },
   };
 }

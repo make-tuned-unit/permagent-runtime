@@ -8,87 +8,160 @@ import AVFoundation
 
 struct PairingView: View {
     private enum CameraState {
-        case checking, ready, denied, unavailable
+        case idle, checking, ready, denied, unavailable
     }
 
     @EnvironmentObject var session: HubSession
+    /// Opened from Control on an already-paired phone: the current pairing
+    /// stays until the new one connects, and the screen can be dismissed.
+    private let repairing: Bool
+    private let onCancel: (() -> Void)?
+    private let onPaired: (() -> Void)?
     @State private var url = ""
     @State private var errorMessage: String?
-    @State private var cameraState: CameraState = .checking
+    @State private var cameraState: CameraState = .idle
+    @State private var scanRequested = false
     @State private var scannerID = UUID()
     @State private var isPairing = false
+    /// A link to a different host, waiting for the owner's yes.
+    @State private var pendingSwitch: (link: String, change: HubSwitch)?
+    /// Bumped by a failed pairing attempt only (never a keystroke) — drives the shake.
+    @State private var shakeCount = 0
+
+    init(repairing: Bool = false, onCancel: (() -> Void)? = nil, onPaired: (() -> Void)? = nil) {
+        self.repairing = repairing
+        self.onCancel = onCancel
+        self.onPaired = onPaired
+    }
 
     var body: some View {
         ScrollView {
             VStack(spacing: 20) {
-            Spacer(minLength: 28)
+            Spacer(minLength: repairing ? 12 : 28)
             // The wordmark: Manrope ExtraBold with wide tracking over the
             // ribbon — the marketing site's mark, not a terminal readout.
             Text("PERMAGENT")
                 .font(.manrope(22, weight: .heavy))
                 .tracking(3)
                 .foregroundStyle(Brand.ribbon)
-            Text("Pair with your hub")
+            Text(repairing ? "Pair with your Mac again" : "Pair with your Mac")
                 .font(.chatGreeting)
                 .foregroundStyle(ChatSurface.text.opacity(0.9))
-            Text("On your Mac, open Settings → Devices and create a pairing link. Scan its QR code here. Both devices must be on your tailnet.")
-                .font(.brandCaption)
-                .foregroundStyle(ChatSurface.muted)
                 .multilineTextAlignment(.center)
-                .padding(.horizontal, 32)
-
-            cameraContent
-
-            HStack(spacing: 12) {
-                Rectangle().fill(ChatSurface.border).frame(height: 1)
-                Text("OR PASTE THE LINK")
-                    .font(.brandLabel).tracking(0.88)
-                    .foregroundStyle(ChatSurface.dim)
-                    .fixedSize()
-                Rectangle().fill(ChatSurface.border).frame(height: 1)
+            VStack(spacing: 6) {
+                Text("In Permagent on your Mac, open Settings → Devices → Pair a device, then copy the pairing link.")
+                    .foregroundStyle(ChatSurface.muted)
+                if repairing {
+                    Text("Your current pairing stays in place until the new one connects.")
+                        .foregroundStyle(ChatSurface.dim)
+                }
             }
+            .font(.brandCaption)
+            .multilineTextAlignment(.center)
             .padding(.horizontal, 32)
 
-            RaisedCard {
-                TextField("http://your-mac.tailnet.ts.net/ui/#claim=…", text: $url)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .font(.jetbrainsMono(13))
-                    .foregroundStyle(ChatSurface.text)
-                    .tint(ChatSurface.spark)
+            // The field, its error text and the button shake together on a
+            // failed attempt (rule 3); the red text is the non-motion signal.
+            VStack(spacing: 20) {
+                RaisedCard {
+                    TextField("Paste pairing link", text: $url)
+                        .accessibilityLabel("Pairing link")
+                        .keyboardType(.URL)
+                        .submitLabel(.go)
+                        .onSubmit { if !url.isEmpty { Task { await pair(using: url) } } }
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .font(.jetbrainsMono(13))
+                        .foregroundStyle(ChatSurface.text)
+                        .tint(ChatSurface.spark)
+                }
+                .padding(.horizontal, 24)
+                if let errorMessage {
+                    Text(errorMessage)
+                        .font(.caption)
+                        .foregroundStyle(Brand.danger)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 32)
+                        .transition(.enterScaleFade)
+                }
+                SparkCTA(
+                    title: isPairing ? "Connecting…" : "Connect to Mac",
+                    enabled: !(isPairing || url.trimmingCharacters(in: .whitespaces).isEmpty)
+                ) {
+                    Task { await pair(using: url) }
+                }
+                .padding(.horizontal, 24)
             }
-            .padding(.horizontal, 24)
-            if let errorMessage {
-                Text(errorMessage)
-                    .font(.caption)
-                    .foregroundStyle(Brand.danger)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 32)
+            .shake(trigger: shakeCount)
+            cameraContent
+            DisclosureGroup("Network setup") {
+                Text("Connect this iPhone to the same tailnet as your Mac. In Settings → Devices on the Mac, enable Tailscale Serve.")
+                    .font(.brandCaption)
+                    .foregroundStyle(ChatSurface.muted)
+                    .padding(.top, 6)
             }
-            SparkCTA(
-                title: isPairing ? "Connecting…" : "Connect with pasted link",
-                enabled: !(isPairing || url.trimmingCharacters(in: .whitespaces).isEmpty)
-            ) {
-                Task { await pair(using: url) }
-            }
-            .padding(.horizontal, 24)
+            .padding(.horizontal, 32)
+            .font(.brandCaption)
+            .tint(ChatSurface.muted)
             Spacer(minLength: 28)
             }
             .frame(maxWidth: .infinity)
+            .motion(Motion.enter, value: errorMessage)
+            .motion(Motion.enter, value: cameraState)
         }
         .background(ChatSurface.bg.ignoresSafeArea())
-        .task { await prepareCamera() }
+        .overlay(alignment: .topTrailing) {
+            if let onCancel {
+                Button(action: onCancel) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(ChatSurface.muted)
+                        .frame(width: DesignPolicy.controlSize, height: DesignPolicy.controlSize)
+                        .background(ChatSurface.control, in: Circle())
+                }
+                .buttonStyle(.pressable)
+                .accessibilityLabel("Cancel")
+                .padding(.trailing, 12)
+                .padding(.top, 8)
+            }
+        }
+        .task { if AVCaptureDevice.default(for: .video) == nil { cameraState = .unavailable } }
+        .alert(
+            "Pair with \(pendingSwitch?.change.newHost ?? "this Mac") instead of \(pendingSwitch?.change.currentHost ?? "your current Mac")?",
+            isPresented: Binding(get: { pendingSwitch != nil }, set: { if !$0 { pendingSwitch = nil } })
+        ) {
+            Button("Pair") {
+                if let link = pendingSwitch?.link {
+                    pendingSwitch = nil
+                    Task { await pair(using: link, confirmed: true) }
+                }
+            }
+            Button("Cancel", role: .cancel) { pendingSwitch = nil; scannerID = UUID() }
+        } message: {
+            Text("This phone will stop talking to \(pendingSwitch?.change.currentHost ?? "your current Mac") once the new pairing connects.")
+        }
     }
 
     @ViewBuilder
     private var cameraContent: some View {
         switch cameraState {
+        case .idle:
+            Button {
+                scanRequested = true
+                cameraState = .checking
+                Task { await prepareCamera() }
+            } label: {
+                Label("Scan QR code", systemImage: "qrcode.viewfinder")
+            }
+            .buttonStyle(.bordered)
         case .checking:
             ProgressView("Checking camera access…")
                 .foregroundStyle(ChatSurface.muted)
                 .tint(ChatSurface.spark)
                 .frame(height: 210)
+                .transition(.enterScaleFade)
         case .ready:
+            Group {
             ZStack(alignment: .bottom) {
                 QRScannerView(
                     onCode: { code in
@@ -122,16 +195,17 @@ struct PairingView: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(ChatSurface.spark)
             }
+            }
+            .transition(.enterScaleFade)
         case .denied:
             cameraNotice(
                 icon: "camera.fill",
-                text: "Camera access is off. Open iOS Settings → Permagent → Camera and enable it, or paste the pairing link below."
+                text: "Camera access is off. Open iOS Settings → Permagent → Camera and enable it, or paste the pairing link above."
             )
         case .unavailable:
-            cameraNotice(
-                icon: "camera.slash.fill",
-                text: "No camera is available on this device. Paste the pairing link below instead."
-            )
+            if scanRequested {
+                cameraNotice(icon: "camera.slash.fill", text: "Camera unavailable. Paste the pairing link above.")
+            }
         }
     }
 
@@ -148,6 +222,7 @@ struct PairingView: View {
             .padding(.vertical, 8)
         }
         .padding(.horizontal, 24)
+        .transition(.enterScaleFade)
     }
 
     private func prepareCamera() async {
@@ -167,24 +242,35 @@ struct PairingView: View {
         }
     }
 
-    private func pair(using value: String) async {
-        guard !isPairing else { return }
+    private func pair(using value: String, confirmed: Bool = false) async {
+        guard !isPairing, pendingSwitch == nil else { return }
+        if !confirmed, let change = await session.switchConfirmation(for: value) {
+            pendingSwitch = (value, change)
+            return
+        }
         isPairing = true
         errorMessage = nil
         let result = await session.pair(from: value)
         isPairing = false
+        if case .success = result {
+            onPaired?()
+            return
+        }
         guard case .failure(let error) = result else { return }
+        shakeCount += 1
         switch error {
         case .malformedURL:
-            errorMessage = "That isn’t a valid pairing URL. On your Mac, open Settings → Devices and scan or copy a fresh link containing #claim= or #token=."
+            errorMessage = "That isn’t a valid pairing URL. On your Mac, open Permagent → Settings → Devices → Pair a device and scan or copy a fresh link containing #claim= or #token=."
         case .hubUnreachable(let detail):
             if let detail {
                 errorMessage = "Couldn’t reach the hub — \(detail)"
             } else {
-                errorMessage = "Couldn’t reach the hub. Check that the hub address matches the machine actually running the daemon, and that both devices are on the tailnet."
+                errorMessage = "Couldn’t reach the hub. Check that Tailscale Serve is enabled in Settings → Devices on your Mac, that this iPhone is connected to the same tailnet, and that the link names the Mac running Permagent."
             }
+        case .couldNotSave:
+            errorMessage = "This phone couldn’t save the new pairing, so nothing changed. That link is now used up: create a new one on your Mac (Permagent → Settings → Devices → Pair a device) and try again."
         case .claimRejected(let statusCode):
-            errorMessage = "The hub rejected this pairing code (HTTP \(statusCode)). It may be expired, already used, or unknown. Create a fresh pairing link in Settings → Devices and scan it."
+            errorMessage = "The hub rejected this pairing code (HTTP \(statusCode)). It may be expired, already used, or unknown. Create a fresh link in Permagent → Settings → Devices → Pair a device and scan it."
         case .unexpectedResponse(let statusCode):
             if let statusCode {
                 errorMessage = "The hub returned an unexpected or unreadable response (HTTP \(statusCode)). Check that the daemon is healthy, then create a fresh pairing link and try again."
@@ -301,6 +387,8 @@ struct InboxView: View {
     @State private var busy: Set<String> = []
     @State private var errorText: String?
     @State private var resolvedCount = 0
+    /// Per-card shake counters, bumped only when that card's answer fails.
+    @State private var shakes: [String: Int] = [:]
 
     var body: some View {
         NavigationStack {
@@ -309,6 +397,7 @@ struct InboxView: View {
                     if let errorText {
                         Text(errorText).font(.brandCaption).foregroundStyle(Brand.danger)
                             .frame(maxWidth: .infinity, alignment: .leading)
+                            .transition(.enterScaleFade)
                     }
                     if items.isEmpty {
                         SparkEmptyState(
@@ -316,6 +405,7 @@ struct InboxView: View {
                             caption: "\(identity.nameCapitalized) surfaces risk gates, reviews, and unblock requests here — approve or send back with a tap."
                         )
                         .padding(.top, 110)
+                        .transition(.enterScaleFade)
                     }
                     ForEach(items) { d in
                         RaisedCard {
@@ -337,9 +427,12 @@ struct InboxView: View {
                                 actions(for: d)
                             }
                         }
+                        .shake(trigger: shakes[d.id] ?? 0)
+                        .transition(.enterScaleFade)
                     }
                 }
                 .padding()
+                .motion(Motion.enter, value: errorText)
             }
             .background(ChatSurface.bg.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
@@ -359,9 +452,9 @@ struct InboxView: View {
                 .foregroundStyle(ChatSurface.text)
             Spacer()
         }
-        .padding(.horizontal, 18)
-        .padding(.top, 6)
-        .padding(.bottom, 8)
+        .padding(.horizontal, DesignPolicy.pageHeaderHorizontalPadding)
+        .padding(.top, DesignPolicy.pageHeaderTopPadding)
+        .padding(.bottom, DesignPolicy.pageHeaderBottomPadding)
         .background(ChatSurface.bg)
     }
 
@@ -391,7 +484,7 @@ struct InboxView: View {
                 .foregroundStyle(tint)
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
         .disabled(busy.contains(d.id))
     }
 
@@ -405,8 +498,9 @@ struct InboxView: View {
             do {
                 _ = try await APIClient.shared.post("/api/decisions/\(id)/answer", body: Body(answer: verb), as: Resp.self)
                 resolvedCount += 1
-                withAnimation(Motion.spring) { items.removeAll { $0.id == id } }
+                Motion.animate(Motion.expand) { items.removeAll { $0.id == id } }
             } catch {
+                shakes[id, default: 0] += 1
                 errorText = "Couldn't submit that — check the hub, or answer on the desktop."
             }
             busy.remove(id)
@@ -416,7 +510,7 @@ struct InboxView: View {
     func load() async {
         struct Resp: Decodable { let items: [OpenDecision] }
         if let resp = try? await APIClient.shared.get("/api/decisions", as: Resp.self) {
-            items = resp.items
+            Motion.animate(Motion.expand) { items = resp.items }
         }
     }
 }
@@ -472,12 +566,14 @@ struct ChatDecisionStrip: View {
                         RoundedRectangle(cornerRadius: 14, style: .continuous)
                             .strokeBorder(ChatSurface.border, lineWidth: 1)
                     )
+                    .transition(.enterScaleFade)
                     }
                 }
                 .padding(.horizontal, 12)
                 .padding(.bottom, 4)
             }
         }
+        .motion(Motion.expand, value: items.map(\.id))
         .task {
             await load()
             while !Task.isCancelled {
@@ -520,16 +616,37 @@ struct ActiveGoal: Decodable, Identifiable {
 
 struct GoalsView: View {
     @State private var goals: [ActiveGoal] = []
+    @State private var loading = true
+    @State private var loadFailed = false
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 14) {
-                    if goals.isEmpty {
+                    if loading && goals.isEmpty {
+                        ProgressView("Loading active goals…")
+                            .font(.brandCaption)
+                            .tint(ChatSurface.spark)
+                            .padding(.top, 110)
+                            .frame(maxWidth: .infinity)
+                    } else if loadFailed && goals.isEmpty {
+                        Button {
+                            Task { await load() }
+                        } label: {
+                            SparkEmptyState(
+                                line: "Couldn't load active goals.",
+                                caption: "Check the connection to your hub, then tap to try again."
+                            )
+                            .padding(.top, 110)
+                        }
+                        .buttonStyle(.pressable)
+                        .accessibilityLabel("Couldn't load active goals. Try again.")
+                    } else if goals.isEmpty {
                         SparkEmptyState(
-                            line: "Nothing in flight.",
-                            caption: "Dispatched goals appear here the moment they start running on the hub."
+                            line: "Nothing active.",
+                            caption: "Goals marked Ready or In Progress appear here."
                         )
                         .padding(.top, 110)
+                        .transition(.enterScaleFade)
                     }
                     ForEach(goals) { g in
                         RaisedCard {
@@ -544,9 +661,11 @@ struct GoalsView: View {
                                     .foregroundStyle(ChatSurface.dim)
                             }
                         }
+                        .transition(.enterScaleFade)
                     }
                 }
                 .padding()
+                .motion(Motion.expand, value: goals.map(\.id))
             }
             .background(ChatSurface.bg.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
@@ -572,8 +691,14 @@ struct GoalsView: View {
 
     func load() async {
         struct Resp: Decodable { let goals: [ActiveGoal] }
-        if let resp = try? await APIClient.shared.get("/api/goals/active", as: Resp.self) {
+        loading = true
+        loadFailed = false
+        defer { loading = false }
+        do {
+            let resp = try await APIClient.shared.get("/api/goals/active", as: Resp.self)
             goals = resp.goals
+        } catch {
+            loadFailed = true
         }
     }
 }
@@ -602,7 +727,7 @@ struct ReasoningDisclosure: View {
         VStack(alignment: .leading, spacing: 5) {
             Button {
                 userToggled = true
-                withAnimation(Motion.ease) { expanded.toggle() }
+                Motion.animate(Motion.enter) { expanded.toggle() }
             } label: {
                 HStack(spacing: 5) {
                     Text("✦").foregroundStyle(Brand.cyanInk).opacity(hasAnswer ? 0.65 : 1)
@@ -615,7 +740,7 @@ struct ReasoningDisclosure: View {
                         .rotationEffect(.degrees(expanded ? 90 : 0))
                 }
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.pressable)
             if expanded {
                 Text(thinking)
                     .font(.system(size: 12.5))
@@ -625,12 +750,22 @@ struct ReasoningDisclosure: View {
                     .overlay(alignment: .leading) {
                         RoundedRectangle(cornerRadius: 1).fill(Brand.borderHi).frame(width: 2)
                     }
+                    // Grows from its own header (rule 1); the height itself is
+                    // free layout, clipped while it animates (rule 5).
+                    .transition(.enterFrom(.top))
             }
         }
+        .clipped()
         .onChange(of: hasAnswer) { _, has in
-            if has && !userToggled { withAnimation(Motion.ease) { expanded = false } }
+            if has && !userToggled { Motion.animate(Motion.enter) { expanded = false } }
         }
     }
+}
+
+extension Notification.Name {
+    /// Posted by HubWatchRelay when a Watch turn is posted (userInfo
+    /// "finished" absent) and when its reply has landed ("finished": true).
+    static let watchTurnChanged = Notification.Name("permagent.watchTurnChanged")
 }
 
 struct ChatView: View {
@@ -654,44 +789,76 @@ struct ChatView: View {
     /// Dictation into the composer — records here, transcribes on the hub.
     @StateObject private var dictation = DictationRecorder()
     @State private var transcribing = false
+    @State private var showingModelPicker = false
+    @ObservedObject private var modelSelection = ModelSelectionStore.shared
     /// Owns the keyboard. Without this there was no way to put it away: it
     /// covered the tab bar, so the user could neither leave chat nor reach the
     /// send button's row — reported 2026-08-05.
     @FocusState private var composerFocused: Bool
     @State private var decisionTick = 0
+    @ObservedObject private var currentChat = CurrentChatMonitor.shared
+    /// True while the open thread was picked from History and is NOT the
+    /// suite's current chat. Browsing changes nothing; the first SEND in it
+    /// makes it current for every surface.
+    @State private var browsingNonCurrent = false
 
-    /// Start fresh. The old thread is NOT deleted — it stays on the hub and
+    /// Start fresh: the hub creates a new plain chat and makes it current for
+    /// every surface. The old thread is NOT deleted - it stays on the hub and
     /// is one tap away in Conversations, which is why this needs no
-    /// confirmation. The next send resolves a new session.
+    /// confirmation.
     private func newConversation() {
-        MobileSession.endConversation()
-        sessionId = nil
-        sessionError = nil
         composerFocused = false
-        withAnimation(Motion.ease) { messages = [] }
+        Task {
+            do {
+                let id = try await MobileSession.startNewChat()
+                currentChat.noteShown(id)
+                sessionId = id
+                browsingNonCurrent = false
+                sessionError = nil
+                Motion.animate(Motion.enter) { messages = [] }
+            } catch {
+                sessionError = Self.describeChatFailure(error)
+            }
+        }
     }
 
-    /// Open a past conversation: adopt its id and render its history. The hub
-    /// stays the source of truth — nothing is reconstructed on device.
+    /// Open a past conversation: render its history. The hub stays the source
+    /// of truth - nothing is reconstructed on device - and opening does NOT
+    /// change the suite's current chat (sending in it does).
     private func openSession(_ id: String) async {
         composerFocused = false
         showHistory = false
         do {
             let loaded = try await MobileSession.adopt(id)
             sessionId = id
+            browsingNonCurrent = id != currentChat.appliedId
             sessionError = nil
-            withAnimation(Motion.spring) { messages = loaded }
+            Motion.animate(Motion.expand) { messages = loaded }
         } catch {
             sessionError = Self.describeChatFailure(error)
         }
     }
 
-    /// The hub session for this chat, resolved once and reused.
+    /// The current hub chat for this screen, resolved once and reused.
     private func resolveSession() async throws -> String {
         if let sessionId { return sessionId }
-        let id = try await MobileSession.chatSessionId()
+        let id = try await MobileSession.currentChatSessionId()
+        currentChat.noteShown(id)
         sessionId = id
         return id
+    }
+
+    /// Another surface (or a foreground catch-up) moved the current chat:
+    /// show it. The history load never calls makeCurrent.
+    private func followCurrent(_ id: String) async {
+        guard id != sessionId || browsingNonCurrent else { return }
+        composerFocused = false
+        sessionId = id
+        browsingNonCurrent = false
+        sessionError = nil
+        hubTurnLive = false
+        let loaded = (try? await MobileSession.adopt(id)) ?? []
+        Motion.animate(Motion.enter) { messages = loaded }
     }
 
     /// Name the failure. One catch-all string ("Couldn't reach …") sent Jesse
@@ -741,7 +908,7 @@ struct ChatView: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                ChatSurface.bg.ignoresSafeArea()
+                AppBackdrop()
                 VStack(spacing: 0) {
                     header
                     ScrollViewReader { proxy in
@@ -749,14 +916,18 @@ struct ChatView: View {
                             VStack(alignment: .leading, spacing: 18) {
                                 if messages.isEmpty {
                                     emptyState
+                                        .transition(.enterScaleFade)
                                 }
                                 ForEach(messages) { row($0) }
                                 if hubTurnLive {
                                     catchingUpRow
+                                        .transition(.enterScaleFade)
                                 }
                             }
                             .padding(.horizontal, 18)
                             .padding(.vertical, 12)
+                            .motion(Motion.enter, value: hubTurnLive)
+                            .motion(Motion.enter, value: messages.isEmpty)
                         }
                         // Drag the transcript down to put the keyboard away —
                         // the native idiom, and the one people try first. A
@@ -768,7 +939,7 @@ struct ChatView: View {
                         .simultaneousGesture(TapGesture().onEnded { composerFocused = false })
                         .onChange(of: messages.count) { _, _ in
                             if let last = messages.last {
-                                withAnimation(Motion.spring) { proxy.scrollTo(last.id, anchor: .bottom) }
+                                Motion.animate(Motion.expand) { proxy.scrollTo(last.id, anchor: .bottom) }
                             }
                         }
                     }
@@ -785,6 +956,12 @@ struct ChatView: View {
                     Task { await openSession(id) }
                 }
             }
+            .sheet(isPresented: $showingModelPicker) {
+                NavigationStack {
+                    ModelPickerView(scope: .chat)
+                }
+                .presentationDetents([.medium, .large])
+            }
             // Tactile: a light tap when you send.
             .sensoryFeedback(.impact(weight: .light), trigger: sentCount)
             // The hub finishes the turn whether or not this device is
@@ -792,14 +969,48 @@ struct ChatView: View {
             // hub's stored transcript rather than trusting whatever half of
             // the stream made it here.
             .onChange(of: scenePhase) { _, phase in
-                if phase == .active && hubTurnLive {
-                    Task { await catchUpFromHub() }
-                }
+                guard phase == .active else { return }
+                if hubTurnLive { Task { await catchUpFromHub() } }
+                // Frames are lost while backgrounded: ask the hub which chat
+                // is current and follow it if it moved.
+                Task { await currentChat.refresh() }
+            }
+            .onChange(of: currentChat.change) { _, change in
+                guard let change else { return }
+                Task { await followCurrent(change.sessionId) }
+            }
+            // A text reply in flight defers any switch to the end of the turn.
+            .onChange(of: sending) { _, _ in
+                currentChat.setBusy("chat", sending || hubTurnLive)
+            }
+            .onChange(of: hubTurnLive) { _, _ in
+                currentChat.setBusy("chat", sending || hubTurnLive)
             }
             // Cold launch: put the ongoing conversation back on screen. A
             // reply that finished while the app was closed is simply THERE —
             // and one still running shows the catching-up row until it lands.
-            .task { await initialRestore() }
+            .task {
+                currentChat.start()
+                await modelSelection.refresh(scope: .chat)
+                await initialRestore()
+                await currentChat.refresh()
+            }
+            // A Watch turn runs through this phone into the same hub session.
+            // Refresh the open chat when it starts and again when it lands.
+            .onReceive(NotificationCenter.default.publisher(for: .watchTurnChanged)) { note in
+                guard !sending else { return }
+                if sessionId == nil { sessionId = MobileSession.persistedId }
+                guard let sid = sessionId else { return }
+                if note.userInfo?["finished"] as? Bool == true {
+                    Task {
+                        if let loaded = try? await MobileSession.adopt(sid) {
+                            Motion.animate(Motion.enter) { messages = loaded }
+                        }
+                    }
+                } else if !hubTurnLive {
+                    Task { await catchUpFromHub() }
+                }
+            }
         }
     }
 
@@ -816,11 +1027,24 @@ struct ChatView: View {
                 Image(systemName: "line.3.horizontal")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(ChatSurface.text)
-                    .frame(width: 38, height: 38)
-                    .background(ChatSurface.raised, in: Circle())
-                    .overlay(Circle().strokeBorder(ChatSurface.border, lineWidth: 1))
+                    .frame(width: DesignPolicy.controlSize, height: DesignPolicy.controlSize)
+                    .glassChrome(in: Circle(), interactive: true)
             }
+            .buttonStyle(.pressable)
             .accessibilityLabel("Past conversations")
+
+            Spacer()
+
+            Button { showingModelPicker = true } label: {
+                HStack(spacing: 6) {
+                    Text(identity.nameCapitalized).font(.brandHeadline)
+                    Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+                }
+                .foregroundStyle(ChatSurface.text)
+                .frame(minHeight: DesignPolicy.controlSize)
+            }
+            .buttonStyle(.pressable)
+            .accessibilityLabel("\(identity.nameCapitalized), model settings")
 
             Spacer()
 
@@ -834,11 +1058,11 @@ struct ChatView: View {
                 Image(systemName: "square.and.pencil")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(ChatSurface.text)
-                    .frame(width: 38, height: 38)
-                    .background(ChatSurface.raised, in: Circle())
-                    .overlay(Circle().strokeBorder(ChatSurface.border, lineWidth: 1))
+                    .frame(width: DesignPolicy.controlSize, height: DesignPolicy.controlSize)
+                    .glassChrome(in: Circle(), interactive: true)
             }
             .disabled(messages.isEmpty && sessionId == nil)
+            .buttonStyle(.pressable)
             .accessibilityLabel("New conversation")
         }
         .padding(.horizontal, 16)
@@ -849,7 +1073,8 @@ struct ChatView: View {
     /// Centered spark + a quiet serif greeting, sized to the hour.
     private var emptyState: some View {
         SparkEmptyState(line: ChatGreeting.forHour(Calendar.current.component(.hour, from: Date())))
-            .padding(.top, 150)
+            .padding(.top, 100)
+            .padding(.bottom, 28)
     }
 
     /// Shown while a reply is finishing on the hub without a live stream here.
@@ -873,7 +1098,7 @@ struct ChatView: View {
             if m.role == "user" {
                 HStack {
                     Spacer(minLength: 56)
-                    Text(m.text)
+                    Text(markdownAttributed(m.text))
                         .font(.chatUser)
                         .foregroundStyle(ChatSurface.text)
                         .textSelection(.enabled)
@@ -890,7 +1115,7 @@ struct ChatView: View {
                     if m.text.isEmpty && m.thinking.isEmpty {
                         ThinkingDots()
                     } else if !m.text.isEmpty {
-                        Text(m.text)
+                        Text(markdownAttributed(m.text))
                             .font(.chatProse)
                             .lineSpacing(4)
                             .foregroundStyle(ChatSurface.text)
@@ -901,7 +1126,7 @@ struct ChatView: View {
             }
         }
         .id(m.id)
-        .transition(.move(edge: .bottom).combined(with: .opacity))
+        .transition(.enterFrom(.bottom))
     }
 
     // ── Composer ────────────────────────────────────────────────────────────
@@ -936,15 +1161,30 @@ struct ChatView: View {
                     Image(systemName: "plus")
                         .font(.system(size: 16, weight: .medium))
                         .foregroundStyle(ChatSurface.text)
-                        .frame(width: 34, height: 34)
-                        .background(ChatSurface.control, in: Circle())
+                        .frame(width: DesignPolicy.controlSize, height: DesignPolicy.controlSize)
                 }
-                Text(identity.nameCapitalized)
+                .buttonStyle(.pressable)
+                Button {
+                    showingModelPicker = true
+                } label: {
+                    HStack(spacing: 5) {
+                        Text(modelSelection.chatModel.isEmpty
+                            ? "Choose model"
+                            : modelSelection.chatModel)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 9, weight: .semibold))
+                    }
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(ChatSurface.muted)
                     .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
+                    .frame(minHeight: DesignPolicy.controlSize)
                     .background(ChatSurface.control, in: Capsule())
+                }
+                .buttonStyle(.pressable)
+                .accessibilityLabel(modelSelection.accessibilityLabel(scope: .chat))
+                .accessibilityHint("Applies to the next chat turn.")
                 Spacer()
                 // The trailing control is one slot with two jobs: talk to
                 // Henry when there is nothing to send, send when there is.
@@ -956,37 +1196,33 @@ struct ChatView: View {
                         Image(systemName: "arrow.up")
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(ChatSurface.onSpark)
-                            .frame(width: 34, height: 34)
+                            .frame(width: DesignPolicy.controlSize, height: DesignPolicy.controlSize)
                             .background(ChatSurface.spark, in: Circle())
                     }
+                    .buttonStyle(.pressable)
                     .disabled(!canSend)
-                    .opacity(canSend ? 1 : 0.5)
                     .accessibilityLabel("Send")
-                    .transition(.scale.combined(with: .opacity))
+                    .transition(.enterScaleFade)
                 } else {
                     dictateButton
                     Button { AppRoute.shared.talk() } label: {
                         Image(systemName: "waveform")
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(ChatSurface.onSpark)
-                            .frame(width: 34, height: 34)
+                            .frame(width: DesignPolicy.controlSize, height: DesignPolicy.controlSize)
                             .background(ChatSurface.spark, in: Circle())
                     }
+                    .buttonStyle(.pressable)
                     .disabled(dictation.isRecording)
                     .accessibilityLabel("Talk with \(identity.name)")
-                    .transition(.scale.combined(with: .opacity))
+                    .transition(.enterScaleFade)
                 }
             }
         }
-        .animation(Motion.ease, value: hasDraft)
-        .padding(14)
-        .background(ChatSurface.raised)
-        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .strokeBorder(ChatSurface.border, lineWidth: 1)
-        )
-        .padding(.horizontal, 12)
+        .motion(Motion.expand, value: hasDraft)
+        .padding(16)
+        .glassChrome(in: RoundedRectangle(cornerRadius: DesignPolicy.composerRadius, style: .continuous))
+        .padding(.horizontal, 16)
         .padding(.bottom, 8)
     }
 
@@ -1006,9 +1242,12 @@ struct ChatView: View {
                         .foregroundStyle(dictation.isRecording ? Brand.onDanger : ChatSurface.text)
                 }
             }
-            .frame(width: 34, height: 34)
+            .frame(width: DesignPolicy.controlSize, height: DesignPolicy.controlSize)
             .background(dictation.isRecording ? AnyShapeStyle(Brand.danger) : AnyShapeStyle(ChatSurface.control), in: Circle())
+            .motion(Motion.enter, value: dictation.isRecording)
+            .motion(Motion.enter, value: transcribing)
         }
+        .buttonStyle(.pressable)
         .disabled(transcribing)
         .accessibilityLabel(dictation.isRecording ? "Stop dictating" : "Dictate")
     }
@@ -1057,7 +1296,7 @@ struct ChatView: View {
         draft = ""
         sending = true
         sentCount += 1
-        withAnimation(Motion.spring) {
+        Motion.animate(Motion.expand) {
             messages.append(ChatBubble(role: "user", text: text))
             messages.append(ChatBubble(role: "assistant", text: ""))
         }
@@ -1067,7 +1306,6 @@ struct ChatView: View {
         // out the stream may die — that's what catchUpFromHub() is for.
         beginBackgroundGrace()
         Task {
-            var releasedForApproval = false
             var showingApprovalNotice = false
             // The paragraph-break bookkeeping (per channel — a break announced
             // by a thinking-only delta must still separate the next text) is
@@ -1075,6 +1313,13 @@ struct ChatView: View {
             var acc = AssistantAccumulator()
             do {
                 let sid = try await resolveSession()
+                if browsingNonCurrent {
+                    // First send in a thread picked from History: it becomes
+                    // the suite's current chat (best-effort; a coding session
+                    // is refused with 422 and simply stays local).
+                    browsingNonCurrent = false
+                    if await MobileSession.makeCurrent(sid) { currentChat.noteShown(sid) }
+                }
                 for try await delta in APIClient.shared.replyStream(text, sessionId: sid) {
                     if idx < messages.count {
                         if showingApprovalNotice && (!delta.text.isEmpty || !delta.thinking.isEmpty) {
@@ -1085,9 +1330,13 @@ struct ChatView: View {
                         messages[idx].text = acc.text
                         messages[idx].thinking = acc.thinking
                         if let approval = delta.awaitingApproval {
-                            messages[idx].text = "I asked to use \(approval.toolName) — approve below, or say yes."
-                            sending = false
-                            releasedForApproval = true
+                            // 2026-11-06 (QA Area 6, F7 repair): the turn
+                            // now runs on the hub's session-reply path, which
+                            // takes one turn at a time, so a typed "yes" would
+                            // be refused (400) while this turn waits. Point at
+                            // the decision strip and keep the composer held
+                            // until the turn ends.
+                            messages[idx].text = "I asked to use \(approval.toolName) — approve or deny below."
                             showingApprovalNotice = true
                             decisionTick += 1
                         }
@@ -1105,16 +1354,27 @@ struct ChatView: View {
                 if ChatConnection.isLoss(error) {
                     hubTurnLive = true
                     if idx < messages.count && messages[idx].text.isEmpty && messages[idx].thinking.isEmpty {
-                        withAnimation(Motion.ease) { _ = messages.popLast() }
+                        Motion.animate(Motion.enter) { _ = messages.popLast() }
                     }
                     if scenePhase == .active {
                         await catchUpFromHub()
                     }
+                } else if case APIError.daemon(let message)? = error as? APIError,
+                          message == ChatConnection.busyMessage {
+                    // 2026-11-06 (F7 repair): the hub refused this message
+                    // because the previous turn is still running, so it was
+                    // NOT sent. Give the text back and say why, rather than
+                    // leaving a user bubble that looks delivered.
+                    if draft.isEmpty { draft = text }
+                    if idx < messages.count, idx >= 1 {
+                        messages.removeSubrange((idx - 1)...idx)
+                    }
+                    messages.append(ChatBubble(role: "assistant", text: "⚠️ " + message))
                 } else if idx < messages.count {
                     messages[idx].text = "⚠️ " + Self.describeChatFailure(error)
                 }
             }
-            if !releasedForApproval { sending = false }
+            sending = false
             endBackgroundGrace()
         }
     }
@@ -1135,7 +1395,7 @@ struct ChatView: View {
     private func catchUpFromHub() async {
         guard let sid = sessionId else { hubTurnLive = false; return }
         if let loaded = try? await MobileSession.adopt(sid) {
-            withAnimation(Motion.ease) { messages = loaded }
+            Motion.animate(Motion.enter) { messages = loaded }
         }
         do {
             for try await event in APIClient.shared.sessionEvents(sessionId: sid) {
@@ -1150,7 +1410,7 @@ struct ChatView: View {
                     hubTurnLive = true
                 case .finished:
                     if let loaded = try? await MobileSession.adopt(sid) {
-                        withAnimation(Motion.ease) { messages = loaded }
+                        Motion.animate(Motion.enter) { messages = loaded }
                     }
                     hubTurnLive = false
                     return
@@ -1162,7 +1422,7 @@ struct ChatView: View {
         }
         // Stream ended without a terminal frame — re-sync and settle.
         if let loaded = try? await MobileSession.adopt(sid) {
-            withAnimation(Motion.ease) { messages = loaded }
+            Motion.animate(Motion.enter) { messages = loaded }
         }
         hubTurnLive = false
     }

@@ -183,6 +183,8 @@ export function Echo() {
     openChatDock(); // surface the reply — see LearnNext.showMe
     void sendMessage(
       `I left off with "${pick.entity.name}" a while back — you have ${pick.count} memories on it, last touched ${relTime(pick.lastMs)}. Remind me where I was, and what's worth picking back up.`,
+      undefined,
+      { origin: 'composed' },
     );
     setVisible(false);
   };
@@ -219,7 +221,7 @@ export function Echo() {
 
   return (
     <HomeBanner
-      kicker="ECHO"
+      kicker="Echo"
       ariaLabel={`Echo: a dormant thread — ${pick.entity.name}`}
       data-testid="home-banner-echo"
       art={thread}
@@ -227,25 +229,25 @@ export function Echo() {
       dismissLabel="Dismiss this echo"
       actions={
         <>
-          <Button colors={colors} type="button" onClick={ask} style={bannerPrimaryBtn(colors)}>
+          <Button colors={colors} type="button" size="large" onClick={ask} style={bannerPrimaryBtn(colors)}>
             Pick it back up
           </Button>
-          <Button colors={colors} type="button" onClick={explore} style={bannerGhostBtn(colors)}>
+          <Button colors={colors} type="button" size="large" onClick={explore} style={bannerGhostBtn(colors)}>
             Explore
           </Button>
         </>
       }
     >
       You wove{' '}
-      <Button
+      <Button size="legacy"
         colors={colors}
         variant="bare"
         type="button"
         className="hover:underline"
         onClick={explore}
         style={{
-          '--pa-btn-fg': colors.cyan,
-          '--pa-btn-fg-hover': colors.cyan,
+          '--pa-btn-fg': colors.accentText,
+          '--pa-btn-fg-hover': colors.accentText,
           '--pa-btn-bg-hover': 'transparent',
           '--pa-btn-bg-active': 'transparent',
           '--pa-btn-pad': '0',

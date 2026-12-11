@@ -1,0 +1,137 @@
+{
+  "environment": "two independent headless Chromium contexts; loopback-only Vite and coturn; actual VerifiedRoomText panel, MeshRoomController, and verified group service",
+  "outcome": "passed",
+  "checks": [
+    "Both independent Chromium contexts selected direct WebRTC paths for the direct-only room.",
+    "The actual verified text panel read selected-pair RTT, route and available outgoing bitrate without sending probe traffic.",
+    "The panel opened its network-only disclosure, accepted a 64-token scenario and showed the documented 1,152-byte payload assumption.",
+    "Desktop, 390px, and 320px panel screenshots were captured with no horizontal overflow.",
+    "TURN relay-only room selected relay on both peers; the UI reported its route from live selected-pair stats.",
+    "TURN credentials were absent from room snapshots and this receipt."
+  ],
+  "limits": [
+    "synthetic keys and messages only",
+    "no public network, daemon, owner data, or external TURN service",
+    "fixture mounts the shipped text panel around the real controller in an isolated overlay; native WebKit is not covered",
+    "browser RTT and availableOutgoingBitrate are estimates that can change; the scenario is not guaranteed delivery time"
+  ],
+  "direct": {
+    "routes": [
+      "direct",
+      "direct"
+    ],
+    "diagnostics": [
+      {
+        "roundTripTimeMs": 1,
+        "availableOutgoingBitrateBps": null,
+        "icePath": "direct"
+      },
+      {
+        "roundTripTimeMs": 1,
+        "availableOutgoingBitrateBps": null,
+        "icePath": "direct"
+      }
+    ],
+    "panelMeasurement": {
+      "roundTripTimeMs": 1,
+      "availableOutgoingBitrateBps": null,
+      "icePath": "direct"
+    },
+    "screenshots": [
+      {
+        "file": "direct-desktop.png",
+        "viewport": "1280x900",
+        "width": 558,
+        "scrollWidth": 558,
+        "pageWidth": 1280,
+        "pageScrollWidth": 1280,
+        "inputWidth": 84
+      },
+      {
+        "file": "direct-390px.png",
+        "viewport": "390x844",
+        "width": 372,
+        "scrollWidth": 372,
+        "pageWidth": 390,
+        "pageScrollWidth": 390,
+        "inputWidth": 84
+      },
+      {
+        "file": "direct-320px.png",
+        "viewport": "320x844",
+        "width": 302,
+        "scrollWidth": 302,
+        "pageWidth": 320,
+        "pageScrollWidth": 320,
+        "inputWidth": 84
+      }
+    ]
+  },
+  "relay": {
+    "routes": [
+      "relay",
+      "relay"
+    ],
+    "diagnostics": [
+      {
+        "roundTripTimeMs": 0,
+        "availableOutgoingBitrateBps": null,
+        "icePath": "relay"
+      },
+      {
+        "roundTripTimeMs": 0,
+        "availableOutgoingBitrateBps": null,
+        "icePath": "relay"
+      }
+    ],
+    "panelMeasurement": {
+      "roundTripTimeMs": 1,
+      "availableOutgoingBitrateBps": null,
+      "icePath": "relay"
+    },
+    "screenshots": [
+      {
+        "file": "relay-desktop.png",
+        "viewport": "1280x900",
+        "width": 558,
+        "scrollWidth": 558,
+        "pageWidth": 1280,
+        "pageScrollWidth": 1280,
+        "inputWidth": 84
+      },
+      {
+        "file": "relay-390px.png",
+        "viewport": "390x844",
+        "width": 372,
+        "scrollWidth": 372,
+        "pageWidth": 390,
+        "pageScrollWidth": 390,
+        "inputWidth": 84
+      },
+      {
+        "file": "relay-320px.png",
+        "viewport": "320x844",
+        "width": 302,
+        "scrollWidth": 302,
+        "pageWidth": 320,
+        "pageScrollWidth": 320,
+        "inputWidth": 84
+      }
+    ]
+  },
+  "turnServer": {
+    "version": "coturn 4.19.2",
+    "listener": "127.0.0.1 only",
+    "transport": "UDP",
+    "relayRange": "50742-50765",
+    "relayOnly": true
+  },
+  "modelReference": {
+    "hiddenSize": 576,
+    "dtype": "bfloat16",
+    "bytesPerValue": 2,
+    "payloadBytesPerToken": 1152,
+    "configSha256": "f5365fe3a752f61675ac4822e102cf34ab56ad92af8ed9c3ebc26b57a691a6e3",
+    "pinnedConfig": "https://huggingface.co/mlx-community/SmolLM2-135M-Instruct/blob/422de227b90002f443a21a58b1087f6ee7632731/config.json"
+  }
+}

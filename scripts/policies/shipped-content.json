@@ -1,0 +1,334 @@
+{
+  "version": 1,
+  "scope": {
+    "roots": [
+      "crates/*/src",
+      "crates/goose/tests/fixtures",
+      "ui/command-center/src",
+      "ui/command-center/public",
+      "ui/desktop/src-tauri"
+    ],
+    "extensions": [
+      ".rs",
+      ".ts",
+      ".tsx",
+      ".md",
+      ".yaml",
+      ".yml",
+      ".toml",
+      ".json",
+      ".html"
+    ],
+    "skipDirectories": [
+      "node_modules",
+      "dist",
+      "target",
+      "vendor",
+      ".git",
+      "gen"
+    ],
+    "skipFiles": [
+      "crates/goose/src/providers/canonical/data/**",
+      "crates/goose/src/dictation/whisper_data/**",
+      "**/*.snap"
+    ]
+  },
+  "rules": [
+    {
+      "id": "operational-home-root",
+      "kind": "operationalLiteral",
+      "include": [
+        "crates/goose/src/prompts/**",
+        "crates/goose-server/src/automation/**",
+        "crates/goose-cli/src/recipes/**",
+        "crates/goose/src/agents/builtin_skills/skills/**",
+        "crates/goose-mcp/src/tutorial/tutorials/**",
+        "crates/goose-server/src/app_catalog/**"
+      ],
+      "match": {
+        "type": "regex",
+        "pattern": "/Users/|/home/|~/Documents/dev|~/dev|\\$HOME/dev",
+        "flags": ""
+      },
+      "message": "Resolve operational roots from configuration or discovery."
+    },
+    {
+      "id": "projects-tool-home-guess",
+      "kind": "operationalLiteral",
+      "include": [
+        "crates/goose/src/projects.rs"
+      ],
+      "match": {
+        "type": "regex",
+        "pattern": "~/Documents/dev|~/dev\\b",
+        "flags": ""
+      },
+      "message": "Tool errors must not steer the model toward a hardcoded code root; point it at the configured dev roots."
+    },
+    {
+      "id": "unsupported-machine-topology",
+      "kind": "unsupportedClaim",
+      "include": [
+        "crates/goose/src/prompts/**",
+        "crates/goose-server/src/automation/**",
+        "crates/goose-cli/src/recipes/**",
+        "crates/goose/src/agents/builtin_skills/skills/**",
+        "crates/goose-mcp/src/tutorial/tutorials/**",
+        "crates/goose-server/src/app_catalog/**",
+        "crates/goose/src/meeting_writeup.rs"
+      ],
+      "match": {
+        "type": "context",
+        "anchor": {
+          "type": "regex",
+          "pattern": "\\b(?:your\\s+Mac\\s+mini|your\\s+tailnet)\\b",
+          "flags": "i"
+        },
+        "window": {
+          "linesBefore": 1,
+          "linesAfter": 1
+        },
+        "requireAll": [
+          {
+            "type": "regex",
+            "pattern": "\\b(?:written|processed|running|hosted)\\b",
+            "flags": "i"
+          }
+        ],
+        "rejectAny": []
+      },
+      "message": "Hardware ownership and network provenance require runtime evidence."
+    },
+    {
+      "id": "legacy-agent-alias",
+      "kind": "operationalLiteral",
+      "include": [
+        "**/*"
+      ],
+      "match": {
+        "type": "regex",
+        "pattern": "\\bHank\\b|HankConversation|henry-malcolm",
+        "flags": ""
+      },
+      "message": "Legacy agent alias: use the persona name or a neutral label.",
+      "scope": "code"
+    },
+    {
+      "id": "developer-wallet",
+      "kind": "operationalLiteral",
+      "include": [
+        "**/*"
+      ],
+      "match": {
+        "type": "regex",
+        "pattern": "0x[0-9a-fA-F]{40}",
+        "flags": ""
+      },
+      "message": "Wallet/contract addresses belong in user config, not source.",
+      "scope": "all"
+    },
+    {
+      "id": "developer-did",
+      "kind": "operationalLiteral",
+      "include": [
+        "**/*"
+      ],
+      "exclude": [
+        "ui/command-center/src/services/identity.ts"
+      ],
+      "match": {
+        "type": "regex",
+        "pattern": "did:chitin:",
+        "flags": ""
+      },
+      "message": "On-chain identity is opt-in config; no DID literal in source.",
+      "scope": "all"
+    },
+    {
+      "id": "developer-places-projects",
+      "kind": "operationalLiteral",
+      "include": [
+        "**/*"
+      ],
+      "match": {
+        "type": "regex",
+        "pattern": "Halifax|Nova Scotia|Kinrows|Evntally|GetLadle|Atlas ?Atlantic|CityCircle|Pibye|Plekk|Lauft|Sharratt",
+        "flags": ""
+      },
+      "message": "A developer's place, project or surname is a personal preference: use a neutral example. (Publisher metadata in the Tauri manifest and signing identity is excluded: it names the publisher, not a user preference.)",
+      "exclude": [
+        "ui/desktop/src-tauri/tauri.conf.json",
+        "ui/desktop/src-tauri/Cargo.toml"
+      ],
+      "scope": "code"
+    },
+    {
+      "id": "personal-hosts-ids",
+      "kind": "operationalLiteral",
+      "include": [
+        "**/*"
+      ],
+      "match": {
+        "type": "regex",
+        "pattern": "[A-Za-z0-9-]+\\.tail[0-9a-f]+\\.ts\\.net|Z58XSBM78S|mini\\.local",
+        "flags": ""
+      },
+      "message": "Personal host or account id: read it from config or use an example host.",
+      "exclude": [
+        "ui/desktop/src-tauri/tauri.conf.json",
+        "ui/desktop/src-tauri/Cargo.toml"
+      ],
+      "scope": "code"
+    },
+    {
+      "id": "personal-account-names",
+      "kind": "operationalLiteral",
+      "include": [
+        "**/*"
+      ],
+      "match": {
+        "type": "regex",
+        "pattern": "jessesharratt|jesses-mac",
+        "flags": ""
+      },
+      "message": "Personal account or machine name: read it from config or use an example.",
+      "exclude": [
+        "ui/desktop/src-tauri/tauri.conf.json",
+        "ui/desktop/src-tauri/Cargo.toml"
+      ],
+      "scope": "all"
+    },
+    {
+      "id": "telemetry-key",
+      "kind": "operationalLiteral",
+      "include": [
+        "**/*"
+      ],
+      "match": {
+        "type": "regex",
+        "pattern": "phc_[A-Za-z0-9]{20,}",
+        "flags": ""
+      },
+      "message": "Third-party telemetry keys must come from config, not source."
+    },
+    {
+      "id": "regional-merchant-rules",
+      "kind": "operationalLiteral",
+      "include": [
+        "**/*finance*",
+        "**/*finance*/**",
+        "**/*merchant*",
+        "**/*categor*"
+      ],
+      "match": {
+        "type": "regex",
+        "pattern": "nslc|nspower|eastlink",
+        "flags": "i"
+      },
+      "message": "Regional merchant rules belong in user-supplied rules, not shipped finance code.",
+      "scope": "code"
+    },
+    {
+      "id": "hardcoded-local-model",
+      "kind": "operationalLiteral",
+      "include": [
+        "**/*"
+      ],
+      "exclude": [
+        "crates/goose/src/config/model_roles.rs",
+        "crates/goose/src/cost_router/knowledge.rs"
+      ],
+      "match": {
+        "type": "regex",
+        "pattern": "qwen2\\.5:|qwen3\\.8",
+        "flags": ""
+      },
+      "message": "Resolve the local model from config; only the resolver modules may name one.",
+      "scope": "code"
+    }
+  ],
+  "exceptions": [
+    {
+      "id": "workspace-snapshot-dev-canon-example",
+      "ruleId": "operational-home-root",
+      "path": "crates/goose-server/src/automation/workspace_snapshot.yaml",
+      "line": 35,
+      "exactLine": "  **Yesterday you worked on:** [group modified files by parent directory, e.g., \"3 files in ~/dev/canon, 2 files in ~/Documents\"]",
+      "contextBefore": [
+        ""
+      ],
+      "contextAfter": [
+        "",
+        "  **Disk:** [X% full, Y GB free]"
+      ],
+      "matchedText": "~/dev",
+      "expectedMatches": 1,
+      "reasonCode": "illustrativeExample",
+      "reason": "Template labels the path as an example in the report shape, not a configured root.",
+      "reviewBy": "2026-12-22"
+    }
+  ],
+  "fileExceptions": [
+    {
+      "id": "local-model-resolver",
+      "ruleId": "hardcoded-local-model",
+      "paths": [
+        "crates/goose/src/config/local_model.rs"
+      ],
+      "reasonCode": "resolverModule",
+      "reason": "The resolver module is the one place the default local model id may live; the config key local_default_model overrides it.",
+      "reviewBy": "2027-01-31"
+    },
+    {
+      "id": "local-model-harvester-default",
+      "ruleId": "hardcoded-local-model",
+      "paths": [
+        "crates/permagent-harvester/src/config.rs"
+      ],
+      "reasonCode": "resolverModule",
+      "reason": "Standalone crate cannot depend on the resolver; it mirrors the default and is overridden by LOCAL_DEFAULT_MODEL or [models] generation.",
+      "reviewBy": "2027-01-31"
+    },
+    {
+      "id": "local-model-setup-suggestions",
+      "ruleId": "hardcoded-local-model",
+      "paths": [
+        "crates/goose-cli/src/commands/setup.rs"
+      ],
+      "reasonCode": "catalogData",
+      "reason": "Suggested model names offered in the setup picker; the user types or picks any model and nothing requires these.",
+      "reviewBy": "2027-01-31"
+    },
+    {
+      "id": "local-model-review-catalog",
+      "ruleId": "hardcoded-local-model",
+      "paths": [
+        "crates/goose/src/model_review/known_models.json",
+        "crates/goose/src/model_review/inventory.rs"
+      ],
+      "reasonCode": "catalogData",
+      "reason": "Known-model family table and a paused inventory row for reporting only; absence of the model changes nothing.",
+      "reviewBy": "2027-01-31"
+    },
+    {
+      "id": "local-model-declarative-provider",
+      "ruleId": "hardcoded-local-model",
+      "paths": [
+        "crates/goose/src/providers/declarative_examples/qwen38_split.example.json"
+      ],
+      "reasonCode": "catalogData",
+      "reason": "Example declarative provider listing the user copies into their own config directory; never loaded or selected automatically.",
+      "reviewBy": "2027-01-31"
+    },
+    {
+      "id": "legacy-alias-guard-list",
+      "ruleId": "legacy-agent-alias",
+      "paths": [
+        "crates/goose/src/config/identity_name_guard.rs"
+      ],
+      "reasonCode": "guardList",
+      "reason": "The guard itself must name the legacy aliases it forbids elsewhere.",
+      "reviewBy": "2027-01-31"
+    }
+  ]
+}

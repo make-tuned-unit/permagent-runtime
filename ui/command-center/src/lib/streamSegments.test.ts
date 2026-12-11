@@ -29,6 +29,7 @@ vi.mock('./api', async (importOriginal) => {
 
 import { extractText, hasToolActivity } from './api';
 import { useCommandCenter, type ChatMessage } from './store';
+import { groupChatItems } from '../components/chat/AssistantWorkGroup';
 import { isRenderableChatMessage } from '../components/chat/MessageList';
 
 const STREAM_ID = 'msg-test-stream';
@@ -124,6 +125,25 @@ describe('segment breaks in the live stream', () => {
     expect(streamed().thinking).toBe('let me check something');
   });
 
+  it('keeps narration in the disclosure and the post-tool answer visible through Finish', () => {
+    const handle = useCommandCenter.getState().handleSessionEvent;
+    handle(assistantText('Checking the logs.'));
+    handle(toolFrame('assistant', 'toolRequest'));
+    handle(toolFrame('user', 'toolResponse'));
+    handle(assistantText('All clear.'));
+    handle(toolFrame('assistant', 'toolRequest')); // replay of t1
+    const aggregate = streamed();
+    expect(aggregate.content).toBe('Checking the logs.\n\nAll clear.');
+    for (const streaming of [true, false]) {
+      const [work, answer] = groupChatItems([aggregate], ['turn'], streaming);
+      expect(work).toMatchObject({
+        kind: 'work_group', active: false,
+        messages: [{ id: STREAM_ID, content: 'Checking the logs.' }],
+      });
+      expect(answer).toMatchObject({ kind: 'message', message: { content: 'All clear.' } });
+    }
+  });
+
   it('no leading break before the first text of the turn', () => {
     const handle = useCommandCenter.getState().handleSessionEvent;
     handle(toolFrame('assistant', 'toolRequest'));
@@ -164,7 +184,14 @@ describe('the empty placeholder bubble', () => {
     } as ChatMessage)).toBe(true);
   });
 
-  it('never hides user messages', () => {
-    expect(isRenderableChatMessage({ ...base, role: 'user', content: '' } as ChatMessage)).toBe(true);
+  it('never hides a user message that has something in it', () => {
+    // An EMPTY user message is no longer drawn (C1, 2026-09-24): the only ones
+    // that exist are tool-result carriers from history, and they drew a bare
+    // "You" bubble between assistant turns. See historyToolCarrier.test.ts.
+    expect(isRenderableChatMessage({ ...base, role: 'user', content: 'hi' } as ChatMessage)).toBe(true);
+    expect(isRenderableChatMessage({
+      ...base, role: 'user', content: '', images: [{ data: 'a', mimeType: 'image/png' }],
+    } as ChatMessage)).toBe(true);
+    expect(isRenderableChatMessage({ ...base, role: 'user', content: '' } as ChatMessage)).toBe(false);
   });
 });

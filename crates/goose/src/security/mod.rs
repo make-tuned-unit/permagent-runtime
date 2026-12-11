@@ -1,7 +1,9 @@
 pub mod adversary_inspector;
 pub mod auth_audit;
+pub mod bridge_credential;
 pub mod classification_client;
 pub mod egress_inspector;
+pub mod owner_quote;
 pub mod patterns;
 pub mod scanner;
 pub mod security_inspector;

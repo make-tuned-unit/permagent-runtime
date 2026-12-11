@@ -1,39 +1,71 @@
+import { installCursorLight } from './components/common/cursorLight';
+import { VoicePresence } from './components/voice/VoicePresence';
+import { installDetailsFallback } from './lib/detailsFallback';
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { useCommandCenter, navigateToTool } from './lib/store';
 import { useTheme } from './styles/useTheme';
+import { space, textSize } from './styles/tokens';
 import { Sidebar } from './components/sidebar/Sidebar';
+import { FiMenu } from 'react-icons/fi';
+import './components/sidebar/browserNavigation.css';
 import { SettingsView } from './components/settings/SettingsView';
+import { MeetingsView } from './components/meetings/MeetingsView';
 import { HistoryView, isHistoryTab, type HistoryTabKey } from './components/history/HistoryView';
 import { SkillsPanel } from './components/skills/SkillsPanel';
 import { WorkspaceRenderer } from './components/workspaces/WorkspaceRenderer';
 import { WorkspaceSaveErrorChip } from './components/workspaces/WorkspaceSaveErrorChip';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
 import { WizardShell } from './components/wizard/WizardShell';
-import { Splash } from './components/splash/Splash';
 import { BootScreen } from './components/splash/BootScreen';
 import { ChatLauncher } from './components/chat/ChatLauncher';
 import { ChatDock } from './components/chat/ChatDock';
 import { VoiceHost } from './components/voice/VoiceHost';
+import { FloatHenryHost } from './components/voice/FloatHenryHost';
+import { VoiceConfirmCard } from './components/voice/VoiceConfirmCard';
 import { GoalDetailModalHost } from './components/goals/GoalDetailModal';
 import { PersonDetailModalHost } from './components/projects/PersonDetailModal';
-import { DropZone } from './components/chat/DropZone';
 import { NotificationHost } from './components/notifications/NotificationHost';
-import { toast } from './lib/notifications';
 import { VersionSkewBanner } from './components/version/VersionSkewBanner';
-import { api, fileToBase64 } from './lib/api';
-import { createChatWindow } from './lib/chatWindow';
-import type { LayoutNode } from './lib/store';
+import { StateBlock } from './components/common/StateBlock';
 import { useAppNavigate } from './hooks/useAppNavigate';
-import { getOpenOnLaunch } from './lib/openOnLaunch';
+import { applyOpenOnLaunch, getOpenOnLaunch } from './lib/openOnLaunch';
 import { useVersionSkew } from './hooks/useVersionSkew';
+import { useDictationReadiness } from './lib/dictationReadiness';
+import { Button } from './components/common/Button';
 import { onRepaintRegain, forceCompositorRepaint } from './lib/repaintOnRegain';
-import { NATIVE_WINDOW_IS_OPAQUE, TITLEBAR_HEIGHT } from './lib/windowChrome';
+import { clearPageBackgroundForVibrancy, NATIVE_WINDOW_IS_OPAQUE, TITLEBAR_HEIGHT } from './lib/windowChrome';
+import { initReduceTransparencyBridge } from './styles/reduceTransparency';
+import { initWindowFocusBridge } from './styles/windowFocus';
+import { useTextSizeShortcuts } from './hooks/useTextSizeShortcuts';
 
-function MainContent() {
+// Re-exported: the startup classifier lives with the connect loop's helpers.
+export { classifyStartupConfig } from './lib/startupConfig';
+
+function WorkspaceSurface({ id, visible }: { id: string; visible: boolean }) {
+  const [visited, setVisited] = useState(visible);
+  useEffect(() => {
+    if (visible) setVisited(true);
+  }, [visible]);
+
+  // A terminal or browser keeps its session after the first visit. Before
+  // that visit there is no session to preserve or reason to start its tools.
+  if (!visible && !visited) return null;
+  return (
+    <div className="absolute inset-0" style={{ display: visible ? 'block' : 'none' }}>
+      <ErrorBoundary surface="the workspace">
+        <WorkspaceRenderer workspaceId={id} visible={visible} />
+      </ErrorBoundary>
+    </div>
+  );
+}
+
+export function MainContent() {
   const activePanel = useCommandCenter(s => s.activePanel);
   const activeWorkspaceId = useCommandCenter(s => s.activeWorkspaceId);
   const workspaces = useCommandCenter(s => s.workspaces);
   const workspacesLoaded = useCommandCenter(s => s.workspacesLoaded);
+  const workspacesError = useCommandCenter(s => s.workspacesError);
+  const loadWorkspaces = useCommandCenter(s => s.loadWorkspaces);
 
   const showSettings = activePanel === 'settings';
   // Skills Library renders as a labeled overlay so accepting a skill proposal
@@ -48,6 +80,7 @@ function MainContent() {
   // The segment comes from the deep link's own section key (`pendingSettings
   // Section`), so "Settings → Spend" still opens Spend and not Sessions.
   const showHistory = activePanel === 'history';
+  const showMeetings = activePanel === 'meetings';
   const pendingSection = useCommandCenter(s => s.pendingSettingsSection);
   const setPendingSection = useCommandCenter(s => s.setPendingSettingsSection);
   const setActivePanel = useCommandCenter(s => s.setActivePanel);
@@ -60,6 +93,9 @@ function MainContent() {
   // state after that is deliberate — coming back to History where you left it
   // is what the Settings pane did, and what a destination should do.
   const [historyTab, setHistoryTab] = useState<HistoryTabKey>('sessions');
+  // Motion rule 5: every <details> animates, via CSS where the engine can and via
+  // one document listener where it cannot (lib/detailsFallback.ts).
+  useEffect(() => installDetailsFallback(), []);
   useEffect(() => {
     if (!showHistory || !isHistoryTab(pendingSection)) return;
     setHistoryTab(pendingSection);
@@ -74,17 +110,20 @@ function MainContent() {
     );
   }
 
-  if (!activeWorkspaceId && !showSettings && !showSkills && !showHistory) {
-    return (
-      <div className="flex h-full items-center justify-center text-dark-muted text-xs font-mono">
-        No workspaces available
-      </div>
-    );
+  if (!activeWorkspaceId && !showSettings && !showSkills && !showHistory && !showMeetings) {
+    if (workspacesError) {
+      return (
+        <StateBlock
+          tone="error"
+          title="Couldn't load workspaces."
+          detail="The daemon did not return the workspace list. This is a connection problem, not an empty workspace list."
+          onRetry={() => { void loadWorkspaces(); }}
+        />
+      );
+    }
+    return <StateBlock tone="empty" title="No workspaces available" detail="Create a workspace to get started." />;
   }
 
-  // Render ALL workspaces simultaneously, hiding inactive ones.
-  // This prevents Terminal/Browser from unmounting and losing sessions
-  // when switching between workspace tabs or opening settings.
   return (
     <div className="h-full w-full relative">
       {showSettings && (
@@ -97,25 +136,63 @@ function MainContent() {
           <SkillsPanel onClose={() => setActivePanel('chat')} />
         </div>
       )}
-      {showHistory && (
+      {(showHistory || showMeetings) && (
         <div className="absolute inset-0 z-10">
-          <ErrorBoundary surface="History">
-            <HistoryView initialTab={isHistoryTab(pendingSection) ? pendingSection : historyTab} />
-          </ErrorBoundary>
+          {showHistory && (
+            <ErrorBoundary surface="History">
+              <HistoryView initialTab={isHistoryTab(pendingSection) ? pendingSection : historyTab} />
+            </ErrorBoundary>
+          )}
+          {showMeetings && (
+            <ErrorBoundary surface="Meetings">
+              <MeetingsView />
+            </ErrorBoundary>
+          )}
         </div>
       )}
       {workspaces.map(ws => (
-        <div
+        <WorkspaceSurface
           key={ws.id}
-          className="absolute inset-0"
-          style={{ display: (!showSettings && !showSkills && !showHistory && ws.id === activeWorkspaceId) ? 'block' : 'none' }}
-        >
-          <ErrorBoundary surface="the workspace">
-            <WorkspaceRenderer workspaceId={ws.id} />
-          </ErrorBoundary>
-        </div>
+          id={ws.id}
+          visible={!showSettings && !showSkills && !showHistory && !showMeetings && ws.id === activeWorkspaceId}
+        />
       ))}
     </div>
+  );
+}
+
+function BrowserNavigation() {
+  const { colors } = useTheme();
+  const workspace = useCommandCenter(s => s.workspaces.find(ws => ws.id === s.activeWorkspaceId)?.name);
+  const panel = useCommandCenter(s => s.activePanel);
+  const [expanded, setExpanded] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const close = useCallback(() => {
+    setExpanded(false);
+    if (trigger.current?.offsetParent) trigger.current.focus();
+  }, []);
+  useEffect(() => {
+    // Panels opened through a nested control (for example the meeting library)
+    // use the same navigation as workspace buttons.
+    setExpanded(false);
+  }, [workspace, panel]);
+  const section = panel === 'settings' ? 'Settings' : panel === 'history' ? 'History'
+    : panel === 'meetings' ? 'Meetings' : panel === 'skills' ? 'Skills' : workspace;
+  return (
+    <nav aria-label="Workspace navigation" className="pa-browser-navigation"
+      data-expanded={expanded}
+      onKeyDown={event => { if (expanded && event.key === 'Escape' && !event.defaultPrevented) close(); }}>
+      <div className="pa-browser-nav-bar" style={{ color: colors.text, background: colors.surface, borderColor: colors.border }}>
+        <Button ref={trigger} colors={colors} size="regular" variant="bare" aria-expanded={expanded}
+          aria-controls="browser-workspace-list" onClick={() => setExpanded(value => !value)}>
+          <FiMenu aria-hidden="true" /> Navigation
+        </Button>
+        <span>{section}</span>
+      </div>
+      <div id="browser-workspace-list" className="pa-browser-nav-list">
+        <Sidebar expandedNavigation={expanded} onNavigate={close} />
+      </div>
+    </nav>
   );
 }
 
@@ -124,8 +201,7 @@ function App() {
   const loadSkills = useCommandCenter(s => s.loadSkills);
   const setActivePanel = useCommandCenter(s => s.setActivePanel);
   const activePanel = useCommandCenter(s => s.activePanel);
-  const activeWorkspace = useCommandCenter(s => s.workspaces.find(w => w.id === s.activeWorkspaceId));
-  const { gradient, density, theme, themePref } = useTheme();
+  const { colors, gradient, density, theme, themePref } = useTheme();
 
   // One-time native window setup.
   //
@@ -150,6 +226,25 @@ function App() {
     })();
   }, []);
 
+  // Clear the page backgrounds so the native sidebar material can show through
+  // the rail. Main window, inside Tauri only: a browser tab or an opaque
+  // runtime window would show a bare white page instead. See windowChrome.ts.
+  useEffect(() => {
+    return clearPageBackgroundForVibrancy();
+  }, []);
+
+  // Reduce Transparency is read natively (WebKit has no media query for it),
+  // and every surface — not only the ones that happen to mount `<Glass>` —
+  // has to honour it, so the bridge starts with the app rather than with the
+  // first glass surface. Idempotent; `useGlass` still calls it too.
+  useEffect(() => { initReduceTransparencyBridge(); }, []);
+  // Window focus -> <html data-inactive> (X3): inactive-window styling.
+  useEffect(() => initWindowFocusBridge(), []);
+  useEffect(() => installCursorLight(), []);
+  // ⌘+ / ⌘− / ⌘0: text size (C7). The browser pane keeps the keys for its
+  // own page zoom only while focus is in it (M2) — not merely while visible.
+  useTextSizeShortcuts(() => Boolean((document.activeElement as Element | null)?.closest?.('[data-browser-pane]')));
+
   // Colour only — the part that genuinely tracks the theme.
   useEffect(() => {
     if (!('__TAURI_INTERNALS__' in window)) return;
@@ -163,41 +258,26 @@ function App() {
         // flip instead of following it.
         await win.setTheme(themePref === 'system' ? null : theme === 'silver' ? 'light' : 'dark');
         // The NSWindow's own fill, which shows only in the frames between a
-        // resize and the webview repainting it. It is kept — and it is kept
-        // CONDITIONAL on the window being opaque, which it is and will stay:
-        // this paint is what blocks a vibrancy/`NSVisualEffectView` layer from
-        // being visible underneath, and A1a measured the transparent window
-        // that vibrancy requires at ~+6 points of whole-GPU utilisation at idle
-        // on a static page (0.12% -> 6.1%), on an always-on desktop agent. So
-        // the opaque fill is the correct choice, not a leftover. If the
-        // transparent path is ever taken, this call is the first thing that has
-        // to go — hence the named flag rather than a bare call.
+        // resize and the webview repainting it. It is CONDITIONAL on the
+        // window being opaque — and since 2026-09-19 it is not (windowChrome.ts
+        // `NATIVE_WINDOW_IS_OPAQUE = false`): the main window is transparent
+        // with macOS's `sidebar` material behind the rail, a cost A1a measured
+        // at ~+6 points of whole-GPU at idle (0.12% -> 6.1%) and the user
+        // accepted. This paint would bury that material, so it stays off while
+        // the flag is false; the named flag is what keeps the two in step.
         if (NATIVE_WINDOW_IS_OPAQUE) await win.setBackgroundColor(gradient.shell);
       } catch { /* older Tauri or permission not available */ }
     })();
   }, [theme, themePref, gradient.shell]);
 
-  const [phase, setPhase] = useState<'splash' | 'loading' | 'wizard' | 'app'>('splash');
+  const [phase, setPhase] = useState<'loading' | 'unavailable' | 'wizard' | 'app'>('loading');
 
-  // Install the bundled dictation model on first run so the mic "just works"
-  // offline, with no download and no setup. Resolves the bundled Whisper model
-  // (Tauri resource) and asks the daemon to install it + set LOCAL_WHISPER_MODEL.
-  // Idempotent, fire-and-forget; a dev/unbundled build simply no-ops. Gated on
-  // `phase === 'app'` so the daemon is known ready (mount is too early — the app
-  // is still waiting for the daemon, and provisioning runs only once).
-  const dictationProvisioned = useRef(false);
-  useEffect(() => {
-    if (phase !== 'app' || dictationProvisioned.current) return;
-    if (!('__TAURI_INTERNALS__' in window)) return;
-    dictationProvisioned.current = true;
-    (async () => {
-      try {
-        const { resolveResource } = await import('@tauri-apps/api/path');
-        const modelPath = await resolveResource('whisper/whisper-base-q8_0.gguf');
-        await api.provisionDictationModel(modelPath);
-      } catch { /* no bundled model (dev build) — dictation stays opt-in */ }
-    })();
-  }, [phase]);
+  const desktopWindow = '__TAURI_INTERNALS__' in window;
+  const dictationReadiness = useDictationReadiness(phase === 'app' && desktopWindow);
+  // Transcription only matters when recording; the banner must not nag on every
+  // view for the whole session, so it can be dismissed (the Record sheet keeps
+  // its own message and retry).
+  const [dictationBannerDismissed, setDictationBannerDismissed] = useState(false);
 
   // Subscribe to AppNavigate events from the agent
   useAppNavigate();
@@ -217,6 +297,11 @@ function App() {
   // App↔daemon version-skew detection — only once we're in the running app.
   const versionSkew = useVersionSkew(phase === 'app');
 
+  // BootScreen owns the one connect/retry loop. Stable callbacks: an inline
+  // arrow here would restart that loop on every App render.
+  const onBootReady = useCallback((route: 'app' | 'wizard') => setPhase(route), []);
+  const onBootMalformed = useCallback(() => setPhase('unavailable'), []);
+
   useEffect(() => {
     if (phase === 'app') {
       loadWorkspaces();
@@ -231,16 +316,18 @@ function App() {
   }, [setActivePanel]);
 
   // "Open on launch" (Settings → Preferences, LIVE): once workspaces have
-  // loaded, land on the user's chosen destination. 'default' keeps the
-  // existing behavior (default workspace). Applied exactly once per launch.
+  // loaded, land on the user's chosen destination: Home by default,
+  // the persisted last workspace on 'last'. Applied exactly once per launch.
   const workspacesLoaded = useCommandCenter(s => s.workspacesLoaded);
   const launchApplied = useRef(false);
+  const launchWorkspaces = useCommandCenter(s => s.workspaces);
+  const launchActiveId = useCommandCenter(s => s.activeWorkspaceId);
+  const switchWorkspace = useCommandCenter(s => s.switchWorkspace);
   useEffect(() => {
     if (phase !== 'app' || !workspacesLoaded || launchApplied.current) return;
     launchApplied.current = true;
-    const pref = getOpenOnLaunch();
-    if (pref !== 'default') navigateToTool(pref);
-  }, [phase, workspacesLoaded]);
+    applyOpenOnLaunch(getOpenOnLaunch(), { workspaces: launchWorkspaces, activeWorkspaceId: launchActiveId }, { switchWorkspace, navigateToTool });
+  }, [phase, workspacesLoaded, launchWorkspaces, launchActiveId, switchWorkspace]);
 
   // Cmd+, opens settings (macOS convention)
   useEffect(() => {
@@ -254,69 +341,29 @@ function App() {
     return () => window.removeEventListener('keydown', handler);
   }, [setActivePanel, activePanel]);
 
-  const handleDrop = useCallback(async (files: File[]) => {
-    if (!('__TAURI_INTERNALS__' in window)) return;
-    // Don't accept drops on World View — it's a watch-only surface
-    if (activeWorkspace && hasToolType(activeWorkspace.layoutJson, 'world')) return;
-    const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow');
-    const { emit, once } = await import('@tauri-apps/api/event');
-
-    // The DOCK is a chat surface too: with it open, hand the files straight to
-    // its composer instead of popping a whole chat window out over the app —
-    // that pop-out was the reported bug ("the drop goes over the main app").
-    // With the dock closed, open it and queue; the window path below stays the
-    // route only when a detached window already exists.
-    {
-      const { chatWindowOpen, chatDockOpen, queueChatFiles, openChatDock } =
-        useCommandCenter.getState();
-      if (!chatWindowOpen) {
-        queueChatFiles(files);
-        if (!chatDockOpen) openChatDock();
-        return;
-      }
-    }
-
-    const payload = await Promise.all(
-      files.map(async (f) => ({ name: f.name, mime_type: f.type, data_b64: await fileToBase64(f) }))
-    );
-
-    const existing = await WebviewWindow.getByLabel('chat');
-    if (existing) {
-      await emit('chat_drop_files', { files: payload });
-      return;
-    }
-
-    // Open a new chat window and wait for it to signal readiness
-    const chatWindow = await createChatWindow(theme);
-    chatWindow.once('tauri://error', (e) => console.error('Chat window error:', e));
-
-    const ready = await Promise.race([
-      new Promise<true>((resolve) => { once('chat_ready', () => resolve(true)); }),
-      new Promise<false>((resolve) => setTimeout(() => resolve(false), 3000)),
-    ]);
-
-    if (ready) {
-      await emit('chat_drop_files', { files: payload });
-    } else {
-      console.error('[drop] chat window did not become ready');
-      toast('Could not deliver files to chat', 'The chat window did not answer — please try the drop again.');
-    }
-  }, [activeWorkspace, theme]);
-
-  if (phase === 'splash') {
-    return <Splash onDone={() => setPhase('loading')} />;
+  if (phase === 'loading') {
+    return <BootScreen onReady={onBootReady} onMalformed={onBootMalformed} />;
   }
 
-  if (phase === 'loading') {
-    return <BootScreen onReady={(wizardDone) => setPhase(wizardDone ? 'app' : 'wizard')} />;
+  if (phase === 'unavailable') {
+    return (
+      <div style={{ background: gradient.shell, width: '100vw', height: '100vh', paddingTop: TITLEBAR_HEIGHT }}>
+        <StateBlock
+          tone="error"
+          title="Permagent's settings returned an invalid configuration."
+          detail="The background service answered, but its startup configuration was not valid, so setup was not opened over it. This is not a first-run state. Try again, or check ~/.permagent/config.yaml."
+          onRetry={() => setPhase('loading')}
+        />
+      </div>
+    );
   }
 
   if (phase === 'wizard') {
-    return <WizardShell onComplete={() => { setPhase('app'); loadWorkspaces(); loadSkills(); }} />;
+    return <WizardShell onComplete={() => setPhase('app')} />;
   }
 
   return (
-    <div ref={shellRef} className={`flex h-screen density-${density}`} style={{ background: gradient.shell }}>
+    <div ref={shellRef} className={`flex h-screen density-${density} ${'__TAURI_INTERNALS__' in window ? '' : 'pa-browser-shell'}`} style={{ background: NATIVE_WINDOW_IS_OPAQUE ? gradient.shell : 'transparent' }}>
       {/* THE SILHOUETTE. The rail is the outer flex child and runs the FULL
           height of the window — from under the traffic lights to the bottom
           edge — which is what makes the window read as a Tahoe app rather than
@@ -337,18 +384,34 @@ function App() {
           width and down by the titlebar's height is subtraction they already
           do — the rect they publish simply arrives correct. That is why this
           change does not touch the bounds pump, which lane R14 is restyling. */}
-      <Sidebar />
-      <div className="flex flex-col flex-1 min-w-0">
-        <div data-tauri-drag-region style={{ height: TITLEBAR_HEIGHT, flexShrink: 0 }} />
+      {'__TAURI_INTERNALS__' in window ? <Sidebar /> : <BrowserNavigation />}
+      {/* THE INSET CANVAS (Liquid Glass facelift, phase 1). Over the native
+          material the column is TRANSPARENT and the content sits as a rounded
+          plane inset `GLASS_INSET` from the right, top and bottom window edges
+          (index.css `.pa-canvas-col` / `.pa-canvas`), so the material frames
+          the content instead of hiding behind it. Without `html.native-vibrancy`
+          (a phone or a remote browser loading this same bundle) the column
+          paints the opaque canvas colour and nothing is inset. The top gutter
+          is the drag strip; the 40px band the content used to start below is
+          gone while the window is transparent. */}
+      <div className="pa-canvas-col flex flex-col flex-1 min-w-0">
+        <div className="pa-titlebar-spacer" data-tauri-drag-region />
+        <div className="pa-canvas flex flex-col flex-1 min-h-0">
         <VersionSkewBanner skew={versionSkew} />
+        {desktopWindow && (dictationReadiness.status === 'unavailable' || dictationReadiness.status === 'error') && !dictationBannerDismissed && (
+          <div role="status" className="pa-transcription-notice" style={{ padding: `${space.md}px ${space.xxl}px`, color: colors.text, background: colors.surface, fontSize: textSize.caption, display: 'flex', gap: space.xl, alignItems: 'center' }}>
+            <span style={{ flex: 1 }}>{dictationReadiness.message}</span>
+            <Button colors={colors} size="regular" onClick={dictationReadiness.retry}>Retry transcription setup</Button>
+            <Button colors={colors} size="regular" onClick={() => setDictationBannerDismissed(true)}>Dismiss</Button>
+          </div>
+        )}
         <div className="flex flex-1 min-h-0">
           <main className="flex-1 min-w-0 overflow-hidden relative">
-            <DropZone onDrop={handleDrop} disabled={!!(activeWorkspace && (hasToolType(activeWorkspace.layoutJson, 'world') || hasToolType(activeWorkspace.layoutJson, 'memory')))}>
-              <MainContent />
-            </DropZone>
+            <MainContent />
           </main>
           <ChatLauncher />
           <ChatDock />
+        </div>
         </div>
       </div>
       <GoalDetailModalHost />
@@ -357,6 +420,9 @@ function App() {
       <WorkspaceSaveErrorChip />
       {/* Per-window voice engine — survives dock close/detach/view switches. */}
       <VoiceHost />
+      <FloatHenryHost />
+      <VoicePresence />
+      <VoiceConfirmCard />
       <VoiceConversationFallback />
     </div>
   );
@@ -374,10 +440,5 @@ function VoiceConversationFallback() {
   return null;
 }
 
-function hasToolType(node: LayoutNode, tool: string): boolean {
-  if (node.type === 'panel') return (node as { tool: string }).tool === tool;
-  if (node.type === 'split') return (node as { children: LayoutNode[] }).children.some(c => hasToolType(c, tool));
-  return false;
-}
 
 export default App;

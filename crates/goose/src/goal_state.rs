@@ -228,14 +228,41 @@ pub struct WorkerCandidate {
 ///
 /// Algorithm:
 /// 1. Filter by available == true
-/// 2. Filter by capability: worker.tool_kinds intersects required_kinds
+/// 2. Filter by capability: worker.tool_kinds covers every required kind
 ///    (workers with empty tool_kinds match everything)
-/// 3. Sort by cost_tier: local_free > subscription > paid_api
+/// 3. Sort by cost_tier: local_free > subscription > cheap_api > paid_api
 /// 4. Within same tier: fewest active_sessions wins
-/// 5. Final tie-break: alphabetical by key (deterministic)
+/// 5. Within same active_sessions: fewest recent dispatches (24h) wins
+/// 6. Final tie-break: alphabetical by key (deterministic)
 pub fn select_best_worker(
     candidates: &[WorkerCandidate],
     required_kinds: &[String],
+) -> Result<String, String> {
+    let empty = std::collections::HashMap::new();
+    select_best_worker_with_usage(candidates, required_kinds, &empty)
+}
+
+/// Same as [`select_best_worker`], breaking equal-tier / equal-active-load ties
+/// by fewest dispatches in the last 24 hours so configured subscription CLIs
+/// (`antigravity`, `claude_code`, `codex`, `cursor`, etc.) share work evenly
+/// instead of always picking the alphabetically first key.
+pub fn select_best_worker_with_usage(
+    candidates: &[WorkerCandidate],
+    required_kinds: &[String],
+    recent_dispatches: &std::collections::HashMap<String, usize>,
+) -> Result<String, String> {
+    let empty_quotas = std::collections::HashMap::new();
+    select_best_worker_with_capacity(candidates, required_kinds, recent_dispatches, &empty_quotas)
+}
+
+/// Same as [`select_best_worker_with_usage`], also factoring in live CLI quota
+/// headroom so a rate-limited or near-limit CLI automatically yields to a
+/// fresher configured CLI (`antigravity`, `claude_code`, `codex`, `cursor`).
+pub fn select_best_worker_with_capacity(
+    candidates: &[WorkerCandidate],
+    required_kinds: &[String],
+    recent_dispatches: &std::collections::HashMap<String, usize>,
+    quotas: &std::collections::HashMap<String, crate::config::worker_quota::WorkerQuota>,
 ) -> Result<String, String> {
     let mut eligible: Vec<&WorkerCandidate> = candidates
         .iter()
@@ -245,9 +272,10 @@ pub fn select_best_worker(
                 // Workers with no declared tool_kinds match everything
                 true
             } else {
-                required_kinds
-                    .iter()
-                    .any(|req| w.tool_kinds.iter().any(|tk| tk == req))
+                required_kinds.is_empty()
+                    || required_kinds
+                        .iter()
+                        .all(|req| w.tool_kinds.iter().any(|tk| tk == req))
             }
         })
         .collect();
@@ -260,13 +288,32 @@ pub fn select_best_worker(
         );
     }
 
-    // Sort by: cost_tier rank, then active_sessions, then key (deterministic)
+    // Sort by: cost_tier rank, quota penalty (Ok/Unknown < NearLimit < RateLimited),
+    // active_sessions, 5h headroom bucket (when both known), 24h recent dispatches, then key.
     eligible.sort_by(|a, b| {
         let tier_a = cost_tier_rank(&a.cost_tier);
         let tier_b = cost_tier_rank(&b.cost_tier);
+        let qa = quotas.get(&a.key);
+        let qb = quotas.get(&b.key);
+        let pen_a = qa.map_or(0, |q| q.status.routing_penalty());
+        let pen_b = qb.map_or(0, |q| q.status.routing_penalty());
+        let recent_a = recent_dispatches.get(&a.key).copied().unwrap_or(0);
+        let recent_b = recent_dispatches.get(&b.key).copied().unwrap_or(0);
+
+        let headroom_cmp = match (
+            qa.and_then(|q| q.headroom_bucket()),
+            qb.and_then(|q| q.headroom_bucket()),
+        ) {
+            (Some(ha), Some(hb)) => ha.cmp(&hb),
+            _ => std::cmp::Ordering::Equal,
+        };
+
         tier_a
             .cmp(&tier_b)
+            .then(pen_a.cmp(&pen_b))
             .then(a.active_sessions.cmp(&b.active_sessions))
+            .then(headroom_cmp)
+            .then(recent_a.cmp(&recent_b))
             .then(a.key.cmp(&b.key))
     });
 
@@ -306,7 +353,7 @@ pub const MAX_ROADMAP_GOALS: usize = 15;
 
 /// A goal proposed by the LLM decomposition, before card creation.
 /// Dependencies are index-based (referencing other goals in the same proposal).
-#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct ProposedGoal {
     pub title: String,
     pub description: String,
@@ -634,6 +681,17 @@ mod tests {
         let workers = vec![make_worker("general", true, &[], "local_free", 0)];
         let result = select_best_worker(&workers, &["code_edit".into(), "shell".into()]);
         assert_eq!(result.unwrap(), "general");
+    }
+
+    #[test]
+    fn select_requires_one_worker_to_cover_every_capability() {
+        let workers = vec![
+            make_worker("editor", true, &["code_edit"], "local_free", 0),
+            make_worker("shell", true, &["shell"], "local_free", 0),
+            make_worker("complete", true, &["code_edit", "shell"], "subscription", 0),
+        ];
+        let result = select_best_worker(&workers, &["code_edit".into(), "shell".into()]);
+        assert_eq!(result.unwrap(), "complete");
     }
 
     #[test]
@@ -1111,6 +1169,119 @@ mod tests {
             result.contains("\"Real\""),
             "Should extract the fenced JSON, not the prose braces: {}",
             result
+        );
+    }
+
+    #[test]
+    fn select_best_worker_with_usage_balances_subscription_clis() {
+        let mk = |key: &str| WorkerCandidate {
+            key: key.to_string(),
+            available: true,
+            tool_kinds: vec!["code_edit".to_string(), "shell".to_string()],
+            cost_tier: "subscription".to_string(),
+            active_sessions: 0,
+        };
+        let candidates = vec![
+            mk("antigravity"),
+            mk("claude_code"),
+            mk("codex"),
+            mk("cursor"),
+        ];
+        let req = vec!["code_edit".to_string()];
+
+        // Equal 0 dispatches -> deterministic alphabetical ("antigravity")
+        let mut recent = std::collections::HashMap::new();
+        assert_eq!(
+            select_best_worker_with_usage(&candidates, &req, &recent).unwrap(),
+            "antigravity"
+        );
+
+        // After antigravity and claude_code have been used, codex wins
+        recent.insert("antigravity".to_string(), 2);
+        recent.insert("claude_code".to_string(), 1);
+        assert_eq!(
+            select_best_worker_with_usage(&candidates, &req, &recent).unwrap(),
+            "codex"
+        );
+
+        // After codex is used too, cursor wins
+        recent.insert("codex".to_string(), 1);
+        assert_eq!(
+            select_best_worker_with_usage(&candidates, &req, &recent).unwrap(),
+            "cursor"
+        );
+    }
+
+    #[test]
+    fn select_best_worker_with_capacity_avoids_rate_limited_and_near_limit_clis() {
+        use crate::config::worker_quota::{QuotaStatus, WorkerQuota};
+
+        let mk = |key: &str| WorkerCandidate {
+            key: key.to_string(),
+            available: true,
+            tool_kinds: vec!["code_edit".to_string(), "shell".to_string()],
+            cost_tier: "subscription".to_string(),
+            active_sessions: 0,
+        };
+        let candidates = vec![mk("antigravity"), mk("claude_code"), mk("codex")];
+        let req = vec!["code_edit".to_string()];
+        let recent = std::collections::HashMap::new();
+
+        let mut quotas = std::collections::HashMap::new();
+        quotas.insert(
+            "antigravity".to_string(),
+            WorkerQuota {
+                worker_key: "antigravity".to_string(),
+                window_5h_pct: Some(99.0),
+                remaining_5h_pct: Some(1.0),
+                window_7d_pct: None,
+                remaining_7d_pct: None,
+                resets_at: None,
+                tokens_5h: None,
+                dispatches_24h: 0,
+                status: QuotaStatus::RateLimited,
+                source: "test".to_string(),
+                summary: "1% left (5h)".to_string(),
+            },
+        );
+        quotas.insert(
+            "claude_code".to_string(),
+            WorkerQuota {
+                worker_key: "claude_code".to_string(),
+                window_5h_pct: Some(85.0),
+                remaining_5h_pct: Some(15.0),
+                window_7d_pct: None,
+                remaining_7d_pct: None,
+                resets_at: None,
+                tokens_5h: None,
+                dispatches_24h: 0,
+                status: QuotaStatus::NearLimit,
+                source: "test".to_string(),
+                summary: "15% left (5h)".to_string(),
+            },
+        );
+        quotas.insert(
+            "codex".to_string(),
+            WorkerQuota {
+                worker_key: "codex".to_string(),
+                window_5h_pct: Some(18.0),
+                remaining_5h_pct: Some(82.0),
+                window_7d_pct: None,
+                remaining_7d_pct: None,
+                resets_at: None,
+                tokens_5h: None,
+                dispatches_24h: 2,
+                status: QuotaStatus::Ok,
+                source: "test".to_string(),
+                summary: "82% left (5h)".to_string(),
+            },
+        );
+
+        // Even though codex has more 24h dispatches, it is Ok while antigravity
+        // is RateLimited and claude_code is NearLimit -> codex wins.
+        assert_eq!(
+            select_best_worker_with_capacity(&candidates, &req, &recent, &quotas).unwrap(),
+            "codex"
         );
     }
 }

@@ -1,0 +1,104 @@
+{
+  "candidate_sha256": "f90db5af061c6e6b16aff38e85489cb417d899f855daf6d9e1dbbc1e6de4221a",
+  "fixture_profile": "disposable daemon, project, report files, and paired device; loopback-only sandbox",
+  "first_import": {
+    "imported": 1,
+    "eligible": 1,
+    "goals_created": 0,
+    "skipped": 1,
+    "failed": 0,
+    "scanner_started": false
+  },
+  "same_source_repeat": {
+    "imported": 0,
+    "eligible": 1,
+    "goals_created": 0,
+    "skipped": 1,
+    "failed": 0,
+    "scanner_started": false
+  },
+  "severity_escalation": {
+    "imported": 0,
+    "eligible": 1,
+    "goals_created": 1,
+    "skipped": 0,
+    "failed": 0,
+    "scanner_started": false
+  },
+  "high_severity_repeat": {
+    "imported": 0,
+    "eligible": 1,
+    "goals_created": 0,
+    "skipped": 1,
+    "failed": 0,
+    "scanner_started": false
+  },
+  "different_source": {
+    "imported": 1,
+    "eligible": 1,
+    "goals_created": 1,
+    "skipped": 0,
+    "failed": 0,
+    "scanner_started": false
+  },
+  "opted_out_project": {
+    "imported": 1,
+    "eligible": 1,
+    "goals_created": 0,
+    "skipped": 1,
+    "failed": 0,
+    "scanner_started": false
+  },
+  "configured_source": {
+    "path": "guard-report.sarif",
+    "enabled": true,
+    "new_findings": 1,
+    "new_goals": 1,
+    "scanner_started": false,
+    "route_reported_immediate_counts": true,
+    "untrusted_text_in_goal": false
+  },
+  "missing_report_recovery": {
+    "error_code": "report-unavailable",
+    "owner_message_actionable": true,
+    "error_cleared_after_restore": true,
+    "duplicate_goals_created": 0
+  },
+  "startup_poll": {
+    "new_findings": 1,
+    "new_goals": 1,
+    "scanner_started": false
+  },
+  "unchanged_source_restart": {
+    "last_seen_at_unchanged": true,
+    "duplicate_goal_count": 0
+  },
+  "paired_device_boundary": {
+    "source_config_set_status": 403,
+    "source_config_clear_status": 403,
+    "source_config_read_status": 403,
+    "general_project_patch_allowed": true,
+    "general_metadata_spoof_changed_source": false,
+    "root_change_kept_source_configured": true,
+    "root_change_disables_poll_until_owner_reconfigures": true
+  },
+  "before_restart": {
+    "findings": 4,
+    "goals": 4
+  },
+  "after_restart": {
+    "findings": 4,
+    "goals": 4
+  },
+  "checks": {
+    "master_auth_required": true,
+    "source_scoped_repeat_dedup": true,
+    "different_source_isolated": true,
+    "project_root_and_manifest_checked": true,
+    "disabled_project_opt_out": true,
+    "restart_persistence": true,
+    "strix_scheduler_disabled": true,
+    "external_targets_contacted": false,
+    "user_data_used": false
+  }
+}

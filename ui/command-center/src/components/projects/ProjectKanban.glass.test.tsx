@@ -29,6 +29,7 @@ vi.mock('../../lib/api', () => ({
   api: { readConfig: vi.fn(() => new Promise(() => {})) },
   apiFetch: vi.fn(),
   extractText: vi.fn(() => ''),
+  extractSystemNotice: vi.fn(() => null),
   extractThinking: vi.fn(() => ''),
   fileToBase64: vi.fn(),
   readerIngest: vi.fn(),
@@ -152,7 +153,8 @@ describe('kanban: the content layer stays opaque (D1)', () => {
     await act(async () => {
       container.querySelector<HTMLElement>('[data-testid="card-menu-c1"]')!.click();
     });
-    const menu = container.querySelector<HTMLElement>('[role="menu"]');
+    // C4: the menu is the Menu primitive, portalled to <body>.
+    const menu = document.querySelector<HTMLElement>('[role="menu"]');
     expect(menu, 'the card menu should be open').toBeTruthy();
     // The default (dark) theme's `glass` material, straight off the token — not
     // a hand-rolled blur, and not the opaque dropdown fill it used to use.
@@ -190,7 +192,7 @@ describe('kanban: the card carries a pointer ladder (D10)', () => {
     expect(hovered, 'hover must lift the card, not only recolour its border').not.toBe(rest);
 
     await act(async () => { pointer('pointerdown', el, 40, 40); });
-    expect(el.style.transform).toBe('scale(0.98)');
+    expect(el.style.transform).toBe('scale(0.97)'); // pressScale (motion rule 2)
     expect(el.style.cursor).toBe('grabbing');
     expect(el.style.boxShadow, 'press compresses the shadow back to flat').toBe(rest);
 

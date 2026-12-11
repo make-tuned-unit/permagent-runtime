@@ -34,7 +34,10 @@ const OFF_SCALE_BUDGET: Record<string, number> = {
   'components/common': 9,
   'components/dashboard': 27,
   'components/finance': 9,
-  'components/grow': 6,
+  // 7 not 6: TrackingRail's commit chip uses a 1px vertical padding, a hairline
+  // that the scale deliberately has no step for (it starts at 2). Rounding it up
+  // fattens the chip; counting it here keeps it an explicit exception.
+  'components/grow': 7,
   'components/history': 1,
   'components/notifications': 5,
   'components/people': 2,
@@ -42,7 +45,6 @@ const OFF_SCALE_BUDGET: Record<string, number> = {
   'components/settings': 12,
   'components/sidebar': 3,
   'components/splash': 1,
-  'components/wizard': 21,
   'components/workspaces': 1,
   'components/world': 17,
 };

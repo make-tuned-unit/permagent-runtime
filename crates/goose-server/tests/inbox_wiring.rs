@@ -36,6 +36,10 @@ use tower::ServiceExt;
 /// `dirs::home_dir()` (an inherited #677 wart, not PERMAGENT_PATH_ROOT) — doing
 /// it once here keeps every test's artifacts out of the real home.
 static TEST_ROOT: LazyLock<tempfile::TempDir> = LazyLock::new(|| {
+    // This integration binary links the library WITHOUT cfg(test), so the lib
+    // ctor never ran. Pin the toolchain homes before HOME is faked, or a hermit
+    // shim run under the fake HOME installs a 1.4 GB toolchain into the tempdir.
+    permagent::config::base::preserve_real_toolchain_homes();
     let tmp = tempfile::tempdir().expect("create test PERMAGENT_PATH_ROOT");
     std::env::set_var("PERMAGENT_PATH_ROOT", tmp.path());
     std::env::set_var("HOME", tmp.path());

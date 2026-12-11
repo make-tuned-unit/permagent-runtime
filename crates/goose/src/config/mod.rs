@@ -8,6 +8,7 @@ pub mod gmail_oauth;
 pub mod goose_mode;
 #[cfg(test)]
 mod identity_name_guard;
+pub mod local_model;
 mod migrations;
 pub mod model_roles;
 pub mod paths;
@@ -20,10 +21,16 @@ pub mod signup_openrouter;
 pub mod signup_tetrate;
 pub mod voice_model;
 pub mod worker_probe;
+pub mod worker_quota;
+use std::collections::HashMap;
 
 pub use crate::agents::ExtensionConfig;
-pub use base::{Config, ConfigError};
+pub use base::{
+    keyring_service, keyring_service_choice, keyring_service_choice_for, keyring_service_for_root,
+    Config, ConfigError, KeyringServiceChoice, KEYRING_SERVICE_ENV,
+};
 pub use declarative_providers::DeclarativeProviderConfig;
+pub use declarative_providers::{DeclarativeCostTier, ProviderBillingOverride};
 pub use experiments::ExperimentManager;
 pub use extensions::{
     extension_is_grantable, get_all_extension_names, get_all_extensions, get_enabled_extensions,
@@ -32,9 +39,18 @@ pub use extensions::{
     resolve_extensions_for_new_session, set_extension, set_extension_enabled, ExtensionEntry,
 };
 pub use goose_mode::GooseMode;
+pub use local_model::{
+    local_default_model, resolve_local_default_model, DEFAULT_LOCAL_MODEL, LOCAL_DEFAULT_MODEL_KEY,
+};
 pub use model_roles::{
-    resolve_role_model, role_model_from_config, ModelRole, RoleModel, RoleModelSource,
-    RoleResolution,
+    assess_harness_coordinator, assess_harness_coordinator_in, effective_harness_route,
+    effective_harness_route_from_config, gate_harness_coordinator, gate_harness_coordinator_in,
+    harness_provider_fallback_allowed, harness_provider_fallback_allowed_from_config,
+    resolve_role_model, role_model_from_config, trusted_default_models, CoordinatorEligibility,
+    EffectiveHarnessRoute, HarnessGateDecision, HarnessGateOutcome, ModelRole,
+    ProviderAvailability, RoleContext, RoleModel, RoleModelSource, RoleResolution,
+    DEFAULT_TRUSTED_DEFAULT_MODELS, HARNESS_COORDINATOR_MIN_ORCHESTRATION,
+    HARNESS_PROVIDER_FALLBACK_KEY, TRUSTED_DEFAULT_MODELS_KEY,
 };
 pub use permission::PermissionManager;
 pub use secret_source::{SecretSource, SecretSourceError};
@@ -42,8 +58,9 @@ pub use signup_nanogpt::configure_nanogpt;
 pub use signup_openrouter::configure_openrouter;
 pub use signup_tetrate::configure_tetrate;
 pub use voice_model::{
-    default_voice_model, voice_model_from_config, VoiceModel, VoiceModelSource,
-    DEFAULT_VOICE_MODEL_ID, DEFAULT_VOICE_PROVIDER_ID, VOICE_MODEL_KEY, VOICE_PROVIDER_KEY,
+    default_voice_model, default_voice_model_for, voice_model_from_config, voice_preferences,
+    VoiceModel, VoiceModelSource, DEFAULT_VOICE_MODEL_ID, DEFAULT_VOICE_PROVIDER_ID,
+    VOICE_MODEL_KEY, VOICE_PROVIDER_KEY,
 };
 
 pub use extensions::DEFAULT_DISPLAY_NAME;
@@ -82,6 +99,18 @@ pub fn ollama_host() -> String {
     )
 }
 
+/// The ONE resolver for the local Ollama base URL (`http://host:port`, no
+/// trailing slash). Honours `OLLAMA_HOST` (environment first, then
+/// `config.yaml`, the same lookup the `ollama` provider uses); a bare host gets
+/// `http://`, and `localhost` gets the default port. With nothing set it is
+/// `http://localhost:11434`. Every caller that needs "where is Ollama" should
+/// use this rather than spelling the address.
+pub fn ollama_base_url() -> String {
+    crate::cost_router::recommend::ollama_base_url(
+        Config::global().get_param::<String>("OLLAMA_HOST").ok(),
+    )
+}
+
 /// Optional Librarian-only inference endpoint (`PERMAGENT_LIBRARIAN_ENDPOINT`).
 ///
 /// When set, the Librarian's describe passes go here instead of the mesh
@@ -109,6 +138,67 @@ pub fn librarian_backend() -> String {
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "llamacpp".to_string())
+}
+
+/// Optional decision-judge provider id (`PERMAGENT_DECISION_JUDGE_PROVIDER`).
+///
+/// This key space is the decision module's **own namespace**. It is
+/// deliberately not a `WorkflowRole`, and the ids configured here are never
+/// registered through `providers::create`.
+pub fn decision_judge_provider() -> Option<String> {
+    resolve_decision_judge_provider(
+        Config::global()
+            .get_param::<String>("PERMAGENT_DECISION_JUDGE_PROVIDER")
+            .ok(),
+    )
+}
+
+/// Optional decision-judge model id (`PERMAGENT_DECISION_JUDGE_MODEL`).
+///
+/// This key space is the decision module's **own namespace**. It is
+/// deliberately not a `WorkflowRole`, and the ids configured here are never
+/// registered through `providers::create`.
+pub fn decision_judge_model() -> Option<String> {
+    resolve_decision_judge_model(
+        Config::global()
+            .get_param::<String>("PERMAGENT_DECISION_JUDGE_MODEL")
+            .ok(),
+    )
+}
+
+/// Optional decision-judge endpoint (`PERMAGENT_DECISION_JUDGE_ENDPOINT`).
+///
+/// This key space is the decision module's **own namespace**. It is
+/// deliberately not a `WorkflowRole`, and the ids configured here are never
+/// registered through `providers::create`.
+pub fn decision_judge_endpoint() -> Option<String> {
+    resolve_decision_judge_endpoint(
+        Config::global()
+            .get_param::<String>("PERMAGENT_DECISION_JUDGE_ENDPOINT")
+            .ok(),
+    )
+}
+
+/// Optional billing declaration (`PERMAGENT_DECISION_JUDGE_BILLING`).
+/// Only `systemone` honors `local_free`; otherwise paid accounting applies.
+/// Declaring your server free grants no permission to send private data:
+/// locality is checked separately and is unchanged by this setting.
+pub fn decision_judge_billing() -> Option<String> {
+    resolve_decision_judge_provider(
+        Config::global()
+            .get_param::<String>("PERMAGENT_DECISION_JUDGE_BILLING")
+            .ok(),
+    )
+}
+
+/// Optional per-provider billing overrides (`provider_billing_overrides`).
+///
+/// Each entry is keyed by declarative provider id and applies only when
+/// `endpoint` exactly matches the resolved effective endpoint.
+pub fn provider_billing_overrides() -> HashMap<String, ProviderBillingOverride> {
+    Config::global()
+        .get_param::<HashMap<String, ProviderBillingOverride>>("provider_billing_overrides")
+        .unwrap_or_default()
 }
 
 /// Is the Apple on-device Foundation Models backend allowed to serve work
@@ -156,6 +246,20 @@ fn resolve_ollama_host(raw: Option<String>) -> String {
         .unwrap_or_else(|| "http://localhost:11434".to_string())
 }
 
+fn resolve_decision_judge_provider(raw: Option<String>) -> Option<String> {
+    raw.map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+}
+
+fn resolve_decision_judge_model(raw: Option<String>) -> Option<String> {
+    raw.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+fn resolve_decision_judge_endpoint(raw: Option<String>) -> Option<String> {
+    raw.map(|s| s.trim().trim_end_matches('/').to_string())
+        .filter(|s| !s.is_empty())
+}
+
 #[cfg(test)]
 mod ollama_host_tests {
     use super::resolve_ollama_host;
@@ -178,6 +282,67 @@ mod ollama_host_tests {
         assert_eq!(
             resolve_ollama_host(Some("  http://box:11434 ".to_string())),
             "http://box:11434"
+        );
+    }
+}
+
+#[cfg(test)]
+mod decision_judge_config_tests {
+    use super::{
+        resolve_decision_judge_endpoint, resolve_decision_judge_model,
+        resolve_decision_judge_provider,
+    };
+
+    #[test]
+    #[serial_test::serial]
+    fn billing_reads_its_own_key_and_normalizes() {
+        let key = "PERMAGENT_DECISION_JUDGE_BILLING";
+        let previous = std::env::var_os(key);
+        std::env::set_var(key, "  LOCAL_FREE  ");
+        let free = super::decision_judge_billing();
+        std::env::set_var(key, "   ");
+        let blank = super::decision_judge_billing();
+        match previous {
+            Some(value) => std::env::set_var(key, value),
+            None => std::env::remove_var(key),
+        }
+        assert_eq!(free, Some("local_free".to_string()));
+        assert_eq!(blank, None);
+    }
+
+    #[test]
+    fn provider_is_lowercased_and_blank_is_unset() {
+        assert_eq!(resolve_decision_judge_provider(None), None);
+        assert_eq!(
+            resolve_decision_judge_provider(Some("   ".to_string())),
+            None
+        );
+        assert_eq!(
+            resolve_decision_judge_provider(Some("  JeV  ".to_string())),
+            Some("jev".to_string())
+        );
+    }
+
+    #[test]
+    fn model_is_trimmed_and_blank_is_unset() {
+        assert_eq!(resolve_decision_judge_model(None), None);
+        assert_eq!(resolve_decision_judge_model(Some("   ".to_string())), None);
+        assert_eq!(
+            resolve_decision_judge_model(Some("  jev-latest  ".to_string())),
+            Some("jev-latest".to_string())
+        );
+    }
+
+    #[test]
+    fn endpoint_trims_trailing_slashes_and_blank_is_unset() {
+        assert_eq!(resolve_decision_judge_endpoint(None), None);
+        assert_eq!(
+            resolve_decision_judge_endpoint(Some("   ".to_string())),
+            None
+        );
+        assert_eq!(
+            resolve_decision_judge_endpoint(Some("http://127.0.0.1:8000/".to_string())),
+            Some("http://127.0.0.1:8000".to_string())
         );
     }
 }

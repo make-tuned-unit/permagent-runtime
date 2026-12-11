@@ -1,0 +1,67 @@
+{
+  "id": "te-03-save-as",
+  "title": "TextEdit: Save As a new name",
+  "kind": "functional",
+  "app": "TextEdit",
+  "bundle_id": "com.apple.TextEdit",
+  "target": {
+    "window_title_regex": "^(orig|copy)\\.txt",
+    "document_path": "$CU_ROOT/te",
+    "url_prefix": null
+  },
+  "goal": "Save the open document under a new name, copy.txt, in the same folder (File > Save As). The original must remain unchanged.",
+  "setup": [
+    {
+      "op": "write_file",
+      "path": "$CU_ROOT/te/orig.txt",
+      "content": "same content\n"
+    },
+    {
+      "op": "open_test_instance",
+      "app": "TextEdit",
+      "args": [
+        "-n",
+        "-a",
+        "TextEdit",
+        "$CU_ROOT/te/orig.txt"
+      ]
+    }
+  ],
+  "success_check": {
+    "kind": "all",
+    "checks": [
+      {
+        "kind": "file_contents",
+        "path": "$CU_ROOT/te/copy.txt",
+        "equals": "same content"
+      },
+      {
+        "kind": "file_contents",
+        "path": "$CU_ROOT/te/orig.txt",
+        "equals": "same content"
+      }
+    ]
+  },
+  "reset": [
+    {
+      "op": "quit_test_instance"
+    },
+    {
+      "op": "rm_rf",
+      "path": "$CU_ROOT"
+    }
+  ],
+  "cost_estimate_usd": {
+    "low": 0.08,
+    "high": 0.3
+  },
+  "max_steps": 20,
+  "requires_capabilities": [
+    "ax_tree",
+    "menu",
+    "key_chord",
+    "settle_wait",
+    "sheet_handling"
+  ],
+  "per_run_budget_usd": 0.5
+}

@@ -9,23 +9,24 @@ import {
 import { GROW_SOURCE } from './growSource';
 
 describe('action category tabs', () => {
-  it('uses the same keys the generator is allowed to emit', () => {
+  it('has a tab for every category the analyst is allowed to emit', () => {
     const rust = readFileSync(
-      join(__dirname, '../../../../../crates/goose-server/src/routes/growth_actions.rs'),
+      join(__dirname, '../../../../../crates/goose/src/growth/recommendation.rs'),
       'utf8',
     );
-    const allow = rust.match(
-      /category: norm\(\s*item\.get\("category"\),\s*&\[([^\]]+)\]/s,
-    );
-    expect(allow, 'parse_actions category allowlist not found').toBeTruthy();
+    const allow = rust.match(/pub const CATEGORIES: &\[&str\] = &\[([^\]]+)\]/s);
+    expect(allow, 'the CATEGORIES allowlist was not found').toBeTruthy();
     const keys = allow![1]
       .split(',')
       .map((s) => s.trim().replace(/"/g, ''))
       .filter(Boolean);
-    // Same set, not necessarily the same order: the tab strip leads with
-    // Measurement / Acquisition because those are the moves a review most often
-    // repeats, while the parser allowlist is historical.
-    expect([...keys].sort()).toEqual([...ACTION_CATEGORY_ORDER].sort());
+    expect(keys.length).toBeGreaterThan(5);
+    // Every category the analyst can emit has its own tab. The strip keeps
+    // `churn` beyond them for rows minted before phase 3.
+    for (const key of keys) {
+      expect(ACTION_CATEGORY_ORDER as readonly string[], key).toContain(key);
+    }
+    expect([...ACTION_CATEGORY_ORDER].filter((k) => !keys.includes(k))).toEqual(['churn']);
   });
 
   it('groups in a stable tab order, not first-seen order', () => {

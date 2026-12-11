@@ -63,6 +63,9 @@ pub struct SkillProposal {
     pub occurrence_count: i64,
     pub latest_description: String,
     pub source_task_ids: Vec<String>,
+    /// Sessions represented by the source tasks. Chat surfaces can keep a
+    /// global library proposal out of unrelated/new sessions.
+    pub source_session_ids: Vec<String>,
 }
 
 /// Full detail for a single skill.
@@ -144,6 +147,19 @@ pub async fn create_skill(
         );
     }
 
+    crate::brain_feed::feed(
+        pool,
+        crate::brain_feed::FeedSource::Skill,
+        crate::brain_feed::feed_key("skill", &skill_id, "created"),
+        None,
+        format!(
+            "Skill '{}' learned: {}",
+            params.name,
+            params.description.as_deref().unwrap_or("(no description)")
+        ),
+    )
+    .await;
+
     Ok(CreatedSkill {
         id: skill_id,
         name: params.name,
@@ -221,6 +237,52 @@ pub async fn get_skill(pool: &Pool<Sqlite>, skill_id: &str) -> Result<Option<Ski
     }))
 }
 
+/// Get full detail for a skill by its exact `name` — the lookup `skill_run`
+/// uses, since a tool caller names a skill, not its opaque row id. Active
+/// (`status != 'archived'`) skills only, and the most recently updated wins on
+/// a name collision — a deliberately narrow tie-break rather than an error, so
+/// a re-saved skill under the same name shadows its predecessor instead of
+/// making the tool unusable.
+pub async fn get_skill_by_name(
+    pool: &Pool<Sqlite>,
+    name: &str,
+) -> Result<Option<SkillDetail>, String> {
+    let row = sqlx::query(
+        "SELECT id, name, description,
+                json_extract(trigger_value, '$.tool_used') as tool_used,
+                definition_json, trigger_type,
+                trigger_value, status, version, source_task_id, created_at, updated_at
+         FROM skills
+         WHERE name = ? AND user_id = 'default' AND status != 'archived'
+         ORDER BY updated_at DESC
+         LIMIT 1",
+    )
+    .bind(name)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    Ok(row.map(|r| {
+        let def_str: String = r.get("definition_json");
+        let definition_json: serde_json::Value =
+            serde_json::from_str(&def_str).unwrap_or(serde_json::Value::Null);
+        SkillDetail {
+            id: r.get("id"),
+            name: r.get("name"),
+            description: r.get("description"),
+            tool_used: r.get("tool_used"),
+            definition_json,
+            trigger_type: r.get("trigger_type"),
+            trigger_value: r.get("trigger_value"),
+            status: r.get("status"),
+            version: r.get("version"),
+            source_task_id: r.get("source_task_id"),
+            created_at: r.get("created_at"),
+            updated_at: r.get("updated_at"),
+        }
+    }))
+}
+
 /// Delete a skill (and cascade to skill_triggers).
 pub async fn delete_skill(pool: &Pool<Sqlite>, skill_id: &str) -> Result<bool, String> {
     let result = sqlx::query("DELETE FROM skills WHERE id = ? AND user_id = 'default'")
@@ -255,9 +317,12 @@ pub async fn list_proposals(
     pool: &Pool<Sqlite>,
     threshold: i64,
 ) -> Result<Vec<SkillProposal>, String> {
-    let rows = sqlx::query(
-        "SELECT rc.tool_used, rc.argument_shape_hash, rc.occurrence_count, rc.latest_description
-         FROM repetition_candidates rc
+    // Same turn-counting definition as the agent's prompt proposal, so the
+    // banner and the agent agree (see `turn_counted_candidates_cte`).
+    let rows = sqlx::query(concat!(
+        crate::tasks::turn_counted_candidates_cte!(),
+        " SELECT rc.tool_used, rc.argument_shape_hash, rc.occurrence_count, rc.latest_description
+         FROM rc
          WHERE rc.user_id = 'default'
            AND rc.occurrence_count >= ?
            AND rc.occurrence_count <= 10
@@ -273,8 +338,14 @@ pub async fn list_proposals(
                  AND sd.argument_shape_hash = rc.argument_shape_hash
                  AND sd.tool_used != '__agent_surfaced'
                  AND sd.dismissed_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-30 days')
-           )",
-    )
+           )"
+    ))
+    .bind("-7 days")
+    .bind(Option::<String>::None)
+    .bind(Option::<String>::None)
+    .bind("-7 days")
+    .bind(Option::<String>::None)
+    .bind(Option::<String>::None)
     .bind(threshold)
     .fetch_all(pool)
     .await
@@ -302,12 +373,29 @@ pub async fn list_proposals(
         .await
         .unwrap_or_default();
 
+        let session_ids: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT session_id FROM tasks
+             WHERE user_id = 'default'
+               AND tool_used = ?
+               AND argument_shape_hash = ?
+               AND status = 'completed'
+               AND completed_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-7 days')
+               AND session_id IS NOT NULL
+             ORDER BY session_id",
+        )
+        .bind(&tool_used)
+        .bind(&shape_hash)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
+
         proposals.push(SkillProposal {
             tool_used,
             argument_shape_hash: shape_hash,
             occurrence_count: count,
             latest_description: description,
             source_task_ids: task_ids,
+            source_session_ids: session_ids,
         });
     }
 
@@ -1049,6 +1137,57 @@ mod tests {
             .fetch_one(pool)
             .await
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn list_proposals_keeps_global_candidate_and_only_recent_completed_sessions() {
+        let pool = test_pool().await;
+        async fn insert_task(
+            pool: &Pool<Sqlite>,
+            id: &str,
+            session: Option<&str>,
+            status: &str,
+            age: &str,
+        ) {
+            // tasks.session_id references sessions(id) and SQLite enforces it,
+            // so the session has to exist before a task can name it.
+            if let Some(session) = session {
+                sqlx::query("INSERT OR IGNORE INTO sessions (id, working_dir) VALUES (?, '/tmp')")
+                    .bind(session)
+                    .execute(pool)
+                    .await
+                    .unwrap();
+            }
+            sqlx::query(
+                "INSERT INTO tasks (id, user_id, session_id, description, tool_used, argument_shape_hash, status, completed_at)
+                 VALUES (?, 'default', ?, 'Resolve project issue', 'developer__shell', 'shape-global', ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?))",
+            )
+            .bind(id)
+            .bind(session)
+            .bind(status)
+            .bind(age)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+
+        insert_task(&pool, "recent-a", Some("session-a"), "completed", "-1 days").await;
+        insert_task(&pool, "recent-b", Some("session-b"), "completed", "-2 days").await;
+        insert_task(&pool, "failed", Some("session-failed"), "failed", "-1 days").await;
+        insert_task(&pool, "old", Some("session-old"), "completed", "-9 days").await;
+        insert_task(&pool, "null-session", None, "completed", "-1 days").await;
+
+        let proposals = list_proposals(&pool, 2).await.unwrap();
+        assert_eq!(proposals.len(), 1, "global proposal remains available");
+        assert_eq!(proposals[0].argument_shape_hash, "shape-global");
+        assert_eq!(
+            proposals[0].occurrence_count, 3,
+            "recent sessions plus null-session task count globally"
+        );
+        assert_eq!(
+            proposals[0].source_session_ids,
+            vec!["session-a", "session-b"]
+        );
     }
 
     async fn now_iso(pool: &Pool<Sqlite>) -> String {

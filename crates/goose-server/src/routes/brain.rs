@@ -8,6 +8,7 @@ use chrono::{DateTime, Utc};
 use permagent::session::session_manager::SessionType;
 use serde::{Deserialize, Serialize};
 use spectral::core::entity_id::EntityId;
+use sqlx::Row;
 use std::sync::Arc;
 
 #[derive(Debug, Deserialize)]
@@ -24,6 +25,131 @@ pub struct BrainSearchQuery {
     pub offset: usize,
     #[serde(default)]
     pub limit: Option<usize>,
+    /// Lane R61a: the working directory of the Harness session asking. When
+    /// any `scope_*` parameter is present the search is SCOPED — see
+    /// [`SearchScope`]. Resolved here, against the daemon's own project
+    /// registry, to the project whose `root_path` contains it.
+    #[serde(default)]
+    pub scope_cwd: Option<String>,
+    /// The main checkout of the repo `scope_cwd` is in, when it is a linked git
+    /// worktree (a worktree's own directory is under no project root).
+    #[serde(default)]
+    pub scope_repo_root: Option<String>,
+    /// Comma-separated wing slugs of other projects the USER approved for
+    /// this session. Never chosen by a model: the CLI only sends slugs its
+    /// terminal approval prompt granted.
+    #[serde(default)]
+    pub scope_projects: Option<String>,
+    /// The user approved "all memories" for this session.
+    #[serde(default)]
+    pub scope_all: Option<bool>,
+}
+
+/// Which memories a search may return (Lane R61a).
+///
+/// The user's ruling (2026-09-16): the harness only ever sees memories about
+/// the project repo it is actively in, unless the user approves more at the
+/// terminal. The CLI enforces who may widen; this is where the rows are
+/// actually cut, so a scoped caller cannot receive an out-of-scope row even if
+/// its own filtering were wrong.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SearchScope {
+    /// No `scope_*` parameter: the Brain view's whole-brain search, unchanged.
+    Unscoped,
+    /// An explicit "all memories" grant. The same rows as `Unscoped`, but the
+    /// caller had to say so.
+    All,
+    /// Only Spectral memories whose wing is in this set. Chat transcript rows
+    /// carry no project attribution and are excluded. An EMPTY set returns
+    /// nothing: a directory no project claims gets no memories, never all of
+    /// them (fail closed).
+    Wings(std::collections::BTreeSet<String>),
+}
+
+impl SearchScope {
+    /// Build the scope from the request and the wing its working directory
+    /// resolved to (`None` when no project owns it or nothing was sent).
+    pub fn from_query(params: &BrainSearchQuery, cwd_wing: Option<String>) -> Self {
+        let scoped = params.scope_cwd.is_some()
+            || params.scope_repo_root.is_some()
+            || params.scope_projects.is_some()
+            || params.scope_all.is_some();
+        if !scoped {
+            return Self::Unscoped;
+        }
+        if params.scope_all == Some(true) {
+            return Self::All;
+        }
+        let mut wings: std::collections::BTreeSet<String> = cwd_wing.into_iter().collect();
+        wings.extend(
+            params
+                .scope_projects
+                .as_deref()
+                .unwrap_or_default()
+                .split(',')
+                .map(str::trim)
+                .filter(|slug| !slug.is_empty())
+                .map(str::to_string),
+        );
+        Self::Wings(wings)
+    }
+
+    /// Whether chat-transcript (FTS) rows may be returned at all.
+    fn allows_chat(&self) -> bool {
+        !matches!(self, Self::Wings(_))
+    }
+
+    /// Whether a memory with this wing is inside the scope. Unattributed
+    /// memories (`None`) are inside only an unscoped or all-memories search.
+    pub fn admits(&self, wing: Option<&str>) -> bool {
+        match self {
+            Self::Unscoped | Self::All => true,
+            Self::Wings(wings) => wing.is_some_and(|wing| wings.contains(wing)),
+        }
+    }
+}
+
+/// Resolve the request's scope, reading the project registry only when a
+/// working directory was sent.
+async fn resolve_search_scope(state: &AppState, params: &BrainSearchQuery) -> SearchScope {
+    let paths: Vec<&str> = [
+        params.scope_cwd.as_deref(),
+        params.scope_repo_root.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let cwd_wing = if paths.is_empty() {
+        None
+    } else {
+        match state.session_manager().pool_clone().await {
+            Ok(pool) => {
+                permagent::session_wing::resolve_project_wing_for_paths(&pool, &paths).await
+            }
+            Err(error) => {
+                tracing::warn!(
+                    target: "permagentd::brain",
+                    %error,
+                    "scoped brain search could not open the project registry; no project memories"
+                );
+                None
+            }
+        }
+    };
+    let scope = SearchScope::from_query(params, cwd_wing);
+    tracing::debug!(target: "permagentd::brain", ?scope, "brain search scope");
+    scope
+}
+
+/// Cut recall hits down to the scope, BEFORE layering, so out-of-scope rows
+/// never spend the search budget either.
+fn retain_in_scope(
+    hits: Vec<spectral::ingest::MemoryHit>,
+    scope: &SearchScope,
+) -> Vec<spectral::ingest::MemoryHit> {
+    hits.into_iter()
+        .filter(|hit| scope.admits(hit.wing.as_deref()))
+        .collect()
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -110,13 +236,21 @@ async fn query_spectral(
     query: &str,
     since: Option<DateTime<Utc>>,
     until: Option<DateTime<Utc>>,
+    scope: &SearchScope,
 ) -> anyhow::Result<Vec<BrainSearchResult>> {
+    if matches!(scope, SearchScope::Wings(wings) if wings.is_empty()) {
+        return Ok(Vec::new());
+    }
     let brain = match state.brain.as_ref() {
         Some(b) => b,
         None => return Ok(Vec::new()),
     };
 
-    let recall_result = brain.recall(query, spectral::Visibility::Private).await?;
+    let mut recall_result = brain.recall(query, spectral::Visibility::Private).await?;
+    // Spectral's wing match is a ranking boost, not a filter, so the cut is
+    // applied to what recall returned. Known cost: a scoped search can come
+    // back shorter than an unscoped one when other projects outrank this one.
+    recall_result.memory_hits = retain_in_scope(recall_result.memory_hits, scope);
     let ts = Utc::now();
     if let Some(ref s) = since {
         if ts < *s {
@@ -196,29 +330,29 @@ async fn brain_search(
 ) -> Result<Json<BrainSearchResponse>, crate::routes::errors::ErrorResponse> {
     let limit = params.limit.unwrap_or(50).min(200);
     let source_filter = params.source.as_deref().unwrap_or("both");
+    let scope = resolve_search_scope(&state, &params).await;
+    // A scoped search never returns chat transcript rows: they carry no
+    // project attribution, so none of them is provably this repo's.
+    let want_fts = source_filter != "memory" && scope.allows_chat();
+    let want_spectral = source_filter != "chat";
 
-    let (fts_results, spectral_results) = match source_filter {
-        "memory" => (
-            Vec::new(),
-            query_spectral(&state, &params.q, params.since, params.until)
-                .await
-                .map_err(|e| crate::routes::errors::ErrorResponse::internal(e.to_string()))?,
-        ),
-        "chat" => (
-            query_fts(&state, &params.q, params.since, params.until)
-                .await
-                .map_err(|e| crate::routes::errors::ErrorResponse::internal(e.to_string()))?,
-            Vec::new(),
-        ),
-        _ => {
-            let (fts, spectral) = tokio::try_join!(
-                query_fts(&state, &params.q, params.since, params.until),
-                query_spectral(&state, &params.q, params.since, params.until),
-            )
-            .map_err(|e| crate::routes::errors::ErrorResponse::internal(e.to_string()))?;
-            (fts, spectral)
-        }
-    };
+    let (fts_results, spectral_results) = tokio::try_join!(
+        async {
+            if want_fts {
+                query_fts(&state, &params.q, params.since, params.until).await
+            } else {
+                Ok(Vec::new())
+            }
+        },
+        async {
+            if want_spectral {
+                query_spectral(&state, &params.q, params.since, params.until, &scope).await
+            } else {
+                Ok(Vec::new())
+            }
+        },
+    )
+    .map_err(|e| crate::routes::errors::ErrorResponse::internal(e.to_string()))?;
 
     let fts_count = fts_results.len();
     let spectral_count = spectral_results.len();
@@ -294,6 +428,18 @@ struct GraphMemory {
     layer: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     why: Option<String>,
+    /// Where this memory came from — the `RememberOpts.source` tag
+    /// (`"chat"`, `"permagent.card"`, `"permagent.goal"`, …; see
+    /// `permagent::brain_feed::FeedSource::as_str`). `None` for a memory
+    /// written before the source column existed — the UI shows "source
+    /// unknown" rather than guessing (R5 "a memory shows its source").
+    #[serde(default)]
+    source: Option<String>,
+    /// When this memory was last reinforced (Spectral's Memify feedback
+    /// loop — the closest durable signal to "last referenced" Spectral
+    /// carries; `None` means never reinforced since creation, not unknown).
+    #[serde(default)]
+    last_reinforced_at: Option<String>,
 }
 
 /// An entity→entity edge (graph triple) between two emitted entities —
@@ -341,6 +487,26 @@ fn collect_entity_edges(
         }
     }
     edges
+}
+
+/// Graph-view rows for directory people that have a graph node.
+fn runtime_people_entities(
+    people: &[permagent::people::Person],
+) -> Vec<(String, String, String, Option<String>, EntityId)> {
+    people
+        .iter()
+        .filter_map(|p| {
+            let hex = p.graph_entity_id.as_deref()?;
+            let eid = hex.parse::<EntityId>().ok()?;
+            Some((
+                format!("e:{}", hex::encode(eid.as_bytes())),
+                "person".to_string(),
+                p.display_name.clone(),
+                None,
+                eid,
+            ))
+        })
+        .collect()
 }
 
 async fn brain_graph(
@@ -440,6 +606,33 @@ async fn brain_graph(
                 }
             }
 
+            // Union in runtime-created people (POST /api/people, the bridge,
+            // the agent's own people tools). They are graph nodes but neither
+            // triple-reachable from the self node nor part of the curated
+            // ontology, so a Brain with real contacts still rendered 0
+            // entities until some other job linked them.
+            if picked.len() < 80 {
+                if let Ok(pool) = state.session_manager().pool_clone().await {
+                    if let Ok(people) = permagent::people::list_people(
+                        &pool,
+                        &permagent::people::PeopleFilter::default(),
+                    )
+                    .await
+                    {
+                        for (id_hex, entity_type, name, description, eid) in
+                            runtime_people_entities(&people)
+                        {
+                            if picked.len() >= 80 {
+                                break;
+                            }
+                            if seen.insert(id_hex.clone()) {
+                                picked.push((id_hex, entity_type, name, description, eid));
+                            }
+                        }
+                    }
+                }
+            }
+
             // Entity→entity edges (#495 slice 3): the neighborhood's triples
             // were previously dropped here; keep the ones connecting two
             // displayed entities.
@@ -498,6 +691,7 @@ async fn brain_graph(
             };
             let mut stmt = match conn.prepare(
                 "SELECT m.id, m.key, m.content, m.description, m.signal_score, m.created_at, \
+                        m.source, m.last_reinforced_at, \
                         COUNT(a.id) as entity_count \
                  FROM memories m \
                  LEFT JOIN memory_annotations a ON a.memory_id = m.id \
@@ -518,13 +712,24 @@ async fn brain_graph(
                         row.get::<_, Option<String>>(3)?,
                         row.get::<_, f64>(4).unwrap_or(0.0),
                         row.get::<_, Option<String>>(5)?,
+                        row.get::<_, Option<String>>(6)?,
+                        row.get::<_, Option<String>>(7)?,
                     ))
                 })
                 .ok();
             let mut result = Vec::new();
             if let Some(rows) = rows {
                 for row in rows.flatten() {
-                    let (id, key, content, description, signal_score, created_at_str) = row;
+                    let (
+                        id,
+                        key,
+                        content,
+                        description,
+                        signal_score,
+                        created_at_str,
+                        source,
+                        last_reinforced_at,
+                    ) = row;
                     let age = created_at_str
                         .as_deref()
                         .and_then(|s| {
@@ -550,6 +755,8 @@ async fn brain_graph(
                         timestamp,
                         layer: None,
                         why: None,
+                        source,
+                        last_reinforced_at,
                     });
                 }
             }
@@ -589,6 +796,8 @@ async fn brain_graph(
                         timestamp,
                         layer: None,
                         why: None,
+                        source: hit.source,
+                        last_reinforced_at: hit.last_reinforced_at,
                     });
                 }
                 memories
@@ -745,6 +954,11 @@ struct MemoriesQuery {
     /// Time slider lower bound: only return memories with created_at >= this value (browse mode).
     #[serde(default)]
     after: Option<String>,
+    /// Filter to one `RememberOpts.source` tag (List's "sources" filter row,
+    /// R5). The sentinel `"unknown"` selects memories with no source recorded
+    /// (written before the column existed) — never a literal `FeedSource` tag.
+    #[serde(default)]
+    source: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -773,6 +987,7 @@ async fn brain_memories(
                 &conn,
                 &q,
                 params.offset.unwrap_or(0),
+                params.source.as_deref(),
                 limit,
                 now,
                 max_age_secs,
@@ -783,9 +998,9 @@ async fn brain_memories(
                 params.before.as_deref(),
                 params.before_id.as_deref(),
                 params.after.as_deref(),
+                params.source.as_deref(),
                 limit,
-                now,
-                max_age_secs,
+                (now, max_age_secs),
             )
         }
     })
@@ -819,10 +1034,11 @@ fn query_browse_memories(
     before: Option<&str>,
     before_id: Option<&str>,
     after: Option<&str>,
+    source: Option<&str>,
     limit: usize,
-    now: DateTime<Utc>,
-    max_age_secs: f64,
+    age_context: (DateTime<Utc>, f64),
 ) -> Result<MemoriesResponse, String> {
+    let (now, max_age_secs) = age_context;
     // #92 — order the timeline by original event time when we have it, so
     // imported memories (Slack/browser history) sit at their event date rather
     // than the batch-import date. `event_at` is backfilled at boot; on an older
@@ -843,6 +1059,18 @@ fn query_browse_memories(
         where_clauses.push(format!("{time_col} >= ?{param_idx}"));
         params_vec.push(a.to_string());
         param_idx += 1;
+    }
+
+    // Source filter (List's "sources" chip row, R5). "unknown" is a sentinel
+    // for "no source recorded" (pre-dates the column), never a real tag.
+    if let Some(s) = source {
+        if s == "unknown" {
+            where_clauses.push("source IS NULL".to_string());
+        } else {
+            where_clauses.push(format!("source = ?{param_idx}"));
+            params_vec.push(s.to_string());
+            param_idx += 1;
+        }
     }
 
     // Cursor upper bound
@@ -868,18 +1096,35 @@ fn query_browse_memories(
         format!("WHERE {}", where_clauses.join(" AND "))
     };
 
-    // Total count: only apply the 'after' filter (not cursor params which are for pagination)
-    let total: usize = if let Some(a) = after {
-        conn.query_row(
-            &format!("SELECT COUNT(*) FROM memories WHERE {time_col} >= ?1"),
-            [a],
+    // Total count: applies the 'after' and 'source' filters (not cursor params,
+    // which are for pagination only) — built independently of `param_idx`
+    // above so the cursor's placeholder numbering above is unaffected.
+    let mut count_where: Vec<String> = Vec::new();
+    let mut count_params: Vec<String> = Vec::new();
+    if let Some(a) = after {
+        count_where.push(format!("{time_col} >= ?{}", count_params.len() + 1));
+        count_params.push(a.to_string());
+    }
+    if let Some(s) = source {
+        if s == "unknown" {
+            count_where.push("source IS NULL".to_string());
+        } else {
+            count_where.push(format!("source = ?{}", count_params.len() + 1));
+            count_params.push(s.to_string());
+        }
+    }
+    let count_where_sql = if count_where.is_empty() {
+        String::new()
+    } else {
+        format!("WHERE {}", count_where.join(" AND "))
+    };
+    let total: usize = conn
+        .query_row(
+            &format!("SELECT COUNT(*) FROM memories {count_where_sql}"),
+            rusqlite::params_from_iter(count_params.iter()),
             |r| r.get(0),
         )
-        .map_err(|e| e.to_string())?
-    } else {
-        conn.query_row("SELECT COUNT(*) FROM memories", [], |r| r.get(0))
-            .map_err(|e| e.to_string())?
-    };
+        .map_err(|e| e.to_string())?;
 
     let limit_param = format!("?{}", param_idx);
     params_vec.push((limit + 1).to_string());
@@ -888,7 +1133,8 @@ fn query_browse_memories(
     // reads it unchanged and the cursor the frontend echoes back (before/before_id)
     // stays consistent with the sort key.
     let sql = format!(
-        "SELECT id, key, content, description, signal_score, {time_col} AS created_at \
+        "SELECT id, key, content, description, signal_score, {time_col} AS created_at, \
+                source, last_reinforced_at \
          FROM memories {} ORDER BY {time_col} DESC, id DESC LIMIT {}",
         where_sql, limit_param
     );
@@ -916,6 +1162,7 @@ fn query_fts_memories(
     conn: &rusqlite::Connection,
     query: &str,
     offset: usize,
+    source: Option<&str>,
     limit: usize,
     now: DateTime<Utc>,
     max_age_secs: f64,
@@ -944,35 +1191,82 @@ fn query_fts_memories(
 
     let fts_query = words.join(" OR ");
 
-    // Count total matches only on first page to avoid double-query per keystroke
+    // Count total matches only on first page to avoid double-query per keystroke.
+    // The no-filter path stays a single-table scan (no join) — unchanged from
+    // before the source filter existed.
     let total: usize = if offset == 0 {
-        conn.query_row(
-            "SELECT COUNT(*) FROM memories_fts WHERE memories_fts MATCH ?1",
-            [&fts_query],
-            |r| r.get(0),
-        )
-        .unwrap_or(0)
+        let base = "SELECT COUNT(*) FROM memories_fts fts JOIN memories m ON m.rowid = fts.rowid \
+             WHERE memories_fts MATCH ?1";
+        match source {
+            Some("unknown") => conn
+                .query_row(&format!("{base} AND m.source IS NULL"), [&fts_query], |r| {
+                    r.get(0)
+                })
+                .unwrap_or(0),
+            Some(s) => conn
+                .query_row(
+                    &format!("{base} AND m.source = ?2"),
+                    rusqlite::params![fts_query, s],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0),
+            None => conn
+                .query_row(
+                    "SELECT COUNT(*) FROM memories_fts WHERE memories_fts MATCH ?1",
+                    [&fts_query],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0),
+        }
     } else {
         0 // subsequent pages don't recompute total
     };
 
-    let sql = "SELECT m.id, m.key, m.content, m.description, m.signal_score, m.created_at \
+    // "unknown" filters IS NULL inline (no bindable param); a real tag binds
+    // as ?4, after the three positional params every query already sends.
+    let source_clause = match source {
+        Some("unknown") => " AND m.source IS NULL",
+        Some(_) => " AND m.source = ?4",
+        None => "",
+    };
+    let sql = format!(
+        "SELECT m.id, m.key, m.content, m.description, m.signal_score, m.created_at, \
+                m.source, m.last_reinforced_at \
          FROM memories_fts fts \
          JOIN memories m ON m.rowid = fts.rowid \
-         WHERE memories_fts MATCH ?1 \
+         WHERE memories_fts MATCH ?1{source_clause} \
          ORDER BY bm25(memories_fts, 1.0, 1.0, 0.5) \
          LIMIT ?2 OFFSET ?3"
-        .to_string();
+    );
 
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
-    let rows = stmt
-        .query_map(
+    let real_source = source.filter(|s| *s != "unknown");
+    let rows = if let Some(s) = real_source {
+        let params: Vec<Box<dyn rusqlite::types::ToSql>> = vec![
+            Box::new(fts_query.clone()),
+            Box::new((limit + 1) as i64),
+            Box::new(offset as i64),
+            Box::new(s.to_string()),
+        ];
+        let param_refs: Vec<&dyn rusqlite::types::ToSql> =
+            params.iter().map(|p| p.as_ref()).collect();
+        stmt.query_map(param_refs.as_slice(), |row| {
+            row_to_graph_memory(row, now, max_age_secs)
+        })
+        .map_err(|e| e.to_string())?
+        .filter_map(|r| r.ok())
+        .collect::<Vec<_>>()
+    } else {
+        stmt.query_map(
             rusqlite::params![fts_query, (limit + 1) as i64, offset as i64],
             |row| row_to_graph_memory(row, now, max_age_secs),
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())?
+        .filter_map(|r| r.ok())
+        .collect::<Vec<_>>()
+    };
 
-    let mut memories: Vec<GraphMemory> = rows.filter_map(|r| r.ok()).collect();
+    let mut memories: Vec<GraphMemory> = rows;
     let has_more = memories.len() > limit;
     memories.truncate(limit);
     apply_assemble_layers(&mut memories);
@@ -995,6 +1289,8 @@ fn row_to_graph_memory(
     let description: Option<String> = row.get(3)?;
     let signal_score: f64 = row.get(4)?;
     let created_at: Option<String> = row.get(5)?;
+    let source: Option<String> = row.get(6)?;
+    let last_reinforced_at: Option<String> = row.get(7)?;
 
     let age = created_at
         .as_deref()
@@ -1021,6 +1317,8 @@ fn row_to_graph_memory(
         timestamp,
         layer: None,
         why: None,
+        source,
+        last_reinforced_at,
     })
 }
 
@@ -1114,6 +1412,75 @@ async fn brain_memory_by_key(
         timestamp: mem.created_at.unwrap_or_else(|| now.to_rfc3339()),
         layer: Some("full".to_string()),
         why: Some("requested full text".to_string()),
+        source: mem.source,
+        last_reinforced_at: mem.last_reinforced_at,
+    }))
+}
+
+/// Response for `DELETE /api/brain/memory?key=`.
+#[derive(Debug, Serialize)]
+struct ForgetMemoryResponse {
+    /// `false` means the key named no memory — a no-op, not an error (the row
+    /// was already gone, e.g. a stale UI or a double-click).
+    existed: bool,
+    /// Both post-delete probes (`recall`, `recognize`) came back clear. `false`
+    /// with `existed: true` means the hard-delete ran but residue was found —
+    /// surfaced so a caller doesn't take a silent partial forget as done.
+    verified: bool,
+}
+
+/// DELETE /api/brain/memory?key= — hard-delete a memory across every Spectral
+/// substrate (R5 "explicit forget with undo"; the undo window itself is
+/// client-side — see BrainList.tsx's Forget action, which delays this request
+/// until an 8s toast expires unactioned). Reuses `SafeBrain::forget`, the same
+/// verified-forgetting primitive the Reader uses to retire a stale document.
+///
+/// Auth: this route sits behind the same bearer-token layer as every other
+/// `/api/brain/*` route (see `routes::mod::routes`) — no extra check here.
+async fn forget_memory(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<MemoryByKeyQuery>,
+) -> Result<Json<ForgetMemoryResponse>, crate::routes::errors::ErrorResponse> {
+    let key = params.key.trim();
+    if key.is_empty() {
+        return Err(crate::routes::errors::ErrorResponse::bad_request(
+            "key is required",
+        ));
+    }
+    let brain = state.brain.as_ref().ok_or_else(|| {
+        crate::routes::errors::ErrorResponse::service_unavailable("Brain is not ready")
+    })?;
+    let report = brain
+        .forget(key)
+        .await
+        .map_err(|e| crate::routes::errors::ErrorResponse::internal(e.to_string()))?;
+
+    // Audit trail (R5 "what did the agent — or I — do"): record the forget in
+    // the durable activity journal even though the memory itself is now gone.
+    // Best-effort — a journal write failure must never undo the forget or fail
+    // the request, since the memory is already gone from Spectral by this
+    // point. Not added to `activity_journal::KNOWN_KINDS` (that list also
+    // drives the frontend's kind-filter chips); the row is still durable and
+    // shows on the unfiltered activity timeline and via direct query.
+    if report.store.existed {
+        if let Ok(pool) = state.session_manager().pool_clone().await {
+            let entry = permagent::activity_journal::NewEntry {
+                id: uuid::Uuid::now_v7().to_string(),
+                ts: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                kind: "memory_forgotten".to_string(),
+                actor: permagent::activity_journal::Actor::User,
+                title: "Forgot a memory".to_string(),
+                detail: None,
+                ref_kind: Some("memory".to_string()),
+                ref_id: Some(key.to_string()),
+            };
+            let _ = permagent::activity_journal::insert_entry(&pool, &entry).await;
+        }
+    }
+
+    Ok(Json(ForgetMemoryResponse {
+        existed: report.store.existed,
+        verified: report.recall_clear && report.recognize_clear,
     }))
 }
 
@@ -1189,12 +1556,87 @@ pub struct BackfillChatWingsQuery {
     apply: bool,
 }
 
+/// Chat persistence's own outbox depth (`chat_memory_outbox`) — the memory-feed
+/// panel's "Conversations" row needs this alongside [`permagent::brain_feed`]'s
+/// per-source counts, since chat turns are enqueued through the older,
+/// dedicated outbox (`crates/goose-server/src/brain_ops.rs:559-719`), not
+/// `brain_feed`'s.
+#[derive(Debug, Clone, Copy, Default, Serialize, utoipa::ToSchema)]
+pub struct ChatOutboxStatus {
+    /// Queued (`pending` or `running`), not yet delivered.
+    pub pending: i64,
+    /// Gave up after the outbox's own attempt cap.
+    pub dead: i64,
+}
+
+async fn chat_outbox_status(pool: &sqlx::Pool<sqlx::Sqlite>) -> ChatOutboxStatus {
+    let row = sqlx::query(
+        "SELECT
+            SUM(CASE WHEN status IN ('pending','running') THEN 1 ELSE 0 END) AS pending,
+            SUM(CASE WHEN status = 'dead' THEN 1 ELSE 0 END) AS dead
+         FROM chat_memory_outbox",
+    )
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    match row {
+        Some(r) => ChatOutboxStatus {
+            pending: r
+                .try_get::<Option<i64>, _>("pending")
+                .ok()
+                .flatten()
+                .unwrap_or(0),
+            dead: r
+                .try_get::<Option<i64>, _>("dead")
+                .ok()
+                .flatten()
+                .unwrap_or(0),
+        },
+        None => ChatOutboxStatus::default(),
+    }
+}
+
+/// Response for `GET /api/brain/feed-status` — Settings → Memory's "What Henry
+/// learns from" panel (memory-feed lane, 2026-09-25).
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct FeedStatusResponse {
+    pub sources: Vec<permagent::brain_feed::FeedSourceStatus>,
+    pub chat_outbox: ChatOutboxStatus,
+}
+
+/// GET /api/brain/feed-status — per-source counts, last-fed time and errors
+/// for every [`permagent::brain_feed::FeedSource`], plus the chat outbox's own
+/// depth. Never 404s: every source appears even with zero facts fed, so the
+/// panel can render "not yet" honestly instead of omitting the row.
+async fn brain_feed_status(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<FeedStatusResponse>, crate::routes::errors::ErrorResponse> {
+    let pool =
+        state.session_manager().pool_clone().await.map_err(|e| {
+            crate::routes::errors::ErrorResponse::service_unavailable(e.to_string())
+        })?;
+    let disabled = permagent::brain_feed::disabled_sources();
+    let sources = permagent::brain_feed::feed_status(&pool, &disabled)
+        .await
+        .map_err(|e| crate::routes::errors::ErrorResponse::internal(e.to_string()))?;
+    let chat_outbox = chat_outbox_status(&pool).await;
+    Ok(Json(FeedStatusResponse {
+        sources,
+        chat_outbox,
+    }))
+}
+
 pub fn routes(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/api/brain/search", get(brain_search))
         .route("/api/brain/graph", get(brain_graph))
         .route("/api/brain/memories", get(brain_memories))
-        .route("/api/brain/memory", get(brain_memory_by_key))
+        .route(
+            "/api/brain/memory",
+            get(brain_memory_by_key).delete(forget_memory),
+        )
+        .route("/api/brain/feed-status", get(brain_feed_status))
         .route(
             "/api/brain/backfill-approval-halls",
             post(backfill_approval_halls),
@@ -1208,6 +1650,84 @@ mod tests {
     use super::*;
     use spectral::core::entity_id::entity_id;
     use spectral::graph::graph_store::Triple;
+
+    /// A directory person with a graph node must reach the graph view even
+    /// though no triple or ontology entry mentions them (film staging: three
+    /// contacts, 0 entities).
+    #[tokio::test]
+    async fn runtime_people_become_graph_entities() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        permagent::session::spectral_schema::init_spectral_db(&pool)
+            .await
+            .unwrap();
+        let hex = permagent::identity::canonical::graph_entity_id_hex("person", "Maya Chen");
+        let mut maya = permagent::people::upsert_person(
+            &pool,
+            "person:maya-chen",
+            "Maya Chen",
+            &permagent::people::PersonAttrs::default(),
+        )
+        .await
+        .unwrap();
+        maya.graph_entity_id = Some(hex.clone());
+        let mut orphan = maya.clone();
+        orphan.graph_entity_id = None;
+        let rows = runtime_people_entities(&[maya, orphan]);
+        assert_eq!(rows.len(), 1, "a person without a graph node is skipped");
+        assert_eq!(rows[0].0, format!("e:{hex}"));
+        assert_eq!(rows[0].1, "person");
+        assert_eq!(rows[0].2, "Maya Chen");
+    }
+
+    /// GET /api/brain/feed-status's two ingredients: every `brain_feed`
+    /// source (even unfed ones, count 0) plus the chat outbox's own pending/
+    /// dead depth read straight from `chat_memory_outbox` — a table
+    /// `brain_feed` does not own, so the panel's "Conversations" row would be
+    /// permanently wrong without this second query.
+    #[tokio::test]
+    async fn feed_status_response_covers_every_source_and_the_chat_outbox() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        permagent::brain_feed::apply_schema(&pool).await.unwrap();
+        sqlx::query(
+            "CREATE TABLE chat_memory_outbox (
+                id INTEGER PRIMARY KEY,
+                status TEXT NOT NULL
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO chat_memory_outbox (status) VALUES ('pending'), ('running'), ('dead'), ('applied')")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let outbox = chat_outbox_status(&pool).await;
+        assert_eq!(outbox.pending, 2, "pending + running");
+        assert_eq!(outbox.dead, 1);
+
+        let sources = permagent::brain_feed::feed_status(&pool, &[])
+            .await
+            .unwrap();
+        assert_eq!(
+            sources.len(),
+            permagent::brain_feed::FeedSource::ALL.len(),
+            "every source appears even with zero facts fed"
+        );
+        let chat_row = sources.iter().find(|s| s.source == "chat").unwrap();
+        assert_eq!(
+            chat_row.count, 0,
+            "chat is fed via its own outbox, not brain_feed's"
+        );
+    }
 
     fn triple(from_canonical: &str, to_canonical: &str, predicate: &str) -> Triple {
         Triple {
@@ -1276,18 +1796,23 @@ mod tests {
                  description TEXT,
                  signal_score REAL,
                  created_at TEXT,
-                 event_at TEXT
+                 event_at TEXT,
+                 source TEXT,
+                 last_reinforced_at TEXT
              );",
         )
         .unwrap();
         // Imported in July but the event was in March — event_at wins.
         conn.execute(
-            "INSERT INTO memories VALUES ('march','import-core','march slack',NULL,0.0,'2026-07-01T00:00:00+00:00','2026-03-14T09:30:00+00:00')",
+            "INSERT INTO memories (id, key, content, description, signal_score, created_at, event_at, source, last_reinforced_at) \
+             VALUES ('march','import-core','march slack',NULL,0.0,'2026-07-01T00:00:00+00:00','2026-03-14T09:30:00+00:00','permagent.card',NULL)",
             [],
         ).unwrap();
         // A native June memory with no event_at — falls back to created_at.
+        // No source (pre-dates the column) — exercises the "unknown" filter.
         conn.execute(
-            "INSERT INTO memories VALUES ('june','session:chat','june chat',NULL,0.0,'2026-06-01T00:00:00+00:00',NULL)",
+            "INSERT INTO memories (id, key, content, description, signal_score, created_at, event_at, source, last_reinforced_at) \
+             VALUES ('june','session:chat','june chat',NULL,0.0,'2026-06-01T00:00:00+00:00',NULL,NULL,'2026-06-02T00:00:00+00:00')",
             [],
         ).unwrap();
         conn
@@ -1297,8 +1822,16 @@ mod tests {
     fn browse_orders_by_event_at_then_created_at() {
         let conn = seed_browse_db();
         let now = Utc::now();
-        let res =
-            query_browse_memories(&conn, None, None, None, 50, now, 90.0 * 24.0 * 3600.0).unwrap();
+        let res = query_browse_memories(
+            &conn,
+            None,
+            None,
+            None,
+            None,
+            50,
+            (now, 90.0 * 24.0 * 3600.0),
+        )
+        .unwrap();
         let ids: Vec<&str> = res.memories.iter().map(|m| m.id.as_str()).collect();
         // June (event 2026-06) sorts above March (event 2026-03), even though
         // March was *imported* (created_at) more recently in July.
@@ -1307,6 +1840,15 @@ mod tests {
         // cursor the frontend echoes back stays consistent with the sort key.
         let march = res.memories.iter().find(|m| m.id == "march").unwrap();
         assert_eq!(march.timestamp, "2026-03-14T09:30:00+00:00");
+        // Source and last-reinforced pass through untouched (R5: "a memory
+        // shows its source").
+        assert_eq!(march.source.as_deref(), Some("permagent.card"));
+        let june = res.memories.iter().find(|m| m.id == "june").unwrap();
+        assert_eq!(june.source, None);
+        assert_eq!(
+            june.last_reinforced_at.as_deref(),
+            Some("2026-06-02T00:00:00+00:00")
+        );
     }
 
     #[test]
@@ -1320,9 +1862,9 @@ mod tests {
             None,
             None,
             Some("2026-05-01T00:00:00+00:00"),
+            None,
             50,
-            now,
-            90.0 * 24.0 * 3600.0,
+            (now, 90.0 * 24.0 * 3600.0),
         )
         .unwrap();
         let ids: Vec<&str> = res.memories.iter().map(|m| m.id.as_str()).collect();
@@ -1337,12 +1879,13 @@ mod tests {
         conn.execute_batch(
             "CREATE TABLE memories (
                  id TEXT PRIMARY KEY, key TEXT, content TEXT, description TEXT,
-                 signal_score REAL, created_at TEXT
+                 signal_score REAL, created_at TEXT, source TEXT, last_reinforced_at TEXT
              );",
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO memories VALUES ('a','k','c',NULL,0.0,'2026-06-01T00:00:00+00:00')",
+            "INSERT INTO memories (id, key, content, description, signal_score, created_at) \
+             VALUES ('a','k','c',NULL,0.0,'2026-06-01T00:00:00+00:00')",
             [],
         )
         .unwrap();
@@ -1352,12 +1895,166 @@ mod tests {
             None,
             None,
             None,
+            None,
             50,
-            Utc::now(),
-            90.0 * 24.0 * 3600.0,
+            (Utc::now(), 90.0 * 24.0 * 3600.0),
         )
         .unwrap();
         assert_eq!(res.memories.len(), 1);
         assert_eq!(res.memories[0].id, "a");
+    }
+
+    #[test]
+    fn browse_filters_by_source() {
+        let conn = seed_browse_db();
+        let now = Utc::now();
+        let res = query_browse_memories(
+            &conn,
+            None,
+            None,
+            None,
+            Some("permagent.card"),
+            50,
+            (now, 90.0 * 24.0 * 3600.0),
+        )
+        .unwrap();
+        let ids: Vec<&str> = res.memories.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["march"]);
+        assert_eq!(res.total, 1);
+    }
+
+    #[test]
+    fn browse_filters_by_unknown_source_sentinel() {
+        let conn = seed_browse_db();
+        let now = Utc::now();
+        // "unknown" selects rows with no source recorded (NULL) — "june" here —
+        // never a literal FeedSource tag string.
+        let res = query_browse_memories(
+            &conn,
+            None,
+            None,
+            None,
+            Some("unknown"),
+            50,
+            (now, 90.0 * 24.0 * 3600.0),
+        )
+        .unwrap();
+        let ids: Vec<&str> = res.memories.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["june"]);
+        assert_eq!(res.total, 1);
+    }
+
+    // ── Lane R61a: repo-scoped search ──
+
+    fn scoped_query(
+        cwd: Option<&str>,
+        projects: Option<&str>,
+        all: Option<bool>,
+    ) -> BrainSearchQuery {
+        BrainSearchQuery {
+            q: "retry policy".to_string(),
+            since: None,
+            until: None,
+            source: None,
+            offset: 0,
+            limit: None,
+            scope_cwd: cwd.map(str::to_string),
+            scope_repo_root: None,
+            scope_projects: projects.map(str::to_string),
+            scope_all: all,
+        }
+    }
+
+    fn hit_in(key: &str, wing: Option<&str>) -> spectral::ingest::MemoryHit {
+        spectral::ingest::MemoryHit {
+            id: format!("id-{key}"),
+            key: key.to_string(),
+            content: format!("memory {key}"),
+            wing: wing.map(str::to_string),
+            hall: None,
+            signal_score: 0.9,
+            visibility: "private".to_string(),
+            hits: 1,
+            source: Some("chat".to_string()),
+            device_id: None,
+            confidence: 1.0,
+            created_at: None,
+            last_reinforced_at: None,
+            episode_id: None,
+            declarative_density: None,
+            description: None,
+            source_brain_id: None,
+            signature: None,
+        }
+    }
+
+    /// Rows from two projects plus general chat memory. A search scoped to the
+    /// harness's repo returns only that repo's rows.
+    fn two_project_fixture() -> Vec<spectral::ingest::MemoryHit> {
+        vec![
+            hit_in("acme-1", Some("acme-api")),
+            hit_in("plekk-1", Some("plekk")),
+            hit_in("acme-2", Some("acme-api")),
+            hit_in("general-1", None),
+            hit_in("plekk-2", Some("plekk")),
+        ]
+    }
+
+    fn keys(hits: &[spectral::ingest::MemoryHit]) -> Vec<&str> {
+        hits.iter().map(|hit| hit.key.as_str()).collect()
+    }
+
+    #[test]
+    fn a_scoped_search_returns_only_the_current_projects_memories() {
+        let scope = SearchScope::from_query(
+            &scoped_query(Some("/work/acme-api"), None, None),
+            Some("acme-api".into()),
+        );
+        let kept = retain_in_scope(two_project_fixture(), &scope);
+        assert_eq!(keys(&kept), ["acme-1", "acme-2"]);
+        assert!(
+            !scope.allows_chat(),
+            "chat transcript rows carry no project attribution and are never in a repo scope"
+        );
+    }
+
+    #[test]
+    fn a_directory_no_project_claims_gets_no_memories_not_all_of_them() {
+        let scope = SearchScope::from_query(&scoped_query(Some("/tmp/scratch"), None, None), None);
+        assert_eq!(scope, SearchScope::Wings(Default::default()));
+        assert!(retain_in_scope(two_project_fixture(), &scope).is_empty());
+        let explicit_false = SearchScope::from_query(&scoped_query(None, None, Some(false)), None);
+        assert!(
+            retain_in_scope(two_project_fixture(), &explicit_false).is_empty(),
+            "`scope_all=false` alone is still a scoped search with nothing in it"
+        );
+    }
+
+    #[test]
+    fn a_granted_project_widens_the_scope_by_exactly_that_project() {
+        let scope = SearchScope::from_query(
+            &scoped_query(Some("/work/acme-api"), Some(" plekk , "), None),
+            Some("acme-api".into()),
+        );
+        let kept = retain_in_scope(two_project_fixture(), &scope);
+        assert_eq!(keys(&kept), ["acme-1", "plekk-1", "acme-2", "plekk-2"]);
+        assert!(!scope.admits(None), "unattributed memories stay out");
+    }
+
+    #[test]
+    fn only_an_all_memories_grant_or_no_scope_at_all_admits_unattributed_rows() {
+        let all = SearchScope::from_query(
+            &scoped_query(Some("/work/acme-api"), None, Some(true)),
+            None,
+        );
+        assert_eq!(all, SearchScope::All);
+        assert_eq!(retain_in_scope(two_project_fixture(), &all).len(), 5);
+        let unscoped = SearchScope::from_query(&scoped_query(None, None, None), None);
+        assert_eq!(
+            unscoped,
+            SearchScope::Unscoped,
+            "the Brain view's own search sends no scope and is unchanged"
+        );
+        assert!(unscoped.allows_chat());
     }
 }

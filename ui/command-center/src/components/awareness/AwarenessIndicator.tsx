@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { api } from '../../lib/api';
 import { relativeTimeAgo } from '../../lib/time-decay';
-import { font, space } from '../../styles/tokens';
+import { font, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
+import { pressable } from '../common/pressable';
 
 interface DigestSummary {
   project_name: string | null;
@@ -62,8 +63,8 @@ export function AwarenessIndicator({ onOpenInspection }: Props) {
 
   if (event_count === 0 && !project_name) {
     return (
-      <div onClick={onOpenInspection} style={containerStyle}>
-        <span style={dotStyle('#64748b')} />
+      <div {...pressable(onOpenInspection, { label: 'Open activity inspection' })} style={containerStyle(colors)}>
+        <span style={dotStyle(colors.textDim)} />
         <span style={textStyle(colors)}>No recent activity</span>
       </div>
     );
@@ -72,30 +73,31 @@ export function AwarenessIndicator({ onOpenInspection }: Props) {
   const stale = last_event_time ? relativeTimeAgo(last_event_time) : '';
   const parts: string[] = [];
   if (project_name) parts.push(`Aware of ${project_name}`);
-  if (event_count > 0) parts.push(`${event_count} recent events`);
-  if (memory_count > 0) parts.push(`${memory_count} relevant memories`);
+  // "1 recent events" was on screen in the chat window (QA 2026-09-20).
+  if (event_count > 0) parts.push(`${event_count} recent event${event_count === 1 ? '' : 's'}`);
+  if (memory_count > 0) parts.push(`${memory_count} relevant ${memory_count === 1 ? 'memory' : 'memories'}`);
   if (stale) parts.push(`last action ${stale}`);
 
   const label = parts.join(' · ');
   const isActive = event_count > 0 && !stale;
 
   return (
-    <div onClick={onOpenInspection} style={containerStyle}>
-      <span style={dotStyle(isActive ? colors.cyan : '#64748b')} />
+    <div {...pressable(onOpenInspection, { label: 'Open activity inspection' })} style={containerStyle(colors)}>
+      <span style={dotStyle(isActive ? colors.cyan : colors.textDim)} />
       <span style={textStyle(colors)}>{label}</span>
     </div>
   );
 }
 
-const containerStyle: React.CSSProperties = {
+const containerStyle = (colors: { border: string }): React.CSSProperties => ({
   display: 'flex',
   alignItems: 'center',
   gap: space.sm,
   padding: `${space.xs}px ${space.xl}px`,
   cursor: 'pointer',
   userSelect: 'none',
-  borderTop: `1px solid rgba(255,255,255,0.04)`,
-};
+  borderTop: `1px solid ${colors.border}`,
+});
 
 const dotStyle = (bg: string): React.CSSProperties => ({
   width: 5,
@@ -105,10 +107,10 @@ const dotStyle = (bg: string): React.CSSProperties => ({
   flexShrink: 0,
 });
 
-const textStyle = (colors: { textDim: string }): React.CSSProperties => ({
-  fontSize: 10,
+const textStyle = (colors: { textMuted: string }): React.CSSProperties => ({
+  fontSize: textSize.caption1,
   fontFamily: font.body,
-  color: colors.textDim,
+  color: colors.textMuted,
   overflow: 'hidden',
   textOverflow: 'ellipsis',
   whiteSpace: 'nowrap',

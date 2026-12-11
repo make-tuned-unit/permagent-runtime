@@ -97,7 +97,6 @@ impl RouteClass {
 /// recording. The fallback below is conservative for the same reason.
 const RULES: &[(&str, RouteClass)] = &[
     // ── Execute: code, tools, the desktop, the agent lifecycle ──
-    ("/agent/call_tool", RouteClass::Execute),
     ("/agent/add_extension", RouteClass::Execute),
     ("/agent/remove_extension", RouteClass::Execute),
     ("/agent/set_container", RouteClass::Execute),
@@ -123,6 +122,7 @@ const RULES: &[(&str, RouteClass)] = &[
     ("/config/custom-providers", RouteClass::Secrets),
     ("/config/check_provider", RouteClass::Secrets),
     ("/config/set_provider", RouteClass::Secrets),
+    ("/config/model-route", RouteClass::Secrets),
     ("/api/devices/pair", RouteClass::Secrets),
     ("/pair/claim", RouteClass::Secrets),
     ("/sse-token", RouteClass::Secrets),
@@ -141,6 +141,7 @@ const RULES: &[(&str, RouteClass)] = &[
     ("/voice/wake/models", RouteClass::Spend),
     ("/api/dictation/provision", RouteClass::Spend),
     ("/api/brain/search", RouteClass::Spend),
+    ("/api/council/convene", RouteClass::Spend),
     // ── Status: liveness and build metadata only ──
     ("/status", RouteClass::Status),
     ("/api/version", RouteClass::Status),
@@ -167,6 +168,21 @@ pub fn classify(method: &str, path: &str) -> RouteClass {
     // Suffix-match those instead.
     if path.ends_with("/reply") {
         return RouteClass::Spend;
+    }
+    // The local-only switch is a privacy setting: its write is classed like the
+    // generic config write (reads stay Read, so they are not audited).
+    if path == "/api/meetings/settings" && !matches!(method, "GET" | "HEAD" | "OPTIONS") {
+        return RouteClass::Secrets;
+    }
+    // A meeting write-up again is a model call (it can reach a paid route). The id
+    // is mid-path, so the rule is scoped to the meetings tree.
+    if path.starts_with("/api/meetings/") && path.ends_with("/regenerate") {
+        return RouteClass::Spend;
+    }
+    // Minting a watch credential hands out credential material, whoever asks
+    // (a phone for its own watch, or the master). Audit it as such.
+    if path.ends_with("/watch-credential") {
+        return RouteClass::Secrets;
     }
     if path.ends_with("/secrets") || path.ends_with("/grants") {
         return RouteClass::Secrets;
@@ -366,12 +382,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tool_dispatch_is_execute() {
-        // The single most consequential route behind the token: it dispatches a
-        // tool straight through `ExtensionManager::dispatch_tool_call`, which
-        // does not consult the confirmation router that gates model-initiated
-        // calls.
-        assert_eq!(classify("POST", "/agent/call_tool"), RouteClass::Execute);
+    fn minting_a_watch_credential_is_audited_as_secrets() {
+        // A device mints for its own watch; admitted Secrets-class requests are
+        // recorded with the minting principal.
+        let class = classify("POST", "/api/devices/phone-1/watch-credential");
+        assert_eq!(class, RouteClass::Secrets);
+        assert!(class.is_audited_on_success());
+    }
+
+    #[test]
+    fn code_execution_routes_are_execute() {
+        // Starting an extension runs a process behind the token; it must never
+        // be recorded as an ordinary mutation.
+        assert_eq!(
+            classify("POST", "/agent/add_extension"),
+            RouteClass::Execute
+        );
         assert_eq!(
             classify("POST", "/terminal/supervised/output"),
             RouteClass::Execute
@@ -416,6 +442,56 @@ mod tests {
         );
         assert_eq!(classify("GET", "/api/agents/roster"), RouteClass::Read);
         assert!(!classify("GET", "/api/agents/roster").is_audited_on_success());
+    }
+
+    #[test]
+    fn meeting_routes_are_classified_by_what_they_do() {
+        // Reads.
+        for path in [
+            "/api/meetings",
+            "/api/meetings/m1",
+            "/api/meetings/m1/transcript",
+            "/api/meetings/settings",
+            "/api/follow-ups",
+            "/api/people/p1/owed",
+        ] {
+            assert_eq!(classify("GET", path), RouteClass::Read, "{path}");
+        }
+        // Edits.
+        for (method, path) in [
+            ("PATCH", "/api/meetings/m1"),
+            ("DELETE", "/api/meetings/m1"),
+            ("PUT", "/api/meetings/m1/summary"),
+            ("PUT", "/api/meetings/m1/attendees"),
+            ("POST", "/api/meetings/m1/attendees"),
+            ("POST", "/api/meetings/m1/attendees/a1/unlink"),
+            ("POST", "/api/meetings/m1/attendees/a1/confirm"),
+            ("POST", "/api/meetings/m1/attendees/a1/decline"),
+            ("DELETE", "/api/meetings/m1/attendees/a1"),
+            ("PUT", "/api/projects/p1/notes/n1"),
+        ] {
+            let class = classify(method, path);
+            assert_eq!(class, RouteClass::Mutate, "{method} {path}");
+            assert!(class.is_audited_on_success(), "{method} {path}");
+        }
+        // The privacy switch is classed like the generic config write; its GET is a read.
+        assert_eq!(
+            classify("PUT", "/api/meetings/settings"),
+            RouteClass::Secrets
+        );
+        assert_eq!(classify("PUT", "/config/upsert"), RouteClass::Secrets);
+        assert!(RouteClass::Secrets.is_audited_on_success());
+        // The write-up is a model call, next to the other model-spending routes.
+        assert_eq!(
+            classify("POST", "/api/meetings/m1/regenerate"),
+            RouteClass::Spend
+        );
+        assert!(RouteClass::Spend.is_audited_on_success());
+        // The suffix rule does not spread to other trees.
+        assert_eq!(
+            classify("POST", "/api/projects/p1/regenerate"),
+            RouteClass::Mutate
+        );
     }
 
     #[test]
@@ -484,9 +560,9 @@ mod tests {
                 outcome: AuthOutcome::Admitted,
                 principal: Some("device-7".to_string()),
                 credential: CredentialKind::Device,
-                class: classify("POST", "/agent/call_tool"),
+                class: classify("POST", "/agent/add_extension"),
                 method: "POST".to_string(),
-                path: "/agent/call_tool".to_string(),
+                path: "/agent/add_extension".to_string(),
                 status: Some(200),
                 peer: None,
             },
@@ -522,7 +598,7 @@ mod tests {
     #[tokio::test]
     async fn rows_are_append_only_at_the_database() {
         let pool = memory_pool().await;
-        record_auth_event_row(&pool, &denial("/agent/call_tool"))
+        record_auth_event_row(&pool, &denial("/agent/add_extension"))
             .await
             .unwrap();
 

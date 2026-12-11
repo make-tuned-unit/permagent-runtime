@@ -11,10 +11,20 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createRoot, type Root } from 'react-dom/client';
+import { StrictMode } from 'react';
 import { act } from 'react-dom/test-utils';
 
-import { Button, MIN_PENDING_MS, SUCCESS_FLASH_MS } from './Button';
+import { Button, FAILURE_FLASH_MS, MIN_PENDING_MS, SUCCESS_FLASH_MS } from './Button';
 import { getThemedColors } from '../../styles/tokens';
+import { useNotifications, type AppNotification } from '../../lib/notifications';
+
+/** Reads the live notification list into a plain array a test can assert on,
+ *  without pulling in a testing-library this repo doesn't otherwise use. */
+function NotificationsProbe({ onItems }: { onItems: (items: AppNotification[]) => void }) {
+  const { items } = useNotifications();
+  onItems(items);
+  return null;
+}
 
 const colors = getThemedColors();
 
@@ -99,7 +109,40 @@ it('holds the pending phase for 700ms when the round trip is faster', async () =
   expect(btn().getAttribute('data-state')).toBe('success');
 });
 
-it('holds the floor on failure too, then shows no tick', async () => {
+it('settles async actions after StrictMode effect replay and accepts the next click', async () => {
+  vi.useFakeTimers();
+  const onClick = vi.fn(() => Promise.resolve(true));
+  act(() => {
+    root.render(<StrictMode><Button colors={colors} onClick={onClick}>Save</Button></StrictMode>);
+  });
+  act(() => { btn().click(); });
+  expect(btn().disabled).toBe(true);
+  await advance(MIN_PENDING_MS + 10);
+  expect(btn().disabled).toBe(false);
+  expect(btn().getAttribute('data-state')).toBe('success');
+  await advance(SUCCESS_FLASH_MS + 10);
+  expect(btn().getAttribute('data-state')).toBeNull();
+  act(() => { btn().click(); });
+  expect(onClick).toHaveBeenCalledTimes(2);
+  await advance(MIN_PENDING_MS + 10);
+  expect(btn().disabled).toBe(false);
+});
+
+it('releases the caller-driven pending floor after StrictMode effect replay', async () => {
+  vi.useFakeTimers();
+  act(() => {
+    root.render(<StrictMode><Button colors={colors} pending>Save</Button></StrictMode>);
+  });
+  act(() => {
+    root.render(<StrictMode><Button colors={colors}>Save</Button></StrictMode>);
+  });
+  expect(btn().disabled).toBe(true);
+  await advance(MIN_PENDING_MS + 10);
+  expect(btn().disabled).toBe(false);
+  expect(btn().getAttribute('aria-busy')).toBeNull();
+});
+
+it('holds the floor on failure too, then shows the failure state (not a tick)', async () => {
   vi.useFakeTimers();
   act(() => {
     root.render(<Button colors={colors} onClick={() => Promise.reject(new Error('nope'))}>Save</Button>);
@@ -111,7 +154,9 @@ it('holds the floor on failure too, then shows no tick', async () => {
   expect(btn().getAttribute('data-pending')).toBe('true');
   await advance(60);
   expect(btn().getAttribute('data-pending')).toBeNull();
-  expect(btn().getAttribute('data-state')).toBeNull();
+  // R8: a rejected promise is a genuine, uncaught failure — it now surfaces
+  // as `data-state="failure"` (the CSS shake/tint), never as `"success"`.
+  expect(btn().getAttribute('data-state')).toBe('failure');
 });
 
 it('holds the floor for prop-driven pending as well', async () => {
@@ -171,15 +216,151 @@ it('never ticks when the action reports failure', async () => {
   expect(btn().getAttribute('data-pending')).toBeNull();
 });
 
-it('never ticks when the promise rejects', async () => {
+it('never ticks when the promise rejects — it shows failure instead', async () => {
   vi.useFakeTimers();
   act(() => {
     root.render(<Button colors={colors} onClick={() => Promise.reject(new Error('nope'))}>Add</Button>);
   });
   await act(async () => { btn().click(); await Promise.resolve(); });
   await advance(MIN_PENDING_MS + 10);
-  expect(btn().getAttribute('data-state')).toBeNull();
+  expect(btn().getAttribute('data-state')).toBe('failure');
   expect(btn().getAttribute('data-pending')).toBeNull();
+
+  await advance(FAILURE_FLASH_MS + 10);
+  expect(btn().getAttribute('data-state')).toBeNull();
+});
+
+it('R8: a rejected promise pushes a toast with the error message by default', async () => {
+  vi.useFakeTimers();
+  let items: AppNotification[] = [];
+  act(() => { root.render(<NotificationsProbe onItems={(i) => { items = i; }} />); });
+  act(() => {
+    root.render(
+      <>
+        <NotificationsProbe onItems={(i) => { items = i; }} />
+        <Button colors={colors} onClick={() => Promise.reject(new Error('network down'))}>Add</Button>
+      </>,
+    );
+  });
+  await act(async () => { btn().click(); await Promise.resolve(); });
+  await advance(MIN_PENDING_MS + 10);
+
+  expect(items[0]?.title).toBe('Action failed');
+  expect(items[0]?.body).toBe('network down');
+  expect(items[0]?.tone).toBe('danger');
+});
+
+it('R8/coordinator 2026-09-25: the failure toast bypasses the "System messages" preference — it is the direct consequence of the user\'s own click, not ambient chatter', async () => {
+  vi.useFakeTimers();
+  const { setNotificationPref } = await import('../../lib/notifications');
+  setNotificationPref('system', false);
+  let items: AppNotification[] = [];
+  act(() => {
+    root.render(
+      <>
+        <NotificationsProbe onItems={(i) => { items = i; }} />
+        <Button colors={colors} onClick={() => Promise.reject(new Error('daemon unreachable'))}>Add</Button>
+      </>,
+    );
+  });
+  await act(async () => { btn().click(); await Promise.resolve(); });
+  await advance(MIN_PENDING_MS + 10);
+
+  expect(items[0]?.title).toBe('Action failed');
+  expect(items[0]?.body).toBe('daemon unreachable');
+  setNotificationPref('system', true);
+});
+
+it('a fast success right after a failure does not leave the button stuck showing failure', async () => {
+  // Two independent flags (selfSuccess/selfFailure) shared one reset timer
+  // ref — a quick retry that lands the opposite outcome before the first
+  // flash's timer fired used to cancel that timer without ever clearing the
+  // flag it owned, orphaning it at `true` until it resurfaced later.
+  vi.useFakeTimers();
+  let calls = 0;
+  const onClick = () => (calls++ === 0 ? Promise.reject(new Error('nope')) : Promise.resolve(true));
+  act(() => {
+    root.render(<Button colors={colors} minPendingMs={0} onClick={onClick}>Save</Button>);
+  });
+
+  await act(async () => { btn().click(); for (let i = 0; i < 6; i += 1) await Promise.resolve(); });
+  expect(btn().getAttribute('data-state')).toBe('failure');
+
+  // Retry succeeds well within FAILURE_FLASH_MS of the first outcome.
+  await act(async () => {
+    vi.advanceTimersByTime(50);
+    btn().click();
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+  });
+  expect(btn().getAttribute('data-state')).toBe('success');
+
+  // Once the success flash itself ends, the button must not revert to the
+  // earlier (orphaned) failure state.
+  await advance(SUCCESS_FLASH_MS + 10);
+  expect(btn().getAttribute('data-state')).toBeNull();
+});
+
+it('a fast failure right after a success does not leave the button stuck showing success', async () => {
+  // The symmetric case: a success's reset timer gets cancelled by a
+  // following failure before it fires, orphaning `selfSuccess` at `true`.
+  vi.useFakeTimers();
+  let calls = 0;
+  const onClick = () => (calls++ === 0 ? Promise.resolve(true) : Promise.reject(new Error('nope')));
+  act(() => {
+    root.render(<Button colors={colors} minPendingMs={0} onClick={onClick}>Save</Button>);
+  });
+
+  await act(async () => { btn().click(); for (let i = 0; i < 6; i += 1) await Promise.resolve(); });
+  expect(btn().getAttribute('data-state')).toBe('success');
+
+  // Retry fails well within SUCCESS_FLASH_MS of the first outcome.
+  await act(async () => {
+    vi.advanceTimersByTime(50);
+    btn().click();
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+  });
+  expect(btn().getAttribute('data-state')).toBe('failure');
+
+  await advance(FAILURE_FLASH_MS + 10);
+  expect(btn().getAttribute('data-state')).toBeNull();
+});
+
+it('R8: onErrorFeedback={false} suppresses the shake and the toast', async () => {
+  vi.useFakeTimers();
+  let items: AppNotification[] = [];
+  act(() => {
+    root.render(
+      <>
+        <NotificationsProbe onItems={(i) => { items = i; }} />
+        <Button colors={colors} onErrorFeedback={false} onClick={() => Promise.reject(new Error('nope'))}>
+          Add
+        </Button>
+      </>,
+    );
+  });
+  const before = items.length;
+  await act(async () => { btn().click(); await Promise.resolve(); });
+  await advance(MIN_PENDING_MS + 10);
+  expect(btn().getAttribute('data-state')).toBeNull();
+  expect(items.length).toBe(before);
+});
+
+it('R8: resolving false still shows no failure state and no toast (caller already handled it)', async () => {
+  vi.useFakeTimers();
+  let items: AppNotification[] = [];
+  act(() => {
+    root.render(
+      <>
+        <NotificationsProbe onItems={(i) => { items = i; }} />
+        <Button colors={colors} onClick={() => Promise.resolve(false)}>Add</Button>
+      </>,
+    );
+  });
+  const before = items.length;
+  await act(async () => { btn().click(); await Promise.resolve(); });
+  await advance(MIN_PENDING_MS + 10);
+  expect(btn().getAttribute('data-state')).toBeNull();
+  expect(items.length).toBe(before);
 });
 
 it('takes pending and success from props for form submits', async () => {

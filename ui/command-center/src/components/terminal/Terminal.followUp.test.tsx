@@ -48,9 +48,16 @@ vi.mock('@xterm/addon-unicode11', () => ({ Unicode11Addon: class {} }));
 // ── Tauri API stand-in, with a capturable pty_data handler ─────────────────
 type Invocation = { cmd: string; args?: Record<string, unknown> };
 const invocations: Invocation[] = [];
+let replayData = '';
+let rejectNextFollowUpWrite = false;
 const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
   invocations.push({ cmd, args });
-  if (cmd === 'get_pty_output') return { data: '', seq: 0 };
+  if (cmd === 'write_to_pty' && typeof args?.data === 'string'
+      && args.data.includes('\x1b[200~') && rejectNextFollowUpWrite) {
+    rejectNextFollowUpWrite = false;
+    throw new Error('PTY closed');
+  }
+  if (cmd === 'get_pty_output') return { data: replayData, seq: 0 };
   if (cmd === 'spawn_pty_session') return { session_id: 'pty-fresh', cwd: '/tmp' };
   return undefined;
 });
@@ -65,6 +72,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: (c: string, a?: Record<string, 
 vi.mock('@tauri-apps/api/event', () => ({ listen: (e: string, h: (e: { payload: unknown }) => void) => listen(e, h) }));
 
 import { Terminal } from './Terminal';
+import { CODING_AGENTS, codingAgentLaunchCommand } from '../grow/codingAgents';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -79,8 +87,11 @@ let container: HTMLDivElement;
 let root: Root;
 
 beforeEach(() => {
+  (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
   vi.useFakeTimers();
   invocations.length = 0;
+  replayData = '';
+  rejectNextFollowUpWrite = false;
   invoke.mockClear();
   listen.mockClear();
   ptyDataHandler = null;
@@ -98,6 +109,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
   act(() => root.unmount());
   container.remove();
   vi.useRealTimers();
@@ -126,6 +138,28 @@ function followUpWrites() {
 }
 
 describe('Terminal follow-up delivery (wired)', () => {
+  it('launches Cursor with the Grow directive as an initial argument and no follow-up paste', async () => {
+    const cursor = CODING_AGENTS.find(agent => agent.id === 'cursor')!;
+    const directive = 'Review the Grow action and implement it in this project.';
+    const command = codingAgentLaunchCommand(cursor, directive);
+    act(() => {
+      root.render(
+        <Terminal sessionId={null} isVisible initialCommand={command} />,
+      );
+    });
+    await flushAsyncSetup();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(299); });
+    expect(writeToPtyCalls()).toEqual([]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(writeToPtyCalls().map(call => call.args?.data)).toEqual([`${command}\n`]);
+    expect(followUpWrites()).toEqual([]);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(followUpWrites()).toEqual([]);
+    expect(container.querySelector('[role="status"]')).toBeNull();
+  });
+
   it('does not deliver the follow-up before a readiness marker arrives', async () => {
     act(() => {
       root.render(
@@ -199,5 +233,74 @@ describe('Terminal follow-up delivery (wired)', () => {
 
     // The chip clears once delivery happens.
     expect(container.querySelector('[role="status"]')).toBeNull();
+  });
+
+  it('keeps the chip after a failed PTY write and lets Send now retry', async () => {
+    act(() => {
+      root.render(
+        <Terminal sessionId={null} isVisible initialCommand="claude" followUpInput="do the thing" />,
+      );
+    });
+    await flushAsyncSetup();
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    rejectNextFollowUpWrite = true;
+
+    const sendNow = () => Array.from(container.querySelectorAll('button'))
+      .find(b => /send now/i.test(b.textContent || ''))!;
+    await act(async () => { sendNow().click(); await flushAsyncSetup(); });
+    expect(followUpWrites()).toHaveLength(1);
+    expect(container.querySelector('[role="status"]')?.textContent).toMatch(/not delivered/i);
+
+    await act(async () => { sendNow().click(); await flushAsyncSetup(); });
+    expect(followUpWrites()).toHaveLength(2);
+    expect(container.querySelector('[role="status"]')).toBeNull();
+  });
+
+  // 2026-09-24: "Send to Permagent harness" from Grow started the harness and
+  // never pasted the prompt. The Build pane re-mounts its terminal as it opens,
+  // and unmount cancels the pending delivery; the reattach branch armed none,
+  // so the prompt was dropped with no chip. Reattach now re-arms it.
+  it('re-arms an undelivered follow-up when the pane remounts onto the live harness', async () => {
+    replayData = 'harness banner\x1b[?2004h\x1b[?1049h';
+    const settled = vi.fn();
+    act(() => {
+      root.render(
+        <Terminal sessionId="pty-fresh" isVisible followUpInput="do the thing" onFollowUpSettled={settled} />,
+      );
+    });
+    await flushAsyncSetup();
+    await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+
+    const delivered = followUpWrites();
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0].args?.data).toBe('\x1b[200~do the thing\x1b[201~\r');
+    expect(delivered[0].args?.sessionId).toBe('pty-fresh');
+    expect(settled).toHaveBeenCalledTimes(1);
+    expect(invocations.some(i => i.cmd === 'spawn_pty_session')).toBe(false);
+  });
+
+  it('pastes nothing on a remount once the prompt has been delivered', async () => {
+    replayData = 'harness banner\x1b[?2004h\x1b[?1049h';
+    act(() => {
+      root.render(<Terminal sessionId="pty-fresh" isVisible />);
+    });
+    await flushAsyncSetup();
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(followUpWrites()).toEqual([]);
+    expect(container.querySelector('[role="status"]')).toBeNull();
+  });
+
+  it('reports delivery to its owner on a fresh spawn too', async () => {
+    const settled = vi.fn();
+    act(() => {
+      root.render(
+        <Terminal sessionId={null} isVisible initialCommand="claude" followUpInput="do the thing" onFollowUpSettled={settled} />,
+      );
+    });
+    await flushAsyncSetup();
+    emitPtyData('\x1b[?2004h\x1b[?1049h');
+    await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+    expect(followUpWrites()).toHaveLength(1);
+    expect(settled).toHaveBeenCalledTimes(1);
   });
 });

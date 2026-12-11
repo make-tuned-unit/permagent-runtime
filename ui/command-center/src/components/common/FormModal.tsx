@@ -30,11 +30,12 @@
 
 import { useCallback, useId, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
-import { font, space, type } from '../../styles/tokens';
+import { font, space, type, shape } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from './Button';
 import { DetailModal } from './DetailModal';
 import { Tooltip } from './Tooltip';
+import { useShake } from '../../lib/motion';
 
 export interface FormModalProps {
   /** Names the thing being made or changed — "New automation", not "Form". */
@@ -85,6 +86,10 @@ export function FormModal({
   const [pending, setPending] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const formId = useId();
+  // Rule 3: a failed submit shakes the form once (never on a keystroke); the
+  // sentence below carries the reason and the danger colour, so the shake is
+  // never the only signal.
+  const { ref: formRef, shake } = useShake<HTMLFormElement>();
 
   const run = useCallback(async () => {
     if (pending) return;
@@ -92,14 +97,15 @@ export function FormModal({
     setFailure(null);
     try {
       const result = await onSubmit();
-      if (result === false) setFailure(failureLabel);
+      if (result === false) { setFailure(failureLabel); shake(); }
     } catch (e) {
       const detail = e instanceof Error ? e.message : String(e);
       setFailure(detail ? `${failureLabel} — ${detail}` : failureLabel);
+      shake();
     } finally {
       setPending(false);
     }
-  }, [onSubmit, failureLabel, pending]);
+  }, [onSubmit, failureLabel, pending, shake]);
 
   return (
     <DetailModal
@@ -110,7 +116,7 @@ export function FormModal({
       footer={<>
         {secondaryAction}
         <div style={{ flex: 1 }} />
-        <Button colors={colors} variant="ghost" onClick={onCancel} disabled={pending}>
+        <Button colors={colors} variant="ghost" size="regular" onClick={onCancel} disabled={pending}>
           {cancelLabel}
         </Button>
         {/* `type="submit"` + `form` so the button lives in the footer and still
@@ -118,10 +124,13 @@ export function FormModal({
             code path rather than two that can disagree. */}
         {submitDisabled && disabledReason ? (
           <Tooltip content={disabledReason}>
-            <span tabIndex={0} style={{ display: 'inline-flex', outline: 'none' }}>
+            {/* Focusable so the reason is reachable by keyboard; it shows the
+                global ring like any other stop (B8: no inline outline). */}
+            <span tabIndex={0} style={{ display: 'inline-flex', borderRadius: shape.control }}>
               <Button
                 colors={colors}
                 variant="primary"
+                size="regular"
                 type="submit"
                 form={formId}
                 pending={pending}
@@ -136,6 +145,7 @@ export function FormModal({
           <Button
             colors={colors}
             variant="primary"
+            size="regular"
             type="submit"
             form={formId}
             pending={pending}
@@ -148,6 +158,7 @@ export function FormModal({
       </>}
     >
       <form
+        ref={formRef}
         id={formId}
         onSubmit={e => { e.preventDefault(); void run(); }}
         style={{ display: 'flex', flexDirection: 'column', gap: 14 }}
@@ -168,7 +179,9 @@ export function FormModal({
       {submitDisabled && disabledReason && !failure && (
         <div style={{
           marginTop: space.xl, fontFamily: font.body, ...type.caption,
-          color: colors.textDim, lineHeight: 1.5,
+          // textMuted, not textDim: this line is the only explanation of why
+          // the submit will not go, so it has to clear reading contrast.
+          color: colors.textMuted, lineHeight: 1.5,
         }}>
           {disabledReason}
         </div>

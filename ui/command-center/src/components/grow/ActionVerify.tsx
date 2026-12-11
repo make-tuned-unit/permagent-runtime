@@ -14,18 +14,23 @@ import { font, radius, space, textSize } from '../../styles/tokens';
 import type { ThemeColors } from '../../styles/tokens';
 import { apiFetch } from '../../lib/api';
 import { Button } from '../common/Button';
+import { Select } from '../common/Field';
 import { growSmall } from './growStyles';
-import { FIELD_CLASS, growField, growLabel } from './growChrome';
+import { growLabel } from './growChrome';
 import { CARD_INNER_R } from './growGeometry';
 import {
   FINAL_WINDOW_DAYS,
   FIRST_WINDOW_DAYS,
   TARGET_METRICS,
+  formatChange,
+  metricLabel,
+  metricValue,
   verdictMeta,
   verifiedByMeta,
   windowDueAt,
 } from './growthWindows';
 import type { GrowthAction, GrowthVerifyResponse } from './growTypes';
+import { twoStepStage } from './twoStep';
 
 /**
  * "Verify change" plus everything the verdict has to say — the honest half of
@@ -66,7 +71,7 @@ export function ActionVerify({
   const identity = result?.identity ?? action.identity ?? null;
 
   const verify = useCallback((body: Record<string, unknown>) => {
-    if (!identity) return;
+    if (!identity || (!identity.verifiedAt && action.actionMode !== 'implementation')) return;
     setBusy(true);
     apiFetch<GrowthVerifyResponse>(
       `/api/projects/${encodeURIComponent(projectId)}/growth-actions/`
@@ -94,7 +99,7 @@ export function ActionVerify({
         reason: `Could not run the check: ${e instanceof Error ? e.message : String(e)}`,
       }))
       .finally(() => setBusy(false));
-  }, [projectId, identity, onChanged]);
+  }, [projectId, identity, action.actionMode, onChanged]);
 
   const rule: CSSProperties = {
     marginTop: space.lg, paddingTop: space.md, borderTop: `1px solid ${colors.border}`,
@@ -104,13 +109,13 @@ export function ActionVerify({
   // Set through `--pa-btn-*`: an inline `background`/`color` would outrank
   // `.pa-btn:hover`, and the dimming these carried by hand is now what
   // `.pa-btn:disabled` and `[data-pending]` say for themselves.
+  // Box: size="regular" at each caller (C6). The pickers are the Field
+  // primitive's Select, small (their 11px label as before), the corner
+  // concentric with the card.
   const button = growSmall(colors);
-  const select: CSSProperties = {
-    ...growField(colors),
-    borderRadius: CARD_INNER_R,
-    padding: `${space.xs}px ${space.sm}px`,
-    fontSize: textSize.micro,
-  };
+  // R3: the selects take the medium box (24, as the button on their row —
+  // they were the 22px small field), their 11px label kept.
+  const select: CSSProperties = { borderRadius: CARD_INNER_R, fontSize: textSize.micro };
 
   // On the shelf there is nothing to say unless a check actually confirmed
   // something: the controls are gone, so "this can't be verified" would be a
@@ -124,17 +129,42 @@ export function ActionVerify({
     return (
       <div style={rule}>
         <span style={{ fontSize: textSize.micro, color: colors.textDim }}>
-          This action has no saved record yet, so it can’t be verified. Run “Review again” to
-          save it.
+          This action has no saved record yet, so it can’t be verified. Run “Reassess with
+          fresh data” to save it.
+        </span>
+      </div>
+    );
+  }
+
+  // A two-step action is verified one step at a time (`twoStep.ts`). While
+  // step 1's tracking builds a before-reading there is nothing to verify —
+  // the server refuses it — and an action whose tracking never arrived has
+  // ended. Both are said, not offered as a button that can only fail.
+  const stage = twoStepStage(identity);
+  if (stage === 'arriving' || stage === 'ended') {
+    const last = identity.outcomes.length > 0 ? identity.outcomes[identity.outcomes.length - 1] : null;
+    return (
+      <div style={rule}>
+        <span data-testid="verify-waits" style={{ fontSize: textSize.micro, color: colors.textDim, lineHeight: 1.5 }}>
+          {stage === 'arriving'
+            ? 'Nothing to verify yet: the change waits until the new tracking has built a before-reading.'
+            : last?.rationale ?? 'The tracking never arrived, so this action ended without a reading.'}
         </span>
       </div>
     );
   }
 
   const provenance = verifiedByMeta(identity.verifiedBy);
-  const target = identity.targetMetric
-    ? TARGET_METRICS.find((m) => m.value === identity.targetMetric)?.label ?? identity.targetMetric
-    : null;
+  // Every string the backend pre-registers has words, the event-carrying
+  // ones (`conversion_rate:signup_complete`) included.
+  const target = identity.targetMetric ? metricLabel(identity.targetMetric) : null;
+  // The fallback select offers the four traffic metrics, plus the metric this
+  // action's own plan tracks when that is one of the event-carrying ones —
+  // so a conversion plan can be pre-registered on what it actually claims.
+  const planned = action.measurementPlan?.trackedMetric ?? null;
+  const metricOptions = planned && !TARGET_METRICS.some((m) => m.value === planned)
+    ? [{ value: planned, label: metricLabel(planned) }, ...TARGET_METRICS]
+    : TARGET_METRICS;
 
   // The agent predicted this only when BOTH halves are present. A metric with
   // no direction is not a prediction — "bounce rate moves" is true either way —
@@ -173,7 +203,7 @@ export function ActionVerify({
           </div>
           {target && identity.targetDir && (
             <span style={{ fontSize: textSize.micro, color: colors.textDim }}>
-              Pre-registered before the baseline was frozen: {target} should go{' '}
+              Predicted before measuring started: {target} should go{' '}
               {identity.targetDir}
               {identity.verifiedAt && ` · verified ${new Date(identity.verifiedAt).toLocaleDateString()}`}
             </span>
@@ -188,6 +218,8 @@ export function ActionVerify({
             // appears where a verdict actually rests on it.
             const showsDelta = (o.verdict === 'helped' || o.verdict === 'hindered')
               && o.deltaPct !== null;
+            const change = formatChange(o.deltaPct, o.intervalPct);
+            const breached = (o.guardrails ?? []).filter((g) => g.breached);
             return (
               <div key={o.windowDays} style={{
                 background: colors.bgDeeper, border: `1px solid ${colors.border}`,
@@ -206,11 +238,30 @@ export function ActionVerify({
                     <span style={{ ...label, color: colors.textDim }}>provisional</span>
                   )}
                   {showsDelta && (
-                    <span style={{ fontFamily: font.mono, fontSize: textSize.micro, color: meta.color }}>
-                      {o.deltaPct! > 0 ? '+' : ''}{(o.deltaPct! * 100).toFixed(0)}%
+                    // The change and the band the verdict was held to: a
+                    // result whose uncertainty is hidden reads as more exact
+                    // than the data allows.
+                    <span
+                      data-testid="outcome-change"
+                      style={{ fontFamily: font.mono, fontSize: textSize.micro, color: meta.color }}
+                    >
+                      {change}
                     </span>
                   )}
                 </div>
+                {breached.length > 0 && (
+                  <div
+                    data-testid="outcome-guardrail-breach"
+                    style={{ fontSize: textSize.micro, color: colors.danger, lineHeight: 1.5 }}
+                  >
+                    Guardrail breached:{' '}
+                    {breached.map((g) => `${metricLabel(g.metric) || g.label} ${g.mustNot === 'rise' ? 'rose' : 'fell'} `
+                      + `${metricValue(g.metric, g.before)} → ${metricValue(g.metric, g.after)}`).join('; ')}
+                    {o.primaryVerdict
+                      ? ` — the primary metric alone read “${verdictMeta(o.primaryVerdict, colors).label.toLowerCase()}”, so this counts as hindered.`
+                      : '.'}
+                  </div>
+                )}
                 {/* The rationale is body text, always. It carries the numbers
                     the verdict rests on, and a verdict whose reasoning is
                     hidden in a tooltip cannot be argued with. */}
@@ -230,6 +281,14 @@ export function ActionVerify({
             // Empty here means "not due yet", not "nothing found". Saying which
             // is the difference between a feature that is working and one that
             // looks broken.
+            const waiting = identity.tracking?.waitingFor ?? [];
+            if (waiting.length > 0) {
+              return (
+                <span style={{ fontSize: textSize.micro, color: colors.textDim }}>
+                  Waiting for {waiting.join(', ')} to arrive before the first reading.
+                </span>
+              );
+            }
             const due = windowDueAt(identity.verifiedAt, FIRST_WINDOW_DAYS);
             return (
               <span style={{ fontSize: textSize.micro, color: colors.textDim }}>
@@ -260,6 +319,7 @@ export function ActionVerify({
               onClick={() => verify(targetBody())}
               disabled={busy}
               pending={busy}
+              size="regular"
               style={{ ...button, alignSelf: 'flex-start' }}
             >{busy ? 'Re-checking…' : 'Re-check'}</Button>
           )}
@@ -278,15 +338,39 @@ export function ActionVerify({
               agent's left to be right or wrong. The selects below are now the
               FALLBACK, for an action whose agent declined to predict (or one
               suggested before predictions existed). */}
-          {predicted ? (
+          {action.evidenceStatus !== 'verified' ? (
+            <span
+              role="status"
+              data-testid="unverified-measurement-guard"
+              style={{ fontSize: textSize.micro, color: colors.textDim }}
+            >
+              Grow can measure only copy tests for now. Act on this suggestion yourself, or
+              dismiss it.
+            </span>
+          ) : action.actionMode !== 'implementation' ? (
+            <span role="status" data-testid="review-only-measurement-guard"
+              style={{ fontSize: textSize.micro, color: colors.textDim }}>
+              This is an evidence review, with no predicted traffic change to measure.
+              Complete the review before proposing an implementation and its success metric.
+            </span>
+          ) : predicted ? (
             <>
-              <span style={{ fontSize: textSize.micro, color: colors.textDim }}>
-                I expect this to move{' '}
-                <strong style={{ color: colors.text }}>{predictedLabel}</strong>{' '}
-                <strong style={{ color: colors.text }}>
-                  {identity.targetDir === 'down' ? 'down' : 'up'}
-                </strong>. I’ll check at 7, 14 and 28 days and record whether I was right.
-              </span>
+              {stage === 'step1' ? (
+                <span style={{ fontSize: textSize.micro, color: colors.textDim }}>
+                  Step 1 adds tracking only. I’ll check the events are in your code, then wait
+                  for a before-reading of{' '}
+                  <strong style={{ color: colors.text }}>{predictedLabel}</strong> before the
+                  change ships.
+                </span>
+              ) : (
+                <span style={{ fontSize: textSize.micro, color: colors.textDim }}>
+                  I expect this to move{' '}
+                  <strong style={{ color: colors.text }}>{predictedLabel}</strong>{' '}
+                  <strong style={{ color: colors.text }}>
+                    {identity.targetDir === 'down' ? 'down' : 'up'}
+                  </strong>. I’ll check at 7, 14 and 28 days and record whether I was right.
+                </span>
+              )}
               {/* The one control here on purpose. There used to be a
                   "Measure something else" button beside it that revealed the
                   selects below and let the user replace the agent's target.
@@ -302,8 +386,15 @@ export function ActionVerify({
                   onClick={() => verify(targetBody())}
                   disabled={busy}
                   pending={busy}
+                  size="regular"
                   style={button}
-                >{busy ? 'Checking…' : 'I did this — start measuring'}</Button>
+                >{busy
+                  ? 'Checking…'
+                  : stage === 'step1'
+                    ? 'Step 1 shipped — check the tracking'
+                    : stage === 'ready' || stage === 'changing'
+                      ? 'The change shipped — start measuring'
+                      : 'I did this — start measuring'}</Button>
               </div>
             </>
           ) : (
@@ -314,21 +405,21 @@ export function ActionVerify({
                   : 'Say what this should move before checking it — a metric picked after the result is known can’t be wrong.'}
               </span>
               <div style={{ display: 'flex', alignItems: 'center', gap: space.sm, flexWrap: 'wrap' }}>
-                <select
+                <Select
+                  size="regular"
                   aria-label="Target metric"
-                  className={FIELD_CLASS}
                   value={metric}
                   onChange={(e) => setMetric(e.target.value)}
                   style={select}
                 >
                   <option value="">what should move…</option>
-                  {TARGET_METRICS.map((m) => (
+                  {metricOptions.map((m) => (
                     <option key={m.value} value={m.value}>{m.label}</option>
                   ))}
-                </select>
-                <select
+                </Select>
+                <Select
+                  size="regular"
                   aria-label="Target direction"
-                  className={FIELD_CLASS}
                   value={dir}
                   onChange={(e) => setDir(e.target.value)}
                   style={select}
@@ -336,12 +427,13 @@ export function ActionVerify({
                   <option value="">which way…</option>
                   <option value="up">should go up</option>
                   <option value="down">should go down</option>
-                </select>
+                </Select>
                 <Button
                   colors={colors}
                   onClick={() => verify({ targetMetric: metric, targetDir: dir })}
                   disabled={busy || !metric || !dir}
                   pending={busy}
+                  size="regular"
                   style={button}
                 >{busy ? 'Checking…' : 'Verify change'}</Button>
               </div>
@@ -387,12 +479,13 @@ export function ActionVerify({
               {c.label} — {c.detail}
             </div>
           ))}
-          {!result.verified && (
+          {!result.verified && action.evidenceStatus === 'verified' && action.actionMode === 'implementation' && (
             <Button
               colors={colors}
               onClick={() => verify({ ...targetBody(), selfAttested: true })}
               disabled={busy}
               pending={busy}
+              size="regular"
               style={{ ...button, alignSelf: 'flex-start' }}
             >It did land — record my word</Button>
           )}

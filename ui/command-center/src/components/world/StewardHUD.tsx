@@ -50,14 +50,14 @@ export function StewardHUD({ visible, onClose }: StewardHUDProps) {
   // weekday pass is not labelled "off" while it is actually running.
   const label =
     isDaemon && live?.hudState === 'working'
-      ? 'SWEEPING'
+      ? 'Sweeping'
       : isDaemon && live?.hudState === 'error'
-        ? 'SWEEP BLOCKED'
+        ? 'Sweep Blocked'
         : enabled === false
-          ? 'RECIPE ONLY'
+          ? 'Recipe Only'
           : isDaemon
-            ? 'ON WATCH'
-            : 'STANDING BY';
+            ? 'On Watch'
+            : 'Standing By';
   const pillColor = isDaemon && live?.hudState === 'error' ? STATE.error : STEWARD_TRIM;
 
   // A daemon-backed reading is a live one and is drawn as such — filled, with
@@ -69,7 +69,7 @@ export function StewardHUD({ visible, onClose }: StewardHUDProps) {
     : <Chip kind="static" color={pillColor}>{label}</Chip>;
 
   return (
-    <HudShell visible={visible} onClose={onClose} title="THE STEWARD" statusPill={statusPill}>
+    <HudShell visible={visible} onClose={onClose} title="The Steward" statusPill={statusPill}>
       <div style={{ padding: `${space.xs}px 14px ${space.md}px` }}>
         <span style={{ fontSize: textSize.micro, color: colors.textMuted, lineHeight: 1.5 }}>
           {enabled === false
@@ -78,14 +78,14 @@ export function StewardHUD({ visible, onClose }: StewardHUDProps) {
         </span>
       </div>
 
-      <Section title="TENDS" trimColor={STEWARD_TRIM}>
+      <Section title="Tends" trimColor={STEWARD_TRIM}>
         <Bullet>Fleet sweep: branch drift, uncommitted work, stale and gone-upstream branches</Bullet>
         <Bullet>Orphaned worktrees, flagged as proposals when they are merged and clean</Bullet>
         <Bullet>Commit messages, changelogs, PR descriptions for the primary repo</Bullet>
         <Bullet>Lists recent GitHub Actions runs if `gh` is available — does not run CI, and does not dispatch a fix</Bullet>
       </Section>
 
-      <Section title="THE SAFETY CORE" trimColor={COLORS.neonAmber}>
+      <Section title="The Safety Core" trimColor={COLORS.neonAmber}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: space.xs }}>
           <span style={{ fontSize: textSize.micro, color: colors.text, lineHeight: 1.5 }}>
             Destructive git ops (branch deletes, history rewrites, force

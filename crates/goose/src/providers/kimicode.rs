@@ -339,6 +339,17 @@ impl KimiCodeProvider {
 impl ProviderDef for KimiCodeProvider {
     type Provider = Self;
 
+    /// Adapter contract: declared here, never inferred from the provider name.
+    fn adapter_contract() -> crate::providers::base::AdapterContract {
+        crate::providers::base::AdapterContract {
+            billing: crate::providers::base::BillingClass::Subscription,
+            locality: crate::providers::base::AdapterLocality::Remote,
+            auth: crate::providers::base::AdapterAuth::Session,
+            is_cli: false,
+            endpoint: None,
+        }
+    }
+
     fn metadata() -> ProviderMetadata {
         ProviderMetadata::new(
             KIMI_CODE_PROVIDER_NAME,

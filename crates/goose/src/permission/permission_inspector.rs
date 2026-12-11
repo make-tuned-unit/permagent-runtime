@@ -11,6 +11,24 @@ use rmcp::model::Tool;
 use std::collections::HashSet;
 use std::sync::{Arc, RwLock};
 
+/// Self-knowledge: the permission mode every tool call passes through (Guard
+/// category, always-on, Static). A user's per-tool rule beats the mode, Auto
+/// included — before 2026-11-06 Auto silently ignored a Never allow.
+pub const SELF_KNOWLEDGE_FEATURE: crate::agents::self_knowledge::FeatureDescriptor =
+    crate::agents::self_knowledge::FeatureDescriptor {
+        id: "permission_modes",
+        display_name: "Permission mode",
+        category: crate::agents::self_knowledge::FeatureCategory::Guard,
+        what_it_does:
+            "Automatic runs tool calls, Chat only makes none, Ask every time asks first and Smart \
+             approve only for sensitive ones. A per-tool Never allow holds even in Automatic",
+        why_it_matters:
+            "Changing your mode is a proposal the user approves (configure_propose). A denied \
+             call is the user's rule: say so, do not route around it",
+        state_source: crate::agents::self_knowledge::StateSource::Static,
+        teaching: &[],
+    };
+
 fn is_request_read_only(detected_request_ids: &HashSet<String>, request: &ToolRequest) -> bool {
     detected_request_ids.contains(&request.id)
 }
@@ -142,7 +160,15 @@ impl ToolInspector for PermissionInspector {
 
                 let action = match goose_mode {
                     GooseMode::Chat => continue,
-                    GooseMode::Auto => InspectionAction::Allow,
+                    // Auto automates what is otherwise permitted; it never
+                    // overrides an explicit per-tool rule. Before 2026-11-06
+                    // Auto allowed everything, so a NeverAllow set by the user
+                    // was silently ignored (flow stress test, Area 4).
+                    GooseMode::Auto => match permission_manager.get_user_permission(tool_name) {
+                        Some(PermissionLevel::NeverAllow) => InspectionAction::Deny,
+                        Some(PermissionLevel::AskBefore) => InspectionAction::RequireApproval(None),
+                        Some(PermissionLevel::AlwaysAllow) | None => InspectionAction::Allow,
+                    },
                     GooseMode::Approve | GooseMode::SmartApprove => {
                         // 1. Check user-defined permission first
                         if let Some(level) = permission_manager.get_user_permission(tool_name) {
@@ -179,7 +205,7 @@ impl ToolInspector for PermissionInspector {
                 let reason = match &action {
                     InspectionAction::Allow => {
                         if goose_mode == GooseMode::Auto {
-                            "Auto mode - all tools approved".to_string()
+                            "Auto mode - approved (no user rule against this tool)".to_string()
                         } else if self.is_readonly_annotated_tool(tool_name) {
                             "Tool annotated as read-only".to_string()
                         } else {
@@ -268,7 +294,9 @@ mod tests {
         cache: Option<PermissionLevel>,
         expected: InspectionAction,
     ) {
-        let pm = Arc::new(PermissionManager::new(tempfile::tempdir().unwrap().keep()));
+        // Held for the whole test: `.keep()` left one directory per case behind.
+        let config_dir = tempfile::tempdir().unwrap();
+        let pm = Arc::new(PermissionManager::new(config_dir.path().to_path_buf()));
         if let Some(level) = cache {
             pm.update_smart_approve_permission("tool", level);
         }
@@ -284,6 +312,39 @@ mod tests {
         };
         let results = inspector
             .inspect(goose_test_support::TEST_SESSION_ID, &[req], &[], mode)
+            .await
+            .unwrap();
+        assert_eq!(results[0].action, expected);
+    }
+
+    /// Auto never overrides an explicit user rule; with no rule it allows.
+    #[test_case(None, InspectionAction::Allow; "auto_no_rule_allows")]
+    #[test_case(Some(PermissionLevel::AlwaysAllow), InspectionAction::Allow; "auto_always_allow")]
+    #[test_case(Some(PermissionLevel::NeverAllow), InspectionAction::Deny; "auto_respects_never_allow")]
+    #[test_case(Some(PermissionLevel::AskBefore), InspectionAction::RequireApproval(None); "auto_respects_ask_before")]
+    #[tokio::test]
+    async fn auto_mode_respects_user_rules(
+        rule: Option<PermissionLevel>,
+        expected: InspectionAction,
+    ) {
+        let pm = Arc::new(PermissionManager::new(tempfile::tempdir().unwrap().keep()));
+        if let Some(level) = rule {
+            pm.update_user_permission("tool", level);
+        }
+        let inspector = PermissionInspector::new(pm, Arc::new(Mutex::new(None)));
+        let req = ToolRequest {
+            id: "req".into(),
+            tool_call: Ok(CallToolRequestParams::new("tool").with_arguments(object!({}))),
+            metadata: None,
+            tool_meta: None,
+        };
+        let results = inspector
+            .inspect(
+                goose_test_support::TEST_SESSION_ID,
+                &[req],
+                &[],
+                GooseMode::Auto,
+            )
             .await
             .unwrap();
         assert_eq!(results[0].action, expected);

@@ -1,0 +1,11 @@
+{
+  "candidateDaemonSha256": "f90db5af061c6e6b16aff38e85489cb417d899f855daf6d9e1dbbc1e6de4221a",
+  "fixture": "owner-created standalone goal in disposable project",
+  "worker": "claude_code",
+  "workerAvailable": true,
+  "attemptsCharged": 1,
+  "lastError": "Worker spawn failed: External CLI dispatch requires durable goal_id and budget_task_id identity; worker was not started",
+  "hasBudgetTaskId": false,
+  "childStarted": false,
+  "state": "ready"
+}

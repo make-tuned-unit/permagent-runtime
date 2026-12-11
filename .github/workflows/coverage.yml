@@ -19,10 +19,6 @@ on:
 permissions:
   contents: read
 
-env:
-  # Must match ci.yml.
-  SHERPA_ONNX_VERSION: 1.13.2
-
 jobs:
   frontend:
     runs-on: ubuntu-latest
@@ -76,6 +72,8 @@ jobs:
       - name: Resolve sherpa-onnx prebuilt lib paths
         shell: bash
         run: |
+          SHERPA_ONNX_VERSION="$(python3 .github/scripts/sherpa-onnx-version.py)"
+          echo "SHERPA_ONNX_VERSION=$SHERPA_ONNX_VERSION" >> "$GITHUB_ENV"
           case "${{ runner.os }}-${{ runner.arch }}" in
             Linux-X64)    stem="sherpa-onnx-v${SHERPA_ONNX_VERSION}-linux-x64-shared-lib" ;;
             macOS-ARM64)  stem="sherpa-onnx-v${SHERPA_ONNX_VERSION}-osx-arm64-shared-lib" ;;

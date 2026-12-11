@@ -43,7 +43,8 @@ const FIXTURE_BAIT: &str = "Reviewed the pricing strategy for next quarter and \
 
 fn brain_with_rules(rules: Option<Vec<(String, String)>>) -> (tempfile::TempDir, Brain) {
     let dir = tempfile::tempdir().expect("tempdir");
-    let ontology = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/ontology.toml");
+    let ontology = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/ontology.sample.toml");
     let mut builder = Brain::builder()
         .data_dir(dir.path())
         .ontology_path(&ontology);
@@ -124,4 +125,12 @@ fn project_rules_still_classify() {
         "Shipped the Permagent splash rework today.",
     );
     assert_eq!(wing, "permagent");
+}
+
+/// Test binaries and examples never act on real machine state (launchd,
+/// LaunchAgent plists, the user's trading bot): see
+/// `permagent::config::base::real_side_effects_forbidden`.
+#[ctor::ctor(unsafe)]
+fn forbid_real_side_effects_in_this_binary() {
+    permagent::config::base::forbid_real_side_effects();
 }

@@ -73,6 +73,9 @@ pub fn all() -> HashMap<String, PronunciationEntry> {
 }
 
 /// True when this word was taught and will be spoken from the store.
+// Unused by the daemon binary itself (`cargo clippy --bins -D warnings`,
+// gate 5b 2026-10-20); kept as the lexicon's query API for the lib and tests.
+#[allow(dead_code)]
 pub fn known(word: &str) -> bool {
     let word = word.trim().to_lowercase();
     if word.is_empty() {

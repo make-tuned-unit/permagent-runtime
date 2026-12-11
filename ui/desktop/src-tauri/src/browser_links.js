@@ -30,7 +30,8 @@
 //
 // It also draws its own link context menu (in a shadow root, top frame only),
 // because WKWebView's default menu offers no "Open Link in New Tab" and the
-// remote page has no Tauri bridge to ask the React shell for one.
+// remote page may not call app commands (ipc_origin::guard) to ask the React
+// shell for one.
 //
 // SHAPE CONTRACT — this file is injected verbatim by `browser.rs` (via
 // `include_str!`, wrapped in an IIFE that calls `__permagentInstallLinks()`)
@@ -277,8 +278,8 @@ function __permagentInstallLinks() {
     }
     log('open in new tab (' + reason + ')', url);
     try {
-      // The ONLY channel out of the page: a remote page has no Tauri bridge
-      // (see create_browser_webview), so this is how the URL gets to the
+      // The ONLY channel out of the page: a remote page may not call app commands
+      // (ipc_origin::guard; see create_browser_webview), so this is how the URL gets to the
       // shell. WebKit routes it to createWebViewWithConfiguration:, wry to
       // on_new_window, browser.rs to `browser_new_window_request`, Browser.tsx
       // to a tab. It returns null here because Rust denies the native window
@@ -325,8 +326,8 @@ function __permagentInstallLinks() {
   }
 
   // Our own link menu, because WKWebView has no "Open Link in New Tab" item
-  // and the page has no Tauri bridge with which to ask the React shell for
-  // one. Rendered in a shadow root so the page's CSS cannot restyle or hide
+  // and the page may not call app commands (ipc_origin::guard) to ask the
+  // React shell for one. Rendered in a shadow root so the page's CSS cannot restyle or hide
   // it, and only for http(s) anchors so ordinary right-clicks (text selection,
   // images, a page's own menu) are left completely alone.
   function showMenu(url, x, y) {

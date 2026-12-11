@@ -1,0 +1,34 @@
+{
+  "model": "gemma4:e4b-it-qat",
+  "source": "synthetic local coding turn",
+  "requests": [
+    {
+      "route": "/api/generate",
+      "model": "gemma4:e4b-it-qat",
+      "schema": false,
+      "has_fixture_text": false,
+      "http": 200,
+      "returned_model": "gemma4:e4b-it-qat",
+      "done": true
+    }
+  ],
+  "path": "loopback observer on explicit trusted batch route",
+  "accepted_turn": {
+    "accepted": true
+  },
+  "seeded": true,
+  "start_response": {
+    "status": "started"
+  },
+  "run": {
+    "running": false,
+    "started_at": "2026-12-02T15:12:49.179469-04:00",
+    "finished_at": "2026-12-02T15:12:52.374845-04:00",
+    "described": 1,
+    "last_error": null
+  },
+  "backend_log_markers": {
+    "description generated on the Apple on-device model": 1
+  },
+  "interpretation": "Pre-fix candidate. Gemma warmed, but Apple Foundation Models produced the synthetic description before the selected Ollama model received its structured request."
+}

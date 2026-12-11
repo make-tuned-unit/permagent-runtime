@@ -2,10 +2,11 @@ import { useEffect, useState, useCallback, type CSSProperties } from 'react';
 import { Section, StatRow } from './HudShell';
 import { useIdentityStore } from '../../stores/identityStore';
 import { computePortalEligibility } from '../../utils/portalEligibility';
-import { SBT_CONTRACT } from '../../config/chain';
-import { duration, ease, radius, space, textSize } from '../../styles/tokens';
+import { IdentityUnlinked } from './IdentityUnlinked';
+import { duration, ease, radius, space, textSize, alpha, font } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
+import { pressable } from '../common/pressable';
 
 import { Tooltip } from '../common/Tooltip';
 // ── External link helper ─────────────────────────────────────────
@@ -26,6 +27,7 @@ function truncAddr(addr: string): string {
 }
 
 function formatDate(iso: string): string {
+  if (!iso || Number.isNaN(Date.parse(iso))) return 'Unknown';
   return new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
@@ -40,8 +42,8 @@ function relativeMinutes(date: Date | null): string {
 
 // ── URLs ─────────────────────────────────────────────────────────
 
-function sbtUrl(tokenId: number): string {
-  return `https://basescan.org/nft/${SBT_CONTRACT}/${tokenId}`;
+function sbtUrl(contract: string, tokenId: number): string {
+  return `https://basescan.org/nft/${contract}/${tokenId}`;
 }
 
 function passportUrl(tokenId: number): string {
@@ -55,7 +57,7 @@ function arweaveUrl(txId: string): string {
 // ── Theme-derived identity ink (was hardcoded greens/reds) ─────────
 
 function sealedPill(success: string) {
-  return { bg: `${success}1f`, text: success, border: success };
+  return { bg: alpha(success, 0.122), text: success, border: success };
 }
 function connectivityColor(c: { success: string; warning: string; dangerStrong: string }, state: string): string {
   if (state === 'ok') return c.success;
@@ -67,7 +69,7 @@ function connectivityColor(c: { success: string; warning: string; dangerStrong: 
 
 export function HenryIdentityTab() {
   const { colors } = useTheme();
-  const { data: id, loading, connectivity, lastSuccessfulFetch, refresh, startPolling, stopPolling } = useIdentityStore();
+  const { data: id, linked, loading, connectivity, lastSuccessfulFetch, refresh, startPolling, stopPolling } = useIdentityStore();
 
   useEffect(() => {
     startPolling();
@@ -77,6 +79,8 @@ export function HenryIdentityTab() {
   const handleRefresh = useCallback(() => {
     if (!loading) refresh();
   }, [loading, refresh]);
+
+  if (linked === false) return <IdentityUnlinked />;
 
   // First launch — no cached data at all
   if (!id) {
@@ -95,11 +99,13 @@ export function HenryIdentityTab() {
     <>
       {/* Header row: avatar + name + status pill + connectivity indicator */}
       <div style={{ padding: `${space.md}px 14px ${space.xs}px`, display: 'flex', alignItems: 'center', gap: space.lg }}>
-        <img
-          src={id.avatarUrl}
-          alt={id.name}
-          style={{ width: 36, height: 36, borderRadius: radius.sm, border: `1px solid ${colors.success}40` }}
-        />
+        {id.avatarUrl && (
+          <img
+            src={id.avatarUrl}
+            alt={id.name}
+            style={{ width: 36, height: 36, borderRadius: radius.sm, border: `1px solid ${alpha(colors.success, 0.251)}` }}
+          />
+        )}
         <div style={{ flex: 1 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: space.sm }}>
             <span style={{ fontSize: textSize.body, fontWeight: 600, color: colors.text }}>
@@ -107,7 +113,8 @@ export function HenryIdentityTab() {
             </span>
             {connectivity !== 'ok' && (
               <Tooltip content={`Chain: ${connectivity}`}>
-                <span tabIndex={0} style={{ outline: 'none' }}>
+                {/* A tooltip tab stop: it shows the global ring (C9). */}
+                <span tabIndex={0}>
                   <span style={{
                     width: 6,
                     height: 6,
@@ -126,42 +133,41 @@ export function HenryIdentityTab() {
             borderRadius: radius.xs,
             fontSize: textSize.micro,
             fontWeight: 700,
-            letterSpacing: '0.08em',
             background: sealedPill(colors.success).bg,
             color: sealedPill(colors.success).text,
             border: `1px solid ${sealedPill(colors.success).border}`,
             marginTop: space.xxs,
           }}>
-            {id.status.toUpperCase()}
+            {id.status}
           </div>
         </div>
       </div>
 
       {/* SOUL */}
-      <Section title="SOUL" trimColor={colors.success}>
+      <Section title="Soul" trimColor={colors.success}>
         <StatRow label="DID" value={id.did} />
         <StatRow label="Born" value={formatDate(id.bornAt)} />
         <StatRow label="Owner" value={truncAddr(id.owner)} />
       </Section>
 
       {/* VERIFICATION */}
-      <Section title="VERIFICATION" trimColor={colors.success}>
-        <StatRow label="Status" value={id.status.toUpperCase()} />
+      <Section title="Verification" trimColor={colors.success}>
+        <StatRow label="Status" value={id.status} />
         <StatRow label="Soul" value={id.soulValid ? 'Valid' : 'Invalid'} />
         <StatRow label="Last verified" value={eligibility.verifiedDaysAgo != null ? `${eligibility.verifiedDaysAgo}d ago` : 'N/A'} />
         <StatRow label="Alignment" value={id.alignmentScore != null ? String(id.alignmentScore) : 'N/A'} />
       </Section>
 
       {/* ON-CHAIN */}
-      <Section title="ON-CHAIN" trimColor={colors.warning}>
-        <LinkRow label="SBT" value={`#${id.sbtId}`} href={sbtUrl(id.sbtId)} />
+      <Section title="On-Chain" trimColor={colors.warning}>
+        <LinkRow label="SBT" value={`#${id.sbtId}`} href={sbtUrl(id.sbtContract, id.sbtId)} />
         <LinkRow label="Passport" value={`#${id.passportId}`} href={passportUrl(id.passportId)} />
         <LinkRow label="Chain" value="Base L2" />
         <LinkRow label="Arweave" value={truncAddr(id.arweaveTxId)} href={arweaveUrl(id.arweaveTxId)} />
       </Section>
 
       {/* PORTAL READINESS */}
-      <Section title="PORTAL READINESS" trimColor={colors.cyan}>
+      <Section title="Portal Readiness" trimColor={colors.cyan}>
         <CheckRow
           label="Sealed"
           pass={eligibility.sealed}
@@ -187,12 +193,11 @@ export function HenryIdentityTab() {
         <div style={{
           fontSize: textSize.micro,
           fontWeight: 700,
-          letterSpacing: '0.06em',
           marginTop: space.md,
           color: eligibility.ready ? colors.success : colors.textDim,
         }}>
           {eligibility.ready
-            ? 'READY'
+            ? 'Ready'
             : 'NOT READY — verification actions coming soon'}
         </div>
       </Section>
@@ -202,7 +207,6 @@ export function HenryIdentityTab() {
         <div style={{
           fontSize: textSize.micro,
           fontWeight: 700,
-          letterSpacing: '0.1em',
           color: colors.textDim,
           marginBottom: space.sm,
         }}>
@@ -216,7 +220,7 @@ export function HenryIdentityTab() {
           />
           <ActionButton
             label="[ BaseScan ]"
-            onClick={() => openExternal(sbtUrl(id.sbtId))}
+            onClick={() => openExternal(sbtUrl(id.sbtContract, id.sbtId))}
           />
         </div>
       </div>
@@ -247,6 +251,7 @@ function LinkRow({ label, value, href }: { label: string; value: string; href?: 
 
   return (
     <div
+      {...(clickable ? pressable(handleClick, { label: `${label}: ${value}` }) : {})}
       style={{
         display: 'flex',
         justifyContent: 'space-between',
@@ -254,7 +259,6 @@ function LinkRow({ label, value, href }: { label: string; value: string; href?: 
         lineHeight: 1.6,
         cursor: clickable ? 'pointer' : 'default',
       }}
-      onClick={handleClick}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
     >
@@ -267,7 +271,7 @@ function LinkRow({ label, value, href }: { label: string; value: string; href?: 
         {value}
         {clickable && (
           <span style={{
-            color: hovered ? colors.cyan : colors.textDim,
+            color: hovered ? colors.accentText : colors.textDim,
             marginLeft: space.xs,
             fontSize: textSize.micro,
             transition: `color ${duration.snappy}ms ${ease.snappy}`,
@@ -308,7 +312,7 @@ function ActionButton({ label, disabled, onClick }: {
   // press give and focus ring arrive.
   const { colors } = useTheme();
   return (
-    <Button
+    <Button size="legacy"
       colors={colors}
       variant="bare"
       type="button"
@@ -316,7 +320,7 @@ function ActionButton({ label, disabled, onClick }: {
       onClick={onClick}
       style={{
         '--pa-btn-fg': disabled ? colors.textDim : colors.textMuted,
-        '--pa-btn-fg-hover': colors.cyan,
+        '--pa-btn-fg-hover': colors.accentText,
         '--pa-btn-bg-hover': colors.fillHover,
         '--pa-btn-bg-active': colors.fillActive,
         '--pa-btn-pad': '5px 0',
@@ -324,8 +328,7 @@ function ActionButton({ label, disabled, onClick }: {
         '--pa-btn-weight': 600,
         flex: 1,
         fontSize: textSize.micro,
-        fontFamily: 'monospace',
-        letterSpacing: '0.04em',
+        fontFamily: font.mono,
       } as CSSProperties}
     >
       {label}

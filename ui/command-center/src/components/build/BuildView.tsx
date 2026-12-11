@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, type CSSProperties } from 'react';
 import { Panel, Group, Separator } from 'react-resizable-panels';
 import { FiGlobe, FiTerminal } from 'react-icons/fi';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, radius, space, alpha, shape, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import type { ThemeColors } from '../../styles/tokens';
 import { useDashboard } from '../dashboard/useDashboard';
 import { useCommandCenter } from '../../lib/store';
+import { StateBlock } from '../common/StateBlock';
 import { useBrowserNavigate } from '../../hooks/useBrowserNavigate';
 import { TerminalManager } from '../terminal/TerminalManager';
 import type { TerminalManagerHandle } from '../terminal/TerminalManager';
@@ -13,12 +14,16 @@ import { claimLaunch } from './pendingLaunch';
 import { Browser } from '../browser';
 import { ProjectChip } from './ProjectChip';
 import { CostStatusline } from './CostStatusline';
-import { progressRailStep } from '../../lib/buildProgress';
+import { progressRailStep, selectBuildTask } from '../../lib/buildProgress';
+import { useActiveHarnessRuns } from './useActiveHarnessRuns';
 import type { Project } from './useProjects';
 import { ViewHeader } from '../common/ViewHeader';
 import { Button } from '../common/Button';
+import { CouncilEscalation } from './CouncilEscalation';
+import { RecentRunsPanel } from './RecentRunsPanel';
 
 import { Tooltip } from '../common/Tooltip';
+import { GlassView } from '../common/GlassView';
 // Ensure a project site_url has a scheme so the in-app browser navigates
 // instead of treating it as a search query (e.g. www.reckonize.org → https://…).
 function ensureScheme(url: string): string {
@@ -54,6 +59,7 @@ function ToggleChip({
         aria-pressed={active}
         aria-label={label}
         onClick={onToggle}
+        size="large"
         style={{
           '--pa-btn-bg': active ? colors.cyanSoft : 'transparent',
           '--pa-btn-fg': active ? colors.text : colors.textMuted,
@@ -61,10 +67,8 @@ function ToggleChip({
           '--pa-btn-bg-hover': active ? colors.cyanSoft : colors.surfaceHi,
           '--pa-btn-border-hover': colors.borderHi,
           '--pa-btn-bg-active': active ? colors.cyanSoft : colors.surfaceHi,
-          '--pa-btn-pad': '0 12px',
-          '--pa-btn-radius': `${radius.md}px`,
-          height: 30,
-          fontSize: textSize.caption,
+          // C7: the large control box (28px; a '0 12px' pad pinned at 30),
+          // the capsule a toggle chip keeps.
           gap: space.sm,
           opacity: active ? 1 : 0.7,
         } as CSSProperties}
@@ -76,7 +80,8 @@ function ToggleChip({
 }
 
 export function BuildView() {
-  const { gradient, colors } = useTheme();
+  const { colors } = useTheme();
+  const nativePanes = '__TAURI_INTERNALS__' in window;
 
   const { data } = useDashboard();
   const terminalRef = useRef<TerminalManagerHandle>(null);
@@ -93,7 +98,7 @@ export function BuildView() {
   const switchToSession = useCommandCenter(s => s.switchToSession);
   const openChatDock = useCommandCenter(s => s.openChatDock);
   useEffect(() => {
-    if (!pendingTerminalLaunch) return;
+    if (!nativePanes || !pendingTerminalLaunch) return;
     // When the terminal pane is hidden, TerminalManager isn't mounted at all
     // (BuildView renders it only inside `!buildTerminalHidden`) — the ref
     // below is null. Claiming and clearing anyway is how a "Send to Claude"
@@ -124,11 +129,13 @@ export function BuildView() {
       launchId: id,
     });
     setPendingTerminalLaunch(null);
-  }, [pendingTerminalLaunch, setPendingTerminalLaunch, buildTerminalHidden, toggleBuildTerminal]);
+  }, [nativePanes, pendingTerminalLaunch, setPendingTerminalLaunch, buildTerminalHidden, toggleBuildTerminal]);
 
-  const agentName = data?.agent.name ?? 'Agent';
-  const hasActive = (data?.in_flight.length ?? 0) > 0;
-  const activeTask = hasActive ? data!.in_flight[0] : null;
+  // Only a coding-harness run with a turn in flight counts. A plain chat
+  // session (the dock creates one on open) is not a Build session.
+  const harnessRuns = useActiveHarnessRuns();
+  const activeTask = selectBuildTask(harnessRuns, data?.in_flight ?? []);
+  const hasActive = activeTask !== null;
 
   // Take over: open the in-flight session in the chat dock so the user can
   // steer (or stop) the run directly. `in_flight[i].id` IS a session id — the
@@ -146,8 +153,19 @@ export function BuildView() {
     // the program name in the tab label.
     const display = agent.split(' ')[0] || agent;
     const label = `${project.slug} · ${display}`;
-    terminalRef.current?.createProjectTab(project.rootPath, label, agent);
-  }, []);
+    if (terminalRef.current) {
+      terminalRef.current.createProjectTab(project.rootPath, label, agent);
+      return;
+    }
+    // Terminal pane is hidden (unmounted): queue via pendingTerminalLaunch so
+    // the effect above unhides buildTerminalHidden and creates the tab on mount.
+    setPendingTerminalLaunch({
+      id: `launch-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      rootPath: project.rootPath,
+      label,
+      command: agent,
+    });
+  }, [setPendingTerminalLaunch]);
 
   const openInBrowser = useBrowserNavigate();
   const handleVisitSite = useCallback((url: string) => {
@@ -157,16 +175,12 @@ export function BuildView() {
   }, [openInBrowser]);
 
   return (
-    <div style={{
+    <GlassView style={{
       width: '100%', height: '100%', display: 'flex', flexDirection: 'column',
-      background: gradient.workspace,
       color: colors.text, fontFamily: font.body,
     }}>
       <ViewHeader
-        // A tab's title is the tab's name. Build used to swap in the active
-        // task's title, which made it the one view whose header didn't say
-        // what tab you were on. The task moved to the subtitle — still
-        // visible, just no longer impersonating the page title.
+        // Keep the title block to one line so Projects stays beside Build.
         title="Build"
         // ProjectChip sits immediately right of the title (afterTitle), NOT in
         // `actions` at the far edge. The Build browser is a native webview that
@@ -174,30 +188,7 @@ export function BuildView() {
         // it and gets sliced; keeping the chip left, over the DOM pane, avoids
         // that. The Mobius that used to lead the header is gone — Build now
         // matches every other tab, whose header is a left-aligned title.
-        afterTitle={<ProjectChip onLaunch={handleLaunch} onVisitSite={handleVisitSite} />}
-        subtitle={
-          <span style={{ display: 'flex', alignItems: 'center', gap: space.md, minWidth: 0 }}>
-            <span style={{
-              width: 5, height: 5, borderRadius: '50%', flexShrink: 0,
-              background: hasActive ? colors.cyan : colors.textDim,
-              boxShadow: hasActive ? `0 0 6px ${colors.cyanGlow}` : 'none',
-            }} />
-            {activeTask && (
-              // Task titles are user/agent text and can be long — truncate
-              // here rather than let the subtitle push the bar to two rows.
-              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>
-                {activeTask.title}
-              </span>
-            )}
-            <span style={{ flexShrink: 0 }}>
-              {activeTask ? '· ' : ''}{agentName} · {hasActive ? 'thinking' : 'idle'}
-              {/* Idle Build said only "idle" — true, and no help at all to
-                  someone who has just arrived and is looking at an empty
-                  terminal. One clause on the line that is already there. */}
-              {!hasActive && !activeTask && ' — the terminal below runs your coding agent'}
-            </span>
-          </span>
-        }
+        afterTitle={nativePanes ? <ProjectChip onLaunch={handleLaunch} onVisitSite={handleVisitSite} /> : undefined}
         actions={<>
         {/* Progress rail — driven by the daemon's per-task progress estimate
             (dashboard in_flight[].progress, 0..0.95). Previously hardcoded to
@@ -212,7 +203,7 @@ export function BuildView() {
             what it is measuring while it does. */}
         {hasActive && (
           <Tooltip content={`Step ${progressRailStep(activeTask?.progress)} of 5 — the daemon's own estimate of how far along this task is`}>
-            <span tabIndex={0} style={{ outline: 'none' }}>
+            <span tabIndex={0}>
               <div
                 data-testid="build-progress-rail"
                 role="progressbar"
@@ -222,7 +213,7 @@ export function BuildView() {
                 aria-valuenow={progressRailStep(activeTask?.progress)}
                 style={{ display: 'flex', alignItems: 'center', gap: space.md }}
               >
-                <span style={{ fontSize: 10, color: colors.textDim, fontFamily: font.body, whiteSpace: 'nowrap' }}>
+                <span style={{ fontSize: textSize.caption1, color: colors.textMuted, fontFamily: font.body, whiteSpace: 'nowrap' }}>
                   Step {progressRailStep(activeTask?.progress)} of 5
                 </span>
                 <span style={{ display: 'flex', gap: space.sm }}>
@@ -230,7 +221,7 @@ export function BuildView() {
                     const step = progressRailStep(activeTask?.progress);
                     return (
                       <span key={n} style={{
-                        width: 26, height: 4, borderRadius: 2,
+                        width: 26, height: 4, borderRadius: shape.mark,
                         background: n < step ? colors.success : n === step ? colors.cyan : colors.border,
                         boxShadow: n === step ? `0 0 6px ${colors.cyanGlow}` : 'none',
                       }} />
@@ -245,7 +236,7 @@ export function BuildView() {
         {/* Pane visibility: hide one pane to give the other the full canvas.
             The store guarantees both are never hidden at once. Each chip is a
             toggle button — `aria-pressed` reflects whether its pane is shown. */}
-        <ToggleChip
+        {nativePanes && <><ToggleChip
           active={!buildTerminalHidden}
           label={buildTerminalHidden ? 'Show terminal panel' : 'Hide terminal panel'}
           title={buildTerminalHidden ? 'Show terminal' : 'Hide terminal — full-screen browser'}
@@ -264,7 +255,7 @@ export function BuildView() {
         >
           <FiGlobe size={12} aria-hidden="true" />
           Browser
-        </ToggleChip>
+        </ToggleChip></>}
 
         {/* Pause removed (2026-07 wiring audit): it had no handler and the
             daemon has no pause verb for an in-flight run — an action-styled
@@ -276,22 +267,26 @@ export function BuildView() {
               colors={colors}
               variant="primary"
               onClick={handleTakeOver}
-              style={{
-                '--pa-btn-pad': '0 14px',
-                '--pa-btn-radius': `${radius.md}px`,
-                height: 30,
-                fontSize: textSize.caption,
-                boxShadow: `0 0 14px ${colors.cyanGlow}`,
-              } as CSSProperties}
+              // C7: the large control box (was '0 14px' at 30px), and no
+              // `0 0 14px cyanGlow` halo — a neon glow is not depth (A7/D13).
+              size="large"
             >Take over</Button>
           </Tooltip>
         )}
         </>}
       />
 
+      <CouncilEscalation />
+
+      {/* B1 (dagK): `api.getHarnessRunHistory` existed with no caller — a run
+          left no trace in the UI the moment it finished. This surfaces the
+          daemon's own history (status, goal, duration, cost, evidence, and a
+          click through to the transcript) instead of only ever-active runs. */}
+      <RecentRunsPanel />
+
       {/* Terminal + Browser side by side, resizable */}
       <div style={{ flex: 1, minHeight: 0, padding: `${space.xl}px 18px` }}>
-        <Group
+        {nativePanes ? <Group
           orientation="horizontal"
           key={`${buildTerminalHidden}-${buildBrowserHidden}`}
         >
@@ -303,14 +298,18 @@ export function BuildView() {
           </Panel>
           )}
           {!buildTerminalHidden && !buildBrowserHidden && (
+          // C7: the rule lights from the separator's own data-separator state
+          // (hover / focus / active) in CSS (.pa-separator, index.css) — it
+          // was four mouse handlers writing the rule's style.
           <Separator
-            className="relative flex items-center justify-center w-1"
-            onMouseEnter={e => { const d = e.currentTarget.firstElementChild as HTMLElement | null; if (d) d.style.backgroundColor = `${colors.cyan}80`; }}
-            onMouseLeave={e => { const d = e.currentTarget.firstElementChild as HTMLElement | null; if (d) d.style.backgroundColor = colors.border; }}
-            onMouseDown={e => { const d = e.currentTarget.firstElementChild as HTMLElement | null; if (d) d.style.backgroundColor = colors.cyan; }}
-            onMouseUp={e => { const d = e.currentTarget.firstElementChild as HTMLElement | null; if (d) d.style.backgroundColor = `${colors.cyan}80`; }}
+            className="pa-separator relative flex items-center justify-center w-1"
+            style={{
+              '--pa-sep-rest': colors.border,
+              '--pa-sep-hover': alpha(colors.cyan, 0.502),
+              '--pa-sep-active': colors.cyan,
+            } as CSSProperties}
           >
-            <div className="transition-colors w-px h-full" style={{ backgroundColor: colors.border }} />
+            <div className="pa-separator__rule transition-colors w-px h-full" />
           </Separator>
           )}
           {!buildBrowserHidden && (
@@ -320,11 +319,14 @@ export function BuildView() {
             </div>
           </Panel>
           )}
-        </Group>
+        </Group> : (
+          <StateBlock tone="empty" compact title="Terminal and in-app browser"
+            detail="Open Build in Permagent on your Mac to start a coding session or let your agent read a page." />
+        )}
       </div>
 
       {/* Always-on cost meter: live, single-sourced session $ from the SSE ledger. */}
       <CostStatusline />
-    </div>
+    </GlassView>
   );
 }

@@ -1,20 +1,125 @@
-import { memo, useCallback, type CSSProperties } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { FiAlertCircle, FiCheck, FiCopy } from 'react-icons/fi';
-import { useCommandCenter, type ChatMessage } from '../../lib/store';
+import { recordStreamVisibleContent, useCommandCenter, type ChatMessage } from '../../lib/store';
 import { MessageRenderer } from './MessageRenderer';
 import { CitationMarker } from '../awareness/CitationMarker';
 import { useCopyToClipboard } from '../../lib/clipboard';
 import { dispatchBody } from './dispatchBody';
-import { font, space } from '../../styles/tokens';
+import { font, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 
 import { Tooltip } from '../common/Tooltip';
-function MessageBubbleInner({ message }: { message: ChatMessage }) {
+
+/** A bubble's ceiling: 85% of the transcript, but never wider than a readable
+ *  measure. The dock can now be dragged to half a 2560px window (960px), and a
+ *  paragraph run edge to edge at that width is ~140 characters a line — past
+ *  where the eye loses its place on the return sweep. 72ch holds a comfortable
+ *  line in the bubble's own type size; a narrow dock still gets the 85%. */
+export const BUBBLE_MAX_WIDTH = 'min(85%, 72ch)';
+
+function MessageBubbleInner({ message, entering = false, paceLiveText = true }: {
+  message: ChatMessage;
+  entering?: boolean;
+  paceLiveText?: boolean;
+}) {
   const { colors } = useTheme();
   const agentName = useCommandCenter(s => s.agentName);
   const isUser = message.role === 'user';
   const isSystem = message.role === 'system';
+  const isLiveStream = useCommandCenter(s => paceLiveText && s._streamingMessageId === message.id);
+  const points = Array.from(message.content ?? '');
+  const hasPaceHint = typeof message.paceInitialVisibleChars === 'number';
+  const initialVisible = Math.max(0, Math.min(points.length, message.paceInitialVisibleChars ?? 0));
+  const paceOnMount = message.role === 'assistant' && (
+    (isLiveStream && points.length > 0) || (hasPaceHint && initialVisible < points.length)
+  );
+  const [paced, setPaced] = useState(paceOnMount);
+  const [revealed, setRevealed] = useState(initialVisible);
+  const pacedRef = useRef(paceOnMount);
+  const streamingRef = useRef(false);
+  const bypassRef = useRef(false);
+  const targetRef = useRef(0);
+  const revealedRef = useRef(initialVisible);
+  const lastTickAtRef = useRef(Date.now());
+  targetRef.current = points.length;
+  streamingRef.current = isLiveStream;
+  revealedRef.current = revealed;
+
+  // Pace the live row and any authoritative segments that Finish derives from
+  // it. If the row survives Finish, keep revealing at the same rate until its
+  // complete server text is visible. Ordinary history always renders in full.
+  useEffect(() => {
+    const shouldPace = points.length > 0 && (
+      isLiveStream || (hasPaceHint && initialVisible < points.length)
+    );
+    if (!shouldPace || bypassRef.current) return;
+    if (!pacedRef.current) {
+      pacedRef.current = true;
+      setPaced(true);
+      setRevealed(initialVisible);
+      revealedRef.current = initialVisible;
+      lastTickAtRef.current = Date.now();
+    }
+  }, [isLiveStream, points.length, initialVisible, hasPaceHint]);
+
+  // Stop is an explicit request to end the paced presentation as well as the
+  // provider turn. The store marks the current row fully visible before its
+  // authoritative Finish re-read starts.
+  useLayoutEffect(() => {
+    if (isLiveStream || !hasPaceHint || initialVisible < points.length || !paced) return;
+    bypassRef.current = true;
+    pacedRef.current = false;
+    revealedRef.current = points.length;
+    setRevealed(points.length);
+    setPaced(false);
+  }, [isLiveStream, hasPaceHint, initialVisible, points.length, paced]);
+
+  useEffect(() => {
+    if (!paced) return;
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      const elapsed = Math.min(100, Math.max(0, now - lastTickAtRef.current));
+      lastTickAtRef.current = now;
+      const increment = Math.max(1, Math.floor(elapsed * 42 / 1000));
+      const next = Math.min(targetRef.current, revealedRef.current + increment);
+      if (next !== revealedRef.current) {
+        revealedRef.current = next;
+        setRevealed(next);
+      }
+      if (!streamingRef.current && next >= targetRef.current) {
+        pacedRef.current = false;
+        setPaced(false);
+        window.clearInterval(timer);
+      }
+    }, 100);
+    return () => window.clearInterval(timer);
+  }, [paced, message.id]);
+
+  const showAll = () => {
+    bypassRef.current = true;
+    pacedRef.current = false;
+    revealedRef.current = targetRef.current;
+    setRevealed(targetRef.current);
+    recordStreamVisibleContent(message.id, points.join(''));
+    setPaced(false);
+  };
+  // When the reasoning row mounted before the first answer delta, hide that
+  // delta in this render already; waiting for the effect would flash it once.
+  // Apply the hint in render as well as the effect below. A Finish can replace
+  // an empty streaming placeholder with authoritative text while reusing this
+  // component; waiting for the effect would commit the full answer once, then
+  // shrink it back to the paced prefix (a visible flash).
+  const renderPaced = !bypassRef.current && (
+    paced || (isLiveStream && points.length > 0) || (hasPaceHint && initialVisible < points.length)
+  );
+  const shownContent = renderPaced ? points.slice(0, revealed).join('') : message.content;
+
+  // Keep the live display progress available to the Finish reconciliation
+  // without causing a store render for every reveal tick.
+  useEffect(() => {
+    if (isLiveStream) recordStreamVisibleContent(message.id, shownContent);
+  }, [isLiveStream, message.id, shownContent]);
   const ctx = message.context_attached;
 
   const { state: copyState, copy } = useCopyToClipboard();
@@ -26,29 +131,29 @@ function MessageBubbleInner({ message }: { message: ChatMessage }) {
   const canCopy = !isUser && !!message.content?.trim();
 
   const bubbleStyle = isUser
-    ? { backgroundColor: colors.userBubble, border: `1px solid ${colors.purple}30` }
+    ? { backgroundColor: colors.userBubble, border: `1px solid ${colors.border}` }
     : { backgroundColor: colors.surface, boxShadow: colors.cardShadow, ...(colors.cardHighlight ? { boxShadow: `${colors.cardShadow}, ${colors.cardHighlight}` } : {}) };
 
   return (
-    <div className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}>
-      <div className="max-w-[85%] rounded-xl px-3.5 py-2.5" style={{ ...bubbleStyle, overflowWrap: 'break-word', wordBreak: 'break-word', minWidth: 0 }}>
+    <div className={`flex ${isUser ? 'justify-end' : 'justify-start'}${entering ? ' pa-row-in' : ''}`} style={entering ? { transformOrigin: isUser ? 'right bottom' : 'left bottom' } : undefined}>
+      <div className="rounded-xl px-3.5 py-2.5" style={{ ...bubbleStyle, maxWidth: BUBBLE_MAX_WIDTH, overflowWrap: 'break-word', wordBreak: 'break-word', minWidth: 0 }}>
         <div className="flex items-center gap-2 mb-1">
           <span
-            className="text-[11px]"
+            className="text-pa-micro"
             style={{ fontFamily: font.display, fontWeight: 600, color: colors.textMuted }}
           >
             {isUser ? 'You' : isSystem ? 'System' : agentName}
           </span>
           <span
-            className="text-[10px]"
-            style={{ fontFamily: font.mono, color: colors.textDim }}
+            className="text-pa-caption1"
+            style={{ fontFamily: font.mono, color: colors.textMuted }}
           >
             {new Date(message.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
           </span>
 
           {canCopy && (
             <Tooltip content="Copy message">
-              <Button
+              <Button size="legacy"
                 colors={colors}
                 variant="bare"
                 type="button"
@@ -66,7 +171,7 @@ function MessageBubbleInner({ message }: { message: ChatMessage }) {
                   '--pa-btn-bg-hover': 'transparent',
                   '--pa-btn-pad': '0',
                   fontFamily: font.mono,
-                  fontSize: 10,
+                  fontSize: textSize.micro,
                   gap: space.xs,
                 } as CSSProperties}
               >
@@ -88,13 +193,26 @@ function MessageBubbleInner({ message }: { message: ChatMessage }) {
 
         {isSystem ? (
           <div
-            className="text-[12px] leading-relaxed whitespace-pre-wrap"
+            className="text-pa-caption leading-relaxed whitespace-pre-wrap"
             style={{ fontFamily: font.body, color: colors.textMuted }}
           >
             {message.content}
           </div>
         ) : (
-          <MessageRenderer message={message} />
+          <MessageRenderer message={shownContent === message.content ? message : { ...message, content: shownContent }} />
+        )}
+
+        {renderPaced && revealed < points.length && (
+          <Button
+            colors={colors}
+            variant="bare"
+            size="small"
+            onClick={showAll}
+            className="mt-1 text-pa-micro underline underline-offset-2 opacity-70 hover:opacity-100"
+            style={{ '--pa-btn-fg': colors.textMuted, fontFamily: font.body } as CSSProperties}
+          >
+            Show all
+          </Button>
         )}
 
         {ctx && (ctx.probed_memories.length > 0 || ctx.recalled_memories.length > 0) && (

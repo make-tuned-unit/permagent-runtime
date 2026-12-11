@@ -1,3 +1,5 @@
+//! Filesystem roots. In lib test builds an unset `PERMAGENT_PATH_ROOT` falls back to the pinned temp root, never `~/.permagent`, so a test racing an env-var window cannot write to the live store.
+
 use std::path::PathBuf;
 
 pub struct Paths;
@@ -7,10 +9,20 @@ impl Paths {
         if let Ok(test_root) = std::env::var("PERMAGENT_PATH_ROOT") {
             PathBuf::from(test_root)
         } else {
-            dirs::home_dir()
-                .expect("permagent requires a home dir")
-                .join(".permagent")
+            Self::unset_root_fallback()
         }
+    }
+
+    #[cfg(not(test))]
+    fn unset_root_fallback() -> PathBuf {
+        dirs::home_dir()
+            .expect("permagent requires a home dir")
+            .join(".permagent")
+    }
+
+    #[cfg(test)]
+    fn unset_root_fallback() -> PathBuf {
+        crate::config::base::test_config_root()
     }
 
     pub fn config_dir() -> PathBuf {
@@ -82,5 +94,23 @@ impl Paths {
     /// repo path, never a hardcoded project.
     pub fn grow_media_dir() -> PathBuf {
         Self::base_dir().join("grow-media")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lib_test_never_resolves_paths_to_the_home_permagent_dir_20261020() {
+        let _env = env_lock::lock_env([("PERMAGENT_PATH_ROOT", None::<&str>)]);
+        let base = Paths::base_dir();
+        assert!(
+            base.starts_with(crate::config::base::test_config_root()),
+            "{} must be under the test root",
+            base.display()
+        );
+        let live = dirs::home_dir().expect("home dir").join(".permagent");
+        assert!(!base.starts_with(&live));
     }
 }

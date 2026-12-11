@@ -1,0 +1,26 @@
+{
+  "candidateSha256": "8720a1d9ce956b8e52895e86c88d16d375dd8b98079e5b0681e294fe6e3d6817",
+  "platform": "macOS",
+  "backupAndRestore": [
+    "permagentd profile-backup",
+    "permagentd profile-restore"
+  ],
+  "liveBackupRefused": true,
+  "originalProfileMovedAside": true,
+  "byteIdenticalBeforeRestart": [
+    "spectral/permagent.db",
+    "brain/memory.db",
+    "brain/recognition.db",
+    "brain/graph.sqlite",
+    "config.yaml",
+    "session attachment"
+  ],
+  "restartedHttpReadback": [
+    "session id",
+    "configuration value",
+    "attachment bytes"
+  ],
+  "attachmentBytes": 270,
+  "attachmentSha256": "e2a8110887a107bdd852a56defca46802d14b085140ed0f8a54affaf941d27b3",
+  "source": "disposable profile and synthetic upload"
+}

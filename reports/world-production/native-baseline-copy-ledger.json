@@ -1,0 +1,30 @@
+[
+  {
+    "source": "/Applications/Permagent.app/Contents/MacOS/permagentd",
+    "destination": "ui/desktop/src-tauri/binaries/permagentd-aarch64-apple-darwin",
+    "bytes": 366068496,
+    "sha256": "203f1dea2d41bda76761662312d9ff7f2e95d50971acf192dd2ef165f0d4b1fe",
+    "copy": "ordinary independent inode"
+  },
+  {
+    "source": "/Applications/Permagent.app/Contents/MacOS/permagent",
+    "destination": "ui/desktop/src-tauri/binaries/permagent-aarch64-apple-darwin",
+    "bytes": 275895552,
+    "sha256": "4634e9a19989c1ca048577f96540060fb7996c7942206e13bcb45a05f391d6be",
+    "copy": "ordinary independent inode"
+  },
+  {
+    "source": "/Applications/Permagent.app/Contents/Frameworks/libonnxruntime.dylib",
+    "destination": "ui/desktop/src-tauri/binaries/libonnxruntime.dylib",
+    "bytes": 28025744,
+    "sha256": "bae70d236183c779433f42e5c5ee00d45e5c76bf40c15abde6fcd5f9ddeee952",
+    "copy": "ordinary independent inode"
+  },
+  {
+    "source": "/Applications/Permagent.app/Contents/Frameworks/libsherpa-onnx-c-api.dylib",
+    "destination": "ui/desktop/src-tauri/binaries/libsherpa-onnx-c-api.dylib",
+    "bytes": 4102896,
+    "sha256": "90a71273a2d707026136b88bda9cf6390498ac736e346269877a004cf9cf13ef",
+    "copy": "ordinary independent inode"
+  }
+]

@@ -51,10 +51,24 @@ const SCANNED = ['components/settings', 'components/history'];
 const KEYS_BEFORE = [
   // Autonomy → trust level.
   'GOOSE_MODE',
-  // Models → Chat / Harness role table (model_roles.rs).
-  'chat_provider', 'chat_model', 'harness_provider', 'harness_model',
-  // Models → Voice route (voice_model.rs). Literal on both sides.
-  'voice_provider', 'voice_model',
+  // Memory → "What Henry learns from": per-source on/off toggle
+  // (MemoryFeedPanel.tsx), a genuinely new control added in the memory-feed
+  // lane (2026-09-25, second coordinator review) — not a lost/renamed one.
+  // Backend: `crates/goose/src/brain_feed.rs::DISABLED_SOURCES_KEY`.
+  'BRAIN_FEED_DISABLED_SOURCES',
+  // Persona → "On-chain identity (optional)" (OnChainIdentitySection.tsx): the
+  // opt-in chitin.id slug and contract set, empty by default. A new control,
+  // not a lost/renamed one.
+  'identity_chain',
+  'identity_chitin_slug',
+  // NOT HERE ANY MORE, and deliberately: `chat_provider` / `chat_model` /
+  // `harness_provider` / `harness_model` (model_roles.rs) and `voice_provider`
+  // / `voice_model` (voice_model.rs) were six config keys this surface wrote
+  // by hand. They are now ONE named endpoint — `api.setModelRoute(role,
+  // provider, model)` — and the daemon writes the keys. That is a stated change
+  // to HOW Settings writes them, not a lost control: the endpoint is frozen in
+  // `ENDPOINT_WRITERS` below, and `SettingsView.models.test.tsx` holds the
+  // per-role call. A pane merge still cannot drop them silently.
   // Preferences → Your code.
   'dev_roots',
   // The Guard's sweep cadence, on its own agent page.
@@ -91,21 +105,9 @@ const DYNAMIC_WRITERS: readonly DynamicWriter[] = [
   },
   {
     file: 'components/settings/agents/agentSettings.tsx',
-    call: 'api.upsertConfig(key, list)',
+    call: 'api.upsertConfig(configKey, list)',
     keys: ['watcher_topics', 'watcher_muted_subjects'],
-    why: "The Watcher's two teaching fields share one save function; `key` is a union-typed parameter, so the range is exactly these two.",
-  },
-  {
-    file: 'components/settings/SettingsView.tsx',
-    call: 'api.upsertConfig(providerKey',
-    keys: ['chat_provider', 'harness_provider'],
-    why: '`RoleModelRow` is rendered once for Chat and once for Harness and takes its key as a prop. Voice is NOT in this range — its precedence differs, so it keeps its own literal writes.',
-  },
-  {
-    file: 'components/settings/SettingsView.tsx',
-    call: 'api.upsertConfig(modelKey',
-    keys: ['chat_model', 'harness_model'],
-    why: 'The model half of the same two rows.',
+    why: "The Watcher's two teaching fields share one save function; `configKey` is a union-typed parameter, so the range is exactly these two.",
   },
   {
     file: 'components/settings/ConfigureProviderModal.tsx',
@@ -123,6 +125,10 @@ const DYNAMIC_WRITERS: readonly DynamicWriter[] = [
  * still be calling it.
  */
 const ENDPOINT_WRITERS: readonly { call: string; file: string; what: string }[] = [
+  // The Chat / Harness / Voice model routes. One endpoint for all three, so a
+  // role cannot be wired to a different precedence than its neighbours by
+  // accident; `RoleModelRow` is rendered once per role and passes its own.
+  { call: 'api.setModelRoute(', file: 'components/settings/SettingsView.tsx', what: 'the Chat / Harness / Voice model routes' },
   { call: 'api.setSovereignty(', file: 'components/settings/SettingsView.tsx', what: 'the data boundary and prompt capture' },
   { call: 'api.setAnalyticsConsent(', file: 'components/settings/SettingsView.tsx', what: 'product-analytics consent' },
   { call: 'api.setLibrarianSchedule(', file: 'components/settings/agents/agentSettings.tsx', what: "the Librarian's nightly schedule and pruning" },

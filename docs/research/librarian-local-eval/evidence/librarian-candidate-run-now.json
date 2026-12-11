@@ -1,0 +1,58 @@
+{
+  "model": "gemma4:e4b-it-qat",
+  "source": "synthetic local coding turn",
+  "requests": [],
+  "path": "ordinary on-device route, owned Ollama on localhost:11434",
+  "accepted_turn": {
+    "accepted": true
+  },
+  "seeded": true,
+  "start_response": {
+    "status": "started"
+  },
+  "run": {
+    "running": false,
+    "started_at": "2026-12-02T15:38:37.841906-04:00",
+    "finished_at": "2026-12-02T15:38:41.200728-04:00",
+    "described": 1,
+    "last_error": null
+  },
+  "served_model_resident": true,
+  "description": "Mira reviewed ticket QA-417 on April 24 and kept it open for a second review. Related terms: ticket, tickets, review, reviewed, Mira, QA-417, April 24. Categories: support, issue tracking, customer service.",
+  "persisted_after_restart": true,
+  "search_after_restart": {
+    "query": "Mira QA-417",
+    "rank_in_first_five": 1
+  },
+  "description_vocabulary_search": [
+    {
+      "query": "tickets",
+      "rank_in_first_five": 1
+    },
+    {
+      "query": "support",
+      "rank_in_first_five": 1
+    },
+    {
+      "query": "issue",
+      "rank_in_first_five": 1
+    },
+    {
+      "query": "tracking",
+      "rank_in_first_five": 1
+    },
+    {
+      "query": "customer",
+      "rank_in_first_five": 1
+    },
+    {
+      "query": "service",
+      "rank_in_first_five": 1
+    }
+  ],
+  "backend_log_markers": {
+    "description generated on explicitly selected Ollama backend": 1
+  },
+  "binary_sha256": "06dde186964ed6562c5fbb312778f5ad3c7390fad3042e5c6109f86392eff076",
+  "source_revision_for_routing": "b99abc3fc"
+}

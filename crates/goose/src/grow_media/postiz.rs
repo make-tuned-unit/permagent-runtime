@@ -5,8 +5,9 @@
 //! *this user's* secret store. There is no shared app key and no project is
 //! special-cased.
 //!
-//! Auth is the raw key in `Authorization` (not `Bearer`). Default base is
-//! Postiz Cloud so Instagram/LinkedIn OAuth apps stay with Postiz.
+//! Auth is the raw key in `Authorization` (not `Bearer`). Saving without a
+//! base URL binds the key to Postiz Cloud so Instagram/LinkedIn OAuth apps stay
+//! with Postiz; a key with no stored base URL is never sent anywhere.
 
 use std::path::Path;
 use std::time::Duration;
@@ -41,17 +42,43 @@ pub struct CreatedPost {
     pub integration: String,
 }
 
-pub fn api_key_configured() -> bool {
-    read_secret(API_KEY).is_some()
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListedPost {
+    pub id: String,
+    pub state: String,
+    pub integration_id: Option<String>,
+    pub content: Option<String>,
+    pub error: Option<String>,
+    pub publish_date: Option<String>,
+    pub release_url: Option<String>,
 }
 
-pub fn base_url() -> String {
+/// Usable only when BOTH the key and the endpoint it was saved for are present.
+///
+/// 2026-11-06 (QA Area 7 G1, P0 #3): the key lives in the secret store and the
+/// base URL in per-root config. When they diverged (another data root, a reset
+/// config.yaml) the old fallback paired the user's self-hosted key with the
+/// public Postiz Cloud host, so the next call would have sent it there. Saving
+/// in Grow always writes the base URL (Cloud included), so a key with no stored
+/// endpoint is unbound: report it unconfigured and send nothing.
+pub fn api_key_configured() -> bool {
+    read_secret(API_KEY).is_some() && configured_base_url().is_some()
+}
+
+/// The endpoint explicitly saved alongside the key, if any. Never defaulted.
+pub fn configured_base_url() -> Option<String> {
     Config::global()
         .get_param::<String>(BASE_URL_KEY)
         .ok()
         .map(|s| s.trim().trim_end_matches('/').to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| DEFAULT_BASE.to_string())
+}
+
+/// Display value only (status / settings form). Requests use
+/// [`configured_base_url`] via [`PostizClient::from_user_secrets`].
+pub fn base_url() -> String {
+    configured_base_url().unwrap_or_else(|| DEFAULT_BASE.to_string())
 }
 
 fn read_secret(key: &str) -> Option<String> {
@@ -70,12 +97,18 @@ pub struct PostizClient {
 
 impl PostizClient {
     pub fn from_user_secrets() -> Option<Self> {
-        let api_key = read_secret(API_KEY)?;
-        Some(Self::new(base_url(), api_key))
+        Self::from_bound_parts(read_secret(API_KEY), configured_base_url())
+    }
+
+    /// A client only for a key AND an explicitly stored endpoint — never a key
+    /// paired with [`DEFAULT_BASE`] by omission (see [`api_key_configured`]).
+    fn from_bound_parts(api_key: Option<String>, base_url: Option<String>) -> Option<Self> {
+        Some(Self::new(base_url?, api_key?))
     }
 
     pub fn new(base_url: String, api_key: String) -> Self {
         let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(120))
             .build()
             .expect("reqwest client");
@@ -263,6 +296,69 @@ impl PostizClient {
             })
             .collect())
     }
+
+    /// Read Postiz's delivery state for a bounded date interval. Public API
+    /// exposes `GET /posts?startDate&endDate`; Grow calls this only after the
+    /// user asks to refresh a card's receipt.
+    pub async fn list_posts(
+        &self,
+        start_date: &str,
+        end_date: &str,
+    ) -> Result<Vec<ListedPost>, String> {
+        let mut url = url::Url::parse(&self.url("/posts")).map_err(|e| e.to_string())?;
+        url.query_pairs_mut()
+            .append_pair("startDate", start_date)
+            .append_pair("endDate", end_date);
+        let resp = self
+            .http
+            .get(url)
+            .header("Authorization", &self.api_key)
+            .timeout(Duration::from_secs(20))
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        if !resp.status().is_success() {
+            return Err(Self::json_error(resp).await);
+        }
+        let value: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
+        let items = value
+            .as_array()
+            .or_else(|| value.get("posts").and_then(|v| v.as_array()))
+            .ok_or_else(|| "Postiz posts response did not contain a posts array".to_string())?;
+        Ok(items
+            .iter()
+            .filter_map(|v| {
+                let id = v
+                    .get("id")
+                    .or_else(|| v.get("postId"))
+                    .and_then(|x| x.as_str())?
+                    .to_string();
+                Some(ListedPost {
+                    id,
+                    integration_id: v
+                        .pointer("/integration/id")
+                        .and_then(|x| x.as_str())
+                        .map(str::to_owned),
+                    content: v.get("content").and_then(|x| x.as_str()).map(str::to_owned),
+                    state: v
+                        .get("state")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    error: v.get("error").and_then(|x| x.as_str()).map(str::to_string),
+                    publish_date: v
+                        .get("publishDate")
+                        .and_then(|x| x.as_str())
+                        .map(str::to_string),
+                    release_url: v
+                        .get("releaseURL")
+                        .or_else(|| v.get("releaseUrl"))
+                        .and_then(|x| x.as_str())
+                        .map(str::to_string),
+                })
+            })
+            .collect::<Vec<_>>())
+    }
 }
 
 fn mime_for(name: &str) -> &'static str {
@@ -314,7 +410,7 @@ pub fn channel_label(channel: &str) -> &'static str {
 mod tests {
     use super::*;
     use tempfile::TempDir;
-    use wiremock::matchers::{header, method, path};
+    use wiremock::matchers::{header, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     #[test]
@@ -324,6 +420,27 @@ mod tests {
         assert_eq!(providers_for("li"), ["linkedin", "linkedin-page"]);
         assert_eq!(channel_label("ig"), "Instagram");
         assert!(providers_for("tiktok").is_empty());
+    }
+
+    /// QA 2026-11-06 (Area 7 G1): a key without its saved endpoint must not be
+    /// paired with the public Cloud default — no client, so nothing is sent.
+    #[tokio::test]
+    async fn key_without_bound_base_url_sends_nothing() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+            .expect(0)
+            .mount(&server)
+            .await;
+
+        assert!(PostizClient::from_bound_parts(Some("live-key".into()), None).is_none());
+        assert!(PostizClient::from_bound_parts(None, Some(server.uri())).is_none());
+
+        let bound = PostizClient::from_bound_parts(Some("k".into()), Some(server.uri()))
+            .expect("key + explicit endpoint is usable");
+        assert_eq!(bound.base_url, server.uri());
+        assert_ne!(bound.base_url, DEFAULT_BASE);
+        // `expect(0)` is verified when `server` drops; no request was made.
     }
 
     #[tokio::test]
@@ -348,6 +465,56 @@ mod tests {
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].id, "int-1");
         assert_eq!(list[0].identifier, "instagram-standalone");
+    }
+
+    #[tokio::test]
+    async fn lists_posts_in_a_bounded_window_and_reads_delivery_receipt() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/posts"))
+            .and(header("Authorization", "test-key"))
+            .and(query_param("startDate", "2026-08-20T00:00:00+00:00"))
+            .and(query_param("endDate", "2026-08-22T00:00:00+00:00"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "posts": [{
+                    "id": "post-9",
+                    "state": "PUBLISHED",
+                    "error": null,
+                    "publishDate": "2026-08-21T15:00:00.000Z",
+                    "releaseURL": "https://example.invalid/p/9"
+                }]
+            })))
+            .mount(&server)
+            .await;
+        let client = PostizClient::new(server.uri(), "test-key".into());
+        let posts = client
+            .list_posts("2026-08-20T00:00:00+00:00", "2026-08-22T00:00:00+00:00")
+            .await
+            .unwrap();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].id, "post-9");
+        assert_eq!(posts[0].state, "PUBLISHED");
+        assert_eq!(
+            posts[0].release_url.as_deref(),
+            Some("https://example.invalid/p/9")
+        );
+    }
+
+    #[tokio::test]
+    async fn surfaces_provider_errors_for_status_refresh() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/posts"))
+            .respond_with(ResponseTemplate::new(503).set_body_string("maintenance"))
+            .mount(&server)
+            .await;
+        let client = PostizClient::new(server.uri(), "test-key".into());
+        let error = client
+            .list_posts("2026-08-20T00:00:00Z", "2026-08-22T00:00:00Z")
+            .await
+            .unwrap_err();
+        assert!(error.starts_with("Postiz HTTP 503"), "{error}");
+        assert!(error.ends_with(": maintenance"), "{error}");
     }
 
     #[tokio::test]

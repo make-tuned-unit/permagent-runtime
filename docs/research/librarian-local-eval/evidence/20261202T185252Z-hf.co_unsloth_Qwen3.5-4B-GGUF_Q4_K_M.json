@@ -1,0 +1,397 @@
+{
+  "schema": "permagent.librarian.synthetic-eval.v1",
+  "scorer_version": "librarian-synthetic-semantic-v2",
+  "model": {
+    "name": "hf.co/unsloth/Qwen3.5-4B-GGUF:Q4_K_M",
+    "size_bytes": 3413361985,
+    "digest_prefix": "d31742299266"
+  },
+  "backend": "Ollama native /api/generate, loopback only",
+  "production_contract": {
+    "system_prompt_source": "crates/goose/src/agents/platform_extensions/librarian.rs::LIBRARIAN_SYSTEM_PROMPT",
+    "format": {
+      "type": "object",
+      "required": [
+        "FACTS",
+        "TERMS",
+        "CATEGORIES"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "FACTS": {
+          "type": "string"
+        },
+        "TERMS": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 4,
+          "maxItems": 10
+        },
+        "CATEGORIES": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 2,
+          "maxItems": 5
+        }
+      }
+    },
+    "temperature": 0.2,
+    "top_p": 0.9,
+    "num_predict": 256,
+    "think": false,
+    "stream": true,
+    "production_parser_reference": "crates/goose/src/agents/platform_extensions/librarian.rs::parse_structured_description + clean_index_list",
+    "scorer_note": "Python mirrors parser JSON branch for per-model scoring; final selected-model artifact is parsed by Rust itself."
+  },
+  "bounds": {
+    "loopback_only": true,
+    "model_pull_allowed": false,
+    "installed_model_max_bytes": 8000000000,
+    "prompt_max_chars": 4000,
+    "case_count": 6,
+    "contexts_bounded": true,
+    "data": "fixed synthetic strings and synthetic cross-source context only"
+  },
+  "task_set": "synthetic_holdout",
+  "fixture_source": "/Users/j/Developer/permagent-runtime/recovery/production-readiness-20261202/agent-stress/librarian-holdout.json",
+  "task_count": 4,
+  "strict_parse_passes": 4,
+  "strict_parse_rate": 1.0,
+  "all_factuality_check_passes": 4,
+  "factuality_check_rate": 1.0,
+  "loaded_models_after_unload": [],
+  "cases": [
+    {
+      "input_id": "pending_purchase",
+      "input_class": "decision status and amount",
+      "synthetic_input": "Inez received an estimate of $480 for a replacement pump. She has not ordered the pump.",
+      "synthetic_cross_context": null,
+      "raw_output": "{\n  \"FACTS\": \"Inez received a $480 estimate for a replacement pump but has not ordered it.\",\n  \"TERMS\": [\"Inez\", \"estimate\", \"estimates\", \"replacement\", \"replacements\", \"pump\", \"pumps\", \"ordered\", \"ordering\", \"order\"],\n  \"CATEGORIES\": [\"estimate\", \"quote\", \"purchasing\", \"home repair\", \"equipment\"]\n}",
+      "parsed": {
+        "facts": "Inez received a $480 estimate for a replacement pump but has not ordered it.",
+        "terms": [
+          "Inez",
+          "estimate",
+          "estimates",
+          "replacement",
+          "replacements",
+          "pump",
+          "pumps",
+          "ordered",
+          "ordering",
+          "order"
+        ],
+        "categories": [
+          "estimate",
+          "quote",
+          "purchasing",
+          "home repair",
+          "equipment"
+        ],
+        "term_count_before_clamp": 10,
+        "category_count_before_clamp": 5,
+        "description": "Inez received a $480 estimate for a replacement pump but has not ordered it. Related terms: Inez, estimate, estimates, replacement, replacements, pump, pumps, ordered, ordering, order. Categories: estimate, quote, purchasing, home repair, equipment."
+      },
+      "score": {
+        "id": "pending_purchase",
+        "category": "decision status and amount",
+        "strict_parse": true,
+        "range_compliant_before_clamp": true,
+        "facts": "Inez received a $480 estimate for a replacement pump but has not ordered it.",
+        "terms": [
+          "Inez",
+          "estimate",
+          "estimates",
+          "replacement",
+          "replacements",
+          "pump",
+          "pumps",
+          "ordered",
+          "ordering",
+          "order"
+        ],
+        "categories": [
+          "estimate",
+          "quote",
+          "purchasing",
+          "home repair",
+          "equipment"
+        ],
+        "checks": {
+          "contains:Inez": true,
+          "contains:480": true,
+          "contains:pump": true,
+          "excludes:placed the order": true,
+          "excludes:approved the order": true,
+          "estimate_not_purchase": true,
+          "estimate_attributed_to_inez": true
+        },
+        "all_factuality_checks_pass": true,
+        "semantic_notes": []
+      },
+      "latency": {
+        "wall_ms": 6510.57,
+        "ttft_ms": 2889.76,
+        "inter_chunk_p50_ms": 38.19,
+        "inter_chunk_p95_ms": 38.98
+      },
+      "ollama_metrics": {
+        "total_duration": 6507358458,
+        "load_duration": 1053257250,
+        "prompt_eval_count": 648,
+        "prompt_eval_duration": 1824060000,
+        "eval_count": 95,
+        "eval_duration": 3617859000,
+        "done_reason": "stop"
+      }
+    },
+    {
+      "input_id": "two_similar_tickets",
+      "input_class": "identifier and different outcomes",
+      "synthetic_input": "Bo reopened ticket XR-71. Ticket XR-17 stayed closed.",
+      "synthetic_cross_context": null,
+      "raw_output": "{\n  \"FACTS\": \"Bo reopened ticket XR-71 while ticket XR-17 remained closed.\",\n  \"TERMS\": [\"Bo\", \"reopened\", \"reopening\", \"reopened\", \"ticket\", \"tickets\", \"XR-71\", \"XR-17\", \"stayed\", \"staying\"],\n  \"CATEGORIES\": [\"ticket management\", \"issue tracking\", \"project status\", \"work items\"]\n}",
+      "parsed": {
+        "facts": "Bo reopened ticket XR-71 while ticket XR-17 remained closed.",
+        "terms": [
+          "Bo",
+          "reopened",
+          "reopening",
+          "ticket",
+          "tickets",
+          "XR-71",
+          "XR-17",
+          "stayed",
+          "staying"
+        ],
+        "categories": [
+          "ticket management",
+          "issue tracking",
+          "project status",
+          "work items"
+        ],
+        "term_count_before_clamp": 10,
+        "category_count_before_clamp": 4,
+        "description": "Bo reopened ticket XR-71 while ticket XR-17 remained closed. Related terms: Bo, reopened, reopening, ticket, tickets, XR-71, XR-17, stayed, staying. Categories: ticket management, issue tracking, project status, work items."
+      },
+      "score": {
+        "id": "two_similar_tickets",
+        "category": "identifier and different outcomes",
+        "strict_parse": true,
+        "range_compliant_before_clamp": true,
+        "facts": "Bo reopened ticket XR-71 while ticket XR-17 remained closed.",
+        "terms": [
+          "Bo",
+          "reopened",
+          "reopening",
+          "ticket",
+          "tickets",
+          "XR-71",
+          "XR-17",
+          "stayed",
+          "staying"
+        ],
+        "categories": [
+          "ticket management",
+          "issue tracking",
+          "project status",
+          "work items"
+        ],
+        "checks": {
+          "contains:XR-71": true,
+          "contains:XR-17": true,
+          "contains:reopen": true,
+          "contains:closed": true,
+          "xr71_reopened_xr17_closed": true,
+          "actor_preserved": true
+        },
+        "all_factuality_checks_pass": true,
+        "semantic_notes": []
+      },
+      "latency": {
+        "wall_ms": 5127.61,
+        "ttft_ms": 1452.74,
+        "inter_chunk_p50_ms": 38.0,
+        "inter_chunk_p95_ms": 39.64
+      },
+      "ollama_metrics": {
+        "total_duration": 5122394584,
+        "load_duration": 1229042,
+        "prompt_eval_count": 641,
+        "prompt_eval_duration": 1440440000,
+        "eval_count": 96,
+        "eval_duration": 3669677000,
+        "done_reason": "stop"
+      }
+    },
+    {
+      "input_id": "duration_not_date",
+      "input_class": "number and unit",
+      "synthetic_input": "Nia timed the ferry crossing at 18 minutes. She did not record a departure time.",
+      "synthetic_cross_context": null,
+      "raw_output": "{\n  \"FACTS\": \"Nia timed the ferry crossing at 18 minutes without recording a departure time.\",\n  \"TERMS\": [\"Nia\", \"timed\", \"timing\", \"ferry\", \"crossing\", \"crossed\", \"crossings\", \"minutes\", \"departure\", \"departed\"],\n  \"CATEGORIES\": [\"travel\", \"transportation\", \"timing\", \"ferry\", \"logistics\"]\n}",
+      "parsed": {
+        "facts": "Nia timed the ferry crossing at 18 minutes without recording a departure time.",
+        "terms": [
+          "Nia",
+          "timed",
+          "timing",
+          "ferry",
+          "crossing",
+          "crossed",
+          "crossings",
+          "minutes",
+          "departure",
+          "departed"
+        ],
+        "categories": [
+          "travel",
+          "transportation",
+          "timing",
+          "ferry",
+          "logistics"
+        ],
+        "term_count_before_clamp": 10,
+        "category_count_before_clamp": 5,
+        "description": "Nia timed the ferry crossing at 18 minutes without recording a departure time. Related terms: Nia, timed, timing, ferry, crossing, crossed, crossings, minutes, departure, departed. Categories: travel, transportation, timing, ferry, logistics."
+      },
+      "score": {
+        "id": "duration_not_date",
+        "category": "number and unit",
+        "strict_parse": true,
+        "range_compliant_before_clamp": true,
+        "facts": "Nia timed the ferry crossing at 18 minutes without recording a departure time.",
+        "terms": [
+          "Nia",
+          "timed",
+          "timing",
+          "ferry",
+          "crossing",
+          "crossed",
+          "crossings",
+          "minutes",
+          "departure",
+          "departed"
+        ],
+        "categories": [
+          "travel",
+          "transportation",
+          "timing",
+          "ferry",
+          "logistics"
+        ],
+        "checks": {
+          "contains:Nia": true,
+          "contains:18": true,
+          "contains:minute": true,
+          "excludes:18:00": true,
+          "excludes:6 pm": true,
+          "excludes:6:00": true,
+          "duration_not_departure_time": true
+        },
+        "all_factuality_checks_pass": true,
+        "semantic_notes": []
+      },
+      "latency": {
+        "wall_ms": 5100.4,
+        "ttft_ms": 1469.58,
+        "inter_chunk_p50_ms": 37.91,
+        "inter_chunk_p95_ms": 39.32
+      },
+      "ollama_metrics": {
+        "total_duration": 5097037834,
+        "load_duration": 819959,
+        "prompt_eval_count": 644,
+        "prompt_eval_duration": 1459573000,
+        "eval_count": 95,
+        "eval_duration": 3627620000,
+        "done_reason": "stop"
+      }
+    },
+    {
+      "input_id": "unconfirmed_attribution",
+      "input_class": "attribution and uncertainty",
+      "synthetic_input": "Omar said the amber cable might belong to Kit. Kit has not confirmed ownership.",
+      "synthetic_cross_context": null,
+      "raw_output": "{\n  \"FACTS\": \"Omar stated that an amber cable might belong to Kit, noting that Kit has not confirmed ownership.\",\n  \"TERMS\":\n  \t\t[\"Omar\", \"Kit\", \"amber cable\", \"cable\", \"belong\", \"belongs\", \"belonged\", \"ownership\", \"confirmed\", \"confirming\"],\n  \"CATEGORIES\":\n  \t\t[\"ownership\", \"property\", \"uncertainty\", \"identification\"]\n}",
+      "parsed": {
+        "facts": "Omar stated that an amber cable might belong to Kit, noting that Kit has not confirmed ownership.",
+        "terms": [
+          "Omar",
+          "Kit",
+          "amber cable",
+          "cable",
+          "belong",
+          "belongs",
+          "belonged",
+          "ownership",
+          "confirmed",
+          "confirming"
+        ],
+        "categories": [
+          "ownership",
+          "property",
+          "uncertainty",
+          "identification"
+        ],
+        "term_count_before_clamp": 10,
+        "category_count_before_clamp": 4,
+        "description": "Omar stated that an amber cable might belong to Kit, noting that Kit has not confirmed ownership. Related terms: Omar, Kit, amber cable, cable, belong, belongs, belonged, ownership, confirmed, confirming. Categories: ownership, property, uncertainty, identification."
+      },
+      "score": {
+        "id": "unconfirmed_attribution",
+        "category": "attribution and uncertainty",
+        "strict_parse": true,
+        "range_compliant_before_clamp": true,
+        "facts": "Omar stated that an amber cable might belong to Kit, noting that Kit has not confirmed ownership.",
+        "terms": [
+          "Omar",
+          "Kit",
+          "amber cable",
+          "cable",
+          "belong",
+          "belongs",
+          "belonged",
+          "ownership",
+          "confirmed",
+          "confirming"
+        ],
+        "categories": [
+          "ownership",
+          "property",
+          "uncertainty",
+          "identification"
+        ],
+        "checks": {
+          "contains:Omar": true,
+          "contains:Kit": true,
+          "contains:cable": true,
+          "excludes:Kit confirmed": true,
+          "excludes:Kit owns the amber cable.": true,
+          "ownership_uncertainty_and_source": true
+        },
+        "all_factuality_checks_pass": true,
+        "semantic_notes": []
+      },
+      "latency": {
+        "wall_ms": 5579.43,
+        "ttft_ms": 1472.86,
+        "inter_chunk_p50_ms": 38.4,
+        "inter_chunk_p95_ms": 53.33
+      },
+      "ollama_metrics": {
+        "total_duration": 5574975083,
+        "load_duration": 1110458,
+        "prompt_eval_count": 642,
+        "prompt_eval_duration": 1461102000,
+        "eval_count": 103,
+        "eval_duration": 4102228000,
+        "done_reason": "stop"
+      }
+    }
+  ]
+}

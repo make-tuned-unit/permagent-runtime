@@ -139,7 +139,7 @@ export function previewToGraphMemory(target: BrainMemoryTarget, now = Date.now()
     ent: [],
     age: ageFromTimestamp(p.timestamp, now),
     weight: clamp01(p.weight ?? 0),
-    timestamp: p.timestamp ?? new Date(now).toISOString(),
+    timestamp: p.timestamp ?? '',
   };
 }
 
@@ -177,6 +177,18 @@ export function deriveMemoryTitle(mem: GraphMemory): string {
       return firstSentence.slice(0, 77) + '...';
     }
   }
+  // Saved project notes contain their human title on the first nonempty
+  // line. Prefer that to UUID fragments from note:<project>:<note>, while
+  // retaining the existing fallback for blank/opaque/structured content.
+  if (mem.key?.startsWith('note:')) {
+    const firstLine = mem.text.split(/\r?\n/).find(line => line.trim())?.trim();
+    if (firstLine && /\p{L}/u.test(firstLine)
+      && !/^(?:note:|mn-[0-9a-f-]+$|\{|\[)/i.test(firstLine)
+      && !/^[0-9a-f-]{16,}$/i.test(firstLine)) {
+      const characters = Array.from(firstLine);
+      return characters.length > 80 ? `${characters.slice(0, 77).join('')}...` : firstLine;
+    }
+  }
   // Key fallback: humanize.
   if (mem.key) {
     return humanizeMemoryKey(mem.key);
@@ -186,8 +198,8 @@ export function deriveMemoryTitle(mem: GraphMemory): string {
 }
 
 /**
- * Humanize a memory key (`daily-standup_2024...` → "Daily Standup") — drops hex
- * hashes and long digit runs, title-cases the rest.
+ * Humanize a memory key (`daily-standup_2024...` → "daily standup") — drops hex
+ * hashes and long digit runs; the words stay exactly as written.
  */
 export function humanizeMemoryKey(key: string): string {
   // Split on : _ -
@@ -199,6 +211,5 @@ export function humanizeMemoryKey(key: string): string {
     return p.length > 0;
   });
   if (clean.length === 0) return key.slice(0, 40);
-  // Title case.
-  return clean.map(w => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()).join(' ');
+  return clean.join(' ');
 }

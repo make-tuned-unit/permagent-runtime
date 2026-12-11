@@ -10,15 +10,19 @@
 //!     never on the agent's own initiative. The tool-approval trust layer
 //!     provides the real click for supervised modes.
 //!
-//! Effects: answering enqueues durable effects into the effect outbox, which
-//! this module drains immediately after answering (the same worker path the
-//! notification router uses). Kinds that need a live delivery channel
-//! (tool approvals, session gates) are refused here and stay Inbox-only.
+//! Effects: each answer's durable effect runs at once through
+//! `decisions_effects::apply_answered_effect_now` — the same function the
+//! inbox's HTTP answer route calls — so a verdict the user states in chat has
+//! exactly the effect of the same tap in the Inbox (a paused goal's reject
+//! cancels it; a timed-out goal's approve restarts its clock). Kinds that
+//! need a live delivery channel (tool approvals, session gates) are refused
+//! here and stay Inbox-only.
 
 use crate::agents::extension::PlatformExtensionContext;
 use crate::agents::mcp_client::{Error, McpClientTrait};
 use crate::agents::tool_execution::ToolCallContext;
 use crate::decisions;
+use crate::decisions_effects::AnsweredEffect;
 use crate::session::SessionType;
 use anyhow::Result;
 use async_trait::async_trait;
@@ -34,8 +38,10 @@ use tokio_util::sync::CancellationToken;
 pub static EXTENSION_NAME: &str = "inbox";
 
 /// Audit principal recorded when an answer arrives through chat, so the
-/// append-only audit can distinguish a chat-relayed answer from the Inbox UI.
-const CHAT_PRINCIPAL: &str = "henry-chat";
+/// append-only audit can distinguish a chat-relayed answer from the Inbox UI —
+/// and so the effect path can tell the user's relayed verdict from a policy's
+/// (`decisions_effects::is_users_verdict`). One constant, shared with it.
+const CHAT_PRINCIPAL: &str = crate::decisions_effects::CHAT_RELAY_PRINCIPAL;
 
 /// The highest tier answerable from chat. Tier 2 is the human-only tier —
 /// irreversible or high-blast-radius actions (goal deletion, merge/push to
@@ -120,6 +126,25 @@ struct AnswerDecisionsParams {
     note: Option<String>,
 }
 
+/// Optional arguments of `list_pending_decisions`.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+struct ListDecisionsParams {
+    /// Exact decision id: return only that decision.
+    id: Option<String>,
+    /// Only decisions on this goal id.
+    goal_id: Option<String>,
+    /// Only decisions in this project id.
+    project: Option<String>,
+    /// Most decisions to show (default 10, max 50).
+    limit: Option<usize>,
+    /// Continue after this exact decision id from the previous page, keeping
+    /// the same filters. If it is no longer open, restart the inventory.
+    after_id: Option<String>,
+}
+
+const LIST_DEFAULT_LIMIT: usize = 10;
+const LIST_MAX_LIMIT: usize = 50;
+
 pub struct InboxClient {
     info: InitializeResult,
     context: PlatformExtensionContext,
@@ -140,11 +165,21 @@ impl InboxClient {
                 when surfacing approvals would save them a trip to the Inbox. GROUP
                 related items into bundles ("5 approve_review decisions on goal
                 cards we already finished") and offer them as one decision.
+                For a request covering the whole inbox, follow every page with
+                `after_id` before answering; the first page is not the full inventory.
+                Finish inventory before applying answers, since answers remove rows.
 
                 `answer_decisions` ONLY to carry out a verdict the user just gave in
                 this conversation. Never answer on your own judgment, never infer
                 approval from silence, and read back what you are about to apply
-                ("approving these 5: …") before calling.
+                ("approving these 5: …") before calling. Each listed decision says
+                what approve and reject do; read that back too. Rejecting the
+                unblock a goal is paused on CANCELS that goal for good — it is not
+                "leave it parked".
+                If the user has already explicitly given a verdict covering the
+                listed items, apply that supported verdict without asking for the
+                same permission again. Report each refused or stale item separately;
+                never claim the whole inbox is cleared from a partial result.
 
                 Prefer settling decisions HERE. Do not send the user to the Decision
                 Inbox when they can say yes/no in this conversation or tap Approve
@@ -158,7 +193,12 @@ impl InboxClient {
         Ok(Self { info, context })
     }
 
-    async fn handle_list(&self) -> Result<Vec<Content>, String> {
+    async fn handle_list(&self, arguments: Option<JsonObject>) -> Result<Vec<Content>, String> {
+        let params: ListDecisionsParams = match arguments {
+            Some(args) => serde_json::from_value(serde_json::Value::Object(args))
+                .map_err(|e| format!("list_pending_decisions arguments were not valid: {e}"))?,
+            None => ListDecisionsParams::default(),
+        };
         let pool = self
             .context
             .session_manager
@@ -166,38 +206,7 @@ impl InboxClient {
             .await
             .map_err(|e| e.to_string())?;
         let items = decisions::list_open_decisions(&pool).await?;
-        if items.is_empty() {
-            return Ok(vec![Content::text(
-                "The Decision Inbox is empty — nothing is waiting on the user.",
-            )]);
-        }
-        let mut lines = vec![format!(
-            "{} open decision{} (newest first). Bundle related ones when offering them:",
-            items.len(),
-            if items.len() == 1 { "" } else { "s" }
-        )];
-        for item in &items {
-            let d = &item.decision;
-            let bulkable = decisions::effect_outbox_claim_key(&d.id, &d.kind).is_some();
-            lines.push(format!(
-                "- id: {} · kind: {} · tier {} · {}{}{}\n  {}",
-                d.id,
-                d.kind,
-                d.tier,
-                d.headline,
-                item.goal_title
-                    .as_deref()
-                    .map(|g| format!(" · goal: {g}"))
-                    .unwrap_or_default(),
-                if bulkable {
-                    ""
-                } else {
-                    " · [tap Approve in this chat or say yes — cannot be answered by this tool]"
-                },
-                d.detail.chars().take(200).collect::<String>(),
-            ));
-        }
-        Ok(vec![Content::text(lines.join("\n"))])
+        Ok(vec![Content::text(render_open_decisions(&items, &params))])
     }
 
     /// Resolve the answering session's capability. Fails CLOSED: an
@@ -263,8 +272,8 @@ impl InboxClient {
         for id in &params.decision_ids {
             // Live-channel kinds are refused BEFORE answering: their effect
             // cannot ride the outbox, so answering here would strand them.
-            let (kind, tier) = match decisions::get_decision(&pool, id).await? {
-                Some(d) => (d.kind, d.tier),
+            let (kind, tier, goal_id) = match decisions::get_decision(&pool, id).await? {
+                Some(d) => (d.kind, d.tier, d.goal_id),
                 None => {
                     refused.push(format!("{id}: not found"));
                     continue;
@@ -284,13 +293,28 @@ impl InboxClient {
                 ));
                 continue;
             }
+            // Landing rule: an approval the effect would refuse (a native
+            // goal, or any goal in the execution journal approved from chat)
+            // is refused here, before answering, so the decision stays open.
+            if let Some(why) = crate::decisions_effects::approval_refused_before_answering(
+                &pool,
+                &kind,
+                goal_id.as_deref(),
+                &params.answer,
+                true,
+            )
+            .await?
+            {
+                refused.push(format!("{id}: {why}"));
+                continue;
+            }
             let answer = decisions::DecisionAnswer {
                 answer: params.answer.clone(),
                 note: params.note.clone(),
                 choice_id: None,
                 input_text: None,
             };
-            match decisions::answer_decision_as_session(
+            let (d, proof) = match decisions::answer_decision_as_session(
                 &pool,
                 id,
                 &answer,
@@ -304,18 +328,50 @@ impl InboxClient {
             )
             .await
             {
-                Ok((d, _proof)) => {
-                    applied.push(format!("{id}: {} — {}", params.answer, d.headline))
+                Ok(answered) => answered,
+                Err(e) => {
+                    refused.push(format!("{id}: {e}"));
+                    continue;
                 }
-                Err(e) => refused.push(format!("{id}: {e}")),
-            }
-        }
-
-        // Apply the enqueued effects now rather than waiting for the router's
-        // next drain tick — the user is watching.
-        if !applied.is_empty() {
-            if let Err(e) = crate::decisions_effects::drain_effect_outbox(&pool).await {
-                refused.push(format!("effect drain reported: {e}"));
+            };
+            // D1 headlines are title-free; the line names the goal itself.
+            let subject = decisions::decision_subject(&pool, &d).await;
+            // Apply the effect now rather than waiting for the router's next
+            // drain tick — the user is watching — through the same function
+            // the Inbox's answer route uses.
+            match crate::decisions_effects::apply_answered_effect_now(&pool, &d, proof).await {
+                Ok(AnsweredEffect::Ran(Ok((effect, warning)))) => {
+                    applied.push(format!(
+                        "{id}: {} — {subject}{}",
+                        params.answer,
+                        effect.map(|e| format!(" ({e})")).unwrap_or_default()
+                    ));
+                    if let Some(warning) = warning {
+                        refused.push(format!(
+                            "{id}: answered, but a follow-on step failed: {warning}"
+                        ));
+                    }
+                }
+                Ok(AnsweredEffect::Ran(Err(e))) => {
+                    applied.push(format!("{id}: {} — {subject}", params.answer));
+                    refused.push(format!(
+                        "{id}: answered, but its effect failed and will be retried: {e}"
+                    ));
+                }
+                Ok(AnsweredEffect::ClaimedByDrain) => applied.push(format!(
+                    "{id}: {} — {subject} (being applied in the background)",
+                    params.answer
+                )),
+                // Refused above before answering; a record-only answer.
+                Ok(AnsweredEffect::NotDurable(_)) => {
+                    applied.push(format!("{id}: {} — {subject}", params.answer))
+                }
+                Err(e) => {
+                    applied.push(format!("{id}: {} — {subject}", params.answer));
+                    refused.push(format!(
+                        "{id}: answered, but its effect could not start and will be retried: {e}"
+                    ));
+                }
             }
         }
 
@@ -340,12 +396,110 @@ impl InboxClient {
     }
 }
 
+fn render_open_decisions(
+    items: &[decisions::OpenDecisionItem],
+    params: &ListDecisionsParams,
+) -> String {
+    if items.is_empty() {
+        return "The Decision Inbox is empty — nothing is waiting on the user.".to_string();
+    }
+    let matching: Vec<&decisions::OpenDecisionItem> = items
+        .iter()
+        .filter(|i| params.id.as_deref().is_none_or(|id| i.decision.id == id))
+        .filter(|i| {
+            params
+                .goal_id
+                .as_deref()
+                .is_none_or(|g| i.decision.goal_id.as_deref() == Some(g))
+        })
+        .filter(|i| {
+            params
+                .project
+                .as_deref()
+                .is_none_or(|p| i.decision.project_id.as_deref() == Some(p))
+        })
+        .collect();
+    if matching.is_empty() {
+        return format!(
+            "No open decision matches that filter ({} open in total).",
+            items.len()
+        );
+    }
+    let limit = params
+        .limit
+        .unwrap_or(LIST_DEFAULT_LIMIT)
+        .clamp(1, LIST_MAX_LIMIT);
+    let start = match params.after_id.as_deref() {
+        Some(id) => match matching.iter().position(|item| item.decision.id == id) {
+            Some(index) => index + 1,
+            None => return "The page cursor is no longer in this filtered open inbox. Restart without after_id and deduplicate by decision id; no decisions were answered.".to_string(),
+        },
+        None => 0,
+    };
+    let end = (start + limit).min(matching.len());
+    let mut lines = vec![format!(
+        "{} open decision{} (current inbox order). Bundle related ones when offering them:",
+        matching.len(),
+        if matching.len() == 1 { "" } else { "s" }
+    )];
+    for item in &matching[start..end] {
+        let d = &item.decision;
+        let bulkable = decisions::effect_outbox_claim_key(&d.id, &d.kind).is_some();
+        // What approve and reject really do for THIS decision (the same
+        // sentences the Inbox shows), so what the agent reads back before
+        // answering is the effect, not a guess.
+        let effects = ["approve", "reject"]
+            .iter()
+            .filter_map(|answer| {
+                item.presentation
+                    .effects
+                    .get(*answer)
+                    .map(|sentence| format!("{answer}: {sentence}"))
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        lines.push(format!(
+            "- id: {} · kind: {} · tier {} · {}{}{}\n  {}{}",
+            d.id,
+            d.kind,
+            d.tier,
+            d.headline,
+            item.goal_title
+                .as_deref()
+                .map(|g| format!(" · goal: {g}"))
+                .unwrap_or_default(),
+            if bulkable {
+                ""
+            } else {
+                " · [tap Approve in this chat or say yes — cannot be answered by this tool]"
+            },
+            d.detail.chars().take(200).collect::<String>(),
+            if effects.is_empty() {
+                String::new()
+            } else {
+                format!("\n  effects — {effects}")
+            },
+        ));
+    }
+    if matching.len() > end {
+        lines.push(format!(
+            "{} more not shown; continue with inbox__list_pending_decisions using after_id={} and the same filters. Finish listing before answering.",
+            matching.len() - end,
+            serde_json::to_string(&matching[end - 1].decision.id).expect("decision id serializes")
+        ));
+    } else {
+        lines.push("End of this open-inbox inventory. New or resolved items may change it; report only the ids actually listed and answered.".to_string());
+    }
+    lines.join("\n")
+}
+
 impl InboxClient {
     pub(crate) fn get_tools() -> Vec<Tool> {
-        let empty: JsonObject = serde_json::from_value(serde_json::json!({
-            "type": "object", "properties": {}, "required": []
-        }))
-        .expect("static schema");
+        let list_schema: JsonObject = serde_json::to_value(schema_for!(ListDecisionsParams))
+            .expect("static schema")
+            .as_object()
+            .expect("schema is an object")
+            .clone();
         let answer_schema: JsonObject = serde_json::to_value(schema_for!(AnswerDecisionsParams))
             .expect("static schema")
             .as_object()
@@ -359,19 +513,24 @@ impl InboxClient {
                  (goal reviews, unblocks, proposals). Use when they ask what needs them, or to \
                  surface approvals right here in chat instead of sending them away. \
                  Group related items into bundles they can approve in one breath. \
-                 Never tell them to open the Inbox when they can approve here."
+                 Never tell them to open the Inbox when they can approve here. \
+                 Shows 10 by default: pass `id` for one known decision, `goal_id` or `project` \
+                 to narrow, `limit` (max 50) for more, and `after_id` from the last row to \
+                 continue. Inventory every page before a whole-inbox action."
                     .to_string(),
-                empty,
+                list_schema,
             ),
             Tool::new(
                 ANSWER_TOOL.to_string(),
                 "Apply the user's explicit approve/reject — stated in THIS conversation — to one \
                  or more decisions by id. Bundle what they approved together into one call, and \
-                 read the list back to them first. NEVER call this on your own judgment; the \
-                 verdict must be the user's words. High-tier decisions (deletions, merges, \
-                 spend, secrets) and live-channel kinds (tool approvals, session gates) are \
-                 refused here — tell them to tap Approve in this chat (or say yes on voice), \
-                 not to leave for the Inbox."
+                 read the list back to them first, with what each answer does (the listing's \
+                 effects line). Rejecting the unblock a goal is paused on cancels that goal for \
+                 good. NEVER call this on your own judgment; the verdict must be the user's \
+                 words. High-tier decisions (deletions, merges, spend, secrets) and \
+                 live-channel kinds (tool approvals, session gates) are refused here — tell \
+                 them to tap Approve in this chat (or say yes on voice), not to leave for the \
+                 Inbox."
                     .to_string(),
                 answer_schema,
             ),
@@ -415,7 +574,7 @@ impl McpClientTrait for InboxClient {
         _cancel_token: CancellationToken,
     ) -> Result<CallToolResult, Error> {
         let result = match name {
-            "list_pending_decisions" => self.handle_list().await,
+            "list_pending_decisions" => self.handle_list(arguments).await,
             ANSWER_TOOL => self.handle_answer(&ctx.session_id, arguments).await,
             _ => Err(format!("Unknown tool: {name}")),
         };
@@ -509,5 +668,265 @@ mod tests {
         }
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0].name.as_ref(), "list_pending_decisions");
+    }
+
+    fn open_item(id: &str, goal_id: &str) -> decisions::OpenDecisionItem {
+        let decision = decisions::Decision {
+            id: id.to_string(),
+            kind: "approve_review".to_string(),
+            goal_id: Some(goal_id.to_string()),
+            project_id: None,
+            tier: 1,
+            headline: format!("headline {id}"),
+            detail: String::new(),
+            payload: serde_json::json!({}),
+            rank: None,
+            status: "open".to_string(),
+            answer: None,
+            answer_note: None,
+            answer_choice_id: None,
+            answer_input: None,
+            acted_by: None,
+            created_at: "2026-10-19T00:00:00Z".to_string(),
+            resolved_at: None,
+            staged_answer: None,
+        };
+        let presentation = decisions::present_decision(&decision);
+        decisions::OpenDecisionItem {
+            decision,
+            goal_title: None,
+            presentation,
+        }
+    }
+
+    fn many(n: usize) -> Vec<decisions::OpenDecisionItem> {
+        (0..n)
+            .map(|i| {
+                open_item(
+                    &format!("d{i:02}"),
+                    if i % 2 == 0 { "g-even" } else { "g-odd" },
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn listing_defaults_to_ten_and_says_how_many_are_hidden() {
+        let text = render_open_decisions(&many(53), &ListDecisionsParams::default());
+        assert_eq!(text.matches("- id: ").count(), 10);
+        assert!(text.starts_with("53 open decisions"), "got: {text}");
+        assert!(text.contains("43 more not shown"));
+        assert!(text.contains("after_id=\"d09\""));
+    }
+
+    #[test]
+    fn listing_limit_is_capped_at_fifty() {
+        let params = ListDecisionsParams {
+            limit: Some(500),
+            ..Default::default()
+        };
+        let text = render_open_decisions(&many(60), &params);
+        assert_eq!(text.matches("- id: ").count(), 50);
+        assert!(text.contains("10 more not shown"));
+    }
+
+    #[test]
+    fn listing_cursor_reaches_items_beyond_the_fifty_item_cap() {
+        let items = many(113);
+        let mut seen = std::collections::HashSet::new();
+        for (after, expected) in [(None, 50), (Some("d49"), 50), (Some("d99"), 13)] {
+            let text = render_open_decisions(
+                &items,
+                &ListDecisionsParams {
+                    limit: Some(50),
+                    after_id: after.map(str::to_string),
+                    ..Default::default()
+                },
+            );
+            let ids: Vec<_> = text
+                .lines()
+                .filter_map(|line| {
+                    line.strip_prefix("- id: ")
+                        .and_then(|rest| rest.split_whitespace().next())
+                })
+                .collect();
+            assert_eq!(ids.len(), expected);
+            for id in ids {
+                assert!(seen.insert(id.to_string()), "duplicate {id}");
+            }
+        }
+        assert_eq!(seen.len(), 113);
+        assert!(seen.contains("d112"));
+    }
+
+    #[test]
+    fn listing_cursor_preserves_filters_and_refuses_missing_cursor() {
+        let items = many(12);
+        let params = ListDecisionsParams {
+            goal_id: Some("g-odd".to_string()),
+            after_id: Some("d03".to_string()),
+            limit: Some(2),
+            ..Default::default()
+        };
+        let text = render_open_decisions(&items, &params);
+        assert!(text.contains("- id: d05 "));
+        assert!(text.contains("- id: d07 "));
+        assert!(!text.contains("- id: d03 "));
+        assert!(text.contains("after_id=\"d07\""));
+        let missing = render_open_decisions(
+            &items,
+            &ListDecisionsParams {
+                after_id: Some("resolved-or-wrong-filter".to_string()),
+                ..params
+            },
+        );
+        assert!(missing.contains("Restart without after_id"));
+        assert!(!missing.contains("- id: "));
+    }
+
+    #[test]
+    fn listing_last_cursor_reports_end_without_repeating_items() {
+        let text = render_open_decisions(
+            &many(3),
+            &ListDecisionsParams {
+                after_id: Some("d02".to_string()),
+                ..Default::default()
+            },
+        );
+        assert!(text.contains("End of this open-inbox inventory"));
+        assert!(!text.contains("- id: "));
+        assert!(!text.contains("more not shown"));
+    }
+
+    #[test]
+    fn listing_by_id_returns_exactly_one() {
+        let params = ListDecisionsParams {
+            id: Some("d07".to_string()),
+            ..Default::default()
+        };
+        let text = render_open_decisions(&many(53), &params);
+        assert_eq!(text.matches("- id: ").count(), 1);
+        assert!(text.contains("- id: d07 "));
+        assert!(!text.contains("more not shown"));
+    }
+
+    #[test]
+    fn listing_filters_by_goal() {
+        let params = ListDecisionsParams {
+            goal_id: Some("g-odd".to_string()),
+            limit: Some(50),
+            ..Default::default()
+        };
+        let text = render_open_decisions(&many(10), &params);
+        assert_eq!(text.matches("- id: ").count(), 5);
+        assert!(text.starts_with("5 open decisions"));
+        assert!(!text.contains("- id: d00 "));
+    }
+
+    /// Landing rule: until the chat relay is bound to text the owner typed,
+    /// `answer_decisions` refuses to APPROVE a goal with an execution binding
+    /// row BEFORE answering (the decision stays open and the owner is sent to
+    /// the Inbox); a native goal gets the "needs an independent review"
+    /// message. Rejecting still answers.
+    #[tokio::test]
+    async fn chat_refuses_to_approve_a_journal_goal_but_can_reject_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sm = std::sync::Arc::new(crate::session::SessionManager::new(
+            tmp.path().to_path_buf(),
+        ));
+        let pool = sm.pool_clone().await.unwrap();
+        let session = sm
+            .create_session(
+                tmp.path().to_path_buf(),
+                "owner chat".to_string(),
+                SessionType::User,
+                crate::config::GooseMode::Auto,
+            )
+            .await
+            .unwrap();
+        let project = crate::projects::PERSONAL_PROJECT_ID;
+        crate::cards::seed_goal_columns(&pool, project)
+            .await
+            .unwrap();
+        let review = crate::cards::get_goal_column(&pool, project, "review")
+            .await
+            .unwrap()
+            .unwrap();
+        let client = InboxClient::new(PlatformExtensionContext {
+            extension_manager: None,
+            session_manager: sm.clone(),
+            session: None,
+        })
+        .unwrap();
+        for (authority, expected) in [
+            ("legacy_unverified", "approve this goal in the Inbox"),
+            ("native", "runs an independent review first"),
+        ] {
+            let card = crate::cards::create_card(
+                &pool,
+                crate::cards::CreateCard {
+                    project_id: project.to_string(),
+                    title: format!("Journal goal ({authority})"),
+                    description: Some("test".to_string()),
+                    card_type: Some("goal".to_string()),
+                    column_id: Some(review.id.clone()),
+                    created_by: None,
+                    metadata_json: Some(serde_json::json!({"goal_state": "review"})),
+                },
+            )
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO goal_execution_bindings(goal_id,project_id,authority) \
+                 VALUES(?,?,?)",
+            )
+            .bind(&card.id)
+            .bind(project)
+            .bind(authority)
+            .execute(&pool)
+            .await
+            .unwrap();
+            let decision = decisions::create_decision(
+                &pool,
+                decisions::NewDecision {
+                    kind: "approve_review".to_string(),
+                    goal_id: Some(card.id.clone()),
+                    project_id: Some(project.to_string()),
+                    headline: Some("Review the finished work".to_string()),
+                    detail: Some("evidence".to_string()),
+                    payload: serde_json::json!({}),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            let args = |answer: &str| {
+                serde_json::json!({"decision_ids": [decision.id], "answer": answer})
+                    .as_object()
+                    .cloned()
+            };
+
+            let out = client
+                .handle_answer(&session.id, args("approve"))
+                .await
+                .unwrap();
+            let text = format!("{out:?}");
+            assert!(text.contains(expected), "{authority}: {text}");
+            let still = decisions::get_decision(&pool, &decision.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(still.status, "open", "{authority}");
+
+            client
+                .handle_answer(&session.id, args("reject"))
+                .await
+                .unwrap();
+            let rejected = decisions::get_decision(&pool, &decision.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_ne!(rejected.status, "open", "{authority}: reject still answers");
+        }
     }
 }

@@ -3,13 +3,13 @@
  *
  * Gate 1: no hardcoded colours / radii / shadows in chrome files.
  * Gate 2/7: glass only via useGlass; content stays opaque; no backdropFilter.
- * Gate 6: syncBounds body is byte-identical to the pre-chrome baseline hash,
+ * Gate 6: syncBounds body is byte-identical to the L3 clearance baseline hash,
  *          and CHROME_GEOM holds the padding values that set the leftover.
  */
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { concentric, radius, space, getThemedColors, setTheme } from '../../styles/tokens';
+import { concentric, radius, space, getThemedColors, setTheme, alpha } from '../../styles/tokens';
 import {
   ADDRESS_RADIUS,
   CHIP_RADIUS,
@@ -64,17 +64,19 @@ describe('CHROME_GEOM freezes the paddings that set the webview leftover', () =>
 });
 
 describe('syncBounds behaviour is frozen (gate 6)', () => {
-  it('keeps the syncBounds body byte-identical to the pre-R14 hash', () => {
-    // Captured 2026-09-02 before any chrome restyle. A layout-affecting edit
-    // that also rewrote syncBounds would fail here; a chrome-only edit that
-    // leaves this region alone passes.
+  it('keeps the syncBounds body byte-identical to the L3 clearance hash', () => {
+    // L3 intentionally subtracts launcher.bottomInset from reservedTop so a
+    // Browser footer or floating recorder cannot raise the launcher over the
+    // native webview. All other syncBounds logic is unchanged from R14.
+    // ChatChrome.layout tests the measured inset published by the launcher;
+    // this freeze still catches unrelated changes during chrome restyling.
     const src = read('Browser.tsx');
     const body = src.slice(
       src.indexOf('const syncBounds = useCallback'),
       src.indexOf('syncBoundsRef.current = syncBounds'),
     );
     const hash = createHash('sha256').update(body).digest('hex');
-    expect(hash).toBe('ba53557a82ccb075a8e9cf90ee575d8dc96db19bad5b9e207ea7baf2140e151e');
+    expect(hash).toBe('2395d0b4368114ad4cbed47ad31d35e09d5c02c1684087a74108ad2d9d885419');
   });
 
   it('still measures containerRef (flex-1 content), not a chrome wrapper', () => {
@@ -101,7 +103,8 @@ describe('syncBounds behaviour is frozen (gate 6)', () => {
 describe('glass language on chrome only (gates 1–4, 7)', () => {
   it('uses useGlass for chrome material and never names backdropFilter', () => {
     const browser = read('Browser.tsx');
-    expect(browser).toContain("useGlass('glass')");
+    // R1-M8: the chrome strip is a toolbar band — the bar tier.
+    expect(browser).toContain("useGlass('bar')");
     expect(browser).toContain('chromeGlass');
     for (const name of CHROME_FILES) {
       const bare = withoutComments(read(name));
@@ -145,7 +148,10 @@ describe('glass language on chrome only (gates 1–4, 7)', () => {
   it('dangerWash is a theme-derived tint, not a Tailwind red', () => {
     setTheme('dark');
     const colors = getThemedColors();
-    expect(dangerWash(colors)).toBe(`${colors.danger}33`);
+    // A2: alpha() instead of the `#RRGGBB` + "33" suffix — same pixels
+    // (0x33 / 255 = 0.2), valid for any colour format.
+    expect(dangerWash(colors)).toBe(alpha(colors.danger, 0.2));
+    expect(dangerWash(colors)).toMatch(/^rgba\(\d+,\d+,\d+,0\.2\)$/);
     for (const name of ['BrowserTabs.tsx', 'BookmarksBar.tsx'] as const) {
       expect(withoutComments(read(name))).not.toMatch(/red-\d+|amber-\d+|bg-white\//);
     }

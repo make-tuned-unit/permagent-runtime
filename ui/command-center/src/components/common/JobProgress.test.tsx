@@ -77,7 +77,7 @@ it('with a reported size: determinate bar and a mono percentage', () => {
   );
   const bar = testid('job-progress-bar');
   expect(bar?.getAttribute('data-determinate')).toBe('true');
-  expect((bar as HTMLElement).style.width).toBe('38%');
+  expect((bar as HTMLElement).style.transform).toBe('scaleX(0.38)');
   expect(testid('job-progress-percent')?.textContent).toBe('38%');
   expect(container.textContent).toContain('Layer 3 of 8');
 });

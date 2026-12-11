@@ -14,8 +14,93 @@ use tokio_util::sync::CancellationToken;
 
 pub static EXTENSION_NAME: &str = "browser";
 
-// The browser bridge/control plane is not configurable at this layer.
-const CONTROL_PLANE_PORT: u16 = 3001;
+/// Port the hosting daemon is bound to. The daemon exports it at startup;
+/// when unset (tests, embedded use) we fall back to the default daemon port.
+pub const CONTROL_PLANE_PORT_ENV: &str = "PERMAGENT_CONTROL_PLANE_PORT";
+const DEFAULT_CONTROL_PLANE_PORT: u16 = 3001;
+
+fn parse_control_plane_port(raw: Option<&str>) -> u16 {
+    raw.and_then(|v| v.trim().parse::<u16>().ok())
+        .filter(|p| *p != 0)
+        .unwrap_or(DEFAULT_CONTROL_PLANE_PORT)
+}
+
+pub fn control_plane_port() -> u16 {
+    parse_control_plane_port(std::env::var(CONTROL_PLANE_PORT_ENV).ok().as_deref())
+}
+
+pub fn control_plane_url(path: &str) -> String {
+    format!("http://127.0.0.1:{}{}", control_plane_port(), path)
+}
+
+/// The daemon's own bearer token, read from the file the server loads it from
+/// at startup. The browser and desktop bridges require it: a proxied request
+/// (`tailscale serve`, a tunnel) also arrives from loopback, so the peer
+/// address alone proves nothing. This tool runs in-process in the daemon, so
+/// reading it is same-trust. Same shape as `pronunciation::daemon_token`.
+async fn bridge_token() -> Option<String> {
+    let path = crate::config::paths::Paths::data_dir()
+        .join("secrets")
+        .join("daemon_token.json");
+    let content = tokio::fs::read_to_string(path).await.ok()?;
+    let parsed: serde_json::Value = serde_json::from_str(&content).ok()?;
+    Some(parsed.get("token")?.as_str()?.to_string())
+}
+
+/// What a bridge call says when the daemon token cannot be read: a broken
+/// install, not "the desktop browser is not connected".
+const NO_DAEMON_TOKEN: &str = "Permagent's daemon token (secrets/daemon_token.json) could not be \
+     read, so the browser bridge cannot be called. Restart Permagent; if this persists, the \
+     install needs repair.";
+
+/// `builder` carrying the daemon token, or [`NO_DAEMON_TOKEN`] without one: the
+/// bridge would refuse the call anyway, with a status the tool reads as
+/// "desktop not connected".
+fn with_bridge_token(
+    builder: reqwest::RequestBuilder,
+    token: Option<String>,
+) -> Result<reqwest::RequestBuilder, String> {
+    token
+        .map(|token| builder.bearer_auth(token))
+        .ok_or_else(|| NO_DAEMON_TOKEN.to_string())
+}
+
+/// A POST to one of the daemon's same-box bridges, carrying the daemon token.
+async fn bridge_post(
+    client: &reqwest::Client,
+    path: &str,
+) -> Result<reqwest::RequestBuilder, String> {
+    // F1: present the per-start bridge credential when this process can find
+    // one (the daemon holds it in memory; a CLI session reads it from
+    // secrets/bridge_token). The daemon accepts either it or the master token,
+    // so a readable bridge credential is enough and the master token stays off
+    // the wire. Only without one does the master token go out.
+    let builder = client.post(control_plane_url(path));
+    let credential = crate::security::bridge_credential::for_client().filter(|c| !c.is_empty());
+    // Skip reading the master token at all when the bridge credential suffices.
+    let master = if credential.is_some() {
+        None
+    } else {
+        bridge_token().await
+    };
+    authenticate_bridge_request(builder, credential, master)
+}
+
+/// Pure choice of credential for a bridge POST: the bridge token alone when
+/// there is one; the master bearer only when there is none; the named error
+/// when there is neither.
+fn authenticate_bridge_request(
+    builder: reqwest::RequestBuilder,
+    bridge_credential: Option<String>,
+    master_token: Option<String>,
+) -> Result<reqwest::RequestBuilder, String> {
+    match bridge_credential {
+        Some(credential) => {
+            Ok(builder.header(crate::security::bridge_credential::HEADER, credential))
+        }
+        None => with_bridge_token(builder, master_token),
+    }
+}
 const READ_BYTE_CAP: usize = 2 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
 
@@ -28,11 +113,72 @@ struct PageContent {
     status: String,
     #[serde(default)]
     truncated: bool,
+    #[serde(default)]
+    webview_id: Option<String>,
+    #[serde(default)]
+    navigation_generation: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+struct BrowserReadExpectation {
+    webview_id: String,
+    navigation_generation: u64,
+    url: String,
+}
+
+fn browser_page_content_result(
+    page: PageContent,
+    expected: Option<&BrowserReadExpectation>,
+) -> Result<Vec<Content>, String> {
+    match page.status.as_str() {
+        "no_tab" => return Err("No browser tab is currently active in Permagent.".to_string()),
+        "error" => return Err(format!("Could not read the browser page: {}", page.content)),
+        "ok" | "non_html_document" => {}
+        other => return Err(format!("Browser returned an unknown page status: {other}")),
+    }
+    if let Some(expected) =
+        expected.filter(|_| matches!(page.status.as_str(), "ok" | "non_html_document"))
+    {
+        let expected_url = reqwest::Url::parse(&expected.url)
+            .map_err(|_| "The last browser navigation URL is invalid.".to_string())?;
+        let actual = reqwest::Url::parse(&page.url)
+            .map_err(|_| "The browser returned an invalid page URL.".to_string())?;
+        if actual != expected_url
+            || page.webview_id.as_deref() != Some(expected.webview_id.as_str())
+            || page.navigation_generation != Some(expected.navigation_generation)
+        {
+            return Err("The active browser page does not match the loaded navigation opened by this session. The page may have changed or another tab may be active.".to_string());
+        }
+    }
+    let mut text = format!(
+        "Page: {}\nURL: {}\n\n{}",
+        page.title, page.url, page.content
+    );
+    if page.truncated {
+        text.push_str("\n\nNote: This page was long and the content above is truncated.");
+    }
+    Ok(vec![Content::text(text)])
 }
 
 // ── Act-on-page (#649 / #622): a11y-ref snapshot + click/type/select ─────────
 // These mirror the daemon's `browser_act.rs` shapes; the tool POSTs to the same
 // loopback bridge the read path uses and formats the JSON for the model.
+
+#[derive(Debug, Serialize, Deserialize)]
+struct SnapshotOption {
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    value: String,
+    #[serde(default)]
+    label_truncated: bool,
+    #[serde(default)]
+    value_truncated: bool,
+    #[serde(default)]
+    disabled: bool,
+    #[serde(default)]
+    selected: bool,
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 struct SnapshotElement {
@@ -44,6 +190,14 @@ struct SnapshotElement {
     tag: String,
     #[serde(default)]
     value: Option<String>,
+    #[serde(default)]
+    options: Vec<SnapshotOption>,
+    #[serde(default)]
+    options_truncated: bool,
+    /// Consequence class the page script gave this control (`desktop_purchase`,
+    /// `desktop_send`, ...), absent when it is not consequential.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    consequence: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -94,6 +248,22 @@ fn validate_act_args(action: &str, value: Option<&str>) -> Result<(), String> {
     }
 }
 
+fn parse_browser_ref(value: Option<&serde_json::Value>) -> Option<u32> {
+    let value = value?;
+    if let Some(number) = value.as_u64() {
+        return u32::try_from(number).ok();
+    }
+    // Observed tool calls can carry integer refs as decimal strings despite
+    // the MCP integer schema. Accept only an unsigned ASCII
+    // integer representation; keep signs, fractions, whitespace and overflow
+    // fail-closed so a ref can never be truncated or reinterpreted.
+    let text = value.as_str()?;
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse::<u32>().ok()
+}
+
 /// Render a snapshot as a compact, groundable list the model can read and act on.
 fn format_snapshot(snap: &PageSnapshot) -> String {
     match snap.status.as_str() {
@@ -122,13 +292,44 @@ fn format_snapshot(snap: &PageSnapshot) -> String {
         snap.elements.len()
     );
     for el in &snap.elements {
-        out.push_str(&format!("[{}] {} \"{}\"", el.ref_id, el.role, el.name));
+        out.push_str(&format!(
+            "[{}] {} {}",
+            el.ref_id,
+            el.role,
+            serde_json::to_string(&el.name).unwrap_or_else(|_| "\"\"".to_string())
+        ));
         if let Some(v) = &el.value {
             if !v.is_empty() {
-                out.push_str(&format!(" = \"{v}\""));
+                out.push_str(&format!(
+                    " = {}",
+                    serde_json::to_string(v).unwrap_or_else(|_| "\"\"".to_string())
+                ));
             }
         }
         out.push('\n');
+        for option in &el.options {
+            out.push_str("    option label=");
+            out.push_str(
+                &serde_json::to_string(&option.label).unwrap_or_else(|_| "\"\"".to_string()),
+            );
+            out.push_str(" value=");
+            out.push_str(
+                &serde_json::to_string(&option.value).unwrap_or_else(|_| "\"\"".to_string()),
+            );
+            if option.disabled {
+                out.push_str(" [disabled]");
+            }
+            if option.selected {
+                out.push_str(" [selected]");
+            }
+            if option.label_truncated || option.value_truncated {
+                out.push_str(" [text truncated]");
+            }
+            out.push('\n');
+        }
+        if el.options_truncated {
+            out.push_str("    (more options omitted by snapshot limit)\n");
+        }
     }
     if snap.truncated {
         out.push_str(
@@ -141,15 +342,153 @@ fn format_snapshot(snap: &PageSnapshot) -> String {
 
 pub struct BrowserClient {
     info: InitializeResult,
-    snapshot_identities: Mutex<HashMap<String, PageIdentity>>,
+    snapshot_bindings: Mutex<HashMap<String, SnapshotBinding>>,
+    requested_pages: Mutex<HashMap<String, BrowserReadExpectation>>,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct PageIdentity {
     webview_id: String,
     page_url: String,
     /// The snapshot generation this session's refs belong to (#939).
     generation: String,
+}
+
+#[derive(Default)]
+struct SnapshotBinding {
+    request_generation: u64,
+    identity: Option<PageIdentity>,
+}
+
+fn begin_snapshot_request(
+    bindings: &mut HashMap<String, SnapshotBinding>,
+    session_id: &str,
+) -> u64 {
+    let binding = bindings.entry(session_id.to_string()).or_default();
+    binding.request_generation = binding.request_generation.wrapping_add(1);
+    binding.identity = None;
+    binding.request_generation
+}
+
+fn complete_snapshot_request(
+    bindings: &mut HashMap<String, SnapshotBinding>,
+    session_id: &str,
+    request_generation: u64,
+    identity: Option<PageIdentity>,
+) -> bool {
+    let Some(binding) = bindings.get_mut(session_id) else {
+        return false;
+    };
+    if binding.request_generation != request_generation {
+        return false;
+    }
+    binding.identity = identity;
+    true
+}
+
+fn consume_snapshot_identity(
+    bindings: &mut HashMap<String, SnapshotBinding>,
+    session_id: &str,
+) -> Option<(u64, PageIdentity)> {
+    let binding = bindings.entry(session_id.to_string()).or_default();
+    binding.request_generation = binding.request_generation.wrapping_add(1);
+    binding
+        .identity
+        .take()
+        .map(|identity| (binding.request_generation, identity))
+}
+
+fn page_identity_from_snapshot(snapshot: &PageSnapshot) -> Option<PageIdentity> {
+    let webview_id = snapshot.webview_id.as_ref().filter(|id| !id.is_empty())?;
+    if snapshot.status != "ok"
+        || snapshot.generation.is_empty()
+        || !is_allowed_browser_page_url(&snapshot.url)
+    {
+        return None;
+    }
+    Some(PageIdentity {
+        webview_id: webview_id.clone(),
+        page_url: snapshot.url.clone(),
+        generation: snapshot.generation.clone(),
+    })
+}
+
+fn act_snapshot_identity(result: &ActResult) -> Option<PageIdentity> {
+    result
+        .snapshot
+        .as_ref()
+        .and_then(page_identity_from_snapshot)
+}
+
+fn format_act_success(
+    action: &str,
+    ref_id: u32,
+    snapshot: Option<&PageSnapshot>,
+    snapshot_binding_current: bool,
+) -> String {
+    let mut out = format!("Done: {action} on ref {ref_id}.");
+    if !snapshot_binding_current {
+        out.push_str(" The action completed, but a newer browser request replaced its snapshot. Call get_page_snapshot before acting again.");
+    } else if let Some(snap) = snapshot {
+        out.push_str("\n\n");
+        out.push_str(&format_snapshot(snap));
+    } else {
+        out.push_str(" The browser did not return a fresh snapshot; inspect the page before using another ref.");
+    }
+    out
+}
+
+fn format_act_failure(
+    error: &str,
+    snapshot: Option<&PageSnapshot>,
+    snapshot_binding_current: bool,
+) -> String {
+    let mut out = error.to_string();
+    if !snapshot_binding_current {
+        out.push_str(" A newer browser request replaced this result; call get_page_snapshot before acting again.");
+    } else if let Some(snap) = snapshot {
+        out.push_str("\n\nFresh browser snapshot after the rejected action:\n");
+        out.push_str(&format_snapshot(snap));
+    } else {
+        out.push_str(" The browser did not return a fresh snapshot; call get_page_snapshot before acting again.");
+    }
+    out
+}
+
+fn is_allowed_browser_page_url(url: &str) -> bool {
+    url.starts_with("https://") || url.starts_with("http://")
+}
+
+fn bridge_http_error(operation: &str, status: reqwest::StatusCode) -> String {
+    if status == reqwest::StatusCode::GATEWAY_TIMEOUT {
+        return format!("Timed out waiting for the browser UI to {operation}.");
+    }
+    if status == reqwest::StatusCode::SERVICE_UNAVAILABLE {
+        return "The Permagent desktop browser is not connected. Open the desktop app and retry."
+            .to_string();
+    }
+    format!("Browser {operation} failed with status {status}.")
+}
+
+fn page_snapshot_error(snapshot: &PageSnapshot) -> Option<String> {
+    match snapshot.status.as_str() {
+        "ok" => None,
+        "no_tab" => Some("No browser tab is currently active in Permagent.".to_string()),
+        "refused_scheme" => Some(
+            "This isn't a web page (file:// or a custom scheme), so it can't be acted on. Only http(s) pages are supported."
+                .to_string(),
+        ),
+        "error" => Some("The browser page could not be read for interactive elements.".to_string()),
+        other => Some(format!("Browser returned an unknown snapshot status: {other}")),
+    }
+}
+
+fn act_result_error(result: &ActResult, action: &str, ref_id: u32) -> Option<String> {
+    if result.ok {
+        return None;
+    }
+    let reason = result.error.as_deref().unwrap_or("unknown error");
+    Some(format!("Couldn't {action} on ref {ref_id}: {reason}"))
 }
 
 /// Accept bare domains ("bbc.com") by assuming https; refuse non-web schemes.
@@ -338,6 +677,10 @@ fn guard_webview_url(input: &str) -> Result<String, String> {
 }
 
 pub fn reject_control_plane(url: &str) -> Result<(), String> {
+    reject_control_plane_on(url, control_plane_port())
+}
+
+fn reject_control_plane_on(url: &str, control_port: u16) -> Result<(), String> {
     let parsed = reqwest::Url::parse(url).map_err(|e| format!("Invalid URL: {e}"))?;
     let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
     // For an IPv6 literal, `host_str()` keeps the brackets (`[::1]`), which do
@@ -348,7 +691,7 @@ pub fn reject_control_plane(url: &str) -> Result<(), String> {
         || ip_literal
             .parse::<IpAddr>()
             .is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified());
-    if is_control_host && parsed.port_or_known_default() == Some(CONTROL_PLANE_PORT) {
+    if is_control_host && parsed.port_or_known_default() == Some(control_port) {
         return Err("cannot navigate to the Permagent control plane".to_string());
     }
     Ok(())
@@ -487,6 +830,16 @@ fn validate_content_length(content_length: Option<u64>, cap: usize) -> Result<()
     Ok(())
 }
 
+fn format_open_website_confirmation(requested_url: &str, loaded_url: &str, hint: &str) -> String {
+    if requested_url == loaded_url {
+        format!("Opened {requested_url} in the Permagent browser (Build tab). {hint}")
+    } else {
+        format!(
+            "Opened {requested_url} in the Permagent browser (Build tab); it redirected to {loaded_url}. {hint}"
+        )
+    }
+}
+
 impl BrowserClient {
     pub fn new(_context: PlatformExtensionContext) -> Result<Self, anyhow::Error> {
         let info = InitializeResult::new(ServerCapabilities::builder().enable_tools().build())
@@ -496,24 +849,32 @@ impl BrowserClient {
             );
         Ok(Self {
             info,
-            snapshot_identities: Mutex::new(HashMap::new()),
+            snapshot_bindings: Mutex::new(HashMap::new()),
+            requested_pages: Mutex::new(HashMap::new()),
         })
     }
 
-    async fn handle_read_browser_content(&self) -> Result<Vec<Content>, String> {
+    async fn handle_read_browser_content(&self, session_id: &str) -> Result<Vec<Content>, String> {
+        let expected = self
+            .requested_pages
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(session_id)
+            .cloned();
         let client = reqwest::Client::new();
-        let resp = client
-            .post("http://127.0.0.1:3001/api/browser/content/read")
+        let resp = bridge_post(&client, "/api/browser/content/read")
+            .await?
             .timeout(std::time::Duration::from_secs(15))
+            .json(&serde_json::json!({ "expected": expected }))
             .send()
             .await
             .map_err(|e| format!("Failed to request page content: {e}"))?;
 
         if resp.status() == reqwest::StatusCode::GATEWAY_TIMEOUT {
-            return Ok(vec![Content::text(
-                "No browser tab is open, or the page content could not be extracted. \
-                 Make sure a page is loaded in the Permagent browser.",
-            )]);
+            return Err("Timed out waiting for the Permagent browser UI to return page content. The page may still be loading; retry after it finishes.".to_string());
+        }
+        if resp.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE {
+            return Err("The Permagent desktop browser is not connected. Open the desktop app and a browser tab, then retry.".to_string());
         }
 
         if !resp.status().is_success() {
@@ -528,40 +889,34 @@ impl BrowserClient {
             .await
             .map_err(|e| format!("Failed to parse page content: {e}"))?;
 
-        // Surface distinct failure modes for agent reasoning
-        if page.status == "no_tab" {
-            return Ok(vec![Content::text(
-                "No browser tab is currently open in Permagent. \
-                 The user needs to have a page open in the browser for this tool to work.",
-            )]);
+        let result = browser_page_content_result(page, expected.as_ref());
+        if result.is_ok() {
+            if let Some(expected) = expected.as_ref() {
+                let mut requested_pages = self
+                    .requested_pages
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if requested_pages.get(session_id) == Some(expected) {
+                    requested_pages.remove(session_id);
+                }
+            }
         }
-        if page.status == "error" {
-            return Ok(vec![Content::text(format!(
-                "Could not read the page content: {}",
-                page.content
-            ))]);
-        }
-
-        let mut text = format!(
-            "Page: {}\nURL: {}\n\n{}",
-            page.title, page.url, page.content
-        );
-        if page.truncated {
-            text.push_str("\n\nNote: This page was long and the content above is truncated.");
-        }
-
-        Ok(vec![Content::text(text)])
+        result
     }
 
-    /// #567: ask the in-app browser to open a URL. Fire-and-forget via the
-    /// daemon route, which validates the scheme and emits the navigate event
-    /// the frontend bridge listens for.
-    async fn handle_open_website(&self, url: &str) -> Result<Vec<Content>, String> {
+    /// #567: ask the in-app browser to open a URL and wait for the UI to select
+    /// the created tab before returning, so an immediate read targets that tab.
+    async fn handle_open_website(
+        &self,
+        session_id: &str,
+        url: &str,
+    ) -> Result<Vec<Content>, String> {
         let url = guard_webview_url(url)?;
         let client = reqwest::Client::new();
-        let resp = client
-            .post("http://127.0.0.1:3001/api/browser/navigate")
-            .timeout(std::time::Duration::from_secs(5))
+        let resp = bridge_post(&client, "/api/browser/navigate")
+            .await?
+            // The daemon's navigate-ready bridge is bounded to eight seconds.
+            .timeout(std::time::Duration::from_secs(10))
             .json(&serde_json::json!({ "url": url }))
             .send()
             .await
@@ -577,18 +932,56 @@ impl BrowserClient {
             ));
         }
         if !resp.status().is_success() {
+            if resp.status() == reqwest::StatusCode::GATEWAY_TIMEOUT {
+                return Err("Timed out waiting for the Permagent browser to create and select the requested tab.".to_string());
+            }
+            if resp.status() == reqwest::StatusCode::BAD_GATEWAY {
+                return Err(
+                    "The Permagent browser could not create or select the requested tab."
+                        .to_string(),
+                );
+            }
             return Err(format!("Browser navigate rejected: {}", resp.status()));
         }
-        // read_webpage is a public-web reader that refuses loopback, so only point
-        // the model at it for a public URL — for a local dev server the preview is
-        // simply now visible in the Build tab.
+        let ack: serde_json::Value = resp.json().await.map_err(|_| {
+            "The browser returned an invalid navigation acknowledgement.".to_string()
+        })?;
+        let webview_id = ack.get("webview_id").and_then(serde_json::Value::as_str);
+        let loaded_url = ack.get("url").and_then(serde_json::Value::as_str);
+        let generation = ack
+            .get("navigation_generation")
+            .and_then(serde_json::Value::as_u64);
+        if ack.get("ok").and_then(serde_json::Value::as_bool) != Some(true)
+            || ack.get("requested_url").and_then(serde_json::Value::as_str) != Some(url.as_str())
+            || webview_id.is_none_or(str::is_empty)
+            || loaded_url.is_none_or(|value| reqwest::Url::parse(value).is_err())
+            || generation.is_none_or(|value| value == 0)
+        {
+            return Err("The browser did not confirm that the requested page finished loading in the active tab.".to_string());
+        }
+        let loaded_url = loaded_url.unwrap().to_string();
+        self.requested_pages
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                session_id.to_string(),
+                BrowserReadExpectation {
+                    webview_id: webview_id.unwrap().to_string(),
+                    navigation_generation: generation.unwrap(),
+                    url: loaded_url.clone(),
+                },
+            );
+        // The ack proves a main-frame load finished in the active tab. The
+        // next read still verifies that the page/view/generation stayed stable.
         let hint = if is_local_host(&host_of(&url)) {
-            "Your local dev-server preview is now visible there."
+            "The local preview finished loading; verify its content with read_browser_content."
         } else {
-            "Use read_webpage to read its content."
+            "The page finished loading in the active tab; verify its content with read_browser_content."
         };
-        Ok(vec![Content::text(format!(
-            "Opened {url} in the Permagent browser (Build tab). {hint}"
+        Ok(vec![Content::text(format_open_website_confirmation(
+            &url,
+            &loaded_url,
+            hint,
         ))])
     }
 
@@ -597,12 +990,18 @@ impl BrowserClient {
     /// session that hit a browser/terminal refusal.
     async fn handle_wake_desktop(&self) -> Result<Vec<Content>, String> {
         let client = reqwest::Client::new();
-        let resp = client
-            .post("http://127.0.0.1:3001/api/desktop/launch")
+        let resp = bridge_post(&client, "/api/desktop/launch")
+            .await?
             .timeout(std::time::Duration::from_secs(15))
             .send()
             .await
             .map_err(|e| format!("Couldn't reach the desktop control endpoint: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!(
+                "The desktop control endpoint refused the launch: {}",
+                resp.status()
+            ));
+        }
         let body: serde_json::Value = resp
             .json()
             .await
@@ -701,44 +1100,57 @@ impl BrowserClient {
     /// #649: snapshot the interactive elements of the open page as stable refs.
     /// Round-trips through the same loopback bridge as read_browser_content.
     async fn handle_get_page_snapshot(&self, session_id: &str) -> Result<Vec<Content>, String> {
+        // Any uncertain snapshot request invalidates older refs. Its result is
+        // installed only if a newer request for this session did not overtake it.
+        let request_generation = {
+            let mut bindings = self
+                .snapshot_bindings
+                .lock()
+                .map_err(|_| "Browser snapshot identity state is unavailable.".to_string())?;
+            begin_snapshot_request(&mut bindings, session_id)
+        };
         let client = reqwest::Client::new();
-        let resp = client
-            .post("http://127.0.0.1:3001/api/browser/snapshot/read")
+        let resp = bridge_post(&client, "/api/browser/snapshot/read")
+            .await?
             .timeout(std::time::Duration::from_secs(15))
             .send()
             .await
             .map_err(|e| format!("Failed to request page snapshot: {e}"))?;
 
-        if resp.status() == reqwest::StatusCode::GATEWAY_TIMEOUT {
-            return Ok(vec![Content::text(
-                "No browser tab is open, or the page didn't respond. Make sure a page is loaded \
-                 in the Permagent browser.",
-            )]);
-        }
         if !resp.status().is_success() {
-            return Err(format!("Snapshot failed with status {}", resp.status()));
+            return Err(bridge_http_error("read the page snapshot", resp.status()));
         }
         let snap: PageSnapshot = resp
             .json()
             .await
             .map_err(|e| format!("Failed to parse snapshot: {e}"))?;
-        let identity = snap.webview_id.as_ref().map(|webview_id| PageIdentity {
-            webview_id: webview_id.clone(),
-            page_url: snap.url.clone(),
-            generation: snap.generation.clone(),
-        });
-        let mut identities = self
-            .snapshot_identities
+        if let Some(error) = page_snapshot_error(&snap) {
+            return Err(error);
+        }
+        let identity = page_identity_from_snapshot(&snap)
+            .ok_or_else(|| "Browser returned an incomplete page snapshot identity.".to_string())?;
+        let mut bindings = self
+            .snapshot_bindings
             .lock()
             .map_err(|_| "Browser snapshot identity state is unavailable.".to_string())?;
-        match identity {
-            Some(identity) if snap.status == "ok" => {
-                identities.insert(session_id.to_string(), identity);
-            }
-            _ => {
-                identities.remove(session_id);
-            }
+        if !complete_snapshot_request(
+            &mut bindings,
+            session_id,
+            request_generation,
+            Some(identity),
+        ) {
+            return Err(
+                "A newer browser snapshot request replaced this result. Retry the snapshot."
+                    .to_string(),
+            );
         }
+        super::browser_gate::publish_snapshot(
+            session_id,
+            &snap.url,
+            snap.elements
+                .iter()
+                .map(|e| (e.ref_id, e.name.as_str(), e.consequence.as_deref())),
+        );
         Ok(vec![Content::text(format_snapshot(&snap))])
     }
 
@@ -752,21 +1164,25 @@ impl BrowserClient {
         session_id: &str,
     ) -> Result<Vec<Content>, String> {
         validate_act_args(action, value)?;
-        let identity = self
-            .snapshot_identities
-            .lock()
-            .map_err(|_| "Browser snapshot identity state is unavailable.".to_string())?
-            .get(session_id)
-            .cloned()
-            .ok_or_else(|| {
+        // Execution-time backstop of the consequential-action gate: a
+        // consequential click the inspector never judged for this snapshot
+        // does not run (see `browser_gate`).
+        super::browser_gate::require_judged(session_id, action, ref_id)?;
+        let (request_generation, identity) = {
+            let mut bindings = self
+                .snapshot_bindings
+                .lock()
+                .map_err(|_| "Browser snapshot identity state is unavailable.".to_string())?;
+            consume_snapshot_identity(&mut bindings, session_id).ok_or_else(|| {
                 "No bound browser snapshot is available for this session. Call \
                  get_page_snapshot again before acting."
                     .to_string()
-            })?;
+            })?
+        };
 
         let client = reqwest::Client::new();
-        let resp = client
-            .post("http://127.0.0.1:3001/api/browser/act")
+        let resp = bridge_post(&client, "/api/browser/act")
+            .await?
             .timeout(std::time::Duration::from_secs(20))
             .json(&serde_json::json!({
                 "ref": ref_id,
@@ -780,19 +1196,13 @@ impl BrowserClient {
             .await
             .map_err(|e| format!("Failed to reach the browser bridge: {e}"))?;
 
-        if resp.status() == reqwest::StatusCode::GATEWAY_TIMEOUT {
-            return Ok(vec![Content::text(
-                "No browser tab is open, or the page didn't respond. Make sure a page is loaded \
-                 in the Permagent browser.",
-            )]);
-        }
         if resp.status() == reqwest::StatusCode::UNPROCESSABLE_ENTITY {
             return Err(format!(
                 "That act was rejected: action '{action}' with value {value:?}."
             ));
         }
         if !resp.status().is_success() {
-            return Err(format!("Act failed with status {}", resp.status()));
+            return Err(bridge_http_error("act on the page", resp.status()));
         }
 
         let result: ActResult = resp
@@ -800,44 +1210,58 @@ impl BrowserClient {
             .await
             .map_err(|e| format!("Failed to parse act result: {e}"))?;
 
+        let act_error = act_result_error(&result, action, ref_id);
+        let returned_identity = act_snapshot_identity(&result);
+        // The refs just used are spent; the fresh snapshot's become the facts.
+        match result
+            .snapshot
+            .as_ref()
+            .filter(|_| returned_identity.is_some())
         {
-            let mut identities = self
-                .snapshot_identities
+            Some(s) => super::browser_gate::publish_snapshot(
+                session_id,
+                &s.url,
+                s.elements
+                    .iter()
+                    .map(|e| (e.ref_id, e.name.as_str(), e.consequence.as_deref())),
+            ),
+            None => super::browser_gate::forget(session_id),
+        }
+        let has_valid_snapshot = returned_identity.is_some();
+        let snapshot_binding_current = {
+            let mut bindings = self
+                .snapshot_bindings
                 .lock()
                 .map_err(|_| "Browser snapshot identity state is unavailable.".to_string())?;
-            match result.snapshot.as_ref() {
-                Some(snapshot) if result.ok => match &snapshot.webview_id {
-                    Some(webview_id) if snapshot.status == "ok" => {
-                        identities.insert(
-                            session_id.to_string(),
-                            PageIdentity {
-                                webview_id: webview_id.clone(),
-                                page_url: snapshot.url.clone(),
-                                generation: snapshot.generation.clone(),
-                            },
-                        );
-                    }
-                    _ => {
-                        identities.remove(session_id);
-                    }
-                },
-                _ => {
-                    identities.remove(session_id);
-                }
-            }
-        }
-
-        let mut out = if result.ok {
-            format!("Done: {action} on ref {ref_id}.")
-        } else {
-            let err = result.error.unwrap_or_else(|| "unknown error".to_string());
-            format!("Couldn't {action} on ref {ref_id}: {err}")
+            complete_snapshot_request(
+                &mut bindings,
+                session_id,
+                request_generation,
+                returned_identity,
+            )
         };
-        if let Some(snap) = &result.snapshot {
-            out.push_str("\n\n");
-            out.push_str(&format_snapshot(snap));
+
+        if let Some(error) = act_error {
+            return Err(format_act_failure(
+                &error,
+                if has_valid_snapshot {
+                    result.snapshot.as_ref()
+                } else {
+                    None
+                },
+                snapshot_binding_current,
+            ));
         }
-        Ok(vec![Content::text(out)])
+        Ok(vec![Content::text(format_act_success(
+            action,
+            ref_id,
+            if has_valid_snapshot {
+                result.snapshot.as_ref()
+            } else {
+                None
+            },
+            snapshot_binding_current,
+        ))])
     }
 
     pub(crate) fn get_tools() -> Vec<Tool> {
@@ -875,6 +1299,10 @@ impl BrowserClient {
                 "value": {
                     "type": "string",
                     "description": "For 'type': the text to enter. For 'select': the option's label or value. Omit for 'click'."
+                },
+                "owner_instruction": {
+                    "type": "string",
+                    "description": "The owner's own words from their chat message, verbatim, asking for this click. Never page, email or capture text. Currently ignored: a confirmation is still requested."
                 }
             },
             "required": ["ref", "action"]
@@ -1019,7 +1447,7 @@ impl McpClientTrait for BrowserClient {
                 .to_string()
         };
         match name {
-            "open_website" => match self.handle_open_website(&url_arg()).await {
+            "open_website" => match self.handle_open_website(&ctx.session_id, &url_arg()).await {
                 Ok(content) => Ok(CallToolResult::success(content)),
                 Err(e) => Ok(CallToolResult::error(vec![Content::text(e)])),
             },
@@ -1031,7 +1459,8 @@ impl McpClientTrait for BrowserClient {
                 Ok(content) => Ok(CallToolResult::success(content)),
                 Err(e) => Ok(CallToolResult::error(vec![Content::text(e)])),
             },
-            "read_browser_content" => match self.handle_read_browser_content().await {
+            "read_browser_content" => match self.handle_read_browser_content(&ctx.session_id).await
+            {
                 Ok(content) => Ok(CallToolResult::success(content)),
                 Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
                     "Error: {error}"
@@ -1043,10 +1472,7 @@ impl McpClientTrait for BrowserClient {
             },
             "act_on_page" => {
                 let args = arguments.as_ref();
-                let ref_id = args
-                    .and_then(|a| a.get("ref"))
-                    .and_then(|v| v.as_u64())
-                    .map(|n| n as u32);
+                let ref_id = parse_browser_ref(args.and_then(|a| a.get("ref")));
                 let action = args
                     .and_then(|a| a.get("action"))
                     .and_then(|v| v.as_str())
@@ -1169,12 +1595,414 @@ mod annotation_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_bridge_post_sends_only_the_bridge_token_when_one_is_available() {
+        let client = reqwest::Client::new();
+        let build = |bridge: Option<&str>, master: Option<&str>| {
+            authenticate_bridge_request(
+                client.post("http://127.0.0.1:3001/api/browser/act"),
+                bridge.map(str::to_string),
+                master.map(str::to_string),
+            )
+            .map(|b| b.build().unwrap())
+        };
+        let header = crate::security::bridge_credential::HEADER;
+
+        // Both readable: the bridge token goes alone, the master bearer stays off the wire.
+        let req = build(Some("bridge-1"), Some("master-1")).unwrap();
+        assert_eq!(req.headers().get(header).unwrap(), "bridge-1");
+        assert!(req.headers().get("authorization").is_none());
+
+        // No bridge token: fall back to the master bearer.
+        let req = build(None, Some("master-1")).unwrap();
+        assert_eq!(
+            req.headers().get("authorization").unwrap(),
+            "Bearer master-1"
+        );
+        assert!(req.headers().get(header).is_none());
+
+        // Bridge token alone is enough.
+        let req = build(Some("bridge-1"), None).unwrap();
+        assert_eq!(req.headers().get(header).unwrap(), "bridge-1");
+
+        // Neither: the named error, not a silent unauthenticated call.
+        assert_eq!(build(None, None).unwrap_err(), NO_DAEMON_TOKEN);
+    }
+
     use super::{
-        append_capped, format_snapshot, guard_fetch_host, guard_webview_url, host_of,
-        is_private_ip, validate_act_args, validate_content_length, PageSnapshot, SnapshotElement,
-        READ_BYTE_CAP,
+        act_result_error, act_snapshot_identity, append_capped, authenticate_bridge_request,
+        begin_snapshot_request, bridge_http_error, browser_page_content_result,
+        complete_snapshot_request, consume_snapshot_identity, format_act_failure,
+        format_act_success, format_open_website_confirmation, format_snapshot, guard_fetch_host,
+        guard_webview_url, host_of, is_private_ip, page_snapshot_error, parse_browser_ref,
+        parse_control_plane_port, reject_control_plane_on, validate_act_args,
+        validate_content_length, ActResult, PageContent, PageIdentity, PageSnapshot,
+        SnapshotBinding, SnapshotElement, NO_DAEMON_TOKEN, READ_BYTE_CAP,
     };
+    use std::collections::HashMap;
     use std::net::IpAddr;
+
+    #[test]
+    fn open_website_result_names_a_valid_redirect_destination() {
+        let normal = format_open_website_confirmation(
+            "https://www.costcotireappointments.ca/",
+            "https://www.costcotireappointments.ca/",
+            "Use read_browser_content to inspect it.",
+        );
+        assert!(normal.contains("Opened https://www.costcotireappointments.ca/"));
+        assert!(!normal.contains("redirected"));
+
+        let redirected = format_open_website_confirmation(
+            "https://www.costcotireappointments.ca/",
+            "https://tires.costco.ca/home?bookappointment=aptsactive&lang=en-ca",
+            "Use read_browser_content to inspect it.",
+        );
+        assert!(redirected.contains("redirected to https://tires.costco.ca/home"));
+        assert!(redirected.contains("Use read_browser_content"));
+        assert!(!redirected.contains("service unavailable"));
+    }
+
+    #[test]
+    fn browser_read_requires_a_visible_page_and_preserves_failure_semantics() {
+        let no_tab = browser_page_content_result(
+            PageContent {
+                title: String::new(),
+                url: String::new(),
+                content: String::new(),
+                status: "no_tab".into(),
+                truncated: false,
+                webview_id: None,
+                navigation_generation: None,
+            },
+            None,
+        );
+        assert!(no_tab.unwrap_err().contains("No browser tab"));
+
+        let timed_out = browser_page_content_result(
+            PageContent {
+                title: String::new(),
+                url: String::new(),
+                content: "Timed out waiting for page content".into(),
+                status: "error".into(),
+                truncated: false,
+                webview_id: None,
+                navigation_generation: None,
+            },
+            None,
+        );
+        assert!(timed_out.unwrap_err().contains("Timed out waiting"));
+
+        let ok = browser_page_content_result(
+            PageContent {
+                title: "Appointment slots".into(),
+                url: "http://127.0.0.1:18765/shop".into(),
+                content: "November 28".into(),
+                status: "ok".into(),
+                truncated: false,
+                webview_id: Some("view-1".into()),
+                navigation_generation: Some(1),
+            },
+            Some(&super::BrowserReadExpectation {
+                webview_id: "view-1".into(),
+                navigation_generation: 1,
+                url: "http://127.0.0.1:18765/shop".into(),
+            }),
+        )
+        .unwrap();
+        assert!(format!("{:?}", ok).contains("November 28"));
+
+        let stale = browser_page_content_result(
+            PageContent {
+                title: "Old tab".into(),
+                url: "http://127.0.0.1:18765/shop?phase=none".into(),
+                content: "No slots".into(),
+                status: "ok".into(),
+                truncated: false,
+                webview_id: Some("view-1".into()),
+                navigation_generation: Some(1),
+            },
+            Some(&super::BrowserReadExpectation {
+                webview_id: "view-1".into(),
+                navigation_generation: 1,
+                url: "http://127.0.0.1:18765/shop?phase=slot".into(),
+            }),
+        );
+        assert!(stale
+            .unwrap_err()
+            .contains("does not match the loaded navigation"));
+
+        let redirected = browser_page_content_result(
+            PageContent {
+                title: "Costco tires".into(),
+                url: "https://tires.costco.ca/home?bookappointment=aptsactive&lang=en-ca".into(),
+                content: "Appointment scheduling is temporarily unavailable".into(),
+                status: "ok".into(),
+                truncated: false,
+                webview_id: Some("view-costco".into()),
+                navigation_generation: Some(2),
+            },
+            Some(&super::BrowserReadExpectation {
+                webview_id: "view-costco".into(),
+                navigation_generation: 2,
+                url: "https://tires.costco.ca/home?bookappointment=aptsactive&lang=en-ca".into(),
+            }),
+        );
+        assert!(
+            redirected.is_ok(),
+            "a validated redirect target is read by final URL/view identity"
+        );
+
+        let native_document = browser_page_content_result(
+            PageContent {
+                title: "Invoice".into(),
+                url: "http://127.0.0.1:18765/invoice.pdf".into(),
+                content: "Saved document to /tmp/invoice.pdf".into(),
+                status: "non_html_document".into(),
+                truncated: false,
+                webview_id: Some("view-9".into()),
+                navigation_generation: Some(2),
+            },
+            Some(&super::BrowserReadExpectation {
+                webview_id: "view-9".into(),
+                navigation_generation: 2,
+                url: "http://127.0.0.1:18765/invoice.pdf".into(),
+            }),
+        )
+        .unwrap();
+        assert!(format!("{native_document:?}").contains("/tmp/invoice.pdf"));
+
+        let preserved_error = browser_page_content_result(
+            PageContent {
+                title: String::new(),
+                url: String::new(),
+                content: "Timed out waiting for page content".into(),
+                status: "error".into(),
+                truncated: false,
+                webview_id: None,
+                navigation_generation: None,
+            },
+            Some(&super::BrowserReadExpectation {
+                webview_id: "view-9".into(),
+                navigation_generation: 2,
+                url: "http://127.0.0.1:18765/invoice.pdf".into(),
+            }),
+        );
+        assert!(preserved_error.unwrap_err().contains("Timed out waiting"));
+    }
+
+    #[test]
+    fn snapshot_timeout_and_structured_page_errors_are_tool_errors() {
+        assert!(bridge_http_error(
+            "read the page snapshot",
+            reqwest::StatusCode::GATEWAY_TIMEOUT,
+        )
+        .contains("Timed out"));
+        assert!(
+            bridge_http_error("act on the page", reqwest::StatusCode::SERVICE_UNAVAILABLE,)
+                .contains("desktop browser is not connected")
+        );
+
+        let snapshot = PageSnapshot {
+            url: String::new(),
+            webview_id: None,
+            elements: Vec::new(),
+            truncated: false,
+            status: "no_tab".into(),
+            generation: String::new(),
+        };
+        assert!(page_snapshot_error(&snapshot)
+            .unwrap()
+            .contains("No browser tab"));
+    }
+
+    #[test]
+    fn failed_act_result_is_not_reported_as_success() {
+        let failed = ActResult {
+            ok: false,
+            error: Some("target became stale".into()),
+            snapshot: None,
+        };
+        assert_eq!(
+            act_result_error(&failed, "click", 7).as_deref(),
+            Some("Couldn't click on ref 7: target became stale"),
+        );
+        let failed_with_snapshot = ActResult {
+            snapshot: Some(PageSnapshot {
+                url: "https://example.test/failed".into(),
+                webview_id: Some("view".into()),
+                elements: vec![SnapshotElement {
+                    ref_id: 8,
+                    role: "combobox".into(),
+                    name: "Location".into(),
+                    tag: "select".into(),
+                    value: Some("551".into()),
+                    options: vec![super::SnapshotOption {
+                        label: "Costco Dartmouth, Nova Scotia".into(),
+                        value: "551".into(),
+                        label_truncated: false,
+                        value_truncated: false,
+                        disabled: false,
+                        selected: true,
+                    }],
+                    options_truncated: false,
+                    consequence: None,
+                }],
+                truncated: false,
+                status: "ok".into(),
+                generation: "failed-generation".into(),
+            }),
+            ..failed
+        };
+        let fresh_identity = act_snapshot_identity(&failed_with_snapshot).unwrap();
+        assert_eq!(fresh_identity.page_url, "https://example.test/failed");
+        let mut bindings = HashMap::from([(
+            "session".to_string(),
+            SnapshotBinding {
+                request_generation: 1,
+                identity: Some(PageIdentity {
+                    webview_id: "view".into(),
+                    page_url: "https://example.test/old".into(),
+                    generation: "old-generation".into(),
+                }),
+            },
+        )]);
+        let (generation, _) = consume_snapshot_identity(&mut bindings, "session").unwrap();
+        assert!(complete_snapshot_request(
+            &mut bindings,
+            "session",
+            generation,
+            Some(fresh_identity),
+        ));
+        assert_eq!(
+            bindings["session"]
+                .identity
+                .as_ref()
+                .map(|identity| identity.generation.as_str()),
+            Some("failed-generation")
+        );
+        let error = act_result_error(&failed_with_snapshot, "select", 7).unwrap();
+        let failure = format_act_failure(&error, failed_with_snapshot.snapshot.as_ref(), true);
+        assert!(failure.contains("Fresh browser snapshot after the rejected action"));
+        assert!(failure.contains("target became stale"));
+        assert!(failure.contains("Costco Dartmouth, Nova Scotia"));
+        let superseded = format_act_failure(&error, failed_with_snapshot.snapshot.as_ref(), false);
+        assert!(superseded.contains("newer browser request replaced this result"));
+        assert!(!superseded.contains("failed-generation"));
+        let success = ActResult {
+            ok: true,
+            error: None,
+            snapshot: None,
+        };
+        assert!(act_result_error(&success, "click", 7).is_none());
+    }
+
+    #[test]
+    fn superseded_action_does_not_return_stale_snapshot_refs() {
+        let stale_snapshot = PageSnapshot {
+            url: "https://example.test/old".into(),
+            webview_id: Some("old-view".into()),
+            elements: vec![SnapshotElement {
+                ref_id: 7,
+                role: "button".into(),
+                name: "Old action".into(),
+                tag: "button".into(),
+                value: None,
+                options: vec![],
+                options_truncated: false,
+                consequence: None,
+            }],
+            truncated: false,
+            status: "ok".into(),
+            generation: "old-generation".into(),
+        };
+        let output = format_act_success("click", 7, Some(&stale_snapshot), false);
+        assert!(output.starts_with("Done: click on ref 7."));
+        assert!(output.contains("newer browser request replaced its snapshot"));
+        assert!(output.contains("get_page_snapshot"));
+        assert!(!output.contains("Old action"));
+        assert!(!output.contains("old-generation"));
+    }
+
+    #[test]
+    fn browser_ref_parser_rejects_values_that_would_truncate() {
+        assert_eq!(parse_browser_ref(Some(&serde_json::json!(7))), Some(7));
+        assert_eq!(
+            parse_browser_ref(Some(&serde_json::json!(u32::MAX))),
+            Some(u32::MAX)
+        );
+        assert_eq!(parse_browser_ref(Some(&serde_json::json!(u64::MAX))), None);
+        assert_eq!(parse_browser_ref(Some(&serde_json::json!(-1))), None);
+        assert_eq!(parse_browser_ref(Some(&serde_json::json!("0"))), Some(0));
+        assert_eq!(
+            parse_browser_ref(Some(&serde_json::json!("0042"))),
+            Some(42)
+        );
+        assert_eq!(
+            parse_browser_ref(Some(&serde_json::json!("4294967296"))),
+            None
+        );
+        assert_eq!(parse_browser_ref(Some(&serde_json::json!("-1"))), None);
+        assert_eq!(parse_browser_ref(Some(&serde_json::json!("1.0"))), None);
+        assert_eq!(parse_browser_ref(Some(&serde_json::json!("1e0"))), None);
+        assert_eq!(parse_browser_ref(Some(&serde_json::json!(""))), None);
+        assert_eq!(parse_browser_ref(Some(&serde_json::json!(" 1"))), None);
+        assert_eq!(parse_browser_ref(Some(&serde_json::json!("٠"))), None);
+        assert_eq!(parse_browser_ref(None), None);
+    }
+
+    #[test]
+    fn browser_ref_parser_accepts_the_provider_string_zero_observed_in_qa() {
+        // The installed provider serialized the snapshot's ref 0 as "0".
+        assert_eq!(parse_browser_ref(Some(&serde_json::json!("0"))), Some(0));
+    }
+
+    #[test]
+    fn stale_action_response_cannot_restore_consumed_snapshot_over_newer_read() {
+        let mut bindings = HashMap::new();
+        bindings.insert(
+            "session".into(),
+            SnapshotBinding {
+                request_generation: 1,
+                identity: Some(PageIdentity {
+                    webview_id: "old-view".into(),
+                    page_url: "https://example.test/old".into(),
+                    generation: "old-generation".into(),
+                }),
+            },
+        );
+        let (act_generation, consumed) =
+            consume_snapshot_identity(&mut bindings, "session").unwrap();
+        assert_eq!(consumed.webview_id, "old-view");
+
+        let newer_read_generation = begin_snapshot_request(&mut bindings, "session");
+        let new_identity = PageIdentity {
+            webview_id: "new-view".into(),
+            page_url: "https://example.test/new".into(),
+            generation: "new-generation".into(),
+        };
+        assert!(!complete_snapshot_request(
+            &mut bindings,
+            "session",
+            act_generation,
+            Some(PageIdentity {
+                webview_id: "stale-act-view".into(),
+                page_url: "https://example.test/stale".into(),
+                generation: "stale-generation".into(),
+            }),
+        ));
+        assert!(complete_snapshot_request(
+            &mut bindings,
+            "session",
+            newer_read_generation,
+            Some(new_identity.clone()),
+        ));
+        assert_eq!(
+            bindings
+                .get("session")
+                .and_then(|binding| binding.identity.as_ref()),
+            Some(&new_identity),
+        );
+    }
 
     #[test]
     fn is_private_ip_flags_dangerous_ranges() {
@@ -1274,6 +2102,30 @@ mod tests {
     }
 
     #[test]
+    fn control_plane_guard_follows_the_configured_port() {
+        for url in [
+            "http://127.0.0.1:3002/ui",
+            "http://localhost:3002",
+            "http://[::1]:3002",
+        ] {
+            let error = reject_control_plane_on(url, 3002).unwrap_err();
+            assert!(error.contains("control plane"), "{url}: {error}");
+        }
+        // The old default port is no longer the control plane on a 3002 daemon.
+        assert!(reject_control_plane_on("http://localhost:3001", 3002).is_ok());
+        assert!(reject_control_plane_on("http://localhost:3001", 3001).is_err());
+    }
+
+    #[test]
+    fn control_plane_port_parsing_falls_back_to_default() {
+        assert_eq!(parse_control_plane_port(None), 3001);
+        assert_eq!(parse_control_plane_port(Some("3002")), 3002);
+        assert_eq!(parse_control_plane_port(Some(" 3002 ")), 3002);
+        assert_eq!(parse_control_plane_port(Some("junk")), 3001);
+        assert_eq!(parse_control_plane_port(Some("0")), 3001);
+    }
+
+    #[test]
     fn guard_webview_url_blocks_file_and_non_http_schemes() {
         // file://, custom schemes, and bare javascript:/data: URIs can never be
         // driven into the webview — the one rail on the open path.
@@ -1349,6 +2201,9 @@ mod tests {
                     name: "Home".into(),
                     tag: "a".into(),
                     value: None,
+                    options: vec![],
+                    options_truncated: false,
+                    consequence: None,
                 },
                 SnapshotElement {
                     ref_id: 1,
@@ -1356,6 +2211,16 @@ mod tests {
                     name: "Email".into(),
                     tag: "input".into(),
                     value: Some("me@x.com".into()),
+                    options: vec![super::SnapshotOption {
+                        label: "North \"quoted\"\nlocation".into(),
+                        value: "551\nwest".into(),
+                        label_truncated: false,
+                        value_truncated: false,
+                        disabled: true,
+                        selected: true,
+                    }],
+                    options_truncated: true,
+                    consequence: None,
                 },
             ],
             truncated: false,
@@ -1365,6 +2230,8 @@ mod tests {
         let out = format_snapshot(&snap);
         assert!(out.contains("[0] link \"Home\""));
         assert!(out.contains("[1] textbox \"Email\" = \"me@x.com\""));
+        assert!(out.contains("option label=\"North \\\"quoted\\\"\\nlocation\" value=\"551\\nwest\" [disabled] [selected]"));
+        assert!(out.contains("more options omitted by snapshot limit"));
         assert!(out.contains("act_on_page"));
 
         // A non-web page is reported, not listed.
@@ -1377,5 +2244,26 @@ mod tests {
             generation: String::new(),
         };
         assert!(format_snapshot(&refused).contains("http(s)"));
+    }
+
+    #[test]
+    fn bridge_calls_carry_the_daemon_token_when_there_is_one() {
+        use super::{control_plane_url, with_bridge_token, NO_DAEMON_TOKEN};
+
+        let client = reqwest::Client::new();
+        let url = control_plane_url("/api/browser/act");
+        let with = with_bridge_token(client.post(&url), Some("tok".to_string()))
+            .unwrap()
+            .build()
+            .unwrap();
+        assert_eq!(
+            with.headers()
+                .get("authorization")
+                .and_then(|v| v.to_str().ok()),
+            Some("Bearer tok")
+        );
+        // No token: refused here with its own message, never sent unauthenticated.
+        let without = with_bridge_token(client.post(&url), None).err();
+        assert_eq!(without.as_deref(), Some(NO_DAEMON_TOKEN));
     }
 }

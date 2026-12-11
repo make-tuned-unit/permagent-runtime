@@ -1,4 +1,4 @@
-import { useState, type CSSProperties } from 'react';
+import { useRef, useState, type CSSProperties } from 'react';
 import { ROSTER } from './agents';
 import { useOrchestratorName } from './shared/useOrchestratorName';
 import { useCommandCenter } from '../../lib/store';
@@ -13,6 +13,7 @@ import {
   hudBareVars,
   hudTransition,
 } from './hudChrome';
+import { Presence } from '../common/Presence';
 
 interface AgentPickerProps {
   selectedAgentId: string | null;
@@ -25,6 +26,7 @@ interface AgentPickerProps {
 // fly to and a HUD that exists, so selecting always "brings you to that agent."
 export function AgentPicker({ selectedAgentId, onSelectAgent }: AgentPickerProps) {
   const [open, setOpen] = useState(false);
+  const anchorRef = useRef<HTMLDivElement>(null);
   const { colors, reduceMotion } = useTheme();
   const glass = useGlass('glass');
   const orchestratorName = useOrchestratorName();
@@ -101,9 +103,9 @@ export function AgentPicker({ selectedAgentId, onSelectAgent }: AgentPickerProps
       alignItems: 'center',
       gap: space.md,
     }}>
-      <div style={{ position: 'relative' }}>
+      <div ref={anchorRef} style={{ position: 'relative' }}>
         <div style={glassChip}>
-          <Button
+          <Button size="legacy"
             colors={colors}
             type="button"
             onClick={() => setOpen(!open)}
@@ -119,12 +121,12 @@ export function AgentPicker({ selectedAgentId, onSelectAgent }: AgentPickerProps
           </Button>
         </div>
 
-        {open && (
-          <div style={dropdownStyle}>
+        <Presence show={open} anchorRef={anchorRef}>
+<div style={dropdownStyle}>
             {ROSTER.map((agent) => {
               const selectedRow = agent.id === selectedAgentId;
               return (
-                <Button
+                <Button size="legacy"
                   key={agent.id}
                   colors={colors}
                   onClick={() => {
@@ -136,7 +138,7 @@ export function AgentPicker({ selectedAgentId, onSelectAgent }: AgentPickerProps
                     '--pa-btn-bg': selectedRow ? colors.cyanSoft : 'transparent',
                     '--pa-btn-bg-hover': selectedRow ? colors.cyanSoft : colors.fillHover,
                     '--pa-btn-bg-active': selectedRow ? colors.cyanSoft : colors.fillActive,
-                    '--pa-btn-fg': selectedRow ? colors.cyan : colors.text,
+                    '--pa-btn-fg': selectedRow ? colors.accentText : colors.text,
                   } as CSSProperties}
                 >
                   <span style={{ display: 'flex', alignItems: 'center', gap: space.md }}>
@@ -149,7 +151,7 @@ export function AgentPicker({ selectedAgentId, onSelectAgent }: AgentPickerProps
                     }} />
                     <span style={{
                       fontWeight: selectedRow ? 600 : 400,
-                      color: selectedRow ? colors.cyan : colors.text,
+                      color: selectedRow ? colors.accentText : colors.text,
                     }}>
                       {displayName(agent.id, agent.name)}
                     </span>
@@ -161,19 +163,19 @@ export function AgentPicker({ selectedAgentId, onSelectAgent }: AgentPickerProps
               );
             })}
           </div>
-        )}
+</Presence>
       </div>
 
       {manageableAgentId && (
         <div style={glassChip}>
-          <Button
+          <Button size="legacy"
             colors={colors}
             type="button"
             onClick={() => openAgentSettings(manageableAgentId)}
             style={{
               ...triggerVars,
-              '--pa-btn-fg': colors.cyan,
-              '--pa-btn-fg-hover': colors.cyan,
+              '--pa-btn-fg': colors.accentText,
+              '--pa-btn-fg-hover': colors.accentText,
               fontSize: textSize.micro,
             } as CSSProperties}
           >

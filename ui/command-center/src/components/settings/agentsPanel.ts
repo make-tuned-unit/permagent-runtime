@@ -5,6 +5,7 @@
  */
 
 import type {
+  AgentHealthFields,
   Availability,
   DispatchPersona,
   LiveState,
@@ -121,6 +122,36 @@ export function liveStateLabel(s: LiveState): StatusLabel {
   }
 }
 
+/** A worker's live status narrows the raw daemon value without inferring work
+ *  from a count, an enabled flag, or an unrecognized string. Raw values are
+ *  with the raw string (a config key, a reason, whatever the daemon actually
+ *  said) available only as the caller's tooltip content, never in the chip
+ *  itself (ruling 2026-09-25's 1440px review: "off (strix_enabled=false)" and "no live
+ *  state to query" were leaking straight onto the row). */
+export interface LiveStatusChip {
+  label: string;
+  tone: LabelTone;
+  /** The raw daemon text — a tooltip's content, never rendered directly. */
+  detail: string;
+}
+
+export function liveStatusChip(s: LiveState, gate: AgentGate | null = null): LiveStatusChip {
+  const detail = liveStateLabel(s).text;
+  if (s.status === 'unavailable') return { label: 'Unknown', tone: 'error', detail };
+  if (s.status === 'not_queryable') return { label: 'No live signal', tone: 'unknown', detail };
+  const raw = s.value.trim();
+  if (/^running\b/i.test(raw)) return { label: 'Running', tone: 'ok', detail };
+  if (gate?.enabled === false || /^off\b/i.test(raw)) return { label: 'Off', tone: 'unknown', detail };
+  if (/^idle$/i.test(raw)) return { label: 'Idle', tone: 'unknown', detail };
+  if (/^on\b/i.test(raw)) return { label: 'Enabled', tone: 'unknown', detail };
+  const jobs = raw.match(/^(\d+)\s*(?:jobs?|job\(s\) scheduled)$/i);
+  if (jobs) {
+    const n = Number(jobs[1]);
+    return { label: `${n} job${n === 1 ? '' : 's'} configured`, tone: 'unknown', detail };
+  }
+  return { label: 'Status reported', tone: 'unknown', detail };
+}
+
 export function availabilityLabel(a: Availability): StatusLabel {
   switch (a.status) {
     case 'available':
@@ -131,6 +162,22 @@ export function availabilityLabel(a: Availability): StatusLabel {
       // Distinct from unavailable: we could not check, not that it is down.
       return { text: `could not check — ${a.reason}`, tone: 'error' };
   }
+}
+
+/** Availability probes cover configured prerequisites, not completed tasks.
+ * The internal subagent's default "always" check does not probe its model. */
+export function dispatchAvailabilityLabel(persona: Pick<DispatchPersona, 'engine' | 'availability'>): StatusLabel {
+  if (persona.engine === 'pending') {
+    const prerequisite = persona.availability.status === 'available' ? '' : `; ${availabilityLabel(persona.availability).text}`;
+    return { text: `Not dispatchable — no runnable engine${prerequisite}`, tone: persona.availability.status === 'available' ? 'unknown' : 'error' };
+  }
+  if (persona.engine === 'internal_subagent' && persona.availability.status === 'available') {
+    return { text: 'Registered; model and task unverified', tone: 'unknown' };
+  }
+  if (persona.availability.status === 'available') {
+    return { text: 'Availability check passed; task unverified', tone: 'unknown' };
+  }
+  return availabilityLabel(persona.availability);
 }
 
 export function presenceLabel(p: SecretPresence): StatusLabel {
@@ -168,7 +215,7 @@ export function requiredSecretsLabel(rs: RequiredSecrets): string {
   if (rs.items.length === 0) {
     return rs.truncated
       ? truncatedNote(0)
-      : 'declared secret list is empty';
+      : 'declares no secrets';
   }
   const parts = rs.items.map(s => `${s.name}: ${s.present ? 'present' : 'absent'}`);
   let text = parts.join(', ');
@@ -213,6 +260,29 @@ export function defaultEnabledLabel(value: boolean | null): string {
   return value ? 'default on' : 'default off';
 }
 
+/**
+ * First sentence of a longer description, trimmed and capped — the client-side
+ * twin of the daemon's own fallback (`agents_surface.rs::first_sentence`). Used
+ * only when a worker row arrives with no `summary` at all (an older daemon):
+ * the daemon curates a real summary for every worker it knows about, so this
+ * exists purely so a client talking to an old daemon degrades to "the first
+ * sentence" rather than to the whole paragraph.
+ */
+export function firstSentence(text: string): string {
+  const idx = text.indexOf('. ');
+  const cut = idx === -1 ? text : text.slice(0, idx + 1);
+  if (cut.length > 160) return `${cut.slice(0, 157)}...`;
+  return cut.endsWith('.') ? cut : `${cut}.`;
+}
+
+/** The one-sentence line a worker row shows by default (R3 — plain language,
+ *  not the agent-facing engineering paragraph). Prefers the daemon's curated
+ *  `summary`; falls back to `firstSentence(what_it_does)` only for a daemon
+ *  that predates the field. */
+export function workerSummary(w: { summary?: string; what_it_does: string }): string {
+  return w.summary && w.summary.trim().length > 0 ? w.summary : firstSentence(w.what_it_does);
+}
+
 export function engineLabel(engine: string): string {
   switch (engine) {
     case 'internal_subagent':
@@ -226,4 +296,108 @@ export function engineLabel(engine: string): string {
     default:
       return engine;
   }
+}
+
+// ── Agent health: "is this agent actually working?" ─────────────────────────
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** "just now", "3 hours ago", "2 days ago". Plain words, unlike the compact
+ *  `timeAgo` used elsewhere: this sentence is the whole point of the row.
+ *  `now` is injected so the sentence is testable. Empty for an unparseable time. */
+export function agoLabel(iso: string | null | undefined, now: number): string {
+  if (!iso) return '';
+  const t = Date.parse(iso);
+  if (Number.isNaN(t)) return '';
+  const secs = Math.max(0, Math.floor((now - t) / 1000));
+  if (secs < 90) return 'just now';
+  const mins = Math.floor(secs / 60);
+  if (mins < 60) return mins === 1 ? '1 minute ago' : `${mins} minutes ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return hrs === 1 ? '1 hour ago' : `${hrs} hours ago`;
+  const days = Math.floor(hrs / 24);
+  return days === 1 ? '1 day ago' : `${days} days ago`;
+}
+
+function shortDate(iso: string | null | undefined): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  // The owner's own calendar day, not UTC: "since Nov 12" must be THEIR Nov 12.
+  return `${MONTHS[d.getMonth()]} ${d.getDate()}`;
+}
+
+export interface HealthLine extends StatusLabel {
+  state: NonNullable<AgentHealthFields['health_state']>;
+}
+
+/**
+ * The one plain sentence a row shows about whether the agent works.
+ *
+ *   healthy   -> "Last worked 2 days ago"   ("Last offered a hint 2 days ago" for the coach)
+ *   late      -> "Late — last worked 9 days ago"
+ *   failing   -> "Stopped 6 days ago — refused: over budget"   (never worked: "Not working since 6 days ago — …")
+ *   disabled  -> "Off"                      ("Off — not connected" / "not set up" / "sovereign mode")
+ *   paused    -> "Paused since Nov 12 after 3 failures"
+ *   never_run -> "No result yet"
+ *
+ * `null` when the daemon sent no health at all (an older daemon): silence, not
+ * an invented state. `tone` keeps the panel's three-tone vocabulary for callers
+ * that want it; the ROW colours the line with [`healthInkKey`] instead, because
+ * the shared `ok` tone is cyan and fails contrast as small text on glass.
+ */
+export function healthStatusLine(h: AgentHealthFields, now: number): HealthLine | null {
+  const state = h.health_state;
+  if (!state) return null;
+  switch (state) {
+    case 'healthy': {
+      const when = agoLabel(h.last_success_at, now);
+      // An agent whose "success" is something it OFFERED must not claim it worked.
+      const verb = h.last_artifact === 'feature hint offered' ? 'Last offered a hint' : 'Last worked';
+      return { state, tone: 'ok', text: when ? `${verb} ${when}` : 'Checked — no result yet' };
+    }
+    case 'late': {
+      const when = agoLabel(h.last_success_at, now);
+      return {
+        state,
+        tone: 'error',
+        text: when ? `Late — last worked ${when}` : 'Late — has not worked on its schedule',
+      };
+    }
+    case 'failing': {
+      const since = agoLabel(h.failing_since ?? h.last_attempt_at, now);
+      const why = h.last_error_label?.trim();
+      // "Stopped" claims it worked before. Only say it when it did.
+      const verb = h.last_success_at ? 'Stopped' : 'Not working since';
+      const head = since ? `${verb} ${since}` : 'Not working';
+      return { state, tone: 'error', text: why ? `${head} — ${why}` : head };
+    }
+    case 'disabled': {
+      const why = h.off_reason?.trim();
+      return { state, tone: 'unknown', text: why ? `Off — ${why}` : 'Off' };
+    }
+    case 'paused': {
+      const on = shortDate(h.paused_at);
+      const n = h.consecutive_failures ?? 0;
+      const after = n > 0 ? ` after ${n} failure${n === 1 ? '' : 's'}` : '';
+      return { state, tone: 'error', text: `Paused${on ? ` since ${on}` : ''}${after}` };
+    }
+    case 'never_run':
+      return { state, tone: 'unknown', text: 'No result yet' };
+  }
+}
+
+/** The colour token a health line is set in. Only a problem is coloured; healthy,
+ *  off and no-result are told apart by their words, in the neutral on-glass ink.
+ *  Both tokens are asserted at AA on every glass tier in every theme
+ *  (`semanticContrast.test.ts`). The shared `toneColor` is deliberately not used:
+ *  its `ok` is cyan (about 2:1 on silver glass). */
+export type HealthInkKey = 'textMutedOnGlass' | 'dangerOnGlass';
+export function healthInkKey(state: NonNullable<AgentHealthFields['health_state']>): HealthInkKey {
+  return state === 'failing' || state === 'late' || state === 'paused' ? 'dangerOnGlass' : 'textMutedOnGlass';
+}
+
+/** A row that needs the owner's eye (drives the row's `problem` tone). */
+export function healthNeedsAttention(h: AgentHealthFields): boolean {
+  return h.health_state === 'failing' || h.health_state === 'late' || h.health_state === 'paused';
 }

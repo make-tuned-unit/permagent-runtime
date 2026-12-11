@@ -1,0 +1,120 @@
+{
+  "captured_at_utc": "2026-12-03T02:05:36.361953+00:00",
+  "candidate_daemon_sha256": "33fabe146c90d698a3b0149c5e112488cf7be8283672f84d213896bac145a7a7",
+  "launcher_sha256": "7b233ddd40d1a58c0b1661975ded07b2d183c7779d09bae5423707ae22e90fff",
+  "model_revision": "f427e257d8e6ffa03edd4d9ac554a05809da456c",
+  "model_weights_manifest_sha256": "c56b3fc591fdd8f3996d6861d19451233e0c733a79851a873a9000377cd06dbd",
+  "model_transformer_index_sha256": "0df7a81a99805452f75e45a9887b1d5fcb9fd99dca8da23878f242abdb708f5e",
+  "model_manifest_file_count": 11,
+  "model_runtime": {
+    "server": "0.9.3",
+    "mflux": "0.24.0",
+    "model": "z-image-turbo",
+    "quantize": 4,
+    "offline": true,
+    "server_host": "127.0.0.1",
+    "server_port": 8420
+  },
+  "scenario": {
+    "title": "Lighthouse at dawn",
+    "description": "Synthetic editorial still: a small white lighthouse on a rocky headland at dawn, quiet indigo sea and pale apricot horizon, cinematic natural light, restrained composition, no lettering, no logos, no watermark.",
+    "format": "text",
+    "channel": "li",
+    "expected_native_dimensions": [
+      1200,
+      627
+    ],
+    "expected_mflux_canvas_dimensions": [
+      1200,
+      640
+    ]
+  },
+  "isolation": {
+    "profile": "disposable temporary profile",
+    "model_network": "ordinary local process: scrubbed environment, HF and Transformers offline, server binds only 127.0.0.1; external egress is not OS-denied",
+    "adapter_network": "loopback-only upstream and Calendar listener",
+    "daemon_network": "loopback-only adapter and daemon listener",
+    "external_posts_or_accounts": false
+  },
+  "host_resources_before_model": {
+    "memory_free_percent": 74.0,
+    "swap_usage": "vm.swapusage: total = 5120.00M  used = 3820.44M  free = 1299.56M  (encrypted)",
+    "private_tmp_available_bytes": 27541872640
+  },
+  "status": "failed",
+  "mfluxible_health": {
+    "version": "0.9.3",
+    "model_loaded": true,
+    "model": {
+      "name": "z-image-turbo",
+      "repo": "Tongyi-MAI/Z-Image-Turbo",
+      "quantize": 4,
+      "default_steps": 9
+    },
+    "memory": {
+      "active_bytes": 327688,
+      "cache_bytes": 512404,
+      "peak_bytes": 835456
+    }
+  },
+  "mfluxible_network_endpoints_after_load": [
+    "127.0.0.1:8420 (LISTEN)",
+    "127.0.0.1:8420->127.0.0.1:53485 (ESTABLISHED)"
+  ],
+  "adapter_health": {
+    "status": "ok",
+    "model": "z-image-turbo",
+    "adapter": "calendar-mflux"
+  },
+  "card": {
+    "id": "01a239a6-7614-7230-a0fe-dc89e4823f04",
+    "type": "social_post",
+    "format": "text",
+    "channel": "li",
+    "created_by": "user"
+  },
+  "media_metadata": {
+    "format": "text",
+    "channel": "li",
+    "postStatus": "draft",
+    "scheduledFor": "2026-12-03T13:00:00+00:00",
+    "mediaStatus": "ready",
+    "media": [
+      {
+        "kind": "still",
+        "file": "still.png",
+        "source": "compose",
+        "prompt": "Lighthouse at dawn\nSynthetic editorial still: a small white lighthouse on a rocky headland at dawn, quiet indigo sea and pale apricot horizon, cinematic natural light, restrained composition, no lettering, no logos, no watermark.\nLandscape graphic for Synthetic Calendar Neural Fixture, no fake product UI, no watermark."
+      }
+    ],
+    "brandRev": null,
+    "mediaError": null
+  },
+  "media_metadata_summary": {
+    "source": "compose",
+    "width": null,
+    "height": null,
+    "mime_type": null,
+    "file": "still.png"
+  },
+  "passed": false,
+  "failure": "RuntimeError: Calendar used fallback rather than neural MFlux: compose",
+  "host_resources_at_failure": {
+    "memory_free_percent": 58.0,
+    "swap_usage": "vm.swapusage: total = 6144.00M  used = 5132.44M  free = 1011.56M  (encrypted)",
+    "private_tmp_available_bytes": 25394479104
+  },
+  "completed_at_utc": "2026-12-03T02:07:50.305816+00:00",
+  "mfluxible_network_observation": {
+    "source": "manual lsof observation during the same model-server process; the harness parser previously retained only the state token",
+    "observed_external_endpoint": false,
+    "os_enforced_external_egress_denial": false
+  },
+  "generation_timing_observation": {
+    "source": "model-server progress log observed during the run; raw log was not retained",
+    "progress": "step 6 of 9 at approximately 84 seconds",
+    "former_adapter_deadline_seconds": 108,
+    "adapter_failure_body": "not recorded by the pre-telemetry harness",
+    "interpretation": "likely exceeded the old adapter deadline; exact upstream error was not captured"
+  }
+}

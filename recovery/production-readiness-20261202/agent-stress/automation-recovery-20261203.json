@@ -1,0 +1,73 @@
+{
+  "candidateSha256": "8720a1d9ce956b8e52895e86c88d16d375dd8b98079e5b0681e294fe6e3d6817",
+  "platform": "macOS",
+  "isolation": {
+    "disposableProfile": true,
+    "loopbackOnlySandbox": true,
+    "keychainDisabled": true,
+    "directDatabaseMutations": 0,
+    "externalAccountsTouched": false
+  },
+  "scheduledJobRecovery": {
+    "jobId": "synthetic-recovery-job",
+    "firstFailure": {
+      "consecutiveFailures": 1,
+      "jobHealthOutcome": "failed",
+      "failureId": "7f66a22c39b5569fb90a71b39c1ede752f43be3d6f26b833e1e5cc45a443ebd7",
+      "staleFailureIdRejectedHttpStatus": 409,
+      "acknowledgedHttpStatus": 200,
+      "presentInAcknowledgedFailures": true
+    },
+    "autoPauseCircuitBreaker": {
+      "threshold": 3,
+      "paused": true,
+      "pauseEpisodeId": "01a23d7a-1707-7601-92dd-6c5ea276eb1b",
+      "runsSurfaceStatus": "paused",
+      "decisionId": "01a23d7a-1707-7601-92dd-6c66e521481c",
+      "decisionKind": "unblock",
+      "notificationRouted": {
+        "eventType": "notification_routed",
+        "channel": "in_app",
+        "severity": "warning"
+      }
+    },
+    "ownerActionAndRetry": {
+      "decisionAnswerEffect": "scheduled_job_resume",
+      "resumedPaused": false,
+      "resumedConsecutiveFailures": 0,
+      "retrySessionId": "20261203_4",
+      "recoveredOutcome": "ok",
+      "persistedReplyVerified": true
+    }
+  },
+  "deadLetterRecovery": {
+    "jobHealthDeadLettersSurface": {
+      "dead": 0,
+      "pending": 0,
+      "oldest_dead_at": null,
+      "by_reason": [],
+      "entries": []
+    },
+    "acknowledgeDeadLettersRefusedHttpStatus": 409,
+    "queueSizeAtCheck": 0,
+    "individualRecoveryFixture": "dead-letter-recovery.py"
+  },
+  "skillProposalAcceptance": {
+    "chatSessionId": "20261203_5",
+    "toolUsed": "extensionmanager__search_memory",
+    "argumentShapeHash": "f326d737cab40b6b",
+    "occurrenceCount": 2,
+    "sourceTaskCount": 2,
+    "approvedSkillId": "01a23d7a-5d5c-7b81-9d0a-e133d27bd2e6",
+    "approvedSkillName": "synthetic-memory-search-skill",
+    "proposalClearedAfterApproval": true
+  },
+  "durableRestartReadback": {
+    "scheduleHealthy": true,
+    "jobHealthOk": true,
+    "resolvedDecisionInHistory": true,
+    "recoverySessionReplyIntact": true,
+    "approvedSkillActive": true,
+    "approvedProposalRemainsAbsent": true
+  }
+}

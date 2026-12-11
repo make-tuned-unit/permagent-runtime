@@ -21,6 +21,7 @@ use axum::{
     Json, Router,
 };
 use permagent::decisions::{self, AnswerError, DecisionAnswer};
+use permagent::decisions_effects::AnsweredEffect;
 use permagent::goal_state::GoalAction;
 use permagent::goal_transition::{self, GuardError, TransitionEffects};
 use permagent::permission::permission_confirmation::PrincipalType;
@@ -47,14 +48,49 @@ impl InboxQuery {
     }
 }
 
+/// One open decision as the inbox lists it: the item itself plus what an
+/// owner Approve of it would do.
+#[derive(Serialize)]
+struct InboxItemView {
+    #[serde(flatten)]
+    item: decisions::OpenDecisionItem,
+    /// True only for an open `approve_review` of a NATIVE goal: an owner
+    /// Approve starts the independent review (202) instead of answering.
+    #[serde(rename = "approveStartsReview")]
+    approve_starts_review: bool,
+}
+
+/// Whether an owner Approve of `decision` would start an independent review:
+/// the same test the answer route applies. A failed lookup reads as `false`
+/// (the plain wording); the answer route decides for real either way.
+async fn approve_starts_review(pool: &Pool<Sqlite>, decision: &decisions::Decision) -> bool {
+    if decision.kind != "approve_review" || decision.status != "open" {
+        return false;
+    }
+    let Some(goal_id) = decision.goal_id.as_deref() else {
+        return false;
+    };
+    match permagent::native_owner_review::is_native_goal(pool, goal_id).await {
+        Ok(native) => native,
+        Err(error) => {
+            tracing::warn!(decision_id = %decision.id, %error, "native-goal lookup failed");
+            false
+        }
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct InboxResponse {
-    items: Vec<decisions::OpenDecisionItem>,
+    items: Vec<InboxItemView>,
     summary: decisions::InboxSummary,
     /// Goals parked `needs_human_attention` — the bucket that makes the flag
     /// mean what it says (wave-1 item 1: previously it only hid the goal).
     attention_goals: Vec<decisions::AttentionGoal>,
+    /// Option A: the latest independent review job of each open native
+    /// `approve_review` that has one, so a reloaded client restores a
+    /// running or finished review on its card (keyed by `decisionId`).
+    owner_reviews: Vec<permagent::native_owner_review::OwnerReviewView>,
 }
 
 #[derive(Deserialize)]
@@ -77,6 +113,30 @@ pub(crate) struct AnswerResponse {
     /// (`effect` is then ALSO set). Either way the failure is recorded in the
     /// audit log.
     pub(crate) effect_error: Option<String>,
+    /// Option A: the independent review an owner's Approve of a native goal
+    /// started (or found already running). Present only then; the decision
+    /// in this response is still OPEN, and the status is 202.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) review: Option<permagent::native_owner_review::OwnerReviewView>,
+    /// `true` when an Approve was refused with a reason and the decision is
+    /// still OPEN (status 422). 409 stays for "already resolved / conflict".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) refused: Option<bool>,
+    /// Why the Approve was refused (with `refused`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) reason: Option<String>,
+}
+
+/// An Approve refused with a reason; the decision is still open (422).
+fn refused_answer(decision: decisions::Decision, reason: String) -> AnswerResponse {
+    AnswerResponse {
+        decision,
+        effect: None,
+        effect_error: None,
+        review: None,
+        refused: Some(true),
+        reason: Some(reason),
+    }
 }
 
 #[derive(Deserialize)]
@@ -104,6 +164,16 @@ fn status_for_answer_error(err: &AnswerError) -> StatusCode {
         AnswerError::Invalid(_) => StatusCode::BAD_REQUEST,
         AnswerError::Db(_) => StatusCode::INTERNAL_SERVER_ERROR,
     }
+}
+
+fn scheduler_answer_error(error: permagent::scheduler::SchedulerError) -> (StatusCode, String) {
+    let status = match &error {
+        permagent::scheduler::SchedulerError::AnswerRefused(error) => {
+            status_for_answer_error(error)
+        }
+        _ => StatusCode::CONFLICT,
+    };
+    (status, error.to_string())
 }
 
 // ── Handlers ────────────────────────────────────────────────────────────────
@@ -138,11 +208,127 @@ async fn list_decisions_handler(
     let attention_goals = decisions::list_attention_goals(&pool)
         .await
         .map_err(internal)?;
+    let mut owner_reviews = Vec::new();
+    for item in items
+        .iter()
+        .filter(|item| item.decision.kind == "approve_review")
+    {
+        // One unreadable review must not take the whole inbox down.
+        match owner_review_view(&pool, &item.decision.id).await {
+            Ok(Some(view)) => owner_reviews.push(view),
+            Ok(None) => {}
+            Err((_, error)) => tracing::warn!(
+                decision_id = %item.decision.id,
+                %error,
+                "owner review view failed (skipped)"
+            ),
+        }
+    }
+    let mut views = Vec::with_capacity(items.len());
+    for item in items {
+        let approve_starts_review = approve_starts_review(&pool, &item.decision).await;
+        views.push(InboxItemView {
+            item,
+            approve_starts_review,
+        });
+    }
+    let items = views;
     Ok(Json(InboxResponse {
         items,
         summary,
         attention_goals,
+        owner_reviews,
     }))
+}
+
+/// The latest independent review job of a decision, as clients show it.
+async fn owner_review_view(
+    pool: &Pool<Sqlite>,
+    decision_id: &str,
+) -> Result<Option<permagent::native_owner_review::OwnerReviewView>, (StatusCode, String)> {
+    let Some(job) = permagent::native_owner_review::latest_job_for_decision(pool, decision_id)
+        .await
+        .map_err(internal)?
+    else {
+        return Ok(None);
+    };
+    permagent::native_owner_review::view(pool, &job)
+        .await
+        .map(Some)
+        .map_err(internal)
+}
+
+/// `GET /api/decisions/{id}/review`: the decision's latest owner review job
+/// (404 when it never had one). What a client polls or refetches on
+/// `decision_review_changed`.
+async fn owner_review_handler(
+    State(state): State<Arc<AppState>>,
+    Path(decision_id): Path<String>,
+) -> Result<Json<permagent::native_owner_review::OwnerReviewView>, (StatusCode, String)> {
+    let pool = pool_of(&state).await?;
+    owner_review_view(&pool, &decision_id)
+        .await?
+        .map(Json)
+        .ok_or_else(|| {
+            (
+                StatusCode::NOT_FOUND,
+                "this decision has no independent review".to_string(),
+            )
+        })
+}
+
+/// Option A: the owner's Approve of a NATIVE goal's open `approve_review`.
+/// After the durable verifier pass, it starts the independent review of the
+/// protected candidate (or returns the one already running) and does NOT
+/// answer the decision: the goal lands, and the decision is answered, only if
+/// the reviewer approves. A refusal (legacy candidate, unknown worker family,
+/// review cap, trunk moved, no candidate, budget gate) is a 422 with
+/// `{refused: true, reason, decision}` and leaves the decision open.
+async fn start_owner_review(
+    pool: &Pool<Sqlite>,
+    pending: &decisions::Decision,
+    goal_id: &str,
+    answer: &DecisionAnswer,
+    audit_principal: &str,
+) -> Result<AnswerResponse, (StatusCode, String)> {
+    use permagent::native_owner_review::{self as owner_review, RequestOutcome};
+    let status = permagent::decisions_effects::approve_review_verification_status(pool, goal_id)
+        .await
+        .map_err(|e| internal(e.to_string()))?;
+    if status != "pass" {
+        return Ok(refused_answer(
+            pending.clone(),
+            format!(
+                "verification is {status}; the goal remains in Review and the approval is \
+                 still open"
+            ),
+        ));
+    }
+    let outcome = owner_review::request(pool, &pending.id, audit_principal, answer.note.as_deref())
+        .await
+        .map_err(internal)?;
+    let (job, effect) = match outcome {
+        RequestOutcome::Started(job) => {
+            owner_review::spawn(pool.clone(), job.job_id.clone());
+            (
+                job,
+                "independent review started; the goal lands only if the reviewer approves",
+            )
+        }
+        RequestOutcome::AlreadyRunning(job) => {
+            (job, "an independent review of this goal is already running")
+        }
+        RequestOutcome::Refused(reason) => return Ok(refused_answer(pending.clone(), reason)),
+    };
+    let review = owner_review::view(pool, &job).await.map_err(internal)?;
+    Ok(AnswerResponse {
+        decision: pending.clone(),
+        effect: Some(effect.to_string()),
+        effect_error: None,
+        review: Some(review),
+        refused: None,
+        reason: None,
+    })
 }
 
 async fn answer_decision_handler(
@@ -150,7 +336,7 @@ async fn answer_decision_handler(
     Extension(principal): Extension<AuthPrincipal>,
     Path(decision_id): Path<String>,
     Json(req): Json<AnswerRequest>,
-) -> Result<Json<AnswerResponse>, (StatusCode, String)> {
+) -> Result<(StatusCode, Json<AnswerResponse>), (StatusCode, String)> {
     let answer = DecisionAnswer {
         answer: req.answer,
         note: req.note,
@@ -166,7 +352,16 @@ async fn answer_decision_handler(
         AuthPrincipal::Device(id) => id,
     };
     let outcome = apply_jesse_answer(&state, &decision_id, answer, audit_principal).await?;
-    Ok(Json(outcome))
+    // Option A: a started (or already running) independent review is
+    // accepted work, not an answer; the decision is still open.
+    let status = if outcome.refused == Some(true) {
+        StatusCode::UNPROCESSABLE_ENTITY
+    } else if outcome.review.is_some() {
+        StatusCode::ACCEPTED
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, Json(outcome)))
 }
 
 /// Throw away a staged (spoken, uncommitted) verdict — D29's discard.
@@ -207,6 +402,117 @@ pub(crate) async fn apply_jesse_answer(
     audit_principal: &str,
 ) -> Result<AnswerResponse, (StatusCode, String)> {
     let pool = pool_of(state).await?;
+    if let Some(pending) = decisions::get_decision(&pool, decision_id)
+        .await
+        .map_err(internal)?
+    {
+        if pending.kind == "unblock"
+            && pending.payload["reason"] == decisions::CONSECUTIVE_FAILURE_LIMIT
+        {
+            let payload: decisions::ScheduledJobUnblockPayload =
+                serde_json::from_value(pending.payload.clone())
+                    .map_err(|error| internal(error.to_string()))?;
+            payload.validate().map_err(internal)?;
+            let decisions::UnblockTarget::ScheduledJob { job_id } = &payload.target;
+            permagent::scheduler::scheduled_job_resume_with_note(
+                state.scheduler().as_ref(),
+                &pool,
+                job_id,
+                &payload.pause_episode_id,
+                permagent::scheduler::SchedulePauseAnswer {
+                    decision_id,
+                    answer: &answer.answer,
+                    acted_by: decisions::ACTOR_JESSE,
+                    principal: audit_principal,
+                    from_automate: false,
+                },
+                answer.note.as_deref(),
+            )
+            .await
+            .map_err(scheduler_answer_error)?;
+            let decision = decisions::get_decision(&pool, decision_id)
+                .await
+                .map_err(internal)?
+                .ok_or_else(|| (StatusCode::NOT_FOUND, "decision not found".to_string()))?;
+            return Ok(AnswerResponse {
+                decision,
+                effect: Some(
+                    if answer.answer == "approve" {
+                        "scheduled_job_resume"
+                    } else {
+                        "keep_paused"
+                    }
+                    .to_string(),
+                ),
+                effect_error: None,
+                review: None,
+                refused: None,
+                reason: None,
+            });
+        }
+    }
+    // Verification runs asynchronously after a goal enters Review. Refuse the
+    // tap before answering/auditing the decision when proof is not ready, so a
+    // fast user cannot consume the only approval while the verifier is still
+    // racing. The effect path repeats this check immediately before landing.
+    if answer.answer == "approve" {
+        if let Some(pending) = decisions::get_decision(&pool, decision_id)
+            .await
+            .map_err(internal)?
+        {
+            // Option A: the owner's Approve of a NATIVE goal starts its
+            // independent review instead of answering (202 + the job).
+            if pending.kind == "approve_review" && pending.status == "open" {
+                if let Some(goal_id) = pending.goal_id.as_deref() {
+                    if permagent::native_owner_review::is_native_goal(&pool, goal_id)
+                        .await
+                        .map_err(internal)?
+                    {
+                        return start_owner_review(
+                            &pool,
+                            &pending,
+                            goal_id,
+                            &answer,
+                            audit_principal,
+                        )
+                        .await;
+                    }
+                }
+            }
+            // Backstop: an approval the effect would refuse after consuming
+            // the decision is refused here and left open.
+            if let Some(why) = permagent::decisions_effects::approval_refused_before_answering(
+                &pool,
+                &pending.kind,
+                pending.goal_id.as_deref(),
+                &answer.answer,
+                false,
+            )
+            .await
+            .map_err(internal)?
+            {
+                return Ok(refused_answer(pending.clone(), why.to_string()));
+            }
+            if pending.kind == "approve_review" {
+                if let Some(goal_id) = pending.goal_id.as_deref() {
+                    let status = permagent::decisions_effects::approve_review_verification_status(
+                        &pool, goal_id,
+                    )
+                    .await
+                    .map_err(|e| internal(e.to_string()))?;
+                    if status != "pass" {
+                        return Ok(refused_answer(
+                            pending.clone(),
+                            format!(
+                                "verification is {status}; the goal remains in Review and the \
+                                 approval is still open"
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+    }
     let (decision, proof) = decisions::answer_decision_with_principal(
         &pool,
         decision_id,
@@ -220,55 +526,38 @@ pub(crate) async fn apply_jesse_answer(
     // Execute the gated effect. The decision is already answered and audited;
     // an effect failure — or a follow-on warning after a committed effect —
     // is reported (and audit-logged), not silently dropped.
-    let claim_key = decisions::effect_outbox_claim_key(&decision.id, &decision.kind);
-    let inline_owns_effect = match claim_key.as_deref() {
-        Some(key) => decisions::claim_effect_outbox(&pool, key)
+    //
+    // A durable effect runs through `apply_answered_effect_now`, the one path
+    // the chat `answer_decisions` tool takes too, so the user's verdict has
+    // the same effect whichever channel carried it (the wall-clock reset, the
+    // reject-cancel of a paused goal). It claims the outbox row, applies the
+    // effect, settles the row and audit-records any failure itself.
+    let (effect, effect_error) =
+        match permagent::decisions_effects::apply_answered_effect_now(&pool, &decision, proof)
             .await
-            .map_err(internal)?,
-        None => true,
-    };
-    let effect_result = if inline_owns_effect {
-        execute_effect(&pool, &decision, proof).await
-    } else {
-        Ok((None, None))
-    };
-    let (effect, effect_error) = match effect_result {
-        Ok((effect, warning)) => {
-            if inline_owns_effect {
-                if let Some(ref claim_key) = claim_key {
-                    if let Err(e) = decisions::mark_effect_outbox_applied(&pool, claim_key).await {
-                        tracing::error!(
-                            "Decision {} effect outbox could not be marked applied: {}",
-                            decision.id,
-                            e
-                        );
+            .map_err(internal)?
+        {
+            AnsweredEffect::Ran(Ok((effect, warning))) => (effect, warning),
+            AnsweredEffect::Ran(Err(e)) => (None, Some(e.to_string())),
+            AnsweredEffect::ClaimedByDrain => (None, None),
+            // Tool approvals, session gates and the other inline kinds: the
+            // arms below, with this route recording their failures.
+            AnsweredEffect::NotDurable(proof) => {
+                match execute_effect(&pool, &decision, proof).await {
+                    Ok((effect, warning)) => {
+                        if let Some(ref w) = warning {
+                            record_effect_failure(&pool, &decision, w).await;
+                        }
+                        (effect, warning)
+                    }
+                    Err(e) => {
+                        let msg = e.to_string();
+                        record_effect_failure(&pool, &decision, &msg).await;
+                        (None, Some(msg))
                     }
                 }
             }
-            if let Some(ref w) = warning {
-                record_effect_failure(&pool, &decision, w).await;
-            }
-            (effect, warning)
-        }
-        Err(e) => {
-            let msg = e.to_string();
-            if inline_owns_effect {
-                if let Some(ref claim_key) = claim_key {
-                    if let Err(mark_err) =
-                        decisions::mark_effect_outbox_failed(&pool, claim_key, &msg).await
-                    {
-                        tracing::error!(
-                            "Decision {} effect outbox could not be marked failed: {}",
-                            decision.id,
-                            mark_err
-                        );
-                    }
-                }
-            }
-            record_effect_failure(&pool, &decision, &msg).await;
-            (None, Some(msg))
-        }
-    };
+        };
 
     // Tool-confirmation bridge: a `tool_approval` decision has no goal-state
     // effect above — its real effect is delivering the approve/reject back to the
@@ -307,12 +596,33 @@ pub(crate) async fn apply_jesse_answer(
     if !matches!(decision.kind.as_str(), "tool_approval" | "session_gate") {
         if let Some(brain) = permagent::agents::platform_extensions::get_global_brain() {
             use permagent::decision_inbox::learn;
-            if let Err(e) = learn::ingest_answered_decision(&pool, &brain, &decision).await {
-                tracing::warn!(
-                    "Decision {} answer ingestion failed (non-fatal): {}",
-                    decision.id,
-                    e
-                );
+            match learn::ingest_answered_decision(&pool, &brain, &decision).await {
+                // Counted against the feed-status panel even though the
+                // memory itself is written directly above (not via the
+                // outbox) — this is the only path today by which an
+                // answered decision reaches the Brain, and it should show
+                // up as fed, not perpetually "not yet".
+                Ok(Some(_)) => {
+                    permagent::brain_feed::record_fed(
+                        &pool,
+                        permagent::brain_feed::FeedSource::DecisionAsked,
+                    )
+                    .await;
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    tracing::warn!(
+                        "Decision {} answer ingestion failed (non-fatal): {}",
+                        decision.id,
+                        e
+                    );
+                    permagent::brain_feed::record_error(
+                        &pool,
+                        permagent::brain_feed::FeedSource::DecisionAsked,
+                        &e.to_string(),
+                    )
+                    .await;
+                }
             }
             if let Err(e) = learn::ingest_edited_decision(&pool, &brain, &decision).await {
                 tracing::warn!(
@@ -328,6 +638,9 @@ pub(crate) async fn apply_jesse_answer(
         decision,
         effect,
         effect_error,
+        review: None,
+        refused: None,
+        reason: None,
     })
 }
 
@@ -341,6 +654,91 @@ async fn history_handler(
         .map_err(internal)?;
     let next_before = items.iter().map(|i| i.seq).min();
     Ok(Json(HistoryResponse { items, next_before }))
+}
+
+/// Drafts are projected from owner-approved decisions. The answer itself is
+/// durable; approving it never creates or activates a schedule.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AutomationDraft {
+    schedule_id: String,
+    title: String,
+    task: String,
+}
+
+async fn approved_automation_drafts(
+    pool: &Pool<Sqlite>,
+    scheduled_ids: &[String],
+) -> Result<Vec<AutomationDraft>, permagent::sqlx::Error> {
+    let scheduled_ids = serde_json::json!(scheduled_ids).to_string();
+    use futures::TryStreamExt;
+    type DraftRow = (
+        String,
+        Option<String>,
+        Option<String>,
+        String,
+        String,
+        Option<String>,
+    );
+    let mut rows = permagent::sqlx::query_as::<_, DraftRow>(
+        "SELECT 'initiative-' || id AS schedule_id, headline, detail, payload_json, answer, answer_input
+         FROM decisions
+         WHERE kind = 'automation_proposal' AND status = 'answered'
+           AND acted_by = ? AND answer IN ('approve', 'edit')
+           AND ('initiative-' || id) NOT IN (SELECT value FROM json_each(?))
+         ORDER BY resolved_at DESC, id DESC",
+    )
+    .bind(decisions::ACTOR_JESSE)
+    .bind(scheduled_ids)
+    .fetch(pool);
+    let mut drafts = Vec::new();
+    while let Some((schedule_id, title, detail, payload, answer, revision)) =
+        rows.try_next().await?
+    {
+        let Ok(payload) = serde_json::from_str::<decisions::AutomationProposalPayload>(&payload)
+        else {
+            continue;
+        };
+        let title = title
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or_else(|| "Automation draft".to_string());
+        let detail = detail.as_deref().unwrap_or_default();
+        let Some(task) = decisions::automation_setup_task(
+            &payload,
+            &title,
+            detail,
+            &answer,
+            revision.as_deref(),
+        ) else {
+            continue;
+        };
+        drafts.push(AutomationDraft {
+            schedule_id,
+            title,
+            task,
+        });
+        if drafts.len() == 50 {
+            break;
+        }
+    }
+    Ok(drafts)
+}
+
+async fn automation_drafts_handler(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Vec<AutomationDraft>>, (StatusCode, String)> {
+    let pool = pool_of(&state).await?;
+    let scheduled_ids: Vec<_> = state
+        .scheduler()
+        .list_scheduled_jobs()
+        .await
+        .into_iter()
+        .map(|job| job.id)
+        .collect();
+    approved_automation_drafts(&pool, &scheduled_ids)
+        .await
+        .map(Json)
+        .map_err(|error| internal(error.to_string()))
 }
 
 // ── Gated effects ───────────────────────────────────────────────────────────
@@ -541,29 +939,10 @@ async fn execute_effect(
                 None,
             ))
         }
-        // Approved automation proposal (with or without edits): recorded now;
-        // building the saved recipe is the orchestrator's job (not yet enabled),
-        // so there is no effect to run yet — parity with today's Triage card,
-        // which is likewise unconsumed until the orchestrator turns on. An
-        // `edit` accepts the user's revised command (in answer_input); the
-        // draft→revision delta is learned via the Learn ingestion in the handler.
-        ("automation_proposal", Some("approve")) | ("automation_proposal", Some("edit")) => {
-            let with_edits = decision.answer.as_deref() == Some("edit");
-            tracing::info!(
-                target: "initiative",
-                decision_id = %decision.id,
-                with_edits,
-                "automation proposal approved on Decision Inbox"
-            );
-            Ok((
-                Some(if with_edits {
-                    "automation proposal approved with edits".to_string()
-                } else {
-                    "automation proposal approved".to_string()
-                }),
-                None,
-            ))
-        }
+        ("automation_proposal", Some("approve" | "edit")) => Ok((
+            Some(decisions::automation_approval_effect(decision).to_string()),
+            None,
+        )),
         // Approved enrichment proposal (#495 slice 4): write each proposed field
         // to the person's graph entity with Enriched provenance + source URL.
         // Manual-provenance fields are never overwritten — Spectral's store
@@ -1015,7 +1394,14 @@ async fn deliver_tool_confirmation(
         .await
         .map_err(|e| format!("no agent for session {}: {}", session_id, e))?;
 
-    let delivered = agent.handle_confirmation(request_id, confirmation).await;
+    let delivered = agent
+        .handle_confirmation_in_session(
+            &session_id,
+            request_id,
+            confirmation,
+            permagent::permission::permission_confirmation::ConfirmationProvenance::Bearer,
+        )
+        .await;
 
     delivery_effect(delivered, effect_msg)
 }
@@ -1040,7 +1426,12 @@ pub fn routes(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/api/decisions", get(list_decisions_handler))
         .route("/api/decisions/history", get(history_handler))
+        .route(
+            "/api/decisions/automation-drafts",
+            get(automation_drafts_handler),
+        )
         .route("/api/decisions/{id}/answer", post(answer_decision_handler))
+        .route("/api/decisions/{id}/review", get(owner_review_handler))
         .route(
             "/api/decisions/{id}/staged",
             delete(discard_staged_answer_handler),
@@ -1051,6 +1442,453 @@ pub fn routes(state: Arc<AppState>) -> Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn decision_for(kind: &str, status: &str, goal_id: Option<&str>) -> decisions::Decision {
+        decisions::Decision {
+            id: format!("d-{kind}-{status}"),
+            kind: kind.to_string(),
+            goal_id: goal_id.map(str::to_string),
+            project_id: None,
+            tier: 1,
+            headline: String::new(),
+            detail: String::new(),
+            payload: serde_json::json!({}),
+            rank: None,
+            status: status.to_string(),
+            answer: None,
+            answer_note: None,
+            answer_choice_id: None,
+            answer_input: None,
+            acted_by: None,
+            created_at: String::new(),
+            resolved_at: None,
+            staged_answer: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn owner_approved_drafts_use_the_final_task_and_leave_after_scheduling() {
+        let pool = permagent::sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        permagent::session::spectral_schema::init_spectral_db(&pool)
+            .await
+            .unwrap();
+        let mut reviewed = Vec::new();
+        for (answer, edited) in [
+            ("approve", None),
+            ("edit", Some("Summarize without edits")),
+            ("reject", None),
+        ] {
+            let proposal = decisions::create_decision(
+                &pool,
+                decisions::NewDecision {
+                    kind: "automation_proposal".to_string(),
+                    headline: Some("Summarize my project".to_string()),
+                    detail: Some("Original explanation".to_string()),
+                    payload: serde_json::json!({
+                        "normalized_command": "summarize project",
+                        "occurrence_count": 3,
+                        "draft": "Write a weekly summary",
+                    }),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            let schedule_id = format!("initiative-{}", proposal.id);
+            let before = approved_automation_drafts(&pool, &[]).await.unwrap();
+            assert!(!before.iter().any(|draft| draft.schedule_id == schedule_id));
+            let (answered, proof) = decisions::answer_decision(
+                &pool,
+                &proposal.id,
+                &DecisionAnswer {
+                    answer: answer.to_string(),
+                    input_text: edited.map(str::to_string),
+                    ..Default::default()
+                },
+                decisions::ACTOR_JESSE,
+            )
+            .await
+            .unwrap();
+            if answer == "reject" {
+                continue;
+            }
+            let applied =
+                permagent::decisions_effects::apply_answered_effect_now(&pool, &answered, proof)
+                    .await
+                    .unwrap();
+            let effect = match applied {
+                AnsweredEffect::Ran(Ok((effect, None))) => effect,
+                AnsweredEffect::NotDurable(proof) => {
+                    execute_effect(&pool, &answered, proof).await.unwrap().0
+                }
+                _ => panic!("expected an applied approval"),
+            };
+            assert_eq!(
+                effect.as_deref(),
+                Some(decisions::AUTOMATION_DRAFT_APPROVED)
+            );
+            reviewed.push((schedule_id, edited.unwrap_or("Write a weekly summary")));
+        }
+        let pattern = permagent::initiative::CommandPattern {
+            normalized: "wc -l <arg>".to_string(),
+            count: 3,
+            exemplars: vec!["wc -l ./fixture-notes.txt".to_string()],
+        };
+        let template = permagent::initiative::draft::template_draft(&pattern);
+        let proposal = permagent::initiative::surface_initiative_proposal(
+            &pool,
+            permagent::projects::PERSONAL_PROJECT_ID,
+            &pattern,
+            &template.title,
+            &template.description,
+            permagent::initiative::InitiativeSurface::Inbox,
+        )
+        .await
+        .unwrap();
+        let permagent::initiative::InitiativeOutcome::DecisionCreated { decision_id } = proposal
+        else {
+            panic!("expected an Inbox proposal");
+        };
+        let (answered, _) = decisions::answer_decision(
+            &pool,
+            &decision_id,
+            &DecisionAnswer {
+                answer: "approve".to_string(),
+                ..Default::default()
+            },
+            decisions::ACTOR_JESSE,
+        )
+        .await
+        .unwrap();
+        assert!(answered.detail.contains("save it as a recipe"));
+        let id = format!("initiative-{decision_id}");
+        let actual = approved_automation_drafts(&pool, &[]).await.unwrap();
+        let task = &actual
+            .iter()
+            .find(|draft| draft.schedule_id == id)
+            .unwrap()
+            .task;
+        assert!(task.contains("wc -l ./fixture-notes.txt"));
+        assert!(!task.contains("<arg>"));
+        assert!(!task.contains("save it as a recipe"));
+        let legacy = decisions::AutomationProposalPayload {
+            normalized_command: pattern.normalized,
+            occurrence_count: 3,
+            exemplars: pattern.exemplars,
+            draft: Some(template.description),
+        };
+        assert_eq!(
+            decisions::automation_setup_task(
+                &legacy,
+                "Legacy draft",
+                "Legacy detail",
+                "approve",
+                None
+            )
+            .as_deref(),
+            Some(task.as_str())
+        );
+        let mirrored = "This check recurred three times.";
+        let mut old = legacy;
+        old.draft = Some(mirrored.into());
+        assert_eq!(
+            decisions::automation_setup_task(&old, "Past proposal", mirrored, "approve", None)
+                .as_deref(),
+            Some(task.as_str())
+        );
+        // Historical rows can have malformed payloads or raw credential
+        // observations. Neither may hide an unrelated valid draft or be exposed.
+        for (index, payload) in [
+            "{malformed".to_string(),
+            serde_json::json!({
+                "normalized_command": "curl -H Authorization:Bearer:AKIAIOSFODNN7EXAMPLE",
+                "occurrence_count": 3,
+                "draft": "Read my messages",
+            })
+            .to_string(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            permagent::sqlx::query("INSERT INTO decisions (id, kind, tier, status, headline, detail, payload_json, answer, acted_by, resolved_at) VALUES (?, 'automation_proposal', 2, 'answered', 'Legacy draft', 'Prior detail', ?, 'approve', ?, '2026-11-24T12:00:00Z')")
+                .bind(format!("legacy-{index}"))
+                .bind(payload)
+                .bind(decisions::ACTOR_JESSE)
+                .execute(&pool)
+                .await.unwrap();
+        }
+        let drafts = approved_automation_drafts(&pool, &[]).await.unwrap();
+        assert_eq!(drafts.len(), 3);
+        for (id, task) in &reviewed {
+            assert!(drafts
+                .iter()
+                .any(|draft| &draft.schedule_id == id && draft.task == *task));
+        }
+        let drafts = approved_automation_drafts(&pool, &[id, reviewed[0].0.clone()])
+            .await
+            .unwrap();
+        assert_eq!(drafts.len(), 1);
+        assert_eq!(drafts[0].schedule_id, reviewed[1].0);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial_test::serial]
+    async fn roster_and_approval_routes_keep_the_worker_and_schedule_contracts() {
+        use axum::body::{to_bytes, Body};
+        use axum::http::{Method, Request};
+        use serde_json::{json, Value};
+        use tower::ServiceExt;
+
+        async fn request(
+            app: &Router,
+            method: Method,
+            uri: &str,
+            body: Option<Value>,
+        ) -> (StatusCode, Value) {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(uri)
+                        .header("content-type", "application/json")
+                        .body(body.map_or_else(Body::empty, |value| Body::from(value.to_string())))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = response.status();
+            let bytes = to_bytes(response.into_body(), 1_048_576).await.unwrap();
+            (
+                status,
+                serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+            )
+        }
+
+        crate::test_support::test_root();
+        let state = AppState::new(true).await.unwrap();
+        for worker in state.agent_config.write().await.workers.values_mut() {
+            worker.availability_check = "always".into();
+        }
+        let pool = state.session_manager().pool_clone().await.unwrap();
+        let app = routes(state.clone())
+            .merge(crate::routes::agents_surface::routes(state.clone()))
+            .merge(crate::routes::schedule::routes(state))
+            .layer(Extension(AuthPrincipal::Master));
+
+        let (status, roster) = request(&app, Method::GET, "/api/agents/roster", None).await;
+        assert_eq!(status, StatusCode::OK);
+        let worker_ids: std::collections::HashSet<_> = roster["workers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|worker| worker["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            worker_ids,
+            permagent::agents::self_knowledge::WORKER_DESCRIPTORS
+                .iter()
+                .map(|worker| worker.id)
+                .collect()
+        );
+        assert_eq!(roster["recent_activity"]["status"], "ok");
+        let scheduler = roster["workers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|worker| worker["id"] == "scheduler")
+            .unwrap();
+        assert!(scheduler["health_state"].is_string());
+        assert_eq!(
+            request(
+                &app,
+                Method::GET,
+                "/api/agents/unknown-agent?kind=worker",
+                None
+            )
+            .await
+            .0,
+            StatusCode::NOT_FOUND
+        );
+        for kind in ["worker", "dispatch_persona"] {
+            let uri = format!("/api/agents/librarian?kind={kind}");
+            let (status, detail) = request(&app, Method::GET, &uri, None).await;
+            assert_eq!(status, StatusCode::OK, "{kind}");
+            assert_eq!(detail["kind"], kind);
+        }
+
+        use permagent::initiative::{
+            command_counter::CommandPattern,
+            emit::{InitiativeOutcome, InitiativeSurface},
+            gate::{GateConfig, GateInputs},
+            tick::{run_initiative_tick, TickOutcome},
+        };
+        let command = "echo weekly-summary";
+        let now = chrono::Utc::now();
+        let TickOutcome::Emitted(InitiativeOutcome::DecisionCreated { decision_id }) =
+            run_initiative_tick(
+                &pool,
+                permagent::projects::PERSONAL_PROJECT_ID,
+                &GateInputs {
+                    now,
+                    last_activity_at: Some(now),
+                    prev_tick_activity_at: None,
+                    last_engagement_at: None,
+                    last_proposal_at: None,
+                    pattern: Some(CommandPattern {
+                        normalized: command.into(),
+                        count: 3,
+                        exemplars: vec![command.into()],
+                    }),
+                },
+                &GateConfig::default(),
+                None,
+                InitiativeSurface::Inbox,
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("Initiative did not file a decision");
+        };
+        let schedule_id = format!("initiative-{decision_id}");
+        let answer_uri = format!("/api/decisions/{decision_id}/answer");
+        let (status, answered) = request(
+            &app,
+            Method::POST,
+            &answer_uri,
+            Some(json!({"answer": "approve"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{answered}");
+        assert_eq!(answered["effect"], decisions::AUTOMATION_DRAFT_APPROVED);
+        assert_eq!(
+            request(
+                &app,
+                Method::POST,
+                &answer_uri,
+                Some(json!({"answer": "approve"}))
+            )
+            .await
+            .0,
+            StatusCode::CONFLICT
+        );
+
+        let drafts_route = "/api/decisions/automation-drafts";
+        let (status, drafts) = request(&app, Method::GET, drafts_route, None).await;
+        assert_eq!(status, StatusCode::OK);
+        let drafts: Vec<_> = drafts
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|draft| draft["scheduleId"] == schedule_id.as_str())
+            .collect();
+        assert_eq!(drafts.len(), 1);
+        let task = drafts[0]["task"].as_str().unwrap();
+        assert!(task.contains(command));
+        assert!(!task.contains("I noticed"), "{task}");
+
+        let work_route = "/api/agents/scheduler/work";
+        let (_, before) = request(&app, Method::GET, work_route, None).await;
+        assert_eq!(before["scheduled_jobs"]["status"], "ok");
+        assert!(!before["scheduled_jobs"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|job| job["id"] == schedule_id.as_str()));
+        let schedule = json!({
+            "id": schedule_id,
+            "recipe": {
+                "version": "1.0.0",
+                "title": drafts[0]["title"],
+                "description": drafts[0]["task"],
+                "prompt": drafts[0]["task"],
+            },
+            "at": chrono::Utc::now() + chrono::Duration::days(1),
+        });
+        let schedule_route = "/schedule/create";
+        for (expected, body) in [
+            (StatusCode::OK, schedule.clone()),
+            (StatusCode::CONFLICT, schedule),
+        ] {
+            let (status, result) = request(&app, Method::POST, schedule_route, Some(body)).await;
+            assert_eq!(status, expected, "{result}");
+        }
+        let (status, work) = request(&app, Method::GET, work_route, None).await;
+        assert_eq!(status, StatusCode::OK);
+        let jobs: Vec<_> = work["scheduled_jobs"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|job| job["id"] == schedule_id.as_str())
+            .collect();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0]["run_count"], 0);
+        let (_, other_work) = request(&app, Method::GET, "/api/agents/librarian/work", None).await;
+        assert_eq!(other_work["scheduled_jobs"]["status"], "ok");
+        assert!(!other_work["scheduled_jobs"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|job| job["id"] == schedule_id.as_str()));
+        let (_, remaining) = request(&app, Method::GET, drafts_route, None).await;
+        assert!(!remaining
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|draft| draft["scheduleId"] == schedule_id.as_str()));
+    }
+
+    /// `approveStartsReview` is true exactly where the answer route would
+    /// start an independent review: an open `approve_review` of a native goal.
+    #[tokio::test]
+    async fn approve_starts_review_only_for_an_open_native_goal_approval() {
+        use permagent::session::spectral_schema::init_spectral_db;
+        let pool = permagent::sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        init_spectral_db(&pool).await.unwrap();
+        // The binding row references a card; this test needs only the row.
+        permagent::sqlx::query("PRAGMA foreign_keys = OFF")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for (goal, authority) in [
+            ("goal-native", "native"),
+            ("goal-tracked", "legacy_unverified"),
+        ] {
+            permagent::sqlx::query(
+                "INSERT INTO goal_execution_bindings(goal_id,project_id,authority) \
+                 VALUES(?,'project',?)",
+            )
+            .bind(goal)
+            .bind(authority)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        let native = decision_for("approve_review", "open", Some("goal-native"));
+        assert!(approve_starts_review(&pool, &native).await);
+        for (kind, status, goal) in [
+            ("approve_review", "open", Some("goal-tracked")),
+            ("approve_review", "open", Some("goal-without-a-row")),
+            ("approve_review", "open", None),
+            ("approve_review", "answered", Some("goal-native")),
+            ("risk_gate", "open", Some("goal-native")),
+        ] {
+            let decision = decision_for(kind, status, goal);
+            assert!(
+                !approve_starts_review(&pool, &decision).await,
+                "{kind} {status} {goal:?}"
+            );
+        }
+    }
 
     /// GuardError → HTTP status mapping (documented contract; effect errors
     /// surface in `effect_error` with the answer already 200-committed).
@@ -1107,6 +1945,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn correction_scheduled_authority_refusal_keeps_existing_http_shape() {
+        let pool = permagent::sqlx::sqlite::SqlitePoolOptions::new()
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        permagent::session::spectral_schema::init_spectral_db(&pool)
+            .await
+            .unwrap();
+        permagent::session::spectral_schema::apply_schedule_pause_schema(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO decisions(id, kind, tier, headline, detail, payload_json, created_at)
+            VALUES ('paused', 'unblock', 0, 'pause', 'fixture', ?, '2026-09-22')",
+        )
+        .bind(serde_json::json!({"reason": decisions::CONSECUTIVE_FAILURE_LIMIT}).to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+        let answer = DecisionAnswer {
+            answer: "approve".to_string(),
+            ..Default::default()
+        };
+        for (actor, principal) in [
+            (decisions::ACTOR_JESSE, ""),
+            (decisions::ACTOR_HENRY, "master"),
+        ] {
+            let error = decisions::answer_decision_with_principal(
+                &pool, "paused", &answer, actor, principal,
+            )
+            .await
+            .unwrap_err();
+            assert!(matches!(&error, AnswerError::Forbidden(_)));
+            let expected = error.to_string(); // AnswerError::Display is the response contract.
+            let response =
+                scheduler_answer_error(permagent::scheduler::SchedulerError::AnswerRefused(error));
+            assert_eq!(response, (StatusCode::FORBIDDEN, expected));
+        }
+        assert_eq!(
+            decisions::get_decision(&pool, "paused")
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            "open"
+        );
+    }
+
+    #[tokio::test]
     async fn error_status_mapping_is_exhaustive() {
         assert_eq!(
             status_for_answer_error(&AnswerError::NotFound),
@@ -1142,6 +2029,54 @@ mod tests {
     async fn approve_effect_promotes_dependents_without_warning() {
         use permagent::projects::PERSONAL_PROJECT_ID;
         let pool = memory_pool().await;
+        let trunk = tempfile::tempdir().unwrap();
+        let worktrees = tempfile::tempdir().unwrap();
+        let worktree = worktrees.path().join("approved-goal");
+        let git = |root: &std::path::Path, args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "git {args:?} failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8_lossy(&output.stdout).trim().to_string()
+        };
+        git(trunk.path(), &["init", "-b", "main"]);
+        git(trunk.path(), &["config", "user.email", "test@example.com"]);
+        git(trunk.path(), &["config", "user.name", "Test"]);
+        std::fs::write(trunk.path().join("README.md"), "base\n").unwrap();
+        git(trunk.path(), &["add", "README.md"]);
+        git(trunk.path(), &["commit", "-m", "base"]);
+        let baseline = git(trunk.path(), &["rev-parse", "HEAD"]);
+        git(
+            trunk.path(),
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "goal/approved-goal",
+                worktree.to_str().unwrap(),
+            ],
+        );
+        std::fs::write(worktree.join("work.txt"), "approved work\n").unwrap();
+        git(&worktree, &["add", "work.txt"]);
+        git(&worktree, &["commit", "-m", "approved work"]);
+        let head = git(&worktree, &["rev-parse", "HEAD"]);
+        permagent::projects::update_project(
+            &pool,
+            PERSONAL_PROJECT_ID,
+            permagent::projects::UpdateProject {
+                root_path: Some(Some(trunk.path().to_string_lossy().into_owned())),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
         permagent::cards::seed_goal_columns(&pool, PERSONAL_PROJECT_ID)
             .await
             .unwrap();
@@ -1163,7 +2098,17 @@ mod tests {
                 card_type: Some("goal".to_string()),
                 column_id: Some(review_col.id.clone()),
                 created_by: None,
-                metadata_json: Some(serde_json::json!({})),
+                // Approval is allowed only for a verified head, and dependent
+                // promotion happens only after that head lands on trunk.
+                metadata_json: Some(serde_json::json!({
+                    "dispatch_evidence": {
+                        "worktree_path": worktree,
+                        "baseline_commit": baseline,
+                        "head_commit": head,
+                        "commits": [format!("{head} approved work")],
+                        "verdict": {"status": "pass"},
+                    },
+                })),
             },
         )
         .await
@@ -1214,7 +2159,12 @@ mod tests {
         decisions::mark_effect_outbox_applied(&pool, &claim_key)
             .await
             .unwrap();
-        assert_eq!(effect.as_deref(), Some("goal approved: Review → Complete"));
+        assert!(
+            effect
+                .as_deref()
+                .is_some_and(|value| value.starts_with("goal approved: Review → Complete; landed:")),
+            "approval must land before promoting dependents: {effect:?}"
+        );
         assert!(
             warning.is_none(),
             "healthy path must not warn: {:?}",
@@ -1549,7 +2499,7 @@ mod tests {
             let (_sid, request_id, confirmation, _msg) =
                 tool_confirmation_from_decision(&answered).unwrap();
             assert!(
-                agent.handle_confirmation(request_id, confirmation).await,
+                agent.handle_confirmation(request_id, confirmation, permagent::permission::permission_confirmation::ConfirmationProvenance::Bearer).await,
                 "a parked waiter must report delivered=true"
             );
             let delivered = tokio::time::timeout(std::time::Duration::from_secs(5), rx)
@@ -1571,7 +2521,7 @@ mod tests {
             let (_sid, request_id, confirmation, _msg) =
                 tool_confirmation_from_decision(&answered).unwrap();
             assert!(
-                agent.handle_confirmation(request_id, confirmation).await,
+                agent.handle_confirmation(request_id, confirmation, permagent::permission::permission_confirmation::ConfirmationProvenance::Bearer).await,
                 "a parked waiter must report delivered=true"
             );
             let delivered = tokio::time::timeout(std::time::Duration::from_secs(5), rx)
@@ -1620,7 +2570,13 @@ mod tests {
         let (_sid, request_id, confirmation, effect_msg) =
             tool_confirmation_from_decision(&answered).unwrap();
 
-        let delivered = agent.handle_confirmation(request_id, confirmation).await;
+        let delivered = agent
+            .handle_confirmation(
+                request_id,
+                confirmation,
+                permagent::permission::permission_confirmation::ConfirmationProvenance::Bearer,
+            )
+            .await;
         assert!(!delivered, "no registered waiter must report false");
 
         let effect = delivery_effect(delivered, effect_msg)

@@ -1,0 +1,28 @@
+{
+  "ok": true,
+  "candidateSha256": "8720a1d9ce956b8e52895e86c88d16d375dd8b98079e5b0681e294fe6e3d6817",
+  "sources": {
+    "codeMap": "permagent.code",
+    "worktreeDoc": "permagent.reader",
+    "projectNote": "permagent.note"
+  },
+  "keys": {
+    "alphaCode": "code:01a23d78-11f7-7a40-aead-92305a97aa76:map",
+    "alphaDoc": "doc:01a23d78-11f7-7a40-aead-92305a97aa76:README.md",
+    "alphaNote": "note:01a23d78-11f7-7a40-aead-92305a97aa76:01a23d78-146b-71f3-bf45-af81e0a9838e",
+    "betaDoc": "doc:01a23d78-1202-79f0-9657-e00b7302e9ef:README.md",
+    "betaNote": "note:01a23d78-1202-79f0-9657-e00b7302e9ef:01a23d78-1476-7840-a20a-3d49946a674d"
+  },
+  "invariants": {
+    "multiSourceIndexedAndSearchable": true,
+    "crossProjectScopedIsolation": true,
+    "inPlaceEditReplacedWithoutDuplicate": true,
+    "exactKeyForgetVerifiedAndIdempotent": true,
+    "derivedForgetPreservedSourceArtifacts": true,
+    "unrelatedMemoriesRetained": true,
+    "forgottenStayedGoneAfterRestart": true,
+    "retainedSurvivedRestart": true,
+    "intentionalWorktreeReingestIsolatedFromForgottenNote": true,
+    "intentionalNoteEditReingested": true
+  }
+}

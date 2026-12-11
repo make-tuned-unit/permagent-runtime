@@ -131,11 +131,21 @@ pub struct NewBriefing {
 /// File a briefing. Best-effort by contract — see the module docs. Returns the
 /// briefing id on success so a caller can correlate its own logs.
 pub async fn file_briefing(pool: &Pool<Sqlite>, briefing: NewBriefing) -> Option<String> {
-    let id = Uuid::now_v7().to_string();
+    file_briefing_with_id(pool, Uuid::now_v7().to_string(), briefing).await
+}
+
+/// File a briefing under a caller-supplied stable ID. Replaying the same ID
+/// with identical contents is idempotent and does not append a second brain
+/// feed event. A collision with different contents is rejected.
+pub async fn file_briefing_with_id(
+    pool: &Pool<Sqlite>,
+    id: String,
+    briefing: NewBriefing,
+) -> Option<String> {
     let now = chrono::Utc::now().to_rfc3339();
 
     let result = sqlx::query(
-        "INSERT INTO agent_briefings
+        "INSERT OR IGNORE INTO agent_briefings
             (id, from_agent, kind, severity, summary, detail, ref_kind, ref_id, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
@@ -152,12 +162,59 @@ pub async fn file_briefing(pool: &Pool<Sqlite>, briefing: NewBriefing) -> Option
     .await;
 
     match result {
-        Ok(_) => Some(id),
+        Ok(result) if result.rows_affected() == 1 => {
+            crate::brain_feed::feed(
+                pool,
+                crate::brain_feed::FeedSource::Briefing,
+                crate::brain_feed::feed_key("briefing", &id, "summary"),
+                None,
+                format!(
+                    "Briefing from {} ({}): {}",
+                    briefing.from_agent, briefing.kind, briefing.summary
+                ),
+            )
+            .await;
+            Some(id)
+        }
+        Ok(_) => {
+            let existing_matches: Result<i64, sqlx::Error> = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM agent_briefings
+                  WHERE id=? AND from_agent=? AND kind=? AND severity=? AND summary=?
+                    AND detail IS ? AND ref_kind IS ? AND ref_id IS ?",
+            )
+            .bind(&id)
+            .bind(&briefing.from_agent)
+            .bind(&briefing.kind)
+            .bind(briefing.severity.as_str())
+            .bind(&briefing.summary)
+            .bind(&briefing.detail)
+            .bind(&briefing.ref_kind)
+            .bind(&briefing.ref_id)
+            .fetch_one(pool)
+            .await;
+            match existing_matches {
+                Ok(1) => Some(id),
+                Ok(_) => {
+                    warn!(target: "permagent::briefings", "Stable briefing id collision for {}", id);
+                    None
+                }
+                Err(error) => {
+                    warn!(target: "permagent::briefings", "Failed to verify existing briefing {}: {}", id, error);
+                    None
+                }
+            }
+        }
         Err(e) => {
             warn!(
                 target: "permagent::briefings",
                 "Failed to file briefing from {}: {}", briefing.from_agent, e
             );
+            crate::agent_health::record(
+                pool,
+                crate::agent_health::BRIEFINGS_ID,
+                crate::agent_health::Outcome::failed_from(&e.to_string()),
+            )
+            .await;
             None
         }
     }
@@ -200,6 +257,41 @@ pub async fn try_unacknowledged(pool: &Pool<Sqlite>, limit: i64) -> Result<Vec<B
     Ok(rows.into_iter().map(row_to_briefing).collect())
 }
 
+/// Unacknowledged briefings linked to one exact current-task reference.
+///
+/// The global queue remains available through [`try_unacknowledged`] and the
+/// Home/Notifications surfaces. Prompt assembly should use this narrower read
+/// so a report for another card cannot steer an unrelated chat turn. Apply the
+/// reference predicate before `LIMIT`, so unrelated high-severity items cannot
+/// crowd out a matching current-task safety report.
+pub async fn try_unacknowledged_for_ref(
+    pool: &Pool<Sqlite>,
+    ref_kind: &str,
+    ref_id: &str,
+    limit: i64,
+) -> Result<Vec<Briefing>> {
+    let rows = sqlx::query(
+        "SELECT id, from_agent, kind, severity, summary, detail, ref_kind, ref_id,
+                created_at, acknowledged_at
+           FROM agent_briefings
+          WHERE acknowledged_at IS NULL AND ref_kind = ? AND ref_id = ?
+          ORDER BY CASE severity
+                     WHEN 'action_required' THEN 0
+                     WHEN 'attention'       THEN 1
+                     ELSE 2
+                   END,
+                   created_at DESC
+          LIMIT ?",
+    )
+    .bind(ref_kind)
+    .bind(ref_id)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(rows.into_iter().map(row_to_briefing).collect())
+}
+
 /// How many briefings are waiting, by severity — cheap enough for a HUD poll.
 pub async fn unacknowledged_count(pool: &Pool<Sqlite>) -> i64 {
     try_unacknowledged_count(pool).await.unwrap_or(0)
@@ -225,7 +317,7 @@ pub async fn acknowledge(pool: &Pool<Sqlite>, ids: &[String]) -> Result<u64> {
         .collect::<Vec<_>>()
         .join(",");
     let sql = format!(
-        "UPDATE agent_briefings SET acknowledged_at = ?
+        "UPDATE agent_briefings SET acknowledged_at = ?, ack_source = 'read'
           WHERE acknowledged_at IS NULL AND id IN ({placeholders})"
     );
     // `sql` interpolates only "?" placeholders (count = ids.len()); values are bound.
@@ -233,7 +325,20 @@ pub async fn acknowledge(pool: &Pool<Sqlite>, ids: &[String]) -> Result<u64> {
     for id in ids {
         q = q.bind(id);
     }
-    Ok(q.execute(pool).await?.rows_affected())
+    let read = q.execute(pool).await?.rows_affected();
+    if read > 0 {
+        // Filing proves nothing about delivery: 203 stale rows were filed and
+        // none reached the owner. A briefing READ is the artifact.
+        crate::agent_health::record(
+            pool,
+            crate::agent_health::BRIEFINGS_ID,
+            crate::agent_health::Outcome::Produced {
+                artifact: "briefing read",
+            },
+        )
+        .await;
+    }
+    Ok(read)
 }
 
 /// Clear briefings that point at a thing which has now been resolved — a card
@@ -247,7 +352,7 @@ pub async fn acknowledge(pool: &Pool<Sqlite>, ids: &[String]) -> Result<u64> {
 pub async fn resolve_for_ref(pool: &Pool<Sqlite>, ref_kind: &str, ref_id: &str) -> u64 {
     let now = chrono::Utc::now().to_rfc3339();
     match sqlx::query(
-        "UPDATE agent_briefings SET acknowledged_at = ?
+        "UPDATE agent_briefings SET acknowledged_at = ?, ack_source = 'resolved'
           WHERE acknowledged_at IS NULL AND ref_kind = ? AND ref_id = ?",
     )
     .bind(now)
@@ -350,6 +455,61 @@ mod tests {
             Severity::ActionRequired,
             "a cap of 1 must keep the most urgent briefing, not the newest"
         );
+    }
+
+    #[tokio::test]
+    async fn scoped_ref_read_filters_before_limit_and_leaves_global_rows_unread() {
+        let pool = pool().await;
+        let mut matching = new("steward", Severity::Info, "current card approval");
+        matching.kind = "destructive_proposal".into();
+        matching.ref_kind = Some("card".into());
+        matching.ref_id = Some("active-card".into());
+        file_briefing(&pool, matching).await;
+
+        // More urgent unrelated reports than the cap prove filtering happens
+        // in SQL before LIMIT, instead of selecting the global top five first.
+        for index in 0..6 {
+            let mut unrelated = new(
+                "steward",
+                Severity::ActionRequired,
+                &format!("unrelated card {index}"),
+            );
+            unrelated.ref_kind = Some("card".into());
+            unrelated.ref_id = Some(format!("other-card-{index}"));
+            file_briefing(&pool, unrelated).await;
+        }
+        let mut wrong_kind = new(
+            "watcher",
+            Severity::ActionRequired,
+            "same id but different reference kind",
+        );
+        wrong_kind.ref_kind = Some("project".into());
+        wrong_kind.ref_id = Some("active-card".into());
+        file_briefing(&pool, wrong_kind).await;
+        let mut unrelated_info = new("watcher", Severity::Info, "unrelated routine report");
+        unrelated_info.ref_kind = Some("project".into());
+        unrelated_info.ref_id = Some("another-project".into());
+        let info_id = file_briefing(&pool, unrelated_info).await.unwrap();
+
+        let scoped = try_unacknowledged_for_ref(&pool, "card", "active-card", 1)
+            .await
+            .unwrap();
+        assert_eq!(scoped.len(), 1);
+        assert_eq!(scoped[0].summary, "current card approval");
+        assert_eq!(scoped[0].severity, Severity::Info);
+
+        // A scoped prompt read does not acknowledge or remove unrelated global
+        // reports. The Home/Notifications and on-demand readers still see all.
+        let global = try_unacknowledged(&pool, 20).await.unwrap();
+        assert_eq!(global.len(), 9);
+        assert!(global.iter().any(|briefing| briefing.id == info_id));
+        let info_ack: Option<String> =
+            sqlx::query_scalar("SELECT acknowledged_at FROM agent_briefings WHERE id = ?")
+                .bind(info_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(info_ack.is_none(), "unrelated Info must remain unread");
     }
 
     /// `from_stored` is the decode for every severity read out of the

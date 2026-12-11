@@ -18,6 +18,16 @@ interface SnapshotElement {
   name: string;
   tag: string;
   value?: string;
+  options?: Array<{
+    label: string;
+    value: string;
+    label_truncated: boolean;
+    value_truncated: boolean;
+    disabled: boolean;
+    selected: boolean;
+  }>;
+  options_truncated?: boolean;
+  consequence?: string;
 }
 interface Snapshot {
   url: string;
@@ -164,6 +174,80 @@ describe('snapshot walker', () => {
     expect(val('pw')).toBe('••••'); // never the real password
   });
 
+  it('masks a sensitive textarea and keeps ordinary fields readable (S2, S3, L1)', () => {
+    document.body.innerHTML = `
+      <textarea aria-label="Secret value">sk-live-abc</textarea>
+      <textarea aria-label="Notes">buy milk</textarea>
+      <input type="text" name="newPassword" value="p4ss" />
+      <input type="text" name="pincode" autocomplete="postal-code" value="560001" />
+      <input type="text" name="secret_name" value="DEPLOY_KEY" />
+    `;
+    const snap = grounding.snapshot();
+    const val = (pick: (e: { name?: string }) => boolean) => snap.elements.find(pick)!.value;
+    expect(val((e) => e.name === 'Secret value')).toBe('••••');
+    expect(val((e) => e.name === 'Notes')).toBe('buy milk');
+    expect(snap.elements.filter((e) => e.tag === 'input').map((e) => e.value)).toEqual([
+      '••••',
+      '560001',
+      'DEPLOY_KEY',
+    ]);
+  });
+
+  it('snapshots bounded native select labels, values, selected and disabled state', () => {
+    document.body.innerHTML = `
+      <label for="location">Location</label>
+      <select id="location">
+        <option value="551" selected>Costco Dartmouth, Nova Scotia</option>
+        <optgroup label="Unavailable" disabled><option value="old">Old location</option></optgroup>
+        ${Array.from({ length: 15 }, (_, i) => `<option value="extra-${i}">Extra ${i}</option>`).join('')}
+      </select>`;
+    const element = grounding.snapshot().elements.find((item) => item.tag === 'select')!;
+    expect(element.name).toBe('Location');
+    expect(element.options?.[0]).toMatchObject({
+      label: 'Costco Dartmouth, Nova Scotia', value: '551', selected: true, disabled: false,
+    });
+    expect(element.options?.[1]).toMatchObject({ label: 'Old location', disabled: true });
+    expect(element.options).toHaveLength(12);
+    expect(element.options_truncated).toBe(true);
+  });
+
+  it('preserves opaque option values exactly while normalizing display labels', () => {
+    document.body.innerHTML = '<label for="location">Location</label><select id="location"></select>';
+    const select = document.querySelector('select') as HTMLSelectElement;
+    const first = document.createElement('option');
+    first.value = ' 551 ';
+    first.textContent = 'North  Dartmouth';
+    const second = document.createElement('option');
+    second.value = ' 551\nEast ';
+    second.textContent = 'North\nEast';
+    select.append(first, second);
+
+    const snapshot = grounding.snapshot();
+    const element = snapshot.elements.find((item) => item.tag === 'select')!;
+    expect(element.options?.map((option) => option.value)).toEqual([' 551 ', ' 551\nEast ']);
+    expect(element.options?.map((option) => option.label)).toEqual(['North Dartmouth', 'North East']);
+
+    const result = grounding.act(
+      { ref: element.ref, action: 'select', value: ' 551\nEast ' },
+      150,
+      snapshot.generation,
+      'after-value-select',
+    );
+    expect(result.ok).toBe(true);
+    expect(select.value).toBe(' 551\nEast ');
+  });
+
+  it('caps option data across the whole page', () => {
+    document.body.innerHTML = Array.from({ length: 8 }, (_, select) =>
+      `<select aria-label="Select ${select}">${Array.from({ length: 20 }, (_, option) =>
+        `<option value="${select}-${option}">Option ${select}-${option}</option>`).join('')}</select>`,
+    ).join('');
+    const snapshot = grounding.snapshot();
+    const count = snapshot.elements.reduce((sum, element) => sum + (element.options?.length || 0), 0);
+    expect(count).toBeLessThanOrEqual(60);
+    expect(snapshot.elements[snapshot.elements.length - 1]?.options_truncated).toBe(true);
+  });
+
   it('excludes hidden / aria-hidden / disabled elements', () => {
     document.body.innerHTML = `
       <button>visible</button>
@@ -258,6 +342,70 @@ describe('act dispatcher', () => {
     expect(changes).toBe(2);
   });
 
+  it('refuses ambiguous and disabled native options without changing the select', () => {
+    document.body.innerHTML = `
+      <select aria-label="Location">
+        <option value="one">Dartmouth</option>
+        <option value="two">Dartmouth</option>
+        <optgroup label="Unavailable" disabled><option value="closed">Closed Site</option></optgroup>
+      </select>`;
+    const select = document.querySelector('select') as HTMLSelectElement;
+    const first = grounding.snapshot();
+    const ref = refOf(first, (element) => element.tag === 'select');
+    const ambiguous = grounding.act({ ref, action: 'select', value: 'Dartmouth' }, 150, first.generation, 'after-ambiguous');
+    expect(ambiguous.ok).toBe(false);
+    expect(ambiguous.error).toMatch(/ambiguous/);
+    expect(select.value).toBe('one'); // no silent first-match selection
+    expect(ambiguous.snapshot?.generation).toBe('after-ambiguous');
+
+    const second = grounding.snapshot(150, 'before-disabled');
+    const disabled = grounding.act({ ref: refOf(second, (element) => element.tag === 'select'), action: 'select', value: 'Closed Site' }, 150, second.generation, 'after-disabled');
+    expect(disabled.ok).toBe(false);
+    expect(disabled.error).toMatch(/disabled/);
+    expect(select.value).toBe('one');
+    expect(disabled.snapshot?.elements.find((element) => element.tag === 'select')?.options?.[2]?.disabled).toBe(true);
+  });
+
+  it('quotes hostile unmatched values and returns a fresh bounded snapshot after refusal', () => {
+    document.body.innerHTML = `<select aria-label="Location"><option value="551">Dartmouth</option></select>`;
+    const before = grounding.snapshot(150, 'before-refusal');
+    const ref = refOf(before, (element) => element.tag === 'select');
+    const rejected = grounding.act(
+      { ref, action: 'select', value: 'Missing "quote"\\nchoice' },
+      150,
+      before.generation,
+      'after-refusal',
+    );
+    expect(rejected.ok).toBe(false);
+    expect(rejected.error).toContain('"Missing');
+    expect(rejected.snapshot?.generation).toBe('after-refusal');
+    expect(rejected.snapshot?.elements.find((element) => element.tag === 'select')?.options?.[0])
+      .toMatchObject({ label: 'Dartmouth', value: '551' });
+  });
+
+  // Reported 2026-09-21: `type` was the one action that ignored its own
+  // result. Typing into an element with no `value` property silently did
+  // nothing and still returned ok, so the agent was told it had filled a field
+  // it had not touched — and a browser agent that cannot trust its own action
+  // results will loop or confidently proceed on a false premise.
+  it('reports a failure when the element cannot take text, instead of a false success', () => {
+    // A link: in the snapshot (so the model can reference it) but with no
+    // `value` property, which is the exact shape that used to fail silently.
+    document.body.innerHTML = `<a href="/somewhere">Somewhere</a>`;
+    const ref = refOf(grounding.snapshot(), (e) => e.tag === 'a');
+    const res = grounding.act({ ref, action: 'type', value: 'hello' });
+    expect(res.ok).toBe(false);
+    expect(res.error).toMatch(/does not accept text/);
+  });
+
+  it('still reports success when the field really does take the text', () => {
+    document.body.innerHTML = `<input aria-label="q" />`;
+    const ref = refOf(grounding.snapshot(), (e) => e.tag === 'input');
+    const res = grounding.act({ ref, action: 'type', value: 'hello' });
+    expect(res.ok).toBe(true);
+    expect((document.querySelector('input') as HTMLInputElement).value).toBe('hello');
+  });
+
   it('returns a structured error when no option matches', () => {
     document.body.innerHTML = `<select aria-label="s"><option value="a">A</option></select>`;
     const ref = refOf(grounding.snapshot(), (e) => e.tag === 'select');
@@ -323,5 +471,50 @@ describe('snapshot generation (#939 cross-session ref stomping)', () => {
     const snap = grounding.snapshot();
     const ref = refOf(snap, (e) => e.tag === 'button');
     expect(grounding.act({ ref, action: 'click' }).ok).toBe(true);
+  });
+});
+
+describe('consequential controls (the browser gate)', () => {
+  it('tags a Buy now button, a Delete link and a checkout submit in the snapshot; Next stays plain', () => {
+    document.body.innerHTML =
+      '<button>Buy now</button><a href="/x">Delete account</a><button>Next</button>' +
+      '<form action="/cart/checkout"><button type="submit">Continue</button></form>';
+    const snap = grounding.snapshot(50, 'g1');
+    const byName = (n: string) => snap.elements.find((e) => e.name === n)!;
+    expect(byName('Buy now').consequence).toBe('desktop_purchase');
+    expect(byName('Delete account').consequence).toBe('desktop_delete');
+    expect(byName('Next').consequence).toBeUndefined();
+    expect(byName('Continue').consequence).toBe('desktop_purchase');
+  });
+
+  it('refuses a click on a control that became consequential after the snapshot', () => {
+    document.body.innerHTML = '<button>Next</button>';
+    const snap = grounding.snapshot(50, 'g1');
+    const ref = refOf(snap, (e) => e.name === 'Next');
+    // The page flips the label before the click lands.
+    document.querySelector('button')!.textContent = 'Place order';
+    let clicked = 0;
+    document.querySelector('button')!.addEventListener('click', () => clicked++);
+    const r = grounding.act({ ref, action: 'click' }, 50, 'g1', 'g2');
+    expect(r.ok).toBe(false);
+    expect(r.error).toMatch(/changed since the snapshot/);
+    expect(clicked).toBe(0);
+  });
+
+  it('lets a consequential click run when the snapshot already carried its class', () => {
+    document.body.innerHTML = '<button>Buy now</button>';
+    const snap = grounding.snapshot(50, 'g1');
+    const ref = refOf(snap, (e) => e.name === 'Buy now');
+    let clicked = 0;
+    document.querySelector('button')!.addEventListener('click', () => clicked++);
+    const r = grounding.act({ ref, action: 'click' }, 50, 'g1', 'g2');
+    expect(r.ok).toBe(true);
+    expect(clicked).toBe(1);
+  });
+
+  it('does not treat a cookie "Accept all" button as a form commit', () => {
+    document.body.innerHTML = '<button type="button">Accept all</button>';
+    const snap = grounding.snapshot(50, 'g1');
+    expect(snap.elements[0].consequence).toBeUndefined();
   });
 });

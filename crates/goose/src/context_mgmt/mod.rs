@@ -8,6 +8,8 @@ use crate::providers::base::{Provider, ProviderUsage};
 use crate::providers::errors::ProviderError;
 use crate::{config::Config, token_counter::create_token_counter};
 use anyhow::Result;
+use async_trait::async_trait;
+use futures::StreamExt;
 use indoc::indoc;
 use rmcp::model::Role;
 use serde::Serialize;
@@ -25,6 +27,50 @@ fn tool_pair_summarization_enabled() -> bool {
     Config::global()
         .get_param::<bool>("GOOSE_TOOL_PAIR_SUMMARIZATION")
         .unwrap_or(true)
+}
+
+/// Smoke-run knob: force the normal compaction path once, after this many
+/// worker turns, regardless of context size. Unset (or blank, `0`, or not a
+/// whole number) is off; the reply loop then behaves exactly as before.
+pub const FORCE_COMPACTION_AFTER_TURNS_KEY: &str = "PERMAGENT_FORCE_COMPACTION_AFTER_TURNS";
+
+/// Pure: the forced-compaction turn from a raw config value.
+pub(crate) fn parse_force_compaction_after_turns(raw: Option<String>) -> Option<u32> {
+    let raw = raw?;
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    match raw.parse::<u32>() {
+        Ok(0) => None,
+        Ok(n) => Some(n),
+        Err(_) => {
+            warn!(
+                "ignoring {FORCE_COMPACTION_AFTER_TURNS_KEY}={raw:?}: must be a whole number >= 1"
+            );
+            None
+        }
+    }
+}
+
+/// Live read of [`FORCE_COMPACTION_AFTER_TURNS_KEY`] (config reads the
+/// environment first).
+pub(crate) fn force_compaction_after_turns() -> Option<u32> {
+    parse_force_compaction_after_turns(crate::cost_router::role_map::read_config_scalar(
+        FORCE_COMPACTION_AFTER_TURNS_KEY,
+    ))
+}
+
+/// Pure: true exactly once, on the first turn at or after `after`. `done` is
+/// the caller's latch so a re-entered turn cannot compact twice.
+pub(crate) fn force_compaction_due(after: Option<u32>, turns_taken: u32, done: &mut bool) -> bool {
+    match after {
+        Some(n) if !*done && turns_taken >= n => {
+            *done = true;
+            true
+        }
+        _ => false,
+    }
 }
 
 const CONVERSATION_CONTINUATION_TEXT: &str =
@@ -45,6 +91,63 @@ Just continue the conversation naturally based on the summarized context.";
 #[derive(Serialize)]
 struct SummarizeContext {
     messages: String,
+}
+
+/// A `complete_fast` caller with durable accounting. Agent-owned compaction
+/// and asynchronous tool-pair summaries use this boundary so a fallback
+/// attempt cannot disappear from the existing Spectral ledger.
+#[async_trait]
+pub(crate) trait AccountedFastCompletion: Send + Sync {
+    async fn complete_fast(
+        &self,
+        system: &str,
+        messages: &[Message],
+        tools: &[rmcp::model::Tool],
+    ) -> Result<(Message, ProviderUsage)>;
+}
+
+#[cfg(test)]
+struct DirectFastCompletion<'a> {
+    provider: &'a dyn Provider,
+    session_id: &'a str,
+}
+
+#[cfg(test)]
+#[async_trait]
+impl AccountedFastCompletion for DirectFastCompletion<'_> {
+    async fn complete_fast(
+        &self,
+        system: &str,
+        messages: &[Message],
+        tools: &[rmcp::model::Tool],
+    ) -> Result<(Message, ProviderUsage)> {
+        self.provider
+            .complete_fast(self.session_id, system, messages, tools)
+            .await
+            .map_err(Into::into)
+    }
+}
+
+#[cfg(test)]
+struct OwnedDirectFastCompletion {
+    provider: Arc<dyn Provider>,
+    session_id: String,
+}
+
+#[cfg(test)]
+#[async_trait]
+impl AccountedFastCompletion for OwnedDirectFastCompletion {
+    async fn complete_fast(
+        &self,
+        system: &str,
+        messages: &[Message],
+        tools: &[rmcp::model::Tool],
+    ) -> Result<(Message, ProviderUsage)> {
+        self.provider
+            .complete_fast(&self.session_id, system, messages, tools)
+            .await
+            .map_err(Into::into)
+    }
 }
 
 // ── Code-safe compaction ────────────────────────────────────────────────
@@ -180,11 +283,38 @@ fn middle_out_order(tool_indices: &[usize]) -> Vec<usize> {
 /// * A tuple containing:
 ///   - `Conversation`: The compacted messages
 ///   - `ProviderUsage`: Provider usage from summarization
+#[cfg(test)]
 pub async fn compact_messages(
     provider: &dyn Provider,
     session_id: &str,
     conversation: &Conversation,
     manual_compact: bool,
+) -> Result<(Conversation, ProviderUsage)> {
+    let completer = DirectFastCompletion {
+        provider,
+        session_id,
+    };
+    compact_messages_inner(session_id, conversation, manual_compact, &completer).await
+}
+
+/// Agent-owned compaction. Each physical fast/regular attempt is dispatched
+/// through `AccountedFastCompletion`; the standalone function above is kept
+/// for non-agent callers and unit fixtures that deliberately have no durable
+/// coding-task identity.
+pub(crate) async fn compact_messages_accounted(
+    session_id: &str,
+    conversation: &Conversation,
+    manual_compact: bool,
+    completer: &dyn AccountedFastCompletion,
+) -> Result<(Conversation, ProviderUsage)> {
+    compact_messages_inner(session_id, conversation, manual_compact, completer).await
+}
+
+async fn compact_messages_inner(
+    _session_id: &str,
+    conversation: &Conversation,
+    manual_compact: bool,
+    completer: &dyn AccountedFastCompletion,
 ) -> Result<(Conversation, ProviderUsage)> {
     info!("Performing message compaction");
 
@@ -255,8 +385,7 @@ pub async fn compact_messages(
         .cloned()
         .collect();
 
-    let (summary_message, summarization_usage) =
-        do_compact(provider, session_id, &summarizable).await?;
+    let (summary_message, summarization_usage) = do_compact(&summarizable, completer).await?;
 
     // Create the final message list with updated visibility metadata:
     // 1. Original messages become user_visible but not agent_visible
@@ -416,9 +545,8 @@ fn filter_tool_responses(messages: &[Message], remove_percent: u32) -> Vec<&Mess
 }
 
 async fn do_compact(
-    provider: &dyn Provider,
-    session_id: &str,
     messages: &[Message],
+    completer: &dyn AccountedFastCompletion,
 ) -> Result<(Message, ProviderUsage), anyhow::Error> {
     let agent_visible_messages: Vec<Message> = messages
         .iter()
@@ -448,31 +576,34 @@ async fn do_compact(
             .with_text("Please summarize the conversation history provided in the system prompt.");
         let summarization_request = vec![user_message];
 
-        match provider
-            .complete_fast(session_id, &system_prompt, &summarization_request, &[])
-            .await
-        {
-            Ok((mut response, mut provider_usage)) => {
-                response.role = Role::User;
+        // permagent-dispatch: seam=context_compaction_fast_v1 class=wrapped contract=accounted_fast_completion
+        let result = completer
+            .complete_fast(&system_prompt, &summarization_request, &[])
+            .await;
 
+        match result {
+            Ok((response, mut provider_usage)) => {
                 provider_usage
                     .ensure_tokens(&system_prompt, &summarization_request, &response, &[])
                     .await
                     .map_err(|e| anyhow::anyhow!("Failed to ensure usage tokens: {}", e))?;
 
-                return Ok((response, provider_usage));
+                return Ok((text_only_compaction_summary(response)?, provider_usage));
             }
             Err(e) => {
-                if matches!(e, ProviderError::ContextLengthExceeded(_)) {
+                if matches!(
+                    e.downcast_ref::<ProviderError>(),
+                    Some(ProviderError::ContextLengthExceeded(_))
+                ) {
                     if attempt < removal_percentages.len() - 1 {
                         continue;
                     } else {
-                        return Err(anyhow::anyhow!(
-                            "Failed to compact: context limit exceeded even after removing all tool responses"
+                        return Err(e.context(
+                            "Failed to compact: context limit exceeded even after removing all tool responses",
                         ));
                     }
                 }
-                return Err(e.into());
+                return Err(e);
             }
         }
     }
@@ -480,6 +611,28 @@ async fn do_compact(
     Err(anyhow::anyhow!(
         "Unexpected: exhausted all attempts without returning"
     ))
+}
+
+/// Compaction summaries become user-role context in the next provider request.
+/// Keep only portable, user-readable text; provider-specific reasoning,
+/// signatures, tool calls, and other structured output must not leak into a
+/// user message. The raw response is accounted before this projection.
+fn text_only_compaction_summary(mut response: Message) -> Result<Message> {
+    let text_content = response
+        .content
+        .into_iter()
+        .filter(|content| matches!(content, MessageContent::Text(_)))
+        .collect::<Vec<_>>();
+    let has_non_whitespace_text = text_content.iter().any(
+        |content| matches!(content, MessageContent::Text(text) if !text.text.trim().is_empty()),
+    );
+    if !has_non_whitespace_text {
+        anyhow::bail!("Compaction completion returned no usable text summary");
+    }
+
+    response.role = Role::User;
+    response.content = text_content;
+    Ok(response)
 }
 
 pub fn format_message_for_compacting(msg: &Message) -> String {
@@ -604,11 +757,100 @@ pub fn tool_ids_to_summarize(
         .collect()
 }
 
+#[cfg(test)]
 pub async fn summarize_tool_call(
     provider: &dyn Provider,
     session_id: &str,
     conversation: &Conversation,
     tool_id: &str,
+) -> Result<Message> {
+    let completer = DirectFastCompletion {
+        provider,
+        session_id,
+    };
+    summarize_tool_call_inner(conversation, tool_id, &completer).await
+}
+
+/// How many characters of a failing tool's error text a summary must quote.
+const TOOL_ERROR_QUOTE_CHARS: usize = 300;
+
+/// If the tool pair ended in an error (an `Err` result, `is_error`, or a result
+/// text starting with `Error:`), the tool's name and the first
+/// `TOOL_ERROR_QUOTE_CHARS` characters of the error text, verbatim.
+fn tool_pair_failure(messages: &[&Message]) -> Option<(String, String)> {
+    let tool_name = messages
+        .iter()
+        .flat_map(|m| m.content.iter())
+        .find_map(|c| match c {
+            MessageContent::ToolRequest(req) => req
+                .tool_call
+                .as_ref()
+                .ok()
+                .map(|call| call.name.to_string()),
+            _ => None,
+        })
+        .unwrap_or_else(|| "tool".to_string());
+
+    for content in messages.iter().flat_map(|m| m.content.iter()) {
+        let MessageContent::ToolResponse(res) = content else {
+            continue;
+        };
+        let error_text = match &res.tool_result {
+            Err(e) => Some(e.message.to_string()),
+            Ok(result) => {
+                let text = result
+                    .content
+                    .iter()
+                    .filter_map(|c| c.as_text().map(|t| t.text.clone()))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if result.is_error == Some(true) || text.trim_start().starts_with("Error:") {
+                    Some(text)
+                } else {
+                    None
+                }
+            }
+        };
+        if let Some(text) = error_text {
+            let normalized = normalize_whitespace(&text);
+            let literal: String = normalized.chars().take(TOOL_ERROR_QUOTE_CHARS).collect();
+            if !literal.is_empty() {
+                return Some((tool_name, literal));
+            }
+        }
+    }
+    None
+}
+
+/// Collapse runs of whitespace to single spaces and trim.
+fn normalize_whitespace(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Text of a tool response that failed with a protocol error (`Err`), which
+/// `format_message_for_compacting` renders only as `tool_response: [error]`.
+fn tool_error_result_text(messages: &[&Message]) -> Option<String> {
+    messages
+        .iter()
+        .flat_map(|m| m.content.iter())
+        .find_map(|c| match c {
+            MessageContent::ToolResponse(res) => res
+                .tool_result
+                .as_ref()
+                .err()
+                .map(|e| e.message.to_string()),
+            _ => None,
+        })
+}
+
+/// Tool pairs summarized at once. Each call is an independent small
+/// completion; serial calls put 10 s of Haiku latency on a turn's tail.
+const TOOL_PAIR_SUMMARY_CONCURRENCY: usize = 4;
+
+async fn summarize_tool_call_inner(
+    conversation: &Conversation,
+    tool_id: &str,
+    completer: &dyn AccountedFastCompletion,
 ) -> Result<Message> {
     let messages = conversation.messages();
 
@@ -630,11 +872,18 @@ pub async fn summarize_tool_call(
         ));
     }
 
-    let formatted = matching_messages
+    let mut formatted = matching_messages
         .iter()
         .map(|msg| format_message_for_compacting(msg))
         .collect::<Vec<_>>()
         .join("\n");
+    // The generic formatter hides an `Err` result's text; the summarizer
+    // needs it to be able to quote it.
+    if let Some(error_text) = tool_error_result_text(&matching_messages) {
+        formatted.push_str(&format!("\ntool_error_text: {}", error_text));
+    }
+
+    let failure = tool_pair_failure(&matching_messages);
 
     let user_message = Message::user().with_text(formatted);
     let summarization_request = vec![user_message];
@@ -650,11 +899,25 @@ pub async fn summarize_tool_call(
                 "A call to github was made to get the project status"
 
                 if that is what it was.
+
+                If the tool response is an error, quote the error text verbatim and do
+                not state a cause, fix or explanation that the tool did not state itself.
             "#};
 
-    let (mut response, _) = provider
-        .complete_fast(session_id, system_prompt, &summarization_request, &[])
+    // permagent-dispatch: seam=context_tool_pair_fast_v1 class=wrapped contract=accounted_fast_completion
+    let (mut response, _) = completer
+        .complete_fast(system_prompt, &summarization_request, &[])
         .await?;
+
+    // A summarizer paraphrasing an error invents causes ("the repo has
+    // uncommitted changes") that then stay in context as fact. If the error
+    // literal is not in the summary, replace it with a deterministic one.
+    if let Some((tool_name, error_literal)) = failure {
+        if !normalize_whitespace(&response.as_concat_text()).contains(error_literal.as_str()) {
+            response =
+                Message::assistant().with_text(format!("{} failed: {}", tool_name, error_literal));
+        }
+    }
 
     response.role = Role::User;
     response.created = matching_messages.last().unwrap().created;
@@ -663,6 +926,7 @@ pub async fn summarize_tool_call(
     Ok(response.with_generated_id())
 }
 
+#[cfg(test)]
 pub fn maybe_summarize_tool_pairs(
     provider: Arc<dyn Provider>,
     session_id: String,
@@ -670,23 +934,62 @@ pub fn maybe_summarize_tool_pairs(
     cutoff: usize,
     protect_last_n: usize,
 ) -> JoinHandle<Vec<(Message, String)>> {
+    let completer = Arc::new(OwnedDirectFastCompletion {
+        provider: Arc::clone(&provider),
+        session_id,
+    });
+    maybe_summarize_tool_pairs_inner(provider, conversation, cutoff, protect_last_n, completer)
+}
+
+/// Background tool-pair maintenance with the same durable reservation and
+/// settlement boundary as foreground replies. The adapter owns the exact
+/// provider/session snapshot captured before the task is spawned.
+pub(crate) fn maybe_summarize_tool_pairs_accounted(
+    provider: Arc<dyn Provider>,
+    session_id: String,
+    conversation: Conversation,
+    cutoff: usize,
+    protect_last_n: usize,
+    completer: Arc<dyn AccountedFastCompletion>,
+) -> JoinHandle<Vec<(Message, String)>> {
+    let _ = session_id;
+    maybe_summarize_tool_pairs_inner(provider, conversation, cutoff, protect_last_n, completer)
+}
+
+fn maybe_summarize_tool_pairs_inner(
+    provider: Arc<dyn Provider>,
+    conversation: Conversation,
+    cutoff: usize,
+    protect_last_n: usize,
+    completer: Arc<dyn AccountedFastCompletion>,
+) -> JoinHandle<Vec<(Message, String)>> {
     tokio::spawn(async move {
         if !tool_pair_summarization_enabled() || provider.manages_own_context() {
             return Vec::new();
         }
 
         let tool_ids = tool_ids_to_summarize(&conversation, cutoff, protect_last_n);
-        let mut results = Vec::new();
-        for tool_id in tool_ids {
-            match summarize_tool_call(provider.as_ref(), &session_id, &conversation, &tool_id).await
-            {
-                Ok(summary) => results.push((summary, tool_id)),
-                Err(e) => {
-                    warn!("Failed to summarize tool pair: {}", e);
+        // `buffered` runs up to N at once but yields in input order, so the
+        // result order stays deterministic (the order of `tool_ids`).
+        let conversation = &conversation;
+        let completer = completer.as_ref();
+        futures::stream::iter(tool_ids)
+            .map(|tool_id| async move {
+                let result = summarize_tool_call_inner(conversation, &tool_id, completer).await;
+                (tool_id, result)
+            })
+            .buffered(TOOL_PAIR_SUMMARY_CONCURRENCY)
+            .filter_map(|(tool_id, result)| async move {
+                match result {
+                    Ok(summary) => Some((summary, tool_id)),
+                    Err(e) => {
+                        warn!("Failed to summarize tool pair: {}", e);
+                        None
+                    }
                 }
-            }
-        }
-        results
+            })
+            .collect::<Vec<_>>()
+            .await
     })
 }
 
@@ -702,6 +1005,85 @@ mod tests {
         AnnotateAble, CallToolRequestParams, CallToolResult, Content, RawContent, Tool,
     };
     use rmcp::object;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CompactionProbe {
+        calls: AtomicUsize,
+        context_failures_before_success: usize,
+        fail_non_context: bool,
+        prompts: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl CompactionProbe {
+        fn retrying(context_failures_before_success: usize) -> Self {
+            Self {
+                calls: AtomicUsize::new(0),
+                context_failures_before_success,
+                fail_non_context: false,
+                prompts: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+
+        fn non_context_failure() -> Self {
+            Self {
+                calls: AtomicUsize::new(0),
+                context_failures_before_success: 0,
+                fail_non_context: true,
+                prompts: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    struct FixedSummaryCompletion {
+        response: Message,
+        usage: Usage,
+    }
+
+    #[async_trait]
+    impl AccountedFastCompletion for FixedSummaryCompletion {
+        async fn complete_fast(
+            &self,
+            _system: &str,
+            _messages: &[Message],
+            _tools: &[Tool],
+        ) -> Result<(Message, ProviderUsage)> {
+            Ok((
+                self.response.clone(),
+                ProviderUsage::new("fixed-summary-model".to_string(), self.usage),
+            ))
+        }
+    }
+
+    #[async_trait]
+    impl AccountedFastCompletion for CompactionProbe {
+        async fn complete_fast(
+            &self,
+            system: &str,
+            _messages: &[Message],
+            _tools: &[Tool],
+        ) -> Result<(Message, ProviderUsage)> {
+            let attempt = self.calls.fetch_add(1, Ordering::SeqCst);
+            self.prompts.lock().unwrap().push(system.to_string());
+            if self.fail_non_context {
+                return Err(anyhow::Error::new(ProviderError::NetworkError(
+                    "probe network failure".into(),
+                ))
+                .context("complete_fast physical attempt failed"));
+            }
+            if attempt < self.context_failures_before_success {
+                return Err(
+                    anyhow::Error::new(ProviderError::ContextLengthExceeded(format!(
+                        "probe prompt too long on attempt {attempt}"
+                    )))
+                    .context("complete_fast physical attempt failed"),
+                );
+            }
+            Ok((
+                Message::assistant().with_text("<mock summary>"),
+                ProviderUsage::new("mock-model".to_string(), Usage::default()),
+            ))
+        }
+    }
 
     fn create_tool_pair(
         call_id: &str,
@@ -730,7 +1112,6 @@ mod tests {
     struct MockProvider {
         message: Message,
         config: ModelConfig,
-        max_tool_responses: Option<usize>,
     }
 
     impl MockProvider {
@@ -748,13 +1129,7 @@ mod tests {
                     request_params: None,
                     reasoning: None,
                 },
-                max_tool_responses: None,
             }
-        }
-
-        fn with_max_tool_responses(mut self, max: usize) -> Self {
-            self.max_tool_responses = Some(max);
-            self
         }
     }
 
@@ -769,28 +1144,9 @@ mod tests {
             _model_config: &ModelConfig,
             _session_id: &str,
             _system: &str,
-            messages: &[Message],
+            _messages: &[Message],
             _tools: &[Tool],
         ) -> Result<MessageStream, ProviderError> {
-            // If max_tool_responses is set, fail if we have too many
-            if let Some(max) = self.max_tool_responses {
-                let tool_response_count = messages
-                    .iter()
-                    .filter(|m| {
-                        m.content
-                            .iter()
-                            .any(|c| matches!(c, MessageContent::ToolResponse(_)))
-                    })
-                    .count();
-
-                if tool_response_count > max {
-                    return Err(ProviderError::ContextLengthExceeded(format!(
-                        "Too many tool responses: {} > {}",
-                        tool_response_count, max
-                    )));
-                }
-            }
-
             let message = self.message.clone();
             let usage = ProviderUsage::new("mock-model".to_string(), Usage::default());
             Ok(stream_from_single_message(message, usage))
@@ -799,6 +1155,174 @@ mod tests {
         fn get_model_config(&self) -> ModelConfig {
             self.config.clone()
         }
+    }
+
+    /// Completer fake: sleeps, tracks the peak number of in-flight calls, and
+    /// answers with a fixed reply (or a closure of the request text).
+    struct SlowCompleter {
+        in_flight: std::sync::atomic::AtomicUsize,
+        peak: std::sync::atomic::AtomicUsize,
+        delay: std::time::Duration,
+        reply: String,
+    }
+
+    #[async_trait]
+    impl AccountedFastCompletion for SlowCompleter {
+        async fn complete_fast(
+            &self,
+            _system: &str,
+            _messages: &[Message],
+            _tools: &[Tool],
+        ) -> Result<(Message, ProviderUsage)> {
+            use std::sync::atomic::Ordering;
+            let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            self.peak.fetch_max(now, Ordering::SeqCst);
+            tokio::time::sleep(self.delay).await;
+            self.in_flight.fetch_sub(1, Ordering::SeqCst);
+            Ok((
+                Message::assistant().with_text(self.reply.clone()),
+                ProviderUsage::new("mock-model".to_string(), Usage::default()),
+            ))
+        }
+    }
+
+    fn slow_completer(reply: &str) -> Arc<SlowCompleter> {
+        Arc::new(SlowCompleter {
+            in_flight: std::sync::atomic::AtomicUsize::new(0),
+            peak: std::sync::atomic::AtomicUsize::new(0),
+            delay: std::time::Duration::from_millis(50),
+            reply: reply.to_string(),
+        })
+    }
+
+    #[tokio::test]
+    async fn tool_pair_summaries_run_concurrently_in_input_order() {
+        // 11 pairs with cutoff 0 -> the first TOOLCALL_SUMMARIZATION_BATCH_SIZE (10).
+        let mut messages = Vec::new();
+        for i in 0..11 {
+            messages.extend(create_tool_pair(
+                &format!("call_{i}"),
+                &format!("resp_{i}"),
+                "shell",
+                "fine",
+            ));
+        }
+        let conversation = Conversation::new_unvalidated(messages);
+        let completer = slow_completer("did a thing");
+        let provider: Arc<dyn Provider> = Arc::new(MockProvider::new(
+            Message::assistant().with_text("unused"),
+            1000,
+        ));
+
+        let results =
+            maybe_summarize_tool_pairs_inner(provider, conversation, 0, 0, completer.clone())
+                .await
+                .unwrap();
+
+        assert_eq!(results.len(), 10);
+        let ids: Vec<&str> = results.iter().map(|(_, id)| id.as_str()).collect();
+        let expected: Vec<String> = (0..10).map(|i| format!("call_{i}")).collect();
+        assert_eq!(ids, expected.iter().map(String::as_str).collect::<Vec<_>>());
+        let peak = completer.peak.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            peak > 1 && peak <= TOOL_PAIR_SUMMARY_CONCURRENCY,
+            "peak {peak}"
+        );
+    }
+
+    fn error_pair(tool_name: &str, error_text: &str) -> Conversation {
+        let mut messages = create_tool_pair("call_e", "resp_e", tool_name, error_text);
+        // Mark the response as an error result the way a failing tool does.
+        messages[1] = Message::user()
+            .with_tool_response(
+                "call_e",
+                Ok(rmcp::model::CallToolResult::error(vec![RawContent::text(
+                    error_text,
+                )
+                .no_annotation()])),
+            )
+            .with_id("resp_e");
+        Conversation::new_unvalidated(messages)
+    }
+
+    #[tokio::test]
+    async fn error_summary_without_the_error_text_falls_back_to_verbatim() {
+        let err = "Error: Prepared worktree is not pristine before execution";
+        let conversation = error_pair("dispatch", err);
+        let completer = slow_completer(
+            "The dispatch failed because the repo has uncommitted changes that must be cleaned up.",
+        );
+        let summary = summarize_tool_call_inner(&conversation, "call_e", completer.as_ref())
+            .await
+            .unwrap();
+        assert_eq!(summary.as_concat_text(), format!("dispatch failed: {err}"));
+        assert_eq!(summary.role, Role::User);
+        assert!(!summary.is_user_visible() && summary.is_agent_visible());
+    }
+
+    #[tokio::test]
+    async fn error_summary_that_quotes_the_error_is_kept() {
+        let err = "Error: Prepared worktree is not pristine before execution";
+        let conversation = error_pair("dispatch", err);
+        let reply = format!("dispatch returned \"{err}\"");
+        let completer = slow_completer(&reply);
+        let summary = summarize_tool_call_inner(&conversation, "call_e", completer.as_ref())
+            .await
+            .unwrap();
+        assert_eq!(summary.as_concat_text(), reply);
+    }
+
+    #[tokio::test]
+    async fn error_summary_keeps_the_error_text_20261019() {
+        // Incident: session 20261019_6 - the tool said only this, the summary
+        // claimed uncommitted changes, and that stayed in context as fact.
+        let err = "Error: Prepared worktree is not pristine before execution";
+        let conversation = error_pair("dispatch__manual_dispatch", err);
+        let completer = slow_completer(
+            "The manual dispatch also failed with the same error - the worktree in the repo has uncommitted changes.",
+        );
+        let summary = summarize_tool_call_inner(&conversation, "call_e", completer.as_ref())
+            .await
+            .unwrap();
+        let text = summary.as_concat_text();
+        assert!(text.contains(err), "{text}");
+        assert!(!text.contains("uncommitted"), "{text}");
+
+        // Same incident when the tool failed with a protocol error: the
+        // summarizer input must carry the text, and a paraphrase is replaced.
+        let mut messages = create_tool_pair("call_e", "resp_e", "dispatch", "unused");
+        messages[1] = Message::user()
+            .with_tool_response(
+                "call_e",
+                Err(rmcp::model::ErrorData::internal_error(
+                    "Error: Prepared worktree is not pristine\n  before execution",
+                    None,
+                )),
+            )
+            .with_id("resp_e");
+        let conversation = Conversation::new_unvalidated(messages);
+        let summary = summarize_tool_call_inner(&conversation, "call_e", completer.as_ref())
+            .await
+            .unwrap();
+        assert_eq!(
+            summary.as_concat_text(),
+            "dispatch failed: Error: Prepared worktree is not pristine before execution"
+        );
+    }
+
+    #[test]
+    fn tool_pair_failure_caps_the_quote_and_ignores_successes() {
+        let long = format!("Error: {}", "x".repeat(500));
+        let conversation = error_pair("shell", &long);
+        let msgs: Vec<&Message> = conversation.messages().iter().collect();
+        let (name, literal) = tool_pair_failure(&msgs).unwrap();
+        assert_eq!(name, "shell");
+        assert_eq!(literal.chars().count(), TOOL_ERROR_QUOTE_CHARS);
+        assert!(long.starts_with(&literal));
+
+        let ok = Conversation::new_unvalidated(create_tool_pair("c", "r", "shell", "all good"));
+        let msgs: Vec<&Message> = ok.messages().iter().collect();
+        assert!(tool_pair_failure(&msgs).is_none());
     }
 
     #[tokio::test]
@@ -830,33 +1354,234 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_progressive_removal_on_context_exceeded() {
-        let response_message = Message::assistant().with_text("<mock summary>");
-        // Set max to 2 tool responses - will trigger progressive removal
-        let provider = MockProvider::new(response_message, 1000).with_max_tool_responses(2);
+    async fn context_overflow_retries_with_smaller_real_prompts_and_preserves_code_and_user_state()
+    {
+        let probe = CompactionProbe::retrying(4);
+        let mut messages = vec![Message::user().with_text("Initial user request")];
+        messages.push(
+            Message::assistant()
+                .with_tool_request(
+                    "write-call",
+                    Ok(CallToolRequestParams::new("developer__write")),
+                )
+                .with_id("write-call"),
+        );
+        messages.push(
+            Message::user()
+                .with_tool_response(
+                    "write-call",
+                    Ok(CallToolResult::success(vec![RawContent::text(
+                        "const preservedSource = 'do not compact me';",
+                    )
+                    .no_annotation()])),
+                )
+                .with_id("write-result"),
+        );
+        let original_write_request_content = messages[1].content.clone();
+        let original_write_response_content = messages[2].content.clone();
+        for i in 0..10 {
+            messages.push(Message::assistant().with_tool_request(
+                format!("log-call-{i}"),
+                Ok(CallToolRequestParams::new("developer__shell")),
+            ));
+            messages.push(Message::user().with_tool_response(
+                format!("log-call-{i}"),
+                Ok(CallToolResult::success(vec![RawContent::text(format!(
+                    "transient-log-{i}: {}",
+                    "x".repeat(512)
+                ))
+                .no_annotation()])),
+            ));
+        }
+        let unresolved = "UNRESOLVED USER REQUIREMENT: do not remove the compatibility path until its test passes.";
+        messages.push(Message::user().with_text(unresolved));
+        let conversation = Conversation::new_unvalidated(messages);
 
-        // Create a conversation with many tool responses
+        let (compacted, _) =
+            compact_messages_accounted("test-session-id", &conversation, false, &probe)
+                .await
+                .unwrap();
+
+        let prompts = probe.prompts.lock().unwrap();
+        assert_eq!(prompts.len(), 5, "four typed context errors then success");
+        let lengths = prompts.iter().map(String::len).collect::<Vec<_>>();
+        assert!(
+            lengths.windows(2).all(|pair| pair[0] > pair[1]),
+            "each retry must send a smaller actually formatted prompt: {lengths:?}"
+        );
+        assert!(prompts[0].contains("transient-log-0"));
+        assert!(!prompts[4].contains("transient-log-0"));
+        assert!(
+            prompts
+                .iter()
+                .all(|prompt| !prompt.contains("preservedSource")),
+            "code-bearing tool output is routed around lossy summarization"
+        );
+        drop(prompts);
+
+        let visible = compacted.agent_visible_messages();
+        let retained_write_request = visible
+            .iter()
+            .flat_map(|message| &message.content)
+            .find(|part| matches!(part, MessageContent::ToolRequest(request) if request.id == "write-call"))
+            .expect("the original code tool request remains in the live context");
+        assert_eq!(retained_write_request, &original_write_request_content[0]);
+        let retained_write_response = visible
+            .iter()
+            .flat_map(|message| &message.content)
+            .find(|part| matches!(part, MessageContent::ToolResponse(response) if response.id == "write-call"))
+            .expect("the paired code tool response remains in the live context");
+        assert_eq!(retained_write_response, &original_write_response_content[0]);
+        assert!(
+            visible
+                .iter()
+                .any(|message| message.content.iter().any(|part| matches!(
+                    part,
+                    MessageContent::Text(text) if text.text == unresolved
+                ))),
+            "the unresolved latest user message is preserved verbatim"
+        );
+    }
+
+    #[tokio::test]
+    async fn non_context_compaction_error_is_not_retried_or_retyped() {
+        let probe = CompactionProbe::non_context_failure();
+        let messages = vec![Message::user().with_text("small conversation")];
+        let error = do_compact(&messages, &probe).await.unwrap_err();
+        assert_eq!(probe.calls.load(Ordering::SeqCst), 1);
+        assert!(matches!(
+            error.downcast_ref::<ProviderError>(),
+            Some(ProviderError::NetworkError(message)) if message == "probe network failure"
+        ));
+    }
+
+    #[tokio::test]
+    async fn compaction_persists_only_portable_text_after_accounting_raw_response() {
+        let completion = FixedSummaryCompletion {
+            response: Message::assistant()
+                .with_thinking("private provider reasoning", "sig")
+                .with_text("Portable summary text")
+                .with_text("\nAdditional retained summary text")
+                .with_redacted_thinking("provider signature")
+                .with_tool_request(
+                    "provider-tool-call",
+                    Ok(CallToolRequestParams::new("read_file")),
+                )
+                .with_tool_response(
+                    "provider-tool-call",
+                    Ok(CallToolResult::success(vec![RawContent::text(
+                        "tool result must not become summary text",
+                    )
+                    .no_annotation()])),
+                ),
+            usage: Usage::new(Some(101), Some(37), Some(138)),
+        };
+        let original = Conversation::new_unvalidated(vec![
+            Message::user().with_text("Original context remains available to the user"),
+            Message::assistant().with_text("Prior assistant response"),
+        ]);
+        let original_messages = original.messages().clone();
+
+        let (compacted, usage) =
+            compact_messages_accounted("test-session", &original, false, &completion)
+                .await
+                .unwrap();
+
+        assert_eq!(original.messages(), &original_messages);
+        assert_eq!(usage.usage.input_tokens, Some(101));
+        assert_eq!(usage.usage.output_tokens, Some(37));
+        let summary = compacted
+            .agent_visible_messages()
+            .into_iter()
+            .find(|message| {
+                message
+                    .content
+                    .iter()
+                    .any(|part| matches!(part, MessageContent::Text(text) if text.text == "Portable summary text"))
+            })
+            .expect("sanitized summary is in the compacted agent context");
+        assert_eq!(summary.role, Role::User);
+        assert_eq!(summary.content.len(), 2);
+        assert!(
+            matches!(&summary.content[0], MessageContent::Text(text) if text.text == "Portable summary text")
+        );
+        assert!(
+            matches!(&summary.content[1], MessageContent::Text(text) if text.text == "\nAdditional retained summary text")
+        );
+    }
+
+    #[tokio::test]
+    async fn empty_or_non_text_compaction_output_fails_without_changing_context() {
+        let invalid_responses = [
+            Message::assistant(),
+            Message::assistant().with_text(" \n\t "),
+            Message::assistant().with_thinking("reasoning only", "sig"),
+            Message::assistant().with_redacted_thinking("redacted-only"),
+            Message::assistant().with_tool_request(
+                "provider-tool-call",
+                Ok(CallToolRequestParams::new("read_file")),
+            ),
+            Message::assistant().with_tool_response(
+                "provider-tool-call",
+                Ok(CallToolResult::success(vec![RawContent::text(
+                    "non-text result only",
+                )
+                .no_annotation()])),
+            ),
+        ];
+
+        for response in invalid_responses {
+            let completion = FixedSummaryCompletion {
+                response,
+                usage: Usage::new(Some(13), Some(2), Some(15)),
+            };
+            let original = Conversation::new_unvalidated(vec![
+                Message::user().with_text("Do not lose this original context"),
+                Message::assistant().with_text("Existing assistant answer"),
+            ]);
+            let before = original.messages().clone();
+
+            let error = compact_messages_accounted("test-session", &original, false, &completion)
+                .await
+                .expect_err("a compaction summary without meaningful text must fail closed");
+
+            assert!(
+                error.to_string().contains("no usable text summary"),
+                "unexpected error: {error:#}"
+            );
+            assert_eq!(original.messages(), &before);
+        }
+    }
+
+    #[tokio::test]
+    async fn context_overflow_stops_after_five_progressively_smaller_attempts() {
+        let probe = CompactionProbe::retrying(usize::MAX);
         let mut messages = vec![Message::user().with_text("start")];
         for i in 0..10 {
             messages.push(Message::assistant().with_tool_request(
-                format!("tool_{}", i),
+                format!("tool-{i}"),
                 Ok(CallToolRequestParams::new("read_file")),
             ));
             messages.push(Message::user().with_tool_response(
-                format!("tool_{}", i),
-                Ok(rmcp::model::CallToolResult::success(vec![
-                    RawContent::text(format!("response{}", i)).no_annotation(),
+                format!("tool-{i}"),
+                Ok(CallToolResult::success(vec![
+                    RawContent::text(format!("response-{i}: {}", "y".repeat(128))).no_annotation(),
                 ])),
             ));
         }
 
-        let conversation = Conversation::new_unvalidated(messages);
-        let result = compact_messages(&provider, "test-session-id", &conversation, false).await;
-
+        let error = do_compact(&messages, &probe).await.unwrap_err();
+        assert_eq!(probe.calls.load(Ordering::SeqCst), 5);
+        assert!(matches!(
+            error.downcast_ref::<ProviderError>(),
+            Some(ProviderError::ContextLengthExceeded(_))
+        ));
+        let prompts = probe.prompts.lock().unwrap();
+        assert_eq!(prompts.len(), 5);
+        let lengths = prompts.iter().map(String::len).collect::<Vec<_>>();
         assert!(
-            result.is_ok(),
-            "Should succeed with progressive removal: {:?}",
-            result.err()
+            lengths.windows(2).all(|pair| pair[0] > pair[1]),
+            "all five bounded levels should shrink the actual prompt: {lengths:?}"
         );
     }
 
@@ -1138,5 +1863,33 @@ mod tests {
             ])),
         );
         assert!(!is_code_bearing_message(&shell_resp, &ids));
+    }
+
+    #[test]
+    fn force_compaction_knob_parsing() {
+        let p = |v: &str| parse_force_compaction_after_turns(Some(v.to_string()));
+        assert_eq!(parse_force_compaction_after_turns(None), None);
+        assert_eq!(p(""), None);
+        assert_eq!(p("0"), None);
+        assert_eq!(p("-3"), None);
+        assert_eq!(p("soon"), None);
+        assert_eq!(p(" 4 "), Some(4));
+    }
+
+    #[test]
+    fn force_compaction_triggers_once_at_n() {
+        let mut done = false;
+        // Off: never.
+        for turn in 1..=10 {
+            assert!(!force_compaction_due(None, turn, &mut done));
+        }
+        assert!(!done);
+        // On at 3: not before, once at 3, never again.
+        let fired: Vec<u32> = (1..=8)
+            .filter(|turn| force_compaction_due(Some(3), *turn, &mut done))
+            .collect();
+        assert_eq!(fired, vec![3]);
+        // A re-entered turn 3 does not fire again.
+        assert!(!force_compaction_due(Some(3), 3, &mut done));
     }
 }

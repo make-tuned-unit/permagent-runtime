@@ -13,6 +13,7 @@
 //!   DELETE /api/projects/:project_id/cards/:card_id        — Hard delete card
 //!   POST   /api/projects/:project_id/cards/:card_id/cancel — Cancel a goal (kills worker, terminal)
 //!   POST   /api/projects/:project_id/cards/reorder         — Batch reorder cards
+//!   POST   /api/projects/:project_id/cards/:card_id/publish/retry — Retry a failed publish (postStatus publish_failed only)
 //!
 //! Dated to-dos, for the dashboard's cross-project due list:
 //!   GET    /api/cards/due                                       — Every dated, unfinished to-do, soonest first
@@ -634,6 +635,29 @@ async fn insert_roadmap_goal_handler(
     )
     .await
     .map_err(guard_err)?;
+
+    // 2026-11-06 (B3, docs/qa/flow-tests-2026-11-06/area-3-build-harness.md
+    // B7): a goal created straight into Ready used to sit there forever —
+    // auto-dispatch fired only on promotion/unpark. Start it now through the
+    // same arbiter (pause tag, budget, atomic claim), best-effort: the insert
+    // has already committed. Without an installed dispatcher (tests) this is
+    // a no-op, exactly as before.
+    let started =
+        permagent::agents::platform_extensions::orchestrator::dispatch_after_roadmap_insert(
+            &pool,
+            &project_id,
+            &card,
+        )
+        .await;
+    let card = if started > 0 {
+        cards::get_card(&pool, &card.id)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(card)
+    } else {
+        card
+    };
     Ok((StatusCode::CREATED, Json(CardResponse::from(card))))
 }
 
@@ -936,7 +960,7 @@ async fn set_due_dismissed_handler(
 async fn approve_social_post_handler(
     State(state): State<Arc<AppState>>,
     Path((project_id, card_id)): Path<(String, String)>,
-) -> Result<Json<CardResponse>, (StatusCode, String)> {
+) -> Result<Json<CardResponse>, crate::routes::errors::ErrorResponse> {
     let pool = state
         .session_manager()
         .pool_clone()
@@ -949,6 +973,61 @@ async fn approve_social_post_handler(
     let card = grow_media::approve_post(&pool, &project.id, &card_id)
         .await
         .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(CardResponse::from(card)))
+}
+
+/// Retry a publish that previously failed (`postStatus === "publish_failed"`).
+/// Same submission path `/approve` uses; refused (400) for any other status,
+/// same as `/approve` refusing anything but `draft`.
+async fn retry_publish_handler(
+    State(state): State<Arc<AppState>>,
+    Path((project_id, card_id)): Path<(String, String)>,
+) -> Result<Json<CardResponse>, crate::routes::errors::ErrorResponse> {
+    let pool = state
+        .session_manager()
+        .pool_clone()
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let project = projects::get_project_by_id_or_slug(&pool, &project_id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
+        .ok_or((StatusCode::NOT_FOUND, "Project not found".to_string()))?;
+    let card = grow_media::retry_publish(&pool, &project.id, &card_id)
+        .await
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(CardResponse::from(card)))
+}
+
+/// Read Postiz's current delivery receipt for an already submitted card.
+/// This endpoint is read-only against Postiz and never re-submits the post.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReceiptLookup {
+    post_id: Option<String>,
+}
+
+async fn refresh_publish_receipt_handler(
+    State(state): State<Arc<AppState>>,
+    Path((project_id, card_id)): Path<(String, String)>,
+    Query(lookup): Query<ReceiptLookup>,
+) -> Result<Json<CardResponse>, crate::routes::errors::ErrorResponse> {
+    let pool = state
+        .session_manager()
+        .pool_clone()
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let project = projects::get_project_by_id_or_slug(&pool, &project_id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
+        .ok_or((StatusCode::NOT_FOUND, "Project not found".to_string()))?;
+    let card = grow_media::refresh_publish_receipt(
+        &pool,
+        &project.id,
+        &card_id,
+        lookup.post_id.as_deref(),
+    )
+    .await
+    .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
     Ok(Json(CardResponse::from(card)))
 }
 
@@ -1061,6 +1140,14 @@ pub fn routes(state: Arc<AppState>) -> Router {
             post(approve_social_post_handler),
         )
         .route(
+            "/api/projects/{project_id}/cards/{card_id}/publish/retry",
+            post(retry_publish_handler),
+        )
+        .route(
+            "/api/projects/{project_id}/cards/{card_id}/publish/refresh",
+            post(refresh_publish_receipt_handler),
+        )
+        .route(
             "/api/projects/{project_id}/cards/{card_id}/media/retry",
             post(retry_social_media_handler),
         )
@@ -1104,6 +1191,76 @@ mod due_tests {
             return serde_json::Value::Null;
         }
         serde_json::from_slice(&bytes).unwrap()
+    }
+
+    /// Uses the real local composer to write a PNG, stores that filename on a
+    /// social card, then reads the exact bytes through the route the calendar
+    /// preview uses. No image provider or external account is involved.
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn generated_compose_png_is_stored_and_served_for_calendar_preview() {
+        crate::test_support::test_root();
+        let state = AppState::new(true).await.unwrap();
+        let pool = state.session_manager().pool_clone().await.unwrap();
+        let project = projects::get_project(&pool, permagent::projects::PERSONAL_PROJECT_ID)
+            .await
+            .unwrap()
+            .unwrap();
+        let card = cards::create_card(
+            &pool,
+            cards::CreateCard {
+                project_id: project.id.clone(),
+                title: "Offline generated still".into(),
+                description: Some("Synthetic fixture only".into()),
+                card_type: Some("social_post".into()),
+                column_id: None,
+                created_by: Some("user".into()),
+                metadata_json: Some(serde_json::json!({
+                    "postStatus": "draft",
+                    "mediaStatus": "ready",
+                    "media": [{ "kind": "still", "file": "still.png", "source": "compose" }]
+                })),
+            },
+        )
+        .await
+        .unwrap();
+        let dir = grow_media::media_dir(&project.id, &card.id).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = grow_media::compose_still(
+            &permagent::grow_media::StillSpec {
+                title: card.title.clone(),
+                body: card.description.clone(),
+                project_name: project.name.clone(),
+                brand: permagent::projects::ProjectBrand::default(),
+                format: "text".into(),
+                feedback: String::new(),
+            },
+            &dir,
+        )
+        .unwrap();
+        assert!(path.is_file());
+        assert_eq!(card.metadata_json["media"][0]["file"], "still.png");
+
+        let app = routes(state);
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/api/projects/{}/cards/{}/media/still.png",
+                        project.id, card.id
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "image/png");
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert!(bytes.starts_with(b"\x89PNG"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Exercises the real wire contract: a to-do created over HTTP, dated over

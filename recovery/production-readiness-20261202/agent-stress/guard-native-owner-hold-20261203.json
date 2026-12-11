@@ -1,0 +1,11 @@
+{
+  "daemonSha256": "9cfc6bbaeb90b1fe7930421afd540b35803f449abf264154c5f151b4a501eb22",
+  "observedAt": "2026-12-03T18:44:42.371934+00:00",
+  "project": "Fresh isolated stock project with a single offline synthetic dependency advisory. All provider endpoints disconnected.",
+  "goal": "01a23d39-2b3f-7131-9d05-496c09543945",
+  "visibleMorningBriefing": "Security fix is waiting: In project Chat, dispatch goal 01a23d39-2b3f-7131-9d05-496c09543945 to the Permagent worker for Static advisory OSV-2026-SYNTHETIC-PIN.",
+  "goalState": "ready",
+  "attempts": 0,
+  "providerCalls": 0,
+  "passed": true
+}

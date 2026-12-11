@@ -30,7 +30,7 @@
  */
 
 import { type CSSProperties } from 'react';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { duration, ease, font, radius, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from './Button';
 import type { LongRunningJob } from '../../hooks/useLongRunningJob';
@@ -86,10 +86,17 @@ export function JobProgress({ job, label, onStop, onRetry, style }: JobProgressP
               data-determinate={determinate ? 'true' : 'false'}
               className={determinate ? undefined : 'pa-job-sweep'}
               style={{
-                width: determinate ? `${percent}%` : '35%',
+                // Rule 6: the fill is full width and SCALED, so progress
+                // animates transform (compositor), never `width`. The
+                // indeterminate sweep keeps its own 35% box and animation.
+                width: determinate ? '100%' : '35%',
                 height: '100%', borderRadius: radius.pill,
                 background: `linear-gradient(90deg, ${colors.cyan}, ${colors.purple})`,
-                transition: determinate ? 'width 300ms ease-out' : undefined,
+                ...(determinate ? {
+                  transform: `scaleX(${percent / 100})`,
+                  transformOrigin: 'left',
+                  transition: `transform ${duration.slow}ms ${ease.out}`,
+                } : null),
               }}
             />
           </div>
@@ -101,13 +108,13 @@ export function JobProgress({ job, label, onStop, onRetry, style }: JobProgressP
               {determinate && (
                 <span
                   data-testid="job-progress-percent"
-                  style={{ fontFamily: font.mono, color: colors.cyan, fontVariantNumeric: 'tabular-nums' }}
+                  style={{ fontFamily: font.mono, color: colors.accentText, fontVariantNumeric: 'tabular-nums' }}
                 >
                   {percent}%
                 </span>
               )}
               {onStop && (
-                <Button
+                <Button size="legacy"
                   colors={colors}
                   variant="bare"
                   data-testid="job-progress-stop"
@@ -141,12 +148,12 @@ export function JobProgress({ job, label, onStop, onRetry, style }: JobProgressP
               : `Stopped — ${label.toLowerCase()} did not finish.`}
           </span>
           {retry && (
-            <Button
+            <Button size="legacy"
               colors={colors}
               variant="bare"
               data-testid="job-progress-retry"
               onClick={retry}
-              style={{ fontSize: textSize.micro, color: colors.cyan }}
+              style={{ fontSize: textSize.micro, color: colors.accentText }}
             >
               Try again
             </Button>

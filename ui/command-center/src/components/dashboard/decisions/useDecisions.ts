@@ -11,16 +11,58 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { eventsWsUrl } from '../../../lib/api';
 import { wireEventType } from '../../../lib/wireEvent';
 import { decisionsClient } from './client';
+import { nextOrphanDueIn, sendOrphanedHolds } from './DecisionReview.heldStore';
 import { emitActivity } from '../../../lib/emitActivity';
 import { useCommandCenter } from '../../../lib/store';
-import type { AnswerBody, Decision, DecisionsResponse, HistoryItem } from './types';
-import { DecisionConflictError } from './types';
+import type { AnswerBody, Decision, DecisionsResponse, HistoryItem, OwnerReviewView } from './types';
+import { DecisionConflictError, reviewIsActive } from './types';
+import { toast } from '../../../lib/notifications';
 
 export type AnswerResult =
   | { ok: true; decision: Decision; effect: string | null; effect_error: string | null }
-  | { ok: false; conflict: true };
+  /** 409 — resolved elsewhere or a conflict. `reason`: the daemon's own
+   *  sentence, when it sent one. */
+  | { ok: false; conflict: true; reason?: string | null }
+  /** 202 — approving started (or found running) an independent review. The
+   *  decision is still open and nothing has landed. */
+  | { ok: false; reviewing: true; decision: Decision | null; review: OwnerReviewView | null }
+  /** 422 — refused with the daemon's reason; the decision is still open. */
+  | { ok: false; refused: true; decision: Decision | null; reason: string | null };
+
+/** Review states already notified, so the many useDecisions() instances on
+ *  screen send ONE notification per outcome (HIG: never several for the same
+ *  thing). Keyed by job and state. */
+const notifiedReviews = new Set<string>();
+
+/**
+ * Tell the user a review finished — but only when the window is NOT focused
+ * (HIG Notifications: an app's own notifications don't appear while it is in
+ * front; the card shows the result in place). Uses the existing notification
+ * path (the tray, plus the OS notification when the user enabled it).
+ */
+function notifyReviewFinished(review: OwnerReviewView, headline: string | null) {
+  const key = `${review.jobId}:${review.state}`;
+  if (notifiedReviews.has(key)) return;
+  notifiedReviews.add(key);
+  if (typeof document !== 'undefined' && typeof document.hasFocus === 'function' && document.hasFocus()) return;
+  const what = headline ?? 'A goal';
+  const title = review.state === 'approved' ? 'Independent review approved'
+    : review.state === 'cancelled' ? 'Independent review stopped'
+      : 'Independent review did not approve';
+  toast(title, review.state === 'approved' ? `${what} — landing now.` : `${what}: ${review.reason ?? 'see the decision for why.'}`, undefined, { force: true });
+}
+
+export interface AnswerOptions {
+  /** Send as a request that survives the page closing (the hold's exit flush). */
+  keepalive?: boolean;
+}
+
+/** Every `useDecisions()` instance on screen (the hero, the card, the inbox) reads its own copy;
+ *  an answer made in one tells the others at once, so none keeps showing a decision that is gone. */
+const DECISIONS_CHANGED = 'pa-decisions-changed';
 
 export function useDecisions() {
+  const instanceId = useRef(Math.random().toString(36).slice(2));
   const [data, setData] = useState<DecisionsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   // True when the last fetch failed AND we have nothing to show. With stale
@@ -31,6 +73,41 @@ export function useDecisions() {
   const showAllRef = useRef(false);
   const intervalRef = useRef<ReturnType<typeof setInterval>>();
   const requestGeneration = useRef(0);
+  /** Approve-then-review: the latest review per decision id. Seeded from the
+   *  list's ownerReviews (so a running review survives a reload), updated by
+   *  a 202 answer and by decision_review_changed events. */
+  const [reviews, setReviews] = useState<Record<string, OwnerReviewView>>({});
+  const reviewsRef = useRef(reviews);
+  reviewsRef.current = reviews;
+  const headlines = useRef(new Map<string, string>());
+  /** Decision id → when a 202 started a review HERE (a list fetched just
+   *  after may not list it yet, so it must not drop it). */
+  const startedHere = useRef(new Map<string, number>());
+  const putReview = useCallback((review: OwnerReviewView) => {
+    const prev = reviewsRef.current[review.decisionId];
+    // An older job's late answer must not replace a newer job's state.
+    if (prev && prev.jobId !== review.jobId && prev.createdAt && review.createdAt
+      && Date.parse(review.createdAt) < Date.parse(prev.createdAt)) return;
+    // A read that left before the job finished must not move it back to running.
+    if (prev && prev.jobId === review.jobId && !reviewIsActive(prev) && reviewIsActive(review)) return;
+    if (prev && reviewIsActive(prev) && !reviewIsActive(review) && prev.jobId === review.jobId) {
+      notifyReviewFinished(review, headlines.current.get(review.decisionId) ?? null);
+    }
+    reviewsRef.current = { ...reviewsRef.current, [review.decisionId]: review };
+    setReviews(r => ({ ...r, [review.decisionId]: review }));
+  }, []);
+  const dropReview = useCallback((id: string) => {
+    if (!(id in reviewsRef.current)) return;
+    const { [id]: _gone, ...rest } = reviewsRef.current;
+    reviewsRef.current = rest;
+    setReviews(rest);
+  }, []);
+  /** Re-read one decision's review; 404 means it has none (drop what we hold). */
+  const readReview = useCallback(async (id: string): Promise<OwnerReviewView | null> => {
+    const review = await decisionsClient.review(id);
+    if (review) putReview(review); else dropReview(id);
+    return review;
+  }, [putReview, dropReview]);
 
   const fetchDecisions = useCallback(async () => {
     const generation = ++requestGeneration.current;
@@ -42,6 +119,26 @@ export function useDecisions() {
       if (!result || !Array.isArray(result.decisions)) throw new Error('Invalid decisions response');
       setData(result);
       setError(false);
+      for (const d of result.decisions) headlines.current.set(d.id, d.headline);
+      const listed = new Set<string>();
+      for (const review of result.owner_reviews ?? []) { listed.add(review.decisionId); putReview(review); }
+      // An open decision the daemon lists no review for has none now, unless
+      // one was started here in the last moments.
+      for (const d of result.decisions) {
+        if (listed.has(d.id) || !(d.id in reviewsRef.current)) continue;
+        const at = startedHere.current.get(d.id);
+        if (at !== undefined && Date.now() - at < 30_000) continue;
+        dropReview(d.id);
+      }
+      // A decision that left the list keeps nothing here once its review is
+      // over (a running one is still watched until it ends).
+      const open = new Set(result.decisions.map(d => d.id));
+      for (const [id, review] of Object.entries(reviewsRef.current)) {
+        if (!open.has(id) && !reviewIsActive(review)) { dropReview(id); startedHere.current.delete(id); }
+      }
+      for (const id of [...startedHere.current.keys()]) {
+        if (!open.has(id) && !(id in reviewsRef.current)) startedHere.current.delete(id);
+      }
     } catch {
       if (generation !== requestGeneration.current) return;
       // Stale data stays (matching useDashboard); flag only the cold failure.
@@ -51,7 +148,15 @@ export function useDecisions() {
       });
     }
     if (generation === requestGeneration.current) setLoading(false);
-  }, []);
+  }, [putReview, dropReview]);
+
+  useEffect(() => {
+    const onChanged = (e: Event) => {
+      if ((e as CustomEvent<string>).detail !== instanceId.current) void fetchDecisions();
+    };
+    window.addEventListener(DECISIONS_CHANGED, onChanged);
+    return () => window.removeEventListener(DECISIONS_CHANGED, onChanged);
+  }, [fetchDecisions]);
 
   useEffect(() => {
     fetchDecisions();
@@ -98,13 +203,28 @@ export function useDecisions() {
         ) {
           fetchDecisions();
         }
+        // Approve-then-review: a review's state changed. Re-read THAT
+        // decision's review; once it is no longer running the decision itself
+        // may have landed (or been sent back), so refresh the list too.
+        if (type === 'decision_review_changed') {
+          const payload = (parsed as { payload?: { decision_id?: unknown } }).payload;
+          const id = typeof payload?.decision_id === 'string' ? payload.decision_id : null;
+          if (!id) { fetchDecisions(); return; }
+          void readReview(id).then(review => {
+            if (!review || !reviewIsActive(review)) void fetchDecisions();
+          }).catch(() => {});
+        }
       };
       ws.onerror = () => ws?.close();
       ws.onclose = () => {
-        if (!closed) retry = setTimeout(connect, 3000);
+        if (!closed) retry = setTimeout(start, 3000);
       };
     };
-    connect();
+    // A failed token load or URL build is a retry, not an unhandled rejection.
+    const start = () => {
+      void connect().catch(() => { if (!closed) retry = setTimeout(start, 3000); });
+    };
+    start();
 
     return () => {
       closed = true;
@@ -112,7 +232,17 @@ export function useDecisions() {
       ws?.close();
       ws = null;
     };
-  }, [fetchDecisions]);
+  }, [fetchDecisions, readReview]);
+
+  // Fallback to the event: while a review is active, re-read it every 15 s.
+  const activeIds = Object.values(reviews).filter(reviewIsActive).map(r => r.decisionId).sort().join('|');
+  useEffect(() => {
+    if (!activeIds) return;
+    const timer = setInterval(() => {
+      for (const id of activeIds.split('|')) void readReview(id).catch(() => {});
+    }, 15_000);
+    return () => clearInterval(timer);
+  }, [activeIds, readReview]);
 
   /** Expand past the 10-item cap ("+M more"). Sticky for subsequent polls. */
   const showAll = useCallback(async () => {
@@ -121,14 +251,27 @@ export function useDecisions() {
   }, [fetchDecisions]);
 
   /**
-   * Answer one decision. 409 (already resolved elsewhere) is reported as
-   * `{ ok: false, conflict: true }` so the item can show a refresh state;
-   * other errors propagate.
+   * Answer one decision. 409 (resolved elsewhere, or refused by a gate) is
+   * reported as `{ ok: false, conflict: true, reason }` so the item can show
+   * the daemon's reason in place; other errors propagate.
    */
-  const answer = useCallback(
-    async (id: string, body: AnswerBody): Promise<AnswerResult> => {
+  const answerOnce = useCallback(
+    async (id: string, body: AnswerBody, opts?: AnswerOptions): Promise<AnswerResult> => {
       try {
-        const outcome = await decisionsClient.answer(id, body);
+        const outcome = await decisionsClient.answer(id, body, opts);
+        // 202: approving started (or found running) an independent review.
+        // NOT resolved: no decision_resolved, no refetch — the card stays.
+        if (outcome.kind === 'review') {
+          if (outcome.decision) headlines.current.set(id, outcome.decision.headline);
+          startedHere.current.set(id, Date.now());
+          if (outcome.review) putReview(outcome.review);
+          else await readReview(id).catch(() => null);
+          return { ok: false, reviewing: true, decision: outcome.decision, review: outcome.review };
+        }
+        // 422: refused with a reason; still open, nothing to refetch.
+        if (outcome.kind === 'refused') {
+          return { ok: false, refused: true, decision: outcome.decision, reason: outcome.reason };
+        }
         // The user answered a decision — genuine engagement with the Decision
         // Inbox. Report it so the onboarding coach stops offering to teach it.
         emitActivity('decision_resolved', 'dashboard', {
@@ -139,7 +282,9 @@ export function useDecisions() {
         if (outcome.decision.kind === 'enrichment_proposal') {
           useCommandCenter.getState().bumpPeople();
         }
+        startedHere.current.delete(id);
         await fetchDecisions();
+        window.dispatchEvent(new CustomEvent(DECISIONS_CHANGED, { detail: instanceId.current }));
         // effect_error rides through (2026-07 wiring audit): the daemon
         // reports "answer committed but the gated effect failed" — dropping
         // it made partial failures invisible.
@@ -151,13 +296,38 @@ export function useDecisions() {
         };
       } catch (e) {
         if (e instanceof DecisionConflictError) {
-          return { ok: false, conflict: true };
+          return { ok: false, conflict: true, reason: e.reason };
         }
         throw e;
       }
     },
-    [fetchDecisions],
+    [fetchDecisions, putReview, readReview],
   );
+
+  // One POST per decision and verdict at a time: a double click (or a held
+  // answer sent while its twin is in flight) shares the first request.
+  const inflight = useRef(new Map<string, Promise<AnswerResult>>());
+  const answer = useCallback((id: string, body: AnswerBody, opts?: AnswerOptions): Promise<AnswerResult> => {
+    const key = `${id}:${body.answer}`;
+    const running = inflight.current.get(key);
+    if (running) return running;
+    const p = answerOnce(id, body, opts).finally(() => { inflight.current.delete(key); });
+    inflight.current.set(key, p);
+    return p;
+  }, [answerOnce]);
+
+  // An answer held for Undo when the app quit (or its window closed) is still
+  // stored: send it now that the daemon has answered a read. One still in its
+  // page's own send time is checked again once that has passed.
+  useEffect(() => {
+    if (!data) return;
+    const open = new Set(data.decisions.map(d => d.id));
+    void sendOrphanedHolds({ open, complete: data.decisions.length >= data.total_pending }, answer);
+    const due = nextOrphanDueIn();
+    if (due === null) return;
+    const timer = setTimeout(() => { void fetchDecisions(); }, due + 50);
+    return () => clearTimeout(timer);
+  }, [data, answer, fetchDecisions]);
 
   /**
    * Throw away a staged (spoken, uncommitted) verdict — D29's discard. The
@@ -177,6 +347,9 @@ export function useDecisions() {
     return items;
   }, []);
 
+  /** Re-read one decision's review (GET /api/decisions/{id}/review). */
+  const refreshReview = readReview;
+
   return {
     data,
     loading,
@@ -186,5 +359,8 @@ export function useDecisions() {
     answer,
     discardStaged,
     loadHistory,
+    /** The latest independent review per open decision id. */
+    reviews,
+    refreshReview,
   };
 }

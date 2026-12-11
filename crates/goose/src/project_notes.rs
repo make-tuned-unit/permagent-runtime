@@ -15,7 +15,7 @@
 //! [`NOTE_SOURCE`], description-less write, Librarian enrichment) is enforced in
 //! exactly one place.
 
-use sqlx::{Pool, Row, Sqlite};
+use sqlx::{Pool, Row, Sqlite, Transaction};
 use std::path::{Path, PathBuf};
 
 use crate::config::paths::Paths;
@@ -200,6 +200,112 @@ pub async fn create_note_indexed_with_id(
     insert_note(pool, note_id, project_id, title, body, stored_memory_key).await
 }
 
+/// Insert a note row inside a caller-owned transaction (no Brain side effects).
+pub async fn insert_note_tx(
+    tx: &mut Transaction<'_, Sqlite>,
+    id: &str,
+    project_id: &str,
+    title: Option<&str>,
+    body: &str,
+    memory_key: Option<&str>,
+) -> Result<(), String> {
+    sqlx::query(
+        "INSERT INTO project_notes (id, project_id, title, body, memory_key) \
+         VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(id)
+    .bind(project_id)
+    .bind(title)
+    .bind(body)
+    .bind(memory_key)
+    .execute(&mut **tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Enqueue a note catalogue row inside a caller-owned transaction.
+pub async fn enqueue_note_catalogue_in_tx(
+    tx: &mut Transaction<'_, Sqlite>,
+    project_id: &str,
+    note_id: &str,
+    title: Option<&str>,
+    body: &str,
+) -> Result<String, String> {
+    let memory_key = format!("note:{}:{}", project_id, note_id);
+    let content = note_memory_content(title, body);
+    crate::brain_feed::feed_for_project_in_tx(
+        tx,
+        crate::brain_feed::FeedSource::Note,
+        memory_key.clone(),
+        project_id,
+        content,
+    )
+    .await?;
+    Ok(memory_key)
+}
+
+/// Enqueue a note for durable Brain catalogue delivery (standalone txn).
+pub async fn enqueue_note_catalogue(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+    note_id: &str,
+    title: Option<&str>,
+    body: &str,
+) -> Result<String, String> {
+    let memory_key = format!("note:{}:{}", project_id, note_id);
+    let content = note_memory_content(title, body);
+    crate::brain_feed::feed_for_project_strict(
+        pool,
+        crate::brain_feed::FeedSource::Note,
+        memory_key.clone(),
+        project_id,
+        content,
+    )
+    .await?;
+    Ok(memory_key)
+}
+
+/// Repair or initial enqueue; optionally nudge an immediate outbox drain.
+pub async fn index_note_in_brain(
+    pool: &Pool<Sqlite>,
+    brain: Option<&crate::brain_handle::SafeBrain>,
+    project_id: &str,
+    note_id: &str,
+    title: Option<&str>,
+    body: &str,
+) -> Result<String, String> {
+    let memory_key = enqueue_note_catalogue(pool, project_id, note_id, title, body).await?;
+    if let Some(brain) = brain {
+        crate::brain_feed::spawn_drain(brain.clone(), pool.clone());
+    }
+    Ok(memory_key)
+}
+
+/// Update note body inside a caller-owned transaction (no Brain side effects).
+pub async fn update_note_body_tx(
+    tx: &mut Transaction<'_, Sqlite>,
+    note_id: &str,
+    project_id: &str,
+    body: &str,
+) -> Result<(), String> {
+    let body = body.trim();
+    if body.is_empty() {
+        return Err("note body is empty".to_string());
+    }
+    sqlx::query(
+        "UPDATE project_notes SET body = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') \
+         WHERE id = ? AND project_id = ?",
+    )
+    .bind(body)
+    .bind(note_id)
+    .bind(project_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 /// Attach the permagent-owned markdown export path for API responses.
 pub fn with_export_path(mut note: ProjectNote, project_slug: &str) -> ProjectNote {
     note.export_path = Some(
@@ -221,9 +327,36 @@ pub fn note_filename_slug(note: &ProjectNote) -> String {
         .unwrap_or_else(|| note.id.chars().take(8).collect())
 }
 
-/// Permagent-owned export path: `notes/<project-slug>/<YYYY-MM-DD>-<note-slug>.md`.
+/// Permagent-owned export path: `notes/<project-slug>/<YYYY-MM-DD>-<note-slug>-<note-id>.md`.
 pub fn note_export_path(project_slug: &str, note: &ProjectNote) -> PathBuf {
-    note_export_path_in(&Paths::in_state_dir("notes"), project_slug, note)
+    existing_note_export_path_in(&Paths::in_state_dir("notes"), project_slug, note)
+}
+
+fn existing_note_export_path_in(
+    notes_root: &Path,
+    project_slug: &str,
+    note: &ProjectNote,
+) -> PathBuf {
+    let unique = note_export_path_in(notes_root, project_slug, note);
+    if !unique.exists() {
+        let date = note.created_at.get(..10).unwrap_or("unknown-date");
+        let legacy = notes_root
+            .join(project_slug)
+            .join(format!("{date}-{}.md", note_filename_slug(note)));
+        // Old exports did not record the note ID. Retain their links only
+        // when the full body matches; same-title neighbors must not share a
+        // link to a different transcript. New writes always use the ID path.
+        if let Ok(markdown) = std::fs::read_to_string(&legacy) {
+            if markdown.starts_with("---\n")
+                && markdown
+                    .split_once("\n---\n\n")
+                    .is_some_and(|(_, body)| body == note.body)
+            {
+                return legacy;
+            }
+        }
+    }
+    unique
 }
 
 pub(crate) fn note_export_path_in(
@@ -235,7 +368,7 @@ pub(crate) fn note_export_path_in(
     let slug = note_filename_slug(note);
     notes_root
         .join(project_slug)
-        .join(format!("{date}-{slug}.md"))
+        .join(format!("{date}-{slug}-{}.md", note.id))
 }
 
 fn yaml_escape(value: &str) -> String {
@@ -273,19 +406,22 @@ pub fn render_note_markdown(
             "writeup_provider: {}\nwriteup_model: {}\nwriteup_privacy: {}\n",
             yaml_escape(&p.provider),
             yaml_escape(&p.model),
-            yaml_escape(match p.privacy {
-                crate::meeting_writeup::WriteupPrivacy::LocalOnly => "local_only",
-                crate::meeting_writeup::WriteupPrivacy::TrustedPool => "trusted_pool",
-                crate::meeting_writeup::WriteupPrivacy::CloudSession => "cloud_session",
-            }),
+            yaml_escape(crate::meeting_writeup::writeup_privacy_tag(p.privacy)),
         ));
     }
     frontmatter.push_str("---\n\n");
     format!("{frontmatter}{}", note.body)
 }
 
+// Both HTTP saves and the periodic triage worker publish through this gate.
+// The initial meeting snapshot is create-only: a late raw export must never
+// replace the enhanced export. Holding the gate across the existence check and
+// write also prevents a raw write already in flight from finishing last.
+static NOTE_EXPORT_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 async fn write_note_export_inner(
     notes_root: &Path,
+    pool: Option<&Pool<Sqlite>>,
     project_slug: &str,
     project_name: &str,
     note: &ProjectNote,
@@ -293,6 +429,23 @@ async fn write_note_export_inner(
     provenance: Option<&WriteupProvenance>,
 ) -> Result<PathBuf, String> {
     let path = note_export_path_in(notes_root, project_slug, note);
+    let _guard = NOTE_EXPORT_GATE.lock().await;
+    // A save whose row change committed before the note was deleted must not
+    // re-create the export the delete removed under this same gate.
+    if let Some(pool) = pool {
+        if let Ok(None) = get_note(pool, &note.project_id, &note.id).await {
+            tracing::debug!(note = %note.id, "note no longer exists; export not written");
+            return Ok(path);
+        }
+    }
+    if kind == Some("meeting") && provenance.is_none() {
+        match tokio::fs::metadata(&path).await {
+            Ok(metadata) if metadata.is_file() => return Ok(path),
+            Ok(_) => return Err("export path is not a regular file".to_string()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("read export metadata: {error}")),
+        }
+    }
     if let Some(parent) = path.parent() {
         tokio::fs::create_dir_all(parent)
             .await
@@ -306,7 +459,9 @@ async fn write_note_export_inner(
 }
 
 /// Best-effort markdown export on save / rewrite. Failures are logged only.
+/// Nothing is written once the note's row is gone.
 pub async fn write_note_export(
+    pool: &Pool<Sqlite>,
     project_slug: &str,
     project_name: &str,
     note: &ProjectNote,
@@ -315,6 +470,7 @@ pub async fn write_note_export(
 ) {
     if let Err(error) = write_note_export_inner(
         &Paths::in_state_dir("notes"),
+        Some(pool),
         project_slug,
         project_name,
         note,
@@ -332,6 +488,117 @@ pub async fn write_note_export(
     }
 }
 
+/// Remove a deleted note's markdown exports: every `<slug>/*-<note id>.md`
+/// (a title change writes the export under a new name), and a pre-ID export
+/// only when its body is this note's. Best-effort; failures are logged.
+pub async fn remove_note_export(project_slug: &str, note: &ProjectNote) {
+    remove_note_export_in(&Paths::in_state_dir("notes"), project_slug, note).await
+}
+
+/// [`remove_note_export`] that says whether the export is gone: `false` when a file
+/// or directory could not be read or removed (it may still hold the note's text).
+/// The file is found by the `-<note id>.md` suffix, so only the id is needed.
+pub async fn remove_note_export_checked(project_slug: &str, note: &ProjectNote) -> bool {
+    remove_note_export_report_in(&Paths::in_state_dir("notes"), project_slug, note).await
+}
+
+/// [`remove_note_export`] under an explicit export root. The project
+/// directory must resolve inside `notes_root`, so a slug cannot point the
+/// delete anywhere else, and each entry itself is removed, never what a
+/// symlink points at.
+pub(crate) async fn remove_note_export_report_in(
+    notes_root: &Path,
+    project_slug: &str,
+    note: &ProjectNote,
+) -> bool {
+    // Held so a save writing this note's export cannot finish after the
+    // removal and leave the file behind.
+    let _guard = NOTE_EXPORT_GATE.lock().await;
+    let current = existing_note_export_path_in(notes_root, project_slug, note);
+    let project_dir = notes_root.join(project_slug);
+    let (root, project_dir) = match (
+        tokio::fs::canonicalize(notes_root).await,
+        tokio::fs::canonicalize(&project_dir).await,
+    ) {
+        (Ok(root), Ok(project_dir)) => (root, project_dir),
+        (Err(error), _) | (_, Err(error)) => {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!(
+                    note = %note.id,
+                    %error,
+                    "could not resolve the note export directory; exports left in place"
+                );
+            }
+            // A missing directory holds no export.
+            return error.kind() == std::io::ErrorKind::NotFound;
+        }
+    };
+    if project_dir == root || !project_dir.starts_with(&root) {
+        tracing::warn!(
+            note = %note.id,
+            path = %project_dir.display(),
+            "note export directory is outside the notes export root; left in place"
+        );
+        return false;
+    }
+    let suffix = format!("-{}.md", note.id);
+    let mut names = Vec::new();
+    let mut clean = true;
+    match tokio::fs::read_dir(&project_dir).await {
+        Ok(mut entries) => loop {
+            match entries.next_entry().await {
+                Ok(Some(entry)) => {
+                    let name = entry.file_name();
+                    if name.to_str().is_some_and(|name| name.ends_with(&suffix)) {
+                        names.push(name);
+                    }
+                }
+                Ok(None) => break,
+                Err(error) => {
+                    tracing::warn!(note = %note.id, %error, "could not list note exports");
+                    clean = false;
+                    break;
+                }
+            }
+        },
+        Err(error) => {
+            tracing::warn!(note = %note.id, %error, "could not list note exports");
+            return false;
+        }
+    }
+    // A pre-ID export is named only when its body matched this note's.
+    if let Some(name) = current.file_name() {
+        if !names.iter().any(|known| known.as_os_str() == name) {
+            names.push(name.to_os_string());
+        }
+    }
+    for name in names {
+        let entry = project_dir.join(&name);
+        match tokio::fs::symlink_metadata(&entry).await {
+            Ok(metadata) if !metadata.is_dir() => {}
+            _ => continue,
+        }
+        if let Err(error) = tokio::fs::remove_file(&entry).await {
+            tracing::warn!(
+                note = %note.id,
+                path = %entry.display(),
+                %error,
+                "could not remove a deleted note's markdown export"
+            );
+            clean = false;
+        }
+    }
+    clean
+}
+
+pub(crate) async fn remove_note_export_in(
+    notes_root: &Path,
+    project_slug: &str,
+    note: &ProjectNote,
+) {
+    remove_note_export_report_in(notes_root, project_slug, note).await;
+}
+
 #[cfg(test)]
 pub(crate) async fn write_note_export_to_root(
     notes_root: &Path,
@@ -343,6 +610,7 @@ pub(crate) async fn write_note_export_to_root(
 ) -> Result<PathBuf, String> {
     write_note_export_inner(
         notes_root,
+        None,
         project_slug,
         project_name,
         note,
@@ -479,6 +747,24 @@ pub async fn get_note(
     Ok(row.as_ref().map(row_to_note))
 }
 
+/// Read the canonical note while the caller holds its write reservation.
+pub(crate) async fn get_note_in_tx(
+    tx: &mut Transaction<'_, Sqlite>,
+    project_id: &str,
+    note_id: &str,
+) -> Result<Option<ProjectNote>, String> {
+    let row = sqlx::query(
+        "SELECT id, project_id, title, body, memory_key, created_at, updated_at
+         FROM project_notes WHERE id = ? AND project_id = ?",
+    )
+    .bind(note_id)
+    .bind(project_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(row.as_ref().map(row_to_note))
+}
+
 /// Delete a note (project-scoped). Returns the note's `memory_key` (if any) when
 /// a row existed, so the caller can best-effort disassociate its Brain memory.
 /// The outer `Option` distinguishes "no such note" (`None`) from "deleted, but
@@ -501,6 +787,289 @@ pub async fn delete_note(
         .map_err(|e| e.to_string())?;
 
     Ok(Some(note.memory_key))
+}
+
+// ── Edit version ───────────────────────────────────────────────────────────
+
+/// A change counter for notes. `updated_at` is a millisecond timestamp, so two
+/// edits in the same millisecond would look alike. The counter is bumped by a
+/// trigger on every change of title, body or `updated_at`, so the pair
+/// `<updated_at>#<version>` (the note's version token) changes on EVERY write,
+/// whichever code path made it. Additive and idempotent; creates the notes table
+/// first when it is missing.
+pub async fn apply_version_column(pool: &Pool<Sqlite>) -> anyhow::Result<()> {
+    let columns: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM pragma_table_info('project_notes')")
+            .fetch_one(pool)
+            .await?;
+    if columns == 0 {
+        // A database without the notes table gets it (idempotent) so the column and
+        // trigger below always exist.
+        crate::session::spectral_schema::apply_project_notes_schema(pool).await?;
+    }
+    let has_version: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pragma_table_info('project_notes') WHERE name = 'version'",
+    )
+    .fetch_one(pool)
+    .await?;
+    if has_version == 0 {
+        sqlx::query("ALTER TABLE project_notes ADD COLUMN version INTEGER NOT NULL DEFAULT 0")
+            .execute(pool)
+            .await?;
+    }
+    sqlx::query(
+        "CREATE TRIGGER IF NOT EXISTS project_notes_version_bump \
+         AFTER UPDATE OF title, body, updated_at ON project_notes \
+         BEGIN UPDATE project_notes SET version = version + 1 WHERE id = NEW.id; END",
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// The version token of every note of a project (`note id -> token`).
+pub async fn note_version_tokens(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+) -> Result<std::collections::HashMap<String, String>, String> {
+    let rows =
+        sqlx::query("SELECT id, updated_at, version FROM project_notes WHERE project_id = ?")
+            .bind(project_id)
+            .fetch_all(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+    Ok(rows
+        .iter()
+        .map(|r| {
+            (
+                r.get::<String, _>("id"),
+                crate::meetings::version_token(
+                    &r.get::<String, _>("updated_at"),
+                    r.get::<i64, _>("version"),
+                ),
+            )
+        })
+        .collect())
+}
+
+/// The version token of one note, or `None` when there is no such note.
+pub async fn note_version_token(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+    note_id: &str,
+) -> Result<Option<String>, String> {
+    let row = sqlx::query(
+        "SELECT updated_at, version FROM project_notes WHERE id = ? AND project_id = ?",
+    )
+    .bind(note_id)
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(row.map(|r| {
+        crate::meetings::version_token(
+            &r.get::<String, _>("updated_at"),
+            r.get::<i64, _>("version"),
+        )
+    }))
+}
+
+/// What [`update_note_body_if_version`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoteEdit {
+    Saved,
+    /// The note changed since the client read it; carries the current token.
+    Conflict {
+        current: String,
+    },
+    NotFound,
+}
+
+/// Replace a note's body only while the note is still at `expected_token`.
+/// One conditional UPDATE, so an edit that lands in between is never lost. The
+/// caller re-indexes and re-exports the note afterwards.
+pub async fn update_note_body_if_version(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+    note_id: &str,
+    body: &str,
+    expected_token: &str,
+) -> Result<NoteEdit, String> {
+    let body = body.trim();
+    if body.is_empty() {
+        return Err("note body is empty".to_string());
+    }
+    let result = sqlx::query(
+        "UPDATE project_notes SET body = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') \
+         WHERE id = ? AND project_id = ? AND updated_at || '#' || version = ?",
+    )
+    .bind(body)
+    .bind(note_id)
+    .bind(project_id)
+    .bind(expected_token)
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    if result.rows_affected() > 0 {
+        return Ok(NoteEdit::Saved);
+    }
+    Ok(match note_version_token(pool, project_id, note_id).await? {
+        Some(current) => NoteEdit::Conflict { current },
+        None => NoteEdit::NotFound,
+    })
+}
+
+/// A note together with the project it belongs to, for reads that span projects.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct NoteWithProject {
+    #[serde(flatten)]
+    pub note: ProjectNote,
+    pub project_name: String,
+    pub project_slug: String,
+}
+
+const NOTE_WITH_PROJECT_SELECT: &str = "SELECT n.id, n.project_id, n.title, n.body, n.memory_key, \
+     n.created_at, n.updated_at, p.name AS project_name, p.slug AS project_slug \
+     FROM project_notes n JOIN projects p ON p.id = n.project_id";
+
+fn row_to_note_with_project(r: &sqlx::sqlite::SqliteRow) -> NoteWithProject {
+    NoteWithProject {
+        note: row_to_note(r),
+        project_name: r.get("project_name"),
+        project_slug: r.get("project_slug"),
+    }
+}
+
+/// Newest notes first, optionally within one project and/or created at or after
+/// `since` (an RFC 3339 instant). `limit` is clamped to 1..=200.
+pub async fn list_recent_notes(
+    pool: &Pool<Sqlite>,
+    project_id: Option<&str>,
+    since: Option<&str>,
+    limit: i64,
+) -> Result<Vec<NoteWithProject>, String> {
+    let mut sql = format!("{NOTE_WITH_PROJECT_SELECT} WHERE 1=1");
+    if project_id.is_some() {
+        sql.push_str(" AND n.project_id = ?");
+    }
+    if since.is_some() {
+        sql.push_str(" AND n.created_at >= ?");
+    }
+    sql.push_str(" ORDER BY n.created_at DESC, n.id ASC LIMIT ?");
+    let mut q = sqlx::query(sqlx::AssertSqlSafe(sql));
+    if let Some(p) = project_id {
+        q = q.bind(p.to_string());
+    }
+    if let Some(s) = since {
+        q = q.bind(s.to_string());
+    }
+    let rows = q
+        .bind(limit.clamp(1, 200))
+        .fetch_all(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(rows.iter().map(row_to_note_with_project).collect())
+}
+
+/// Search notes by meaning-free text match: any search term in the title or
+/// body qualifies a note; the order is relevance blended with recency. Returns
+/// at most `limit` notes, best first, each with its relevance (`0.0..=1.0`).
+pub async fn search_notes(
+    pool: &Pool<Sqlite>,
+    project_id: Option<&str>,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<(NoteWithProject, f64)>, String> {
+    let terms = crate::saved_search::search_terms(query);
+    if terms.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut sql = format!("{NOTE_WITH_PROJECT_SELECT} WHERE (");
+    for i in 0..terms.len() {
+        if i > 0 {
+            sql.push_str(" OR ");
+        }
+        sql.push_str("instr(lower(coalesce(n.title, '') || ' ' || n.body), ?) > 0");
+    }
+    sql.push(')');
+    if project_id.is_some() {
+        sql.push_str(" AND n.project_id = ?");
+    }
+    // A bounded candidate set keeps the scan cheap; ranking happens below.
+    sql.push_str(" ORDER BY n.created_at DESC LIMIT 300");
+    let mut q = sqlx::query(sqlx::AssertSqlSafe(sql));
+    for t in &terms {
+        q = q.bind(t.clone());
+    }
+    if let Some(p) = project_id {
+        q = q.bind(p.to_string());
+    }
+    let rows = q.fetch_all(pool).await.map_err(|e| e.to_string())?;
+    let now = chrono::Utc::now();
+    let mut scored: Vec<(NoteWithProject, f64, f64)> = rows
+        .iter()
+        .map(row_to_note_with_project)
+        .map(|n| {
+            let rel = crate::saved_search::relevance(
+                &terms,
+                n.note.title.as_deref().unwrap_or(""),
+                &n.note.body,
+            );
+            let rec = crate::saved_search::recency(&n.note.created_at, now);
+            (n, rel, crate::saved_search::blended(rel, rec))
+        })
+        .collect();
+    scored.sort_by(|a, b| {
+        b.2.partial_cmp(&a.2)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.0.note.created_at.cmp(&a.0.note.created_at))
+    });
+    scored.truncate(limit);
+    Ok(scored.into_iter().map(|(n, rel, _)| (n, rel)).collect())
+}
+
+/// One note by exact id, or by a unique id prefix of at least 6 characters
+/// (a spoken or truncated id). `Ok(None)` when nothing matches or the prefix
+/// is ambiguous.
+pub async fn get_note_by_id_or_prefix(
+    pool: &Pool<Sqlite>,
+    project_id: Option<&str>,
+    id: &str,
+) -> Result<Option<NoteWithProject>, String> {
+    let id = id.trim();
+    if id.is_empty() {
+        return Ok(None);
+    }
+    let mut sql = format!("{NOTE_WITH_PROJECT_SELECT} WHERE n.id = ?");
+    if project_id.is_some() {
+        sql.push_str(" AND n.project_id = ?");
+    }
+    let mut q = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(id.to_string());
+    if let Some(p) = project_id {
+        q = q.bind(p.to_string());
+    }
+    if let Some(row) = q.fetch_optional(pool).await.map_err(|e| e.to_string())? {
+        return Ok(Some(row_to_note_with_project(&row)));
+    }
+    if id.chars().count() < 6 {
+        return Ok(None);
+    }
+    let mut sql = format!("{NOTE_WITH_PROJECT_SELECT} WHERE substr(n.id, 1, ?) = ?");
+    if project_id.is_some() {
+        sql.push_str(" AND n.project_id = ?");
+    }
+    sql.push_str(" LIMIT 2");
+    let mut q = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(id.chars().count() as i64)
+        .bind(id.to_string());
+    if let Some(p) = project_id {
+        q = q.bind(p.to_string());
+    }
+    let rows = q.fetch_all(pool).await.map_err(|e| e.to_string())?;
+    Ok(match rows.as_slice() {
+        [only] => Some(row_to_note_with_project(only)),
+        _ => None,
+    })
 }
 
 fn row_to_note(r: &sqlx::sqlite::SqliteRow) -> ProjectNote {
@@ -753,6 +1322,189 @@ mod tests {
             .unwrap();
     }
 
+    fn export_fixture_note(id: &str) -> ProjectNote {
+        ProjectNote {
+            id: id.to_string(),
+            project_id: "proj-1".to_string(),
+            title: Some("Plan".to_string()),
+            body: "body".to_string(),
+            memory_key: None,
+            created_at: "2026-11-17T00:00:00Z".to_string(),
+            updated_at: "2026-11-17T00:00:00Z".to_string(),
+            export_path: None,
+        }
+    }
+
+    /// Live E2E 2026-11-17: deleting a note left its markdown export on disk.
+    /// The delete removes that note's file only, and never a file the path
+    /// resolves to outside the export root.
+    #[tokio::test]
+    async fn removing_a_note_export_deletes_only_that_notes_file() {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join("notes");
+        let note = export_fixture_note("note-1");
+        let neighbour = export_fixture_note("note-2");
+        let path = write_note_export_to_root(&root, "proj", "Project", &note, None, None)
+            .await
+            .unwrap();
+        let kept = write_note_export_to_root(&root, "proj", "Project", &neighbour, None, None)
+            .await
+            .unwrap();
+
+        // A title change writes the export under a new name; both go.
+        let mut renamed = note.clone();
+        renamed.title = Some("Renamed plan".to_string());
+        let moved = write_note_export_to_root(&root, "proj", "Project", &renamed, None, None)
+            .await
+            .unwrap();
+        assert_ne!(moved, path);
+
+        remove_note_export_in(&root, "proj", &note).await;
+        assert!(!path.exists(), "the deleted note's export is removed");
+        assert!(!moved.exists(), "so is its export under a later title");
+        assert!(kept.exists(), "a neighbour with the same title stays");
+
+        // A slug that climbs out of the root is refused.
+        let out = base.path().join("outside");
+        let outside = write_note_export_to_root(&out, "proj", "Project", &note, None, None)
+            .await
+            .unwrap();
+        remove_note_export_in(&root, "../outside/proj", &note).await;
+        assert!(
+            outside.exists(),
+            "a file outside the export root is never removed"
+        );
+
+        // Nothing to remove is not an error.
+        remove_note_export_in(&root, "proj", &note).await;
+    }
+
+    /// A save whose row change committed before the delete must not re-create
+    /// the export the delete removed: the writer re-checks the row under the
+    /// export gate.
+    #[tokio::test]
+    async fn a_deleted_notes_export_is_never_rewritten() {
+        let pool = test_pool().await;
+        let project = a_project(&pool, "Export after delete").await;
+        let note = insert_note(&pool, "note-gone", &project, Some("Plan"), "body", None)
+            .await
+            .unwrap();
+        delete_note(&pool, &project, "note-gone").await.unwrap();
+        let root = tempfile::tempdir().unwrap();
+
+        let path = write_note_export_inner(
+            root.path(),
+            Some(&pool),
+            "proj",
+            "Project",
+            &note,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(!path.exists(), "no export is written for a deleted note");
+    }
+
+    #[tokio::test]
+    async fn exports_distinguish_same_day_titles_and_untitled_id_prefixes() {
+        let pool = test_pool().await;
+        let project = a_project(&pool, "Export identities").await;
+        let root = tempfile::tempdir().unwrap();
+        for title in [Some("Standup"), None] {
+            // The old untitled fallback used only the first eight ID chars.
+            let suffix = if title.is_some() { "1" } else { "2" };
+            let mut first = insert_note(
+                &pool,
+                &format!("mn-aaaaaaaa0001{suffix}"),
+                &project,
+                title,
+                "first transcript",
+                None,
+            )
+            .await
+            .unwrap();
+            let mut second = insert_note(
+                &pool,
+                &format!("mn-aaaaaaaa0002{suffix}"),
+                &project,
+                title,
+                "second transcript",
+                None,
+            )
+            .await
+            .unwrap();
+            first.created_at = "2026-10-08T00:00:00Z".into();
+            second.created_at = first.created_at.clone();
+            let legacy = root
+                .path()
+                .join("identity")
+                .join(format!("2026-10-08-{}.md", note_filename_slug(&first)));
+            std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+            std::fs::write(
+                &legacy,
+                render_note_markdown("Export identities", &first, Some("meeting"), None),
+            )
+            .unwrap();
+            assert_eq!(
+                existing_note_export_path_in(root.path(), "identity", &first),
+                legacy
+            );
+            assert_ne!(
+                existing_note_export_path_in(root.path(), "identity", &second),
+                legacy
+            );
+            let first_path = write_note_export_to_root(
+                root.path(),
+                "identity",
+                "Export identities",
+                &first,
+                Some("meeting"),
+                None,
+            )
+            .await
+            .unwrap();
+            let second_path = write_note_export_to_root(
+                root.path(),
+                "identity",
+                "Export identities",
+                &second,
+                Some("meeting"),
+                None,
+            )
+            .await
+            .unwrap();
+            assert_ne!(first_path, second_path);
+            assert!(tokio::fs::read_to_string(&first_path)
+                .await
+                .unwrap()
+                .contains("first transcript"));
+            assert!(tokio::fs::read_to_string(&second_path)
+                .await
+                .unwrap()
+                .contains("second transcript"));
+            first.body = "Enhanced first transcript".into();
+            let provenance = crate::meeting_writeup::provenance_unknown();
+            assert_eq!(
+                write_note_export_to_root(
+                    root.path(),
+                    "identity",
+                    "Export identities",
+                    &first,
+                    Some("meeting"),
+                    Some(&provenance)
+                )
+                .await
+                .unwrap(),
+                first_path
+            );
+            assert!(tokio::fs::read_to_string(second_path)
+                .await
+                .unwrap()
+                .contains("second transcript"));
+        }
+    }
+
     /// Guard 5: markdown export exists after save and is rewritten after write-up.
     #[tokio::test]
     async fn guard_markdown_export_written_on_save_and_rewrite() {
@@ -805,6 +1557,78 @@ mod tests {
         assert!(structured_text.contains("writeup_provider: ollama"));
         assert!(structured_text.contains("## Summary"));
         assert!(structured_text.contains("raw transcript only"));
+    }
+
+    /// The periodic worker may finish before the HTTP route exports its raw
+    /// snapshot. Both that ordering and overlapping publication keep the summary.
+    #[tokio::test]
+    async fn meeting_export_never_regresses_to_late_raw_snapshot() {
+        let pool = test_pool().await;
+        let project_id = a_project(&pool, "Export race").await;
+        let raw = insert_note(
+            &pool,
+            "note-export-race",
+            &project_id,
+            Some("Standup"),
+            "original transcript",
+            None,
+        )
+        .await
+        .unwrap();
+        let mut enhanced = raw.clone();
+        enhanced.body = "## Summary\n\nShip Friday\n\n## Transcript\n\noriginal transcript".into();
+        let provenance = WriteupProvenance {
+            provider: "ollama".into(),
+            model: "qwen3".into(),
+            privacy: crate::meeting_writeup::WriteupPrivacy::LocalOnly,
+        };
+        let root = tempfile::tempdir().unwrap();
+        let path = write_note_export_to_root(
+            root.path(),
+            "race",
+            "Export race",
+            &enhanced,
+            Some("meeting"),
+            Some(&provenance),
+        )
+        .await
+        .unwrap();
+        let expected = tokio::fs::read(&path).await.unwrap();
+        write_note_export_to_root(
+            root.path(),
+            "race",
+            "Export race",
+            &raw,
+            Some("meeting"),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(tokio::fs::read(&path).await.unwrap(), expected);
+
+        // Remove the file to exercise two publishers from the initial state.
+        tokio::fs::remove_file(&path).await.unwrap();
+        let (raw_result, enhanced_result) = tokio::join!(
+            write_note_export_to_root(
+                root.path(),
+                "race",
+                "Export race",
+                &raw,
+                Some("meeting"),
+                None
+            ),
+            write_note_export_to_root(
+                root.path(),
+                "race",
+                "Export race",
+                &enhanced,
+                Some("meeting"),
+                Some(&provenance),
+            ),
+        );
+        raw_result.unwrap();
+        enhanced_result.unwrap();
+        assert_eq!(tokio::fs::read(&path).await.unwrap(), expected);
     }
 
     /// Guard 6: a failed file write leaves the note saved (export errors do not propagate).

@@ -7,7 +7,8 @@
 //! injects the grounding script and POSTs the result back. Reusing
 //! [`PendingBridge`] keeps the correlation machinery identical to the read path.
 //!
-//! Same rails as the read path: loopback-only (`require_loopback`), transient
+//! Same rails as the read path: same-box only (`require_loopback` plus
+//! `require_bridge_credential`), transient
 //! (results are handed to the agent for the turn, never persisted). The web-scheme
 //! guard is enforced in-page by the injected grounding script — the agent cannot
 //! snapshot or act on a `file://` / custom-scheme page.
@@ -23,6 +24,21 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+/// One bounded native `<select>` choice.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SnapshotOption {
+    pub label: String,
+    pub value: String,
+    #[serde(default)]
+    pub label_truncated: bool,
+    #[serde(default)]
+    pub value_truncated: bool,
+    #[serde(default)]
+    pub disabled: bool,
+    #[serde(default)]
+    pub selected: bool,
+}
+
 /// One interactive element, grounded on a stable `data-permagent-ref`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SnapshotElement {
@@ -33,6 +49,14 @@ pub struct SnapshotElement {
     pub tag: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<SnapshotOption>,
+    #[serde(default)]
+    pub options_truncated: bool,
+    /// Consequence class the page script gave this control (`desktop_purchase`,
+    /// `desktop_send`, ...), absent when it is not consequential.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consequence: Option<String>,
 }
 
 /// The compact interactive-element list for the open page.
@@ -197,10 +221,15 @@ pub fn routes(state: Arc<AppState>) -> Router {
         .route("/api/browser/snapshot/{request_id}", post(fulfill_snapshot))
         .route("/api/browser/act", post(act))
         .route("/api/browser/act/{request_id}", post(fulfill_act))
-        // Loopback-only (#630), same rail as the read path: unauthenticated by
-        // design (in-process MCP tool, no token), so never reachable once the
-        // daemon binds a routable address for multi-device/tailnet.
-        .layer(axum::middleware::from_fn(
+        // Same-box only (#630), same rail as the read path. Two guards: the
+        // loopback peer plus the bridge/master credential (F1), then no proxy
+        // headers, a loopback Host and the credential again.
+        .layer(axum::middleware::from_fn_with_state(
+            crate::middleware::loopback::BridgeAuth::from_app(&state),
+            crate::middleware::loopback::require_bridge_credential,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            crate::middleware::loopback::BridgeAuth::from_app(&state),
             crate::middleware::loopback::require_loopback,
         ))
         .with_state(state)
@@ -235,11 +264,24 @@ mod tests {
             name: "Home".into(),
             tag: "a".into(),
             value: None,
+            options: vec![SnapshotOption {
+                label: "Dartmouth".into(),
+                value: "551".into(),
+                label_truncated: false,
+                value_truncated: false,
+                disabled: false,
+                selected: true,
+            }],
+            options_truncated: false,
+            consequence: None,
         };
         let v = serde_json::to_value(&el).unwrap();
         assert_eq!(v["ref"], 3);
         assert_eq!(v["role"], "link");
         assert!(v.get("value").is_none(), "absent value must be omitted");
+        assert_eq!(v["options"][0]["label"], "Dartmouth");
+        assert_eq!(v["options"][0]["value"], "551");
+        assert_eq!(v["options"][0]["selected"], true);
     }
 
     #[test]

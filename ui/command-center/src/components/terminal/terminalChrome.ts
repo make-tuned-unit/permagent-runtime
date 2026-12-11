@@ -7,7 +7,7 @@
  * lives elsewhere and must stay byte-identical.
  */
 import type { CSSProperties } from 'react';
-import { concentric, radius, space } from '../../styles/tokens';
+import { concentric, radius, space, alpha } from '../../styles/tokens';
 import type { ThemeColors } from '../../styles/tokens';
 
 /** Pixel paddings that set the PTY leftover under the tab strip. Was Tailwind
@@ -45,7 +45,7 @@ export const CHIP_BTN_RADIUS = concentric(CHIP_RADIUS, CHROME_GEOM.chipBtnPadY);
 
 /** Soft danger wash for arm-then-confirm close (was Tailwind red/20). */
 export function dangerWash(colors: ThemeColors): string {
-  return `${colors.danger}33`;
+  return alpha(colors.danger, 0.2);
 }
 
 /** Bare icon / tab button vars on glass: hover/press via fill tokens (D2/D10),

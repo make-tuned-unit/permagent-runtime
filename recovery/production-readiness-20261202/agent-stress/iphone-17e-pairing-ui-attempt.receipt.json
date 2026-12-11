@@ -1,0 +1,42 @@
+{
+  "status": "partial",
+  "device": "disposable iPhone 17e simulator",
+  "daemon_isolated": true,
+  "network_scope": "loopback:60460",
+  "project": {
+    "id": "01a238ba-f048-7e71-84d4-ca7e9f32cca5",
+    "name": "Synthetic iPhone acceptance fixture",
+    "goal_seeded": true
+  },
+  "goal_visible": false,
+  "pairing_ui": false,
+  "goal_state_visible": false,
+  "paired_screen": false,
+  "secrets_recorded": false,
+  "first_run_labels": [
+    "Captures on this iPhone",
+    "Connect to Mac",
+    "In Permagent on your Mac, open Settings \u2192 Devices \u2192 Pair a device, then copy the pairing link.",
+    "Network setup",
+    "PERMAGENT",
+    "Pair with your Mac",
+    "Pairing link",
+    "Paste pairing link",
+    "Permagent"
+  ],
+  "first_run_screenshot": "/Users/j/Developer/permagent-runtime/.codex-worktrees/dogfood-20261201/recovery/production-readiness-20261202/agent-stress/iphone-17e-first-run.png",
+  "pairing_method": "ui",
+  "claim_input_shape_valid": true,
+  "claim_input_method": "native paste menu",
+  "pairing_ui_input_proved": true,
+  "error": "RuntimeError",
+  "failed_stage": "compact More \u2192 In Flight Goals view navigation",
+  "http_status": 200,
+  "device_registered": true,
+  "daemon_log_sha256": "790cd2cf8567c14c559e20dcb9b16f31f1e6d3c46cb34ea1cc13e3998bf3246b",
+  "pairing_flow_reached_main_tabs": true,
+  "home_active_goal_count_visible": 1,
+  "paired_home_screenshot": ".codex-worktrees/dogfood-20261201/recovery/production-readiness-20261202/agent-stress/iphone-17e-paired-home.png",
+  "paired_goals_screenshot": null,
+  "receipt_note": "Normal Pairing UI paste was valid; device was registered and app reached MainTabs. Home showed Hub online, In Flight count 1, and the synthetic goal event. Goals-specific view still pending."
+}

@@ -1,0 +1,426 @@
+{
+  "date": "2026-12-03",
+  "phone": {
+    "model": "iPhone 14 Pro Max",
+    "os": "27.3",
+    "transport": "localNetwork",
+    "developerMode": "enabled",
+    "developerServices": true,
+    "paired": true,
+    "sourceRevision": "5b8d3f60930650e2d0bb2a7623a6f29ef79f07a6",
+    "fixtureBundleIdentifier": "ai.permagent.qa.companion",
+    "version": "1.31.0",
+    "sha256": "0005c4d4e42ec0cf0e18a0b307c769c2dacf73fb83347531289f400799103aca",
+    "signature": "Apple Development, pre-existing wildcard profile registered for this device, fixture-only default keychain access group",
+    "handsetOnly": true,
+    "appGroups": [],
+    "sharedWatchRelayStarted": false,
+    "shareExtensionEmbedded": false,
+    "installedPreviously": false,
+    "installed": true,
+    "launchReceipt": "success",
+    "launchedProcessIdentifierReturned": true,
+    "hubClaimConsumed": false,
+    "hubPairingRelaunch": "SpringBoard denied launch with FBSOpenApplicationErrorDomain 7 while device locked",
+    "watch": "unavailable"
+  },
+  "desktop": {
+    "reviewVersion": "1.31.0 debug",
+    "signature": "Developer ID Application, local hardened-runtime seal, timestamp=none",
+    "gatekeeper": "rejected: Unnotarized Developer ID",
+    "previous": {
+      "nestedExecutableCount": 6,
+      "binarySha256": {
+        "permagent-app": "1c8fb99c3b11ca0393df2a1fcaa637a9483f3a609c333ed2b48ba279fd8697a3",
+        "permagentd": "ea5ba34445fb02fc5d12bd581f9d50db3635fc44855c6a147a6f30cee04d888e"
+      },
+      "deepStrictVerification": true,
+      "hardenedRuntime": true,
+      "timestamped": false
+    },
+    "signedCandidate": {
+      "nestedExecutableCount": 6,
+      "binarySha256": {
+        "permagent-app": "7bf084a491d91dae6a0adbecdadcf23cb8376e3140151e2db6efebc7a31b06e5",
+        "permagentd": "f92396a92873c5d6e7665bd8ddbcccba59b0ccd2aa00e484b139c560bd9ef09f"
+      },
+      "deepStrictVerification": true,
+      "hardenedRuntime": true,
+      "timestamped": false
+    },
+    "signedBundleDaemonRollback": {
+      "sequence": [
+        "previous",
+        "candidate",
+        "previous"
+      ],
+      "pairingRetained": true,
+      "previousProjectReadOnCandidate": true,
+      "bothProjectsReadAfterRollback": true,
+      "priorAndCandidateExecutablesDiffer": true
+    },
+    "terminal": {
+      "nativeWindowOpened": true,
+      "hideShowInterruption": true,
+      "sameLiveShellPidBeforeDetachAfterInterruptionAfterRedockAfterReopen": true,
+      "shellWorkingDirectoryRetained": true,
+      "historyTabOpened": true,
+      "importedTranscriptInHistory": [
+        "Identify this disposable terminal fixture.",
+        "The signed review opened the isolated workspace."
+      ]
+    },
+    "baselineBrowser": [
+      {
+        "page": "/page-1",
+        "status": 200,
+        "elapsedMs": 373,
+        "stateAfter": "hidden false active true"
+      },
+      {
+        "page": "/page-2",
+        "status": 504,
+        "elapsedMs": 8007,
+        "stateAfter": "hidden true active false"
+      }
+    ],
+    "correctedBrowser": {
+      "tauri": "2.12.7",
+      "wry": "0.57.4",
+      "runs": [
+        {
+          "bundleId": "ai.permagent.record-review-20261007",
+          "binarySha256": {
+            "permagent-app": "6d96c342e891f423f3586f87e09b95e91258f8554709dda6884e404f2bff5fe0",
+            "permagentd": "f92396a92873c5d6e7665bd8ddbcccba59b0ccd2aa00e484b139c560bd9ef09f"
+          },
+          "shellClosedHttpStatus": {
+            "/api/browser/navigate": 503,
+            "/api/browser/content/read": 503
+          },
+          "authorizationControls": {
+            "unpaired": {
+              "/api/browser/navigate": 401,
+              "/api/browser/content/read": 401
+            },
+            "revoked": {
+              "/api/browser/navigate": 401,
+              "/api/browser/content/read": 401
+            }
+          },
+          "activationAccepted": true,
+          "browserReadyWaitMs": 2783,
+          "frontendEventsHttpStatus": 101,
+          "fixtureGets": [
+            "/page-1",
+            "/page-2"
+          ],
+          "pages": [
+            {
+              "navigateHttpStatus": 200,
+              "navigateMs": 456,
+              "acknowledgement": {
+                "ok": true,
+                "navigation_started": true,
+                "requested_url": "http://127.0.0.1:49325/page-1",
+                "webview_id": "browser-0",
+                "url": "http://127.0.0.1:49325/page-1",
+                "navigation_generation": 1,
+                "error": null
+              },
+              "readHttpStatus": 200,
+              "readMs": 27,
+              "expectedContent": "WK-dc61fab5916b5c45703a1ff2",
+              "read": {
+                "title": "Native bridge fixture",
+                "url": "http://127.0.0.1:49325/page-1",
+                "content": "WK-dc61fab5916b5c45703a1ff2",
+                "status": "ok",
+                "truncated": false,
+                "webview_id": "browser-0",
+                "navigation_generation": 1
+              }
+            },
+            {
+              "navigateHttpStatus": 200,
+              "navigateMs": 187,
+              "acknowledgement": {
+                "ok": true,
+                "navigation_started": true,
+                "requested_url": "http://127.0.0.1:49325/page-2",
+                "webview_id": "browser-1",
+                "url": "http://127.0.0.1:49325/page-2",
+                "navigation_generation": 1,
+                "error": null
+              },
+              "readHttpStatus": 200,
+              "readMs": 12,
+              "expectedContent": "WK-494e8b23249580bc3e9a997f",
+              "read": {
+                "title": "Native bridge fixture",
+                "url": "http://127.0.0.1:49325/page-2",
+                "content": "WK-494e8b23249580bc3e9a997f",
+                "status": "ok",
+                "truncated": false,
+                "webview_id": "browser-1",
+                "navigation_generation": 1
+              },
+              "appStates": {
+                "beforeNavigate": {
+                  "hidden": true,
+                  "active": false
+                },
+                "afterNavigate": {
+                  "hidden": true,
+                  "active": false
+                },
+                "afterRead": {
+                  "hidden": true,
+                  "active": false
+                }
+              }
+            }
+          ],
+          "hiddenIdleSeconds": 2
+        },
+        {
+          "bundleId": "ai.permagent.record-review-20261007",
+          "binarySha256": {
+            "permagent-app": "6d96c342e891f423f3586f87e09b95e91258f8554709dda6884e404f2bff5fe0",
+            "permagentd": "f92396a92873c5d6e7665bd8ddbcccba59b0ccd2aa00e484b139c560bd9ef09f"
+          },
+          "shellClosedHttpStatus": {
+            "/api/browser/navigate": 503,
+            "/api/browser/content/read": 503
+          },
+          "authorizationControls": {
+            "unpaired": {
+              "/api/browser/navigate": 401,
+              "/api/browser/content/read": 401
+            },
+            "revoked": {
+              "/api/browser/navigate": 401,
+              "/api/browser/content/read": 401
+            }
+          },
+          "activationAccepted": true,
+          "browserReadyWaitMs": 1012,
+          "frontendEventsHttpStatus": 101,
+          "fixtureGets": [
+            "/page-1",
+            "/page-2"
+          ],
+          "pages": [
+            {
+              "navigateHttpStatus": 200,
+              "navigateMs": 264,
+              "acknowledgement": {
+                "ok": true,
+                "navigation_started": true,
+                "requested_url": "http://127.0.0.1:49374/page-1",
+                "webview_id": "browser-0",
+                "url": "http://127.0.0.1:49374/page-1",
+                "navigation_generation": 1,
+                "error": null
+              },
+              "readHttpStatus": 200,
+              "readMs": 24,
+              "expectedContent": "WK-38ba5383134bdbc9f9e0414a",
+              "read": {
+                "title": "Native bridge fixture",
+                "url": "http://127.0.0.1:49374/page-1",
+                "content": "WK-38ba5383134bdbc9f9e0414a",
+                "status": "ok",
+                "truncated": false,
+                "webview_id": "browser-0",
+                "navigation_generation": 1
+              }
+            },
+            {
+              "navigateHttpStatus": 200,
+              "navigateMs": 271,
+              "acknowledgement": {
+                "ok": true,
+                "navigation_started": true,
+                "requested_url": "http://127.0.0.1:49374/page-2",
+                "webview_id": "browser-1",
+                "url": "http://127.0.0.1:49374/page-2",
+                "navigation_generation": 1,
+                "error": null
+              },
+              "readHttpStatus": 200,
+              "readMs": 11,
+              "expectedContent": "WK-e893198e528d1ddf736b12b1",
+              "read": {
+                "title": "Native bridge fixture",
+                "url": "http://127.0.0.1:49374/page-2",
+                "content": "WK-e893198e528d1ddf736b12b1",
+                "status": "ok",
+                "truncated": false,
+                "webview_id": "browser-1",
+                "navigation_generation": 1
+              },
+              "appStates": {
+                "beforeNavigate": {
+                  "hidden": true,
+                  "active": false
+                },
+                "afterNavigate": {
+                  "hidden": true,
+                  "active": false
+                },
+                "afterRead": {
+                  "hidden": true,
+                  "active": false
+                }
+              }
+            }
+          ],
+          "hiddenIdleSeconds": 2
+        },
+        {
+          "bundleId": "ai.permagent.record-review-20261007",
+          "binarySha256": {
+            "permagent-app": "6d96c342e891f423f3586f87e09b95e91258f8554709dda6884e404f2bff5fe0",
+            "permagentd": "f92396a92873c5d6e7665bd8ddbcccba59b0ccd2aa00e484b139c560bd9ef09f"
+          },
+          "shellClosedHttpStatus": {
+            "/api/browser/navigate": 503,
+            "/api/browser/content/read": 503
+          },
+          "authorizationControls": {
+            "unpaired": {
+              "/api/browser/navigate": 401,
+              "/api/browser/content/read": 401
+            },
+            "revoked": {
+              "/api/browser/navigate": 401,
+              "/api/browser/content/read": 401
+            }
+          },
+          "activationAccepted": true,
+          "browserReadyWaitMs": 1269,
+          "frontendEventsHttpStatus": 101,
+          "fixtureGets": [
+            "/page-1",
+            "/page-2"
+          ],
+          "pages": [
+            {
+              "navigateHttpStatus": 200,
+              "navigateMs": 167,
+              "acknowledgement": {
+                "ok": true,
+                "navigation_started": true,
+                "requested_url": "http://127.0.0.1:49576/page-1",
+                "webview_id": "browser-0",
+                "url": "http://127.0.0.1:49576/page-1",
+                "navigation_generation": 1,
+                "error": null
+              },
+              "readHttpStatus": 200,
+              "readMs": 23,
+              "expectedContent": "WK-e5d649d2f065e1fda3c3b4ba",
+              "read": {
+                "title": "Native bridge fixture",
+                "url": "http://127.0.0.1:49576/page-1",
+                "content": "WK-e5d649d2f065e1fda3c3b4ba",
+                "status": "ok",
+                "truncated": false,
+                "webview_id": "browser-0",
+                "navigation_generation": 1
+              }
+            },
+            {
+              "navigateHttpStatus": 200,
+              "navigateMs": 272,
+              "acknowledgement": {
+                "ok": true,
+                "navigation_started": true,
+                "requested_url": "http://127.0.0.1:49576/page-2",
+                "webview_id": "browser-1",
+                "url": "http://127.0.0.1:49576/page-2",
+                "navigation_generation": 1,
+                "error": null
+              },
+              "readHttpStatus": 200,
+              "readMs": 10,
+              "expectedContent": "WK-ee56dc0e51db012e42783c28",
+              "read": {
+                "title": "Native bridge fixture",
+                "url": "http://127.0.0.1:49576/page-2",
+                "content": "WK-ee56dc0e51db012e42783c28",
+                "status": "ok",
+                "truncated": false,
+                "webview_id": "browser-1",
+                "navigation_generation": 1
+              },
+              "appStates": {
+                "beforeNavigate": {
+                  "hidden": true,
+                  "active": false
+                },
+                "afterNavigate": {
+                  "hidden": true,
+                  "active": false
+                },
+                "afterRead": {
+                  "hidden": true,
+                  "active": false
+                }
+              }
+            }
+          ],
+          "hiddenIdleSeconds": 60
+        }
+      ],
+      "desktopRustTestsPassed": 255,
+      "sameTerminalChecksRepeated": {
+        "nativeWindowOpened": true,
+        "hideShowInterruption": true,
+        "sameLiveShellPidBeforeDetachAfterInterruptionAfterRedockAfterReopen": true,
+        "shellWorkingDirectoryRetained": true,
+        "historyTabOpened": true,
+        "importedTranscriptInHistory": [
+          "Identify this disposable terminal fixture.",
+          "The signed review opened the isolated workspace."
+        ]
+      },
+      "liveAppearance": {
+        "scope": "isolated app Appearance preferences",
+        "actualThemeRadioSelection": [
+          "Permagent dark",
+          "Silver",
+          "Permagent dark"
+        ],
+        "actualReduceMotionCheckbox": [
+          false,
+          true,
+          false
+        ],
+        "systemAccessibilityPreferenceChanged": false
+      }
+    }
+  },
+  "nativeDisplayReadback": {
+    "source": "isolated Developer ID debug shell with read-only frontend reporting probe",
+    "macOSGetters": {
+      "reduceTransparency": false,
+      "increaseContrast": false
+    },
+    "tauriIpcGetters": {
+      "reduceTransparency": false,
+      "increaseContrast": false
+    },
+    "renderedHtmlDataset": {
+      "reduceTransparency": false,
+      "increaseContrast": false
+    },
+    "systemPreferencesChanged": false,
+    "macOSLiveTransitionObserved": false,
+    "bundleIdentifier": "ai.permagent.record-review-20261007",
+    "qaVersion": "1.30.0",
+    "cdHash": "3513deda62c577938646e593130cb8a8c346f322",
+    "shellSha256": "f0c1cbb5292b01afee8a6f24c97fadf3f910248bb5b7ef2c178dadeba278be2c"
+  }
+}

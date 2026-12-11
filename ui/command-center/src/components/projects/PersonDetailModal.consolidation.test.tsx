@@ -173,8 +173,10 @@ describe('the person panel is a DetailModal, not a second modal', () => {
 });
 
 describe('every body section survived the rebuild', () => {
-  it('renders all nine of them, in the order the drawer had', async () => {
+  it('retains every collection and opens contact fields deliberately', async () => {
     await render();
+    expect(container.querySelector('#person-contact-fields input')).toBeNull();
+    await click('Edit contact fields');
     // B5 the edit form (all sixteen fields, each a labelled control)
     const labels = [...container.querySelectorAll('label')].map(l => l.textContent ?? '');
     for (const field of [
@@ -188,11 +190,11 @@ describe('every body section survived the rebuild', () => {
     expect(text(), 'association line').toContain('Advisor');
     expect(container.querySelector('[data-testid="person-projects"]'), 'B7 projects').toBeTruthy();
     expect(container.querySelector('[data-testid="person-projects-cluster"]'), 'B7 graph cluster').toBeTruthy();
-    expect(text()).toContain('Related people');   // B8
+    expect(text()).toContain('Related People');   // B8
     expect(text()).toContain('Ken Adeyemi');
     expect(text()).toContain('Meetings');         // B9
     expect(text()).toContain('Coffee');
-    expect(text()).toContain('Recent activity');  // B10
+    expect(text()).toContain('Recent Activity');  // B10
     expect(text()).toContain('Pricing note');
   });
 
@@ -206,8 +208,10 @@ describe('every body section survived the rebuild', () => {
 });
 
 describe('every footer action survived the rebuild', () => {
-  it('offers the six default actions', async () => {
+  it('retains actions with Save in contact editing', async () => {
     await render();
+    expect(hasButton('Save')).toBe(false);
+    await click('Edit contact fields');
     for (const action of [
       'Run enrichment', 'Save', 'Merge into', 'Remove from project', 'Delete person',
     ]) {

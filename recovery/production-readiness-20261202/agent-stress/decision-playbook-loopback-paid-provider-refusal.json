@@ -1,0 +1,34 @@
+{
+  "captured_at_utc": "2026-12-02T23:09:58.494753+00:00",
+  "fixture": "two synthetic choice decisions in an isolated project and profile",
+  "candidate_daemon_sha256": "f90db5af061c6e6b16aff38e85489cb417d899f855daf6d9e1dbbc1e6de4221a",
+  "model_backend": "deterministic OpenAI-compatible loopback fixture; not a live model quality check",
+  "network_boundary": "daemon sandbox allows only its HTTP port and the loopback mock port; all external destinations denied",
+  "playbook_settings": {
+    "enabled": true,
+    "tick_secs_configured": 60,
+    "minimum_enforced_by_candidate": 60
+  },
+  "decision_rows_seeded_by": "direct SQLite inserts into disposable spectral/permagent.db because no decision creation API exists",
+  "answer_path": "ordinary owner-token POST /api/decisions/{id}/answer",
+  "secrets_recorded": false,
+  "result": "failed",
+  "project": {
+    "id": "01a23905-9e75-7011-a638-95f02ccfa93a",
+    "slug": "decision-playbook-c9eu0pev",
+    "title": "Synthetic Decision Playbook fixture"
+  },
+  "decision_ids": [
+    "03632ead-4cda-4c70-8019-89609490d807",
+    "c20f1de3-92cc-4a86-bef8-e3fb9c369ff1"
+  ],
+  "decision_headlines": [
+    "Prefer reversible infrastructure changes",
+    "Keep project observability on-device"
+  ],
+  "direct_seed_open_count": 2,
+  "error_type": "RuntimeError",
+  "error_summary": "expected one project-scoped playbook memory, found 0",
+  "daemon_log_sha256": "98509d866e22b99a85edb5906e58bca1a768d8ebe460aee8db46d68a88c1dee4",
+  "temporary_profile_removed": true
+}

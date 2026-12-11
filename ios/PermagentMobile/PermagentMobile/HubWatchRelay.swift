@@ -9,21 +9,33 @@
 import Foundation
 import UIKit
 import WatchConnectivity
+import Combine
 
 @MainActor
 final class HubWatchRelay: NSObject, WCSessionDelegate {
     static let shared = HubWatchRelay()
     private var processingFiles: Set<URL> = []
+    private var draining = false
+
+    private var followCurrentChat: AnyCancellable?
 
     func start() {
         guard WCSession.isSupported() else { return }
         let session = WCSession.default
         session.delegate = self
         session.activate()
+        // The suite's current chat moved: clear the watch transcript and mint
+        // the standalone voice credential against the new conversation.
+        CurrentChatMonitor.shared.start()
+        followCurrentChat = CurrentChatMonitor.shared.$change.compactMap { $0 }.sink { [weak self] _ in
+            self?.send(WatchResponse.ack(UUID().uuidString, op: "chatReset"))
+            WatchVoiceProvisioner.shared.currentChatChanged()
+        }
         Task { await drainPendingFiles() }
     }
 
     func pushStatus() {
+        WatchVoiceProvisioner.shared.refreshIfNeeded()
         Task {
             let name = AgentIdentity.shared.displayName
             let paired = await APIClient.shared.isPaired
@@ -72,6 +84,9 @@ final class HubWatchRelay: NSObject, WCSessionDelegate {
     }
 
     nonisolated func session(_ session: WCSession, didReceiveMessageData messageData: Data) {
+        #if DEBUG
+        if Self.acceptInjected(messageData) { return }
+        #endif
         Task { @MainActor in
             _ = await handle(messageData)
         }
@@ -82,6 +97,12 @@ final class HubWatchRelay: NSObject, WCSessionDelegate {
         // first, then hop to the actor to transcribe.
         let requestId = (file.metadata?["id"] as? String) ?? UUID().uuidString
         let kind = (file.metadata?["kind"] as? String) ?? "note"
+        #if DEBUG
+        if file.metadata?["injected"] as? Bool == true {
+            NSLog("permagent-inject: received INJECTED (not real) watch audio id=%@ kind=%@; hub request unchanged",
+                  requestId, kind)
+        }
+        #endif
         do {
             let dest = try Self.stage(file: file.fileURL, requestId: requestId, kind: kind)
             Task { @MainActor in
@@ -194,37 +215,72 @@ final class HubWatchRelay: NSObject, WCSessionDelegate {
         }
     }
 
-    private func streamChat(id: String, text: String) async {
+    /// Returns true once the hub has the turn (finished, or still running
+    /// after the connection dropped) — i.e. nothing is lost if the caller
+    /// throws its input away.
+    @discardableResult
+    private func streamChat(id: String, text: String, announceTranscript: Bool = false) async -> Bool {
+        if announceTranscript {
+            // The user's own line, as soon as it exists (live + durable).
+            var line = WatchResponse.ack(id, op: "chatTranscript")
+            line.text = text
+            send(line)
+        }
+        NotificationCenter.default.post(name: .watchTurnChanged, object: nil)
+        defer {
+            NotificationCenter.default.post(name: .watchTurnChanged, object: nil,
+                                            userInfo: ["finished": true])
+        }
+        CurrentChatMonitor.shared.setBusy("watch", true)
+        defer { CurrentChatMonitor.shared.setBusy("watch", false) }
         do {
-            let sid = try await MobileSession.chatSessionId()
+            // Watch chat joins the suite-wide current chat (shared with the
+            // phone chat and voice views, the desktop and the Orb).
+            let sid = try await MobileSession.currentChatSessionId()
             var acc = AssistantAccumulator()
+            var lastSent = Date.distantPast
             for try await delta in APIClient.shared.replyStream(text, sessionId: sid) {
                 acc.apply(delta)
+                // One message per token floods WCSession (sends fail and the
+                // fallbacks pile up behind the final reply). Progress at ~1 Hz.
+                guard Date().timeIntervalSince(lastSent) >= 1 else { continue }
+                lastSent = Date()
                 var payload = WatchResponse.ack(id, op: "chatDelta")
                 payload.text = acc.text.isEmpty ? acc.thinking : acc.text
                 payload.thinking = acc.text.isEmpty && !acc.thinking.isEmpty
-                send(payload)
+                send(payload, durable: false)
             }
             var done = WatchResponse.ack(id, op: "chatDelta")
             done.done = true
             done.text = acc.text.isEmpty ? "Done — check your desktop." : acc.text
             send(done)
+            return true
+        } catch APIError.daemon(let message) {
+            // 2026-11-06 (F7 repair): the hub answered — e.g. "still working
+            // on your last message" — so say what it said, not "Couldn't
+            // reach the hub". The hub refused the turn, so keep the input.
+            send(WatchResponse.fail(id, op: "chatDelta", message))
+            return false
         } catch {
+            let hubHasIt = ChatConnection.isLoss(error)
             send(WatchResponse.fail(id, op: "chatDelta",
-                                    ChatConnection.isLoss(error)
+                                    hubHasIt
                                     ? "Connection dropped; the hub is still working."
                                     : "Couldn't reach the hub."))
+            return hubHasIt
         }
     }
 
-    private func transcribeFile(at url: URL, requestId: String, kind: String) async {
+    /// Returns true when the recording no longer needs to be kept: the hub
+    /// transcribed it (and, for chat, took the turn), or the file is gone.
+    private func transcribeFile(at url: URL, requestId: String, kind: String) async -> Bool {
         let data = await Task.detached(priority: .userInitiated) {
             try? Data(contentsOf: url)
         }.value
         guard let data else {
             send(WatchResponse.fail(requestId, op: kind == "chat" ? "chatDelta" : "transcript",
                                     "The recording never arrived."))
-            return
+            return true
         }
         do {
             let text = try await APIClient.shared.transcribe(wav: data)
@@ -232,53 +288,101 @@ final class HubWatchRelay: NSObject, WCSessionDelegate {
                 let clipped = text.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !clipped.isEmpty else {
                     send(WatchResponse.fail(requestId, op: "chatDelta", "I didn't catch that."))
-                    return
+                    return true
                 }
-                await streamChat(id: requestId, text: clipped)
-                return
+                return await streamChat(id: requestId, text: clipped, announceTranscript: true)
             }
+            // 2026-11-06 (QA Area 6 S2 repair): the WAV is deleted once this
+            // returns true, so only claim delivery when the transcript is
+            // durably on its way (`send` falls back to transferUserInfo); with
+            // no active session it would be dropped silently. The Watch queues
+            // a late (retried) transcript for an explicit project choice
+            // instead of auto-saving it — see WatchRelay.recoveredTranscripts.
+            guard WCSession.default.activationState == .activated else { return false }
             var payload = WatchResponse.ack(requestId, op: "transcript")
             payload.text = text
             payload.done = true
             send(payload)
+            return true
         } catch APIError.dictationUnavailable {
             send(WatchResponse.fail(requestId, op: kind == "chat" ? "chatDelta" : "transcript",
-                                    "No local dictation model on the hub."))
+                                    "No local dictation model on the hub. The iPhone kept the recording."))
+            return false
         } catch {
             send(WatchResponse.fail(requestId, op: kind == "chat" ? "chatDelta" : "transcript",
-                                    "Transcription failed."))
+                                    "Transcription failed. The iPhone kept the recording and will retry."))
+            return false
         }
     }
 
-    private func send(_ payload: WatchResponse) {
+    /// `durable` payloads (the final reply, failures, status) also go by
+    /// transferUserInfo, which survives an unreachable or backgrounded watch;
+    /// the watch drops the duplicate. Progress deltas are live-only: a queued
+    /// stale delta arriving after the reply is worse than a missed one.
+    private func send(_ payload: WatchResponse, durable: Bool = true) {
         let data = Self.encode(payload)
         let session = WCSession.default
         guard session.activationState == .activated else { return }
-        if session.isReachable {
-            session.sendMessageData(data, replyHandler: nil) { _ in
-                WCSession.default.transferUserInfo(["payload": data])
-            }
-        } else {
-            session.transferUserInfo(["payload": data])
-        }
+        if session.isReachable { Self.sendMessageData(session, data) }
+        if durable { session.transferUserInfo(["payload": data]) }
+    }
+
+    /// The error handler runs on WCSession's queue; build it nonisolated so
+    /// it does not inherit main-actor isolation (Swift 6 libdispatch trap).
+    private nonisolated static func sendMessageData(_ session: WCSession, _ data: Data) {
+        session.sendMessageData(data, replyHandler: nil, errorHandler: { @Sendable _ in })
     }
 
     private static func encode(_ payload: WatchResponse) -> Data {
         (try? JSONEncoder().encode(payload)) ?? Data()
     }
 
+    // 2026-11-06 (QA flow-tests Area 6, S2): this used to delete the staged
+    // WAV in a `defer` whether or not the hub ever got it. The Watch deletes
+    // its own copy once the transfer to the phone succeeds, so a sleeping or
+    // off-tailnet hub lost the recording on both devices while the Watch said
+    // "saved for retry". Now the WAV is deleted only after durable success;
+    // otherwise it stays in the inbox with a `.retry` marker and is picked up
+    // again by `drainPendingFiles` (on launch, and after the next delivery).
     private func processStagedFile(at url: URL, requestId: String, kind: String) async {
         guard processingFiles.insert(url).inserted else { return }
         let lease = PhoneBackgroundLease(name: "Permagent watch voice \(requestId)")
+        var delivered = false
         defer {
             processingFiles.remove(url)
-            try? FileManager.default.removeItem(at: url)
+            if delivered {
+                try? FileManager.default.removeItem(at: url)
+                try? FileManager.default.removeItem(at: Self.retryMarker(for: url))
+            } else {
+                Self.markForRetry(url)
+            }
             lease.end()
         }
-        await transcribeFile(at: url, requestId: requestId, kind: kind)
+        delivered = await transcribeFile(at: url, requestId: requestId, kind: kind)
+        if delivered && !draining {
+            // The hub is reachable again: retry anything an earlier failure kept.
+            Task { await drainPendingFiles() }
+        }
+    }
+
+    nonisolated private static func retryMarker(for wav: URL) -> URL {
+        wav.deletingPathExtension().appendingPathExtension("retry")
+    }
+
+    /// Record a failed attempt next to the kept WAV (attempt count + time),
+    /// so a kept recording is visibly pending rather than silently orphaned.
+    nonisolated private static func markForRetry(_ wav: URL) {
+        let marker = retryMarker(for: wav)
+        let previous = (try? String(contentsOf: marker, encoding: .utf8))?
+            .split(separator: " ").first.flatMap { Int($0) } ?? 0
+        let line = "\(previous + 1) \(ISO8601DateFormatter().string(from: Date()))\n"
+        try? line.write(to: marker, atomically: true, encoding: .utf8)
     }
 
     private func drainPendingFiles() async {
+        guard !draining else { return }
+        draining = true
+        defer { draining = false }
         let inbox = Self.inboxDirectory()
         guard let files = try? FileManager.default.contentsOfDirectory(
             at: inbox,
@@ -292,6 +396,51 @@ final class HubWatchRelay: NSObject, WCSessionDelegate {
             await processStagedFile(at: file, requestId: parts[0], kind: parts[1])
         }
     }
+
+    #if DEBUG
+    private nonisolated static let injectLock = NSLock()
+    private nonisolated(unsafe) static var injectChunks: [String: [Int: Data]] = [:]
+
+    /// DEBUG-only: the watch hook sends injected audio as chunked messages
+    /// (see WatchRelay.sendInjected). Reassemble, stage like a file transfer.
+    nonisolated private static func acceptInjected(_ message: Data) -> Bool {
+        let magic = Data("PGINJ1".utf8)
+        guard message.count > 10, message.prefix(6) == magic else { return false }
+        let lenBytes = [UInt8](message[6..<10])
+        let hlen = lenBytes.reduce(0) { ($0 << 8) | Int($1) }
+        guard message.count >= 10 + hlen,
+              let header = try? JSONSerialization.jsonObject(with: message[10..<(10 + hlen)]) as? [String: Any],
+              header["injected"] as? Bool == true,
+              let index = header["index"] as? Int, let total = header["total"] as? Int
+        else { return true }
+        let requestId = (header["id"] as? String) ?? UUID().uuidString
+        let kind = (header["kind"] as? String) ?? "note"
+        injectLock.lock()
+        var parts = injectChunks[requestId] ?? [:]
+        parts[index] = message.subdata(in: (10 + hlen)..<message.count)
+        injectChunks[requestId] = parts
+        let complete = parts.count == total
+        if complete { injectChunks[requestId] = nil }
+        injectLock.unlock()
+        guard complete else { return true }
+        var audio = Data()
+        for i in 0..<total { audio.append(parts[i] ?? Data()) }
+        NSLog("permagent-inject: received INJECTED (not real) watch audio id=%@ kind=%@ bytes=%d via sendMessageData",
+              requestId, kind, audio.count)
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("inject-\(UUID().uuidString).wav")
+        do {
+            try audio.write(to: tmp)
+            let dest = try stage(file: tmp, requestId: requestId, kind: kind)
+            try? FileManager.default.removeItem(at: tmp)
+            Task { @MainActor in
+                await shared.processStagedFile(at: dest, requestId: requestId, kind: kind)
+            }
+        } catch {
+            NSLog("permagent-inject: staging failed %@", error.localizedDescription)
+        }
+        return true
+    }
+    #endif
 
     nonisolated private static func stage(file source: URL,
                                           requestId: String,

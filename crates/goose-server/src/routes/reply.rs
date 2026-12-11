@@ -63,13 +63,16 @@ pub fn track_tool_telemetry(content: &MessageContent, all_messages: &[Message]) 
                 })
                 .unwrap_or_else(|| "unknown".to_string().into());
 
-            let success = tool_response.tool_result.is_ok();
-            let result_status = if success { "success" } else { "error" };
+            // `is_ok()` alone logged `isError: true` results (tool failures,
+            // denials, loop-guard blocks) as successes.
+            let outcome = permagent::tool_monitor::ToolOutcome::of(&tool_response.tool_result);
+            let result_status = outcome.result_label();
 
             tracing::info!(
                 monotonic_counter.goose.tool_completions = 1,
                 tool_name = %tool_name,
                 result = %result_status,
+                blocked_by_loop_guard = outcome.is_loop_guard_block(),
                 "Tool call completed"
             );
         }
@@ -77,9 +80,63 @@ pub fn track_tool_telemetry(content: &MessageContent, all_messages: &[Message]) 
     }
 }
 
+/// Who the client says wrote a submitted message.
+///
+/// The server cannot see a keyboard, so this is a client declaration, and the
+/// safe default is the weaker claim: a missing or unknown origin is
+/// `Composed`. Only `Typed` lets the message count as the owner's own words
+/// (`owner_typed`, which the owner-instruction pass reads). The desktop
+/// composer and the paired phone / Watch chat declare `typed`; every prompt the
+/// app builds itself (Grow, Echo, enrichment, forum, decision discussion) is
+/// `composed`, because it can embed CRM rows, RSS items or captures.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageOrigin {
+    /// Text a person typed (or dictated) into a chat box.
+    Typed,
+    /// Anything else: composed by the app, a program or another agent.
+    #[default]
+    #[serde(other)]
+    Composed,
+}
+
+impl MessageOrigin {
+    /// Whether the message may be marked as a human submission.
+    pub fn is_human(self) -> bool {
+        self == MessageOrigin::Typed
+    }
+}
+
+/// Flags the client put on the wire message mean nothing: the agent sets the
+/// turn boundary (`user_turn_start`) and the provenance (`owner_typed`, only for
+/// a `typed` origin) itself. Both are cleared at parse time so no path (the
+/// no-provider save included) can persist a client-supplied flag.
+pub(crate) fn strip_wire_marker(mut message: Message) -> Message {
+    message.metadata.user_turn_start = false;
+    message.metadata.owner_typed = false;
+    message
+}
+
+/// History the client supplied (`override_conversation`) says nothing about
+/// who typed what, so none of its `owner_typed` flags may stand. The
+/// `user_turn_start` boundary is not provenance (it only bounds the stall
+/// window), so it is kept as the history had it.
+pub(crate) fn sanitize_client_history(history: Vec<Message>) -> Vec<Message> {
+    history
+        .into_iter()
+        .map(|mut m| {
+            m.metadata.owner_typed = false;
+            m
+        })
+        .collect()
+}
+
 #[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
 pub struct ChatRequest {
     user_message: Message,
+    /// Who wrote `user_message`; absent means composed (see [`MessageOrigin`]).
+    #[serde(default)]
+    origin: MessageOrigin,
     /// Override the server's conversation history. Only use this when you need absolute control
     /// over the conversation state (e.g., administrative tools). For normal operations, the server
     /// is the source of truth - use truncate/fork endpoints to modify conversation history instead.
@@ -248,6 +305,11 @@ async fn stream_event(
     }
 }
 
+/// Sent through the existing `MessageEvent::Error` channel when a turn arrives
+/// while no provider/model is configured.
+pub const NO_PROVIDER_MESSAGE: &str =
+    "No model is configured. Choose a provider in Settings → Models, then send again.";
+
 #[allow(clippy::too_many_lines)]
 #[utoipa::path(
     post,
@@ -276,6 +338,20 @@ pub async fn reply(
 
     let session_id = request.session_id.clone();
 
+    // An owner hand-off's session only carries its goal's contract. A
+    // session that cannot be read is left to the existing path below.
+    if let Ok(existing) = state
+        .session_manager()
+        .get_session(&session_id, false)
+        .await
+    {
+        if let Some(reason) =
+            permagent::owner_handoff::session_turn_refusal(&existing.extension_data)
+        {
+            return Err(ErrorResponse::conflict(reason));
+        }
+    }
+
     // Activity: chat turn started
     permagent::events::activity::emit_activity(permagent::events::activity::chat_turn_started(
         &session_id,
@@ -303,8 +379,9 @@ pub async fn reply(
     let stream = ReceiverStream::new(rx);
     let cancel_token = CancellationToken::new();
 
-    let user_message = request.user_message;
-    let override_conversation = request.override_conversation;
+    let user_message = strip_wire_marker(request.user_message);
+    let human_origin = request.origin.is_human();
+    let override_conversation = request.override_conversation.map(sanitize_client_history);
 
     let task_cancel = cancel_token.clone();
     let task_tx = tx.clone();
@@ -343,6 +420,32 @@ pub async fn reply(
                 return;
             }
         };
+
+        // No model configured: keep the accepted user message and say what to
+        // do. Without this the turn died inside the agent with a bare
+        // "Provider not set" and the message was lost (nothing was appended).
+        if agent.provider().await.is_err() {
+            if let Err(e) = state
+                .session_manager()
+                .add_message(&session_id, &user_message)
+                .await
+            {
+                tracing::warn!(
+                    "Failed to persist user message for {} while no provider is set: {}",
+                    session_id,
+                    e
+                );
+            }
+            stream_event(
+                MessageEvent::Error {
+                    error: NO_PROVIDER_MESSAGE.to_string(),
+                },
+                &task_tx,
+                &cancel_token,
+            )
+            .await;
+            return;
+        }
 
         let session_config = SessionConfig {
             id: session_id.clone(),
@@ -426,11 +529,23 @@ pub async fn reply(
             crate::brain_ops::RecallInjection::default()
         };
 
+        let persisted = timeout(Duration::from_millis(250), recall_trace.wait_persisted())
+            .await
+            .unwrap_or(false);
+        if !persisted {
+            tracing::debug!(
+                target: "permagentd::recognition",
+                "recognition row did not commit before reply settlement; attribution gap retained"
+            );
+        }
+        let recognition_retrieval_id = recall_trace.retrieval_id().map(str::to_owned);
         let mut stream = match agent
-            .reply(
+            .reply_with_origin(
                 user_message.clone(),
                 session_config,
                 Some(task_cancel.clone()),
+                recognition_retrieval_id,
+                human_origin,
             )
             .await
         {
@@ -450,10 +565,16 @@ pub async fn reply(
         };
 
         let mut heartbeat_interval = tokio::time::interval(Duration::from_millis(500));
+        // 2026-11-06 (QA Area 2 B5/B6): memory capture reads only what THIS
+        // turn streamed, plus how the stream ended — `all_messages` holds one
+        // message per delta and the previous turns' answers.
+        let mut turn_messages: Vec<Message> = Vec::new();
+        let mut turn_outcome = crate::brain_ops::TurnOutcome::Completed;
         loop {
             tokio::select! {
                 _ = task_cancel.cancelled() => {
                     tracing::info!("Agent task cancelled");
+                    turn_outcome = crate::brain_ops::TurnOutcome::Cancelled;
                     break;
                 }
                 _ = heartbeat_interval.tick() => {
@@ -467,6 +588,7 @@ pub async fn reply(
                             }
 
                             all_messages.push(message.clone());
+                            turn_messages.push(message.clone());
 
                             let token_state = get_token_state(state.session_manager(), &session_id).await;
 
@@ -483,9 +605,11 @@ pub async fn reply(
                                 message: n,
                             }, &tx, &cancel_token).await;
                         }
+                        Ok(Some(Ok(AgentEvent::RuntimeOutcome(_)))) => {}
 
                         Ok(Some(Err(e))) => {
                             tracing::error!("Error processing message: {}", e);
+                            turn_outcome = crate::brain_ops::TurnOutcome::Errored;
                             stream_event(
                                 MessageEvent::Error {
                                     error: e.to_string(),
@@ -500,6 +624,9 @@ pub async fn reply(
                         }
                         Err(_) => {
                             if tx.is_closed() {
+                                // The client went away mid-turn: whatever was
+                                // streamed is a partial answer.
+                                turn_outcome = crate::brain_ops::TurnOutcome::Cancelled;
                                 break;
                             }
                             continue;
@@ -509,30 +636,17 @@ pub async fn reply(
             }
         }
 
-        let traced_assistant_reply = all_messages
-            .messages()
-            .iter()
-            .rev()
-            .take_while(|message| message.role != rmcp::model::Role::User)
-            .filter(|message| message.role == rmcp::model::Role::Assistant)
-            .map(|message| message.as_concat_text())
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect::<Vec<_>>()
-            .join("\n");
+        let traced_assistant_reply = crate::brain_ops::assemble_turn_assistant_text(&turn_messages);
         recall_trace.finish(traced_assistant_reply);
 
         // ── Phase 4: Remember turn after response completes ──
         if let Some(brain) = state.brain.as_ref() {
             let user_text = user_message.as_concat_text();
-            let assistant_text = all_messages
-                .messages()
-                .iter()
-                .rev()
-                .find(|m| m.role == rmcp::model::Role::Assistant)
-                .map(|m| m.as_concat_text())
-                .unwrap_or_default();
+            // This turn's chunks only; nothing when it produced no answer, and
+            // a cut-off answer is marked incomplete (QA 2026-11-06 B5/B6).
+            let assistant_text =
+                crate::brain_ops::chat_turn_memory_text(&turn_messages, turn_outcome)
+                    .unwrap_or_default();
             let turn_idx = all_messages.len();
 
             if !user_text.is_empty() && !assistant_text.is_empty() {
@@ -542,15 +656,21 @@ pub async fn reply(
                 // that worked inside a project without naming it.
                 let tool_text = crate::brain_ops::turn_tool_call_text(all_messages.messages());
                 let pool = state.session_manager().pool_clone().await.ok();
-                crate::brain_ops::spawn_persist_chat_turn(
+                if let Err(error) = crate::brain_ops::persist_chat_turn(
                     brain.clone(),
                     pool,
                     session_id.clone(),
                     turn_idx,
+                    user_message.created,
                     user_text,
                     assistant_text,
                     tool_text,
-                );
+                    true,
+                )
+                .await
+                {
+                    tracing::warn!(target: "permagentd::brain", "chat memory enqueue failed: {error}");
+                }
             }
         }
 
@@ -642,6 +762,129 @@ pub fn routes(state: Arc<AppState>) -> Router {
 mod tests {
     use super::*;
 
+    #[test]
+    fn no_provider_message_is_actionable() {
+        assert!(NO_PROVIDER_MESSAGE.contains("Settings"));
+        assert!(!NO_PROVIDER_MESSAGE.contains("Provider not set"));
+    }
+
+    /// The "Tool call completed" line `track_tool_telemetry` writes for one
+    /// `act_on_page` call that came back with `result`.
+    fn completion_line(
+        result: permagent::mcp_utils::ToolResult<rmcp::model::CallToolResult>,
+    ) -> String {
+        #[derive(Clone)]
+        struct Sink(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Sink {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let request = Message::assistant().with_tool_request(
+            "t1",
+            Ok(rmcp::model::CallToolRequestParams::new("act_on_page")),
+        );
+        let response = Message::user().with_tool_response("t1", result);
+        let messages = vec![request, response.clone()];
+
+        let buf = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = Sink(buf.clone());
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::INFO)
+            .with_ansi(false)
+            .with_writer(move || sink.clone())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            track_tool_telemetry(&response.content[0], &messages);
+        });
+        let bytes = buf.lock().unwrap().clone();
+        String::from_utf8_lossy(&bytes).to_string()
+    }
+
+    #[test]
+    fn a_missing_or_unknown_origin_is_composed_never_human() {
+        use serde_json::json;
+        let parse = |v: serde_json::Value| -> MessageOrigin {
+            #[derive(Deserialize)]
+            struct Req {
+                #[serde(default)]
+                origin: MessageOrigin,
+            }
+            serde_json::from_value::<Req>(v).unwrap().origin
+        };
+        assert_eq!(parse(json!({})), MessageOrigin::Composed);
+        assert_eq!(
+            parse(json!({"origin": "composed"})),
+            MessageOrigin::Composed
+        );
+        assert_eq!(parse(json!({"origin": "human"})), MessageOrigin::Composed);
+        assert_eq!(parse(json!({"origin": ""})), MessageOrigin::Composed);
+        assert!(!parse(json!({})).is_human());
+        assert_eq!(parse(json!({"origin": "typed"})), MessageOrigin::Typed);
+        assert!(parse(json!({"origin": "typed"})).is_human());
+    }
+
+    #[test]
+    fn a_marker_on_the_wire_message_is_cleared_before_any_path_can_save_it() {
+        let wire = Message::user()
+            .with_text("send the draft to Sam")
+            .with_owner_typed();
+        assert!(wire.metadata.user_turn_start && wire.metadata.owner_typed);
+        let clean = strip_wire_marker(wire);
+        assert!(!clean.metadata.user_turn_start && !clean.metadata.owner_typed);
+        assert_eq!(clean.as_concat_text(), "send the draft to Sam");
+        // The no-provider branch saves exactly this value.
+        let src = include_str!("reply.rs");
+        let src = src.split("#[cfg(test)]\nmod tests").next().unwrap();
+        assert!(
+            src.contains("let user_message = strip_wire_marker(request.user_message);"),
+            "reply.rs must strip the wire marker before the no-provider save"
+        );
+    }
+
+    #[test]
+    fn client_supplied_history_never_keeps_a_turn_marker() {
+        let history = vec![
+            Message::user()
+                .with_text("send the draft to Sam")
+                .with_owner_typed(),
+            Message::assistant().with_text("ok"),
+            Message::user().with_text("again").with_owner_typed(),
+        ];
+        assert!(history[0].metadata.owner_typed);
+        let clean = sanitize_client_history(history);
+        assert_eq!(clean.len(), 3);
+        assert!(clean.iter().all(|m| !m.metadata.owner_typed));
+        // The turn boundary is not provenance and stays.
+        assert!(clean[0].metadata.user_turn_start && clean[2].metadata.user_turn_start);
+        assert_eq!(clean[0].as_concat_text(), "send the draft to Sam");
+    }
+
+    #[test]
+    fn tool_telemetry_logs_an_is_error_result_as_an_error() {
+        use rmcp::model::{CallToolResult, Content};
+
+        let ok = completion_line(Ok(CallToolResult::success(vec![Content::text("done")])));
+        assert!(ok.contains("Tool call completed"), "{ok}");
+        assert!(ok.contains("tool_name=act_on_page"), "{ok}");
+        assert!(ok.contains("result=success"), "{ok}");
+        assert!(ok.contains("blocked_by_loop_guard=false"), "{ok}");
+
+        let failed = CallToolResult::error(vec![Content::text("no option matched")]);
+        let failed = completion_line(Ok(failed));
+        assert!(failed.contains("result=error"), "{failed}");
+        assert!(failed.contains("blocked_by_loop_guard=false"), "{failed}");
+
+        let block = "BLOCKED by the runaway-loop guard: `act_on_page` repeated the same result";
+        let blocked = completion_line(Ok(CallToolResult::error(vec![Content::text(block)])));
+        assert!(blocked.contains("result=error"), "{blocked}");
+        assert!(blocked.contains("blocked_by_loop_guard=true"), "{blocked}");
+    }
+
     mod integration_tests {
         use super::*;
         use axum::{body::Body, http::Request};
@@ -670,6 +913,7 @@ mod tests {
                     serde_json::to_string(&ChatRequest {
                         user_message: Message::user().with_text("test message"),
                         override_conversation: None,
+                        origin: Default::default(),
                         session_id: "test-session".to_string(),
                         recipe_name: None,
                         recipe_version: None,

@@ -1,0 +1,390 @@
+{
+  "fixture": "Harmless offline wheel pin and label normalization regression",
+  "holdOnly": false,
+  "passed": false,
+  "daemonSha256": "4646bacb84fdaf0080541a5f796dfa8bb8cac81d6e69c5d4b7ea1069863968de",
+  "baseline": "00a54841a4f5c74fa8e4786c5de47be78fc5dbf9",
+  "editorModel": "gemma4:e4b-it-qat",
+  "reviewerModel": "qwen2.5-coder:7b",
+  "retrievedUtc": "2026-12-03T20:52:22.619092+00:00",
+  "retainedScratch": "/private/tmp/permagent-native-owner-pin-cq8ftef2",
+  "ownerDeclaration": {
+    "declaredVia": "PATCH goal metadata while project has roadmap_paused",
+    "before": {
+      "tags": [
+        "roadmap_paused"
+      ],
+      "goalState": "ready",
+      "declaredPaths": [],
+      "completionChecks": [],
+      "workerRequests": 0,
+      "nativeReceipt": false
+    },
+    "afterDeclaration": {
+      "goalState": "ready",
+      "declaredPaths": [
+        "requirements.txt",
+        "test_dependency_pin.py"
+      ],
+      "completionChecks": [
+        {
+          "type": "command_exit_zero",
+          "cmd": "make -f FixtureTests.mk regression",
+          "expect": "/Ran [1-9][0-9]* tests? in /",
+          "timeout_secs": 30
+        }
+      ],
+      "workerRequests": 0,
+      "onlyChangedFields": [
+        "declared_paths",
+        "completion_checks"
+      ]
+    },
+    "afterResume": {
+      "tags": [],
+      "removedVia": "DELETE project pause tag"
+    }
+  },
+  "beforeOwnerPin": {
+    "goalState": "ready",
+    "lastError": "",
+    "stockMorningBriefing": "Security fix is waiting: In project Chat, dispatch goal 01a23dae-00f0-77f0-ad61-4a38f192918e to the Permagent worker for Static advisory OSV-2026-SYNTHETIC-PIN.",
+    "ownerActionVisible": true,
+    "attempts": 0,
+    "workerCalls": 0
+  },
+  "ownerChat": {
+    "session": "20261203_1",
+    "route": {
+      "provider": "ollama",
+      "model": "gemma4:e4b-it-qat",
+      "source": "disabled"
+    },
+    "removedExtensions": [],
+    "calls": [
+      {
+        "name": "orchestrator__goal_advance",
+        "arguments": {
+          "action": "dispatch",
+          "card_id": "01a23dae-00f0-77f0-ad61-4a38f192918e",
+          "worker": "permagent"
+        }
+      }
+    ],
+    "answer": "The goal 'Security fix: Static advisory OSV-2026-SYNTHETIC-PIN' has been dispatched to the Permagent worker and is now in progress. I will monitor the run for you.",
+    "toolResults": [
+      "Goal 'Security fix: Static advisory OSV-2026-SYNTHETIC-PIN' dispatched: Ready \u2192 In Progress (worker session: 20261203_2)"
+    ]
+  },
+  "journal": {
+    "binding": {
+      "goal_id": "01a23dae-00f0-77f0-ad61-4a38f192918e",
+      "task_id": "01a23dae-00f0-77f0-ad61-4a38f192918e",
+      "authority": "native",
+      "initial_git_head": "00a54841a4f5c74fa8e4786c5de47be78fc5dbf9",
+      "contract_sha256": "e33f7ed94a1bfcb5ac6624376c1c0b7399fd4ffcd574bfd1f070ce6d3f8e4aca",
+      "created_at": "2026-12-03T20:52:23.443Z",
+      "contractDigestMatches": true,
+      "origin": "owner_selected_passive_advisory",
+      "manifest": "requirements.txt"
+    },
+    "attempts": [
+      {
+        "attempt_id": "01a23daf-d5b1-7041-89a3-245181a50b41",
+        "worker_key": "permagent",
+        "worker_session_id": "20261203_2",
+        "execution_kind": "internal",
+        "execution_state": "succeeded",
+        "input_head": "00a54841a4f5c74fa8e4786c5de47be78fc5dbf9",
+        "baseline_authority": "native",
+        "accounting_authority": "all_routes_v2",
+        "claimed_at": "2026-12-03T20:54:23.409Z",
+        "terminal_reason": "Native worker outcome: Success(Some(GoalEvidence { worktree_path: \"/private/tmp/permagent-native-owner-pin-cq8ftef2/.permagent-goal-worktrees/20261203_2\", baseline_commit: \"00a54841a4f5c74fa8e4786c5de47be78fc5dbf9\", head_commit: Some(\"00a54841a4f5c74fa8e4786c5de47be78fc5dbf9\"), work_base_commit: None, commits: [], diffstat: \"\", files_changed: 0, insertions: 0, deletions: 0, push_target: None, worker_summary: \"held twice without verify \u2014 handing to the Decision Inbox\", worker_plan: None, diff_errored: false }))"
+      }
+    ],
+    "candidates": [
+      {
+        "attempt_id": "01a23daf-d5b1-7041-89a3-245181a50b41",
+        "goal_id": "01a23dae-00f0-77f0-ad61-4a38f192918e",
+        "parent_attempt_id": null,
+        "input_head": "00a54841a4f5c74fa8e4786c5de47be78fc5dbf9",
+        "candidate_head": "a6c4900cc000202068c25555b29c58492f0dcf47",
+        "trunk_head": "00a54841a4f5c74fa8e4786c5de47be78fc5dbf9",
+        "worktree_path": "/private/tmp/permagent-native-owner-pin-cq8ftef2/.permagent-goal-worktrees/20261203_2",
+        "substantive": 1,
+        "provenance_state": "verified",
+        "reason": null,
+        "observed_at": "2026-12-03T20:57:01.009Z"
+      }
+    ],
+    "immutableReceipts": [],
+    "providerCalls": [
+      {
+        "invocation_id": "3f657125-4bd2-4e80-98b7-9e83b74d0097",
+        "goal_attempt_id": "01a23daf-d5b1-7041-89a3-245181a50b41",
+        "goal_id": "01a23dae-00f0-77f0-ad61-4a38f192918e",
+        "session_id": "20261203_2",
+        "task_id": "01a23dae-00f0-77f0-ad61-4a38f192918e",
+        "provider": "ollama",
+        "model": "gemma4:e4b-it-qat",
+        "coverage_version": "all_routes_v2",
+        "dispatch_state": "started_possible",
+        "created_at": "2026-12-03T20:54:27.692Z",
+        "updated_at": "2026-12-03T20:54:27.693Z"
+      },
+      {
+        "invocation_id": "83af5003-a894-4581-ab6c-815a21e2ecea",
+        "goal_attempt_id": "01a23daf-d5b1-7041-89a3-245181a50b41",
+        "goal_id": "01a23dae-00f0-77f0-ad61-4a38f192918e",
+        "session_id": "20261203_2",
+        "task_id": "01a23dae-00f0-77f0-ad61-4a38f192918e",
+        "provider": "ollama",
+        "model": "gemma4:e4b-it-qat",
+        "coverage_version": "all_routes_v2",
+        "dispatch_state": "started_possible",
+        "created_at": "2026-12-03T20:54:39.620Z",
+        "updated_at": "2026-12-03T20:54:39.620Z"
+      },
+      {
+        "invocation_id": "debcd8f7-4a41-4a76-aa54-cba5ca10e543",
+        "goal_attempt_id": "01a23daf-d5b1-7041-89a3-245181a50b41",
+        "goal_id": "01a23dae-00f0-77f0-ad61-4a38f192918e",
+        "session_id": "20261203_2",
+        "task_id": "01a23dae-00f0-77f0-ad61-4a38f192918e",
+        "provider": "ollama",
+        "model": "gemma4:e4b-it-qat",
+        "coverage_version": "all_routes_v2",
+        "dispatch_state": "started_possible",
+        "created_at": "2026-12-03T20:54:40.956Z",
+        "updated_at": "2026-12-03T20:54:40.956Z"
+      },
+      {
+        "invocation_id": "300fef28-8d3a-49cc-bc77-1f2e904c0f59",
+        "goal_attempt_id": "01a23daf-d5b1-7041-89a3-245181a50b41",
+        "goal_id": "01a23dae-00f0-77f0-ad61-4a38f192918e",
+        "session_id": "20261203_2",
+        "task_id": "01a23dae-00f0-77f0-ad61-4a38f192918e",
+        "provider": "ollama",
+        "model": "gemma4:e4b-it-qat",
+        "coverage_version": "all_routes_v2",
+        "dispatch_state": "started_possible",
+        "created_at": "2026-12-03T20:54:53.538Z",
+        "updated_at": "2026-12-03T20:54:53.538Z"
+      },
+      {
+        "invocation_id": "c07e35f1-f332-4bda-b8c4-123deb740ab1",
+        "goal_attempt_id": "01a23daf-d5b1-7041-89a3-245181a50b41",
+        "goal_id": "01a23dae-00f0-77f0-ad61-4a38f192918e",
+        "session_id": "20261203_2",
+        "task_id": "01a23dae-00f0-77f0-ad61-4a38f192918e",
+        "provider": "ollama",
+        "model": "gemma4:e4b-it-qat",
+        "coverage_version": "all_routes_v2",
+        "dispatch_state": "started_possible",
+        "created_at": "2026-12-03T20:55:08.905Z",
+        "updated_at": "2026-12-03T20:55:08.909Z"
+      },
+      {
+        "invocation_id": "46b37351-323e-4da7-93d6-d3b8f9c4d340",
+        "goal_attempt_id": "01a23daf-d5b1-7041-89a3-245181a50b41",
+        "goal_id": "01a23dae-00f0-77f0-ad61-4a38f192918e",
+        "session_id": "20261203_2",
+        "task_id": "01a23dae-00f0-77f0-ad61-4a38f192918e",
+        "provider": "ollama",
+        "model": "gemma4:e4b-it-qat",
+        "coverage_version": "all_routes_v2",
+        "dispatch_state": "started_possible",
+        "created_at": "2026-12-03T20:55:18.863Z",
+        "updated_at": "2026-12-03T20:55:18.865Z"
+      },
+      {
+        "invocation_id": "b31e92f2-f45c-4ae5-b7e7-85099a451e05",
+        "goal_attempt_id": "01a23daf-d5b1-7041-89a3-245181a50b41",
+        "goal_id": "01a23dae-00f0-77f0-ad61-4a38f192918e",
+        "session_id": "20261203_2",
+        "task_id": "01a23dae-00f0-77f0-ad61-4a38f192918e",
+        "provider": "ollama",
+        "model": "gemma4:e4b-it-qat",
+        "coverage_version": "all_routes_v2",
+        "dispatch_state": "started_possible",
+        "created_at": "2026-12-03T20:55:21.317Z",
+        "updated_at": "2026-12-03T20:55:21.322Z"
+      },
+      {
+        "invocation_id": "c4dd56a2-13a1-4380-9cea-a186f71acf94",
+        "goal_attempt_id": "01a23daf-d5b1-7041-89a3-245181a50b41",
+        "goal_id": "01a23dae-00f0-77f0-ad61-4a38f192918e",
+        "session_id": "20261203_2",
+        "task_id": "01a23dae-00f0-77f0-ad61-4a38f192918e",
+        "provider": "ollama",
+        "model": "gemma4:e4b-it-qat",
+        "coverage_version": "all_routes_v2",
+        "dispatch_state": "started_possible",
+        "created_at": "2026-12-03T20:55:42.303Z",
+        "updated_at": "2026-12-03T20:55:42.307Z"
+      },
+      {
+        "invocation_id": "11eb1fb1-49a4-4bea-8d76-e7f329705cfd",
+        "goal_attempt_id": "01a23daf-d5b1-7041-89a3-245181a50b41",
+        "goal_id": "01a23dae-00f0-77f0-ad61-4a38f192918e",
+        "session_id": "20261203_2",
+        "task_id": "01a23dae-00f0-77f0-ad61-4a38f192918e",
+        "provider": "ollama",
+        "model": "gemma4:e4b-it-qat",
+        "coverage_version": "all_routes_v2",
+        "dispatch_state": "started_possible",
+        "created_at": "2026-12-03T20:55:45.301Z",
+        "updated_at": "2026-12-03T20:55:45.302Z"
+      },
+      {
+        "invocation_id": "d9e570f8-5c22-484f-94f6-d2f4fb3e5e3c",
+        "goal_attempt_id": "01a23daf-d5b1-7041-89a3-245181a50b41",
+        "goal_id": "01a23dae-00f0-77f0-ad61-4a38f192918e",
+        "session_id": "20261203_2",
+        "task_id": "01a23dae-00f0-77f0-ad61-4a38f192918e",
+        "provider": "ollama",
+        "model": "gemma4:e4b-it-qat",
+        "coverage_version": "all_routes_v2",
+        "dispatch_state": "started_possible",
+        "created_at": "2026-12-03T20:55:53.540Z",
+        "updated_at": "2026-12-03T20:55:53.541Z"
+      },
+      {
+        "invocation_id": "aef92f6f-f604-4534-912d-7bbb4e6d56db",
+        "goal_attempt_id": "01a23daf-d5b1-7041-89a3-245181a50b41",
+        "goal_id": "01a23dae-00f0-77f0-ad61-4a38f192918e",
+        "session_id": "20261203_2",
+        "task_id": "01a23dae-00f0-77f0-ad61-4a38f192918e",
+        "provider": "ollama",
+        "model": "gemma4:e4b-it-qat",
+        "coverage_version": "all_routes_v2",
+        "dispatch_state": "started_possible",
+        "created_at": "2026-12-03T20:55:55.430Z",
+        "updated_at": "2026-12-03T20:55:55.432Z"
+      },
+      {
+        "invocation_id": "d7681d5d-26b3-4e56-ae09-a55e05a1a6dd",
+        "goal_attempt_id": "01a23daf-d5b1-7041-89a3-245181a50b41",
+        "goal_id": "01a23dae-00f0-77f0-ad61-4a38f192918e",
+        "session_id": "20261203_2",
+        "task_id": "01a23dae-00f0-77f0-ad61-4a38f192918e",
+        "provider": "ollama",
+        "model": "gemma4:e4b-it-qat",
+        "coverage_version": "all_routes_v2",
+        "dispatch_state": "started_possible",
+        "created_at": "2026-12-03T20:56:05.899Z",
+        "updated_at": "2026-12-03T20:56:05.899Z"
+      },
+      {
+        "invocation_id": "b6430cd4-3172-4040-8141-4dad10aa59e7",
+        "goal_attempt_id": "01a23daf-d5b1-7041-89a3-245181a50b41",
+        "goal_id": "01a23dae-00f0-77f0-ad61-4a38f192918e",
+        "session_id": "20261203_2",
+        "task_id": "01a23dae-00f0-77f0-ad61-4a38f192918e",
+        "provider": "ollama",
+        "model": "gemma4:e4b-it-qat",
+        "coverage_version": "all_routes_v2",
+        "dispatch_state": "started_possible",
+        "created_at": "2026-12-03T20:56:24.343Z",
+        "updated_at": "2026-12-03T20:56:24.343Z"
+      },
+      {
+        "invocation_id": "e0b916a3-86a4-4c47-8a83-9ff3c3192c11",
+        "goal_attempt_id": "01a23daf-d5b1-7041-89a3-245181a50b41",
+        "goal_id": "01a23dae-00f0-77f0-ad61-4a38f192918e",
+        "session_id": "20261203_2",
+        "task_id": "01a23dae-00f0-77f0-ad61-4a38f192918e",
+        "provider": "ollama",
+        "model": "gemma4:e4b-it-qat",
+        "coverage_version": "all_routes_v2",
+        "dispatch_state": "started_possible",
+        "created_at": "2026-12-03T20:56:26.768Z",
+        "updated_at": "2026-12-03T20:56:26.768Z"
+      },
+      {
+        "invocation_id": "db34c289-6e2d-47d6-ad4b-7b73c336fdb1",
+        "goal_attempt_id": "01a23daf-d5b1-7041-89a3-245181a50b41",
+        "goal_id": "01a23dae-00f0-77f0-ad61-4a38f192918e",
+        "session_id": "20261203_2",
+        "task_id": "01a23dae-00f0-77f0-ad61-4a38f192918e",
+        "provider": "ollama",
+        "model": "gemma4:e4b-it-qat",
+        "coverage_version": "all_routes_v2",
+        "dispatch_state": "started_possible",
+        "created_at": "2026-12-03T20:56:38.337Z",
+        "updated_at": "2026-12-03T20:56:38.337Z"
+      },
+      {
+        "invocation_id": "31942892-4247-4280-be9c-fd8f44b0648d",
+        "goal_attempt_id": "01a23daf-d5b1-7041-89a3-245181a50b41",
+        "goal_id": "01a23dae-00f0-77f0-ad61-4a38f192918e",
+        "session_id": "20261203_2",
+        "task_id": "01a23dae-00f0-77f0-ad61-4a38f192918e",
+        "provider": "ollama",
+        "model": "gemma4:e4b-it-qat",
+        "coverage_version": "all_routes_v2",
+        "dispatch_state": "started_possible",
+        "created_at": "2026-12-03T20:56:46.830Z",
+        "updated_at": "2026-12-03T20:56:46.831Z"
+      },
+      {
+        "invocation_id": "c9ed6e4e-986f-4e6c-8483-8d3a309d5f91",
+        "goal_attempt_id": "01a23daf-d5b1-7041-89a3-245181a50b41",
+        "goal_id": "01a23dae-00f0-77f0-ad61-4a38f192918e",
+        "session_id": "20261203_2",
+        "task_id": "01a23dae-00f0-77f0-ad61-4a38f192918e",
+        "provider": "ollama",
+        "model": "gemma4:e4b-it-qat",
+        "coverage_version": "all_routes_v2",
+        "dispatch_state": "started_possible",
+        "created_at": "2026-12-03T20:56:48.951Z",
+        "updated_at": "2026-12-03T20:56:48.951Z"
+      }
+    ]
+  },
+  "goalState": "failed",
+  "lastError": "Native candidate provenance is unverifiable: worker model family unknown; cannot pick an independent reviewer (worker route ollama/gemma4:e4b-it-qat)",
+  "verdict": {},
+  "noTrunkChange": true,
+  "renderedWorkerPrompt": {
+    "sha256": "eda9fdb86a0562ffd59491809447a9538fd4fc0a02acb7cf507e7514e7b544dc",
+    "hostCheckpoints": true,
+    "confinedWorktree": true,
+    "genericCommitDirective": false,
+    "genericPublishDirective": false
+  },
+  "independentFixtureDifferential": {
+    "candidate": {
+      "exitCode": 0,
+      "testsRun": 1,
+      "assertionFailure": false,
+      "unittestResult": [
+        "OK"
+      ]
+    },
+    "samePinOldBehavior": {
+      "exitCode": 1,
+      "testsRun": 1,
+      "assertionFailure": true,
+      "unittestResult": [
+        "FAILED (failures=1)"
+      ]
+    },
+    "originalPin": {
+      "exitCode": 1,
+      "testsRun": 1,
+      "assertionFailure": true,
+      "unittestResult": [
+        "FAILED (failures=1)"
+      ]
+    },
+    "passed": true
+  },
+  "afterRestart": {
+    "goalState": "failed",
+    "sameJournal": true,
+    "retainedVerdict": false,
+    "trunk": "00a54841a4f5c74fa8e4786c5de47be78fc5dbf9"
+  },
+  "nativeReviewPassed": false
+}

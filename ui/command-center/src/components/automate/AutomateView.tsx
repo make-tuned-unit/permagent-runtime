@@ -1,7 +1,8 @@
-import { useEffect, useState, useCallback, useRef, useMemo } from 'react';
+import { humanizeId } from '../../lib/humanLabel';
+import { useEffect, useState, useCallback, useRef, useMemo, useId } from 'react';
 import type { CSSProperties } from 'react';
 import { FiChevronRight, FiFolder, FiMessageSquare, FiSearch } from 'react-icons/fi';
-import { concentric, duration, ease, font, radius, space, textSize } from '../../styles/tokens';
+import { concentric, duration, ease, font, radius, space, textSize, pageInset } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import type { ThemeColors } from '../../styles/useTheme';
 import { useGlass } from '../common/Glass';
@@ -12,17 +13,19 @@ import { useCopyToClipboard } from '../../lib/clipboard';
 import { apiFetch } from '../../lib/api';
 import { useScheduleEvents } from '../../lib/useScheduleEvents';
 import { usePollWhenVisible } from '../../lib/usePollWhenVisible';
+import { useWorkspaceVisible } from '../../lib/workspaceVisibility';
 import {
   formatBytes,
   sumRunRecovered,
   sumPendingBytes,
-  recoveryHeadline,
-  lifetimeRecoveryLine,
   type RecoveryTotals,
 } from '../../lib/cleanupRecovery';
 import { usePersona } from '../settings/useSettings';
 import { RunRoster } from './RunRoster';
-import { Button, SUCCESS_FLASH_MS } from '../common/Button';
+import { ModelReviewFindings } from './ModelReviewFindings';
+import { Button, SUCCESS_FLASH_MS, sizeVars } from '../common/Button';
+import { ICON_BUTTON, IconButton } from '../common/IconButton';
+import { Select, TextArea, TextField } from '../common/Field';
 import { JobProgress } from '../common/JobProgress';
 import { useLongRunningJob, type LongRunningJob } from '../../hooks/useLongRunningJob';
 import { FormModal } from '../common/FormModal';
@@ -31,17 +34,38 @@ import { AsOf } from '../common/AsOf';
 import { getApiBaseUrl, loadDaemonToken } from '../../lib/api';
 import {
   bulkEligible,
-  categoryBreakdown,
+  cleanupBytes,
   categoryOf,
   CATEGORY_LABELS,
-  requiresSecondConfirm,
+  REGENERABLE_ACK,
+  REVIEW_ACK,
   type CategoryKey,
 } from './findingCategories';
 
 import { Tooltip } from '../common/Tooltip';
+import {
+  acknowledgeFailure,
+  historicalFailureNote,
+  isFailureAcknowledged,
+  lastFailure,
+  nextRunLabel,
+  runChip,
+  runState,
+  weekdayTime,
+  type ScheduleRunStatus,
+} from './scheduleHealth';
+import { LearnedList } from './LearnedList';
+import { JobHealthStrip } from './JobHealthStrip';
+import { summarizeHealth, type DeadLetterEntry, type JobHealthDigest } from './jobHealthModel';
+import { SECTION_NAV_OFFSET } from './SectionNav';
+import { Chip } from '../common/Chip';
+import { cardAttrs } from '../common/Card';
+import { slabAttrs } from '../common/Slab';
+import { StateBlock } from '../common/StateBlock';
+import { Expand } from '../common/Expand';
+import { GlassView } from '../common/GlassView';
 // ── Types ────────────────────────────────────────────────────────────
 
-type ScheduleRunStatus = 'ok' | 'error' | 'skipped' | 'missed';
 
 interface ScheduledJob {
   id: string;
@@ -50,6 +74,8 @@ interface ScheduledJob {
   last_run: string | null;
   currently_running: boolean;
   paused: boolean;
+  /** Paused until the user enables this automation after review. */
+  requires_approval?: boolean;
   current_session_id: string | null;
   process_start_time: string | null;
   worker_persona: string | null;
@@ -59,6 +85,15 @@ interface ScheduledJob {
   max_retries?: number;
   last_status?: ScheduleRunStatus | null;
   last_error?: string | null;
+  /** Failures since the last success; the daemon auto-pauses at a threshold. */
+  consecutive_failures?: number;
+  /** Set by every Resume. A failure before it is history, not the current state. */
+  resumed_at?: string | null;
+  /** Each failed run with its own end time (newest last). */
+  failed_runs?: Array<{ run_number?: number; timestamp: string; session_id?: string | null; error?: string }> | null;
+  /** Newer daemons only: the recipe YAML's mtime, and the next fire time. */
+  recipe_modified_at?: string | null;
+  next_run?: string | null;
   // Richer schedule kinds (optional — a plain cron job omits them).
   at?: string | null;
   every_seconds?: number | null;
@@ -70,6 +105,23 @@ interface ScheduledJob {
   user_customized: boolean | null;
   version: string | null;
   embedded_version: string | null;
+}
+
+/** GET /schedule/{id}/inspect (routes/schedule.rs) — camelCase on the wire. */
+interface InspectResponse {
+  sessionId?: string | null;
+  processStartTime?: string | null;
+  runningDurationSeconds?: number | null;
+  recipe?: {
+    title: string;
+    description: string;
+    extensions: string[];
+    instructionsPreview?: string | null;
+    extensionsInherited?: boolean;
+    modelRoute?: { provider: string; model: string; inheritsProvider: boolean; inheritsModel: boolean } | null;
+    modelRouteError?: string | null;
+  } | null;
+  nextRuns: string[];
 }
 
 interface SessionInfo {
@@ -100,7 +152,15 @@ export interface Finding {
   // guarantees these fields drive.
   category?: string | null;
   consequence?: string | null;
+  available?: boolean;
+  availability_reason?: string;
+  protection?: string;
+  profiles?: CargoProfile[];
   action_source?: string | null;
+  /** Set when another saved finding already covers this path. */
+  contained_in?: string | null;
+  /** Set when removing this item would also remove an in-use or protected path. */
+  blocked_reason?: string | null;
 }
 
 interface ExtensionInfo {
@@ -145,6 +205,21 @@ function timeAgo(iso: string): string {
   return `${days}d ago`;
 }
 
+/**
+ * "Ran 3h ago" / "Running now · started 2m ago" / "Never run yet" — the ONE
+ * place this sentence is built, called from both the card meta line and the
+ * detail panel's "Last Run" field so they can't read as two different facts
+ * (see scheduleHealth.runState for why "never" alone was not enough).
+ */
+function runStateWords(job: Parameters<typeof runState>[0]): string {
+  const state = runState(job);
+  switch (state.kind) {
+    case 'running': return state.sinceIso ? `Running now · started ${timeAgo(state.sinceIso)}` : 'Running now';
+    case 'ran': return `Ran ${timeAgo(state.sinceIso)}`;
+    case 'never': return 'Never run yet';
+  }
+}
+
 // Human summary of a job's schedule across kinds (cron / one-time / interval).
 function scheduleSummary(job: ScheduledJob): string {
   if (job.at) return `Once on ${new Date(job.at).toLocaleString()}`;
@@ -153,32 +228,21 @@ function scheduleSummary(job: ScheduledJob): string {
   return job.tz ? `${base} (${job.tz})` : base;
 }
 
+// A2: the schedule reads as English everywhere; the raw cron expression is
+// still available (for anyone editing the recipe by hand) on hover/focus via
+// the shared Tooltip, never printed inline. Only cron jobs have one to show —
+// "once" and "every N" schedules have no expression underneath.
+function rawCronTooltip(job: ScheduledJob): string | undefined {
+  if (job.at || job.every_seconds != null) return undefined;
+  return job.cron?.trim() ? `cron: ${job.cron}` : undefined;
+}
+
 function formatInterval(secs: number): string {
   const plural = (n: number, unit: string) => `${n} ${unit}${n === 1 ? '' : 's'}`;
   if (secs % 86400 === 0) return plural(secs / 86400, 'day');
   if (secs % 3600 === 0) return plural(secs / 3600, 'hour');
   if (secs % 60 === 0) return plural(secs / 60, 'minute');
   return plural(secs, 'second');
-}
-
-// Last-run status pill metadata. Maps to a theme color TOKEN (resolved at the
-// call site where `colors` is in scope): ok→green, error→red, missed→amber,
-// skipped→dim.
-function statusInfo(
-  status: ScheduleRunStatus | null | undefined,
-): { label: string; token: 'success' | 'danger' | 'warning' | 'textDim' } | null {
-  switch (status) {
-    case 'ok':
-      return { label: 'OK', token: 'success' };
-    case 'error':
-      return { label: 'ERROR', token: 'danger' };
-    case 'missed':
-      return { label: 'MISSED', token: 'warning' };
-    case 'skipped':
-      return { label: 'SKIPPED', token: 'textDim' };
-    default:
-      return null;
-  }
 }
 
 // Derive a translucent tint from a semantic token so status backgrounds track
@@ -208,10 +272,11 @@ function withAlpha(hex: string, alpha: number): string {
 // no CSS-custom-property equivalent, so each tone names a real hover fill: the
 // same tint one step stronger, matching the danger house style already used in
 // FinanceView.
+//
+// Colours only (C6): the box — height, pad, corner, label — is the caller's
+// `size` (medium for the action rows, small for the compact finding rows).
 function actionVars(colors: ThemeColors, tone: 'plain' | 'danger' = 'plain'): CSSProperties {
   const base = {
-    '--pa-btn-pad': '4px 10px',
-    '--pa-btn-radius': `${radius.sm}px`,
     fontFamily: font.body,
   };
   if (tone === 'danger') {
@@ -235,9 +300,9 @@ function actionVars(colors: ThemeColors, tone: 'plain' | 'danger' = 'plain'): CS
   } as CSSProperties;
 }
 
-/** `Btn ... primary` was the `primary` variant with a wider pad. */
+/** `Btn ... primary` was the `primary` variant with a wider pad; the box is
+ *  now the caller's `size="regular"` (C6). */
 const PRIMARY_ACTION_VARS = {
-  '--pa-btn-pad': '6px 16px',
   fontFamily: font.body,
 } as CSSProperties;
 
@@ -247,7 +312,7 @@ const PRIMARY_ACTION_VARS = {
 // spring transition) share one motion string per property list so the same
 // state change always settles at the same rate.
 const springTransition = (...props: string[]) =>
-  props.map(p => `${p} ${duration.fast}ms ${ease.smooth}`).join(', ');
+  props.map(p => `${p} ${duration.fast}ms ${ease.out}`).join(', ');
 
 /**
  * The mount guard `Btn` used to release through its `onDone` callback.
@@ -291,7 +356,7 @@ function categoryColor(category: CategoryKey, colors: ThemeColors): string {
 
 export interface BulkActionResult {
   finding_id: string;
-  action_taken: string;
+  action_taken: string | null;
   size_recovered_bytes: number | null;
   error: string | null;
 }
@@ -302,7 +367,22 @@ export interface BulkActionBlocked {
   consequence: string | null;
 }
 
+interface CategoryAcknowledgments { include_regenerable: boolean; include_review: boolean; profile_paths?: Record<string, string[]> }
+interface CargoProfile {
+  path: string; bytes: number; status: 'eligible' | 'busy' | 'unsupported' | 'moved' | 'skipped' | 'failed';
+  reason: string; moved_bytes: number; moved: number; skipped: number; failed: number;
+}
+interface Availability {
+  finding_id: string; category: string; eligible: boolean; reason: string; protection: string; profiles?: CargoProfile[];
+}
+interface BulkPreview { findings: Finding[]; availability: Availability[] }
+
+async function previewFindings(runId: string, ids: string[]): Promise<BulkPreview> {
+  return apiFetch<BulkPreview>(`/automation/run/${encodeURIComponent(runId)}/bulk-preview?include_regenerable=true&include_review=true&finding_ids=${encodeURIComponent(ids.join(','))}`);
+}
+
 export interface BulkActionResponse {
+  availability?: Availability[];
   run_id: string;
   results: BulkActionResult[];
   blocked: BulkActionBlocked[];
@@ -315,6 +395,7 @@ export interface BulkSweepSummary {
   cleaned: number;
   failed: number;
   bytes: number;
+  profiles?: CargoProfile[];
 }
 
 export class BulkActionBlockedError extends Error {
@@ -326,14 +407,14 @@ export class BulkActionBlockedError extends Error {
   }
 }
 
-async function bulkTrashFindings(runId: string, findingIds: string[]): Promise<BulkActionResponse> {
+async function bulkTrashFindings(runId: string, findingIds: string[], acknowledgments: CategoryAcknowledgments): Promise<BulkActionResponse> {
   const token = await loadDaemonToken();
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (token) headers['Authorization'] = `Bearer ${token}`;
   const response = await fetch(`${getApiBaseUrl()}/automation/run/${encodeURIComponent(runId)}/bulk-action`, {
     method: 'POST',
     headers,
-    body: JSON.stringify({ action: 'trash', finding_ids: findingIds, confirmed: true, action_source: 'ui_bulk' }),
+    body: JSON.stringify({ action: 'trash', finding_ids: findingIds, confirmed: true, action_source: 'ui_bulk', ...acknowledgments }),
   });
   if (response.status === 409) {
     const body = await response.json().catch(() => ({ error: 'Blocked', blocked: [] }));
@@ -357,14 +438,21 @@ type DetailTarget =
 // Main AutomateView — single scrollable page with semantic sections
 // ═══════════════════════════════════════════════════════════════════════
 
+type AutomationDraft = { scheduleId: string; title: string; task: string };
+
 export function AutomateView() {
+  const workspaceVisible = useWorkspaceVisible();
+  const workspaceVisibleRef = useRef(workspaceVisible);
+  workspaceVisibleRef.current = workspaceVisible;
   const { data: persona } = usePersona();
   const agentName = persona?.display_name ?? 'your agent';
   const [jobs, setJobs] = useState<ScheduledJob[]>([]);
   const [sessions, setSessions] = useState<Map<string, SessionInfo[]>>(new Map());
   const [extensions, setExtensions] = useState<ExtensionInfo[]>([]);
   const [extensionsError, setExtensionsError] = useState<string | null>(null);
-  const [showModal, setShowModal] = useState(false);
+  const [editor, setEditor] = useState<{ draft?: AutomationDraft } | null>(null);
+  const [automationDrafts, setAutomationDrafts] = useState<AutomationDraft[]>([]);
+  const [automationDraftsError, setAutomationDraftsError] = useState(false);
   const [completionToast, setCompletionToast] = useState<{ name: string; jobId: string } | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
   const [jobsLoading, setJobsLoading] = useState(true);
@@ -377,13 +465,29 @@ export function AutomateView() {
   const [proposalError, setProposalError] = useState<string | null>(null);
   const [detail, setDetail] = useState<DetailTarget | null>(null);
   const [search, setSearch] = useState('');
+  const [area, setArea] = useState<'automations' | 'activity' | 'skills'>('automations');
   const [showSearch, setShowSearch] = useState(false);
   const [showInstalledExpanded, setShowInstalledExpanded] = useState(() => {
     try { return localStorage.getItem('automate:installed-expanded') === 'true'; } catch { return false; }
   });
+  /** `/api/job-health`; null until it answers (or when it cannot). */
+  const [health, setHealth] = useState<JobHealthDigest | null>(null);
+  const [retryNoteBusy, setRetryNoteBusy] = useState<string | null>(null);
+  const [retryNoteMessage, setRetryNoteMessage] = useState<string | null>(null);
+  const retryNoteLock = useRef(false);
+  const [healthLoaded, setHealthLoaded] = useState(false);
+  const [clearFailuresBusy, setClearFailuresBusy] = useState(false);
+  const [clearFailuresError, setClearFailuresError] = useState<string | null>(null);
+  const healthRequestGeneration = useRef(0);
+  const clearFailuresLock = useRef(false);
+  const mountedRef = useRef(false);
   const prevRunningRef = useRef<Set<string>>(new Set());
+  /** The page's own scroller — SectionNav reads/drives it (A5). */
+  const scrollRootRef = useRef<HTMLDivElement>(null);
   const jobsRequestGeneration = useRef(0);
-  const { gradient, colors } = useTheme();
+  const draftRequestGeneration = useRef(0);
+  const sessionsRequestGeneration = useRef(0);
+  const { colors } = useTheme();
 
   const skills = useCommandCenter(s => s.skills);
   const skillsLoading = useCommandCenter(s => s.skillsLoading);
@@ -422,7 +526,7 @@ export function AutomateView() {
       const prev = prevRunningRef.current;
       for (const id of prev) {
         if (!nowRunning.has(id)) {
-          const name = newJobs.find(j => j.id === id)?.display_name || id;
+          const name = newJobs.find(j => j.id === id)?.display_name || humanizeId(id);
           // The banner is the gateway to the produced result (Review button) —
           // give it a longer life than a plain "completed" note, and only let
           // the timer clear ITS OWN toast (not a newer completion's).
@@ -444,20 +548,37 @@ export function AutomateView() {
     }
   }, []);
 
+  const fetchAutomationDrafts = useCallback(async () => {
+    const generation = ++draftRequestGeneration.current;
+    try {
+      const drafts = await apiFetch<AutomationDraft[]>('/api/decisions/automation-drafts');
+      if (generation !== draftRequestGeneration.current) return;
+      setAutomationDrafts(Array.isArray(drafts) ? drafts : []);
+      setAutomationDraftsError(false);
+    } catch (error) {
+      if (generation !== draftRequestGeneration.current) return;
+      const status = (error as { status?: number }).status;
+      setAutomationDraftsError(status !== 404);
+    }
+  }, []);
+
   // Recent runs for EVERY schedule, in ONE request — replaces the old
   // per-job loop (`/schedule/{id}/sessions` called once per job, every poll
   // tick: N queries hitting an unindexed `sessions.schedule_id` scan). See
   // `/schedule/sessions_recent` + `list_recent_sessions_by_schedule` (the
   // 2026-08-25 schedule-polling-storm fix).
   const fetchAllSessions = useCallback(async () => {
+    const generation = ++sessionsRequestGeneration.current;
     try {
       const data = await apiFetch<{ sessions: Record<string, SessionInfo[]> }>('/schedule/sessions_recent?limit=5');
+      if (!mountedRef.current || generation !== sessionsRequestGeneration.current) return;
       setSessions(new Map(Object.entries(data.sessions || {})));
       setRunsError(null);
     } catch (err) {
+      if (!mountedRef.current || generation !== sessionsRequestGeneration.current) return;
       setRunsError(err instanceof Error ? err.message : "Couldn't load run history.");
     } finally {
-      setRunsLoading(false);
+      if (mountedRef.current && generation === sessionsRequestGeneration.current) setRunsLoading(false);
     }
   }, []);
 
@@ -483,34 +604,77 @@ export function AutomateView() {
     }
   }, []);
 
+  // The standing health table — see jobHealthModel.ts. A failed fetch leaves
+  // the strip saying "unknown", never green.
+  const fetchHealth = useCallback(async () => {
+    const generation = ++healthRequestGeneration.current;
+    try {
+      const data = await apiFetch<JobHealthDigest>('/api/job-health');
+      if (!mountedRef.current || generation !== healthRequestGeneration.current) return;
+      setHealth(data);
+    } catch (err) {
+      if (!mountedRef.current || generation !== healthRequestGeneration.current) return;
+      setHealth({ error: err instanceof Error ? err.message : 'the daemon did not answer' });
+    } finally {
+      if (mountedRef.current && generation === healthRequestGeneration.current) setHealthLoaded(true);
+    }
+  }, []);
+
   useEffect(() => {
-    fetchJobs();
-    fetchAllSessions();
+    mountedRef.current = true;
     fetchExtensions();
     loadSkills();
     loadProposals();
-  }, [fetchJobs, fetchAllSessions, fetchExtensions, loadSkills, loadProposals]);
+  }, [fetchExtensions, loadSkills, loadProposals]);
 
-  useEffect(() => () => { ++jobsRequestGeneration.current; }, []);
+  // WorkspaceRenderer keeps hidden workspaces mounted. Only load schedule
+  // data while this instance owns the foreground; one effect performs both
+  // the initial read and the single catch-up when it becomes visible again.
+  useEffect(() => {
+    if (!workspaceVisible) {
+      ++jobsRequestGeneration.current;
+      ++draftRequestGeneration.current;
+      ++sessionsRequestGeneration.current;
+      ++healthRequestGeneration.current;
+      return;
+    }
+    fetchJobs();
+    fetchAutomationDrafts();
+    fetchAllSessions();
+    fetchHealth();
+  }, [workspaceVisible, fetchJobs, fetchAutomationDrafts, fetchAllSessions, fetchHealth]);
+
+  useEffect(() => () => {
+    ++jobsRequestGeneration.current;
+    ++draftRequestGeneration.current;
+    ++sessionsRequestGeneration.current;
+    ++healthRequestGeneration.current;
+    mountedRef.current = false;
+    clearFailuresLock.current = false;
+  }, []);
 
   // Live updates: a real schedule write (create/update/delete/pause/unpause/
   // run start/finish) pushes a `schedule_changed` event over the daemon's
   // event stream — refetch both the job list and the run-history summary
   // immediately instead of waiting for the poll backstop below.
   const onScheduleEvent = useCallback(() => {
+    if (!workspaceVisibleRef.current) return;
     fetchJobs();
+    fetchAutomationDrafts();
     fetchAllSessions();
-  }, [fetchJobs, fetchAllSessions]);
+    fetchHealth();
+  }, [fetchJobs, fetchAutomationDrafts, fetchAllSessions, fetchHealth]);
   useScheduleEvents(onScheduleEvent);
 
   // Backstop only — see `SCHEDULE_LIST_POLL_MS`. Skips entirely while the
   // tab is hidden (`usePollWhenVisible`), and stops on unmount.
-  usePollWhenVisible(fetchJobs, SCHEDULE_LIST_POLL_MS);
-  usePollWhenVisible(fetchAllSessions, SCHEDULE_LIST_POLL_MS);
+  usePollWhenVisible(fetchJobs, SCHEDULE_LIST_POLL_MS, workspaceVisible, false);
+  usePollWhenVisible(fetchAutomationDrafts, SCHEDULE_LIST_POLL_MS, workspaceVisible, false);
+  usePollWhenVisible(fetchAllSessions, SCHEDULE_LIST_POLL_MS, workspaceVisible, false);
+  usePollWhenVisible(fetchHealth, SCHEDULE_LIST_POLL_MS, workspaceVisible, false);
 
   // ── Derived data ──
 
-  const runningJobs = jobs.filter(j => j.currently_running);
   const allRuns = useMemo(() =>
     Array.from(sessions.entries())
       .flatMap(([jobId, runs]) => runs.map(r => ({ ...r, jobId })))
@@ -527,6 +691,78 @@ export function AutomateView() {
   const filteredSkills = q ? skills.filter(s => s.name.toLowerCase().includes(q) || (s.description || '').toLowerCase().includes(q)) : skills;
   const filteredProposals = q ? proposals.filter(p => p.description.toLowerCase().includes(q)) : proposals;
   const filteredExtensions = q ? extensions.filter(e => e.display_name.toLowerCase().includes(q) || e.description.toLowerCase().includes(q)) : extensions;
+
+  // A6: the standing health line at the top of the page — see jobHealthModel.
+  // Recomputed from the same `jobs` list the cards use, so a resume that
+  // clears a card's ERROR chip clears its health-strip entry in the same
+  // render (both read `lastFailure`, not a second copy of the rule).
+  const healthSummary = useMemo(
+    () => healthLoaded ? summarizeHealth(health, jobs) : null,
+    [health, healthLoaded, jobs],
+  );
+  const clearStaleFailures = useCallback(async () => {
+    const current = healthSummary?.state === 'problems'
+      ? healthSummary.problems.filter(p => p.failureId).map(p => ({ id: p.id, failure_id: p.failureId! }))
+      : [];
+    if (!current.length || clearFailuresLock.current || !mountedRef.current || !workspaceVisibleRef.current) return;
+    clearFailuresLock.current = true;
+    // Invalidate an older poll before it can overwrite the result of this click.
+    ++healthRequestGeneration.current;
+    setClearFailuresBusy(true);
+    setClearFailuresError(null);
+    let acknowledged = 0;
+    let failed = 0;
+    let firstError: string | null = null;
+    try {
+      // Keep each request bounded. Each chunk is sent once; a failed chunk is
+      // reported and never automatically retried, while later chunks proceed.
+      for (let offset = 0; offset < current.length; offset += 100) {
+        if (!mountedRef.current || !workspaceVisibleRef.current) break;
+        const failures = current.slice(offset, offset + 100);
+        try {
+          await apiFetch('/api/job-health/acknowledge', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ failures }),
+          });
+          acknowledged += failures.length;
+        } catch (err) {
+          failed += failures.length;
+          firstError ??= err instanceof Error ? err.message : 'the daemon did not accept this batch';
+        }
+      }
+      if (!mountedRef.current || !workspaceVisibleRef.current) return;
+      setClearFailuresError(failed
+        ? `Acknowledged ${acknowledged} of ${current.length} failures. ${failed} could not be acknowledged${firstError ? `: ${firstError}` : '.'}`
+        : null);
+      // One final read after all successful and failed chunks.
+      await fetchHealth();
+    } finally {
+      clearFailuresLock.current = false;
+      if (mountedRef.current) setClearFailuresBusy(false);
+    }
+  }, [healthSummary, fetchHealth]);
+  const retryNote = useCallback(async (entry: DeadLetterEntry) => {
+    if (!entry.retry_revision || retryNoteLock.current) return;
+    retryNoteLock.current = true;
+    setRetryNoteBusy(entry.id);
+    setRetryNoteMessage(null);
+    try {
+      await apiFetch(`/api/job-health/dead-letters/${encodeURIComponent(entry.id)}/retry`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ revision: entry.retry_revision }),
+      });
+      if (mountedRef.current) setRetryNoteMessage(`One filing attempt queued for “${entry.headline}”.`);
+    } catch (err) {
+      if (mountedRef.current) setRetryNoteMessage(err instanceof Error ? err.message : 'The retry could not be queued.');
+    } finally {
+      retryNoteLock.current = false;
+      if (mountedRef.current) {
+        setRetryNoteBusy(null);
+        await fetchHealth();
+      }
+    }
+  }, [fetchHealth]);
+  const jobIds = useMemo(() => new Set(jobs.map(j => j.id)), [jobs]);
 
   // ── Action state tracking (in-button feedback) ──
 
@@ -585,15 +821,22 @@ export function AutomateView() {
     setTimeout(() => setRunError(null), 8000);
     throw err;
   };
+  // Pause/Resume refetch the list the moment the daemon says yes. They used to
+  // wait for `guardedAction`'s post-tick refresh (and, whenever the card's own
+  // button unmounted first, for the next event or poll), so a resumed card
+  // could keep saying PAUSED for seconds after a 204 (QA 2026-09-24). The
+  // flipped label and the swapped Pause/Resume button are the confirmation.
   const handlePause = async (id: string) => {
     setActionState(`${id}:pause`, 'loading');
     try { await apiFetch<unknown>(`/schedule/${encodeURIComponent(id)}/pause`, { method: 'POST' }); }
     catch (err) { failAction(id, 'pause', err); }
+    void fetchJobs();
   };
   const handleUnpause = async (id: string) => {
     setActionState(`${id}:unpause`, 'loading');
     try { await apiFetch<unknown>(`/schedule/${encodeURIComponent(id)}/unpause`, { method: 'POST' }); }
     catch (err) { failAction(id, 'resume', err); }
+    void fetchJobs();
   };
   // Deleting an automation is confirmed on the row itself (see
   // `DeleteAutomationControl`), so this only ever runs after the user has said
@@ -636,6 +879,25 @@ export function AutomateView() {
     }
   }, []);
 
+  // UX_BENCHMARK_RESEARCH §4: "one click to that run's output" — from the
+  // schedule row, from its failure alert, or from the detail panel's error
+  // box, all the same target. Prefers the cached `sessions` map (already
+  // fetched for Recent Activity); falls back to a live lookup for a job whose
+  // last run fell outside that map's 5-per-job window.
+  const openLastRun = useCallback(async (jobId: string) => {
+    const name = jobNameMap.get(jobId) || jobId;
+    const cached = sessions.get(jobId)?.[0];
+    if (cached) { setDetail({ kind: 'run', run: { ...cached, jobId }, displayName: name }); return; }
+    try {
+      const data = await apiFetch<SessionInfo[]>(`/schedule/${encodeURIComponent(jobId)}/sessions?limit=1`);
+      const run = data[0];
+      if (run) setDetail({ kind: 'run', run: { ...run, jobId }, displayName: name });
+    } catch {
+      // No run to show (or the daemon didn't answer) — leave the current
+      // panel open rather than navigating to nothing.
+    }
+  }, [sessions, jobNameMap]);
+
   const handleActionDone = useCallback((key: string, afterRefresh?: () => void) => {
     setActionState(key, null);
     fetchJobs().then(() => afterRefresh?.());
@@ -644,11 +906,13 @@ export function AutomateView() {
   // ── Truly-empty check ──
   // Only "truly empty" once loads have settled with no error — otherwise the
   // invitation would flash over a loading state or hide a failed fetch.
-  const trulyEmpty = jobs.length === 0 && skills.length === 0 && proposals.length === 0
+  const draftsToReview = automationDrafts.filter(draft => !jobs.some(job => job.id === draft.scheduleId));
+  const trulyEmpty = draftsToReview.length === 0 && jobs.length === 0 && skills.length === 0 && proposals.length === 0
     && !skillsLoading && !jobsLoading && !jobsError;
 
+
   return (
-    <div style={{ width: '100%', height: '100%', display: 'flex', background: gradient.workspace, color: colors.text, fontFamily: font.body }}>
+    <GlassView style={{ width: '100%', height: '100%', display: 'flex', color: colors.text, fontFamily: font.body }}>
 
       {/* ── Main column: fixed header + scrolling content ──
           The header used to live INSIDE the scroll container and slid out of
@@ -660,47 +924,38 @@ export function AutomateView() {
           title="Automate"
           actions={<>
             {showSearch && (
-              <input
+              <TextField
                 autoFocus
                 id="automate-filter"
                 value={search}
                 onChange={e => setSearch(e.target.value)}
                 placeholder="Filter..."
-                style={{
-                  width: 180, padding: `${space.xs}px ${space.lg}px`, borderRadius: radius.sm,
-                  background: colors.surface, border: `1px solid ${colors.border}`,
-                  color: colors.text, fontSize: textSize.caption, fontFamily: font.mono, outline: 'none',
-                }}
+                style={{ width: 180, fontFamily: font.mono }}
                 onKeyDown={e => { if (e.key === 'Escape') { setSearch(''); setShowSearch(false); } }}
               />
             )}
             {/* Disclosure, not action: its whole job is to show/hide the filter
-                box beside it, so it keeps the element (and the aria-expanded /
-                aria-controls pairing that describes it) and takes only the
-                shared `.pa-btn` interaction rules. */}
-            <button
+                box beside it, so it keeps the aria-expanded / aria-controls
+                pairing that describes it. A glyph button — its click returns
+                nothing, so no pending/success phase ever shows. R3: the
+                header is one size, medium (24) — the filter field it opens
+                is 24; this and Create were large (28). */}
+            <IconButton
+              colors={colors}
+              size="regular"
               type="button"
-              className="pa-btn"
+              label={`Filter ${AUTOMATION.many}`}
               aria-expanded={showSearch}
               aria-controls="automate-filter"
-              aria-label={`Filter ${AUTOMATION.many}`}
               onClick={() => setShowSearch(!showSearch)}
-              style={{
-                '--pa-btn-fg': colors.textMuted,
-                '--pa-btn-fg-hover': colors.text,
-                '--pa-btn-bg-hover': colors.border,
-                '--pa-btn-pad': '4px',
-                '--pa-btn-radius': `${radius.xs}px`,
-              } as CSSProperties}
             >
-              <FiSearch size={16} />
-            </button>
-            <Button
+              <FiSearch size={ICON_BUTTON.regular.glyph} />
+            </IconButton>
+            <Button size="regular"
               colors={colors}
               variant="primary"
-              onClick={() => setShowModal(true)}
+              onClick={() => setEditor({})}
               style={{
-                '--pa-btn-pad': '6px 14px',
                 '--pa-btn-radius': `${radius.md}px`,
                 fontFamily: font.body,
                 fontSize: textSize.caption,
@@ -709,10 +964,46 @@ export function AutomateView() {
           </>}
         />
 
-        <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: `${space.xxxl}px 32px 40px` }}>
+        <div ref={scrollRootRef} style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: `0 ${pageInset.x}px 40px` }}>
 
-        {/* Live run roster — everything at work right now, at a glance */}
-        <RunRoster />
+        {/* The top inset is a spacer, not container padding: with padding the
+            sticky jump bar stuck 32px below the header and rows scrolled
+            visibly through that strip above it (Q21, still reproducible). */}
+        <div aria-hidden style={{ height: space.xxxl }} />
+
+        {/* A5: sticky jump bar — the page is one long scroll, and Learned was
+            reachable only by scrolling past everything above it. */}
+        <nav aria-label="Automate views" style={{ display: 'flex', flexWrap: 'wrap', gap: space.md, marginBottom: space.xxl }}>
+          {(['automations', 'activity', 'skills'] as const).map(value => (
+            <Button key={value} colors={colors} variant={area === value ? 'ghostOn' : 'ghost'} size="regular"
+              aria-pressed={area === value} aria-controls={`automate-view-${value}`}
+              onClick={() => { setArea(value); if (scrollRootRef.current) scrollRootRef.current.scrollTop = 0; }}>
+              {{ automations: 'Automations', activity: 'Activity', skills: 'Skills' }[value]}
+            </Button>
+          ))}
+        </nav>
+
+        {/* A6: one line up top — "everything is running", or which jobs need
+            attention (failing / missed / never run / wedged / undelivered).
+            `null` while the first fetch is in flight (R2 loading state is the
+            strip's own absence, not a spinner). */}
+        <JobHealthStrip
+          summary={healthSummary}
+          deadEntries={health?.dead_letters?.entries}
+          onRetryNote={retryNote}
+          retryBusy={retryNoteBusy}
+          retryMessage={retryNoteMessage}
+          onClear={clearStaleFailures}
+          clearBusy={clearFailuresBusy}
+          clearError={clearFailuresError}
+          onOpen={id => { const job = jobs.find(j => j.id === id); if (job) setDetail({ kind: 'recipe', job }); }}
+          canOpen={id => jobIds.has(id)}
+        />
+
+        {/* Live run roster — everything at work right now, at a glance.
+            R7: this is now the ONLY place a running schedule's card lives —
+            a row opens the same detail panel "Running Now" used to. */}
+        <RunRoster activeOnly schedules={jobs} onOpenSchedule={id => { const job = jobs.find(j => j.id === id); if (job) setDetail({ kind: 'recipe', job }); }} />
 
         {/* Run completion banner — the no-scroll path to the produced result:
             "Review result" opens the run detail (findings / report) directly. */}
@@ -729,31 +1020,22 @@ export function AutomateView() {
               colors={colors}
               variant="primary"
               onClick={() => reviewCompleted(completionToast.jobId, completionToast.name)}
+              size="regular"
               style={{
                 '--pa-btn-bg': colors.success,
                 '--pa-btn-bg-hover': colors.success,
                 '--pa-btn-bg-active': colors.success,
-                '--pa-btn-pad': '5px 12px',
-                '--pa-btn-radius': `${radius.md}px`,
                 fontFamily: font.body,
-                fontSize: textSize.caption,
                 flexShrink: 0,
               } as CSSProperties}
             >Review result</Button>
-            <Button
+            <IconButton
               colors={colors}
-              variant="bare"
+              size="large"
               onClick={() => setCompletionToast(null)}
-              aria-label="Dismiss this notice"
-              style={{
-                '--pa-btn-fg': colors.textDim,
-                '--pa-btn-fg-hover': colors.text,
-                '--pa-btn-bg-hover': 'transparent',
-                '--pa-btn-pad': '0',
-                fontSize: textSize.heading,
-                lineHeight: 1.5,
-              } as CSSProperties}
-            >&times;</Button>
+              label="Dismiss this notice"
+              style={{ fontSize: textSize.heading, lineHeight: 1 }}
+            >&times;</IconButton>
           </div>
         )}
 
@@ -765,26 +1047,19 @@ export function AutomateView() {
             display: 'flex', alignItems: 'center', justifyContent: 'space-between',
           }}>
             <span style={{ fontSize: textSize.small, color: colors.danger }}>{runError}</span>
-            <Button
+            <IconButton
               colors={colors}
-              variant="bare"
+              size="large"
               onClick={() => setRunError(null)}
-              aria-label="Dismiss this error"
-              style={{
-                '--pa-btn-fg': colors.textDim,
-                '--pa-btn-fg-hover': colors.text,
-                '--pa-btn-bg-hover': 'transparent',
-                '--pa-btn-pad': '0',
-                fontSize: textSize.heading,
-                lineHeight: 1.5,
-              } as CSSProperties}
-            >&times;</Button>
+              label="Dismiss this error"
+              style={{ fontSize: textSize.heading, lineHeight: 1 }}
+            >&times;</IconButton>
           </div>
         )}
 
         {/* Truly-empty invitation */}
-        {trulyEmpty && jobs.length === 0 && (
-          <div style={{
+        {area === 'automations' && trulyEmpty && jobs.length === 0 && (
+          <div {...slabAttrs} style={{
             padding: '32px 28px', borderRadius: radius.lg, marginBottom: space.huge,
             background: colors.surface, border: `1px solid ${colors.border}`, textAlign: 'center',
           }}>
@@ -799,19 +1074,15 @@ export function AutomateView() {
               <Button
                 colors={colors}
                 variant="primary"
-                onClick={() => setShowModal(true)}
-                style={{
-                  '--pa-btn-pad': '8px 20px',
-                  '--pa-btn-radius': `${radius.md}px`,
-                  fontFamily: font.body,
-                  fontSize: textSize.small,
-                } as CSSProperties}
+                onClick={() => setEditor({})}
+                size="large"
+                style={{ fontFamily: font.body }}
               >Schedule a task</Button>
             </div>
-            <Button
+            <Button size="legacy"
               colors={colors}
               variant="bare"
-              onClick={() => toggleInstalledExpanded(true)}
+              onClick={() => { setArea('skills'); toggleInstalledExpanded(true); }}
               style={{
                 '--pa-btn-fg': colors.textDim,
                 '--pa-btn-fg-hover': colors.text,
@@ -825,28 +1096,15 @@ export function AutomateView() {
           </div>
         )}
 
-        {/* ── RUNNING NOW ── (only when something is executing) */}
-        {runningJobs.length > 0 && (
-          <Section title="Running Now" count={runningJobs.length} accentColor={colors.success}>
-            {runningJobs.map(job => (
-              <RecipeCard key={job.id} job={job} onRunNow={handleRunNow} onPause={handlePause}
-                onUnpause={handleUnpause} onDelete={handleDelete} onKill={handleKill}
-                onResetToDefault={handleResetToDefault} actionStates={actionStates} onActionDone={handleActionDone}
-                onSelect={() => setDetail({ kind: 'recipe', job })}
-                selected={detail?.kind === 'recipe' && detail.job.id === job.id} />
-            ))}
-          </Section>
-        )}
-
         {/* ── RECENT ACTIVITY ── (above Recipes: a finished run's produced
             result is the thing most likely to need a click — confirm/reject —
             so it must be reachable without scrolling.) */}
-        {jobs.length > 0 && (
-          <Section title="Recent Activity" count={allRuns.length}>
+        <div id="automate-view-activity" hidden={area !== 'activity'}>
+          <Section id="recent-activity" title="Recent Activity" count={allRuns.length}>
             {runsLoading && allRuns.length === 0 ? (
-              <SectionState kind="loading" message="Loading run history…" />
+              <StateBlock tone="loading" title="Loading run history…" compact />
             ) : runsError && allRuns.length === 0 ? (
-              <SectionState kind="error" message={runsError} onRetry={() => { setRunsLoading(true); fetchAllSessions(); }} />
+              <StateBlock tone="error" title={runsError!} onRetry={() => { setRunsLoading(true); fetchAllSessions(); }} compact />
             ) : allRuns.length === 0 ? (
               <div style={{ fontSize: textSize.caption, color: colors.textDim, padding: '8px 0' }}>
                 No runs yet. History appears here once an {AUTOMATION.one} runs — use "Run Now" on one to try it.
@@ -854,7 +1112,7 @@ export function AutomateView() {
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: space.xxs }}>
                 {allRuns.map(run => {
-                  const displayName = jobNameMap.get(run.jobId) || run.jobId;
+                  const displayName = jobNameMap.get(run.jobId) || humanizeId(run.jobId);
                   return (
                     /* Keeps the element, takes the rules: this row IS the button
                        and its four pieces are flex children OF it (a `flex: 1`
@@ -867,12 +1125,15 @@ export function AutomateView() {
                     <button
                       key={run.id}
                       type="button"
-                      className="pa-btn pa-btn--composite"
+                      className="pa-btn pa-btn--composite pa-btn--row"
                       onClick={() => setDetail({ kind: 'run', run, displayName })}
                       style={{
                         '--pa-btn-fg': colors.text,
                         '--pa-btn-bg-hover': colors.border,
-                        '--pa-btn-pad': '8px 12px',
+                        // The large control box (C2 mapping for an 8px pad),
+                        // with the row corner it had — a full-width row, not
+                        // a capsule (R2-L).
+                        ...sizeVars('large'),
                         '--pa-btn-radius': `${radius.sm}px`,
                         fontFamily: font.body,
                         gap: space.lg,
@@ -882,28 +1143,44 @@ export function AutomateView() {
                       } as CSSProperties}
                     >
                       <span style={{ fontSize: textSize.micro, color: colors.success }}>&#10003;</span>
-                      <span style={{ fontSize: textSize.caption, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{displayName}</span>
-                      <span style={{ fontSize: 10, color: colors.textDim, fontFamily: font.mono, flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}>{run.messageCount} msgs</span>
-                      <span style={{ fontSize: 10, color: colors.textDim, flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}>{timeAgo(run.createdAt)}</span>
+                      <Tooltip content={run.jobId} disabled={displayName === run.jobId}>
+                        <span style={{ fontSize: textSize.caption, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{displayName}</span>
+                      </Tooltip>
+                      <span style={{ fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono, flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}>{run.messageCount} msgs</span>
+                      <span style={{ fontSize: textSize.micro, color: colors.textDim, flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}>{timeAgo(run.createdAt)}</span>
                     </button>
                   );
                 })}
               </div>
             )}
           </Section>
-        )}
+        </div>
 
         {/* ── AUTOMATIONS ── (the word is the tab's own: this header said
             "Recipes" while the button beside it said Create Automation, the
             modal said New Automation and the delete said "Delete automation".
             "Recipe" is the internal type's name — `RecipeCard`, the
             `kind: 'recipe'` detail tag — and it stays there.) */}
+        <div id="automate-view-automations" hidden={area !== 'automations'}>
+        {(draftsToReview.length > 0 || automationDraftsError) && (
+          <Section title="Approved drafts" count={draftsToReview.length} id="automation-drafts">
+            {automationDraftsError && <StateBlock tone="error" title="Couldn't load approved drafts." onRetry={fetchAutomationDrafts} compact />}
+            {draftsToReview.map(draft => (
+              <div key={draft.scheduleId} style={{ padding: space.lg, borderBottom: `1px solid ${colors.border}` }}>
+                <div style={{ fontSize: textSize.small, color: colors.text, marginBottom: space.sm }}>{draft.title}</div>
+                <Button colors={colors} variant="ghost" size="small" onClick={() => setEditor({ draft })}>
+                  Review and schedule
+                </Button>
+              </div>
+            ))}
+          </Section>
+        )}
         {!trulyEmpty && (
-          <Section title={AUTOMATION.title} count={filteredJobs.length}>
+          <Section title={AUTOMATION.title} count={filteredJobs.length} id="automations">
             {jobsLoading && jobs.length === 0 ? (
-              <SectionState kind="loading" message="Loading automations…" />
+              <StateBlock tone="loading" title="Loading automations…" compact />
             ) : jobsError && jobs.length === 0 ? (
-              <SectionState kind="error" message={`Couldn't load automations. ${jobsError}`} onRetry={() => { setJobsLoading(true); fetchJobs(); }} />
+              <StateBlock tone="error" title={`Couldn't load automations. ${jobsError}`} onRetry={() => { setJobsLoading(true); fetchJobs(); }} compact />
             ) : filteredJobs.length === 0 ? (
               <div style={{ fontSize: textSize.caption, color: colors.textDim, padding: '8px 0' }}>
                 {q
@@ -917,6 +1194,7 @@ export function AutomateView() {
                     onUnpause={handleUnpause} onDelete={handleDelete} onKill={handleKill}
                     onResetToDefault={handleResetToDefault} actionStates={actionStates} onActionDone={handleActionDone}
                     onSelect={() => setDetail({ kind: 'recipe', job })}
+                    onOpenLastRun={openLastRun}
                     selected={detail?.kind === 'recipe' && detail.job.id === job.id} />
                 ))}
               </div>
@@ -924,14 +1202,19 @@ export function AutomateView() {
           </Section>
         )}
 
+        </div>
+        <div id="automate-view-skills" hidden={area !== 'skills'}>
         {/* ── LEARNED ── */}
-        <Section title="Learned" count={filteredSkills.length + filteredProposals.length}>
-          {skillsLoading ? (
+        <Section id="learned" title="Learned" count={filteredSkills.length + filteredProposals.length}>
+          {skillsLoading && filteredSkills.length === 0 && filteredProposals.length === 0 ? (
+            // Only the FIRST load shows a placeholder: a revisit keeps the
+            // skills already in the store on screen while it refreshes (QA
+            // 2026-10-07 Q23: "Loading…" forever on the second visit).
             <div style={{ fontSize: textSize.caption, color: colors.textDim }}>Loading...</div>
           ) : filteredSkills.length === 0 && filteredProposals.length === 0 ? (
-            <div style={{
+            <div {...slabAttrs} style={{
               padding: `${space.xxxl}px ${space.huge}px`, borderRadius: radius.lg,
-              background: withAlpha(colors.purple, 0.04), border: `1px solid ${withAlpha(colors.purple, 0.12)}`,
+              background: colors.surface, border: `1px solid ${colors.border}`,
             }}>
               <div style={{ fontSize: textSize.small, color: colors.textMuted, lineHeight: 1.6 }}>
                 When you repeat tasks, {agentName} notices patterns and offers to save them.
@@ -943,114 +1226,32 @@ export function AutomateView() {
               </div>
             </div>
           ) : (
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: space.xl }}>
-              {/* Proposal cards first (amber) */}
-              {filteredProposals.map(proposal => (
-                <div key={proposal.argument_shape_hash} style={{
-                  padding: `${space.xxl}px ${space.xxxl}px`, borderRadius: radius.lg,
-                  background: withAlpha(colors.warning, 0.04), border: `1px solid ${withAlpha(colors.warning, 0.2)}`,
-                }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: space.lg, marginBottom: space.sm }}>
-                    <div style={{ width: 8, height: 8, borderRadius: '50%', background: colors.warning }} />
-                    <div style={{ fontSize: textSize.body, fontWeight: 600, fontFamily: font.display, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{proposal.description}</div>
-                    <span style={{ fontSize: 10, fontFamily: font.mono, padding: `${space.xxs}px ${space.sm}px`, borderRadius: radius.sm, background: withAlpha(colors.warning, 0.15), color: colors.warning }}>PROPOSED</span>
-                  </div>
-                  <div style={{ fontSize: textSize.caption, color: colors.textMuted, lineHeight: 1.5, marginBottom: space.md }}>
-                    Seen {proposal.occurrence_count} time{proposal.occurrence_count !== 1 ? 's' : ''} using {proposal.tool_used}
-                  </div>
-                  <div style={{ display: 'flex', gap: space.sm, alignItems: 'center' }}>
-                    {/* `saveProposal` now resolves `false` on failure, so the
-                        tick is honest: it appears only for a skill the daemon
-                        actually created, and a rejected save says so below
-                        instead of leaving the card sitting there unexplained. */}
-                    <Button
-                      colors={colors}
-                      variant="primary"
-                      onClick={async () => {
-                        setProposalError(null);
-                        const ok = await saveProposal(proposal);
-                        if (!ok) setProposalError(proposal.argument_shape_hash);
-                        return ok;
-                      }}
-                      style={PRIMARY_ACTION_VARS}
-                    >Save</Button>
-                    <Button
-                      colors={colors}
-                      onClick={() => dismissProposal(proposal.argument_shape_hash)}
-                      style={actionVars(colors)}
-                    >Dismiss</Button>
-                    {proposalError === proposal.argument_shape_hash && (
-                      <span style={{ fontSize: textSize.micro, color: colors.danger }}>
-                        Couldn't save this skill. The daemon may be down.
-                      </span>
-                    )}
-                  </div>
-                </div>
-              ))}
-              {/* Saved skills sorted by graduation tier: MASTERED > TRUSTED > LEARNED */}
-              {[...filteredSkills]
-                .sort((a, b) => {
-                  const tierOf = (s: typeof a) => {
-                    const u = s.usageCount || 0;
-                    if (u >= 10) return 0; // MASTERED
-                    if (u >= 3) return 1;  // TRUSTED
-                    return 2;              // LEARNED
-                  };
-                  return tierOf(a) - tierOf(b);
-                })
-                .map(skill => {
-                  const uses = skill.usageCount || 0;
-                  const tier = uses >= 10 ? 'MASTERED' : uses >= 3 ? 'TRUSTED' : 'LEARNED';
-                  const tierBg = tier === 'MASTERED' ? withAlpha(colors.warning, 0.15) : tier === 'TRUSTED' ? withAlpha(colors.success, 0.12) : colors.purpleSoft;
-                  const tierFg = tier === 'MASTERED' ? colors.warning : tier === 'TRUSTED' ? colors.success : colors.purpleBright;
-                  const dotColor = tier === 'MASTERED' ? colors.warning : tier === 'TRUSTED' ? colors.success : (skill.status === 'active' ? colors.purpleBright : colors.textDim);
-                  return (
-                    <div
-                      key={skill.id}
-                      onClick={() => openSkill(skill.id)}
-                      role="button"
-                      tabIndex={0}
-                      aria-label={`Open ${skill.name} in the skills library`}
-                      onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openSkill(skill.id); } }}
-                      // D10: a Mac pointer target needs a hover fill AND a
-                      // press fill, not a border tint alone — `fillHover` /
-                      // `fillActive` are the theme-safe ladder for exactly
-                      // this (tokens.ts), visible on every theme unlike the
-                      // old white-alpha idiom.
-                      onMouseEnter={e => { e.currentTarget.style.borderColor = colors.borderHi; e.currentTarget.style.background = colors.fillHover; }}
-                      onMouseLeave={e => { e.currentTarget.style.borderColor = colors.border; e.currentTarget.style.background = colors.surface; }}
-                      onMouseDown={e => { e.currentTarget.style.background = colors.fillActive; }}
-                      onMouseUp={e => { e.currentTarget.style.background = colors.fillHover; }}
-                      onFocus={e => { e.currentTarget.style.borderColor = colors.borderHi; e.currentTarget.style.boxShadow = `0 0 0 2px ${colors.cyanGlow}`; }}
-                      onBlur={e => { e.currentTarget.style.borderColor = colors.border; e.currentTarget.style.boxShadow = 'none'; }}
-                      style={{
-                        padding: `${space.xxl}px ${space.xxxl}px`, borderRadius: radius.lg, cursor: 'pointer', outline: 'none',
-                        background: colors.surface, border: `1px solid ${colors.border}`,
-                        transition: springTransition('border-color', 'background', 'box-shadow'),
-                      }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: space.lg, marginBottom: space.sm }}>
-                        <div style={{ width: 8, height: 8, borderRadius: '50%', background: dotColor }} />
-                        <div style={{ fontSize: textSize.body, fontWeight: 600, fontFamily: font.display, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{skill.name}</div>
-                        <span style={{ fontSize: 10, fontFamily: font.mono, padding: `${space.xxs}px ${space.sm}px`, borderRadius: radius.sm, background: tierBg, color: tierFg }}>{tier}</span>
-                      </div>
-                      {skill.description && <div style={{ fontSize: textSize.caption, color: colors.textMuted, lineHeight: 1.5, marginBottom: space.md }}>{skill.description}</div>}
-                      <div style={{ fontSize: 10, color: colors.textDim, fontFamily: font.mono }}>
-                        Used {uses} time{uses !== 1 ? 's' : ''} &middot; {skill.status}
-                      </div>
-                    </div>
-                  );
-                })}
-            </div>
+            <LearnedList
+              skills={filteredSkills}
+              proposals={filteredProposals}
+              onOpenSkill={openSkill}
+              onSaveProposal={async proposal => {
+                // `saveProposal` resolves `false` on failure, so the tick is
+                // honest and a rejected save says so on its card.
+                setProposalError(null);
+                const ok = await saveProposal(proposal);
+                if (!ok) setProposalError(proposal.argument_shape_hash);
+                return ok;
+              }}
+              onDismissProposal={dismissProposal}
+              proposalError={proposalError}
+            />
           )}
         </Section>
 
         {/* ── INSTALLED ── */}
-        <Section title="Installed" count={filteredExtensions.length} collapsed>
+        <Section id="installed" title="Installed" count={filteredExtensions.length} collapsed>
           {extensionsError ? (
-            <SectionState
-              kind="error"
-              message={`Couldn't read what ${agentName} can do. ${extensionsError}`}
+            <StateBlock
+              tone="error"
+              title={`Couldn't read what ${agentName} can do. ${extensionsError}`}
               onRetry={fetchExtensions}
+              compact
             />
           ) : !showInstalledExpanded ? (
             /* Disclosure pair (this and "Hide ↑" below): both do nothing but
@@ -1072,7 +1273,7 @@ export function AutomateView() {
                 textAlign: 'left',
               } as CSSProperties}
             >
-              {agentName} has {extensions.length} capabilities &middot; <span style={{ color: colors.cyan }}>Show what your agent can do &rarr;</span>
+              {agentName} has {extensions.length} capabilities &middot; <span style={{ color: colors.accentText }}>Show what your agent can do &rarr;</span>
             </button>
           ) : (
             <>
@@ -1096,7 +1297,7 @@ export function AutomateView() {
                 {filteredExtensions.map(ext => {
                   const isSelected = detail?.kind === 'extension' && detail.ext.name === ext.name;
                   return (
-                    <Button
+                    <Button size="legacy"
                       key={ext.name}
                       colors={colors}
                       variant={isSelected ? 'ghostOn' : 'ghost'}
@@ -1121,7 +1322,7 @@ export function AutomateView() {
                       } as CSSProperties}
                     >
                       <div style={{ fontWeight: 600, marginBottom: space.xxs }}>{ext.display_name}</div>
-                      <div style={{ fontSize: 10, color: colors.textDim, maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{ext.description}</div>
+                      <div style={{ fontSize: textSize.micro, color: colors.textDim, maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{ext.description}</div>
                     </Button>
                   );
                 })}
@@ -1129,20 +1330,33 @@ export function AutomateView() {
             </>
           )}
         </Section>
+        </div>
 
         </div>
       </div>
 
       {/* ── Detail panel (slides in from right) ── */}
       {currentDetail && (
-        <DetailPanel detail={currentDetail} onClose={() => setDetail(null)}
+        <DetailPanel detail={currentDetail}
+          lastStatus={currentDetail.kind === 'run' && sessions.get(currentDetail.run.jobId)?.[0]?.id === currentDetail.run.id
+            ? jobs.find(job => job.id === currentDetail.run.jobId)?.last_status : undefined}
+          starterId={currentDetail.kind === 'run' ? jobs.find(job => job.id === currentDetail.run.jobId)?.starter_id : undefined}
+          onClose={() => setDetail(null)}
           onRunNow={handleRunNow} onPause={handlePause} onUnpause={handleUnpause}
           onDelete={handleDelete} onKill={handleKill} onResetToDefault={handleResetToDefault}
+          onOpenLastRun={openLastRun}
           actionStates={actionStates} onActionDone={handleActionDone} />
       )}
 
-      {showModal && <NewAutomationModal onClose={() => setShowModal(false)} onCreated={() => { setShowModal(false); fetchJobs(); }} />}
-    </div>
+      {editor && <NewAutomationModal draft={editor.draft} onClose={() => setEditor(null)} onCreated={() => {
+        if (editor.draft) {
+          setAutomationDrafts(drafts => drafts.filter(draft => draft.scheduleId !== editor.draft?.scheduleId));
+          fetchAutomationDrafts();
+        }
+        setEditor(null);
+        fetchJobs();
+      }} />}
+    </GlassView>
   );
 }
 
@@ -1150,70 +1364,27 @@ export function AutomateView() {
 // Section header
 // ═══════════════════════════════════════════════════════════════════════
 
-function Section({ title, count, accentColor, collapsed, children }: {
+function Section({ id, title, count, accentColor, collapsed, children }: {
+  /** A5: matched by SectionNav's jump targets — see `data-section` below. */
+  id?: string;
   title: string; count: number; accentColor?: string; collapsed?: boolean;
   children: React.ReactNode;
 }) {
   const { colors } = useTheme();
   return (
-    <div style={{ marginBottom: 28 }}>
+    <div
+      data-section={id}
+      style={{ marginBottom: 28, scrollMarginTop: id ? SECTION_NAV_OFFSET : undefined }}
+    >
       <div style={{ display: 'flex', alignItems: 'center', gap: space.md, marginBottom: space.xl }}>
-        <div style={{ fontSize: 10, fontWeight: 700, fontFamily: font.mono, letterSpacing: '0.08em', textTransform: 'uppercase', color: accentColor || colors.textDim }}>
+        <div style={{ fontSize: textSize.micro, fontWeight: 700, fontFamily: font.mono, color: accentColor || colors.textDim }}>
           {title}
         </div>
-        {!collapsed && count > 0 && (
-          <span style={{ fontSize: 10, fontFamily: font.mono, color: colors.textDim, padding: `${space.xxs}px ${space.sm}px`, borderRadius: radius.sm, background: colors.border }}>
-            {count}
-          </span>
-        )}
+        {/* R6: the one count-chip style, via the shared primitive. */}
+        {!collapsed && count > 0 && <Chip kind="count">{count}</Chip>}
         <div style={{ flex: 1, height: 1, background: colors.border }} />
       </div>
       {children}
-    </div>
-  );
-}
-
-// ═══════════════════════════════════════════════════════════════════════
-// Per-section loading / error state (distinct from empty, which each section
-// renders inline). Error offers a retry so a failed fetch is never a dead end.
-// ═══════════════════════════════════════════════════════════════════════
-
-function SectionState({ kind, message, onRetry }: {
-  // `unknown`, not `void`: a retry that returns a promise gets the button
-  // primitive's pending spinner + success tick for the round trip.
-  kind: 'loading' | 'error'; message: string; onRetry?: () => unknown;
-}) {
-  const { colors } = useTheme();
-  if (kind === 'loading') {
-    return (
-      <div style={{ fontSize: textSize.caption, color: colors.textDim, padding: '8px 0' }}>{message}</div>
-    );
-  }
-  return (
-    <div style={{
-      display: 'flex', alignItems: 'center', gap: space.xl, flexWrap: 'wrap',
-      padding: `${space.xl}px ${space.xxl}px`, borderRadius: radius.md,
-      background: withAlpha(colors.danger, 0.08), border: `1px solid ${withAlpha(colors.danger, 0.2)}`,
-    }}>
-      <span style={{ fontSize: textSize.caption, color: colors.danger, flex: 1, minWidth: 0 }}>{message}</span>
-      {onRetry && (
-        <Button
-          colors={colors}
-          onClick={onRetry}
-          style={{
-            '--pa-btn-bg': withAlpha(colors.danger, 0.12),
-            '--pa-btn-fg': colors.danger,
-            '--pa-btn-border': withAlpha(colors.danger, 0.25),
-            '--pa-btn-bg-hover': withAlpha(colors.danger, 0.22),
-            '--pa-btn-border-hover': withAlpha(colors.danger, 0.45),
-            '--pa-btn-pad': '4px 12px',
-            '--pa-btn-radius': `${radius.sm}px`,
-            '--pa-btn-weight': 600,
-            fontFamily: font.body,
-            flexShrink: 0,
-          } as CSSProperties}
-        >Retry</Button>
-      )}
     </div>
   );
 }
@@ -1223,7 +1394,7 @@ function SectionState({ kind, message, onRetry }: {
 // ═══════════════════════════════════════════════════════════════════════
 
 function RecipeCard({
-job, onRunNow, onPause, onUnpause, onDelete, onKill, onResetToDefault, actionStates, onActionDone, onSelect, selected }: {
+job, onRunNow, onPause, onUnpause, onDelete, onKill, onResetToDefault, actionStates, onActionDone, onSelect, onOpenLastRun, selected }: {
   // Every one of these is an async handler that REJECTS on failure (see
   // `failAction`), and the button primitive reads that rejection: it is what
   // holds the spinner for the round trip and withholds the success tick when
@@ -1238,85 +1409,150 @@ job, onRunNow, onPause, onUnpause, onDelete, onKill, onResetToDefault, actionSta
   actionStates: Record<string, 'loading' | 'success'>;
   onActionDone: (key: string, afterRefresh?: () => void) => void;
   onSelect: () => void;
+  /** Opens the job's most recent run (its output) — see UX_BENCHMARK_RESEARCH
+   *  §4: an unfixed failure is one click from its run, not from the schedule. */
+  onOpenLastRun: (jobId: string) => void;
   selected: boolean;
 }) {
   const { colors } = useTheme();
-  const name = job.display_name || job.id;
+  const name = job.display_name || humanizeId(job.id);
   const desc = job.description || '';
+  const approvalPending = job.paused && job.requires_approval === true;
   const schedule = scheduleSummary(job);
+  const cronHint = rawCronTooltip(job);
   const statusColor = job.currently_running ? colors.success : job.paused ? colors.textDim : colors.cyan;
   const hasUpdate = job.starter_id && job.user_customized && job.embedded_version && job.version !== job.embedded_version;
-  const runStatus = statusInfo(job.last_status);
+  const runStatus = runChip(job);
+  const failure = lastFailure(job);
+  const nextRun = failure.kind !== 'historical' ? nextRunLabel(job.next_run) : null;
+  // A failing run that nobody has looked at yet is a standing alert, not a
+  // dot that clears itself on refresh — it stays flagged, across reloads,
+  // until it's actually opened (see scheduleHealth's ack helpers).
+  const [ackTick, setAckTick] = useState(0);
+  // `ackTick` forces this to re-read localStorage right after `activate()`
+  // acknowledges the failure, so the same click that opens the run also
+  // drops the card out of its "needs attention" state.
+  const unacknowledged = ackTick >= 0 && failure.kind === 'current' && !isFailureAcknowledged(job.id, failure);
+  // While the failure sits unacknowledged, the card's own click/Enter opens
+  // the failing run (and acknowledges it) instead of the schedule detail —
+  // "one click to the run that needs attention", same shape as a Recent
+  // Activity row. Acknowledging flips it back to the ordinary card the next
+  // render, so a second click opens the detail like any other row.
+  const activate = () => {
+    if (unacknowledged) {
+      acknowledgeFailure(job.id, failure);
+      setAckTick(t => t + 1);
+      onOpenLastRun(job.id);
+    } else {
+      onSelect();
+    }
+  };
 
   return (
     <div
-      onClick={onSelect}
+      onClick={activate}
       role="button"
       tabIndex={0}
       aria-pressed={selected}
-      aria-label={`Open details for ${name}`}
-      onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect(); } }}
-      // D10: hover/press get a real fill, not just the border tint the card
-      // already had — `selected`'s own cyan tint takes priority and is never
-      // overwritten by the pointer state.
-      onMouseEnter={e => { if (!selected) { e.currentTarget.style.borderColor = colors.borderHi; e.currentTarget.style.background = colors.fillHover; } }}
-      onMouseLeave={e => { if (!selected) { e.currentTarget.style.borderColor = colors.border; e.currentTarget.style.background = colors.surface; } }}
-      onMouseDown={e => { if (!selected) e.currentTarget.style.background = colors.fillActive; }}
-      onMouseUp={e => { if (!selected) e.currentTarget.style.background = colors.fillHover; }}
-      onFocus={e => { if (!selected) e.currentTarget.style.borderColor = colors.borderHi; e.currentTarget.style.boxShadow = `0 0 0 2px ${colors.cyanGlow}`; }}
-      onBlur={e => { if (!selected) e.currentTarget.style.borderColor = colors.border; e.currentTarget.style.boxShadow = 'none'; }}
+      aria-label={unacknowledged ? `${name} failed — open the failing run` : `Open details for ${name}`}
+      // R2-H1: only keys aimed at the card itself — Enter/Space on a nested
+      // Stop / Run Now / Pause (or a chip) bubbled here, was swallowed by the
+      // preventDefault and opened the card instead of pressing the button.
+      onKeyDown={e => { if (e.target !== e.currentTarget) return; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); activate(); } }}
+      // D10: hover/press get a real fill — `selected`'s own cyan tint takes
+      // priority and is never overwritten by the pointer state. C6: those
+      // states are the row recipe's (.pa-row, index.css) instead of six JS
+      // handlers writing the element's style: instant fills layered over the
+      // card's own fill, no press scale, and the global focus ring drawn
+      // inside the card in place of the 2px cyanGlow halo that stood in for
+      // it (the ring was suppressed inline).
+      className="pa-row"
+      {...cardAttrs}
+      data-interactive="true"
       style={{
-      padding: `${space.xxl}px ${space.xxxl}px`, borderRadius: radius.lg, cursor: 'pointer', outline: 'none',
-      background: selected ? withAlpha(colors.cyan, 0.04) : colors.surface,
+      padding: `${space.xxl}px ${space.xxxl}px`, borderRadius: radius.lg, cursor: 'pointer',
+      '--pa-row-bg': selected ? withAlpha(colors.cyan, 0.04) : colors.surface,
+      '--pa-row-hover': selected ? 'transparent' : colors.fillHover,
+      '--pa-row-active': selected ? 'transparent' : colors.fillActive,
       border: `1px solid ${selected ? colors.borderHi : colors.border}`,
-      transition: springTransition('border-color', 'background', 'box-shadow'),
-    }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: space.lg, marginBottom: space.sm }}>
+    } as CSSProperties}>
+      {/* A1: the title owns its row. It shared one line with three chips and
+          lost — "Nightly …", "Moni…" at 1456px. It now wraps to two lines and
+          the chips sit on a meta row beneath it. */}
+      <div style={{ display: 'flex', alignItems: 'flex-start', gap: space.lg, marginBottom: space.sm }}>
+        {/* No glow (A7/D13): the RUNNING chip beside the title pulses. */}
         <div style={{
-          width: 8, height: 8, borderRadius: '50%', background: statusColor, flexShrink: 0,
-          boxShadow: job.currently_running ? `0 0 8px ${statusColor}` : 'none',
+          width: 8, height: 8, borderRadius: '50%', background: statusColor, flexShrink: 0, marginTop: space.sm,
         }} />
-        <div style={{ fontSize: textSize.body, fontWeight: 600, fontFamily: font.display, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{name}</div>
-        {job.version && (
-          <span style={{ fontSize: 10, fontFamily: font.mono, padding: `${space.xxs}px ${space.sm}px`, borderRadius: radius.sm, background: colors.border, color: colors.textDim }}>
-            v{job.version}
-          </span>
-        )}
+        <div
+          data-testid="automation-title"
+          style={{ fontSize: textSize.body, fontWeight: 600, fontFamily: font.display, flex: 1, minWidth: 0, lineHeight: 1.35, overflow: 'hidden', overflowWrap: 'anywhere', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical' } as CSSProperties}
+        >{name}</div>
+      </div>
+      {/* R6: one chip primitive for state/status/version, via the shared
+          `Chip` — this used to be three hand-rolled `<span>`s with their own
+          colour math and no hover/focus affordance on the ones that had a
+          reason ("why did it fail?") to explain. */}
+      <div data-testid="automation-chips" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: space.sm, marginBottom: space.md }}>
+        <Chip kind="state" tone={approvalPending ? 'warning' : 'accent'} pulse={job.currently_running} data-testid="automation-state-chip">
+          {job.currently_running ? 'Running' : approvalPending ? 'Review Needed' : job.paused ? 'Paused' : 'Scheduled'}
+        </Chip>
         {!job.currently_running && runStatus && (
-          <Tooltip content={job.last_error || undefined}>
-            <span tabIndex={0} style={{ outline: 'none' }}>
-              <span
-                style={{ fontSize: 10, fontFamily: font.mono, padding: `${space.xxs}px ${space.sm}px`, borderRadius: radius.sm, background: withAlpha(colors[runStatus.token], 0.15), color: colors[runStatus.token] }}
-              >
-                {runStatus.label}
-              </span>
-            </span>
-          </Tooltip>
+          <Chip
+            kind="state"
+            tone={runStatus.token === 'textDim' ? 'neutral' : runStatus.token}
+            title={runStatus.hint}
+            data-testid="automation-run-chip"
+          >{runStatus.label}</Chip>
         )}
-        <span style={{ fontSize: 10, fontFamily: font.mono, padding: `${space.xxs}px ${space.sm}px`, borderRadius: radius.sm, background: colors.cyanSoft, color: colors.cyan }}>
-          {job.currently_running ? 'RUNNING' : job.paused ? 'PAUSED' : 'SCHEDULED'}
-        </span>
+        {job.version && (
+          <Chip kind="static" tone="neutral" quiet>v{job.version}</Chip>
+        )}
+        {unacknowledged && (
+          // Persistent, not a dot: stays until the run is actually opened —
+          // clicking anywhere on the card does the same thing (`activate`).
+          <Chip kind="link" tone="danger" onClick={activate} data-testid="automation-needs-attention">
+            Needs attention — view run
+          </Chip>
+        )}
       </div>
       {desc && <div style={{ fontSize: textSize.caption, color: colors.textMuted, lineHeight: 1.5, marginBottom: space.md, overflow: 'hidden', textOverflow: 'ellipsis', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical' } as React.CSSProperties}>{desc}</div>}
-      <div style={{ fontSize: 10, color: colors.textDim, fontFamily: font.mono, marginBottom: space.lg }}>
-        {schedule} &middot; {job.last_run ? `Ran ${timeAgo(job.last_run)}` : 'Never run yet'}
+      {approvalPending && <div data-testid="automation-approval-note" style={{ fontSize: textSize.caption, color: colors.textMuted, lineHeight: 1.5, marginBottom: space.md }}>
+        Paused for your review. It will follow its schedule only after you enable it.
+      </div>}
+      <div style={{ fontSize: textSize.caption1, color: colors.textMuted, fontFamily: font.mono, marginBottom: failure.kind === 'historical' ? space.xs : space.lg }}>
+        {cronHint ? (
+          <Tooltip content={cronHint}><span tabIndex={0}>{schedule}</span></Tooltip>
+        ) : schedule}
+        {' '}&middot; {runStateWords(job)}
         {!!job.run_count && <> &middot; {job.run_count} run{job.run_count === 1 ? '' : 's'}</>}
+        {/* Benchmark research §4: "next run" is a column of its own, not
+            buried in the detail panel — shown here whenever the daemon sends
+            one and the row isn't already covering it in the historical note. */}
+        {nextRun && <> &middot; {nextRun}</>}
         {hasUpdate && <> &middot; <span style={{ color: colors.warning }}>Update available</span></>}
       </div>
+      {failure.kind === 'historical' && (
+        <div data-testid="automation-failure-history" style={{ fontSize: textSize.micro, color: colors.textMuted, fontFamily: font.body, lineHeight: 1.4, marginBottom: space.lg }}>
+          {historicalFailureNote(failure, job, schedule)}
+        </div>
+      )}
       <div style={{ display: 'flex', gap: space.sm, flexWrap: 'wrap' }} onClick={e => e.stopPropagation()}>
         {job.currently_running ? (
           // No tick on Stop: the run leaving "RUNNING" is the confirmation.
-          <Button colors={colors} onClick={() => onKill(job.id)} flashSuccess={false} style={actionVars(colors, 'danger')}>Stop</Button>
+          <Button colors={colors} onClick={() => onKill(job.id)} flashSuccess={false} size="regular" style={actionVars(colors, 'danger')}>Stop</Button>
         ) : (
           <>
-            <Button colors={colors} variant="primary" onClick={() => onRunNow(job.id)} style={PRIMARY_ACTION_VARS}>Run Now</Button>
-            {job.paused
-              ? <Button colors={colors} onClick={() => guardedAction(`${job.id}:unpause`, () => onUnpause(job.id), onActionDone)} style={actionVars(colors)}>Resume</Button>
-              : <Button colors={colors} onClick={() => guardedAction(`${job.id}:pause`, () => onPause(job.id), onActionDone)} style={actionVars(colors)}>Pause</Button>}
+            {approvalPending
+              ? <Button colors={colors} onClick={onSelect} size="regular" style={actionVars(colors)}>Review to enable</Button>
+              : <Button colors={colors} onClick={() => onRunNow(job.id)} size="regular" style={actionVars(colors)}>Run Now</Button>}
+            {approvalPending ? null : job.paused
+              ? <Button colors={colors} onClick={() => guardedAction(`${job.id}:unpause`, () => onUnpause(job.id), onActionDone)} size="regular" style={actionVars(colors)}>Resume</Button>
+              : <Button colors={colors} onClick={() => guardedAction(`${job.id}:pause`, () => onPause(job.id), onActionDone)} size="regular" style={actionVars(colors)}>Pause</Button>}
           </>
         )}
         {((job.user_customized && job.starter_id) || actionStates[`${job.id}:reset`]) && (
-          <Button colors={colors} onClick={() => guardedAction(`${job.id}:reset`, () => onResetToDefault(job.id), onActionDone)} style={actionVars(colors)}>Reset to default</Button>
+          <Button colors={colors} onClick={() => guardedAction(`${job.id}:reset`, () => onResetToDefault(job.id), onActionDone)} size="regular" style={actionVars(colors)}>Reset to default</Button>
         )}
         <DeleteAutomationControl name={name} onDelete={() => onDelete(job.id)} />
       </div>
@@ -1329,8 +1565,11 @@ job, onRunNow, onPause, onUnpause, onDelete, onKill, onResetToDefault, actionSta
 // ═══════════════════════════════════════════════════════════════════════
 
 function DetailPanel({
-detail, onClose, onRunNow, onPause, onUnpause, onDelete, onKill, onResetToDefault, actionStates, onActionDone }: {
+detail, lastStatus, starterId, onClose, onRunNow, onPause, onUnpause, onDelete, onKill, onResetToDefault, onOpenLastRun, actionStates, onActionDone }: {
   detail: DetailTarget;
+  lastStatus?: ScheduleRunStatus | null;
+  /** The run's job's starter (a run carries only its job id). */
+  starterId?: string | null;
   onClose: () => void;
   onRunNow: (id: string) => Promise<void>;
   onPause: (id: string) => Promise<void>;
@@ -1338,6 +1577,7 @@ detail, onClose, onRunNow, onPause, onUnpause, onDelete, onKill, onResetToDefaul
   onDelete: (id: string) => Promise<void>;
   onKill: (id: string) => Promise<void>;
   onResetToDefault: (id: string) => Promise<void>;
+  onOpenLastRun: (jobId: string) => void;
   actionStates: Record<string, 'loading' | 'success'>;
   onActionDone: (key: string, afterRefresh?: () => void) => void;
 }) {
@@ -1371,68 +1611,91 @@ detail, onClose, onRunNow, onPause, onUnpause, onDelete, onKill, onResetToDefaul
     }}>
       <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: space.xl }}>
         <Tooltip content="Close (Esc)">
-          <Button
+          {/* This × is the only thing in its row, so its box height sets the
+              gap above the panel: IconButton large's 28px box is the ~29px the
+              18px glyph at 1.5 leading drew. */}
+          <IconButton
             colors={colors}
-            variant="bare"
+            size="large"
             onClick={onClose}
-            aria-label="Close"
-            style={{
-              '--pa-btn-fg': colors.textDim,
-              '--pa-btn-fg-hover': colors.text,
-              '--pa-btn-bg-hover': 'transparent',
-              '--pa-btn-pad': '0',
-              fontSize: 18,
-              // This × is the only thing in its row, so its box height sets the
-              // gap above the panel. `.pa-btn`'s 14px line-height would close
-              // that gap by half; keep the 1.5 the raw button inherited.
-              lineHeight: 1.5,
-            } as CSSProperties}
-          >&times;</Button>
+            label="Close"
+            style={{ fontSize: 18, lineHeight: 1 }}
+          >&times;</IconButton>
         </Tooltip>
       </div>
 
       {detail.kind === 'recipe' && (
         <RecipeDetail job={detail.job} onRunNow={onRunNow} onPause={onPause}
           onUnpause={onUnpause} onDelete={onDelete} onKill={onKill} onResetToDefault={onResetToDefault}
+          onOpenLastRun={onOpenLastRun}
           actionStates={actionStates} onActionDone={onActionDone} />
       )}
       {detail.kind === 'extension' && <ExtensionDetail ext={detail.ext} />}
-      {detail.kind === 'run' && <RunDetail run={detail.run} displayName={detail.displayName} />}
+      {detail.kind === 'run' && <RunDetail run={detail.run} displayName={detail.displayName} lastStatus={lastStatus} starterId={starterId} />}
     </div>
   );
 }
 
 function RecipeDetail({
-job, onRunNow, onPause, onUnpause, onDelete, onKill, onResetToDefault, actionStates, onActionDone }: {
+job, onRunNow, onPause, onUnpause, onDelete, onKill, onResetToDefault, onOpenLastRun, actionStates, onActionDone }: {
   job: ScheduledJob;
   onRunNow: (id: string) => Promise<void>; onPause: (id: string) => Promise<void>;
   onUnpause: (id: string) => Promise<void>; onDelete: (id: string) => Promise<void>;
   onKill: (id: string) => Promise<void>; onResetToDefault: (id: string) => Promise<void>;
+  onOpenLastRun: (jobId: string) => void;
   actionStates: Record<string, 'loading' | 'success'>;
   onActionDone: (key: string, afterRefresh?: () => void) => void;
 }) {
   const { colors } = useTheme();
-  const name = job.display_name || job.id;
+  const name = job.display_name || humanizeId(job.id);
+  const approvalPending = job.paused && job.requires_approval === true;
   const statusColor = job.currently_running ? colors.success : job.paused ? colors.textDim : colors.cyan;
   const hasUpdate = job.starter_id && job.user_customized && job.embedded_version && job.version !== job.embedded_version;
+  const detailFailure = lastFailure(job);
+  // A7: /schedule/{id}/inspect — the recipe's own extensions and the next few
+  // times it will actually fire, read once per job (best-effort: a failed or
+  // slow fetch just means this block doesn't appear, not an error banner —
+  // everything else on this panel already came from `/schedule/list`).
+  const [inspect, setInspect] = useState<InspectResponse | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    setInspect(null);
+    apiFetch<InspectResponse>(`/schedule/${encodeURIComponent(job.id)}/inspect`)
+      .then(data => { if (!cancelled) setInspect(data); })
+      .catch(() => { /* silent — this panel has plenty to show without it */ });
+    return () => { cancelled = true; };
+  }, [job.id]);
   return (
     <>
       <div style={{ display: 'flex', alignItems: 'center', gap: space.lg, marginBottom: space.xxl }}>
-        <div style={{ width: 10, height: 10, borderRadius: '50%', background: statusColor, boxShadow: job.currently_running ? `0 0 8px ${statusColor}` : 'none' }} />
+        <div style={{ width: 10, height: 10, borderRadius: '50%', background: statusColor }} />
         <div style={{ fontSize: 18, fontWeight: 600, fontFamily: font.display }}>{name}</div>
         {job.version && <span style={{ fontSize: textSize.micro, fontFamily: font.mono, color: colors.textDim }}>v{job.version}</span>}
       </div>
       {job.description && <div style={{ fontSize: textSize.small, color: colors.textMuted, lineHeight: 1.6, marginBottom: space.xxl }}>{job.description}</div>}
+      {approvalPending && <div data-testid="automation-approval-detail" style={{ marginBottom: space.xxl, padding: `${space.lg}px ${space.xxl}px`, borderRadius: radius.md, background: colors.fillSubtle, border: `1px solid ${colors.border}`, fontSize: textSize.caption, color: colors.textMuted, lineHeight: 1.5 }}>
+        Review this automation and its schedule before enabling it. It is paused and will not run until you choose Enable schedule.
+      </div>}
       {hasUpdate && (
         <div style={{ marginBottom: space.xxl, padding: `${space.lg}px ${space.xxl}px`, borderRadius: radius.md, background: withAlpha(colors.warning, 0.08), border: `1px solid ${withAlpha(colors.warning, 0.2)}`, fontSize: textSize.caption, color: colors.warning }}>
           Update available (v{job.embedded_version}). Reset to default to apply.
         </div>
       )}
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px 24px', marginBottom: job.last_status === 'error' && job.last_error ? 12 : 20 }}>
-        <MetaField label="Schedule" value={scheduleSummary(job)} />
-        <MetaField label="Status" value={job.currently_running ? 'Running' : job.paused ? 'Paused' : 'Active'} />
-        <MetaField label="Last Run" value={job.last_run ? timeAgo(job.last_run) : 'Never'} />
-        <MetaField label="Last Result" value={statusInfo(job.last_status)?.label ?? '—'} />
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px 24px', marginBottom: detailFailure.kind !== 'none' ? 12 : 20 }}>
+        <MetaField label="Schedule" value={scheduleSummary(job)} hint={rawCronTooltip(job)} />
+        <MetaField label="Status" value={job.currently_running ? 'Running' : approvalPending ? 'Needs review' : job.paused ? 'Paused' : 'Active'} />
+        <MetaField
+          label={job.currently_running ? 'Started' : 'Last Run'}
+          value={(() => {
+            const state = runState(job);
+            switch (state.kind) {
+              case 'running': return state.sinceIso ? timeAgo(state.sinceIso) : 'just now';
+              case 'ran': return timeAgo(state.sinceIso);
+              case 'never': return 'Never';
+            }
+          })()}
+        />
+        <MetaField label="Last Result" value={detailFailure.kind === 'historical' ? 'Waiting for next run' : runChip(job)?.label ?? '—'} />
         {!!job.run_count && <MetaField label="Runs" value={String(job.run_count)} />}
         {!!job.max_retries && <MetaField label="Max Retries" value={String(job.max_retries)} />}
         {/* A bare UUID under a bare "ID" is chrome: it tells a reader nothing
@@ -1441,24 +1704,78 @@ job, onRunNow, onPause, onUnpause, onDelete, onKill, onResetToDefault, actionSta
             hand. */}
         <ReferenceIdField id={job.id} />
       </div>
-      {job.last_status === 'error' && job.last_error && (
-        <div style={{ marginBottom: space.xxxl, padding: `${space.md}px ${space.xl}px`, borderRadius: radius.sm, background: withAlpha(colors.danger, 0.08), border: `1px solid ${withAlpha(colors.danger, 0.2)}`, fontSize: textSize.micro, color: colors.danger, fontFamily: font.mono, wordBreak: 'break-word' }}>
-          Last error: {job.last_error}
+      {/* A3: a failure the user has resumed past (or fixed the recipe
+          after) is history — say so in neutral colours with the next run,
+          instead of a red "Last error" that reads as still broken. */}
+      {detailFailure.kind === 'current' && (
+        <div data-testid="automation-last-error" style={{ marginBottom: space.xxxl, padding: `${space.md}px ${space.xl}px`, borderRadius: radius.sm, background: withAlpha(colors.danger, 0.08), border: `1px solid ${withAlpha(colors.danger, 0.2)}`, fontSize: textSize.micro, color: colors.danger, fontFamily: font.mono, wordBreak: 'break-word' }}>
+          <div>Last error: {detailFailure.cause}</div>
+          {/* Benchmark research §4: the run that produced this error is one
+              click away, not just its message. Opening it also clears the
+              card's own "needs attention" alert. */}
+          <Button size="legacy"
+            colors={colors}
+            variant="bare"
+            onClick={() => { acknowledgeFailure(job.id, detailFailure); onOpenLastRun(job.id); }}
+            style={{
+              '--pa-btn-fg': colors.danger, '--pa-btn-fg-hover': colors.text, '--pa-btn-bg-hover': 'transparent',
+              '--pa-btn-pad': '0', fontFamily: font.body, fontSize: textSize.micro, marginTop: space.sm,
+            } as CSSProperties}
+          >View this run &rarr;</Button>
+        </div>
+      )}
+      {detailFailure.kind === 'historical' && (
+        <div data-testid="automation-failure-history" style={{ marginBottom: space.xxxl, padding: `${space.md}px ${space.xl}px`, borderRadius: radius.sm, background: colors.fillSubtle, border: `1px solid ${colors.border}`, fontSize: textSize.micro, color: colors.textMuted, fontFamily: font.body, lineHeight: 1.5, wordBreak: 'break-word' }}>
+          <div>{historicalFailureNote(detailFailure, job, scheduleSummary(job))}</div>
+          <div style={{ fontFamily: font.mono, color: colors.textDim, marginTop: space.xs }}>That run's error: {detailFailure.cause}</div>
+          <Button size="legacy"
+            colors={colors}
+            variant="bare"
+            onClick={() => onOpenLastRun(job.id)}
+            style={{
+              '--pa-btn-fg': colors.textMuted, '--pa-btn-fg-hover': colors.text, '--pa-btn-bg-hover': 'transparent',
+              '--pa-btn-pad': '0', fontFamily: font.body, fontSize: textSize.micro, marginTop: space.sm,
+            } as CSSProperties}
+          >View that run &rarr;</Button>
+        </div>
+      )}
+      {/* A7: what /schedule/{id}/inspect adds beyond the list row — the next
+          few real fire times, and what the recipe can actually reach.
+          Absent (not an error state) when the daemon has no answer yet, or
+          for an older daemon / a recipe that failed to parse. */}
+      {!!inspect?.nextRuns?.length && (
+        <div data-testid="automation-next-runs" style={{ marginBottom: space.xl, fontSize: textSize.caption, color: colors.textMuted }}>
+          <span style={{ fontWeight: 600, color: colors.text }}>Next {inspect.nextRuns.length} run{inspect.nextRuns.length === 1 ? '' : 's'}: </span>
+          {inspect.nextRuns.map(iso => weekdayTime(iso)).join(' · ')}
+        </div>
+      )}
+      {inspect?.recipe && (
+        <div data-testid="automation-can-use" style={{ marginBottom: space.xl, fontSize: textSize.caption, color: colors.textMuted }}>
+          <span style={{ fontWeight: 600, color: colors.text }}>Can use: </span>
+          {inspect.recipe.extensions.length > 0 ? inspect.recipe.extensions.join(', ') : inspect.recipe.extensionsInherited === false ? 'None' : "the session's default tools"}
+          {inspect.recipe.modelRoute && <div>
+            <strong>Model </strong>{inspect.recipe.modelRoute.provider} / {inspect.recipe.modelRoute.model}
+            {' · '}{inspect.recipe.modelRoute.inheritsProvider && inspect.recipe.modelRoute.inheritsModel ? 'App defaults'
+              : !inspect.recipe.modelRoute.inheritsProvider && !inspect.recipe.modelRoute.inheritsModel ? 'Recipe settings' : 'Recipe and app settings'}
+          </div>}
+          {inspect.recipe.modelRouteError && <div role="status">Model route unavailable. {inspect.recipe.modelRouteError}</div>}
         </div>
       )}
       <div style={{ display: 'flex', gap: space.md, flexWrap: 'wrap' }}>
         {job.currently_running ? (
-          <Button colors={colors} onClick={() => onKill(job.id)} flashSuccess={false} style={actionVars(colors, 'danger')}>Stop</Button>
+          <Button colors={colors} onClick={() => onKill(job.id)} flashSuccess={false} size="regular" style={actionVars(colors, 'danger')}>Stop</Button>
         ) : (
           <>
-            <Button colors={colors} variant="primary" onClick={() => onRunNow(job.id)} style={PRIMARY_ACTION_VARS}>Run Now</Button>
-            {job.paused
-              ? <Button colors={colors} onClick={() => guardedAction(`${job.id}:unpause`, () => onUnpause(job.id), onActionDone)} style={actionVars(colors)}>Resume</Button>
-              : <Button colors={colors} onClick={() => guardedAction(`${job.id}:pause`, () => onPause(job.id), onActionDone)} style={actionVars(colors)}>Pause</Button>}
+            {approvalPending
+              ? <Button colors={colors} variant="primary" onClick={() => guardedAction(`${job.id}:unpause`, () => onUnpause(job.id), onActionDone)} size="regular" style={PRIMARY_ACTION_VARS}>Enable schedule</Button>
+              : <Button colors={colors} onClick={() => onRunNow(job.id)} size="regular" style={actionVars(colors)}>Run Now</Button>}
+            {approvalPending ? null : job.paused
+              ? <Button colors={colors} onClick={() => guardedAction(`${job.id}:unpause`, () => onUnpause(job.id), onActionDone)} size="regular" style={actionVars(colors)}>Resume</Button>
+              : <Button colors={colors} onClick={() => guardedAction(`${job.id}:pause`, () => onPause(job.id), onActionDone)} size="regular" style={actionVars(colors)}>Pause</Button>}
           </>
         )}
         {((job.user_customized && job.starter_id) || actionStates[`${job.id}:reset`]) && (
-          <Button colors={colors} onClick={() => guardedAction(`${job.id}:reset`, () => onResetToDefault(job.id), onActionDone)} style={actionVars(colors)}>Reset to default</Button>
+          <Button colors={colors} onClick={() => guardedAction(`${job.id}:reset`, () => onResetToDefault(job.id), onActionDone)} size="regular" style={actionVars(colors)}>Reset to default</Button>
         )}
         <DeleteAutomationControl name={name} onDelete={() => onDelete(job.id)} />
       </div>
@@ -1474,13 +1791,14 @@ function ExtensionDetail({ ext }: { ext: ExtensionInfo }) {
       <div style={{ fontSize: textSize.small, color: colors.textMuted, lineHeight: 1.6, marginBottom: space.xxl }}>{ext.description}</div>
       <MetaField label="Type" value={ext.type} />
       <div style={{ marginTop: space.xxl }}>
-        <div style={{ fontSize: 10, fontFamily: font.mono, textTransform: 'uppercase', color: colors.textDim, marginBottom: space.sm, letterSpacing: '0.05em' }}>
-          Tools provided
+        <div style={{ fontSize: textSize.micro, fontFamily: font.mono, color: colors.textDim, marginBottom: space.sm }}>
+          Tools Provided
         </div>
         {ext.available_tools.length > 0 ? (
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.sm }}>
             {ext.available_tools.map(t => (
-              <span key={t} style={{ fontSize: textSize.micro, fontFamily: font.mono, padding: `${space.xxs}px ${space.md}px`, borderRadius: radius.sm, background: colors.border, color: colors.textMuted }}>{t}</span>
+              // R6: a fixed capability label, not a live claim — `static`.
+              <Chip key={t} kind="static" tone="neutral" quiet>{t}</Chip>
             ))}
           </div>
         ) : (
@@ -1491,7 +1809,42 @@ function ExtensionDetail({ ext }: { ext: ExtensionInfo }) {
   );
 }
 
-function RunDetail({ run, displayName }: { run: SessionInfo & { jobId: string }; displayName: string }) {
+interface RejectedFinding {
+  id: string;
+  path?: string | null;
+  reason: string;
+}
+
+interface RunFindings {
+  findings: Finding[];
+  rejected?: RejectedFinding[];
+  ledger_state?: 'valid' | 'missing' | 'unverified';
+  created_at?: string | null;
+  recovered_at?: string | null;
+}
+
+export function findingsReportNotice(data: RunFindings, status?: ScheduleRunStatus | null): string | null {
+  // A validated ledger with rows is the cleanup UI, even if the narration
+  // failed afterwards. An empty or unverified ledger must not claim success.
+  if (data.ledger_state === 'valid') {
+    if (data.findings.length > 0) return null;
+    if (data.rejected?.length) return 'No actionable cleanup findings — scanned items were rejected. Review the reasons below.';
+  }
+  if (status === 'error' || data.ledger_state !== 'valid') {
+    return 'Report incomplete — cleanup findings could not be saved.';
+  }
+  return 'Scan complete — no cleanup candidates found.';
+}
+
+export function RunDetail({ run, displayName, lastStatus, starterId }: {
+  run: SessionInfo & { jobId: string }; displayName: string; lastStatus?: ScheduleRunStatus | null;
+  /** `model_review` swaps the storage findings ledger for the model findings
+   *  ledger (W1b). Model findings are never storage Trash/Keep (ruling 13). */
+  starterId?: string | null;
+}) {
+  const isModelReview = starterId === 'model_review';
+  const isStorageCleanup = starterId === 'storage_insights'
+    || (!starterId && run.jobId === 'storage-insights');
   const { colors } = useTheme();
   const switchToSession = useCommandCenter(s => s.switchToSession);
   const openChatDock = useCommandCenter(s => s.openChatDock);
@@ -1501,7 +1854,16 @@ function RunDetail({ run, displayName }: { run: SessionInfo & { jobId: string };
     openChatDock();
   }, [switchToSession, openChatDock, run.id]);
   const [reportText, setReportText] = useState<string | null>(null);
+  const [reportNotice, setReportNotice] = useState<string | null>(null);
+  const [previousReport, setPreviousReport] = useState<{ date: string; text: string; findings: Finding[] } | null>(null);
   const [findings, setFindings] = useState<Finding[]>([]);
+  const [rejected, setRejected] = useState<RejectedFinding[]>([]);
+  const [ledgerState, setLedgerState] = useState<RunFindings['ledger_state']>(undefined);
+  const [scanCreatedAt, setScanCreatedAt] = useState<string | null>(null);
+  const [recoveredAt, setRecoveredAt] = useState<string | null>(null);
+  const [recovering, setRecovering] = useState(false);
+  const [recoverError, setRecoverError] = useState<string | null>(null);
+  const recoveryGeneration = useRef(0);
   const [actionInFlight, setActionInFlight] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
@@ -1521,8 +1883,19 @@ function RunDetail({ run, displayName }: { run: SessionInfo & { jobId: string };
 
   useEffect(() => {
     let cancelled = false;
+    ++recoveryGeneration.current;
+    setRecovering(false);
+    setRecoverError(null);
     setLoading(true);
     setLoadError(false);
+    setFindings([]);
+    setRejected([]);
+    setLedgerState(undefined);
+    setScanCreatedAt(null);
+    setRecoveredAt(null);
+    setReportText(null);
+    setReportNotice(null);
+    setPreviousReport(null);
     (async () => {
       let reportOk = false;
       let findingsOk = false;
@@ -1537,17 +1910,81 @@ function RunDetail({ run, displayName }: { run: SessionInfo & { jobId: string };
         }
         reportOk = true;
       } catch {}
+      let notice: string | null = null;
+      // A Model Review run has no storage cleanup ledger; asking for one would
+      // only produce a false "cleanup findings could not be saved" notice.
+      if (isModelReview) {
+        if (!cancelled) { setLoadError(false); setLoading(false); }
+        return;
+      }
+      // The run findings endpoint is the storage-cleanup ledger. A generic
+      // automation has only its conversation report; asking it for cleanup
+      // findings turns an ordinary successful run into a false failure notice.
+      if (!isStorageCleanup) {
+        if (!cancelled) { setLoadError(!reportOk); setLoading(false); }
+        return;
+      }
       try {
-        const data = await apiFetch<{ findings: Finding[] }>(`/automation/run/${encodeURIComponent(run.id)}/findings`);
-        if (!cancelled) setFindings(data.findings || []);
+        const data = await apiFetch<RunFindings>(`/automation/run/${encodeURIComponent(run.id)}/findings`);
+        notice = findingsReportNotice(data, lastStatus);
+        if (!cancelled) {
+          setFindings(data.findings || []);
+          setRejected(data.rejected || []);
+          setLedgerState(data.ledger_state);
+          setScanCreatedAt(data.created_at ?? null);
+          setRecoveredAt(data.recovered_at ?? null);
+          setReportNotice(notice);
+        }
         findingsOk = true;
-      } catch {}
+      } catch {
+        notice = 'Report incomplete — cleanup findings could not be saved.';
+        if (!cancelled) setReportNotice(notice);
+      }
+      try {
+        if (notice === 'Report incomplete — cleanup findings could not be saved.') {
+          // Only consider this job's earlier runs; preserve the ledger's original date.
+          const history = await apiFetch<SessionInfo[]>(`/schedule/${encodeURIComponent(run.jobId)}/sessions?limit=100`);
+          const earlier = history.filter(candidate => candidate.id !== run.id && candidate.createdAt < run.createdAt)
+            .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+          for (const candidate of earlier) {
+            try {
+              const ledger = await apiFetch<RunFindings>(`/automation/run/${encodeURIComponent(candidate.id)}/findings`);
+              if (ledger.ledger_state !== 'valid' || !ledger.created_at) continue;
+              let text = findingsReportNotice(ledger) || '';
+              try {
+                const prior = await apiFetch<{ conversation?: Array<{ role: string; content?: Array<{ type: string; text?: string }> }> }>(`/api/sessions/${encodeURIComponent(candidate.id)}`);
+                text = (prior.conversation || []).filter(m => m.role === 'assistant')
+                  .flatMap(m => (m.content || []).filter(c => c.type === 'text').map(c => c.text || ''))
+                  .join('\n\n').replace(/<findings>[\s\S]*?<\/findings>/g, '').trim() || text;
+              } catch { /* The valid ledger remains available even without conversation text. */ }
+              if (!cancelled) setPreviousReport({ date: ledger.created_at, text, findings: ledger.findings });
+              break;
+            } catch { /* A missing older ledger does not hide the next valid report. */ }
+          }
+        }
+      } catch { /* History failure must not hide the current report notice. */ }
       // Only an error if we got nothing at all — a partial load still shows a report.
       if (!cancelled) { setLoadError(!reportOk && !findingsOk); setLoading(false); }
     })();
-    void refreshLifetime();
-    return () => { cancelled = true; };
-  }, [run.id, reloadTick, refreshLifetime]);
+    if (isStorageCleanup) void refreshLifetime();
+    return () => { cancelled = true; ++recoveryGeneration.current; };
+  }, [run.id, run.jobId, run.createdAt, lastStatus, reloadTick, refreshLifetime, isModelReview, isStorageCleanup]);
+
+  const recoverSavedScan = useCallback(async () => {
+    const generation = recoveryGeneration.current;
+    setRecovering(true);
+    setRecoverError(null);
+    try {
+      await apiFetch(`/automation/run/${encodeURIComponent(run.id)}/recover-findings`, { method: 'POST' });
+      if (generation !== recoveryGeneration.current) return;
+      setReloadTick(tick => tick + 1);
+    } catch (err) {
+      if (generation !== recoveryGeneration.current) return;
+      setRecoverError(err instanceof Error ? err.message : 'Saved scan results could not be recovered.');
+    } finally {
+      if (generation === recoveryGeneration.current) setRecovering(false);
+    }
+  }, [run.id]);
 
   const handleAction = async (findingId: string, action: string, confirmed?: boolean) => {
     setActionInFlight(findingId);
@@ -1559,7 +1996,7 @@ function RunDetail({ run, displayName }: { run: SessionInfo & { jobId: string };
       });
       setFindings(prev => prev.map(f => f.id === findingId ? { ...f, action_taken: result.action_taken, actioned_at: result.timestamp, size_recovered_bytes: result.size_recovered_bytes ?? null } : f));
       // The persisted ledger just changed — keep the all-time total live.
-      void refreshLifetime();
+      if (isStorageCleanup) void refreshLifetime();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       console.error(`[cleanup] Action "${action}" failed for ${findingId}: ${msg}`);
@@ -1572,8 +2009,8 @@ function RunDetail({ run, displayName }: { run: SessionInfo & { jobId: string };
   // of single actions, which is the exact shape of the incident this fix
   // closes). Updates local state from `results`; blocked entries are the
   // server's own veto and are surfaced rather than silently dropped.
-  const handleBulkAction = async (findingIds: string[]): Promise<BulkSweepSummary> => {
-    const response = await bulkTrashFindings(run.id, findingIds);
+  const handleBulkAction = async (findingIds: string[], acknowledgments: CategoryAcknowledgments): Promise<BulkSweepSummary> => {
+    const response = await bulkTrashFindings(run.id, findingIds, acknowledgments);
     if (response.results.length > 0) {
       const byId = new Map(response.results.map(r => [r.finding_id, r]));
       setFindings(prev => prev.map(f => {
@@ -1583,20 +2020,35 @@ function RunDetail({ run, displayName }: { run: SessionInfo & { jobId: string };
           ...f,
           action_taken: r.action_taken,
           actioned_at: new Date().toISOString(),
-          size_recovered_bytes: r.size_recovered_bytes,
+          size_recovered_bytes: response.availability?.find(a => a.finding_id === f.id)?.protection === 'cargo-profile-locks'
+            ? (f.size_recovered_bytes ?? 0) + (r.size_recovered_bytes ?? 0) : r.size_recovered_bytes,
           error_message: r.error ?? null,
+          category: response.availability?.find(a => a.finding_id === f.id)?.category ?? f.category,
+          profiles: response.availability?.find(a => a.finding_id === f.id)?.profiles ?? f.profiles,
+          protection: response.availability?.find(a => a.finding_id === f.id)?.protection ?? f.protection,
+          availability_reason: r.error ?? undefined,
+          available: r.error ? false : f.available,
         };
       }));
       void refreshLifetime();
     }
     return {
-      cleaned: response.results.filter(r => !r.error).length,
-      failed: response.results.filter(r => r.error).length,
+      cleaned: response.results.reduce((total, r) => {
+        const profiles = response.availability?.find(a => a.finding_id === r.finding_id)?.profiles;
+        return total + (profiles?.length ? profiles.reduce((n, p) => n + p.moved, 0) : r.error ? 0 : 1);
+      }, 0),
+      failed: response.results.reduce((total, r) => {
+        const profiles = response.availability?.find(a => a.finding_id === r.finding_id)?.profiles;
+        return total + (profiles?.length ? Math.max(r.error ? 1 : 0, profiles.reduce((n, p) => n + p.failed + p.skipped, 0)) : r.error ? 1 : 0);
+      }, 0),
       bytes: response.results.reduce((n, r) => n + (r.size_recovered_bytes ?? 0), 0),
+      profiles: response.availability?.flatMap(a => a.profiles || []),
     };
   };
 
-  const totalRecovered = sumRunRecovered(findings);
+  const totalRecovered = sumRunRecovered(findings) + findings
+    .filter(f => f.action_taken !== 'trashed' && (f.protection === 'cargo-profile-locks' || /\/(target|cargo-target)$/.test(f.path) || f.path.includes('/.shared-target/')))
+    .reduce((sum, f) => sum + (f.size_recovered_bytes ?? 0), 0);
   const allActioned = findings.length > 0 && findings.every(f => f.action_taken !== null);
 
   return (
@@ -1619,15 +2071,13 @@ function RunDetail({ run, displayName }: { run: SessionInfo & { jobId: string };
           colors={colors}
           variant="ghostOn"
           onClick={openConversation}
+          size="regular"
           style={{
             '--pa-btn-bg': colors.cyanSoft,
             '--pa-btn-border': colors.borderHi,
             '--pa-btn-bg-hover': colors.cyanGlow,
-            '--pa-btn-pad': '5px 12px',
-            '--pa-btn-radius': `${radius.sm}px`,
             '--pa-btn-weight': 600,
             fontFamily: font.body,
-            fontSize: textSize.caption,
             gap: space.sm,
             marginBottom: space.xxxl,
           } as CSSProperties}
@@ -1636,19 +2086,80 @@ function RunDetail({ run, displayName }: { run: SessionInfo & { jobId: string };
           {' '}Open conversation
         </Button>
       </Tooltip>
-      {loading ? (
+      {!loading && reportNotice && (
+        <div role="status" style={{ fontSize: textSize.caption, color: colors.textMuted, marginBottom: space.lg, overflowWrap: 'anywhere' }}>
+          {reportNotice}
+        </div>
+      )}
+      {!loading && isStorageCleanup && ledgerState === 'missing' && findings.length === 0 && rejected.length === 0 && (
+        <div style={{ marginBottom: space.lg }}>
+          <Button
+            colors={colors}
+            type="button"
+            disabled={recovering}
+            onClick={() => { void recoverSavedScan(); }}
+            size="regular"
+            style={{ fontFamily: font.body, fontWeight: 600 }}
+          >
+            {recovering ? 'Recovering saved scan results…' : 'Recover saved scan results'}
+          </Button>
+        </div>
+      )}
+      {!loading && recoverError && (
+        <div role="alert" style={{ fontSize: textSize.caption, color: colors.textMuted, marginBottom: space.lg, overflowWrap: 'anywhere' }}>
+          {recoverError}
+        </div>
+      )}
+      {!loading && recoveredAt && (
+        <div role="status" style={{ fontSize: textSize.caption, color: colors.textMuted, marginBottom: space.lg, overflowWrap: 'anywhere' }}>
+          Recovered saved scan results at <time dateTime={recoveredAt}>{recoveredAt}</time>.
+          {scanCreatedAt ? <> Original scan <time dateTime={scanCreatedAt}>{scanCreatedAt}</time>.</> : null}
+          {' '}Sizes are the saved estimates.
+        </div>
+      )}
+      {!loading && previousReport && (
+        <div style={{ minWidth: 0, maxWidth: '100%', overflow: 'hidden', overflowWrap: 'anywhere', marginBottom: space.xl }}>
+          <div style={{ fontSize: textSize.caption, color: colors.textMuted, marginBottom: space.md }}>
+            Previous valid report — <time dateTime={previousReport.date}>{previousReport.date}</time>
+          </div>
+          {previousReport.text && <RenderedReport text={previousReport.text} />}
+          {previousReport.findings.map(f => (
+            <div key={f.id} style={{ fontSize: textSize.caption, marginBottom: space.sm }}>
+              {f.path} — {f.consequence || f.recommendation}
+            </div>
+          ))}
+        </div>
+      )}
+      {!loading && rejected.length > 0 && (
+        <div role="status" style={{ fontSize: textSize.caption, color: colors.textMuted, marginBottom: space.lg }}>
+          {rejected.map(item => (
+            <div key={item.id} style={{ marginBottom: space.xs }}>
+              Not saved — {item.path || item.id}: {item.reason}
+            </div>
+          ))}
+        </div>
+      )}
+      {isModelReview ? (
+        // Not gated on `findings.length`: that is the storage ledger's count.
+        <>
+          <ModelReviewFindings />
+          {!loading && reportText && <ReportToggle text={reportText} createdAt={run.createdAt} tokens={run.totalTokens} />}
+        </>
+      ) : loading ? (
         <div style={{ fontSize: textSize.caption, color: colors.textDim }}>Loading results...</div>
       ) : findings.length > 0 ? (
         <>
-          <FindingsPanel findings={findings} actionInFlight={actionInFlight} onAction={handleAction} onBulkAction={handleBulkAction} totalRecovered={totalRecovered} allActioned={allActioned} lifetime={lifetime} />
+          <FindingsPanel runId={run.id} findings={findings} actionInFlight={actionInFlight} onAction={handleAction} onBulkAction={handleBulkAction} totalRecovered={totalRecovered} allActioned={allActioned} lifetime={lifetime} />
           {reportText && <ReportToggle text={reportText} createdAt={run.createdAt} tokens={run.totalTokens} />}
         </>
+      ) : rejected.length > 0 ? (
+        reportText ? <ReportToggle text={reportText} createdAt={run.createdAt} tokens={run.totalTokens} /> : null
       ) : reportText ? (
         <>
           <div style={{ maxHeight: 600, overflowY: 'auto' }}><RenderedReport text={reportText} /></div>
         </>
       ) : loadError ? (
-        <SectionState kind="error" message="Couldn't load this run's report." onRetry={() => setReloadTick(t => t + 1)} />
+        <StateBlock tone="error" title="Couldn't load this run's report." onRetry={() => setReloadTick(t => t + 1)} compact />
       ) : (
         <div style={{ fontSize: textSize.caption, color: colors.textDim, padding: '4px 0' }}>
           No report was captured for this run.
@@ -1672,7 +2183,7 @@ function ReferenceIdField({ id }: { id: string }) {
   const { state, copy } = useCopyToClipboard();
   return (
     <div>
-      <div style={{ fontSize: 10, fontFamily: font.mono, textTransform: 'uppercase', color: colors.textDim, marginBottom: space.xxs, letterSpacing: '0.05em' }}>
+      <div style={{ fontSize: textSize.micro, fontFamily: font.mono, color: colors.textDim, marginBottom: space.xxs }}>
         Reference ID
       </div>
       {/* Same reason as the Recent Activity row: the UUID truncates because it
@@ -1701,7 +2212,7 @@ function ReferenceIdField({ id }: { id: string }) {
         >
           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{id}</span>
           <span style={{
-            flexShrink: 0, fontSize: 10, fontFamily: font.body,
+            flexShrink: 0, fontSize: textSize.micro, fontFamily: font.body,
             color: state === 'failed' ? colors.danger : state === 'copied' ? colors.success : colors.textDim,
           }}>
             {state === 'copied' ? 'copied' : state === 'failed' ? "couldn't copy" : 'copy'}
@@ -1712,12 +2223,15 @@ function ReferenceIdField({ id }: { id: string }) {
   );
 }
 
-function MetaField({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
+function MetaField({ label, value, mono, hint }: { label: string; value: string; mono?: boolean; hint?: string }) {
   const { colors } = useTheme();
+  const body = <div style={{ fontSize: textSize.caption, color: colors.textMuted, fontFamily: mono ? font.mono : font.body }}>{value}</div>;
   return (
     <div>
-      <div style={{ fontSize: 10, fontFamily: font.mono, textTransform: 'uppercase', color: colors.textDim, marginBottom: space.xxs, letterSpacing: '0.05em' }}>{label}</div>
-      <div style={{ fontSize: textSize.caption, color: colors.textMuted, fontFamily: mono ? font.mono : font.body }}>{value}</div>
+      <div style={{ fontSize: textSize.micro, fontFamily: font.mono, color: colors.textDim, marginBottom: space.xxs }}>{label}</div>
+      {/* A2: the human summary is what's shown; the raw cron (when there is
+          one) is one hover/focus away, never printed alongside it. */}
+      {hint ? <Tooltip content={hint}><span tabIndex={0} style={{ display: 'block' }}>{body}</span></Tooltip> : body}
     </div>
   );
 }
@@ -1758,7 +2272,7 @@ export function DeleteAutomationControl({ name, onDelete }: {
       <Button
         colors={colors}
         onClick={() => { setError(null); setConfirming(true); }}
-        style={actionVars(colors, 'danger')}
+        size="regular" style={actionVars(colors, 'danger')}
       >
         Delete
       </Button>
@@ -1796,11 +2310,11 @@ export function DeleteAutomationControl({ name, onDelete }: {
       <Button
         colors={colors}
         onClick={() => { setConfirming(false); setError(null); }}
-        style={actionVars(colors)}
+        size="regular" style={actionVars(colors)}
       >
         Cancel
       </Button>
-      <Button colors={colors} onClick={run} style={actionVars(colors, 'danger')}>
+      <Button colors={colors} onClick={run} size="regular" style={actionVars(colors, 'danger')}>
         {deleting ? 'Deleting…' : 'Delete automation'}
       </Button>
       <div style={{ ...line, color: colors.textMuted }}>
@@ -1859,7 +2373,9 @@ function ReportToggle({ text, createdAt, tokens }: { text: string; createdAt: st
           style={{ transform: open ? 'rotate(90deg)' : 'rotate(0deg)', transition: springTransition('transform') }} />
         View full report &middot; <AsOf asOf={createdAt} /> &middot; {tokens ?? 0} tokens
       </button>
-      {open && <div style={{ maxHeight: 400, overflowY: 'auto', marginTop: space.xs }}><RenderedReport text={text} /></div>}
+      <Expand open={open}>
+<div style={{ maxHeight: 400, overflowY: 'auto', marginTop: space.xs }}><RenderedReport text={text} /></div>
+</Expand>
     </div>
   );
 }
@@ -1874,23 +2390,23 @@ function RenderedReport({ text }: { text: string }) {
     if (!line.trim()) { i++; continue; }
     if (line.startsWith('# ')) { elements.push(<div key={i} style={{ fontSize: textSize.heading, fontWeight: 700, fontFamily: font.display, color: colors.text, marginTop: space.xxl, marginBottom: space.md }}>{renderInline(line.slice(2), colors)}</div>); i++; continue; }
     if (line.startsWith('## ')) { elements.push(<div key={i} style={{ fontSize: textSize.body, fontWeight: 600, fontFamily: font.display, color: colors.text, marginTop: 14, marginBottom: space.sm }}>{renderInline(line.slice(3), colors)}</div>); i++; continue; }
-    if (line.startsWith('### ')) { elements.push(<div key={i} style={{ fontSize: textSize.small, fontWeight: 600, color: colors.cyan, marginTop: space.xl, marginBottom: space.xs }}>{renderInline(line.slice(4), colors)}</div>); i++; continue; }
+    if (line.startsWith('### ')) { elements.push(<div key={i} style={{ fontSize: textSize.small, fontWeight: 600, color: colors.accentText, marginTop: space.xl, marginBottom: space.xs }}>{renderInline(line.slice(4), colors)}</div>); i++; continue; }
     if (line.match(/^---+$/)) { elements.push(<hr key={i} style={{ border: 'none', borderTop: `1px solid ${colors.border}`, margin: '12px 0' }} />); i++; continue; }
     if (line.startsWith('```')) { const codeLines: string[] = []; i++; while (i < lines.length && !lines[i].startsWith('```')) { codeLines.push(lines[i]); i++; } i++; elements.push(<pre key={`code-${i}`} style={{ padding: `${space.lg}px ${space.xl}px`, borderRadius: radius.sm, background: colors.bgDeeper, border: `1px solid ${colors.border}`, fontSize: textSize.micro, fontFamily: font.mono, color: colors.textMuted, overflow: 'auto', margin: '6px 0', lineHeight: 1.5 }}>{codeLines.join('\n')}</pre>); continue; }
-    if (line.match(/^\s*-\s/)) { const bl: string[] = []; while (i < lines.length && lines[i].match(/^\s*-\s/)) { bl.push(lines[i].replace(/^\s*-\s/, '')); i++; } elements.push(<div key={`b-${i}`} style={{ margin: '4px 0 4px 4px' }}>{bl.map((b, j) => <div key={j} style={{ display: 'flex', gap: space.md, marginBottom: space.xxs, fontSize: textSize.caption, color: colors.textMuted, lineHeight: 1.5 }}><span style={{ color: colors.cyan, flexShrink: 0, marginTop: space.xxs }}>&#8226;</span><span>{renderInline(b, colors)}</span></div>)}</div>); continue; }
+    if (line.match(/^\s*-\s/)) { const bl: string[] = []; while (i < lines.length && lines[i].match(/^\s*-\s/)) { bl.push(lines[i].replace(/^\s*-\s/, '')); i++; } elements.push(<div key={`b-${i}`} style={{ margin: '4px 0 4px 4px' }}>{bl.map((b, j) => <div key={j} style={{ display: 'flex', gap: space.md, marginBottom: space.xxs, fontSize: textSize.caption, color: colors.textMuted, lineHeight: 1.5 }}><span style={{ color: colors.accentText, flexShrink: 0, marginTop: space.xxs }}>&#8226;</span><span>{renderInline(b, colors)}</span></div>)}</div>); continue; }
     if (line.match(/^\d+\.\s/)) { const nl: string[] = []; while (i < lines.length && lines[i].match(/^\d+\.\s/)) { nl.push(lines[i].replace(/^\d+\.\s/, '')); i++; } elements.push(<div key={`n-${i}`} style={{ margin: '4px 0 4px 4px' }}>{nl.map((n, j) => <div key={j} style={{ display: 'flex', gap: space.md, marginBottom: space.xxs, fontSize: textSize.caption, color: colors.textMuted, lineHeight: 1.5 }}><span style={{ color: colors.textDim, flexShrink: 0, fontFamily: font.mono, fontSize: textSize.micro, minWidth: 16 }}>{j + 1}.</span><span>{renderInline(n, colors)}</span></div>)}</div>); continue; }
     elements.push(<div key={i} style={{ fontSize: textSize.caption, color: colors.textMuted, lineHeight: 1.6, marginBottom: space.xs }}>{renderInline(line, colors)}</div>); i++;
   }
   return <div>{elements}</div>;
 }
 
-function renderInline(text: string, colors: { text: string; cyan: string; border: string }): React.ReactNode {
+function renderInline(text: string, colors: { text: string; cyan: string; border: string; accentText: string }): React.ReactNode {
   const parts: React.ReactNode[] = []; let remaining = text; let key = 0;
   while (remaining.length > 0) {
     const bold = remaining.match(/^(.*?)\*\*(.+?)\*\*(.*)/s);
     if (bold) { if (bold[1]) parts.push(<span key={key++}>{bold[1]}</span>); parts.push(<strong key={key++} style={{ color: colors.text, fontWeight: 600 }}>{bold[2]}</strong>); remaining = bold[3]; continue; }
     const code = remaining.match(/^(.*?)`(.+?)`(.*)/s);
-    if (code) { if (code[1]) parts.push(<span key={key++}>{code[1]}</span>); parts.push(<code key={key++} style={{ fontFamily: font.mono, fontSize: textSize.micro, padding: `${space.xxs}px ${space.xs}px`, borderRadius: radius.xs, background: colors.border, color: colors.cyan }}>{code[2]}</code>); remaining = code[3]; continue; }
+    if (code) { if (code[1]) parts.push(<span key={key++}>{code[1]}</span>); parts.push(<code key={key++} style={{ fontFamily: font.mono, fontSize: textSize.micro, padding: `${space.xxs}px ${space.xs}px`, borderRadius: radius.xs, background: colors.border, color: colors.accentText }}>{code[2]}</code>); remaining = code[3]; continue; }
     parts.push(<span key={key++}>{remaining}</span>); break;
   }
   return parts.length === 1 ? parts[0] : <>{parts}</>;
@@ -1925,11 +2441,11 @@ function groupFindings(findings: Finding[]): Map<string, Finding[]> {
   return groups;
 }
 
-function FindingsPanel({
-findings, actionInFlight, onAction, onBulkAction, totalRecovered, allActioned, lifetime }: {
-  findings: Finding[]; actionInFlight: string | null;
+export function FindingsPanel({
+runId, findings, actionInFlight, onAction, onBulkAction, totalRecovered, allActioned, lifetime }: {
+  runId: string; findings: Finding[]; actionInFlight: string | null;
   onAction: (findingId: string, action: string, confirmed?: boolean) => Promise<void>;
-  onBulkAction: (findingIds: string[]) => Promise<BulkSweepSummary>;
+  onBulkAction: (findingIds: string[], acknowledgments: CategoryAcknowledgments) => Promise<BulkSweepSummary>;
   totalRecovered: number; allActioned: boolean;
   lifetime: RecoveryTotals | null;
 }) {
@@ -1938,7 +2454,47 @@ findings, actionInFlight, onAction, onBulkAction, totalRecovered, allActioned, l
   const [expandedGroup, setExpandedGroup] = useState<string | null>(null);
   const [previewGroup, setPreviewGroup] = useState<string | null>(null);
   const [includeRegenerable, setIncludeRegenerable] = useState(false);
+  const [includeReview, setIncludeReview] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [checkError, setCheckError] = useState<string | null>(null);
+  const [observations, setObservations] = useState<Map<string, Finding>>(new Map());
+  const checkGeneration = useRef(0);
+  useEffect(() => {
+    setObservations(new Map());
+    ++checkGeneration.current;
+    setChecking(false);
+  }, [findings, runId]);
+  const currentFindings = findings.map(f => ({ ...f, ...observations.get(f.id), action_taken: f.action_taken }));
+  const recheck = async () => {
+    const generation = ++checkGeneration.current;
+    setChecking(true);
+    setCheckError(null);
+    setCompletedProfiles([]);
+    try {
+      const response = await previewFindings(runId, findings.filter(f => !f.action_taken).map(f => f.id));
+      if (generation !== checkGeneration.current) return;
+      const byId = new Map(response.availability.map(a => [a.finding_id, a]));
+      setObservations(new Map(response.findings.map(f => {
+        const a = byId.get(f.id);
+        return [f.id, { ...f, category: a?.category ?? f.category, available: a?.eligible ?? false,
+          availability_reason: a?.reason ?? 'Availability was not returned', protection: a?.protection, profiles: a?.profiles }];
+      })));
+    } catch (error) {
+      if (generation === checkGeneration.current) setCheckError(error instanceof Error ? error.message : String(error));
+    } finally {
+      if (generation === checkGeneration.current) setChecking(false);
+    }
+  };
+  const openCleanup = (group: string) => {
+    setCompletedProfiles([]);
+    setPreviewGroup(group);
+    setIncludeRegenerable(false);
+    setIncludeReview(false);
+    void recheck();
+  };
+  const [completedProfiles, setCompletedProfiles] = useState<CargoProfile[]>([]);
   const sweepTargets = useRef<Finding[]>([]);
+  const sweepAcknowledgments = useRef<CategoryAcknowledgments>({ include_regenerable: false, include_review: false });
 
   /**
    * The cleanup sweep, on the app's one long-running-job machine.
@@ -1947,7 +2503,7 @@ findings, actionInFlight, onAction, onBulkAction, totalRecovered, allActioned, l
    * `cleaning` boolean and the word "Cleaning..." — the same sentence for two
    * files and for two thousand, and a success that was only visible as the
    * dialog disappearing. Now the terminal phases are written out: the success
-   * line names how much came back, and a server veto keeps the dialog open
+   * line names what moved to Trash, and a server veto keeps the dialog open
    * with the server's own words in it rather than vanishing like a success.
    *
    * The sweep is one request with no progress channel, so there is no size to
@@ -1958,7 +2514,9 @@ findings, actionInFlight, onAction, onBulkAction, totalRecovered, allActioned, l
       const items = sweepTargets.current;
       report({ stage: 'trashing', status: `Moving ${items.length} item${items.length === 1 ? '' : 's'} to Trash` });
       try {
-        return await onBulkAction(items.map(f => f.id));
+        const result = await onBulkAction(items.map(f => f.id), sweepAcknowledgments.current);
+        setCompletedProfiles(result.profiles || []);
+        return result;
       } catch (err) {
         if (err instanceof BulkActionBlockedError) {
           // The server vetoed something the client thought was eligible (a
@@ -1974,25 +2532,30 @@ findings, actionInFlight, onAction, onBulkAction, totalRecovered, allActioned, l
     summarize: (s) =>
       s.failed > 0
         ? `Moved ${s.cleaned} to Trash · ${s.failed} could not be removed`
-        : `Moved ${s.cleaned} to Trash — ${formatBytes(s.bytes)} recovered`,
+        : `Moved ${s.cleaned} to Trash — ${formatBytes(s.bytes)} estimated; space is not freed until Trash is emptied`,
     onSuccess: (s) => {
       // Only a clean sweep closes the dialog; anything the server refused
       // stays on screen next to the list it refused it from.
-      if (s.failed === 0) { setPreviewGroup(null); setIncludeRegenerable(false); }
+      if (s.failed === 0 && !s.profiles?.length) { setPreviewGroup(null); setIncludeRegenerable(false); setIncludeReview(false); }
     },
   });
 
-  const closeDialog = () => { setPreviewGroup(null); setIncludeRegenerable(false); sweep.reset(); };
+  const closeDialog = () => { ++checkGeneration.current; setChecking(false); setPreviewGroup(null); setIncludeRegenerable(false); setIncludeReview(false); sweep.reset(); };
 
   const confirmBulk = (eligible: Finding[]) => {
-    if (eligible.length === 0) return;
+    if (eligible.length === 0 || checking || checkError) return;
+    sweepAcknowledgments.current = { include_regenerable: includeRegenerable, include_review: includeReview };
+    const profilePaths = Object.fromEntries(eligible.filter(f => f.protection === 'cargo-profile-locks').map(f =>
+      [f.id, (f.profiles || []).filter(p => p.status === 'eligible').map(p => p.path)]));
+    if (Object.keys(profilePaths).length) sweepAcknowledgments.current.profile_paths = profilePaths;
     sweepTargets.current = eligible;
     void sweep.start();
   };
 
   const totalPending = findings.filter(f => !f.action_taken).length;
   const totalPendingBytes = sumPendingBytes(findings);
-  const lifetimeLine = lifetimeRecoveryLine(lifetime);
+  const defaultBytes = bulkEligible(currentFindings, false).eligible.reduce((n, f) => n + cleanupBytes(f), 0);
+  const lifetimeLine = lifetime ? `${formatBytes(lifetime.total_recovered_bytes)} moved to Trash across reports (estimate)` : null;
 
   return (
     <div style={{ marginTop: space.xl }}>
@@ -2001,11 +2564,11 @@ findings, actionInFlight, onAction, onBulkAction, totalRecovered, allActioned, l
         background: allActioned ? `linear-gradient(135deg, ${withAlpha(colors.success, 0.12)}, ${withAlpha(colors.success, 0.04)})` : `linear-gradient(135deg, ${withAlpha(colors.cyan, 0.1)}, ${withAlpha(colors.purple, 0.06)})`,
         border: `1px solid ${allActioned ? withAlpha(colors.success, 0.25) : colors.borderHi}`,
       }}>
-        <div style={{ fontSize: 22, fontWeight: 700, fontFamily: font.display, color: allActioned ? colors.success : colors.text }}>
-          {recoveryHeadline(allActioned, totalRecovered, totalPendingBytes)}
+        <div style={{ fontSize: textSize.heading, fontWeight: 700, fontFamily: font.display, color: allActioned ? colors.success : colors.text }}>
+          {allActioned ? `${formatBytes(totalRecovered)} moved to Trash (estimate)` : `${formatBytes(totalPendingBytes)} found (estimate)`}
         </div>
         <div style={{ fontSize: textSize.small, color: colors.textMuted, marginTop: space.xs }}>
-          {allActioned ? `All ${findings.length} items cleaned.` : `${totalPending} items across ${groups.size} locations.`}
+          {allActioned ? `All ${findings.length} items reviewed.` : `${totalPending} items across ${groups.size} locations.`}
         </div>
         {lifetimeLine && (
           <div style={{ fontSize: textSize.caption, color: colors.textDim, marginTop: space.sm, fontVariantNumeric: 'tabular-nums' }}>
@@ -2013,20 +2576,23 @@ findings, actionInFlight, onAction, onBulkAction, totalRecovered, allActioned, l
           </div>
         )}
         {totalPending > 0 && (
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="primary"
-            onClick={() => setPreviewGroup('__all__')}
+            onClick={() => openCleanup('__all__')}
             style={{
               '--pa-btn-pad': '12px 32px',
               '--pa-btn-radius': `${radius.md}px`,
               '--pa-btn-weight': 700,
               fontFamily: font.body,
               fontSize: textSize.body,
-              marginTop: 14,
+              marginTop: space.lg,
+              maxWidth: '100%',
+              whiteSpace: 'normal',
+              overflowWrap: 'anywhere',
             } as CSSProperties}
           >
-            Clean Up All — {formatBytes(totalPendingBytes)}
+            {defaultBytes > 0 ? `Review cleanup — ${formatBytes(defaultBytes)} selected` : 'Review cleanup options'}
           </Button>
         )}
         {/* The sweep outlives its dialog: a clean run closes the dialog, and
@@ -2036,12 +2602,18 @@ findings, actionInFlight, onAction, onBulkAction, totalRecovered, allActioned, l
         )}
       </div>
       {previewGroup && (() => {
-        const pool = (previewGroup === '__all__' ? findings : (groups.get(previewGroup) || [])).filter(f => !f.action_taken);
+        const pool = (previewGroup === '__all__' ? currentFindings : currentFindings.filter(f => (groups.get(previewGroup) || []).some(g => g.id === f.id))).filter(f => !f.action_taken);
         return (
           <BulkConfirmDialog
+            completedProfiles={completedProfiles}
             pending={pool}
             includeRegenerable={includeRegenerable}
             onToggleRegenerable={setIncludeRegenerable}
+            includeReview={includeReview}
+            onToggleReview={setIncludeReview}
+            checking={checking}
+            checkError={checkError}
+            onRecheck={() => void recheck()}
             onCancel={closeDialog}
             onConfirm={confirmBulk}
             sweep={sweep}
@@ -2051,13 +2623,13 @@ findings, actionInFlight, onAction, onBulkAction, totalRecovered, allActioned, l
       <div style={{ display: 'flex', flexDirection: 'column', gap: space.lg }}>
         {Array.from(groups.entries()).map(([groupName, items]) => {
           const pending = items.filter(f => !f.action_taken);
-          const pendingBytes = pending.reduce((s, f) => s + f.size_bytes, 0);
+          const pendingBytes = sumPendingBytes(pending);
           const groupRecovered = items.filter(f => f.action_taken === 'trashed').reduce((s, f) => s + (f.size_recovered_bytes || 0), 0);
           const isExpanded = expandedGroup === groupName;
           const allDone = pending.length === 0;
           return (
             <div key={groupName} style={{ borderRadius: radius.lg, overflow: 'hidden', border: `1px solid ${allDone ? withAlpha(colors.success, 0.2) : colors.border}`, background: allDone ? withAlpha(colors.success, 0.03) : colors.surface }}>
-              <div style={{ padding: `${space.xxl}px ${space.xxxl}px`, display: 'flex', alignItems: 'center', gap: 14 }}>
+              <div style={{ padding: `${space.xxl}px ${space.xxxl}px`, display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: space.lg }}>
                 {/* Disclosure: the folder tile opens and closes the item list
                     below it and does nothing else, so it keeps the element and
                     the aria pairing, and takes the `.pa-btn` rules. It had no
@@ -2079,30 +2651,28 @@ findings, actionInFlight, onAction, onBulkAction, totalRecovered, allActioned, l
                     <FiFolder size={18} color={colors.textMuted} />
                   </div>
                 </button>
-                <div style={{ flex: 1 }}>
+                <div style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>
                   <div style={{ fontSize: textSize.body, fontWeight: 600, fontFamily: font.display, color: allDone ? colors.success : colors.text }}>{groupName}</div>
-                  <div style={{ fontSize: textSize.caption, color: colors.textDim, marginTop: space.xxs }}>{allDone ? `Cleaned — ${formatBytes(groupRecovered)}` : `${pending.length} items · ${formatBytes(pendingBytes)}`}</div>
+                  <div style={{ fontSize: textSize.caption, color: colors.textDim, marginTop: space.xxs }}>{allDone ? `Moved to Trash — ${formatBytes(groupRecovered)} estimated` : `${pending.length} items · ${formatBytes(pendingBytes)}`}</div>
                 </div>
                 {allDone ? <div style={{ padding: `${space.md}px ${space.xxl}px`, borderRadius: radius.md, background: withAlpha(colors.success, 0.1), color: colors.success, fontSize: textSize.caption, fontWeight: 600 }}>Done</div> : (
                   <Button
                     colors={colors}
                     variant="primary"
-                    onClick={() => setPreviewGroup(groupName)}
+                    onClick={() => openCleanup(groupName)}
+                    size="large"
                     style={{
-                      '--pa-btn-pad': '10px 22px',
-                      '--pa-btn-radius': `${radius.md}px`,
                       '--pa-btn-weight': 700,
                       fontFamily: font.body,
-                      fontSize: textSize.small,
                     } as CSSProperties}
-                  >Clean — {formatBytes(pendingBytes)}</Button>
+                  >Review cleanup options</Button>
                 )}
               </div>
-              {isExpanded && (
-                <div style={{ padding: '0 20px 16px', borderTop: `1px solid ${colors.border}` }}>
-                  {items.map(f => <FindingRow key={f.id} finding={f} loading={actionInFlight === f.id} onAction={(a, confirmed) => onAction(f.id, a, confirmed)} />)}
+              <Expand open={isExpanded}>
+<div style={{ padding: '0 20px 16px', borderTop: `1px solid ${colors.border}` }}>
+                  {items.map(f => <FindingRow key={f.id} finding={currentFindings.find(item => item.id === f.id) || f} loading={actionInFlight === f.id || checking} onRecheck={() => openCleanup(groupName)} onAction={(a, confirmed) => onAction(f.id, a, confirmed)} />)}
                 </div>
-              )}
+</Expand>
             </div>
           );
         })}
@@ -2116,117 +2686,88 @@ findings, actionInFlight, onAction, onBulkAction, totalRecovered, allActioned, l
 function CategoryBadge({ category }: { category: CategoryKey }) {
   const { colors } = useTheme();
   const color = categoryColor(category, colors);
-  return (
-    <span style={{ fontSize: 9, fontFamily: font.mono, padding: `${space.xxs}px ${space.sm}px`, borderRadius: radius.sm, background: withAlpha(color, 0.15), color, flexShrink: 0, whiteSpace: 'nowrap' }}>
-      {CATEGORY_LABELS[category]}
-    </span>
-  );
+  // R6: a fixed classification, not a live claim — `static`, with the
+  // category's own colour (there's no single ChipTone per category).
+  return <Chip kind="static" color={color} style={{ flexShrink: 0 }}>{(CATEGORY_LABELS[category] ?? category)}</Chip>;
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// Bulk confirm dialog — the ONE place that decides what a bulk action does.
-// Replaces the old "Review (N items, X)" preview, which showed every
-// pending finding regardless of category and let a single click trash all
-// of them — the exact shape of the incident this fix closes. Now: the
-// eligible set is derived by bulkEligible() (safe_to_remove always,
-// regenerable_costly only opt-in), in_use/managed_by_macos are ALWAYS
-// listed as excluded with their consequence, and the total shown is the
-// total that will actually be trashed.
-// ═══════════════════════════════════════════════════════════════════════
+// Bulk confirmation presents current server observations. Every pending item
+// appears once, and opting in never overrides a current server exclusion.
 
 export function BulkConfirmDialog({
-pending, includeRegenerable, onToggleRegenerable, onCancel, onConfirm, sweep }: {
-  pending: Finding[];
-  includeRegenerable: boolean;
+  pending, includeRegenerable, onToggleRegenerable, includeReview = false,
+  onToggleReview, checking = false, checkError = null, onRecheck,
+  onCancel, onConfirm, sweep, completedProfiles = [],
+}: {
+  pending: Finding[]; includeRegenerable: boolean; completedProfiles?: CargoProfile[];
   onToggleRegenerable: (v: boolean) => void;
-  onCancel: () => void;
-  onConfirm: (eligible: Finding[]) => void;
-  /** The sweep this dialog arms. Owned by the caller, because a clean run
-   *  closes the dialog and the run still has something to say afterwards. */
+  includeReview?: boolean; onToggleReview?: (v: boolean) => void;
+  checking?: boolean; checkError?: string | null; onRecheck?: () => void;
+  onCancel: () => void; onConfirm: (eligible: Finding[]) => void;
   sweep: LongRunningJob<BulkSweepSummary>;
 }) {
   const { colors } = useTheme();
-  const { eligible, excluded } = bulkEligible(pending, includeRegenerable);
-  const totalBytes = eligible.reduce((s, f) => s + f.size_bytes, 0);
-  const breakdown = categoryBreakdown(eligible);
-  const regenerablePending = pending.filter(f => categoryOf(f) === 'regenerable_costly');
-  const regenerableBytes = regenerablePending.reduce((s, f) => s + f.size_bytes, 0);
-
+  const { eligible, optional, excluded } = bulkEligible(pending, includeRegenerable, includeReview);
+  const rustTargets = pending.filter(f => f.protection?.startsWith('cargo-') || /\/(target|cargo-target)$/.test(f.path));
+  const profiles = completedProfiles.length ? completedProfiles : rustTargets.flatMap(f => f.profiles || []);
+  const profileBytes = (status: CargoProfile['status']) => profiles.filter(p => p.status === status).reduce((total, p) => total + p.bytes, 0);
+  const sum = (items: Finding[]) => items.filter(f => !f.contained_in).reduce((n, f) => n + cleanupBytes(f), 0);
+  const renderItems = (label: string, items: Finding[]) => (
+    <div style={{ padding: space.xl, minWidth: 0, borderBottom: `1px solid ${colors.border}` }}>
+      <div style={{ fontSize: textSize.caption, fontWeight: 600 }}>{label} — {items.length} items · {formatBytes(sum(items))} estimated</div>
+      {items.map(f => <div key={f.id} style={{ marginTop: space.md, minWidth: 0, overflowWrap: 'anywhere' }}>
+        <CategoryBadge category={categoryOf(f)} />
+        <div style={{ fontSize: textSize.caption }}>{f.path}</div>
+        <div style={{ fontSize: textSize.micro, color: colors.textMuted }}>
+          {formatBytes(f.size_bytes)} estimated · {f.blocked_reason || (f.contained_in ? 'Included in another finding; not counted separately' : f.availability_reason || f.consequence || f.recommendation)}
+          {f.protection === 'probe-only' ? ' · probe-only' : ''}
+        </div>
+      </div>)}
+    </div>
+  );
   return (
-    <div style={{ marginBottom: space.xxl, borderRadius: radius.lg, overflow: 'hidden', border: `1px solid ${colors.borderHi}`, background: colors.bgDeeper }}>
-      <div style={{ padding: `${space.xxl}px ${space.xxxl}px`, borderBottom: `1px solid ${colors.border}` }}>
-        <div style={{ fontSize: textSize.body, fontWeight: 600, fontFamily: font.display }}>
-          Review — {eligible.length} item{eligible.length === 1 ? '' : 's'}, {formatBytes(totalBytes)} total
-        </div>
-        {breakdown.length > 0 && (
-          <div style={{ marginTop: space.md, display: 'flex', flexDirection: 'column', gap: space.xxs }}>
-            {breakdown.map(b => (
-              <div key={b.category} style={{ display: 'flex', justifyContent: 'space-between', fontSize: textSize.micro, color: colors.textMuted, fontFamily: font.mono }}>
-                <span style={{ color: categoryColor(b.category, colors) }}>{b.label}</span>
-                <span>{b.count} item{b.count === 1 ? '' : 's'} &middot; {formatBytes(b.bytes)}</span>
-              </div>
-            ))}
-          </div>
-        )}
-        {regenerablePending.length > 0 && (
-          <label style={{ display: 'flex', alignItems: 'center', gap: space.md, marginTop: space.xl, cursor: 'pointer' }}>
-            <input
-              type="checkbox"
-              checked={includeRegenerable}
-              onChange={e => onToggleRegenerable(e.target.checked)}
-              style={{ accentColor: colors.warning }}
-            />
-            <span style={{ fontSize: textSize.caption, color: colors.textMuted }}>
-              also remove regenerable caches (re-downloads {formatBytes(regenerableBytes)})
-            </span>
-          </label>
-        )}
+    <div style={{ marginBottom: space.xxl, borderRadius: radius.lg, overflow: 'hidden', minWidth: 0, border: `1px solid ${colors.borderHi}`, background: colors.bgDeeper }}>
+      <div style={{ padding: space.xl, fontSize: textSize.body, fontWeight: 600 }}>
+        {checking ? 'Checking availability…' : 'Review cleanup options'}
       </div>
-      {excluded.length > 0 && (
-        <div style={{ padding: `${space.xl}px ${space.xxxl}px`, borderBottom: `1px solid ${colors.border}`, maxHeight: 220, overflowY: 'auto' }}>
-          <div style={{ fontSize: 10, fontFamily: font.mono, textTransform: 'uppercase', letterSpacing: '0.05em', color: colors.textDim, marginBottom: space.md }}>
-            Excluded — will not be removed
+      {rustTargets.length > 0 && (
+        <div style={{ padding: space.xl, minWidth: 0, overflowWrap: 'anywhere', fontSize: textSize.caption, color: colors.textMuted }}>
+          <div>Build outputs are cleaned per profile. Profiles in use are skipped. Profile folders and Cargo lock files remain. Cleaned outputs will need rebuilding.</div>
+          <div style={{ marginTop: space.md }}>
+            Eligible profile contents — {formatBytes(profileBytes('eligible'))} estimated · Busy profile contents — {formatBytes(profileBytes('busy'))} estimated · Unsupported profile contents — {formatBytes(profileBytes('unsupported'))} estimated
           </div>
-          {excluded.map(f => {
-            const category = categoryOf(f);
-            return (
-              <div key={f.id} style={{ padding: '6px 0', borderTop: `1px solid ${colors.border}` }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: space.md }}>
-                  <CategoryBadge category={category} />
-                  <span style={{ fontSize: textSize.caption, color: colors.text, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{f.path}</span>
-                  <span style={{ fontSize: textSize.micro, color: colors.textMuted, fontFamily: font.mono, flexShrink: 0 }}>{formatBytes(f.size_bytes)}</span>
-                </div>
-                {f.consequence && (
-                  <div style={{ fontSize: textSize.micro, color: colors.danger, marginTop: space.xxs, marginLeft: space.xxs }}>{f.consequence}</div>
-                )}
-              </div>
-            );
-          })}
+          {profiles.map(profile => <div key={profile.path} style={{ marginTop: space.md }}>
+            {profile.path} — {profile.reason} · {formatBytes(profile.bytes)} estimated
+            {(profile.moved > 0 || profile.skipped > 0 || profile.failed > 0) && <span> · {profile.moved} moved · {profile.skipped} skipped · {profile.failed} failed · {formatBytes(profile.moved_bytes)} moved</span>}
+          </div>)}
         </div>
       )}
-      {sweep.phase !== 'idle' && (
-        <div style={{ padding: `${space.lg}px ${space.xxxl}px` }}>
-          {/* Retry is the Move button below — a second one here would be two
-              answers to "how do I try again". */}
-          <JobProgress job={sweep} label="Cleanup sweep" onRetry={null} />
-        </div>
-      )}
-      <div style={{ padding: `${space.xl}px ${space.xxxl}px`, display: 'flex', gap: space.md, justifyContent: 'flex-end', borderTop: `1px solid ${colors.border}` }}>
-        <Button colors={colors} onClick={onCancel} style={actionVars(colors)}>Cancel</Button>
-        {/* The work runs in the caller's sweep, not in this click, so the
-            in-flight state arrives on the job — same shape as a form submit.
-            The button's own spinner is off: the job strip above is the one
-            in-flight indicator, and two would be one too many. */}
-        <Button
-          colors={colors}
-          variant="primary"
-          disabled={sweep.running}
-          minPendingMs={0}
-          flashSuccess={false}
-          onClick={() => onConfirm(eligible)}
-          style={PRIMARY_ACTION_VARS}
-        >
-          {sweep.running ? 'Cleaning...' : `Move ${eligible.length} to Trash`}
+      {checkError && <div role="alert" style={{ padding: space.xl, fontSize: textSize.caption, color: colors.danger, overflowWrap: 'anywhere' }}>{checkError}</div>}
+      {renderItems('Selected', eligible)}
+      {renderItems('Optional — rebuildable', optional.filter(f => categoryOf(f) === 'regenerable_costly'))}
+      {renderItems('Optional — requiring review', optional.filter(f => categoryOf(f) === 'review_before_removing'))}
+      <div style={{ padding: space.xl, display: 'flex', flexDirection: 'column', gap: space.md }}>
+        <label style={{ display: 'flex', gap: space.md, fontSize: textSize.caption }}>
+          <input type="checkbox" checked={includeRegenerable} disabled={checking || sweep.running} onChange={e => onToggleRegenerable(e.target.checked)} />
+          <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{REGENERABLE_ACK}</span>
+        </label>
+        <label style={{ display: 'flex', gap: space.md, fontSize: textSize.caption }}>
+          <input type="checkbox" checked={includeReview} disabled={checking || sweep.running || !onToggleReview} onChange={e => onToggleReview?.(e.target.checked)} />
+          <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{REVIEW_ACK}</span>
+        </label>
+      </div>
+      {renderItems('Excluded — will not be removed', excluded)}
+      {onRecheck && <Button colors={colors} disabled={checking || sweep.running} onClick={onRecheck} size="regular" style={actionVars(colors)}>Recheck availability</Button>}
+      {sweep.phase !== 'idle' && <JobProgress job={sweep} label="Cleanup sweep" />}
+      <div style={{ padding: space.xl, display: 'flex', flexWrap: 'wrap', gap: space.md, justifyContent: 'flex-end' }}>
+        <Button colors={colors} disabled={sweep.running} onClick={onCancel} size="regular" style={actionVars(colors)}>Cancel</Button>
+        <Button size="legacy" colors={colors} variant="primary" disabled={checking || !!checkError || sweep.running || completedProfiles.length > 0 || eligible.length === 0}
+          minPendingMs={0} flashSuccess={false} onClick={() => onConfirm(eligible)}
+          // Unsized on purpose: its label wraps at narrow widths, and a
+          // sized box has a fixed height. Keeps the action pad it had.
+          style={{ ...PRIMARY_ACTION_VARS, '--pa-btn-pad': '6px 16px', maxWidth: '100%', whiteSpace: 'normal', overflowWrap: 'anywhere' } as CSSProperties}>
+          {checking ? 'Checking availability…' : sweep.running ? 'Moving to Trash…' : `Move ${eligible.length} items to Trash — ${formatBytes(sum(eligible))}`}
         </Button>
       </div>
     </div>
@@ -2234,63 +2775,59 @@ pending, includeRegenerable, onToggleRegenerable, onCancel, onConfirm, sweep }: 
 }
 
 export function FindingRow({
-finding, loading, onAction }: { finding: Finding; loading: boolean; onAction: (a: string, confirmed?: boolean) => void }) {
+finding, loading, onAction, onRecheck }: { finding: Finding; loading: boolean; onRecheck?: () => void; onAction: (a: string, confirmed?: boolean) => void }) {
   const { colors } = useTheme();
   const fileName = finding.path.split('/').pop() || finding.path;
   const category = categoryOf(finding);
-  const needsSecondConfirm = requiresSecondConfirm(finding);
-  const [confirming, setConfirming] = useState(false);
 
-  if (finding.action_taken === 'trashed') return <div style={{ display: 'flex', alignItems: 'center', gap: space.md, padding: `${space.sm}px ${space.lg}px`, borderRadius: radius.sm, background: withAlpha(colors.success, 0.05), border: `1px solid ${withAlpha(colors.success, 0.12)}` }}><span style={{ fontSize: textSize.caption, color: colors.success }}>Trashed</span><span style={{ fontSize: textSize.micro, color: colors.textDim, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{fileName}</span>{finding.size_recovered_bytes != null && <span style={{ fontSize: textSize.micro, color: colors.success, fontFamily: font.mono, fontVariantNumeric: 'tabular-nums' }}>+{formatBytes(finding.size_recovered_bytes)}</span>}</div>;
-  if (finding.action_taken === 'error') return <div style={{ display: 'flex', alignItems: 'center', gap: space.md, padding: `${space.sm}px ${space.lg}px`, borderRadius: radius.sm, background: withAlpha(colors.danger, 0.06), border: `1px solid ${withAlpha(colors.danger, 0.15)}` }}><span style={{ fontSize: textSize.caption, color: colors.danger, fontWeight: 600, flexShrink: 0 }}>Failed</span><Tooltip content={finding.error_message || undefined}><span tabIndex={0} style={{ outline: 'none' }}><span style={{ fontSize: textSize.micro, color: colors.textDim, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{finding.error_message || fileName}</span></span></Tooltip><Button colors={colors} onClick={() => onAction('trash', needsSecondConfirm || undefined)} style={{ ...actionVars(colors, 'danger'), '--pa-btn-pad': '2px 6px', fontSize: 10, flexShrink: 0 } as CSSProperties}>Retry</Button></div>;
-  if (finding.action_taken) return <div style={{ display: 'flex', alignItems: 'center', gap: space.md, padding: `${space.sm}px ${space.lg}px`, borderRadius: radius.sm, opacity: 0.6 }}><span style={{ fontSize: textSize.caption, color: colors.textMuted }}>Kept</span><span style={{ fontSize: textSize.micro, color: colors.textDim, flex: 1 }}>{fileName}</span></div>;
+
+  if (finding.action_taken === 'trashed') return <div style={{ display: 'flex', alignItems: 'center', gap: space.md, padding: `${space.sm}px ${space.lg}px`, borderRadius: radius.sm, background: withAlpha(colors.success, 0.05), border: `1px solid ${withAlpha(colors.success, 0.12)}` }}><span style={{ fontSize: textSize.caption, color: colors.success }}>Trashed</span><span style={{ fontSize: textSize.micro, color: colors.textDim, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{fileName}</span>{finding.size_recovered_bytes != null && <span style={{ fontSize: textSize.micro, color: colors.success, fontFamily: font.mono, fontVariantNumeric: 'tabular-nums' }}>{formatBytes(finding.size_recovered_bytes)} estimated</span>}</div>;
+  if (finding.action_taken && finding.action_taken !== 'error') return <div style={{ display: 'flex', alignItems: 'center', gap: space.md, padding: `${space.sm}px ${space.lg}px`, borderRadius: radius.sm, opacity: 0.6 }}><span style={{ fontSize: textSize.caption, color: colors.textMuted }}>Kept</span><span style={{ fontSize: textSize.micro, color: colors.textDim, flex: 1 }}>{fileName}</span></div>;
+
+  const held = finding.blocked_reason
+    || (finding.contained_in && category !== 'in_use' && category !== 'managed_by_macos'
+      ? 'Included in another finding; it is removed only with that item'
+      : null);
+  if (held) {
+    return (
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: space.md, padding: `${space.md}px ${space.lg}px`, borderRadius: radius.sm, background: colors.fillSubtle, border: `1px solid ${colors.border}`, marginTop: space.xs }}>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: space.sm }}>
+            <div style={{ fontSize: textSize.caption, fontWeight: 500, color: colors.text }}>{fileName}</div>
+            <CategoryBadge category={category} />
+          </div>
+          <div style={{ fontSize: textSize.micro, color: colors.textMuted, marginTop: space.xxs }}>{held}</div>
+        </div>
+        <Button colors={colors} onClick={() => onAction('keep')} disabled={loading} size="small" style={actionVars(colors)}>Keep</Button>
+      </div>
+    );
+  }
+
+  if (finding.action_taken === 'error') return <div style={{ display: 'flex', alignItems: 'center', gap: space.md, padding: `${space.sm}px ${space.lg}px`, borderRadius: radius.sm, background: withAlpha(colors.danger, 0.06), border: `1px solid ${withAlpha(colors.danger, 0.15)}` }}><span style={{ fontSize: textSize.caption, color: colors.danger, fontWeight: 600, flexShrink: 0 }}>Failed</span><Tooltip content={finding.error_message || undefined}><span tabIndex={0}><span style={{ fontSize: textSize.micro, color: colors.textDim, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{finding.error_message || fileName}</span></span></Tooltip><Button colors={colors} onClick={() => onAction('trash')} disabled={loading || finding.available === false || category === 'in_use' || category === 'managed_by_macos'} size="small" style={{ ...actionVars(colors, 'danger'), flexShrink: 0 } as CSSProperties}>Retry</Button></div>;
 
   const handleTrashClick = () => {
-    if (needsSecondConfirm) { setConfirming(true); return; }
     onAction('trash');
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: space.sm, padding: `${space.md}px ${space.lg}px`, borderRadius: radius.sm, background: colors.surface, border: `1px solid ${colors.border}`, marginTop: space.xs }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: space.md }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: space.sm, padding: `${space.md}px ${space.lg}px`, borderRadius: radius.sm, background: colors.fillSubtle, border: `1px solid ${colors.border}`, marginTop: space.xs }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: space.md }}>
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: space.sm }}>
             <div style={{ fontSize: textSize.caption, fontWeight: 500, color: colors.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{fileName}</div>
             <CategoryBadge category={category} />
           </div>
-          <div style={{ fontSize: 10, color: colors.textDim, fontFamily: font.mono, marginTop: space.xxs, fontVariantNumeric: 'tabular-nums' }}>{formatBytes(finding.size_bytes)}{finding.age_days != null && <> &middot; {finding.age_days}d old</>}</div>
+          <div style={{ fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono, marginTop: space.xxs, fontVariantNumeric: 'tabular-nums' }}>{formatBytes(finding.size_bytes)}{finding.age_days != null && <> &middot; {finding.age_days}d old</>}</div>
           {(category === 'in_use' || category === 'managed_by_macos') && finding.consequence && (
             <div style={{ fontSize: textSize.micro, color: categoryColor(category, colors), marginTop: space.xxs }}>{finding.consequence}</div>
           )}
         </div>
         <div style={{ display: 'flex', gap: space.xs, flexShrink: 0 }}>
-          <Button colors={colors} onClick={handleTrashClick} disabled={loading} style={{ ...actionVars(colors, 'danger'), '--pa-btn-pad': '3px 8px', '--pa-btn-weight': 600, fontSize: 10 } as CSSProperties}>{loading ? '...' : 'Trash'}</Button>
-          <Button colors={colors} onClick={() => onAction('keep')} disabled={loading} style={{ ...actionVars(colors), '--pa-btn-pad': '3px 8px', fontSize: 10 } as CSSProperties}>Keep</Button>
+          <Button colors={colors} onClick={category === 'in_use' ? onRecheck : handleTrashClick} disabled={loading || category === 'managed_by_macos' || (category === 'in_use' && !onRecheck)} size="small" style={{ ...actionVars(colors, 'danger'), '--pa-btn-weight': 600 } as CSSProperties}>{loading ? 'Checking availability…' : category === 'in_use' ? 'Recheck availability' : category === 'managed_by_macos' ? 'Managed by macOS' : 'Trash'}</Button>
+          <Button colors={colors} onClick={() => onAction('keep')} disabled={loading} size="small" style={actionVars(colors)}>Keep</Button>
         </div>
       </div>
-      {confirming && (
-        <div style={{ padding: `${space.lg}px ${space.xl}px`, borderRadius: radius.sm, background: withAlpha(colors.danger, 0.08), border: `1px solid ${withAlpha(colors.danger, 0.25)}` }}>
-          <div style={{ fontSize: textSize.caption, color: colors.text, fontWeight: 600, marginBottom: space.xs }}>Are you sure?</div>
-          {finding.consequence && <div style={{ fontSize: textSize.caption, color: colors.danger, marginBottom: space.md }}>{finding.consequence}</div>}
-          <div style={{ display: 'flex', gap: space.sm, justifyContent: 'flex-end' }}>
-            <Button colors={colors} onClick={() => setConfirming(false)} style={{ ...actionVars(colors), '--pa-btn-pad': '3px 10px' } as CSSProperties}>Cancel</Button>
-            <Button
-              colors={colors}
-              variant="primary"
-              onClick={() => { setConfirming(false); onAction('trash', true); }}
-              style={{
-                '--pa-btn-bg': colors.danger,
-                '--pa-btn-fg': colors.bg,
-                '--pa-btn-bg-hover': colors.danger,
-                '--pa-btn-bg-active': colors.danger,
-                '--pa-btn-pad': '3px 10px',
-                '--pa-btn-radius': `${radius.sm}px`,
-                fontFamily: font.body,
-              } as CSSProperties}
-            >Trash anyway</Button>
-          </div>
-        </div>
-      )}
+
     </div>
   );
 }
@@ -2300,17 +2837,19 @@ finding, loading, onAction }: { finding: Finding; loading: boolean; onAction: (a
 // ═══════════════════════════════════════════════════════════════════════
 
 function NewAutomationModal({
-onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
+  draft, onClose, onCreated,
+}: { draft?: AutomationDraft; onClose: () => void; onCreated: () => void }) {
   const { colors } = useTheme();
+  const fieldId = useId();
   const pushOverlay = useCommandCenter(s => s.pushBrowserOverlay);
   const popOverlay = useCommandCenter(s => s.popBrowserOverlay);
   useEffect(() => { pushOverlay(); return () => { popOverlay(); }; }, [pushOverlay, popOverlay]);
 
-  const [name, setName] = useState('');
-  const [prompt, setPrompt] = useState('');
+  const [name, setName] = useState(draft?.title ?? '');
+  const [prompt, setPrompt] = useState(draft?.task ?? '');
   // 'cron' (recurring) is the default so nothing about the existing flow changes.
   const [kind, setKind] = useState<'cron' | 'once' | 'interval'>('cron');
-  const [selectedPreset, setSelectedPreset] = useState(0);
+  const [selectedPreset, setSelectedPreset] = useState(draft ? -1 : 0);
   const [customCron, setCustomCron] = useState('');
   const [atLocal, setAtLocal] = useState('');
   const [intervalValue, setIntervalValue] = useState('1');
@@ -2318,7 +2857,7 @@ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
   const [tz, setTz] = useState('');
   const [maxRetries, setMaxRetries] = useState('0');
 
-  const cron = selectedPreset < CRON_PRESETS.length - 1 ? CRON_PRESETS[selectedPreset].cron : customCron;
+  const cron = selectedPreset < 0 ? '' : selectedPreset === CRON_PRESETS.length - 1 ? customCron : CRON_PRESETS[selectedPreset].cron;
   const unitSecs: Record<typeof intervalUnit, number> = { minutes: 60, hours: 3600, days: 86400 };
   const everySeconds = Math.max(0, Math.round(Number(intervalValue) || 0)) * unitSecs[intervalUnit];
 
@@ -2331,7 +2870,7 @@ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
     if (!name.trim() || !prompt.trim()) throw new Error('a name and a task are both required.');
     const recipe = { version: '1.0.0', title: name.trim(), description: prompt.trim().slice(0, 120), prompt: prompt.trim() };
     const body: Record<string, unknown> = {
-      id: name.trim().replace(/\s+/g, '-').toLowerCase(),
+      id: draft?.scheduleId ?? name.trim().replace(/\s+/g, '-').toLowerCase(),
       recipe,
       max_retries: Math.max(0, Math.round(Number(maxRetries) || 0)),
     };
@@ -2344,12 +2883,17 @@ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
       const d = new Date(atLocal);
       if (Number.isNaN(d.getTime())) throw new Error('that date and time did not parse.');
       body.at = d.toISOString();
-      if (tz.trim()) body.tz = tz.trim();
     } else {
       if (everySeconds < 1) throw new Error('enter an interval of at least a minute.');
       body.every_seconds = everySeconds;
     }
-    await apiFetch<unknown>('/schedule/create', { method: 'POST', body: JSON.stringify(body) });
+    try {
+      await apiFetch<unknown>('/schedule/create', { method: 'POST', body: JSON.stringify(body) });
+    } catch (error) {
+      if (!draft || (error as { status?: number }).status !== 409) throw error;
+      const { jobs } = await apiFetch<{ jobs: ScheduledJob[] }>('/schedule/list');
+      if (!jobs.some(job => job.id === draft.scheduleId)) throw error;
+    }
     onCreated();
   };
 
@@ -2358,11 +2902,9 @@ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
     { id: 'once', label: 'One-time' },
     { id: 'interval', label: 'Interval' },
   ];
-  const fieldStyle = {
-    width: '100%', padding: `${space.md}px ${space.xl}px`, borderRadius: radius.sm, background: colors.surface,
-    border: `1px solid ${colors.border}`, color: colors.text, fontSize: textSize.small, fontFamily: font.body,
-    outline: 'none', boxSizing: 'border-box' as const,
-  };
+  // C6: the fields are the Field primitive (24px, rim, hover rim, the global
+  // ring hard on the edge) — the hand-set 1px-border box suppressed its ring.
+  const fieldStyle: CSSProperties = { width: '100%' };
 
   return (
     // The form people type into had the worst floor in the app: no Escape, no
@@ -2379,44 +2921,53 @@ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
     >
       <>
 
-        <label style={{ fontSize: textSize.caption, fontWeight: 600, color: colors.textMuted, display: 'block', marginBottom: space.sm }}>What should we call this?</label>
-        <input value={name} onChange={e => setName(e.target.value)} placeholder="e.g., Weekly Cleanup" style={{
-          width: '100%', padding: `${space.md}px ${space.xl}px`, borderRadius: radius.sm, background: colors.surface,
-          border: `1px solid ${colors.border}`, color: colors.text, fontSize: textSize.small, fontFamily: font.body,
-          outline: 'none', marginBottom: space.xxl, boxSizing: 'border-box',
-        }} />
+        <label htmlFor={`${fieldId}-name`} style={{ fontSize: textSize.caption, fontWeight: 600, color: colors.textMuted, display: 'block', marginBottom: space.sm }}>What should we call this?</label>
+        <TextField id={`${fieldId}-name`} value={name} onChange={e => setName(e.target.value)} placeholder="e.g., Weekly Cleanup"
+          style={{ ...fieldStyle, marginBottom: space.xxl }} />
 
-        <label style={{ fontSize: textSize.caption, fontWeight: 600, color: colors.textMuted, display: 'block', marginBottom: space.sm }}>What should the agent do?</label>
-        <textarea value={prompt} onChange={e => setPrompt(e.target.value)}
-          placeholder="Scan my Downloads folder for files older than 30 days..." rows={4} style={{
-            width: '100%', padding: `${space.md}px ${space.xl}px`, borderRadius: radius.sm, background: colors.surface,
-            border: `1px solid ${colors.border}`, color: colors.text, fontSize: textSize.small, fontFamily: font.body,
-            outline: 'none', resize: 'vertical', marginBottom: space.xxl, boxSizing: 'border-box',
-          }} />
+        <label htmlFor={`${fieldId}-task`} style={{ fontSize: textSize.caption, fontWeight: 600, color: colors.textMuted, display: 'block', marginBottom: space.sm }}>What should the agent do?</label>
+        <TextArea id={`${fieldId}-task`} value={prompt} onChange={e => setPrompt(e.target.value)}
+          placeholder="Scan my Downloads folder for files older than 30 days..." rows={4}
+          style={{ ...fieldStyle, marginBottom: space.xxl }} />
 
         <label style={{ fontSize: textSize.caption, fontWeight: 600, color: colors.textMuted, display: 'block', marginBottom: space.sm }}>When should it run?</label>
-        <div style={{ display: 'flex', gap: space.xs, marginBottom: space.xl, background: colors.surface, borderRadius: radius.sm, padding: space.xxs, border: `1px solid ${colors.border}` }}>
+        {/* R3-N2: the strip is the segmented strip's own fill (bgDeeper, as
+            SegmentedControl and People's toggle) — on `surface` the thumb
+            vanished in silver, where both are pure white. */}
+        <div style={{ display: 'flex', gap: space.xs, marginBottom: space.xl, background: colors.bgDeeper, borderRadius: radius.sm, padding: space.xxs, border: `1px solid ${colors.border}` }}>
           {/* D4: the one legitimately concentric pair on this screen — a tab
               sits flush inside the segmented control's own padding, so its
               radius is DERIVED from the container's, not a second number
-              picked by eye. concentric(radius.sm, 3) = 3px. */}
+              picked by eye. concentric(radius.sm, 3) = 3px. C6: the medium
+              control box (24px, 13px), the corner kept concentric; the
+              chosen kind is the segmented selection model (segmentedTab(),
+              R1-H2) — the raised thumb with its label in `text` — not an
+              accent fill. Still three Buttons: SegmentedControl would add
+              roving tabindex and arrow keys inside this form. */}
           {kindTabs.map(t => (
             <Button
               key={t.id}
               colors={colors}
+              size="regular"
               // Inside a `<form>` a button with no type IS a submit button, so
               // picking a schedule kind would have submitted the form.
               type="button"
-              variant={kind === t.id ? 'primary' : 'bare'}
+              variant="bare"
+              // The choice is also stated, not only drawn (R3-N2).
+              aria-pressed={kind === t.id}
               onClick={() => setKind(t.id)}
               style={{
-                '--pa-btn-fg': kind === t.id ? colors.textOnCyan : colors.textMuted,
-                '--pa-btn-fg-hover': kind === t.id ? colors.textOnCyan : colors.text,
-                '--pa-btn-pad': '6px 0',
+                '--pa-btn-bg': kind === t.id ? colors.selectionThumb : 'transparent',
+                '--pa-btn-fg': kind === t.id ? colors.text : colors.textMuted,
+                '--pa-btn-border': 'transparent',
+                '--pa-btn-bg-hover': kind === t.id ? colors.selectionThumb : colors.fillHover,
+                '--pa-btn-fg-hover': colors.text,
+                '--pa-btn-border-hover': 'transparent',
+                '--pa-btn-bg-active': kind === t.id ? colors.selectionThumb : colors.fillActive,
                 '--pa-btn-radius': `${concentric(radius.sm, 3)}px`,
                 '--pa-btn-weight': kind === t.id ? 600 : 400,
+                boxShadow: kind === t.id ? colors.cardShadow : 'none',
                 fontFamily: font.body,
-                fontSize: textSize.caption,
                 flex: 1,
               } as CSSProperties}
             >{t.label}</Button>
@@ -2435,7 +2986,7 @@ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
             </div>
             {selectedPreset === CRON_PRESETS.length - 1 && (
               <div style={{ marginBottom: space.xl }}>
-                <input value={customCron} onChange={e => setCustomCron(e.target.value)} placeholder="0 9 * * 1-5" style={{ ...fieldStyle, fontFamily: font.mono }} />
+                <TextField aria-label="Custom cron expression" value={customCron} onChange={e => setCustomCron(e.target.value)} placeholder="0 9 * * 1-5" style={{ ...fieldStyle, fontFamily: font.mono }} />
                 {customCron.trim() && <div style={{ fontSize: textSize.micro, color: colors.textDim, marginTop: space.xs, fontFamily: font.mono }}>Preview: {cronToEnglish(customCron)}</div>}
               </div>
             )}
@@ -2444,30 +2995,33 @@ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
 
         {kind === 'once' && (
           <div style={{ marginBottom: space.xl }}>
-            <input type="datetime-local" value={atLocal} onChange={e => setAtLocal(e.target.value)} style={{ ...fieldStyle, fontFamily: font.mono }} />
+            <TextField aria-label="Run date and time" aria-describedby={`${fieldId}-local-time`} type="datetime-local" value={atLocal} onChange={e => setAtLocal(e.target.value)} style={{ ...fieldStyle, fontFamily: font.mono }} />
+            <div id={`${fieldId}-local-time`} style={{ fontSize: textSize.micro, color: colors.textMuted, marginTop: space.sm }}>
+              Uses this device's local time ({Intl.DateTimeFormat().resolvedOptions().timeZone}).
+            </div>
           </div>
         )}
 
         {kind === 'interval' && (
           <div style={{ display: 'flex', gap: space.md, marginBottom: space.xl }}>
-            <input type="number" min={1} value={intervalValue} onChange={e => setIntervalValue(e.target.value)} style={{ ...fieldStyle, width: 100 }} />
-            <select value={intervalUnit} onChange={e => setIntervalUnit(e.target.value as typeof intervalUnit)} style={{ ...fieldStyle, flex: 1 }}>
+            <TextField aria-label="Interval amount" type="number" min={1} value={intervalValue} onChange={e => setIntervalValue(e.target.value)} style={{ width: 100 }} />
+            <Select aria-label="Interval unit" value={intervalUnit} onChange={e => setIntervalUnit(e.target.value as typeof intervalUnit)} wrapperStyle={{ flex: 1 }}>
               <option value="minutes">minutes</option>
               <option value="hours">hours</option>
               <option value="days">days</option>
-            </select>
+            </Select>
           </div>
         )}
 
-        {kind !== 'interval' && (
+        {kind === 'cron' && (
           <div style={{ marginBottom: space.xl }}>
-            <label style={{ fontSize: textSize.caption, fontWeight: 600, color: colors.textMuted, display: 'block', marginBottom: space.sm }}>Timezone (optional)</label>
-            <input value={tz} onChange={e => setTz(e.target.value)} placeholder="UTC, +05:30, -08:00" style={{ ...fieldStyle, fontFamily: font.mono }} />
+            <label htmlFor={`${fieldId}-timezone`} style={{ fontSize: textSize.caption, fontWeight: 600, color: colors.textMuted, display: 'block', marginBottom: space.sm }}>Timezone (optional)</label>
+            <TextField id={`${fieldId}-timezone`} value={tz} onChange={e => setTz(e.target.value)} placeholder="UTC, +05:30, -08:00" style={{ ...fieldStyle, fontFamily: font.mono }} />
           </div>
         )}
 
-        <label style={{ fontSize: textSize.caption, fontWeight: 600, color: colors.textMuted, display: 'block', marginBottom: space.sm }}>Retries on failure</label>
-        <input type="number" min={0} max={10} value={maxRetries} onChange={e => setMaxRetries(e.target.value)} style={{ ...fieldStyle, marginBottom: space.xs }} />
+        <label htmlFor={`${fieldId}-retries`} style={{ fontSize: textSize.caption, fontWeight: 600, color: colors.textMuted, display: 'block', marginBottom: space.sm }}>Retries on failure</label>
+        <TextField id={`${fieldId}-retries`} type="number" min={0} max={10} value={maxRetries} onChange={e => setMaxRetries(e.target.value)} style={{ ...fieldStyle, marginBottom: space.xs }} />
         <div style={{ fontSize: textSize.micro, color: colors.textDim, marginBottom: space.xxl }}>0 = no retry. If retries are exhausted, the job is escalated to your Decision Inbox.</div>
 
       </>

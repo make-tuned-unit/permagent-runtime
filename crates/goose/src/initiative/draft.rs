@@ -14,10 +14,12 @@
 //!      origination never depends on model availability and has a zero-token
 //!      floor.
 
+use crate::agents::reply_parts::AccountedFastCompletion;
 use crate::conversation::message::Message;
 use crate::initiative::command_counter::CommandPattern;
 use crate::providers::base::Provider;
 use crate::recognition;
+use crate::session::SessionManager;
 use sqlx::{Pool, Sqlite};
 use std::sync::Arc;
 
@@ -34,10 +36,17 @@ pub struct DraftedProposal {
 /// must suppress re-origination (no token spent). Novel or positively-resolved
 /// observations are not pruned.
 pub async fn is_pruned(pool: &Pool<Sqlite>, normalized: &str) -> bool {
-    match recognition::seen_observation(pool, normalized).await {
-        Some(seen) => seen.was_bounced(),
-        None => false,
+    if recognition::seen_observation(pool, normalized)
+        .await
+        .is_some_and(|s| s.was_bounced())
+    {
+        return true;
     }
+    let key = crate::initiative::command_counter::decline_key(normalized);
+    key != normalized
+        && recognition::seen_observation(pool, &key)
+            .await
+            .is_some_and(|s| s.was_bounced())
 }
 
 /// Deterministic zero-token proposal. The guaranteed floor and the fallback when
@@ -72,10 +81,24 @@ pub async fn model_draft(
         pattern.exemplars.join("\n")
     ));
 
-    let (response, _usage) = provider
-        .complete_fast(DRAFT_SESSION_ID, system, std::slice::from_ref(&user), &[])
-        .await
-        .ok()?;
+    let manager = std::sync::Arc::new(SessionManager::instance());
+    let session = AccountedFastCompletion::ensure_background_session(
+        std::sync::Arc::clone(&manager),
+        DRAFT_SESSION_ID,
+    )
+    .await
+    .ok()?;
+    let (response, _usage) = AccountedFastCompletion::complete_fast_accounted(
+        manager,
+        session,
+        std::sync::Arc::clone(provider),
+        system,
+        std::slice::from_ref(&user),
+        &[],
+        false,
+    )
+    .await
+    .ok()?;
     parse_draft(&response.as_concat_text())
 }
 
@@ -141,6 +164,17 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn declined_display_variants_preserve_different_commands_and_operands() {
+        let pool = test_pool().await;
+        recognition::mark_observation_bounced(&pool, "git status --short").await;
+        assert!(is_pruned(&pool, "git status").await);
+        assert!(is_pruned(&pool, "git status --porcelain").await);
+        assert!(!is_pruned(&pool, "git status -- --short").await);
+        assert!(!is_pruned(&pool, "git status && git pull").await);
+        assert!(!is_pruned(&pool, "git diff --shortstat").await);
+    }
+
     #[test]
     fn template_is_nonempty_and_mentions_command() {
         let d = template_draft(&pattern());
@@ -161,6 +195,17 @@ mod tests {
     fn parse_rejects_empty_fields() {
         assert!(parse_draft(r#"{"title":"","description":"x"}"#).is_none());
         assert!(parse_draft("no json here").is_none());
+    }
+
+    #[test]
+    fn model_draft_cannot_bypass_the_shared_paid_dispatch_boundary() {
+        let source = include_str!("draft.rs");
+        let direct_call = [".", "complete_fast("].concat();
+        assert!(source.contains("complete_fast_accounted"));
+        assert!(
+            !source.contains(&direct_call),
+            "initiative draft must not call Provider::complete_fast directly"
+        );
     }
 
     #[tokio::test]

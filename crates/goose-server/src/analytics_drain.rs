@@ -73,6 +73,12 @@ const FIRST_CURSOR: &str = "0";
 /// How long collected events are kept. Beyond the dashboard's longest window,
 /// so nothing displayable is ever removed.
 const RETENTION_DAYS: u32 = 400;
+/// Ceiling on how many days of missed rollups one project will backfill in a
+/// single pass — a guard against a corrupted or very old
+/// `analytics_rollup_state` row walking months of history, not a fairness
+/// quota. 35 days comfortably covers the "machine slept for a week" case the
+/// event drain itself is documented to catch up on (see the module doc).
+const MAX_ROLLUP_DAYS_PER_PASS: i64 = 35;
 
 fn http_client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
@@ -128,9 +134,15 @@ struct DrainEvent {
     #[serde(default)]
     country: Option<String>,
     /// Raw user agent, if the relay sends it. Used ONLY to classify is_bot when
-    /// the site did not, and never stored.
+    /// the site did not, and the device class when the relay sent none; never
+    /// stored.
     #[serde(default)]
     user_agent: Option<String>,
+    /// Device class the relay derived from the user agent at its own collect
+    /// time (`mobile` / `tablet` / `desktop`, install brief v3). Anything else
+    /// is ignored rather than stored.
+    #[serde(default)]
+    device: Option<String>,
 }
 
 fn id_as_string<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
@@ -231,9 +243,201 @@ async fn run_once(state: &AppState) -> Result<(), String> {
                 project = %project.name, "analytics drain failed: {e}"
             ),
         }
+        // Fix-as-found (memory-feed lane, 2026-09-25, backfill 2026-09-26): one
+        // Brain fact per project per day, fed from this SAME daily pass so it
+        // needs no timer of its own. `rollup_backlog` walks every day since
+        // this project's last successful rollup (bounded by
+        // `MAX_ROLLUP_DAYS_PER_PASS`) rather than only ever "yesterday" — a
+        // multi-day outage must not permanently lose every day but the most
+        // recent. Best-effort throughout: a rollup failure must never stop
+        // the drain loop from reaching the next project.
+        rollup_backlog(&pool, &project.id, &project.name).await;
     }
     sweep_behavioural_bots(&pool, &projects).await;
     Ok(())
+}
+
+/// Lazily creates the tiny state table that remembers, per project, the last
+/// date [`rollup_analytics_day`] was successfully run for (fix-as-found,
+/// backfill lane 2026-09-26). Without it the daily pass only ever knew
+/// "yesterday": a machine down for several days drained every backlogged raw
+/// event into `analytics_events` (the cursor-based drain is fine) but fed the
+/// Brain a rollup fact for only the single most recent day — every earlier
+/// day's pageviews/CTA data sat in the database and was never surfaced.
+/// `CREATE TABLE IF NOT EXISTS` here, next to the code that uses it, mirrors
+/// how other single-file state (e.g. `council_weekly_parents`) is owned.
+async fn ensure_rollup_state_table(pool: &Pool<Sqlite>) -> Result<(), String> {
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS analytics_rollup_state (
+            project_id TEXT PRIMARY KEY,
+            last_rolled_up_date TEXT NOT NULL
+        )",
+    )
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+async fn last_rolled_up_date(pool: &Pool<Sqlite>, project_id: &str) -> Option<chrono::NaiveDate> {
+    let stored: Option<String> = sqlx::query_scalar(
+        "SELECT last_rolled_up_date FROM analytics_rollup_state WHERE project_id = ?",
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    stored.and_then(|s| chrono::NaiveDate::parse_from_str(&s, "%Y-%m-%d").ok())
+}
+
+async fn set_last_rolled_up_date(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+    date: chrono::NaiveDate,
+) -> Result<(), String> {
+    sqlx::query(
+        "INSERT INTO analytics_rollup_state (project_id, last_rolled_up_date) VALUES (?1, ?2)
+         ON CONFLICT(project_id) DO UPDATE SET last_rolled_up_date = excluded.last_rolled_up_date",
+    )
+    .bind(project_id)
+    .bind(date.format("%Y-%m-%d").to_string())
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Roll up every day since `project_id`'s last successful rollup, through
+/// yesterday, instead of only ever computing the single most recent day.
+///
+/// A project that has never been rolled up starts at yesterday, same as the
+/// original single-day behaviour — there is no earlier "last success" to
+/// resume from, and walking a brand-new project's entire history on first
+/// sight would be a surprise cost, not a backfill. A project that fell behind
+/// (daemon downtime, a missed pass) resumes the day after its last success,
+/// bounded by [`MAX_ROLLUP_DAYS_PER_PASS`] so a corrupted or ancient cursor
+/// cannot walk unbounded history.
+///
+/// Stops at the first failing day so the next pass retries from there — the
+/// persisted cursor only ever advances past a day that actually succeeded.
+async fn rollup_backlog(pool: &Pool<Sqlite>, project_id: &str, project_name: &str) {
+    if let Err(e) = ensure_rollup_state_table(pool).await {
+        tracing::debug!(
+            target: "analytics_drain",
+            project = %project_name, "analytics rollup state unavailable: {e}"
+        );
+        return;
+    }
+    let yesterday = (chrono::Utc::now() - chrono::Duration::days(1)).date_naive();
+    let earliest = last_rolled_up_date(pool, project_id)
+        .await
+        .map(|d| d + chrono::Duration::days(1))
+        .unwrap_or(yesterday);
+    let mut date = earliest.max(yesterday - chrono::Duration::days(MAX_ROLLUP_DAYS_PER_PASS));
+    if date > yesterday {
+        return; // already caught up — e.g. a second pass on the same day
+    }
+    loop {
+        if let Err(e) = rollup_analytics_day(pool, project_id, project_name, date).await {
+            tracing::debug!(
+                target: "analytics_drain",
+                project = %project_name, %date, "analytics rollup skipped: {e}"
+            );
+            break;
+        }
+        if let Err(e) = set_last_rolled_up_date(pool, project_id, date).await {
+            tracing::debug!(
+                target: "analytics_drain",
+                project = %project_name, "could not persist rollup progress: {e}"
+            );
+            break;
+        }
+        if date >= yesterday {
+            break;
+        }
+        date += chrono::Duration::days(1);
+    }
+}
+
+/// Feed the Brain one memory summarizing `project_id`'s first-party analytics
+/// for `date` (memory-feed lane, fix-as-found 2026-09-25) — pageviews, CTA
+/// clicks (`analytics_events` rows with `kind='event' AND name='cta_click'`,
+/// the convention `first_party_analytics.rs` documents), and the day's top
+/// page. Keyed `analytics:{project_id}:{date}` so re-running this for the same
+/// day (a restart, a second daily pass after a long sleep) upserts the same
+/// fact instead of piling up duplicates. Returns the fed content for tests; a
+/// day with no pageviews and no CTA clicks feeds nothing — a silent day is not
+/// a fact worth remembering, and would otherwise read as "0 of everything"
+/// forever once the project goes quiet.
+pub async fn rollup_analytics_day(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+    project_name: &str,
+    date: chrono::NaiveDate,
+) -> Result<Option<String>, String> {
+    let date_str = date.format("%Y-%m-%d").to_string();
+    let start = format!("{date_str}T00:00:00.000Z");
+    let end = format!("{date_str}T23:59:59.999Z");
+
+    let pageviews: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM analytics_events \
+         WHERE project_id = ? AND kind = 'pageview' AND created_at >= ? AND created_at <= ?",
+    )
+    .bind(project_id)
+    .bind(&start)
+    .bind(&end)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let cta_clicks: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM analytics_events \
+         WHERE project_id = ? AND kind = 'event' AND name = 'cta_click' \
+           AND created_at >= ? AND created_at <= ?",
+    )
+    .bind(project_id)
+    .bind(&start)
+    .bind(&end)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    if pageviews == 0 && cta_clicks == 0 {
+        return Ok(None);
+    }
+
+    let top_page: Option<String> = sqlx::query_scalar(
+        "SELECT path FROM analytics_events \
+         WHERE project_id = ? AND kind = 'pageview' AND created_at >= ? AND created_at <= ? \
+         GROUP BY path ORDER BY COUNT(*) DESC, path ASC LIMIT 1",
+    )
+    .bind(project_id)
+    .bind(&start)
+    .bind(&end)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let content = match &top_page {
+        Some(p) => format!(
+            "{project_name}, {date_str}: {pageviews} pageviews, {cta_clicks} CTA clicks, top page {p}"
+        ),
+        None => format!(
+            "{project_name}, {date_str}: {pageviews} pageviews, {cta_clicks} CTA clicks"
+        ),
+    };
+
+    permagent::brain_feed::feed_for_project(
+        pool,
+        permagent::brain_feed::FeedSource::Analytics,
+        permagent::brain_feed::feed_key("analytics", project_id, &date_str),
+        project_id,
+        content.clone(),
+    )
+    .await;
+
+    Ok(Some(content))
 }
 
 /// Drain ONE project and persist what the pass learned.
@@ -254,7 +458,7 @@ async fn drain_one(
     // sovereign flip or unwritable audit skips the project rather than
     // egressing unaudited.
     if !permagent::sovereignty::guard_outbound_egress(
-        permagent::sovereignty::EgressKind::Telemetry,
+        permagent::sovereignty::EgressKind::AnalyticsPull,
         &drain_url,
         &project.id,
     )
@@ -263,7 +467,18 @@ async fn drain_one(
         return None;
     }
 
-    let outcome = drain_project(pool, &project.id, &drain_url, &secret, &mut config).await;
+    // The public site URL is passed alongside the drain URL: the drain endpoint
+    // can live on a relay domain, and it is the SITE's host that decides what
+    // counts as a self-referral (see `drain_project`).
+    let outcome = drain_project(
+        pool,
+        &project.id,
+        project.site_url.as_deref(),
+        &drain_url,
+        &secret,
+        &mut config,
+    )
+    .await;
     // Persist the cursor/status regardless of outcome: a partial catch-up
     // must keep its progress, and a failure must be visible in the UI
     // rather than looking like a quiet traffic day.
@@ -381,14 +596,17 @@ async fn prune_old_events(pool: &Pool<Sqlite>) {
 async fn drain_project(
     pool: &Pool<Sqlite>,
     project_id: &str,
+    site_url: Option<&str>,
     drain_url: &str,
     secret: &str,
     config: &mut crate::routes::first_party_analytics::DrainState,
 ) -> Result<usize, String> {
     let mut total = 0usize;
-    // The site's own host, for the self-referral drop in insert_event. The
-    // drain URL IS the site's origin, so no extra configuration is needed.
-    let site_host = classify::referrer_host(drain_url);
+    // The drain URL is the relay endpoint and may be on a different host from
+    // the public site. Use the project's authoritative site URL for the
+    // self-referral drop; if it is absent, leave the host unknown rather than
+    // silently discarding referrals to the relay host.
+    let site_host = site_url.and_then(classify::referrer_host);
     // A retention gap is not an error — the drain succeeds, it just succeeds
     // over a hole. It therefore reached the success path at the bottom, which
     // clears `last_error`, and the one durable record that data was lost was
@@ -529,17 +747,30 @@ async fn insert_event(
             .map(|ua| classify::is_bot(Some(ua)))
             .unwrap_or(false)
     }) as i64;
+    // Prefer the relay's own class; derive it from a forwarded user agent
+    // otherwise. A pre-v3 relay sends neither, and the row says so with NULL.
+    let device = ev
+        .device
+        .as_deref()
+        .and_then(classify::normalize_device)
+        .or_else(|| {
+            ev.user_agent
+                .as_deref()
+                .and_then(|ua| classify::device_class(Some(ua)))
+        });
     let properties = ev
         .properties
         .as_ref()
-        .and_then(classify::sanitize_properties);
+        .and_then(|p| classify::sanitize_event_properties(kind, ev.name.as_deref(), p));
     // Drop self-referrals at ingest. `document.referrer` is the site's own URL
     // on every hard internal load — a reload, an open-in-new-tab, or crossing a
     // locale boundary that is a full navigation — so storing it raw makes the
     // site the top "referrer" of itself. The snippet cannot fix this without
     // knowing its own host reliably; the daemon does, from the drain URL. Fixed
     // here rather than in each query so every downstream aggregate inherits it.
-    // (Reported against reckonize.org, 2026-08-06.)
+    // The public project URL is passed separately because the drain endpoint
+    // can be hosted on a relay domain. (Reported against reckonize.org,
+    // 2026-08-06.)
     // Normalize BOTH sides through referrer_host: it lowercases and strips
     // `www.`, so comparing a normalized host against a raw one silently never
     // matches (caught by CI — "www.reckonize.org" vs "reckonize.org"). Running
@@ -552,14 +783,28 @@ async fn insert_event(
             _ => true,
         }
     });
+    let referrer = crate::routes::analytics_classify::sanitize_referrer(referrer);
+
+    // Join the visitor's open session (30-minute window) or keep/mint an id.
+    // A re-drained duplicate is dropped by INSERT OR IGNORE below, so stitching
+    // it is harmless.
+    let session_id = crate::analytics_sessions::stitch_session_id(
+        pool,
+        project_id,
+        ev.visitor_hash.as_deref(),
+        &created_at,
+        ev.session_id.as_deref(),
+    )
+    .await;
 
     // INSERT OR IGNORE against UNIQUE(project_id, source_event_id): re-draining
     // the same window is a no-op instead of inflating every count.
     sqlx::query(
         "INSERT OR IGNORE INTO analytics_events
             (project_id, kind, path, referrer, name, visitor_hash, created_at, source_event_id,
-             properties, is_bot, session_id, utm_source, utm_medium, utm_campaign, country)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+             properties, is_bot, session_id, utm_source, utm_medium, utm_campaign, country,
+             device)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
     )
     .bind(project_id)
     .bind(kind)
@@ -571,11 +816,12 @@ async fn insert_event(
     .bind(&ev.id)
     .bind(&properties)
     .bind(is_bot)
-    .bind(ev.session_id.as_deref())
+    .bind(session_id.as_deref())
     .bind(ev.utm_source.as_deref().or(utm.source.as_deref()))
     .bind(ev.utm_medium.as_deref().or(utm.medium.as_deref()))
     .bind(ev.utm_campaign.as_deref().or(utm.campaign.as_deref()))
     .bind(ev.country.as_deref())
+    .bind(device)
     .execute(pool)
     .await
     .map_err(|e| format!("insert failed: {e}"))?;
@@ -669,6 +915,7 @@ mod tests {
             utm_campaign: None,
             country: None,
             user_agent: None,
+            device: None,
         }
     }
 
@@ -715,6 +962,174 @@ mod tests {
             stored[1].as_deref(),
             Some("https://news.ycombinator.com/"),
             "a genuine referrer must survive"
+        );
+    }
+
+    /// Device class at the relay ingest path: the relay's own `device` wins,
+    /// a forwarded user agent is classified when there is none, a value that
+    /// is not one of the three classes is ignored, and a pre-v3 relay that
+    /// sends neither leaves the column NULL — never a guess.
+    #[tokio::test]
+    async fn the_drain_stores_the_device_class_and_never_the_user_agent() {
+        let pool = mem_pool().await;
+        let mut reported = ev("1", "2026-07-01T10:00:00Z");
+        reported.device = Some("Mobile".into());
+        let mut from_ua = ev("2", "2026-07-01T10:00:01Z");
+        from_ua.user_agent = Some(
+            "Mozilla/5.0 (iPad; CPU OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like \
+             Gecko) Version/17.5 Mobile/15E148 Safari/604.1"
+                .into(),
+        );
+        let mut junk = ev("3", "2026-07-01T10:00:02Z");
+        junk.device = Some("smart fridge".into());
+        let old = ev("4", "2026-07-01T10:00:03Z");
+        for e in [&reported, &from_ua, &junk, &old] {
+            insert_event(&pool, "p1", e, None).await.unwrap();
+        }
+        let stored: Vec<Option<String>> =
+            sqlx::query_scalar("SELECT device FROM analytics_events ORDER BY source_event_id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            stored,
+            vec![Some("mobile".into()), Some("tablet".into()), None, None]
+        );
+        let leaked: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM analytics_events
+              WHERE coalesce(properties, '') LIKE '%Mozilla%' OR coalesce(path, '') LIKE '%Mozilla%'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(leaked, 0, "the user agent itself is never stored");
+    }
+
+    /// Relayed v3 telemetry is validated again here: the site's collector was
+    /// written by a coding agent, so its clamps are not ours to trust.
+    #[tokio::test]
+    async fn relayed_telemetry_is_sanitized_at_ingest() {
+        let pool = mem_pool().await;
+        let mut err = ev("1", "2026-07-01T10:00:00Z");
+        err.kind = Some("event".into());
+        err.name = Some("js_error".into());
+        err.properties = Some(serde_json::json!({
+            "msg": "no user jane@x.io (id 1234567)", "file": "app.js", "line": 3, "stack": "s"
+        }));
+        let mut vitals = ev("2", "2026-07-01T10:00:01Z");
+        vitals.kind = Some("event".into());
+        vitals.name = Some("web_vitals".into());
+        vitals.properties = Some(serde_json::json!({ "lcp": "fast", "inp": 180, "cls": -1 }));
+        let mut signup = ev("3", "2026-07-01T10:00:02Z");
+        signup.kind = Some("event".into());
+        signup.name = Some("signup_completed".into());
+        signup.properties = Some(serde_json::json!({ "user_id": "jane@x.io", "plan": "pro" }));
+        for e in [&err, &vitals, &signup] {
+            insert_event(&pool, "p1", e, None).await.unwrap();
+        }
+        let stored: Vec<Option<String>> =
+            sqlx::query_scalar("SELECT properties FROM analytics_events ORDER BY source_event_id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        let parse = |i: usize| -> serde_json::Value {
+            serde_json::from_str(stored[i].as_deref().unwrap()).unwrap()
+        };
+        assert_eq!(
+            parse(0),
+            serde_json::json!({ "msg": "no user <email> (id #)", "file": "app.js", "line": 3 })
+        );
+        assert_eq!(parse(1), serde_json::json!({ "inp": 180 }));
+        assert_eq!(parse(2), serde_json::json!({ "plan": "pro" }));
+    }
+
+    #[tokio::test]
+    async fn relay_events_one_minute_apart_share_a_stitched_session() {
+        let pool = mem_pool().await;
+        let mut a = ev("1", "2026-07-01T10:00:00Z");
+        a.session_id = Some("tab-a".into());
+        let mut b = ev("2", "2026-07-01T10:01:00Z");
+        b.session_id = Some("tab-b".into());
+        insert_event(&pool, "p1", &a, None).await.unwrap();
+        insert_event(&pool, "p1", &b, None).await.unwrap();
+        let stored: Vec<Option<String>> =
+            sqlx::query_scalar("SELECT session_id FROM analytics_events ORDER BY source_event_id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(stored[0].as_deref(), Some("tab-a"));
+        assert_eq!(stored[1].as_deref(), Some("tab-a"));
+    }
+
+    #[tokio::test]
+    async fn relay_events_forty_minutes_apart_keep_their_own_sessions() {
+        let pool = mem_pool().await;
+        let mut a = ev("1", "2026-07-01T10:00:00Z");
+        a.session_id = Some("tab-a".into());
+        let mut b = ev("2", "2026-07-01T10:40:00Z");
+        b.session_id = Some("tab-b".into());
+        insert_event(&pool, "p1", &a, None).await.unwrap();
+        insert_event(&pool, "p1", &b, None).await.unwrap();
+        let stored: Vec<Option<String>> =
+            sqlx::query_scalar("SELECT session_id FROM analytics_events ORDER BY source_event_id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(stored[0].as_deref(), Some("tab-a"));
+        assert_eq!(stored[1].as_deref(), Some("tab-b"));
+    }
+
+    #[tokio::test]
+    async fn drain_uses_project_site_url_not_relay_host_and_sanitizes_links() {
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "events": [
+                    { "id": 1, "kind": "pageview", "path": "/", "referrer": "https://grocerysaver.ca/pricing?session=private#top", "at": "2026-07-01T10:00:00Z" },
+                    { "id": 2, "kind": "pageview", "path": "/", "referrer": "https://www.reddit.com/r/example/comments/abc?context=3#comment-1", "at": "2026-07-01T10:01:00Z" }
+                ],
+                "latestId": "2"
+            })))
+            .mount(&server)
+            .await;
+
+        let pool = mem_pool().await;
+        let mut state = crate::routes::first_party_analytics::DrainState {
+            site_key: "k".into(),
+            ingest_base: None,
+            drain_url: None,
+            cursor: None,
+            last_drain_at: None,
+            last_error: None,
+            relay_latest_id: None,
+            frustration_clicks: false,
+            identify: false,
+        };
+        let relay_url = format!("{}/api/permagent-analytics/drain", server.uri());
+        drain_project(
+            &pool,
+            "p1",
+            Some("https://grocerysaver.ca"),
+            &relay_url,
+            "SECRET123",
+            &mut state,
+        )
+        .await
+        .unwrap();
+
+        let stored: Vec<Option<String>> =
+            sqlx::query_scalar("SELECT referrer FROM analytics_events ORDER BY source_event_id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(stored[0], None, "the public site host is internal");
+        assert_eq!(
+            stored[1].as_deref(),
+            Some("https://www.reddit.com/r/example/comments/abc"),
+            "the relay host must not be treated as the public site and private suffixes are removed"
         );
     }
 
@@ -823,10 +1238,12 @@ mod tests {
             last_drain_at: None,
             last_error: None,
             relay_latest_id: None,
+            frustration_clicks: false,
+            identify: false,
         };
         let url = format!("{}/api/permagent-analytics/drain", server.uri());
 
-        let n = drain_project(&pool, "p1", &url, "SECRET123", &mut state)
+        let n = drain_project(&pool, "p1", None, &url, "SECRET123", &mut state)
             .await
             .expect("a gap is not a failure — the drain still succeeds");
 
@@ -903,6 +1320,8 @@ mod tests {
             last_drain_at: None,
             last_error: None,
             relay_latest_id: None,
+            frustration_clicks: false,
+            identify: false,
         };
         // The URL EXACTLY as it was stored for Evntally — cursor params and all.
         let url = format!(
@@ -910,7 +1329,7 @@ mod tests {
             server.uri()
         );
 
-        let first = drain_project(&pool, "p1", &url, "SECRET123", &mut state)
+        let first = drain_project(&pool, "p1", None, &url, "SECRET123", &mut state)
             .await
             .expect("first pass succeeds");
         assert_eq!(first, 2, "first pass ingests page one");
@@ -927,7 +1346,7 @@ mod tests {
         );
 
         let mut next_day = round_tripped;
-        let second = drain_project(&pool, "p1", &url, "SECRET123", &mut next_day)
+        let second = drain_project(&pool, "p1", None, &url, "SECRET123", &mut next_day)
             .await
             .expect("second pass succeeds");
         assert_eq!(second, 0, "nothing new — and nothing re-pulled");
@@ -987,10 +1406,12 @@ mod tests {
             last_drain_at: None,
             last_error: None,
             relay_latest_id: None,
+            frustration_clicks: false,
+            identify: false,
         };
         let url = format!("{}/api/permagent-analytics/drain", server.uri());
 
-        let n = drain_project(&pool, "p1", &url, "SECRET123", &mut state)
+        let n = drain_project(&pool, "p1", None, &url, "SECRET123", &mut state)
             .await
             .expect("drain succeeds");
         assert_eq!(n, 2, "both events ingested");
@@ -1023,7 +1444,7 @@ mod tests {
         // A second pass (daemon restarted, same window re-offered) must not
         // double-count — the failure mode that inflates every number.
         state.cursor = None;
-        drain_project(&pool, "p1", &url, "SECRET123", &mut state)
+        drain_project(&pool, "p1", None, &url, "SECRET123", &mut state)
             .await
             .unwrap();
         let total: i64 = sqlx::query_scalar("SELECT count(*) FROM analytics_events")
@@ -1053,8 +1474,10 @@ mod tests {
             last_drain_at: None,
             last_error: None,
             relay_latest_id: None,
+            frustration_clicks: false,
+            identify: false,
         };
-        let err = drain_project(&pool, "p1", &server.uri(), "WRONG", &mut state)
+        let err = drain_project(&pool, "p1", None, &server.uri(), "WRONG", &mut state)
             .await
             .unwrap_err();
         assert!(err.contains("401"), "got {err}");
@@ -1062,5 +1485,246 @@ mod tests {
             state.last_error.as_deref().unwrap_or("").contains("401"),
             "the UI must be able to show why ingestion stopped"
         );
+    }
+
+    /// `rollup_analytics_day` — one Brain fact per project per day (fix-as-
+    /// found, memory-feed lane 2026-09-25). Uses the full spectral schema
+    /// (not the bare `mem_pool`) so the fed row actually lands in
+    /// `brain_feed_outbox`, not just silently no-ops on a missing table.
+    async fn full_pool() -> Pool<Sqlite> {
+        let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        permagent::session::spectral_schema::init_spectral_db(&pool)
+            .await
+            .unwrap();
+        pool
+    }
+
+    fn day_ev(id: &str, kind: &str, path: &str, name: Option<&str>, at: &str) -> DrainEvent {
+        DrainEvent {
+            id: id.to_string(),
+            kind: Some(kind.to_string()),
+            path: Some(path.to_string()),
+            referrer: None,
+            name: name.map(str::to_string),
+            visitor_hash: Some("v".into()),
+            at: Some(at.to_string()),
+            properties: None,
+            is_bot: None,
+            session_id: None,
+            utm_source: None,
+            utm_medium: None,
+            utm_campaign: None,
+            country: None,
+            user_agent: None,
+            device: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn rollup_counts_pageviews_cta_clicks_and_names_the_top_page() {
+        let pool = full_pool().await;
+        sqlx::query("INSERT INTO projects (id, user_id, slug, name, status) VALUES ('p1','default','evntally','Evntally','active')")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let day = "2026-09-24";
+        insert_event(
+            &pool,
+            "p1",
+            &day_ev(
+                "1",
+                "pageview",
+                "/events/freya-fest",
+                None,
+                &format!("{day}T10:00:00Z"),
+            ),
+            None,
+        )
+        .await
+        .unwrap();
+        insert_event(
+            &pool,
+            "p1",
+            &day_ev(
+                "2",
+                "pageview",
+                "/events/freya-fest",
+                None,
+                &format!("{day}T10:05:00Z"),
+            ),
+            None,
+        )
+        .await
+        .unwrap();
+        insert_event(
+            &pool,
+            "p1",
+            &day_ev(
+                "3",
+                "pageview",
+                "/pricing",
+                None,
+                &format!("{day}T10:10:00Z"),
+            ),
+            None,
+        )
+        .await
+        .unwrap();
+        insert_event(
+            &pool,
+            "p1",
+            &day_ev(
+                "4",
+                "event",
+                "/pricing",
+                Some("cta_click"),
+                &format!("{day}T10:11:00Z"),
+            ),
+            None,
+        )
+        .await
+        .unwrap();
+        // A different day must not bleed into this one.
+        insert_event(
+            &pool,
+            "p1",
+            &day_ev("5", "pageview", "/pricing", None, "2026-09-25T00:00:00Z"),
+            None,
+        )
+        .await
+        .unwrap();
+
+        let date = chrono::NaiveDate::from_ymd_opt(2026, 9, 24).unwrap();
+        let content = rollup_analytics_day(&pool, "p1", "Evntally", date)
+            .await
+            .unwrap()
+            .expect("a day with traffic feeds a fact");
+        assert_eq!(
+            content,
+            "Evntally, 2026-09-24: 3 pageviews, 1 CTA clicks, top page /events/freya-fest"
+        );
+
+        let fed: String =
+            sqlx::query_scalar("SELECT content FROM brain_feed_outbox WHERE memory_key = ?")
+                .bind(permagent::brain_feed::feed_key(
+                    "analytics",
+                    "p1",
+                    "2026-09-24",
+                ))
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(fed, content);
+
+        // Re-running the same day upserts — one row, not two.
+        rollup_analytics_day(&pool, "p1", "Evntally", date)
+            .await
+            .unwrap();
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM brain_feed_outbox")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(n, 1, "a re-run must upsert the same key, not duplicate");
+    }
+
+    #[tokio::test]
+    async fn a_silent_day_feeds_nothing() {
+        let pool = full_pool().await;
+        sqlx::query("INSERT INTO projects (id, user_id, slug, name, status) VALUES ('p1','default','evntally','Evntally','active')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let date = chrono::NaiveDate::from_ymd_opt(2026, 9, 24).unwrap();
+        let content = rollup_analytics_day(&pool, "p1", "Evntally", date)
+            .await
+            .unwrap();
+        assert!(
+            content.is_none(),
+            "zero pageviews and zero CTA clicks is not a fact"
+        );
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM brain_feed_outbox")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(n, 0);
+    }
+
+    /// REGRESSION — multi-day downtime must not silently lose every rollup
+    /// but the most recent (confirmed finding, fix-as-found 2026-09-26). The
+    /// old `run_once` computed a single hard-coded `yesterday` and never
+    /// looped over the backlog `drain_one` had just caught up, so a machine
+    /// down for several days fed the Brain a fact for only the latest day —
+    /// earlier non-zero days sat in `analytics_events` and were never
+    /// surfaced. This drives `rollup_backlog` from a stale
+    /// `analytics_rollup_state` cursor (as if the daemon last rolled up three
+    /// days ago) and asserts BOTH missed days get their own fact, and that
+    /// the cursor advances all the way to yesterday.
+    #[tokio::test]
+    async fn multi_day_gap_backfills_every_missed_day_not_just_yesterday() {
+        let pool = full_pool().await;
+        sqlx::query("INSERT INTO projects (id, user_id, slug, name, status) VALUES ('p1','default','evntally','Evntally','active')")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let yesterday = (chrono::Utc::now() - chrono::Duration::days(1)).date_naive();
+        let two_days_ago = yesterday - chrono::Duration::days(1);
+        let three_days_ago = yesterday - chrono::Duration::days(2);
+
+        // Raw events for both missed days already sit in analytics_events —
+        // the cursor-based event drain is not what's broken here — but no
+        // rollup has run since `three_days_ago`.
+        for (i, day) in [three_days_ago, two_days_ago, yesterday].iter().enumerate() {
+            insert_event(
+                &pool,
+                "p1",
+                &day_ev(
+                    &(i + 1).to_string(),
+                    "pageview",
+                    "/deals",
+                    None,
+                    &format!("{}T10:00:00Z", day.format("%Y-%m-%d")),
+                ),
+                None,
+            )
+            .await
+            .unwrap();
+        }
+
+        ensure_rollup_state_table(&pool).await.unwrap();
+        set_last_rolled_up_date(&pool, "p1", three_days_ago)
+            .await
+            .unwrap();
+
+        rollup_backlog(&pool, "p1", "Evntally").await;
+
+        let n: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM brain_feed_outbox WHERE memory_key LIKE 'analytics:p1:%'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            n, 2,
+            "both missed days must get their own rollup fact, not just yesterday"
+        );
+
+        assert_eq!(
+            last_rolled_up_date(&pool, "p1").await,
+            Some(yesterday),
+            "the cursor must advance all the way to yesterday once caught up"
+        );
+
+        // A pass that runs again the same day must not re-walk what it just
+        // caught up on.
+        rollup_backlog(&pool, "p1", "Evntally").await;
+        let n_again: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM brain_feed_outbox WHERE memory_key LIKE 'analytics:p1:%'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(n_again, 2, "already caught up — nothing to re-roll");
     }
 }

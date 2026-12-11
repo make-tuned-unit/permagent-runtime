@@ -64,3 +64,11 @@ async fn test_local_inference_cold_vs_warm() {
         println!("Warning: warm was not faster (model may have been pre-loaded by another test)");
     }
 }
+
+/// Test binaries and examples never act on real machine state (launchd,
+/// LaunchAgent plists, the user's trading bot): see
+/// `permagent::config::base::real_side_effects_forbidden`.
+#[ctor::ctor(unsafe)]
+fn forbid_real_side_effects_in_this_binary() {
+    permagent::config::base::forbid_real_side_effects();
+}

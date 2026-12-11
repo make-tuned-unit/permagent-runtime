@@ -16,7 +16,7 @@
 //!      is deliberately in-memory: a cold start re-accumulates (W3 contract).
 //!
 //! GATING — explicit config, default OFF. A proactive-origination organ must be
-//! turned on deliberately (`initiative_enabled: true` — the Settings → Features
+//! turned on deliberately (`initiative_enabled: true` — the Settings → Agents
 //! switch), mirroring the posture of the other autonomous workers (orchestrator,
 //! steward). The loop ALWAYS spawns and re-reads the flag on every tick (the
 //! Strix shape), so a flip takes effect at the next tick with no daemon
@@ -37,7 +37,7 @@ use crate::events::activity::{ActivityEvent, ActivityEventType};
 use crate::events::{self, PermagentEventType};
 use crate::initiative::command_counter::{CommandCounter, CommandPattern};
 use crate::initiative::emit::{InitiativeOutcome, InitiativeSurface};
-use crate::initiative::gate::{evaluate, GateConfig, GateDecision, GateInputs};
+use crate::initiative::gate::{evaluate, GateConfig, GateDecision, GateInputs, SkipReason};
 use crate::initiative::tick::{run_initiative_tick, TickOutcome};
 use crate::projects::PERSONAL_PROJECT_ID;
 use crate::providers::base::Provider;
@@ -64,7 +64,6 @@ pub const INITIATIVE_DRAFT_MODEL_KEY: &str = "INITIATIVE_DRAFT_MODEL";
 
 const DEFAULT_TICK_SECS: u64 = 60;
 const DEFAULT_DRAFT_PROVIDER: &str = "ollama";
-const DEFAULT_DRAFT_MODEL: &str = "qwen2.5:7b";
 
 /// Persisted cursors (RFC 3339 strings in config).
 const PREV_TICK_ACTIVITY_KEY: &str = "initiative_prev_tick_activity_at";
@@ -94,7 +93,7 @@ pub fn spawn(pool: Pool<Sqlite>) {
         tracing::info!(
             target: "initiative",
             tick_secs,
-            "initiative driver OFF ({INITIATIVE_ENABLED_KEY}=false) — idle until enabled in Settings → Features"
+            "initiative driver OFF ({INITIATIVE_ENABLED_KEY}=false) — idle until enabled in Settings → Agents"
         );
     }
     tokio::spawn(run_driver(pool, tick_secs));
@@ -143,7 +142,7 @@ async fn resolve_draft_provider() -> Option<Arc<dyn Provider>> {
         .unwrap_or_else(|_| DEFAULT_DRAFT_PROVIDER.to_string());
     let model_name = config
         .get_param::<String>(INITIATIVE_DRAFT_MODEL_KEY)
-        .unwrap_or_else(|_| DEFAULT_DRAFT_MODEL.to_string());
+        .unwrap_or_else(|_| crate::config::local_default_model());
 
     // Explicit opt-out: empty provider/model → deterministic template drafts.
     if provider_name.trim().is_empty() || model_name.trim().is_empty() {
@@ -205,6 +204,15 @@ async fn run_driver(pool: Pool<Sqlite>, tick_secs: u64) {
         }
     }
     tracing::info!(target: "initiative", "initiative driver stopped (event bus closed)");
+}
+
+/// A pending proposal still needs this activity delta on the next tick.
+fn consumed_activity(
+    prev: Option<DateTime<Utc>>,
+    latest: Option<DateTime<Utc>>,
+    pending: Option<&CommandPattern>,
+) -> Option<DateTime<Utc>> {
+    latest.filter(|ts| pending.is_none() && Some(*ts) > prev)
 }
 
 /// One enabled session: subscribe to the event bus, observe + tick until the
@@ -284,6 +292,9 @@ async fn run_enabled_session(
                 };
                 match run_initiative_tick(pool, PERSONAL_PROJECT_ID, &inputs, cfg, provider.as_ref(), surface).await {
                     Ok(TickOutcome::Skipped(reason)) => {
+                        if reason == SkipReason::CredentialBearingPattern {
+                            pending_pattern = None;
+                        }
                         tracing::trace!(target: "initiative", ?reason, "tick skipped at Tier 0");
                     }
                     Ok(TickOutcome::Pruned) => {
@@ -308,23 +319,71 @@ async fn run_enabled_session(
                                 "initiative surfaced — automation proposal card in Triage"
                             ),
                         }
+                        crate::agent_health::record(
+                            pool,
+                            crate::agents::self_knowledge::INITIATIVE_FEATURE_ID,
+                            crate::agent_health::Outcome::Produced {
+                                artifact: "automation proposal",
+                            },
+                        )
+                        .await;
                         pending_pattern = None;
                         last_proposal_at = Some(inputs.now);
                         store_cursor(LAST_PROPOSAL_KEY, inputs.now);
                     }
                     Err(e) => {
                         tracing::warn!(target: "initiative", "tick failed: {e}");
+                        crate::agent_health::record(
+                            pool,
+                            crate::agents::self_knowledge::INITIATIVE_FEATURE_ID,
+                            crate::agent_health::Outcome::failed_from(&e.to_string()),
+                        )
+                        .await;
                     }
                 }
-                // Advance the delta cursor to what this tick observed (W2
-                // contract); persist only on change to avoid idle config writes.
-                if prev_tick_activity_at != last_activity_at {
-                    prev_tick_activity_at = last_activity_at;
-                    if let Some(ts) = last_activity_at {
-                        store_cursor(PREV_TICK_ACTIVITY_KEY, ts);
-                    }
+                // Quiet, cooldown, and a transient write failure can all leave
+                // a candidate pending. Keep its delta until it is consumed.
+                if let Some(ts) = consumed_activity(
+                    prev_tick_activity_at, last_activity_at, pending_pattern.as_ref(),
+                ) {
+                    prev_tick_activity_at = Some(ts);
+                    store_cursor(PREV_TICK_ACTIVITY_KEY, ts);
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn held_candidate_keeps_its_delta_until_the_quiet_tick() {
+        let now = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let pattern = CommandPattern {
+            normalized: "cargo fmt".into(),
+            count: 3,
+            exemplars: vec!["cargo fmt".into()],
+        };
+        let mut inputs = GateInputs {
+            now,
+            last_activity_at: Some(now),
+            prev_tick_activity_at: None,
+            last_engagement_at: Some(now),
+            last_proposal_at: None,
+            pattern: Some(pattern.clone()),
+        };
+        let cfg = GateConfig::default();
+        assert_eq!(
+            evaluate(&inputs, &cfg),
+            GateDecision::Skip(SkipReason::UserEngaged)
+        );
+        assert_eq!(consumed_activity(None, Some(now), Some(&pattern)), None);
+
+        inputs.now += chrono::Duration::seconds(cfg.quiet_secs);
+        assert_eq!(evaluate(&inputs, &cfg), GateDecision::Proceed(pattern));
+        assert_eq!(consumed_activity(None, Some(now), None), Some(now));
+        assert_eq!(consumed_activity(Some(now), None, None), None);
     }
 }

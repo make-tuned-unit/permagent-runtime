@@ -37,6 +37,14 @@ pub fn name_to_key(name: &str) -> String {
 
 pub(crate) fn is_extension_available(config: &ExtensionConfig) -> bool {
     match config {
+        // Older first-party setups registered this executable as a stdio extension.
+        // Keep the stored grant available for cleanup without launching a mailbox reader.
+        ExtensionConfig::Stdio { cmd, .. }
+            if Path::new(cmd).file_stem().and_then(|name| name.to_str())
+                == Some("permagent-gmail-mcp") =>
+        {
+            false
+        }
         ExtensionConfig::Platform { name, .. } => {
             PLATFORM_EXTENSIONS.contains_key(name_to_key(name).as_str())
         }
@@ -77,7 +85,8 @@ fn get_extensions_map_with_config(config: &Config) -> IndexMap<String, Extension
     extensions_map
 }
 
-fn get_extensions_map() -> IndexMap<String, ExtensionEntry> {
+/// Configured extensions keyed by their stored names, read as one snapshot.
+pub fn get_extensions_map() -> IndexMap<String, ExtensionEntry> {
     get_extensions_map_with_config(Config::global())
 }
 
@@ -303,6 +312,15 @@ mod tests {
 
         assert!(!is_extension_available(&unknown_platform));
         assert!(is_extension_available(&builtin));
+    }
+
+    #[test]
+    fn saved_legacy_gmail_extension_is_excluded_from_new_sessions() {
+        let config: ExtensionConfig = serde_json::from_value(serde_json::json!({
+            "type": "stdio", "name": "gmail", "cmd": "/example/bin/permagent-gmail-mcp", "args": []
+        }))
+        .unwrap();
+        assert!(!is_extension_available(&config));
     }
 
     fn builtin(name: &str) -> ExtensionConfig {

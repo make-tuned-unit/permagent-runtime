@@ -6,13 +6,14 @@
 //! Polybot start/pause/scan drive that user's bot; that bot can place orders.
 //! Keys stay in the keychain. Picker ranks the ticker universe the user lists.
 
+use crate::middleware::auth::AuthPrincipal;
 use crate::state::AppState;
 use axum::{
     extract::{DefaultBodyLimit, Multipart, Path, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     routing::{delete, get, patch, post},
-    Json, Router,
+    Extension, Json, Router,
 };
 use permagent::finance_ledger::{self, NewPosition};
 use permagent::finance_statements;
@@ -25,6 +26,10 @@ use permagent::polybot;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+
+/// How long the board waits for an enabled Polybot desk's on-disk status
+/// before answering without it (see `polybot::board_status`).
+const POLYBOT_STATUS_DEADLINE_SECS: u64 = 3;
 
 /// Plain-text `(StatusCode, String)` became "Unknown error" in the tab —
 /// `apiFetch` only reads JSON `{ message }`. Same shape as growth_actions.
@@ -66,6 +71,7 @@ pub fn routes(state: Arc<AppState>) -> Router {
         )
         .route("/api/finance/picker/start", post(start_picker))
         .route("/api/finance/picker/scan", post(scan_picker))
+        .route("/api/finance/picker/judge", post(judge_picker))
         .route("/api/finance/polybot/start", post(start_polybot))
         .route("/api/finance/polybot/pause", post(pause_polybot))
         .route("/api/finance/polybot/scan", post(scan_polybot))
@@ -335,7 +341,11 @@ async fn get_board(State(state): State<Arc<AppState>>) -> Result<Json<FinanceBoa
     let picker_universe_count = picker::checkout_ticker_count().map(|(n, _)| n);
     let picker = PickerView::from(picker::status().await);
     let polybot_enabled = permagent::polybot::is_enabled();
-    let polybot = permagent::polybot::status();
+    let polybot = permagent::polybot::board_status(
+        polybot_enabled,
+        std::time::Duration::from_secs(POLYBOT_STATUS_DEADLINE_SECS),
+    )
+    .await;
 
     let (holdings, sell_signals) = assemble_holdings(&positions, rsi_threshold()).await;
     let picks = if picker_enabled {
@@ -944,7 +954,45 @@ async fn scan_picker() -> Result<Json<PickerAction>, ApiError> {
     }))
 }
 
-async fn start_polybot() -> Result<Json<PickerAction>, ApiError> {
+async fn judge_picker(State(state): State<Arc<AppState>>) -> Result<Json<DailyPick>, ApiError> {
+    if !picker::is_enabled() && !picker::is_configured() {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Picker is off — turn it on from the Finance tab first".into(),
+        )
+            .into());
+    }
+    let pool = state
+        .session_manager()
+        .pool_clone()
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    financier_close::run_judgement_now(&pool)
+        .await
+        .map(Json)
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e).into())
+}
+
+/// Starting Polybot clears its PAUSED kill switch, and a scan asks a running
+/// bot for a trading cycle: the hub's own app (the master token) only, never a
+/// paired device. Pause stays open to every authenticated client.
+fn require_owner_app(principal: &AuthPrincipal) -> Result<(), ApiError> {
+    match principal {
+        AuthPrincipal::Master => Ok(()),
+        AuthPrincipal::Device(_) => Err((
+            StatusCode::FORBIDDEN,
+            "Starting or scanning Polybot is only available in the Permagent app on this \
+             Mac, not from a paired device"
+                .into(),
+        )
+            .into()),
+    }
+}
+
+async fn start_polybot(
+    Extension(principal): Extension<AuthPrincipal>,
+) -> Result<Json<PickerAction>, ApiError> {
+    require_owner_app(&principal)?;
     if !polybot::is_enabled() {
         return Err((
             StatusCode::FORBIDDEN,
@@ -966,7 +1014,10 @@ async fn pause_polybot() -> Result<Json<PickerAction>, ApiError> {
         .map_err(|e| (StatusCode::BAD_GATEWAY, e).into())
 }
 
-async fn scan_polybot() -> Result<Json<PickerAction>, ApiError> {
+async fn scan_polybot(
+    Extension(principal): Extension<AuthPrincipal>,
+) -> Result<Json<PickerAction>, ApiError> {
+    require_owner_app(&principal)?;
     if !polybot::is_enabled() {
         return Err((
             StatusCode::FORBIDDEN,
@@ -1413,6 +1464,30 @@ async fn get_fx(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn only_the_owner_app_can_start_or_scan_polybot() {
+        use tower::ServiceExt;
+        assert!(require_owner_app(&AuthPrincipal::Master).is_ok());
+        let app = Router::new()
+            .route("/api/finance/polybot/start", post(start_polybot))
+            .route("/api/finance/polybot/scan", post(scan_polybot))
+            .layer(Extension(AuthPrincipal::Device("phone-1".to_string())));
+        for path in ["/api/finance/polybot/start", "/api/finance/polybot/scan"] {
+            let request = axum::http::Request::builder()
+                .method("POST")
+                .uri(path)
+                .body(axum::body::Body::empty())
+                .unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let body = String::from_utf8_lossy(&body);
+            assert!(body.contains("paired device"), "{path}: {body}");
+        }
+    }
 
     /// Yahoo prices FX under the same symbols it prices equities. `CAD=X` is
     /// one US dollar in Canadian dollars; a non-USD base pairs both codes.

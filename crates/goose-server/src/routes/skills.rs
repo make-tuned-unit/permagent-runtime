@@ -60,6 +60,7 @@ pub struct SkillProposalResponse {
     occurrence_count: i64,
     description: String,
     source_task_ids: Vec<String>,
+    source_session_ids: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -261,6 +262,7 @@ async fn list_proposals_handler(
                 occurrence_count: p.occurrence_count,
                 description: p.latest_description,
                 source_task_ids: p.source_task_ids,
+                source_session_ids: p.source_session_ids,
             })
             .collect(),
     ))

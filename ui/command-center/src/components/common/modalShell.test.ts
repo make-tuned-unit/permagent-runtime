@@ -68,29 +68,11 @@ const EXEMPT: Record<string, { count: number; why: string }> = {
       + 'is the wrong shape for it. It needs a focus trap of its own, which '
       + 'is a fix, not a migration',
   },
-  'components/voice/MeetingRecorder.tsx': {
-    count: 1,
-    why: 'portalled, dismissed on mousedown rather than click, and drawn on '
-      + "the dropdown gradient rather than the panel surface. It already "
-      + 'carries role/aria-modal/aria-label and Escape, so the shell would '
-      + 'buy restyling, not a floor',
-  },
 };
 
-const FRONTIER: Record<string, { count: number; why: string }> = {
-  'components/settings/ConfigureProviderModal.tsx': {
-    count: 1,
-    why: 'already has the whole floor, hand-rolled — trap, role, aria-modal, '
-      + 'labelledby, Escape, focus return. Migrating it is de-duplication '
-      + '(~86 lines) rather than an a11y gain, so it queues behind the '
-      + 'modals that have no floor at all',
-  },
-  'components/settings/AddCustomProviderModal.tsx': {
-    count: 1,
-    why: 'a literal copy of the trap in ConfigureProviderModal — the pair '
-      + 'moves together, or the duplication survives in the other half',
-  },
-};
+// Empty: C5 moved the last two (ConfigureProviderModal, AddCustomProviderModal)
+// onto DetailModal. A modal waiting its turn goes back in here with a reason.
+const FRONTIER: Record<string, { count: number; why: string }> = {};
 
 function sourceFiles(dir: string, out: string[] = []): string[] {
   for (const entry of readdirSync(dir)) {

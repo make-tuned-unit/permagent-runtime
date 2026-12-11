@@ -448,10 +448,13 @@ impl GatewayHandler {
                                     }
                                 }
                                 MessageContent::ToolResponse(resp) => {
+                                    // An `isError: true` result is a failure too.
+                                    let outcome =
+                                        crate::tool_monitor::ToolOutcome::of(&resp.tool_result);
                                     tracing::debug!(
                                         session_id,
                                         id = %resp.id,
-                                        success = resp.tool_result.is_ok(),
+                                        success = !outcome.is_error(),
                                         "gateway stream: tool response"
                                     );
                                 }
@@ -470,6 +473,13 @@ impl GatewayHandler {
                     tracing::debug!(
                         session_id,
                         "gateway stream: history replaced #{event_count}"
+                    );
+                }
+                Ok(AgentEvent::RuntimeOutcome(outcome)) => {
+                    tracing::debug!(
+                        session_id,
+                        ?outcome,
+                        "gateway stream: runtime outcome #{event_count}"
                     );
                 }
                 Err(e) => {

@@ -4,24 +4,26 @@ use crate::state::AppState;
 use axum::http::StatusCode;
 use axum::routing::put;
 use axum::{
-    extract::Path,
+    extract::{Path, State},
     routing::{delete, get, post},
     Json, Router,
 };
 use permagent::config::declarative_providers::LoadedProvider;
 use permagent::config::paths::Paths;
 use permagent::config::ExtensionEntry;
-use permagent::config::{Config, ConfigError};
+use permagent::config::{Config, ConfigError, ModelRole, RoleModelSource};
 use permagent::model::ModelConfig;
 use permagent::providers::base::{ProviderMetadata, ProviderType};
-use permagent::providers::canonical::maybe_get_canonical_model;
+use permagent::providers::canonical::{
+    current_registry, map_to_canonical_model, maybe_get_canonical_model, Modality,
+};
 use permagent::providers::catalog::{
     get_provider_template, get_providers_by_format, ProviderCatalogEntry, ProviderFormat,
     ProviderTemplate,
 };
-use permagent::providers::create_with_default_model;
 use permagent::providers::get_from_registry;
 use permagent::providers::providers as get_providers;
+use permagent::providers::{create_with_default_model, create_with_named_model};
 use permagent::{
     agents::execute_commands, agents::ExtensionConfig, config::permission::PermissionLevel,
     slash_commands,
@@ -75,6 +77,298 @@ pub struct ConfigResponse {
     /// (re-enable-gate epic part B). Snake_case, e.g. "auto", "approve",
     /// "smart_approve", "chat".
     pub effective_goose_mode: String,
+    /// Effective routes after role-specific keys, session fallback, and
+    /// measured defaults are resolved. The raw `config` map remains intact for
+    /// settings editors; clients that render the active route must use this
+    /// projection so env/default-backed choices are not shown as blank.
+    #[serde(default)]
+    pub resolved_routes: HashMap<String, ResolvedModelRoute>,
+    /// The coding harness's configured per-role WORKER routes
+    /// (`PERMAGENT_ROLE_<ROLE>_PROVIDER/_MODEL`), each with its published
+    /// price. A role that is not listed runs on the coordinator
+    /// (`resolved_routes.harness`). Added 2026-11-06 (flow-tests Area 3 B1)
+    /// so the Build tab can show what a launch will actually spend on.
+    #[serde(default)]
+    pub harness_workers: Vec<ResolvedWorkerRoute>,
+}
+
+/// Minimal startup projection used by the boot screen. Keeping this separate
+/// from [`ConfigResponse`] avoids resolving every configured model route just
+/// to decide whether first-run setup is complete.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct StartupConfigResponse {
+    pub config: StartupConfigValues,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct StartupConfigValues {
+    /// Missing is omitted, while an explicitly stored null is serialized as
+    /// null. The startup classifier treats those states differently.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wizard_complete: Option<Value>,
+}
+
+/// One configured coding-harness worker role and the model it routes to.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct ResolvedWorkerRoute {
+    /// `WorkflowRole` label, e.g. `mechanical`, `edit`, `review`.
+    pub role: String,
+    pub provider: String,
+    pub model: String,
+    /// Published USD per million input tokens; absent when no price is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_usd_per_mtok: Option<f64>,
+    /// Published USD per million output tokens; absent when no price is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_usd_per_mtok: Option<f64>,
+}
+
+// `Eq` dropped 2026-11-06: the harness row now carries f64 prices.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, ToSchema)]
+pub struct ResolvedModelRoute {
+    pub provider: String,
+    pub model: String,
+    /// Canonical catalog input modality, when known for this exact route.
+    /// Missing for older/unlisted models so clients can retain their fallback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_image_input: Option<bool>,
+    /// `configured` | `session_model` | `default` | `half_configured` |
+    /// `disabled` — where the route came from — or, for `harness` only,
+    /// `coordinator_fallback` when the coordinator gate replaced the
+    /// requested route with a graduated one.
+    pub source: String,
+    /// A plain-words sentence when the route shown is not simply the one the
+    /// keys name (today only `harness`, from the coordinator gate). Absent
+    /// otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
+    /// `harness` only: the provider/model the user's config asked for, before
+    /// the coordinator gate. When it differs from `provider`/`model`, the run
+    /// is NOT on the user's chosen model and the Build tab must say so
+    /// (2026-11-06, flow-tests Area 3 B1). Absent on chat/voice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_model: Option<String>,
+    /// `harness` only: the graduated fallback the gate declined because it is
+    /// another provider and `harness_allow_provider_fallback` is off, as
+    /// `provider/model`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declined_fallback: Option<String>,
+    /// `harness` only: published USD per million input/output tokens for the
+    /// route that runs, from the same pricing table the cost meter uses.
+    /// Absent when no price is known (e.g. a local model).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_usd_per_mtok: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_usd_per_mtok: Option<f64>,
+}
+
+/// Published (input, output) USD per Mtok for a route, if known.
+fn route_price_per_mtok(provider: &str, model: &str) -> (Option<f64>, Option<f64>) {
+    if provider.is_empty() || model.is_empty() {
+        return (None, None);
+    }
+    match permagent::providers::canonical::maybe_get_pricing(provider, model) {
+        Some(pricing) => (pricing.input, pricing.output),
+        None => (None, None),
+    }
+}
+
+/// Return a modality answer only when canonical metadata has an input modality
+/// list. Empty lists are unknown, not evidence that the model is text-only.
+fn route_supports_image_input(provider: &str, model: &str) -> Option<bool> {
+    if provider.is_empty() || model.is_empty() {
+        return None;
+    }
+    // Do not use maybe_get_canonical_model here: it synthesizes a Text-only
+    // pricing row for some models absent from the real modality catalog.
+    let registry = current_registry().ok()?;
+    let canonical_id = map_to_canonical_model(provider, model, &registry)?;
+    let (canonical_provider, canonical_model) = canonical_id.split_once('/')?;
+    let canonical = registry.get(canonical_provider, canonical_model)?;
+    let input = &canonical.modalities.input;
+    if input.is_empty() {
+        return None;
+    }
+    Some(input.contains(&Modality::Image))
+}
+
+fn source_label(source: RoleModelSource) -> &'static str {
+    match source {
+        RoleModelSource::Configured => "configured",
+        RoleModelSource::SessionModel => "session_model",
+        RoleModelSource::Default => "default",
+        RoleModelSource::HalfConfigured => "half_configured",
+        RoleModelSource::Disabled => "disabled",
+        RoleModelSource::Unconfigured => "unconfigured",
+    }
+}
+
+fn resolved_route(
+    route: Option<(String, String)>,
+    fallback: (String, String),
+    source: &str,
+) -> ResolvedModelRoute {
+    let (provider, model) = route.unwrap_or(fallback);
+    let supports_image_input = route_supports_image_input(&provider, &model);
+    ResolvedModelRoute {
+        provider,
+        model,
+        supports_image_input,
+        source: source.to_string(),
+        notice: None,
+        requested_provider: None,
+        requested_model: None,
+        declined_fallback: None,
+        input_usd_per_mtok: None,
+        output_usd_per_mtok: None,
+    }
+}
+
+/// The harness row: the coordinator a coding-harness launch from config would
+/// actually run, after `permagent::config::gate_harness_coordinator` — not the
+/// bare `harness_*`/`GOOSE_*` keys, which an ungraduated model's launch
+/// quietly overrides.
+fn harness_resolved_route(
+    effective: permagent::config::EffectiveHarnessRoute,
+) -> ResolvedModelRoute {
+    let source = if effective.outcome == Some(permagent::config::HarnessGateOutcome::Rerouted) {
+        "coordinator_fallback"
+    } else {
+        source_label(effective.source)
+    };
+    let (input_usd_per_mtok, output_usd_per_mtok) =
+        route_price_per_mtok(&effective.route.provider, &effective.route.model);
+    let supports_image_input =
+        route_supports_image_input(&effective.route.provider, &effective.route.model);
+    let (requested_provider, requested_model) = match effective.requested {
+        Some(requested) => (Some(requested.provider), Some(requested.model)),
+        None => (None, None),
+    };
+    ResolvedModelRoute {
+        provider: effective.route.provider,
+        model: effective.route.model,
+        supports_image_input,
+        source: source.to_string(),
+        notice: effective.notice,
+        requested_provider,
+        requested_model,
+        declined_fallback: effective
+            .declined_fallback
+            .map(|r| format!("{}/{}", r.provider, r.model)),
+        input_usd_per_mtok,
+        output_usd_per_mtok,
+    }
+}
+
+/// The configured coding-harness worker routes, priced. See
+/// [`ConfigResponse::harness_workers`].
+fn resolved_worker_routes() -> Vec<ResolvedWorkerRoute> {
+    permagent::cost_router::role_map::configured()
+        .into_iter()
+        .map(|(role, route)| {
+            let (input_usd_per_mtok, output_usd_per_mtok) =
+                route_price_per_mtok(&route.provider, &route.model);
+            ResolvedWorkerRoute {
+                role: role.as_str().to_string(),
+                provider: route.provider,
+                model: route.model,
+                input_usd_per_mtok,
+                output_usd_per_mtok,
+            }
+        })
+        .collect()
+}
+
+/// The concrete route for one session's Chat reply. Role routes take
+/// precedence, then a complete global pair, then the saved session route.
+pub(crate) fn effective_session_chat_route(
+    role: permagent::config::RoleResolution,
+    session_fallback: Option<permagent::config::RoleModel>,
+) -> Option<(permagent::config::RoleModel, &'static str)> {
+    let config = Config::global();
+    let global_route = config
+        .get_goose_provider()
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .zip(
+            config
+                .get_goose_model()
+                .ok()
+                .filter(|v| !v.trim().is_empty()),
+        )
+        .map(|(provider, model)| permagent::config::RoleModel::new(provider, model));
+    resolve_session_chat_route(role, global_route, session_fallback)
+}
+
+fn resolve_session_chat_route(
+    role: permagent::config::RoleResolution,
+    global_route: Option<permagent::config::RoleModel>,
+    session_fallback: Option<permagent::config::RoleModel>,
+) -> Option<(permagent::config::RoleModel, &'static str)> {
+    if let Some(route) = role.route {
+        return Some((route, source_label(role.source)));
+    }
+    if let Some(route) = global_route {
+        return Some((route, source_label(role.source)));
+    }
+    session_fallback.map(|route| (route, "session_model"))
+}
+
+fn resolved_model_routes() -> HashMap<String, ResolvedModelRoute> {
+    let config = Config::global();
+    let fallback = || {
+        (
+            config.get_goose_provider().unwrap_or_default(),
+            config.get_goose_model().unwrap_or_default(),
+        )
+    };
+
+    let chat = permagent::config::role_model_from_config(ModelRole::Chat);
+    let chat_notice = chat.source.reason().map(str::to_string);
+    let chat_route = chat.route.map(|route| (route.provider, route.model));
+
+    let voice = permagent::config::voice_model_from_config();
+    let mut routes = HashMap::with_capacity(3);
+    routes.insert(
+        "chat".to_string(),
+        ResolvedModelRoute {
+            notice: chat_notice,
+            ..resolved_route(chat_route, fallback(), source_label(chat.source))
+        },
+    );
+    routes.insert(
+        "voice".to_string(),
+        match voice {
+            Some((route, source)) => ResolvedModelRoute {
+                supports_image_input: route_supports_image_input(&route.provider, &route.model),
+                provider: route.provider,
+                model: route.model,
+                source: match source {
+                    permagent::config::VoiceModelSource::Configured => "configured",
+                    permagent::config::VoiceModelSource::Default => "default",
+                    permagent::config::VoiceModelSource::HalfConfigured => "half_configured",
+                }
+                .to_string(),
+                notice: None,
+                requested_provider: None,
+                requested_model: None,
+                declined_fallback: None,
+                input_usd_per_mtok: None,
+                output_usd_per_mtok: None,
+            },
+            // `None` is the explicit voice=session choice. Expose the
+            // effective session route rather than leaving the mobile control
+            // blank, while retaining the raw keys for the settings editor.
+            None => resolved_route(None, fallback(), "session_model"),
+        },
+    );
+    routes.insert(
+        "harness".to_string(),
+        harness_resolved_route(permagent::config::effective_harness_route_from_config()),
+    );
+    routes
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
@@ -91,6 +385,237 @@ pub struct ProviderDetails {
     /// clients can warn about the stale env value.
     #[serde(default)]
     pub env_override_active: bool,
+    /// Models the provider's own API reported on its last successful refresh
+    /// (the stored inventory). Empty until a refresh has stored something.
+    /// `metadata.known_models` is unchanged; clients show the union.
+    #[serde(default)]
+    pub discovered_models: Vec<DiscoveredModelDetails>,
+    /// RFC 3339 time of that refresh, when there is one.
+    #[serde(default)]
+    pub discovered_at: Option<String>,
+    /// Who makes the models: `anthropic`, `openai`, `deepseek`, `openrouter`...
+    /// Pickers group by this, so a user-defined entry such as
+    /// `custom_anthropic_haiku55` sits under Anthropic with the native models
+    /// instead of in a section of its own. Selecting a row still uses `name`.
+    #[serde(default)]
+    pub vendor: String,
+    /// Published price per model id (discovered and known models).
+    #[serde(default)]
+    pub model_prices: HashMap<String, ModelPriceDetails>,
+    /// Context windows from the canonical registry, keyed by model id.
+    #[serde(default)]
+    pub model_context_limits: HashMap<String, usize>,
+    /// True for providers on this machine or LAN (shown as "Local & private").
+    #[serde(default)]
+    pub local: bool,
+    /// The wire engine: `anthropic`, `openai`, `ollama` for a declarative or
+    /// custom provider, the provider's own name for a built-in one.
+    #[serde(default)]
+    pub engine: String,
+    /// True for a user-defined provider (the `custom_*` ids).
+    #[serde(default)]
+    pub is_custom: bool,
+}
+
+/// How a provider id groups in a picker. Pure so it is tested directly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderGrouping {
+    pub vendor: String,
+    pub engine: String,
+    pub is_custom: bool,
+}
+
+/// The host of a URL, lower-cased, without scheme, port or path.
+fn url_host(url: &str) -> Option<String> {
+    let candidate = if url.contains("://") {
+        url.to_string()
+    } else {
+        format!("https://{url}")
+    };
+    match url::Url::parse(&candidate).ok()?.host()? {
+        url::Host::Domain(host) => Some(host.to_lowercase()),
+        url::Host::Ipv4(host) => Some(host.to_string()),
+        url::Host::Ipv6(host) => Some(host.to_string()),
+    }
+}
+
+fn host_is_local(host: &str) -> bool {
+    if host == "localhost" || host.ends_with(".local") {
+        return true;
+    }
+    match host.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
+        Ok(std::net::IpAddr::V6(ip)) => {
+            ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local()
+        }
+        Err(_) => false,
+    }
+}
+
+/// Vendor for a known API host, when the host says who makes the models.
+fn vendor_for_host(host: &str) -> Option<&'static str> {
+    const HOSTS: &[(&str, &str)] = &[
+        ("api.anthropic.com", "anthropic"),
+        ("api.openai.com", "openai"),
+        ("api.deepseek.com", "deepseek"),
+        ("openrouter.ai", "openrouter"),
+        ("generativelanguage.googleapis.com", "google"),
+        ("api.x.ai", "xai"),
+        ("api.mistral.ai", "mistral"),
+        ("api.groq.com", "groq"),
+        ("api.together.xyz", "together"),
+        ("api.moonshot.ai", "moonshot"),
+        ("api.z.ai", "zai"),
+        ("open.bigmodel.cn", "zai"),
+        ("dashscope.aliyuncs.com", "qwen"),
+    ];
+    HOSTS
+        .iter()
+        .find(|(h, _)| host == *h || host.ends_with(&format!(".{h}")))
+        .map(|(_, v)| *v)
+}
+
+/// Derive the grouping for one provider id.
+///
+/// Vendor, in order: the catalog id the entry declares, the API host, a local
+/// engine (`ollama`), then the id itself with any `custom_` prefix removed.
+/// A built-in provider is its own vendor.
+pub fn derive_provider_grouping(
+    name: &str,
+    provider_type: ProviderType,
+    declarative: Option<&permagent::config::declarative_providers::DeclarativeProviderConfig>,
+) -> ProviderGrouping {
+    let is_custom = matches!(provider_type, ProviderType::Custom) || name.starts_with("custom_");
+    let Some(config) = declarative else {
+        return ProviderGrouping {
+            vendor: name.strip_prefix("custom_").unwrap_or(name).to_lowercase(),
+            engine: name.to_string(),
+            is_custom,
+        };
+    };
+    let engine = serde_json::to_value(&config.engine)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default();
+    let from_catalog = config
+        .catalog_provider_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase);
+    let from_host = || {
+        url_host(&config.base_url)
+            .as_deref()
+            .and_then(vendor_for_host)
+            .map(str::to_string)
+    };
+    let vendor = from_catalog
+        .or_else(from_host)
+        .or_else(|| (engine == "ollama").then(|| "ollama".to_string()))
+        .unwrap_or_else(|| name.strip_prefix("custom_").unwrap_or(name).to_lowercase());
+    ProviderGrouping {
+        vendor,
+        engine,
+        is_custom,
+    }
+}
+
+/// One discovered model, as served next to `metadata.known_models`.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DiscoveredModelDetails {
+    pub id: String,
+    pub context_limit: Option<usize>,
+    pub recommended: bool,
+    /// False when no price is known for this model yet.
+    pub priced: bool,
+}
+
+/// Published price of one model, USD per million tokens. Display only.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ModelPriceDetails {
+    pub input: f64,
+    pub output: f64,
+    /// True when only an upper bound is known ("up to").
+    pub upper_bound: bool,
+    /// Present for pricing that depends on prompt length.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub long_context: Option<ModelPriceTier>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_threshold: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ModelPriceTier {
+    pub input: f64,
+    pub output: f64,
+}
+
+fn declared_model_price(
+    model: &permagent::providers::base::ModelInfo,
+) -> Option<ModelPriceDetails> {
+    let currency = model.currency.as_deref();
+    if currency.is_some_and(|currency| !matches!(currency, "$" | "USD")) {
+        return None;
+    }
+    let input = model.input_token_cost? * 1_000_000.0;
+    let output = model.output_token_cost? * 1_000_000.0;
+    (input.is_finite() && output.is_finite() && input >= 0.0 && output >= 0.0).then_some(
+        ModelPriceDetails {
+            input,
+            output,
+            upper_bound: false,
+            long_context: None,
+            context_threshold: None,
+        },
+    )
+}
+
+fn declared_model_context_limits(
+    known: &[permagent::providers::base::ModelInfo],
+    declarative: Option<&permagent::config::declarative_providers::DeclarativeProviderConfig>,
+) -> HashMap<String, usize> {
+    let mut limits = HashMap::new();
+    for model in known {
+        if model.context_limit > 0 {
+            limits.insert(model.name.clone(), model.context_limit);
+        }
+    }
+    if let Some(config) = declarative {
+        for model in &config.models {
+            if model.context_limit > 0 {
+                limits.insert(model.name.clone(), model.context_limit);
+            }
+        }
+    }
+    limits
+}
+
+/// Whether a provider runs on this machine or the local network.
+fn provider_is_local(
+    name: &str,
+    declarative: Option<&permagent::config::declarative_providers::DeclarativeProviderConfig>,
+) -> bool {
+    if matches!(
+        name,
+        "ollama" | "lmstudio" | "lm_studio" | "llamaswap" | "llama_swap" | "local"
+    ) {
+        return true;
+    }
+    let Some(config) = declarative else {
+        return false;
+    };
+    if serde_json::to_value(&config.engine)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .as_deref()
+        == Some("ollama")
+    {
+        return true;
+    }
+    let Some(host) = url_host(&config.base_url) else {
+        return false;
+    };
+    host_is_local(&host)
 }
 
 #[derive(Serialize, ToSchema)]
@@ -124,6 +649,11 @@ pub struct UpdateCustomProviderRequest {
     pub catalog_provider_id: Option<String>,
     #[serde(default)]
     pub base_path: Option<String>,
+    /// Explicit billing classification for OpenAI-compatible custom providers.
+    /// Omission preserves an existing provider's tier; new providers retain
+    /// the current default behavior.
+    #[serde(default)]
+    pub cost_tier: Option<permagent::config::declarative_providers::DeclarativeCostTier>,
 }
 
 fn default_requires_auth() -> bool {
@@ -139,8 +669,77 @@ pub struct CheckProviderRequest {
     pub api_key: Option<String>,
 }
 
+/// What `/config/check_provider` proved.
+///
+/// Constructing a provider only proves a key is *present*: a mistyped hosted
+/// key builds a provider just fine and fails on the first message. So the check
+/// also makes one authenticated, inference-free call — listing the models the
+/// key can see. `live` is true only when that call answered with models.
+#[derive(Debug, Serialize, ToSchema, PartialEq)]
+pub struct ProviderCheckResult {
+    /// The provider answered an authenticated call with this key.
+    pub live: bool,
+    /// The model the provider will use by default.
+    pub model: String,
+    /// How many models the live call returned (0 when it was not live).
+    pub models_available: usize,
+    /// Why the key could not be confirmed live, when `live` is false.
+    pub note: Option<String>,
+}
+
+/// Turn the live model-listing outcome into the check verdict.
+///
+/// A rejected or out-of-credit key is a failure the person must fix, so it is
+/// an `Err`. Anything else that stops the live call (a provider that offers no
+/// model listing, a network blip, an endpoint without `/models`) is reported as
+/// "not confirmed" with the reason — the key may still be fine, and the caller
+/// decides whether to let the person continue.
+fn classify_live_check(
+    model: String,
+    listing: Result<Vec<String>, permagent::providers::errors::ProviderError>,
+) -> Result<ProviderCheckResult, String> {
+    use permagent::providers::errors::ProviderError;
+    match listing {
+        Ok(models) if !models.is_empty() => Ok(ProviderCheckResult {
+            live: true,
+            model,
+            models_available: models.len(),
+            note: None,
+        }),
+        Ok(_) => Ok(ProviderCheckResult {
+            live: false,
+            model,
+            models_available: 0,
+            note: Some(
+                "The provider returned no models for this key, so it could not be confirmed without sending a message."
+                    .to_string(),
+            ),
+        }),
+        Err(ProviderError::Authentication(msg)) => {
+            Err(format!("the provider rejected this key ({msg})"))
+        }
+        Err(err @ ProviderError::CreditsExhausted { .. }) => Err(err.to_string()),
+        Err(err) => Ok(ProviderCheckResult {
+            live: false,
+            model,
+            models_available: 0,
+            note: Some(err.to_string()),
+        }),
+    }
+}
+
 #[derive(Deserialize, ToSchema)]
 pub struct SetProviderRequest {
+    pub provider: String,
+    pub model: String,
+}
+
+/// One complete per-role route. Provider and model are deliberately accepted
+/// together and persisted in one file write; two `/config/upsert` calls can
+/// interleave and manufacture a provider/model pair the user never selected.
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct SetModelRouteRequest {
+    pub role: String,
     pub provider: String,
     pub model: String,
 }
@@ -228,6 +827,62 @@ pub async fn upsert_config(
     Ok(Json(Value::String(format!("Upserted key {}", query.key))))
 }
 
+fn model_route_keys(role: &str) -> Option<(&'static str, &'static str)> {
+    match role {
+        "chat" => Some(("chat_provider", "chat_model")),
+        "voice" => Some((
+            permagent::config::VOICE_PROVIDER_KEY,
+            permagent::config::VOICE_MODEL_KEY,
+        )),
+        "harness" => Some(("harness_provider", "harness_model")),
+        _ => None,
+    }
+}
+
+fn validate_model_route(
+    request: SetModelRouteRequest,
+) -> Result<(&'static str, &'static str, String, String, String), String> {
+    let role = request.role.trim().to_ascii_lowercase();
+    let provider = request.provider.trim().to_string();
+    let model = request.model.trim().to_string();
+    let (provider_key, model_key) =
+        model_route_keys(&role).ok_or_else(|| format!("Unknown model role '{}'", role))?;
+
+    let disabled = ["session", "off", "none"];
+    let is_disabled = disabled.contains(&provider.to_ascii_lowercase().as_str())
+        || disabled.contains(&model.to_ascii_lowercase().as_str());
+    if !is_disabled && (provider.is_empty() || model.is_empty()) {
+        return Err("Provider and model must be selected together".to_string());
+    }
+    Ok((provider_key, model_key, provider, model, role))
+}
+
+#[utoipa::path(
+    post,
+    path = "/config/model-route",
+    request_body = SetModelRouteRequest,
+    responses(
+        (status = 200, description = "Role provider/model route persisted atomically"),
+        (status = 400, description = "Unknown role or incomplete provider/model pair"),
+        (status = 500, description = "Configuration write failed")
+    )
+)]
+pub async fn set_model_route(
+    Json(request): Json<SetModelRouteRequest>,
+) -> Result<Json<Value>, ErrorResponse> {
+    let (provider_key, model_key, provider, model, role) =
+        validate_model_route(request).map_err(ErrorResponse::bad_request)?;
+
+    Config::global()
+        .set_params([(provider_key, provider), (model_key, model)])
+        .map_err(ErrorResponse::from)?;
+    permagent::cost_router::invalidate_derived_role_map();
+
+    Ok(Json(Value::String(format!(
+        "Updated {role} provider/model route"
+    ))))
+}
+
 #[utoipa::path(
     post,
     path = "/config/remove",
@@ -255,7 +910,7 @@ pub async fn remove_config(
     Ok(Json(format!("Removed key {}", query.key)))
 }
 
-const SECRET_MASK_SHOW_LEN: usize = 8;
+const SECRET_MASK_SHOW_LEN: usize = 4;
 
 fn mask_secret(secret: Value) -> String {
     let as_string = match secret {
@@ -465,6 +1120,56 @@ pub async fn remove_extension(Path(name): Path<String>) -> Result<Json<String>, 
 
 #[utoipa::path(
     get,
+    path = "/config/chat-route/{session_id}",
+    params(("session_id" = String, Path, description = "Session whose effective Chat route is required")),
+    responses(
+        (status = 200, description = "Effective session Chat provider/model and image capability", body = ResolvedModelRoute),
+        (status = 404, description = "Session not found"),
+        (status = 409, description = "No complete Chat route is available")
+    )
+)]
+pub async fn read_session_chat_route(
+    State(state): State<Arc<AppState>>,
+    Path(session_id): Path<String>,
+) -> Result<Json<ResolvedModelRoute>, ErrorResponse> {
+    let session = state
+        .session_manager()
+        .get_session(&session_id, false)
+        .await
+        .map_err(|_| ErrorResponse::not_found(format!("Session {} not found", session_id)))?;
+    let session_fallback = session
+        .provider_name
+        .clone()
+        .filter(|provider| !provider.trim().is_empty())
+        .zip(
+            session
+                .model_config
+                .as_ref()
+                .map(|model| model.model_name.clone())
+                .filter(|model| !model.trim().is_empty()),
+        )
+        .map(|(provider, model)| permagent::config::RoleModel::new(provider, model));
+    let role = permagent::config::role_model_from_config(ModelRole::Chat);
+    let (route, source) = effective_session_chat_route(role.clone(), session_fallback)
+        .filter(|(route, _)| !route.provider.trim().is_empty() && !route.model.trim().is_empty())
+        .ok_or_else(|| {
+            ErrorResponse::conflict(
+                "No complete Chat provider/model route is available for this session.",
+            )
+        })?;
+    let mut projection = resolved_route(
+        Some((route.provider, route.model)),
+        (String::new(), String::new()),
+        source,
+    );
+    if source != "session_model" {
+        projection.notice = role.source.reason().map(str::to_string);
+    }
+    Ok(Json(projection))
+}
+
+#[utoipa::path(
+    get,
     path = "/config",
     responses(
         (status = 200, description = "All configuration values retrieved successfully", body = ConfigResponse)
@@ -481,6 +1186,28 @@ pub async fn read_all_config() -> Result<Json<ConfigResponse>, ErrorResponse> {
     Ok(Json(ConfigResponse {
         config: values,
         effective_goose_mode,
+        resolved_routes: resolved_model_routes(),
+        harness_workers: resolved_worker_routes(),
+    }))
+}
+
+/// Read only the value the initial boot screen needs. In particular, this
+/// avoids full config serialization and the derived model/worker route scans.
+#[utoipa::path(
+    get,
+    path = "/config/startup",
+    responses(
+        (status = 200, description = "Minimal startup configuration", body = StartupConfigResponse)
+    )
+)]
+pub async fn read_startup_config() -> Result<Json<StartupConfigResponse>, ErrorResponse> {
+    let wizard_complete = match Config::global().get("wizard_complete", false) {
+        Ok(value) => Some(value),
+        Err(ConfigError::NotFound(_)) => None,
+        Err(error) => return Err(error.into()),
+    };
+    Ok(Json(StartupConfigResponse {
+        config: StartupConfigValues { wizard_complete },
     }))
 }
 
@@ -496,6 +1223,23 @@ pub async fn providers() -> Result<Json<Vec<ProviderDetails>>, ErrorResponse> {
     let default_provider_name = config.get_goose_provider().ok();
     let stored_secrets = config.all_secrets().unwrap_or_default();
 
+    // One read of the stored inventory serves every provider. It also warms the
+    // router's cache so the sync ladder/recommender see the same models.
+    let discovered = permagent::providers::inventory::all_discovered_snapshots().await;
+    permagent::cost_router::discovered::set_cache(
+        discovered
+            .iter()
+            .map(|(provider, snapshot)| (provider.clone(), snapshot.models.clone()))
+            .collect(),
+    );
+
+    let declarative: HashMap<
+        String,
+        permagent::config::declarative_providers::DeclarativeProviderConfig,
+    > = permagent::config::declarative_providers::all_declarative_provider_configs()
+        .into_iter()
+        .map(|c| (c.name.clone(), c))
+        .collect();
     let providers = get_providers().await;
     let providers_response: Vec<ProviderDetails> = providers
         .into_iter()
@@ -503,14 +1247,99 @@ pub async fn providers() -> Result<Json<Vec<ProviderDetails>>, ErrorResponse> {
             let is_configured = check_provider_configured(&metadata, provider_type);
             let is_default = default_provider_name.as_deref() == Some(metadata.name.as_str());
             let env_override_active = env_override_active(&metadata, &stored_secrets);
+            let snapshot = discovered.get(&metadata.name);
+            let grouping = derive_provider_grouping(
+                &metadata.name,
+                provider_type,
+                declarative.get(&metadata.name),
+            );
+
+            let mut model_prices = HashMap::new();
+            let mut model_context_limits = declared_model_context_limits(
+                &metadata.known_models,
+                declarative.get(&metadata.name),
+            );
+            let ids = metadata
+                .known_models
+                .iter()
+                .map(|m| m.name.clone())
+                .chain(
+                    declarative
+                        .get(&metadata.name)
+                        .into_iter()
+                        .flat_map(|config| config.models.iter().map(|model| model.name.clone())),
+                )
+                .chain(
+                    snapshot
+                        .iter()
+                        .flat_map(|s| s.models.iter().map(|m| m.id.clone())),
+                );
+            for id in ids {
+                if let Some(model) = maybe_get_canonical_model(&grouping.vendor, &id) {
+                    model_context_limits
+                        .entry(id.clone())
+                        .or_insert(model.limit.context);
+                }
+                let declared_price = metadata
+                    .known_models
+                    .iter()
+                    .chain(
+                        declarative
+                            .get(&metadata.name)
+                            .into_iter()
+                            .flat_map(|config| config.models.iter()),
+                    )
+                    .find(|model| model.name == id)
+                    .and_then(declared_model_price);
+                let price = declared_price.or_else(|| {
+                    permagent::providers::canonical::published_prices::display_price(
+                        &metadata.name,
+                        &id,
+                    )
+                    .map(|p| ModelPriceDetails {
+                        input: p.input,
+                        output: p.output,
+                        upper_bound: p.upper_bound,
+                        long_context: p.long_context.map(|tier| ModelPriceTier {
+                            input: tier.input,
+                            output: tier.output,
+                        }),
+                        context_threshold: p.context_threshold,
+                    })
+                });
+                if let Some(price) = price {
+                    model_prices.insert(id, price);
+                }
+            }
+            let local = provider_is_local(&metadata.name, declarative.get(&metadata.name));
 
             ProviderDetails {
                 name: metadata.name.clone(),
+                model_prices,
+                model_context_limits,
+                local,
                 metadata,
                 is_configured,
                 is_default,
                 provider_type,
                 env_override_active,
+                discovered_models: snapshot
+                    .map(|s| {
+                        s.models
+                            .iter()
+                            .map(|m| DiscoveredModelDetails {
+                                id: m.id.clone(),
+                                context_limit: m.context_limit,
+                                recommended: m.recommended,
+                                priced: m.priced,
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                discovered_at: snapshot.map(|s| s.last_updated_at.to_rfc3339()),
+                vendor: grouping.vendor,
+                engine: grouping.engine,
+                is_custom: grouping.is_custom,
             }
         })
         .collect();
@@ -868,14 +1697,79 @@ pub async fn get_provider_models(
         )));
     }
 
+    // The stored inventory is the source of truth while it is fresh; the live
+    // fetch below only runs when it is stale or empty.
+    let stored = permagent::providers::inventory::discovered_snapshot(&name)
+        .await
+        .map(|s| {
+            (
+                s.models.into_iter().map(|m| m.id).collect::<Vec<String>>(),
+                s.last_updated_at,
+            )
+        });
+    let stale = match choose_models_source(stored, chrono::Utc::now()) {
+        ModelsSource::Stored(models) => return Ok(Json(models)),
+        ModelsSource::Live { stale } => stale,
+    };
+
     let model_config = ModelConfig::new(&metadata.default_model)?.with_canonical_limits(&name);
     let provider = permagent::providers::create(&name, model_config, Vec::new()).await?;
 
     let models_result = provider.fetch_recommended_models().await;
 
     match models_result {
-        Ok(models) => Ok(Json(models)),
+        Ok(models) => {
+            store_live_models(&name, &models).await;
+            Ok(Json(models))
+        }
+        // A stale list beats an error: the provider is unreachable right now
+        // but the models it listed last time are still the best answer.
+        Err(_) if stale.as_ref().is_some_and(|s| !s.is_empty()) => {
+            Ok(Json(stale.unwrap_or_default()))
+        }
         Err(provider_error) => Err(provider_error.into()),
+    }
+}
+
+/// Where `GET /config/providers/{name}/models` gets its answer.
+#[derive(Debug, PartialEq)]
+pub(crate) enum ModelsSource {
+    /// The stored list, fresh enough to serve as is.
+    Stored(Vec<String>),
+    /// Ask the provider. `stale` is the older stored list, kept as a fallback.
+    Live { stale: Option<Vec<String>> },
+}
+
+/// Pure freshness decision: a stored list is served only when it is non-empty
+/// and was refreshed within the inventory's staleness window.
+pub(crate) fn choose_models_source(
+    stored: Option<(Vec<String>, chrono::DateTime<chrono::Utc>)>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> ModelsSource {
+    match stored {
+        Some((models, updated_at))
+            if !models.is_empty()
+                && permagent::providers::inventory::discovered_is_fresh(updated_at, now) =>
+        {
+            ModelsSource::Stored(models)
+        }
+        Some((models, _)) => ModelsSource::Live {
+            stale: Some(models),
+        },
+        None => ModelsSource::Live { stale: None },
+    }
+}
+
+/// Persist a live fetch so the next call is served from the store, and refresh
+/// the router's cache. Best-effort: a store failure never fails the request.
+async fn store_live_models(name: &str, models: &[String]) {
+    let storage = permagent::session::session_manager::SessionManager::instance()
+        .storage()
+        .clone();
+    let service = permagent::providers::inventory::ProviderInventoryService::new(storage);
+    match service.store_refreshed_models(name, models).await {
+        Ok(()) => permagent::cost_router::discovered::warm_cache().await,
+        Err(error) => tracing::warn!(provider = name, %error, "could not store fetched models"),
     }
 }
 
@@ -1127,7 +2021,13 @@ pub struct CreateCustomProviderResponse {
 pub async fn create_custom_provider(
     Json(request): Json<UpdateCustomProviderRequest>,
 ) -> Result<Json<CreateCustomProviderResponse>, ErrorResponse> {
-    let config = permagent::config::declarative_providers::create_custom_provider(
+    permagent::config::declarative_providers::validate_custom_provider_cost_tier(
+        &request.engine,
+        &request.api_url,
+        request.cost_tier,
+    )
+    .map_err(ErrorResponse::bad_request)?;
+    let config = permagent::config::declarative_providers::create_custom_provider_with_cost_tier(
         permagent::config::declarative_providers::CreateCustomProviderParams {
             engine: request.engine,
             display_name: request.display_name,
@@ -1140,6 +2040,7 @@ pub async fn create_custom_provider(
             catalog_provider_id: request.catalog_provider_id,
             base_path: request.base_path,
         },
+        request.cost_tier,
     )?;
 
     permagent::providers::refresh_custom_providers().await?;
@@ -1218,7 +2119,18 @@ pub async fn update_custom_provider(
     Path(id): Path<String>,
     Json(request): Json<UpdateCustomProviderRequest>,
 ) -> Result<Json<String>, ErrorResponse> {
-    permagent::config::declarative_providers::update_custom_provider(
+    let existing =
+        permagent::config::declarative_providers::load_provider(&id).map_err(|error| {
+            ErrorResponse::not_found(format!("Custom provider '{}' not found: {}", id, error))
+        })?;
+    let effective_tier = request.cost_tier.or(existing.config.cost_tier);
+    permagent::config::declarative_providers::validate_custom_provider_cost_tier(
+        &request.engine,
+        &request.api_url,
+        effective_tier,
+    )
+    .map_err(ErrorResponse::bad_request)?;
+    permagent::config::declarative_providers::update_custom_provider_with_cost_tier(
         permagent::config::declarative_providers::UpdateCustomProviderParams {
             id: id.clone(),
             engine: request.engine,
@@ -1232,6 +2144,7 @@ pub async fn update_custom_provider(
             catalog_provider_id: request.catalog_provider_id,
             base_path: request.base_path,
         },
+        request.cost_tier,
     )?;
 
     permagent::providers::refresh_custom_providers().await?;
@@ -1243,10 +2156,14 @@ pub async fn update_custom_provider(
     post,
     path = "/config/check_provider",
     request_body = CheckProviderRequest,
+    responses(
+        (status = 200, description = "Provider built; `live` says whether the key answered a live call", body = ProviderCheckResult),
+        (status = 400, description = "Provider could not be built, or rejected the key"),
+    )
 )]
 pub async fn check_provider(
     Json(CheckProviderRequest { provider, api_key }): Json<CheckProviderRequest>,
-) -> Result<(), ErrorResponse> {
+) -> Result<Json<ProviderCheckResult>, ErrorResponse> {
     let overlay = match api_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(typed) => {
             let entry = get_from_registry(&provider).await.map_err(|err| {
@@ -1280,15 +2197,21 @@ pub async fn check_provider(
     // request timer remains schedulable. Dropping a timed-out JoinHandle cannot
     // cancel the OS call, but it does guarantee this HTTP request returns.
     let check = tokio::task::spawn_blocking(move || {
-        runtime
-            .block_on(create_with_default_model(&checked_provider, Vec::new()))
-            .map(|_| ())
-            .map_err(|err| err.to_string())
+        runtime.block_on(async {
+            let built = create_with_default_model(&checked_provider, Vec::new())
+                .await
+                .map_err(|err| err.to_string())?;
+            let model = built.get_model_config().model_name;
+            // One authenticated, inference-free call: list the models this key
+            // can see. Costs nothing and is what tells a working key from a
+            // well-formed wrong one.
+            classify_live_check(model, built.fetch_supported_models().await)
+        })
     });
 
     let result = await_provider_check(&provider, PROVIDER_CHECK_TIMEOUT, check).await;
     drop(overlay);
-    result
+    result.map(Json)
 }
 
 /// Temporary env overlay for validate-without-save. Restored on drop so a
@@ -1307,13 +2230,13 @@ impl Drop for EnvOverlay {
     }
 }
 
-async fn await_provider_check(
+async fn await_provider_check<T>(
     provider: &str,
     timeout: Duration,
-    check: JoinHandle<Result<(), String>>,
-) -> Result<(), ErrorResponse> {
+    check: JoinHandle<Result<T, String>>,
+) -> Result<T, ErrorResponse> {
     match tokio::time::timeout(timeout, check).await {
-        Ok(Ok(Ok(()))) => Ok(()),
+        Ok(Ok(Ok(value))) => Ok(value),
         Ok(Ok(Err(err))) => Err(ErrorResponse::bad_request(format!(
             "Provider '{}' check failed: {}",
             provider, err
@@ -1340,7 +2263,7 @@ pub async fn set_config_provider(
     Json(SetProviderRequest { provider, model }): Json<SetProviderRequest>,
 ) -> Result<(), ErrorResponse> {
     // Create and validate the provider (also used for runtime state update)
-    let provider_arc = create_with_default_model(&provider, Vec::new())
+    let provider_arc = create_with_named_model(&provider, &model, Vec::new())
         .await
         .map_err(|err| {
             ErrorResponse::bad_request(format!(
@@ -1351,9 +2274,14 @@ pub async fn set_config_provider(
 
     // Persist to config.yaml (source of truth)
     let config = Config::global();
+    // Provider/model is one routing value. Persist both through the config's
+    // single-write API so a disk failure can never leave a half-configured
+    // global route behind.
     config
-        .set_goose_provider(provider.clone())
-        .and_then(|_| config.set_goose_model(model.clone()))
+        .set_params([
+            ("GOOSE_PROVIDER", provider.clone()),
+            ("GOOSE_MODEL", model.clone()),
+        ])
         .map_err(|e| {
             ErrorResponse::bad_request(format!("Failed to persist provider config: {}", e))
         })?;
@@ -1616,7 +2544,13 @@ pub async fn untrust_workspace(
 pub fn routes(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/config", get(read_all_config))
+        .route(
+            "/config/chat-route/{session_id}",
+            get(read_session_chat_route),
+        )
+        .route("/config/startup", get(read_startup_config))
         .route("/config/upsert", post(upsert_config))
+        .route("/config/model-route", post(set_model_route))
         .route("/config/remove", post(remove_config))
         .route("/config/read", post(read_config))
         .route("/config/secret-sources", get(get_secret_sources))
@@ -1670,10 +2604,575 @@ pub fn routes(state: Arc<AppState>) -> Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use permagent::config::declarative_providers::{DeclarativeProviderConfig, ProviderEngine};
+
+    #[test]
+    fn custom_provider_request_keeps_old_clients_and_reads_explicit_billing_tier() {
+        let base = serde_json::json!({
+            "engine": "openai_compatible",
+            "display_name": "Loopback test",
+            "api_url": "http://127.0.0.1:8080/v1",
+            "api_key": "",
+            "models": ["fixture"],
+            "requires_auth": false
+        });
+        let legacy: UpdateCustomProviderRequest = serde_json::from_value(base.clone()).unwrap();
+        assert_eq!(legacy.cost_tier, None);
+
+        let mut explicit = base;
+        explicit["cost_tier"] = serde_json::json!("local_free");
+        let parsed: UpdateCustomProviderRequest = serde_json::from_value(explicit).unwrap();
+        assert_eq!(
+            parsed.cost_tier,
+            Some(permagent::config::declarative_providers::DeclarativeCostTier::LocalFree)
+        );
+    }
+
+    #[test]
+    fn session_chat_route_prefers_role_then_complete_global_pair_then_saved_session() {
+        let role = permagent::config::RoleModel::new("openai", "gpt-6-sol");
+        let inherited = permagent::config::RoleModel::new("anthropic", "claude-sonnet-5-5");
+        let session = permagent::config::RoleModel::new("ollama", "llama3");
+        let role_resolution = permagent::config::RoleResolution {
+            route: Some(role.clone()),
+            source: RoleModelSource::Configured,
+        };
+        assert_eq!(
+            resolve_session_chat_route(
+                role_resolution,
+                Some(inherited.clone()),
+                Some(session.clone())
+            ),
+            Some((role, "configured"))
+        );
+        assert_eq!(
+            resolve_session_chat_route(
+                permagent::config::RoleResolution {
+                    route: None,
+                    source: RoleModelSource::Disabled
+                },
+                Some(inherited.clone()),
+                Some(session.clone())
+            ),
+            Some((inherited, "disabled"))
+        );
+        assert_eq!(
+            resolve_session_chat_route(
+                permagent::config::RoleResolution {
+                    route: None,
+                    source: RoleModelSource::Disabled
+                },
+                None,
+                Some(session.clone())
+            ),
+            Some((session, "session_model"))
+        );
+    }
+
+    fn declared(
+        name: &str,
+        engine: ProviderEngine,
+        base_url: &str,
+        catalog: Option<&str>,
+    ) -> DeclarativeProviderConfig {
+        serde_json::from_value(serde_json::json!({
+            "name": name,
+            "engine": engine,
+            "display_name": name,
+            "base_url": base_url,
+            "models": [],
+            "catalog_provider_id": catalog,
+        }))
+        .unwrap()
+    }
+
+    /// The owner's picker showed "Anthropic - Haiku 5.5" as its own section.
+    /// A custom entry that declares the `anthropic` catalog id belongs to the
+    /// Anthropic vendor, is marked custom, and keeps its own id for selection.
+    #[test]
+    fn a_custom_anthropic_entry_groups_under_anthropic_and_is_custom() {
+        let custom = declared(
+            "custom_anthropic_haiku55",
+            ProviderEngine::Anthropic,
+            "https://api.anthropic.com",
+            Some("anthropic"),
+        );
+        let g = derive_provider_grouping(&custom.name, ProviderType::Custom, Some(&custom));
+        assert_eq!(g.vendor, "anthropic");
+        assert_eq!(g.engine, "anthropic");
+        assert!(g.is_custom);
+
+        let native = derive_provider_grouping("anthropic", ProviderType::Preferred, None);
+        assert_eq!(native.vendor, "anthropic");
+        assert!(!native.is_custom);
+        assert_eq!(native.vendor, g.vendor, "one vendor group holds both");
+    }
+
+    #[test]
+    fn vendor_falls_back_to_the_api_host_then_the_engine_then_the_id() {
+        // No catalog id: the host decides, whatever the wire engine is.
+        let ds = declared(
+            "custom_deepseek",
+            ProviderEngine::OpenAI,
+            "https://api.deepseek.com/v1",
+            None,
+        );
+        let g = derive_provider_grouping(&ds.name, ProviderType::Custom, Some(&ds));
+        assert_eq!(
+            (g.vendor.as_str(), g.engine.as_str(), g.is_custom),
+            ("deepseek", "openai", true)
+        );
+
+        let or = declared(
+            "custom_router",
+            ProviderEngine::OpenAI,
+            "https://openrouter.ai/api/v1",
+            None,
+        );
+        assert_eq!(
+            derive_provider_grouping(&or.name, ProviderType::Custom, Some(&or)).vendor,
+            "openrouter"
+        );
+
+        // A local engine groups as ollama.
+        let local = declared(
+            "custom_box",
+            ProviderEngine::Ollama,
+            "http://192.168.1.5:11434",
+            None,
+        );
+        assert_eq!(
+            derive_provider_grouping(&local.name, ProviderType::Custom, Some(&local)).vendor,
+            "ollama"
+        );
+
+        // Unknown host and engine: the id without its custom_ prefix.
+        let odd = declared(
+            "custom_acme",
+            ProviderEngine::OpenAI,
+            "https://llm.acme.example/v1",
+            None,
+        );
+        assert_eq!(
+            derive_provider_grouping(&odd.name, ProviderType::Custom, Some(&odd)).vendor,
+            "acme"
+        );
+
+        // A bundled (non-custom) declarative provider is not marked custom.
+        let bundled = declared(
+            "deepseek",
+            ProviderEngine::OpenAI,
+            "https://api.deepseek.com",
+            None,
+        );
+        let b = derive_provider_grouping(&bundled.name, ProviderType::Declarative, Some(&bundled));
+        assert_eq!((b.vendor.as_str(), b.is_custom), ("deepseek", false));
+    }
+
+    #[test]
+    fn url_hosts_are_read_without_scheme_port_or_credentials() {
+        assert_eq!(
+            url_host("https://API.Anthropic.com/v1/x").as_deref(),
+            Some("api.anthropic.com")
+        );
+        assert_eq!(
+            url_host("http://user:pw@localhost:11434/").as_deref(),
+            Some("localhost")
+        );
+        assert_eq!(
+            url_host("api.openai.com").as_deref(),
+            Some("api.openai.com")
+        );
+        assert_eq!(
+            url_host("http://[fd00::1]:11434/v1").as_deref(),
+            Some("fd00::1")
+        );
+        assert_eq!(url_host("").as_deref(), None);
+        assert_eq!(vendor_for_host("eu.api.openai.com"), Some("openai"));
+        assert_eq!(vendor_for_host("notopenai.com"), None);
+        assert!(host_is_local("fd00::1"));
+        assert!(host_is_local("::1"));
+        assert!(!host_is_local("10.example.com"));
+        assert!(host_is_local("10.2.3.4"));
+    }
+
+    #[test]
+    fn local_providers_are_recognised_by_name_and_by_host() {
+        assert!(provider_is_local("ollama", None));
+        assert!(provider_is_local("lmstudio", None));
+        assert!(!provider_is_local("anthropic", None));
+    }
+
+    /// The wire shape clients read: the three new keys are always present.
+    #[test]
+    fn provider_details_serialize_vendor_engine_and_is_custom() {
+        let details = ProviderDetails {
+            name: "custom_anthropic_haiku55".into(),
+            metadata: serde_json::from_value(serde_json::json!({
+                "name": "custom_anthropic_haiku55",
+                "display_name": "Anthropic - Haiku 5.5",
+                "description": "",
+                "default_model": "claude-haiku-5-5",
+                "known_models": [],
+                "model_doc_link": "",
+                "config_keys": []
+            }))
+            .unwrap(),
+            is_configured: true,
+            is_default: false,
+            provider_type: ProviderType::Custom,
+            env_override_active: false,
+            model_prices: HashMap::from([(
+                "claude-haiku-5-5".into(),
+                ModelPriceDetails {
+                    input: 0.10,
+                    output: 0.50,
+                    upper_bound: false,
+                    long_context: Some(ModelPriceTier {
+                        input: 0.50,
+                        output: 2.50,
+                    }),
+                    context_threshold: Some(100_000),
+                },
+            )]),
+            model_context_limits: HashMap::from([("claude-haiku-5-5".into(), 1_000_000)]),
+            local: false,
+            discovered_models: vec![],
+            discovered_at: None,
+            vendor: "anthropic".into(),
+            engine: "anthropic".into(),
+            is_custom: true,
+        };
+        let json = serde_json::to_value(&details).unwrap();
+        assert_eq!(json["vendor"], "anthropic");
+        assert_eq!(json["engine"], "anthropic");
+        assert_eq!(json["is_custom"], true);
+        assert_eq!(json["model_context_limits"]["claude-haiku-5-5"], 1_000_000);
+        assert_eq!(json["model_prices"]["claude-haiku-5-5"]["input"], 0.10);
+        assert_eq!(
+            json["model_prices"]["claude-haiku-5-5"]["long_context"]["input"],
+            0.50
+        );
+        assert_eq!(
+            json["model_prices"]["claude-haiku-5-5"]["context_threshold"],
+            100_000
+        );
+        assert_eq!(
+            json["name"], "custom_anthropic_haiku55",
+            "the exact id still goes to model-route"
+        );
+    }
+
+    #[test]
+    fn canonical_model_context_is_available_without_provider_discovery() {
+        let model = maybe_get_canonical_model("anthropic", "claude-haiku-5-5")
+            .expect("Haiku 5.5 is in the canonical registry");
+        assert_eq!(model.limit.context, 1_000_000);
+    }
+
+    #[test]
+    fn custom_declared_context_limit_survives_without_discovery_or_canonical_data() {
+        let mut custom = declared(
+            "custom_private",
+            ProviderEngine::OpenAI,
+            "http://127.0.0.1:8000/v1",
+            None,
+        );
+        custom
+            .models
+            .push(permagent::providers::base::ModelInfo::new(
+                "self-hosted-private-model",
+                65_536,
+            ));
+        let limits = declared_model_context_limits(&[], Some(&custom));
+        assert_eq!(limits.get("self-hosted-private-model"), Some(&65_536));
+        assert!(maybe_get_canonical_model("custom_private", "self-hosted-private-model").is_none());
+    }
+
+    #[test]
+    fn declared_endpoint_catalog_prices_convert_per_token_rates_to_per_million() {
+        let model = permagent::providers::base::ModelInfo::with_cost(
+            "llama-3.3-70b-versatile",
+            131_072,
+            0.00000059,
+            0.00000079,
+        );
+        let price = declared_model_price(&model).unwrap();
+        assert!((price.input - 0.59).abs() < f64::EPSILON);
+        assert!((price.output - 0.79).abs() < f64::EPSILON);
+        assert!(price.long_context.is_none());
+    }
+
+    #[test]
+    fn models_route_serves_store_when_fresh_and_goes_live_when_stale() {
+        let now = chrono::Utc::now();
+        let ids = vec!["a".to_string(), "b".to_string()];
+
+        assert_eq!(
+            choose_models_source(Some((ids.clone(), now - chrono::Duration::hours(1))), now),
+            ModelsSource::Stored(ids.clone())
+        );
+        assert_eq!(
+            choose_models_source(Some((ids.clone(), now - chrono::Duration::hours(30))), now),
+            ModelsSource::Live {
+                stale: Some(ids.clone())
+            }
+        );
+        // A fresh but empty list is not an answer.
+        assert_eq!(
+            choose_models_source(Some((Vec::new(), now)), now),
+            ModelsSource::Live {
+                stale: Some(Vec::new())
+            }
+        );
+        assert_eq!(
+            choose_models_source(None, now),
+            ModelsSource::Live { stale: None }
+        );
+    }
+
+    #[test]
+    fn model_route_roles_map_only_to_their_owned_pair() {
+        assert_eq!(
+            model_route_keys("chat"),
+            Some(("chat_provider", "chat_model"))
+        );
+        assert_eq!(
+            model_route_keys("voice"),
+            Some((
+                permagent::config::VOICE_PROVIDER_KEY,
+                permagent::config::VOICE_MODEL_KEY
+            ))
+        );
+        assert_eq!(
+            model_route_keys("harness"),
+            Some(("harness_provider", "harness_model"))
+        );
+        assert_eq!(model_route_keys("coding"), None);
+    }
+
+    #[test]
+    fn model_route_validation_rejects_half_pairs_before_any_write() {
+        for request in [
+            SetModelRouteRequest {
+                role: "chat".into(),
+                provider: "anthropic".into(),
+                model: "".into(),
+            },
+            SetModelRouteRequest {
+                role: "voice".into(),
+                provider: "".into(),
+                model: "deepseek-chat".into(),
+            },
+            SetModelRouteRequest {
+                role: "coding".into(),
+                provider: "openai".into(),
+                model: "gpt-5".into(),
+            },
+        ] {
+            assert!(validate_model_route(request).is_err());
+        }
+
+        let disabled = validate_model_route(SetModelRouteRequest {
+            role: "voice".into(),
+            provider: "".into(),
+            model: "session".into(),
+        })
+        .expect("the explicit session route is a complete user choice");
+        assert_eq!((disabled.0, disabled.1), ("voice_provider", "voice_model"));
+    }
+
+    #[test]
+    fn resolved_route_projection_prefers_explicit_route_and_falls_back_truthfully() {
+        let explicit = resolved_route(
+            Some(("anthropic".into(), "claude-haiku".into())),
+            ("openai".into(), "gpt-5".into()),
+            "configured",
+        );
+        assert_eq!(
+            explicit,
+            ResolvedModelRoute {
+                provider: "anthropic".into(),
+                model: "claude-haiku".into(),
+                supports_image_input: route_supports_image_input("anthropic", "claude-haiku"),
+                source: "configured".into(),
+                notice: None,
+                ..Default::default()
+            }
+        );
+
+        let fallback = resolved_route(
+            None,
+            ("custom_deepseek".into(), "deepseek-chat".into()),
+            "session_model",
+        );
+        assert_eq!(fallback.provider, "custom_deepseek");
+        assert_eq!(fallback.model, "deepseek-chat");
+        assert_eq!(fallback.source, "session_model");
+    }
+
+    #[test]
+    fn resolved_chat_route_projects_canonical_image_input_modality() {
+        assert_eq!(
+            route_supports_image_input("openai", "gpt-6-sol"),
+            Some(true)
+        );
+        assert_eq!(
+            route_supports_image_input("openai", "gpt-4-turbo"),
+            Some(true)
+        );
+        assert_eq!(
+            route_supports_image_input("google", "gemma-4-31b-it"),
+            Some(true)
+        );
+        assert_eq!(route_supports_image_input("openai", "o3-mini"), Some(false));
+        assert_eq!(route_supports_image_input("custom", "unknown-model"), None);
+        // A published-price-only synthetic row must not turn missing modality
+        // metadata into an explicit text-only answer.
+        assert_eq!(route_supports_image_input("google", "gemini-3-pro"), None);
+        assert_eq!(
+            resolved_route(
+                Some(("openai".into(), "o3-mini".into())),
+                (String::new(), String::new()),
+                "session_model",
+            )
+            .supports_image_input,
+            Some(false),
+        );
+    }
+
+    #[test]
+    fn resolved_route_projection_serializes_for_mobile_consumers() {
+        let response = ResolvedModelRoute {
+            provider: "custom_deepseek".into(),
+            model: "deepseek-chat".into(),
+            source: "default".into(),
+            notice: None,
+            ..Default::default()
+        };
+        let value = serde_json::to_value(response).expect("route is JSON-compatible");
+        assert_eq!(value["provider"], "custom_deepseek");
+        assert_eq!(value["model"], "deepseek-chat");
+        assert_eq!(value["source"], "default");
+        // Absent, not null, when there is nothing to say — older mobile
+        // decoders never see a new key on chat/voice.
+        assert!(value.get("notice").is_none());
+        assert!(value.get("supports_image_input").is_none());
+
+        let image_route = resolved_route(
+            Some(("openai".into(), "gpt-6-sol".into())),
+            (String::new(), String::new()),
+            "session_model",
+        );
+        let image_value = serde_json::to_value(image_route).expect("route is JSON-compatible");
+        assert_eq!(image_value["supports_image_input"], true);
+    }
+
+    #[test]
+    fn harness_projection_shows_the_gated_coordinator_and_its_notice() {
+        let session_haiku = |key: &str| match key {
+            "GOOSE_PROVIDER" => Some("anthropic".to_string()),
+            "GOOSE_MODEL" => Some("claude-haiku-4-5".to_string()),
+            _ => None,
+        };
+        let ctx = permagent::config::RoleContext::permissive();
+        let route = harness_resolved_route(
+            permagent::config::model_roles::effective_harness_route_in(session_haiku, true, &ctx),
+        );
+        let measured = ModelRole::Harness.measured_default();
+        assert_eq!(route.provider, measured.provider);
+        assert_eq!(route.model, measured.model);
+        assert_eq!(route.source, "coordinator_fallback");
+        let value = serde_json::to_value(&route).expect("route is JSON-compatible");
+        let notice = value["notice"]
+            .as_str()
+            .expect("a rerouted harness says why");
+        assert!(notice.contains("anthropic/claude-haiku-4-5"), "{notice}");
+        // The Build tab compares these to say "not your chosen model".
+        assert_eq!(value["requested_provider"], "anthropic");
+        assert_eq!(value["requested_model"], "claude-haiku-4-5");
+
+        let fresh = harness_resolved_route(
+            permagent::config::model_roles::effective_harness_route_in(|_| None, false, &ctx),
+        );
+        assert_eq!(fresh.source, "default");
+        assert_eq!(fresh.notice, None);
+    }
+
+    #[test]
+    fn live_check_confirms_only_when_the_key_lists_models() {
+        let ok = classify_live_check("m-1".into(), Ok(vec!["m-1".into(), "m-2".into()]))
+            .expect("models listed is a pass");
+        assert!(ok.live);
+        assert_eq!(ok.models_available, 2);
+        assert_eq!(ok.model, "m-1");
+        assert_eq!(ok.note, None);
+
+        let empty = classify_live_check("m-1".into(), Ok(vec![])).expect("not a rejection");
+        assert!(!empty.live, "an empty listing proves nothing about the key");
+        assert!(empty.note.is_some());
+    }
+
+    #[test]
+    fn live_check_rejects_a_refused_or_exhausted_key() {
+        use permagent::providers::errors::ProviderError;
+        let err = classify_live_check(
+            "m".into(),
+            Err(ProviderError::Authentication("invalid x-api-key".into())),
+        )
+        .expect_err("a refused key must block");
+        assert!(err.contains("rejected"), "{err}");
+        assert!(err.contains("invalid x-api-key"), "{err}");
+
+        let inconclusive = classify_live_check(
+            "m".into(),
+            Err(ProviderError::NetworkError("connection reset".into())),
+        )
+        .expect("a network blip is not a verdict on the key");
+        assert!(!inconclusive.live);
+        assert!(inconclusive.note.unwrap().contains("connection reset"));
+    }
+
+    /// 2026-11-06, flow-tests Area 3 B1: without the opt-in the projection
+    /// shows the user's own model running, names the declined fallback, and
+    /// prices the route that runs.
+    #[test]
+    fn harness_projection_without_opt_in_keeps_the_users_provider() {
+        let session_haiku = |key: &str| match key {
+            "GOOSE_PROVIDER" => Some("anthropic".to_string()),
+            "GOOSE_MODEL" => Some("claude-haiku-4-5".to_string()),
+            _ => None,
+        };
+        let ctx = permagent::config::RoleContext::permissive();
+        let route = harness_resolved_route(
+            permagent::config::model_roles::effective_harness_route_in(session_haiku, false, &ctx),
+        );
+        assert_eq!(route.provider, "anthropic");
+        assert_eq!(route.model, "claude-haiku-4-5");
+        assert_eq!(route.source, "session_model");
+        assert_eq!(route.requested_provider.as_deref(), Some("anthropic"));
+        assert_eq!(route.requested_model.as_deref(), Some("claude-haiku-4-5"));
+        let measured = ModelRole::Harness.measured_default();
+        assert_eq!(
+            route.declined_fallback,
+            Some(format!("{}/{}", measured.provider, measured.model))
+        );
+        assert!(route
+            .notice
+            .as_deref()
+            .is_some_and(|n| n.contains("harness_allow_provider_fallback")));
+
+        // The default route has a published price.
+        let fresh = harness_resolved_route(
+            permagent::config::model_roles::effective_harness_route_in(|_| None, false, &ctx),
+        );
+        assert!(fresh.input_usd_per_mtok.is_some_and(|p| p > 0.0));
+        assert!(fresh.output_usd_per_mtok.is_some_and(|p| p > 0.0));
+    }
 
     #[tokio::test]
     async fn provider_check_times_out_even_when_blocking_work_hangs() {
-        let check = tokio::task::spawn_blocking(|| {
+        let check = tokio::task::spawn_blocking(|| -> Result<(), String> {
             std::thread::sleep(std::time::Duration::from_millis(250));
             Ok(())
         });
@@ -1767,6 +3266,16 @@ mod tests {
             fields,
             ["key", "kind", "label", "reference", "resolves", "error"]
         );
+    }
+
+    /// A saved key shows at most four characters in Settings -> Keys (the UI
+    /// clamps to four too); short secrets show less, never more than half.
+    #[test]
+    fn mask_secret_shows_at_most_four_characters() {
+        let masked = mask_secret(Value::String("sk-live-c0ffee1234567890".to_string()));
+        assert_eq!(masked, format!("sk-l{}", "*".repeat(20)));
+        assert_eq!(mask_secret(Value::String("abcdef".to_string())), "abc***");
+        assert_eq!(mask_secret(Value::String("ab".to_string())), "a*");
     }
 
     /// The test endpoint's evidence is a MASK, produced by the same
@@ -1877,5 +3386,27 @@ mod tests {
 
         let missing = serde_json::to_value(ConfigValueResponse::Value(Value::Null)).unwrap();
         assert!(missing.is_null());
+    }
+
+    #[test]
+    fn startup_config_preserves_missing_and_explicit_null() {
+        let missing = serde_json::to_value(StartupConfigResponse {
+            config: StartupConfigValues {
+                wizard_complete: None,
+            },
+        })
+        .unwrap();
+        assert_eq!(missing, serde_json::json!({ "config": {} }));
+
+        let explicit_null = serde_json::to_value(StartupConfigResponse {
+            config: StartupConfigValues {
+                wizard_complete: Some(Value::Null),
+            },
+        })
+        .unwrap();
+        assert_eq!(
+            explicit_null,
+            serde_json::json!({ "config": { "wizard_complete": null } })
+        );
     }
 }

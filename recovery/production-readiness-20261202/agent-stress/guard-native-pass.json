@@ -1,0 +1,70 @@
+{
+  "candidateDaemonSha256": "2c35645b569abe400a92895101cc76055751cd8367662dec5ebf09ef90151979",
+  "worker": "claude_code",
+  "binaryVersion": "2.1.334",
+  "fixture": "scripted Messages API responses on loopback",
+  "initiatingRoute": "/api/projects/{id}/guard/passive-source",
+  "providerRequests": [
+    {
+      "modelAlias": "claude-opus-5-5",
+      "toolResults": 0,
+      "toolError": false
+    },
+    {
+      "modelAlias": "claude-opus-5-5",
+      "toolResults": 1,
+      "toolError": false
+    },
+    {
+      "modelAlias": "claude-opus-5-5",
+      "toolResults": 2,
+      "toolError": false
+    },
+    {
+      "modelAlias": "claude-opus-5-5",
+      "toolResults": 3,
+      "toolError": false
+    }
+  ],
+  "cardState": "review",
+  "workerFile": "requirements.txt",
+  "changedFiles": [
+    "requirements.txt",
+    "test_dependency_pin.py"
+  ],
+  "workerFileText": "synthetic-release-fixture==1.1",
+  "budgetPinnedToCard": true,
+  "workerSummary": "Updated the synthetic dependency pin and added its regression test.",
+  "workerHead": "b8870b257a35a48c706f9eca1e6316571a7e5fd5",
+  "baselineHead": "8ca04d09a2eea95188348ea0af764b7dbebf58c4",
+  "mainKeptBaseline": true,
+  "externalNetwork": "worker restricted to fixture loopback; daemon uses isolated settings and loopback HTTP proxy",
+  "publications": 0,
+  "nativeVerification": {
+    "source": "permagent_native_verify",
+    "outcome": "pass",
+    "expected_head": "b8870b257a35a48c706f9eca1e6316571a7e5fd5",
+    "observed_head_before": "b8870b257a35a48c706f9eca1e6316571a7e5fd5",
+    "observed_head_after": "b8870b257a35a48c706f9eca1e6316571a7e5fd5",
+    "check_count": 1,
+    "genuine_check_count": 1,
+    "exercising_check_count": 1,
+    "changed_check_count": 0,
+    "checks": [
+      {
+        "label": "python3 -m unittest discover -v",
+        "class": "genuine",
+        "exercises_change": true,
+        "definition_changed": false
+      }
+    ],
+    "selected_command": "python3 -m unittest discover -v",
+    "verification_verdict": "pass"
+  },
+  "fixtureRegression": {
+    "base": "failed",
+    "workerBranch": "passed"
+  },
+  "independentProductReview": "separate release gate",
+  "cardStateAfterRestart": "review"
+}

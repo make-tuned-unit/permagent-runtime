@@ -25,6 +25,5 @@
       "vitest": ["./node_modules/vitest"]
     }
   },
-  "include": ["src", "../analytics-client/src"],
-  "references": [{ "path": "./tsconfig.node.json" }]
+  "include": ["src", "../analytics-client/src", "vite.config.ts"]
 }

@@ -38,11 +38,127 @@ use std::io::Read;
 use std::path::PathBuf;
 use tracing::warn;
 
+/// Default `PERMAGENT_HEADLESS_DRAIN_SECS` cap for `handle_run_command`'s
+/// post-headless drain (Lane U / U3, HARNESS_LOOP_LOG.md "Lane G4 review"
+/// finding 3, MEDIUM): the prior 600s default sat AT OR ABOVE the
+/// coding-harness eval's own measured per-task `harness_timeout`
+/// (400.1s/500.1s per Lane M3's results), so the eval's SIGKILL fired before
+/// drain's own cap-expiry park path ever could — drain's "never leave a
+/// goal silently InProgress" guarantee was moot under the exact harness
+/// meant to measure it. Lowered well under that floor; an explicit
+/// `PERMAGENT_HEADLESS_DRAIN_SECS` still overrides this for any run whose
+/// own timeout differs.
+///
+/// 2026-11-06 (H1, docs/qa/growth-actions-review-2026-11-06.md "Run log",
+/// GL-1 attempt 2; flow-tests-2026-11-06/SUMMARY.md "Real-work findings" 1):
+/// the 240 s floor above protected the eval, but the eval never reads this
+/// default — it ALWAYS sets `PERMAGENT_HEADLESS_DRAIN_SECS` explicitly
+/// (`permagent-eval`'s `headless_drain_secs`, harness_timeout − 60 s), and
+/// that path is unchanged. The only runs that read the default were real
+/// headless runs: a real task on the owner's repo was stopped at 240.7 s,
+/// twice, and reported "no candidate diff"; the same task needed 41 minutes.
+/// Unset now means "as long as a worker can legitimately run": an hour. It
+/// is a ceiling, not a wait — the drain returns as soon as every goal
+/// settles, and a worker ends on its own turn cap and provider stall limits.
+pub(crate) const DEFAULT_HEADLESS_DRAIN_SECS: u64 = 3600;
+
+/// The post-run drain cap for `handle_run_command`: the configured
+/// `PERMAGENT_HEADLESS_DRAIN_SECS` when set (the eval, a runner script, an
+/// operator — `0` still disables the wait), else
+/// [`DEFAULT_HEADLESS_DRAIN_SECS`]. Pure.
+pub(crate) fn resolve_headless_drain_secs(configured: Option<u64>) -> u64 {
+    configured.unwrap_or(DEFAULT_HEADLESS_DRAIN_SECS)
+}
+
 #[derive(Parser)]
 #[command(name = "permagent", author, version, display_name = "", about, long_about = None)]
 pub struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
+}
+
+#[cfg(test)]
+mod worker_session_tests {
+    use super::*;
+
+    /// 2026-11-06 (H1, growth-actions-review-2026-11-06 GL-1 attempt 2):
+    /// replaces Lane U / U3's "default < 400 s" pin. The eval never reads the
+    /// default (it always sets the variable — pinned below), so the default
+    /// is sized for real headless work: the 41-minute GL-1 task must fit.
+    #[test]
+    fn default_headless_drain_secs_fits_real_headless_work() {
+        assert_eq!(DEFAULT_HEADLESS_DRAIN_SECS, 3600);
+        const {
+            assert!(
+                DEFAULT_HEADLESS_DRAIN_SECS >= 41 * 60,
+                "the GL-1 real task took 41 minutes; the unset default must outlast it"
+            );
+        }
+    }
+
+    /// 2026-11-06 (H1): an explicit value — the eval's (e.g. 840), or `0` —
+    /// is used exactly as configured; only an unset variable gets the
+    /// default.
+    #[test]
+    fn headless_drain_secs_resolution_keeps_an_explicit_value() {
+        assert_eq!(resolve_headless_drain_secs(None), 3600);
+        assert_eq!(resolve_headless_drain_secs(Some(840)), 840);
+        assert_eq!(resolve_headless_drain_secs(Some(240)), 240);
+        assert_eq!(
+            resolve_headless_drain_secs(Some(0)),
+            0,
+            "0 still disables the wait"
+        );
+    }
+
+    /// 2026-11-06 (H1): the eval always passes the variable to its child, so
+    /// the new default can never reach a benchmark run. The in-repo bench
+    /// scripts that drive `permagent run` under an external subprocess
+    /// timeout (an uncatchable SIGKILL) must set it too, or the 3600 s default
+    /// outlasts that timeout and nothing parks or salvages (H1 repair round).
+    #[test]
+    fn the_eval_always_sets_the_headless_drain_variable() {
+        let runner = include_str!("../../permagent-eval/src/runner.rs");
+        assert!(runner.contains("\"PERMAGENT_HEADLESS_DRAIN_SECS\".to_string(),"));
+        let swe = include_str!("../../permagent-eval/src/swe_branch.rs");
+        assert!(swe.contains("\"PERMAGENT_HEADLESS_DRAIN_SECS\","));
+        let sweep = include_str!("../../../scripts/bench/model_defaults_sweep.py");
+        assert!(sweep.contains(
+            "env[\"PERMAGENT_HEADLESS_DRAIN_SECS\"] = str(max(task[\"harness_timeout\"] - 60, 0))"
+        ));
+        let polyglot = include_str!("../../../scripts/bench/polyglot_bench.py");
+        assert!(polyglot.contains(
+            "run_env[\"PERMAGENT_HEADLESS_DRAIN_SECS\"] = str(max(args.timeout - 60, 0))"
+        ));
+        assert!(polyglot.contains("env=run_env"));
+    }
+
+    #[tokio::test]
+    async fn inherited_worker_id_must_resolve_to_a_durable_session() {
+        let temp = tempfile::tempdir().unwrap();
+        let manager = SessionManager::new(temp.path().to_path_buf());
+        let worker = manager
+            .create_session(
+                temp.path().to_path_buf(),
+                "worker".to_string(),
+                SessionType::SubAgent,
+                GooseMode::Auto,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            reuse_inherited_worker_session(&manager, Some(worker.id.clone()))
+                .await
+                .unwrap(),
+            Some(worker.id)
+        );
+        let error = reuse_inherited_worker_session(&manager, Some("cli-fake".to_string()))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("does not exist"), "{error}");
+    }
 }
 
 #[derive(Args, Debug, Clone)]
@@ -356,6 +472,28 @@ pub struct RunBehavior {
         hide = true
     )]
     pub scheduled_job_id: Option<String>,
+
+    /// G5b measurement only: resume a single-owner trajectory from a sealed
+    /// decision-boundary checkpoint directory
+    #[arg(
+        long = "resume-checkpoint",
+        value_name = "DIR",
+        requires = "branch",
+        conflicts_with_all = ["resume", "interactive"],
+        hide = true,
+        help = "Resume from a sealed checkpoint directory (measurement only; requires --branch)"
+    )]
+    pub resume_checkpoint: Option<PathBuf>,
+
+    /// G5b measurement only: the branch to run from the checkpoint
+    #[arg(
+        long = "branch",
+        value_name = "BRANCH",
+        requires = "resume_checkpoint",
+        hide = true,
+        help = "Branch to run from the checkpoint: stop | continue_same | continue_with:<provider>/<model> | fallback"
+    )]
+    pub branch: Option<String>,
 }
 
 async fn get_or_create_session_id(
@@ -364,18 +502,32 @@ async fn get_or_create_session_id(
     no_session: bool,
     goose_mode: GooseMode,
 ) -> Result<Option<String>> {
+    let inherited_worker = std::env::var(permagent::session::WORKER_SESSION_ID_ENV)
+        .ok()
+        .filter(|id| !id.trim().is_empty());
     if no_session {
+        if inherited_worker.is_some() {
+            return Err(anyhow::anyhow!(
+                "External goal workers require their durable session; --no-session is not supported"
+            ));
+        }
         return Ok(None);
     }
 
     let session_manager = SessionManager::instance();
+    if let Some(worker_id) =
+        reuse_inherited_worker_session(&session_manager, inherited_worker).await?
+    {
+        return Ok(Some(worker_id));
+    }
+    let inherited_parent = std::env::var(permagent::session::PARENT_SESSION_ID_ENV)
+        .ok()
+        .filter(|id| !id.trim().is_empty());
 
     let resolved_id = if resume {
         let Some(id) = identifier else {
-            let sessions = session_manager.list_sessions().await?;
-            let session_id = sessions
-                .first()
-                .map(|s| s.id.clone())
+            let session_id = crate::session::newest_resumable_session_id(&session_manager)
+                .await?
                 .ok_or_else(|| anyhow::anyhow!("No session found to resume"))?;
             return Ok(Some(session_id));
         };
@@ -402,7 +554,8 @@ async fn get_or_create_session_id(
     } else {
         let Some(id) = identifier else {
             let session = session_manager
-                .create_session(
+                .create_session_with_parent(
+                    inherited_parent.as_deref(),
                     std::env::current_dir()?,
                     "CLI Session".to_string(),
                     SessionType::User,
@@ -419,7 +572,8 @@ async fn get_or_create_session_id(
         let has_user_provided_name = id.name.is_some();
         let name = id.name.unwrap_or_else(|| "CLI Session".to_string());
         let session = session_manager
-            .create_session(
+            .create_session_with_parent(
+                inherited_parent.as_deref(),
                 std::env::current_dir()?,
                 name.clone(),
                 SessionType::User,
@@ -439,6 +593,30 @@ async fn get_or_create_session_id(
     };
 
     Ok(Some(resolved_id))
+}
+
+/// Resolve the daemon-created worker session supplied to an external
+/// Permagent CLI. A missing id means this is a normal top-level invocation;
+/// a non-existent id is an error so a worker can never silently fall back to
+/// an untracked session.
+async fn reuse_inherited_worker_session(
+    session_manager: &SessionManager,
+    worker_id: Option<String>,
+) -> Result<Option<String>> {
+    let Some(worker_id) = worker_id else {
+        return Ok(None);
+    };
+    if session_manager
+        .get_session(&worker_id, false)
+        .await
+        .is_err()
+    {
+        return Err(anyhow::anyhow!(
+            "External goal worker session '{}' does not exist",
+            worker_id
+        ));
+    }
+    Ok(Some(worker_id))
 }
 
 async fn lookup_session_id(identifier: Identifier) -> Result<String> {
@@ -703,20 +881,24 @@ enum RecipeCommand {
 #[derive(Subcommand)]
 enum IntegrationsCommand {
     /// List connected integrations and their status
-    #[command(about = "Show connected integrations and status")]
+    #[command(
+        about = "Show configured integration and token status; token presence does not prove delivery"
+    )]
     List {},
 
-    /// Connect a new integration (Gmail or Slack)
-    #[command(about = "Connect an integration (opens OAuth flow or prompts for token)")]
+    /// Validate and store a Slack bot token
+    #[command(
+        about = "Validate a Slack bot token with auth.test and store it; message delivery is not tested"
+    )]
     Connect {
-        /// Provider name: gmail or slack
+        /// Provider name: slack
         provider: String,
     },
 
-    /// Disconnect an integration
-    #[command(about = "Disconnect an integration and remove tokens")]
+    /// Disconnect Slack or remove previously stored Gmail credentials
+    #[command(about = "Remove stored Slack or legacy Gmail credentials from this device")]
     Disconnect {
-        /// Provider name: gmail or slack
+        /// Provider name: slack or gmail (Gmail is supported only for cleanup)
         provider: String,
     },
 }
@@ -761,6 +943,16 @@ enum ExportCommand {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Astra review 2026-10-07: deterministic bridge; no agent or model is created.
+    #[command(hide = true)]
+    EnvAudit {
+        #[arg(long)]
+        workspace: PathBuf,
+        #[arg(long)]
+        prompt_file: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// Manage agent identity (name, tone, traits)
     #[command(about = "Manage agent identity", visible_alias = "a")]
     Agent {
@@ -773,6 +965,13 @@ enum Command {
     Worker {
         #[command(subcommand)]
         command: crate::commands::worker::WorkerCommand,
+    },
+
+    /// Discover new provider models
+    #[command(about = "Discover the latest models from your configured providers")]
+    Models {
+        #[command(subcommand)]
+        command: crate::commands::models::ModelsCommand,
     },
 
     /// Recommend best-fit models per workflow role (objective, no vendor bias)
@@ -914,7 +1113,13 @@ enum Command {
     Projects,
 
     /// Execute commands from an instruction file
-    #[command(about = "Execute commands from an instruction file or stdin")]
+    #[command(
+        about = "Execute commands from an instruction file or stdin",
+        after_help = "Exit status: 0 success; 1 error (including any goal that failed, was \
+                      parked, or never ran); 2 usage error; 3 a coding-harness run that \
+                      finished with work awaiting your review (auto-land off) and nothing \
+                      failed."
+    )]
     Run {
         #[command(flatten)]
         input_opts: InputOptions,
@@ -962,8 +1167,11 @@ enum Command {
         command: GatewayCommand,
     },
 
-    /// Integration management (Gmail, Slack)
-    #[command(about = "Manage integrations (Gmail, Slack)", visible_alias = "int")]
+    /// Integration management
+    #[command(
+        about = "Manage integrations and remove legacy credentials",
+        visible_alias = "int"
+    )]
     Integrations {
         #[command(subcommand)]
         command: IntegrationsCommand,
@@ -1011,8 +1219,10 @@ enum Command {
     #[command(about = "Open Permagent Command Center in default browser")]
     Open {},
 
-    /// Update the goose CLI version
-    #[command(about = "Update the Permagent CLI version")]
+    /// Update the Permagent CLI (not available yet: the desktop app installs and updates it)
+    #[command(
+        about = "Update the Permagent CLI (not available yet; the desktop app installs and updates it)"
+    )]
     Update {
         /// Update to canary version
         #[arg(
@@ -1180,10 +1390,70 @@ pub struct InputConfig {
     pub additional_system_prompt: Option<String>,
 }
 
+#[cfg(test)]
+mod e4_env_audit_tests {
+    use super::*;
+
+    #[test]
+    fn e4_hidden_audit_bridge_parses_without_run_or_provider_options() {
+        let cli = Cli::try_parse_from([
+            "permagent",
+            "env-audit",
+            "--workspace",
+            "/tmp/work space",
+            "--prompt-file",
+            "/tmp/prompt",
+            "--out",
+            "/tmp/audit.json",
+        ])
+        .unwrap();
+        assert!(matches!(cli.command, Some(Command::EnvAudit { .. })));
+    }
+}
+
+#[cfg(test)]
+mod g5b_resume_flag_tests {
+    use super::*;
+
+    fn run_behavior(args: &[&str]) -> Result<RunBehavior, clap::Error> {
+        let mut argv = vec!["permagent", "run", "-t", "x"];
+        argv.extend_from_slice(args);
+        match Cli::try_parse_from(argv)?.command {
+            Some(Command::Run { run_behavior, .. }) => Ok(run_behavior),
+            _ => unreachable!("parsed a run command"),
+        }
+    }
+
+    #[test]
+    fn a_plain_run_carries_no_resume_request() {
+        let rb = run_behavior(&[]).unwrap();
+        assert!(rb.resume_checkpoint.is_none() && rb.branch.is_none());
+    }
+
+    #[test]
+    fn resume_checkpoint_and_branch_come_as_a_pair() {
+        let rb = run_behavior(&["--resume-checkpoint", "/tmp/c", "--branch", "stop"]).unwrap();
+        assert_eq!(rb.resume_checkpoint, Some(PathBuf::from("/tmp/c")));
+        assert_eq!(rb.branch.as_deref(), Some("stop"));
+        assert!(run_behavior(&["--resume-checkpoint", "/tmp/c"]).is_err());
+        assert!(run_behavior(&["--branch", "stop"]).is_err());
+        assert!(run_behavior(&[
+            "--resume-checkpoint",
+            "/tmp/c",
+            "--branch",
+            "stop",
+            "--resume"
+        ])
+        .is_err());
+    }
+}
+
 fn get_command_name(command: &Option<Command>) -> &'static str {
     match command {
+        Some(Command::EnvAudit { .. }) => "env-audit",
         Some(Command::Agent { .. }) => "agent",
         Some(Command::Worker { .. }) => "worker",
+        Some(Command::Models { .. }) => "models",
         Some(Command::Packs { .. }) => "packs",
         Some(Command::Configure {}) => "configure",
         Some(Command::Setup { .. }) => "setup",
@@ -1538,6 +1808,17 @@ async fn handle_run_command(
         return Ok(());
     };
 
+    // G5b (measurement only, default absent): validate the checkpoint and the
+    // branch and apply the branch's pins BEFORE any session is built, so a
+    // mismatched resume fails closed before it can dispatch anything.
+    if let Some(dir) = &run_behavior.resume_checkpoint {
+        permagent::agents::platform_extensions::checkpoint::prepare_branch_run(
+            dir,
+            run_behavior.branch.as_deref().unwrap_or_default(),
+        )
+        .map_err(anyhow::Error::msg)?;
+    }
+
     if let Some(Identifier {
         session_id: Some(_),
         ..
@@ -1557,7 +1838,28 @@ async fn handle_run_command(
         goose_mode,
     )
     .await?;
-
+    // Lane R22b-b (M24 forensics, round 2): `receipts::begin_run()` used to
+    // sit below, right before `session.headless(contents)`. R22b made
+    // `begin_run()` also reset `cost_router::routing_receipt`'s counters AND
+    // planner every run (previously never reset at all); R22b-b then made
+    // `build_session` set that same planner at coordinator session start
+    // (`session/builder.rs`'s `headless_coding_dispatch` block) — but
+    // `build_session` runs BEFORE `begin_run()` did, so a run's freshly-set
+    // planner would be wiped by `begin_run()`'s reset moments later, before
+    // the coordinator ever took a turn, silently reintroducing the
+    // `planner=unknown/unknown` sentinel `harness_log.rs` discards a
+    // real-dispatch run's receipt over. Hoisted here, before `build_session`,
+    // gated on the same `!run_behavior.interactive` this is only ever
+    // meaningful for (receipts collection is headless-only; `build_session`
+    // itself is shared with the interactive path just below and must not be
+    // treated as "receipts active" for it) — see `receipts::begin_run`'s own
+    // doc comment for why an eager call is safe (no write happens until the
+    // first counter mutation). (r64 s5: `build_session` no longer seeds the
+    // planner; `decompose_roadmap` sets it from the planner that answered, or
+    // it prints `planner=none`. The early reset stays correct either way.)
+    if !run_behavior.interactive {
+        permagent::receipts::begin_run();
+    }
     let mut session = build_session(SessionBuilderConfig {
         session_id,
         resume: run_behavior.resume,
@@ -1583,9 +1885,20 @@ async fn handle_run_command(
     .await;
 
     if run_behavior.interactive {
-        session.interactive(input_config.contents).await
+        let result = session.interactive(input_config.contents).await;
+        // `interactive` marks a clean exit itself; this covers the error path
+        // (idempotent), so only a crash leaves the lease to read as lost.
+        session
+            .finish_harness_lease(if result.is_ok() {
+                "completed"
+            } else {
+                "failed"
+            })
+            .await;
+        result
     } else if let Some(contents) = input_config.contents {
         let session_start = std::time::Instant::now();
+        let run_started_at = chrono::Utc::now();
         let session_type = if recipe.is_some() { "recipe" } else { "run" };
 
         tracing::info!(
@@ -1595,13 +1908,146 @@ async fn handle_run_command(
             "Headless session started"
         );
 
-        let result = session.headless(contents).await;
-        log_session_completion(&session, session_start, session_type, result.is_ok()).await;
+        // Lane R22b-b: `begin_run()` moved above `build_session` — see the
+        // comment there. Not called again here.
+        // 2026-11-06 (flow-tests area 3, B6): per-turn cost lines on stderr
+        // while the run is live; the total prints after the goal drain below,
+        // so worker/reviewer spend is in it.
+        let cost_reporter = session.start_headless_cost_reporter().await;
+        let mut result = session.headless(contents).await;
+
+        // Harness loop, Lane R18f (A17 analysis Class 4): `Rule5HonestFailureGuard`
+        // (crates/goose/src/after_turn.rs) parks a headless coding-harness
+        // turn that ends in free text with no roadmap and no escalate, but
+        // `AfterTurnAction::Park` only ends the turn with a message in the
+        // transcript — it cannot itself make `session.headless()` return
+        // `Err`. Without this check an otherwise-`Ok` result would still
+        // report a clean exit for exactly the "zero decisions, zero
+        // dispatches" shape this lane exists to stop silently passing.
+        if result.is_ok() && permagent::after_turn::take_rule5_free_text_turn() {
+            result = Err(anyhow::anyhow!(
+                "rule5_free_text_turn: the coding-harness coordinator ended a turn in free \
+                 text with no roadmap and no escalate (Lane R18f) — see the session transcript \
+                 for the parked reason"
+            ));
+        }
+        // Harness loop, Lane T / T3: wait (bounded) for any goals this run
+        // dispatched to reach a terminal state before the process exits — a
+        // no-op with no DB query when the session never dispatched anything.
+        // `PERMAGENT_HEADLESS_DRAIN_SECS` (default `DEFAULT_HEADLESS_DRAIN_SECS`;
+        // `0` disables). Lane U / U3 (HARNESS_LOOP_LOG.md, "Lane G4 review"
+        // finding 3, MEDIUM): the old 600s default sat AT OR ABOVE the eval's
+        // own measured per-task harness_timeout (400.1s/500.1s), so the eval's
+        // own SIGKILL fired before drain's cap-expiry park path ever could —
+        // lowered well under that floor. `CliSession::drain_dispatched_goals`
+        // additionally races the wait against a SIGTERM/SIGINT so a kill
+        // during the drain still parks whatever is still running first.
+        // 2026-11-06 (H1): unset now means "as long as a worker can
+        // legitimately run" (`DEFAULT_HEADLESS_DRAIN_SECS`), not 240 s; an
+        // explicit value (the eval's) resolves exactly as before.
+        let drain_cap_secs: u64 = resolve_headless_drain_secs(
+            Config::global()
+                .get_param("PERMAGENT_HEADLESS_DRAIN_SECS")
+                .ok(),
+        );
+        let drain_result = session
+            .drain_dispatched_goals(std::time::Duration::from_secs(drain_cap_secs))
+            .await;
+        let goal_result = session.headless_goal_result(run_started_at).await;
+        result = final_headless_result(result, drain_result, goal_result);
+        // A run the provider refused for billing or authentication (no
+        // fallback) is that, not a coordinator failure: it keeps its own
+        // outcome and exit code (`run_outcome::PROVIDER_REFUSED_EXIT_CODE`).
+        result = crate::session::run_outcome::with_provider_refusal(
+            result,
+            permagent::providers::refusal::terminal_refusal(),
+        );
+        // Work handed to a human is not a failed run: the lease and the
+        // completion log say "completed", and `main` exits with the distinct
+        // awaiting-review code (`crate::session::run_outcome`).
+        let succeeded = result.is_ok()
+            || crate::session::run_outcome::awaiting_review_exit_code(&result).is_some();
+        if let Err(error) = permagent::session::run_timing::finish_to_sidecar(session.session_id())
+        {
+            tracing::debug!(%error, "failed to write eval run timing sidecar");
+        }
+        if let Some(reporter) = cost_reporter {
+            reporter.finish().await;
+        }
+        session.print_harness_receipts();
+        session
+            .finish_harness_lease(if succeeded { "completed" } else { "failed" })
+            .await;
+        log_session_completion(&session, session_start, session_type, succeeded).await;
         result
     } else {
         Err(anyhow::anyhow!(
             "no text provided for prompt in headless mode"
         ))
+    }
+}
+
+/// Preserve the turn's failure, then the drain's, then the final goal-state
+/// failure. All three are evaluated before the lease and process exit are
+/// classified; no dispatched goal is required for a normal text run.
+fn final_headless_result(turn: Result<()>, drain: Result<()>, goals: Result<()>) -> Result<()> {
+    turn.and(drain).and(goals)
+}
+
+#[cfg(test)]
+mod headless_verdict_tests {
+    use super::final_headless_result;
+
+    #[test]
+    fn final_verdict_keeps_no_goal_success_and_fails_on_each_later_stage() {
+        assert!(final_headless_result(Ok(()), Ok(()), Ok(())).is_ok());
+        for (turn, drain, goals) in [
+            (Err(anyhow::anyhow!("turn")), Ok(()), Ok(())),
+            (Ok(()), Err(anyhow::anyhow!("drain")), Ok(())),
+            (Ok(()), Ok(()), Err(anyhow::anyhow!("goal"))),
+        ] {
+            assert!(final_headless_result(turn, drain, goals).is_err());
+        }
+        let error = final_headless_result(
+            Err(anyhow::anyhow!("turn")),
+            Err(anyhow::anyhow!("drain")),
+            Err(anyhow::anyhow!("goal")),
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "turn");
+    }
+
+    /// Run 2026-09-29: awaiting review gets its own exit code only when the
+    /// turn and the drain both succeeded — a real failure is never masked.
+    #[test]
+    fn awaiting_review_exit_code_only_when_nothing_else_failed() {
+        use crate::session::run_outcome::{
+            awaiting_review_exit_code, HeadlessAwaitingReview, AWAITING_REVIEW_EXIT_CODE,
+        };
+        let awaiting = || {
+            Err(anyhow::Error::new(HeadlessAwaitingReview {
+                summary: "1 awaiting your review".to_string(),
+            }))
+        };
+        let result = final_headless_result(Ok(()), Ok(()), awaiting());
+        assert_eq!(
+            awaiting_review_exit_code(&result),
+            Some(AWAITING_REVIEW_EXIT_CODE)
+        );
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .starts_with("awaiting review"));
+        for (turn, drain) in [
+            (Err(anyhow::anyhow!("turn")), Ok(())),
+            (Ok(()), Err(anyhow::anyhow!("drain"))),
+        ] {
+            let result = final_headless_result(turn, drain, awaiting());
+            assert_eq!(awaiting_review_exit_code(&result), None);
+        }
+        let failed = final_headless_result(Ok(()), Ok(()), Err(anyhow::anyhow!("goal")));
+        assert_eq!(awaiting_review_exit_code(&failed), None);
+        assert_eq!(awaiting_review_exit_code(&Ok(())), None);
     }
 }
 
@@ -1919,6 +2365,19 @@ pub async fn cli() -> anyhow::Result<()> {
     );
 
     match cli.command {
+        Some(Command::EnvAudit {
+            workspace,
+            prompt_file,
+            out,
+        }) => {
+            let prompt = std::fs::read_to_string(prompt_file)?;
+            let report = permagent::agents::platform_extensions::baseline_tests::audit_environment(
+                &workspace, &prompt,
+            )
+            .await?;
+            std::fs::write(out, serde_json::to_vec_pretty(&report)?)?;
+            Ok(())
+        }
         Some(Command::Completion { shell, bin_name }) => {
             let mut cmd = Cli::command();
             generate(shell, &mut cmd, bin_name, &mut std::io::stdout());
@@ -1929,6 +2388,9 @@ pub async fn cli() -> anyhow::Result<()> {
         }
         Some(Command::Worker { command }) => {
             crate::commands::worker::handle_worker_command(command).await
+        }
+        Some(Command::Models { command }) => {
+            crate::commands::models::handle_models_command(command).await
         }
         Some(Command::Packs { command }) => {
             crate::commands::packs::handle_packs_command(command).await

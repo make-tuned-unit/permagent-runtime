@@ -74,6 +74,30 @@ pub struct Person {
     /// `None` for rows minted before the bridge that the startup sync hasn't
     /// reached yet.
     pub graph_entity_id: Option<String>,
+    /// `"person"` or `"organisation"` (`people.kind`, memory-feed lane
+    /// 2026-09-25 — the `dagk/ux-mind` People UI's `peopleKind.ts` reads this
+    /// to render an org row differently and skip it in duplicate-person
+    /// flagging). Defaults to `"person"`; nothing currently writes
+    /// `"organisation"` here (organisation names are refused rather than
+    /// filed — see `people_create::classify_person_or_org`), so this is
+    /// forward-declared plumbing more than a populated signal today.
+    pub kind: String,
+    /// True when this row is the operator's own record.
+    ///
+    /// **Always `false` out of the DB / at construction** (see [`row_to_person`]
+    /// and every other builder in this module) — nothing at the storage layer
+    /// knows who the owner is. It becomes meaningful only after a caller
+    /// overlays [`overlay_owner_self`] using the configured
+    /// [`crate::config::agent_identity::OwnerIdentity`] (dagK owner-identity,
+    /// 2026-09-26; `routes::people` does this for every people-list read path).
+    /// Before that overlay existed this field could never be anything but
+    /// `false` — no owner/self identity concept existed anywhere in this
+    /// codebase (`config::agent_identity` had no owner record, there was no
+    /// `users` table, and the decision-actor constants like `ACTOR_JESSE` are
+    /// string literals for decision attribution, not a `people` row link) — so
+    /// People → List rendered the operator's own record like any other
+    /// contact, including flagging it as a possible duplicate of itself.
+    pub is_self: bool,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -190,10 +214,36 @@ pub const ENRICHABLE_FIELD_NAMES: [&str; 8] = [
 ];
 
 impl Person {
-    /// Null every graph-sourced attribute. The read overlay calls this before
-    /// applying graph `entity_fields`, so the response reflects the graph only —
-    /// never a stale people-table column (Decision A). The columns remain in the
-    /// DB as a safety net until the Step-3 drop, but are not the response source.
+    /// Null every graph-sourced attribute — including `last_contact_at`. The
+    /// read overlay calls this before applying graph `entity_fields`, so the
+    /// response reflects the graph only — never a stale people-table column
+    /// (Decision A). The columns remain in the DB as a safety net until the
+    /// Step-3 drop, but are not the response source.
+    ///
+    /// 2026-09-26 (DAG K review fix, #255 follow-up): `last_contact_at` was
+    /// briefly EXCLUDED here (memory-feed lane, 2026-09-25) because, unlike
+    /// the other columns, it is not solely graph-sourced — it is also bumped
+    /// directly on the `people` row when a meeting is logged
+    /// ([`crate::person_meetings::bump_last_contact`]) — and clearing it
+    /// unconditionally, with nothing recomputing it afterward, would have
+    /// regressed to "no last contact" for someone the CRM DID have a date
+    /// for. That exclusion broke the general clearable contract instead
+    /// (`every_settable_attribute_is_clearable`): a value this method leaves
+    /// set can outlive the graph read that dropped it.
+    ///
+    /// The exclusion turned out to be unnecessary: the read overlay's own
+    /// downstream steps already reconstruct `last_contact_at` as
+    /// max(graph/manual value, latest meeting) *after* this clear runs —
+    /// [`Person::set_attribute`] re-applies a graph-sourced value (a manual
+    /// edit lands in `entity_fields`, same as every other attribute here),
+    /// and [`crate::person_meetings::merge_last_contact`] then folds in the
+    /// latest logged meeting on top, querying `person_meetings` fresh rather
+    /// than trusting this struct's pre-clear state. So this method can null
+    /// the field like every other one without losing meeting-derived or
+    /// manually-set contact dates — only a value that is neither graph-backed
+    /// nor meeting-backed (e.g. a bare column artifact from a people-merge
+    /// with no corresponding graph field or meeting row) is dropped, which is
+    /// the same fate every other Decision-A column already has.
     pub fn clear_attributes(&mut self) {
         self.role = None;
         self.company = None;
@@ -223,7 +273,39 @@ impl Person {
             "email" => self.email = Some(value),
             "phone" => self.phone = Some(value),
             "notes" => self.notes = Some(value),
-            "last_contact_at" => self.last_contact_at = Some(value),
+            // Max-of-sources, not overwrite: whatever is already in
+            // `self.last_contact_at` only gets replaced when the incoming
+            // value is actually newer. In the normal read-overlay call order
+            // (`clear_attributes` then one `set_attribute` per graph field),
+            // `self.last_contact_at` is already `None` by the time this runs,
+            // so the comparison is usually a no-op — but this still protects
+            // a caller that applies more than one source for this field in
+            // one pass (e.g. an alias collision, or calling `set_attribute`
+            // without a preceding `clear_attributes`) from letting an older
+            // value stomp a newer one.
+            //
+            // Both sides are parsed with `parse_rfc3339_or_date`, not the
+            // strict `parse_rfc3339`: a manual edit routes through this same
+            // arm, and the UI's own placeholder tells the person to type a
+            // bare `YYYY-MM-DD` date, which strict RFC-3339 parsing rejects.
+            // A rejected *incoming* value used to fall into `unwrap_or(false)`
+            // ("not newer") and get silently discarded instead of applied —
+            // the manual edit had no way to ever win.
+            "last_contact_at" => {
+                let take_graph = match self
+                    .last_contact_at
+                    .as_deref()
+                    .and_then(|c| crate::person_meetings::parse_rfc3339_or_date(c).ok())
+                {
+                    Some(current) => crate::person_meetings::parse_rfc3339_or_date(&value)
+                        .map(|graph_dt| graph_dt >= current)
+                        .unwrap_or(false),
+                    None => true,
+                };
+                if take_graph {
+                    self.last_contact_at = Some(value);
+                }
+            }
             "birthday" => self.birthday = Some(value),
             "relationship_strength" => self.relationship_strength = Some(value),
             "how_met" => self.how_met = Some(value),
@@ -263,13 +345,16 @@ fn row_to_person(r: &sqlx::sqlite::SqliteRow) -> Person {
         photo_url: None,
         find_online_hints: None,
         graph_entity_id: r.get("graph_entity_id"),
+        kind: r.get("kind"),
+        // No owner/self identity source exists yet — see the field's doc.
+        is_self: false,
         created_at: r.get("created_at"),
         updated_at: r.get("updated_at"),
     }
 }
 
 const SELECT_COLS: &str = "entity_uuid, canonical_id, display_name, role, company, \
-     email, phone, notes, last_contact_at, graph_entity_id, created_at, updated_at";
+     email, phone, notes, last_contact_at, graph_entity_id, kind, created_at, updated_at";
 
 // ── Write primitives (substrate for v1.5; no HTTP surface in v1) ────────────
 
@@ -463,7 +548,10 @@ pub async fn list_people(
     filter: &PeopleFilter,
 ) -> Result<Vec<Person>, String> {
     // Build the WHERE clause dynamically; bind values positionally afterwards.
-    let mut clauses: Vec<&str> = Vec::new();
+    // Archived rows (non-person bridge mints, memory-feed lane 2026-09-25) are
+    // never in the default directory — they are archived, not deleted, so a
+    // direct-by-id lookup still finds them, but list/search does not.
+    let mut clauses: Vec<&str> = vec!["archived_at IS NULL"];
     if filter.company.is_some() {
         clauses.push("company = ?");
     }
@@ -471,7 +559,7 @@ pub async fn list_people(
         clauses.push("role = ?");
     }
     if filter.query.is_some() {
-        clauses.push("(display_name LIKE ? OR email LIKE ? OR company LIKE ?)");
+        clauses.push("(LOWER(display_name) LIKE LOWER(?) OR LOWER(email) LIKE LOWER(?) OR LOWER(company) LIKE LOWER(?))");
     }
 
     let where_sql = if clauses.is_empty() {
@@ -504,6 +592,105 @@ pub async fn list_people(
     Ok(rows.iter().map(row_to_person).collect())
 }
 
+/// Overlay graph-held attributes (role, company, email, ...) onto people read
+/// from the `people` table, whose columns are NOT the source of truth (the
+/// HTTP read path clears them and reads the graph; `POST /api/people` writes
+/// only graph fields). Only people that actually have graph fields are
+/// touched, so a person with no graph node keeps their column values.
+/// `Enriched` fields apply before `Manual` ones so a manual value wins an
+/// alias collision (`job_title` vs `role`).
+pub async fn overlay_graph_fields(brain: &crate::brain_handle::SafeBrain, people: &mut [Person]) {
+    let mut ids = Vec::new();
+    for p in people.iter() {
+        if let Some(Ok(id)) = p
+            .graph_entity_id
+            .as_deref()
+            .map(|h| h.parse::<spectral::core::entity_id::EntityId>())
+        {
+            ids.push(id);
+        }
+    }
+    if ids.is_empty() {
+        return;
+    }
+    let Ok(mut fields_map) = brain.entity_fields_for(ids).await else {
+        return;
+    };
+    for p in people.iter_mut() {
+        let Some(mut fields) = p
+            .graph_entity_id
+            .as_deref()
+            .and_then(|h| fields_map.remove(h))
+        else {
+            continue;
+        };
+        fields.sort_by_key(|f| match f.source {
+            spectral::ingest::FieldSource::Manual => 1u8,
+            _ => 0u8,
+        });
+        p.clear_attributes();
+        for f in &fields {
+            p.set_attribute(&f.field_name, f.value.clone());
+        }
+    }
+}
+
+// ── Owner/self overlay (dagK owner-identity, 2026-09-26) ────────────────────
+
+/// Whether `person` IS the configured owner's own directory record.
+///
+/// Two ways to match, checked in order, both conservative by design (a false
+/// positive here means the operator's own record silently absorbs someone
+/// else's — see the People merge/delete audit trail for why that is not a
+/// cheap mistake to undo):
+///
+/// 1. **Explicit link** (`owner.linked_person_id`) — wins whenever set, by
+///    `entity_uuid` equality. This is the only path that survives the owner
+///    renaming themselves in the directory.
+/// 2. **Name fallback** — only when no link is set: a case-insensitive,
+///    WHOLE-STRING match against `owner.display_name`. Deliberately not a
+///    substring or fuzzy match ("Ada" must not match "Ada Lovelace" or
+///    "Ada's Assistant") — a false-positive self-match would hide a real
+///    contact from the directory's duplicate flagging and misroute the "You"
+///    label onto a stranger who happens to share a first name.
+///
+/// Returns `false` whenever neither `linked_person_id` nor a non-empty
+/// `display_name` is configured — an owner record nobody has ever filled in
+/// must never accidentally match every blank-named row.
+pub fn is_owner_self(
+    person: &Person,
+    owner: &crate::config::agent_identity::OwnerIdentity,
+) -> bool {
+    if let Some(linked) = owner.linked_person_id.as_deref() {
+        if !linked.trim().is_empty() {
+            return person.entity_uuid == linked;
+        }
+    }
+    match owner.display_name.as_deref().map(str::trim) {
+        Some(name) if !name.is_empty() => person.display_name.trim().eq_ignore_ascii_case(name),
+        _ => false,
+    }
+}
+
+/// Overlay `is_self` onto every row per [`is_owner_self`].
+///
+/// Call this after [`crate::people`]'s other overlays
+/// (`routes::people::overlay_graph_attributes` / `overlay_meeting_contact`) in
+/// every people-list read path, so the owner's own record — however it is
+/// identified — renders as "You" (`peopleKind.isSelf` on the UI side) and is
+/// excluded from duplicate-flagging (`peopleKind.isContact`). Every row not
+/// matched by [`is_owner_self`] is explicitly reset to `false`, so a stale
+/// `true` from a previous overlay pass can never survive a re-run against a
+/// changed owner record.
+pub fn overlay_owner_self(
+    people: &mut [Person],
+    owner: &crate::config::agent_identity::OwnerIdentity,
+) {
+    for p in people.iter_mut() {
+        p.is_self = is_owner_self(p, owner);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -518,6 +705,44 @@ mod tests {
             .unwrap();
         spectral_schema::init_spectral_db(&pool).await.unwrap();
         pool
+    }
+
+    #[tokio::test]
+    async fn people_profile_search_matches_ascii_case_even_with_sensitive_like() {
+        let pool = fresh_pool().await;
+        sqlx::query("PRAGMA case_sensitive_like = ON")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let person = upsert_person(
+            &pool,
+            "person:permagent-qa-fixture-20261113",
+            "Permagent Qa Fixture 20261113",
+            &PersonAttrs::default(),
+        )
+        .await
+        .unwrap();
+        let found = list_people(
+            &pool,
+            &PeopleFilter {
+                query: Some("Permagent QA Fixture 20261113".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].entity_uuid, person.entity_uuid);
+        let absent = list_people(
+            &pool,
+            &PeopleFilter {
+                query: Some("different person".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(absent.is_empty());
     }
 
     #[tokio::test]
@@ -539,6 +764,33 @@ mod tests {
         assert_ne!(p.entity_uuid, p.canonical_id);
         assert_eq!(p.canonical_id, "person:jane-doe");
         assert_eq!(p.company.as_deref(), Some("Acme"));
+    }
+
+    /// `people.kind` defaults to `"person"` for every row minted through the
+    /// ordinary write path, and `is_self` is always `false` straight out of the
+    /// DB/write layer — it only becomes `true` once a reader applies
+    /// [`overlay_owner_self`] using the configured owner record (dagK
+    /// owner-identity, 2026-09-26; see the field's doc comment on [`Person`]).
+    #[tokio::test]
+    async fn kind_defaults_to_person_and_is_self_is_always_false() {
+        let pool = fresh_pool().await;
+        let p = upsert_person(
+            &pool,
+            "person:jane-doe",
+            "Jane Doe",
+            &PersonAttrs::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(p.kind, "person");
+        assert!(!p.is_self);
+
+        let fetched = get_by_canonical_id(&pool, "person:jane-doe")
+            .await
+            .unwrap()
+            .expect("row exists");
+        assert_eq!(fetched.kind, "person");
+        assert!(!fetched.is_self);
     }
 
     #[test]
@@ -564,10 +816,19 @@ mod tests {
             photo_url: Some("old".into()),
             find_online_hints: Some("old".into()),
             graph_entity_id: Some("hex".into()),
+            kind: "person".into(),
+            is_self: false,
             created_at: "t".into(),
             updated_at: "t".into(),
         };
-        // clear_attributes nulls every graph-sourced attribute (identity kept).
+        // clear_attributes nulls every graph-sourced attribute (identity kept),
+        // including last_contact_at (2026-09-26 DAG K review fix, #255
+        // follow-up): a brief exclusion for last_contact_at was removed
+        // because the read overlay's own downstream steps — re-applying a
+        // graph/manual value via `set_attribute`, then folding in the latest
+        // logged meeting via `merge_last_contact` — already reconstruct it
+        // after this clear runs, so nothing here needs to skip it. See
+        // `every_settable_attribute_is_clearable` for the general contract.
         p.clear_attributes();
         assert_eq!(p.role, None);
         assert_eq!(p.last_contact_at, None);
@@ -605,6 +866,47 @@ mod tests {
         assert_eq!(p.find_online_hints.as_deref(), Some("v-find_online_hints"));
     }
 
+    /// #3 (memory-feed lane, 2026-09-26): a manual edit of `last_contact_at`
+    /// typed as a bare `YYYY-MM-DD` — exactly what the UI's own placeholder
+    /// tells the person to type — must not be silently discarded just
+    /// because the person already has an older, strictly-RFC-3339
+    /// meeting-bumped value in that slot. Before the fix, `set_attribute`
+    /// parsed the incoming value with the strict `parse_rfc3339`, which
+    /// rejects a bare date, and `.unwrap_or(false)` then treated that parse
+    /// failure as "not newer", dropping the edit with no error anywhere.
+    #[test]
+    fn set_attribute_last_contact_accepts_bare_date_over_older_rfc3339() {
+        let mut p = blank_person();
+        // A meeting-bumped column value, older than the manual edit below.
+        p.last_contact_at = Some("2026-09-01T09:00:00Z".into());
+
+        p.set_attribute("last_contact_at", "2026-09-10".into());
+
+        assert_eq!(
+            p.last_contact_at.as_deref(),
+            Some("2026-09-10"),
+            "a bare YYYY-MM-DD manual edit newer than the existing value must win, \
+             not be silently discarded"
+        );
+    }
+
+    /// The inverse: a bare-date manual edit that is chronologically *older*
+    /// than the existing value is still correctly rejected (max-of-sources
+    /// is about recency, not about rejecting every unparsed-looking value).
+    #[test]
+    fn set_attribute_last_contact_rejects_older_bare_date() {
+        let mut p = blank_person();
+        p.last_contact_at = Some("2026-09-20T09:00:00Z".into());
+
+        p.set_attribute("last_contact_at", "2026-09-10".into());
+
+        assert_eq!(
+            p.last_contact_at.as_deref(),
+            Some("2026-09-20T09:00:00Z"),
+            "an older manual edit must not overwrite a newer existing value"
+        );
+    }
+
     /// A `Person` with identity set and every attribute blank.
     fn blank_person() -> Person {
         let mut p = Person {
@@ -628,6 +930,8 @@ mod tests {
             photo_url: None,
             find_online_hints: None,
             graph_entity_id: Some("hex".into()),
+            kind: "person".into(),
+            is_self: false,
             created_at: "t".into(),
             updated_at: "t".into(),
         };
@@ -955,5 +1259,109 @@ mod tests {
         .unwrap();
         assert_eq!(q.len(), 1);
         assert_eq!(q[0].display_name, "John Roe");
+    }
+
+    // ── Owner/self overlay (dagK owner-identity, 2026-09-26) ────────────
+
+    use crate::config::agent_identity::OwnerIdentity;
+
+    #[test]
+    fn unconfigured_owner_matches_nobody() {
+        let p = blank_person();
+        assert!(!is_owner_self(&p, &OwnerIdentity::default()));
+    }
+
+    #[test]
+    fn explicit_link_wins_by_entity_uuid_regardless_of_name() {
+        let mut p = blank_person();
+        p.entity_uuid = "person-uuid-1".into();
+        p.display_name = "Totally Different Name".into();
+        let owner = OwnerIdentity {
+            display_name: Some("Ignored Because Linked".into()),
+            email: None,
+            linked_person_id: Some("person-uuid-1".into()),
+        };
+        assert!(is_owner_self(&p, &owner));
+    }
+
+    #[test]
+    fn explicit_link_does_not_match_a_different_person() {
+        let mut p = blank_person();
+        p.entity_uuid = "person-uuid-1".into();
+        let owner = OwnerIdentity {
+            linked_person_id: Some("person-uuid-2".into()),
+            ..Default::default()
+        };
+        assert!(!is_owner_self(&p, &owner));
+    }
+
+    #[test]
+    fn name_fallback_matches_case_insensitively_when_unlinked() {
+        let mut p = blank_person();
+        p.display_name = "Jane Doe".into();
+        let owner = OwnerIdentity {
+            display_name: Some("jane DOE".into()),
+            ..Default::default()
+        };
+        assert!(is_owner_self(&p, &owner));
+    }
+
+    /// Deliberately conservative: a first-name-only owner record must not
+    /// absorb a directory row that merely starts with it — the false-positive
+    /// this whole function exists to avoid.
+    #[test]
+    fn name_fallback_requires_a_whole_string_match_not_a_prefix() {
+        let mut p = blank_person();
+        p.display_name = "Jane Doe".into();
+        let owner = OwnerIdentity {
+            display_name: Some("Jane".into()),
+            ..Default::default()
+        };
+        assert!(!is_owner_self(&p, &owner));
+    }
+
+    #[test]
+    fn blank_owner_display_name_matches_nobody() {
+        let mut p = blank_person();
+        p.display_name = String::new();
+        let owner = OwnerIdentity {
+            display_name: Some("   ".into()),
+            ..Default::default()
+        };
+        assert!(!is_owner_self(&p, &owner));
+    }
+
+    #[test]
+    fn overlay_sets_true_for_the_match_and_false_for_everyone_else() {
+        let mut jane = blank_person();
+        jane.entity_uuid = "u-jane".into();
+        jane.display_name = "Jane Doe".into();
+        let mut john = blank_person();
+        john.entity_uuid = "u-john".into();
+        john.display_name = "John Roe".into();
+        let mut rows = vec![jane, john];
+
+        let owner = OwnerIdentity {
+            display_name: Some("Jane Doe".into()),
+            ..Default::default()
+        };
+        overlay_owner_self(&mut rows, &owner);
+        assert!(rows[0].is_self);
+        assert!(!rows[1].is_self);
+    }
+
+    /// A row overlaid `true` on a previous pass must flip back to `false` once
+    /// the owner record no longer matches it — the overlay must not just set
+    /// `true` and leave everyone else's prior value untouched.
+    #[test]
+    fn overlay_clears_a_stale_true_when_the_owner_record_changes() {
+        let mut p = blank_person();
+        p.entity_uuid = "u-jane".into();
+        p.display_name = "Jane Doe".into();
+        p.is_self = true;
+        let mut rows = vec![p];
+
+        overlay_owner_self(&mut rows, &OwnerIdentity::default());
+        assert!(!rows[0].is_self);
     }
 }

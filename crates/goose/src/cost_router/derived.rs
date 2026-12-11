@@ -58,18 +58,24 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
-use super::knowledge::{lookup_with_confidence, LookupConfidence};
-use super::recommend::{
-    discover_available_models_async, recommend_from_available, AvailableModel, WorkflowRole,
+use super::inventory::{
+    Availability, CandidateSource, InventorySnapshot, ModelCandidate, ProviderKind,
 };
+use super::knowledge::{lookup_with_confidence, LookupConfidence};
+use super::recommend::{recommend_from_available, AvailableModel, WorkflowRole};
 use super::role_map::RoleModel;
 
 /// Why a derived entry was chosen — carried into the routing receipt.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct Provenance {
-    /// Whether the model clears the role's capability floor. Always `true` for an
-    /// entry in the map (an under-floor role is not derived) — kept explicit so
-    /// the receipt states it rather than implies it.
+    /// Whether the model clears the role's capability floor by the static KB
+    /// heuristic. `true` for every ordinarily-derived entry (an under-floor
+    /// role is not derived on the heuristic alone). `false` is possible for
+    /// two evidence-overridden picks — Orchestrate's `planner()` and, since
+    /// G7 finding F4, any worker role — where a card GRADUATED for that role
+    /// is admitted despite failing the KB floor; kept explicit (computed,
+    /// never hardcoded) so the receipt states the real situation rather than
+    /// implying "floor met" for a pick that only cleared on evidence.
     pub floor_met: bool,
     /// How the model resolved to its knowledge-base row: exact / alias (same
     /// weights) / family estimate (an Ollama-tagged variant scored by its family).
@@ -103,6 +109,22 @@ pub struct DerivedRoleMap {
     pub by_role: HashMap<WorkflowRole, RoleModel>,
     pub provenance: HashMap<WorkflowRole, Provenance>,
     pub derived_at: chrono::DateTime<chrono::Utc>,
+    /// Inventory generation used to build the live map. Pure test helpers leave
+    /// this unset; dispatch receipts retain it to correlate with Laya.
+    pub inventory_snapshot_id: Option<String>,
+    /// Host-observed facts for candidates in the exact inventory generation
+    /// used by the map, keyed by `provider/model`.
+    pub inventory_candidates: HashMap<String, InventoryCandidateProvenance>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct InventoryCandidateProvenance {
+    pub candidate_id: String,
+    pub provider_kind: ProviderKind,
+    pub configured: bool,
+    pub availability: Availability,
+    pub sources: Vec<CandidateSource>,
+    pub considered_for_derived_route: bool,
 }
 
 impl DerivedRoleMap {
@@ -112,6 +134,8 @@ impl DerivedRoleMap {
             by_role: HashMap::new(),
             provenance: HashMap::new(),
             derived_at: chrono::Utc::now(),
+            inventory_snapshot_id: None,
+            inventory_candidates: HashMap::new(),
         }
     }
 
@@ -162,88 +186,410 @@ fn realize(
 /// Pure: derive the best-fit map from the models the user has. Only roles whose
 /// recommendation names a concrete model that clears the role's floor are
 /// entered; each is keyed to an id actually in `available`.
+///
+/// `WorkflowRole::Orchestrate` is a special case (the 2026-09-09 "plan on the
+/// strongest, work on the cheapest graduated" ruling, `capability_directory`
+/// D2): it is NOT picked by [`recommend_from_available`]'s cheapest-that-
+/// clears-the-floor family of ranks — it is picked by
+/// [`super::capability_directory::CapabilityDirectory::planner`], which is
+/// built from the SAME `available` models so the directory and this map can
+/// never disagree. Every other role keeps the existing cheapest-that-clears
+/// rule, with one addition: a role whose evidence shows a sub-[`super::
+/// capability_directory::MICRO_SUITE_PASS_FLOOR`] micro-suite pass rate is
+/// EXCLUDED from that role even though the KB heuristic would otherwise admit
+/// it — evidence beats the heuristic in both directions.
 pub fn derive_role_map(available: &[AvailableModel]) -> DerivedRoleMap {
+    let directory =
+        super::capability_directory::CapabilityDirectory::build_with_persisted(available, None);
+    derive_role_map_from_directory(available, &directory)
+}
+
+/// The pure core of [`derive_role_map`], parameterized on an already-built
+/// [`super::capability_directory::CapabilityDirectory`] — so a caller that HAS
+/// persisted graduation evidence (the IO wrapper, [`derived_role_map`], via
+/// [`super::capability_directory::CapabilityDirectory::build`]) can have that
+/// evidence actually reach routing, while [`derive_role_map`] itself stays a
+/// pure, no-IO, KB-only convenience for tests and any caller with no
+/// evidence to merge. Both entry points share this ONE selection logic — the
+/// directory and the routing can never disagree.
+pub fn derive_role_map_from_directory(
+    available: &[AvailableModel],
+    directory: &super::capability_directory::CapabilityDirectory,
+) -> DerivedRoleMap {
     let rec = recommend_from_available(available);
     let mut map = DerivedRoleMap::empty();
+
+    if let Some((rm, _reason)) = directory.planner() {
+        // `_reason` (Strongest / CostTieBreak / OnlyCandidate) is surfaced by
+        // the roadmap-creation receipt in `orchestrator.rs`, not by the
+        // generic per-goal `Provenance` this map carries for every role.
+        if let Some((model, confidence)) = realize(available, &rm.provider, &rm.model) {
+            let picked_card = directory
+                .cards
+                .iter()
+                .find(|c| c.provider == rm.provider && c.model == rm.model);
+            let cost_hint = picked_card
+                .map(|c| c.blended_cost_per_mtok())
+                .unwrap_or(0.0);
+            // Ordinarily the planner only ever picks a floor-clearer, so this
+            // is `true` in every case the current (no-evidence-pipeline) build
+            // can produce; computed rather than hardcoded so a future
+            // graduated-but-below-floor pick (real evidence beating the KB
+            // heuristic) still reports its provenance honestly.
+            let floor_met = picked_card
+                .map(|c| {
+                    c.strengths.orchestration
+                        >= WorkflowRole::Orchestrate
+                            .capability_floor()
+                            .orchestration_min
+                })
+                .unwrap_or(true);
+            map.by_role.insert(
+                WorkflowRole::Orchestrate,
+                RoleModel {
+                    provider: rm.provider,
+                    model,
+                },
+            );
+            map.provenance.insert(
+                WorkflowRole::Orchestrate,
+                Provenance {
+                    floor_met,
+                    confidence,
+                    cost_hint,
+                },
+            );
+        }
+    }
+
     for r in rec.recommendations {
-        if r.provider.is_empty() || r.model.is_empty() || !r.floor_met {
+        if r.role == WorkflowRole::Orchestrate {
+            continue; // handled above by the planner
+        }
+        if r.provider.is_empty() || r.model.is_empty() {
             continue;
         }
-        let Some((model, confidence)) = realize(available, &r.provider, &r.model) else {
+        if r.floor_met {
+            if let Some(card) = directory
+                .cards
+                .iter()
+                .find(|c| c.provider == r.provider && c.model == r.model)
+            {
+                if super::capability_directory::evidence_excludes_role(card, r.role) {
+                    continue;
+                }
+            }
+            let Some((model, confidence)) = realize(available, &r.provider, &r.model) else {
+                continue;
+            };
+            map.by_role.insert(
+                r.role,
+                RoleModel {
+                    provider: r.provider.clone(),
+                    model,
+                },
+            );
+            map.provenance.insert(
+                r.role,
+                Provenance {
+                    floor_met: true,
+                    confidence,
+                    cost_hint: r.blended_cost_per_mtok,
+                },
+            );
             continue;
-        };
-        map.by_role.insert(
-            r.role,
-            RoleModel {
-                provider: r.provider.clone(),
-                model,
-            },
-        );
-        map.provenance.insert(
-            r.role,
-            Provenance {
-                floor_met: r.floor_met,
-                confidence,
-                cost_hint: r.blended_cost_per_mtok,
-            },
-        );
+        }
+
+        // G7 finding F4 (admit direction — D2's "evidence beats the KB
+        // heuristic in both directions" rule, previously only implemented
+        // for the exclude direction above and for Orchestrate's `planner()`):
+        // the KB heuristic alone rejects this role, but a card carrying
+        // GRADUATED evidence for it must still be admitted even though its
+        // static knowledge-base strength is below the floor. `graduated()`
+        // is only constructible once the pass-rate floor is actually
+        // cleared (`validate_graduation`, G7 finding F3), and
+        // `evidence_excludes_role` is checked too as defense-in-depth
+        // against a grandfathered/stale record — so this can never admit a
+        // model the evidence itself would exclude. Ties broken by cost,
+        // among the models the user actually has (`available`, via
+        // `realize`).
+        if let Some(evidenced) = directory
+            .cards
+            .iter()
+            .filter(|c| {
+                c.role(r.role).map(|e| e.graduated()).unwrap_or(false)
+                    && !super::capability_directory::evidence_excludes_role(c, r.role)
+            })
+            .min_by(|a, b| {
+                a.blended_cost_per_mtok()
+                    .total_cmp(&b.blended_cost_per_mtok())
+                    .then_with(|| a.provider.cmp(&b.provider))
+                    .then_with(|| a.model.cmp(&b.model))
+            })
+        {
+            let Some((model, confidence)) =
+                realize(available, &evidenced.provider, &evidenced.model)
+            else {
+                continue;
+            };
+            map.by_role.insert(
+                r.role,
+                RoleModel {
+                    provider: evidenced.provider.clone(),
+                    model,
+                },
+            );
+            map.provenance.insert(
+                r.role,
+                Provenance {
+                    // Honest: the KB floor is NOT met — evidence overrode it.
+                    floor_met: false,
+                    confidence,
+                    cost_hint: evidenced.blended_cost_per_mtok(),
+                },
+            );
+        }
     }
     map
 }
 
 // ── Process-wide cache ───────────────────────────────────────────────────────
 
-/// How long a derived map is reused before re-discovery. Short enough that a
-/// newly pulled Ollama model or a newly added key shows up without a restart;
-/// long enough that a burst of dispatches costs one probe, not one each.
+/// How long a derived map is reused for one exact inventory generation.
+/// Inventory freshness is handled by its own decision snapshot; this cache TTL
+/// only bounds repeated scoring work.
 pub const DERIVED_ROLE_MAP_TTL: Duration = Duration::from_secs(300);
 
-static CACHE: RwLock<Option<(Instant, Arc<DerivedRoleMap>)>> = RwLock::new(None);
+#[allow(clippy::type_complexity)]
+static CACHE: RwLock<Option<(Instant, String, u64, Arc<DerivedRoleMap>)>> = RwLock::new(None);
 
-fn cached() -> Option<Arc<DerivedRoleMap>> {
+fn cached_for(snapshot_id: &str, generation: u64) -> Option<Arc<DerivedRoleMap>> {
     let guard = CACHE.read().ok()?;
-    let (at, map) = guard.as_ref()?;
-    (at.elapsed() < DERIVED_ROLE_MAP_TTL).then(|| map.clone())
+    let (at, cached_id, cached_generation, map) = guard.as_ref()?;
+    (at.elapsed() < DERIVED_ROLE_MAP_TTL
+        && cached_id == snapshot_id
+        && *cached_generation == generation)
+        .then(|| map.clone())
 }
 
-/// The live derived map — discovery (keyed providers + installed local models,
-/// bounded Ollama probe) → recommender → [`derive_role_map`] — cached for
-/// [`DERIVED_ROLE_MAP_TTL`]. Concurrent cache misses may derive twice; harmless.
+/// A second process-wide cache, same TTL and same invalidation trigger as
+/// [`CACHE`] above, for callers that need the [`super::capability_directory::
+/// CapabilityDirectory`] itself rather than the derived role→model map — e.g.
+/// the planner-route resolver, which also needs `CapabilityDirectory::explain`/
+/// `pin_clears_orchestrate_floor`. Kept separate from `CACHE` (rather than
+/// having `derived_role_map` read it back out of the `DerivedRoleMap`) so
+/// neither caller depends on the other's shape.
+#[allow(clippy::type_complexity)]
+static DIRECTORY_CACHE: RwLock<
+    Option<(
+        Instant,
+        String,
+        u64,
+        Arc<super::capability_directory::CapabilityDirectory>,
+    )>,
+> = RwLock::new(None);
+
+fn cached_directory_for(
+    snapshot_id: &str,
+    generation: u64,
+) -> Option<Arc<super::capability_directory::CapabilityDirectory>> {
+    let guard = DIRECTORY_CACHE.read().ok()?;
+    let (at, cached_id, cached_generation, dir) = guard.as_ref()?;
+    (at.elapsed() < DERIVED_ROLE_MAP_TTL
+        && cached_id == snapshot_id
+        && *cached_generation == generation)
+        .then(|| dir.clone())
+}
+
+/// The live capability directory — projected from the same versioned decision
+/// inventory as Laya and the derived role map → [`super::capability_directory::
+/// CapabilityDirectory::build`] — cached for [`DERIVED_ROLE_MAP_TTL`] and
+/// invalidated by the SAME [`invalidate_derived_role_map`] call sites as the
+/// derived map, so the two caches can never disagree about "the roster
+/// changed." `derived_role_map` also builds from this cache, so within one
+/// TTL window a burst of callers (roadmap decomposition's planner-route
+/// resolver AND worker dispatch) shares one inventory generation and scoring
+/// result, not a second independently discovered roster.
+pub async fn cached_capability_directory() -> Arc<super::capability_directory::CapabilityDirectory>
+{
+    loop {
+        let (snapshot, generation) = super::inventory::decision_snapshot_with_generation().await;
+        let snapshot_id = snapshot.snapshot_id().to_string();
+        if let Some(dir) = cached_directory_for(&snapshot_id, generation) {
+            if snapshot_is_current(&snapshot_id, generation) {
+                return dir;
+            }
+            continue;
+        }
+        let available = available_models_from_snapshot(&snapshot);
+        let directory = Arc::new(super::capability_directory::CapabilityDirectory::build(
+            &available,
+        ));
+        if snapshot_is_current(&snapshot_id, generation) {
+            if let Ok(mut guard) = DIRECTORY_CACHE.write() {
+                *guard = Some((Instant::now(), snapshot_id, generation, directory.clone()));
+            }
+            return directory;
+        }
+    }
+}
+
+/// The live derived map — the shared decision inventory (configured providers
+/// plus fresh local observations and explicit local pins, KB seeded and
+/// merged with any PERSISTED graduation evidence) → [`derive_role_map_from_directory`]
+/// — cached for [`DERIVED_ROLE_MAP_TTL`]. This is the ONLY entry point that
+/// sees persisted evidence; [`derive_role_map`] stays pure/KB-only. Concurrent
+/// cache misses may derive twice; harmless.
 pub async fn derived_role_map() -> Arc<DerivedRoleMap> {
-    if let Some(map) = cached() {
-        return map;
+    loop {
+        let (snapshot, generation) = super::inventory::decision_snapshot_with_generation().await;
+        let snapshot_id = snapshot.snapshot_id().to_string();
+        if let Some(map) = cached_for(&snapshot_id, generation) {
+            if snapshot_is_current(&snapshot_id, generation) {
+                return map;
+            }
+            continue;
+        }
+        let available = available_models_from_snapshot(&snapshot);
+        let directory = cached_directory_for(&snapshot_id, generation).unwrap_or_else(|| {
+            Arc::new(super::capability_directory::CapabilityDirectory::build(
+                &available,
+            ))
+        });
+        let mut map = derive_role_map_from_directory(&available, &directory);
+        map.inventory_snapshot_id = Some(snapshot_id.clone());
+        map.inventory_candidates = inventory_candidate_provenance(&snapshot);
+        let map = Arc::new(map);
+        if snapshot_is_current(&snapshot_id, generation) {
+            if let Ok(mut guard) = DIRECTORY_CACHE.write() {
+                *guard = Some((Instant::now(), snapshot_id.clone(), generation, directory));
+            }
+            if let Ok(mut guard) = CACHE.write() {
+                *guard = Some((Instant::now(), snapshot_id, generation, map.clone()));
+            }
+            return map;
+        }
     }
-    let available = discover_available_models_async().await;
-    let map = Arc::new(derive_role_map(&available));
-    if let Ok(mut guard) = CACHE.write() {
-        *guard = Some((Instant::now(), map.clone()));
+}
+
+/// Project the shared decision inventory into the legacy AvailableModel shape
+/// used by the existing role scorer. Keep its quality floors and precedence
+/// unchanged while making the candidate roster exactly the same snapshot Laya
+/// receives. Unknown cloud availability remains visible when the adapter is
+/// registered/configured; local candidates enter the automatic derived pool
+/// only with a fresh installed or advertised observation. Role pins remain in
+/// the inventory for their direct-role precedence, but a pin for one role
+/// cannot make an unobserved local model a derived candidate for every other
+/// role.
+pub(crate) fn available_models_from_snapshot(snapshot: &InventorySnapshot) -> Vec<AvailableModel> {
+    let mut available: Vec<AvailableModel> = snapshot
+        .candidates()
+        .iter()
+        .filter(|candidate| candidate_is_in_derived_pool(candidate))
+        .map(|candidate| AvailableModel::new(&candidate.provider_id, &candidate.requested_model))
+        .collect();
+    available.sort_by(|a, b| a.provider.cmp(&b.provider).then(a.model.cmp(&b.model)));
+    available.dedup_by(|a, b| a.provider == b.provider && a.model == b.model);
+    available
+}
+
+pub(crate) fn candidate_is_in_derived_pool(candidate: &ModelCandidate) -> bool {
+    if !candidate.adapter_registered
+        || candidate.authenticated == Some(false)
+        || !candidate.model_enforceable
+    {
+        return false;
     }
-    map
+    let fresh_local_observation = candidate.availability == Availability::Available
+        && candidate.sources.iter().any(|source| {
+            matches!(
+                source,
+                CandidateSource::LocallyInstalled | CandidateSource::ProviderAdvertised
+            )
+        });
+    if candidate.locality == crate::providers::base::AdapterLocality::Local {
+        return fresh_local_observation;
+    }
+    candidate.configured && candidate.availability != Availability::Unavailable
+}
+
+fn inventory_candidate_provenance(
+    snapshot: &InventorySnapshot,
+) -> HashMap<String, InventoryCandidateProvenance> {
+    snapshot
+        .candidates()
+        .iter()
+        .map(|candidate| {
+            (
+                candidate.label(),
+                InventoryCandidateProvenance {
+                    candidate_id: candidate.candidate_id.clone(),
+                    provider_kind: candidate.provider_kind,
+                    configured: candidate.configured,
+                    availability: candidate.availability,
+                    sources: candidate.sources.clone(),
+                    considered_for_derived_route: candidate_is_in_derived_pool(candidate),
+                },
+            )
+        })
+        .collect()
+}
+
+fn snapshot_is_current(snapshot_id: &str, generation: u64) -> bool {
+    super::inventory::decision_generation() == generation
+        && super::inventory::current_snapshot()
+            .is_some_and(|current| current.snapshot_id() == snapshot_id)
 }
 
 /// Drop the cached map so the next dispatch re-derives. Called from the config
 /// write paths that change availability or the hand-configured roles; the TTL
 /// covers writes that bypass them (e.g. a key exported into the environment).
+/// Also drops [`DIRECTORY_CACHE`] — the two caches are invalidated together so
+/// they can never disagree about "the roster changed."
 pub fn invalidate_derived_role_map() {
     if let Ok(mut guard) = CACHE.write() {
         *guard = None;
     }
+    if let Ok(mut guard) = DIRECTORY_CACHE.write() {
+        *guard = None;
+    }
+    // The inventory also contains config-derived facts (registered provider
+    // availability and explicit role/session pins). Do not serve that prior
+    // generation to the next decision; the normal async dispatch refreshes it
+    // from config + the stored discovery snapshot without provider inference.
+    super::inventory::mark_stale();
 }
 
-/// Pure: whether a config write to `key` can change the derived map — a
-/// hand-configured role (`PERMAGENT_ROLE_*`), the session provider/model, the
-/// Ollama host, or any provider credential (`*_API_KEY` / `*_KEY`, and every
-/// secret write, since provider keys are stored as secrets). Used by the daemon's
-/// `/config/upsert` and `/config/remove` handlers to invalidate minimally.
+/// Pure: whether a config write to `key` can change configured model
+/// membership, endpoint identity, authorization, or routing policy. The
+/// central Config writer invalidates after every actual mutation; this more
+/// selective predicate remains for HTTP handlers and callers that only have a
+/// key name. Provider host/base-url/endpoint keys are included because adapter
+/// inventory contracts resolve them from provider-specific config.
 pub fn config_key_affects_derived_map(key: &str, is_secret: bool) -> bool {
     if is_secret {
         return true;
     }
     let k = key.trim().to_ascii_uppercase();
     k.starts_with("PERMAGENT_ROLE_")
+        || k.starts_with("PERMAGENT_PACK_")
+        || k.starts_with("PERMAGENT_PAID_")
+        || k == crate::config::secret_source::SECRET_SOURCES_KEY.to_ascii_uppercase()
         || k == "GOOSE_PROVIDER"
         || k == "GOOSE_MODEL"
+        || matches!(
+            k.as_str(),
+            "CHAT_PROVIDER" | "CHAT_MODEL" | "HARNESS_PROVIDER" | "HARNESS_MODEL"
+        )
         || k == "OLLAMA_HOST"
+        || k.ends_with("_HOST")
+        || k.ends_with("_BASE_URL")
+        || k.ends_with("_BASE_PATH")
+        || k.ends_with("_ENDPOINT")
+        || k.ends_with("_ENDPOINT_URL")
+        || k.ends_with("_ENDPOINT_NAME")
+        || k.ends_with("_MODEL")
+        || k.ends_with("_PROVIDER")
         || k.ends_with("_API_KEY")
         || k.ends_with("_KEY")
         || k.ends_with("_TOKEN")
@@ -259,6 +605,11 @@ pub enum RoleSource {
     Configured,
     /// The recommender-derived best-fit map (this module).
     Derived,
+    /// An explicit `PERMAGENT_PACK_*` pin, consulted only by a HEADLESS
+    /// dispatch's `resolve_dispatch_role_model` (X-cost-1) — a daemon
+    /// dispatch's `role_model_or_derived` never produces this variant, since
+    /// it does not consult the pack pins at all.
+    PackPin,
 }
 
 impl RoleSource {
@@ -266,6 +617,7 @@ impl RoleSource {
         match self {
             RoleSource::Configured => "configured",
             RoleSource::Derived => "derived",
+            RoleSource::PackPin => "pack_pin",
         }
     }
 }
@@ -280,13 +632,15 @@ pub fn model_routing_receipt(
     derived: &DerivedRoleMap,
 ) -> serde_json::Value {
     let Some(role) = role else {
-        return serde_json::json!({
+        let mut receipt = serde_json::json!({
             "role": serde_json::Value::Null,
             "source": "session",
             "summary": "session model (no workflow role)",
         });
+        attach_inventory_receipt(&mut receipt, None, derived);
+        return receipt;
     };
-    match resolved {
+    let mut receipt = match resolved {
         Some((rm, RoleSource::Configured)) => serde_json::json!({
             "role": role.as_str(),
             "provider": rm.provider,
@@ -312,12 +666,111 @@ pub fn model_routing_receipt(
                 "summary": summary,
             })
         }
+        Some((rm, RoleSource::PackPin)) => serde_json::json!({
+            "role": role.as_str(),
+            "provider": rm.provider,
+            "model": rm.model,
+            "source": RoleSource::PackPin.as_str(),
+            "summary": "pack pin (PERMAGENT_PACK_*, headless dispatch — X-cost-1)",
+        }),
         None => serde_json::json!({
             "role": role.as_str(),
             "source": "session",
             "summary": "session model (role not configured and not derivable from the models available)",
         }),
+    };
+    attach_inventory_receipt(&mut receipt, resolved.map(|(model, _)| model), derived);
+    receipt
+}
+
+fn attach_inventory_receipt(
+    receipt: &mut serde_json::Value,
+    route: Option<&RoleModel>,
+    derived: &DerivedRoleMap,
+) {
+    let Some(object) = receipt.as_object_mut() else {
+        return;
+    };
+    object.insert(
+        "inventory_snapshot_id".to_string(),
+        derived
+            .inventory_snapshot_id
+            .as_ref()
+            .map_or(serde_json::Value::Null, |id| serde_json::json!(id)),
+    );
+    if let Some(route) = route {
+        let label = format!("{}/{}", route.provider, route.model);
+        let candidate = derived.inventory_candidates.get(&label);
+        object.insert(
+            "inventory_candidate".to_string(),
+            candidate.map_or(serde_json::Value::Null, |facts| {
+                serde_json::to_value(facts).unwrap_or(serde_json::Value::Null)
+            }),
+        );
     }
+}
+
+#[cfg(test)]
+pub(crate) struct RoutingCacheTestGuard {
+    map: Option<(Instant, String, u64, Arc<DerivedRoleMap>)>,
+    directory: Option<(
+        Instant,
+        String,
+        u64,
+        Arc<super::capability_directory::CapabilityDirectory>,
+    )>,
+    inventory: super::inventory::SnapshotStateForTest,
+}
+
+#[cfg(test)]
+impl RoutingCacheTestGuard {
+    pub(crate) fn new() -> Self {
+        Self {
+            map: CACHE.read().ok().and_then(|guard| guard.clone()),
+            directory: DIRECTORY_CACHE.read().ok().and_then(|guard| guard.clone()),
+            inventory: super::inventory::capture_snapshot_state_for_test(),
+        }
+    }
+}
+
+#[cfg(test)]
+impl Drop for RoutingCacheTestGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = CACHE.write() {
+            *guard = self.map.clone();
+        }
+        if let Ok(mut guard) = DIRECTORY_CACHE.write() {
+            *guard = self.directory.clone();
+        }
+        super::inventory::restore_snapshot_state_for_test(self.inventory.clone());
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn seed_caches_for_test() {
+    let generation = super::inventory::decision_generation();
+    if let Ok(mut guard) = CACHE.write() {
+        *guard = Some((
+            Instant::now(),
+            "routing-cache-test".to_string(),
+            generation,
+            Arc::new(DerivedRoleMap::empty()),
+        ));
+    }
+    if let Ok(mut guard) = DIRECTORY_CACHE.write() {
+        *guard = Some((
+            Instant::now(),
+            "routing-cache-test".to_string(),
+            generation,
+            Arc::new(super::capability_directory::CapabilityDirectory::build(&[])),
+        ));
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn caches_populated_for_test() -> bool {
+    CACHE.read().is_ok_and(|guard| guard.is_some())
+        && DIRECTORY_CACHE.read().is_ok_and(|guard| guard.is_some())
 }
 
 #[cfg(test)]
@@ -518,22 +971,145 @@ mod tests {
         ));
         assert!(config_key_affects_derived_map("GOOSE_PROVIDER", false));
         assert!(config_key_affects_derived_map("goose_model", false));
+        assert!(config_key_affects_derived_map("harness_model", false));
         assert!(config_key_affects_derived_map("OLLAMA_HOST", false));
         assert!(config_key_affects_derived_map("OPENAI_API_KEY", false));
+        assert!(config_key_affects_derived_map("secret_sources", false));
         assert!(config_key_affects_derived_map("anything", true));
         assert!(!config_key_affects_derived_map("wizard_complete", false));
         assert!(!config_key_affects_derived_map("GOOSE_MODE", false));
     }
 
     #[test]
+    #[serial_test::serial(routing_env)]
     fn cache_invalidation_drops_the_map() {
+        let _restore = RoutingCacheTestGuard::new();
         // Seed the cache directly (no discovery), then invalidate.
-        if let Ok(mut g) = CACHE.write() {
-            *g = Some((Instant::now(), Arc::new(DerivedRoleMap::empty())));
-        }
-        assert!(cached().is_some());
+        seed_caches_for_test();
+        assert!(caches_populated_for_test());
         invalidate_derived_role_map();
-        assert!(cached().is_none());
+        assert!(!caches_populated_for_test());
+    }
+
+    #[test]
+    #[serial_test::serial(routing_env)]
+    fn real_config_write_invalidates_routing_caches_but_noop_does_not() {
+        let _restore = RoutingCacheTestGuard::new();
+        let temp = tempfile::tempdir().unwrap();
+        let config = crate::config::Config::new_with_file_secrets(
+            temp.path().join("config.yaml"),
+            temp.path().join("secrets.yaml"),
+        )
+        .unwrap();
+
+        // A real config mutation goes through announce_config_change, the
+        // same post-write seam used by direct setters, role changes and
+        // approved model upgrades.
+        config.set_param("GOOSE_MODEL", "before-model").unwrap();
+        seed_caches_for_test();
+        let install_test_snapshot = || {
+            crate::cost_router::inventory::replace_decision_inputs_for_test(
+                Arc::new(crate::cost_router::inventory::build_snapshot(
+                    crate::cost_router::inventory::InventoryInputs::default(),
+                    &|_, _| None,
+                )),
+                "http://127.0.0.1:11434".into(),
+                Vec::new(),
+                chrono::Utc::now(),
+            )
+        };
+        let _ = install_test_snapshot();
+        config.set_param("GOOSE_MODEL", "after-model").unwrap();
+        assert!(
+            !caches_populated_for_test(),
+            "a changed session model invalidates role and directory caches"
+        );
+        assert!(
+            crate::cost_router::inventory::current_snapshot().is_none(),
+            "the prior inventory is no longer decision-current"
+        );
+
+        seed_caches_for_test();
+        let _ = install_test_snapshot();
+        config.set_param("GOOSE_MODEL", "after-model").unwrap();
+        assert!(
+            caches_populated_for_test(),
+            "re-saving the same value is not a mutation"
+        );
+        assert!(crate::cost_router::inventory::current_snapshot().is_some());
+
+        config.delete("GOOSE_MODEL").unwrap();
+        assert!(
+            !caches_populated_for_test(),
+            "removing the session model invalidates caches"
+        );
+        seed_caches_for_test();
+        config
+            .set_secret("OPENAI_API_KEY", &"fixture-secret")
+            .unwrap();
+        assert!(
+            !caches_populated_for_test(),
+            "a changed provider secret invalidates caches"
+        );
+
+        seed_caches_for_test();
+        config.delete_secret("OPENAI_API_KEY").unwrap();
+        assert!(
+            !caches_populated_for_test(),
+            "removing a provider secret invalidates caches"
+        );
+
+        seed_caches_for_test();
+        config
+            .set_secret_source("OPENAI_API_KEY", "keychain")
+            .unwrap();
+        assert!(
+            !caches_populated_for_test(),
+            "changing a credential source invalidates caches"
+        );
+    }
+
+    /// G7 finding F5 (perf): `resolve_planner_route` must reuse a short-TTL
+    /// cache for the `CapabilityDirectory` instead of probing Ollama and
+    /// rebuilding the directory on every call. Pre-fix, no such cache
+    /// existed for the directory at all (`resolve_planner_route` called
+    /// `discover_available_models_async` + `CapabilityDirectory::build`
+    /// inline, unconditionally, on every call — this test's pre-fix
+    /// equivalent would find no `DIRECTORY_CACHE` to seed and no
+    /// `cached_directory`/`cached_capability_directory` to exercise, since
+    /// they did not exist). Same pattern as `cache_invalidation_drops_the_map`:
+    /// seed the cache directly (no live discovery), then confirm both the
+    /// hit path and `invalidate_derived_role_map` (the ONE invalidation
+    /// trigger both caches must share) apply to it too.
+    #[test]
+    #[serial_test::serial(routing_env)]
+    fn directory_cache_hits_until_invalidated_alongside_the_role_map_cache() {
+        let _restore = RoutingCacheTestGuard::new();
+        let seeded = Arc::new(super::super::capability_directory::CapabilityDirectory::build(&[]));
+        let generation = crate::cost_router::inventory::decision_generation();
+        let snapshot_id = "directory-cache-test".to_string();
+        if let Ok(mut g) = DIRECTORY_CACHE.write() {
+            *g = Some((
+                Instant::now(),
+                snapshot_id.clone(),
+                generation,
+                seeded.clone(),
+            ));
+        }
+        let hit = cached_directory_for(&snapshot_id, generation)
+            .expect("a freshly seeded entry must be a cache hit");
+        assert!(
+            Arc::ptr_eq(&hit, &seeded),
+            "a cache hit must return the SAME directory, not rebuild one"
+        );
+
+        // The shared invalidation trigger must drop this cache too, not just
+        // the role-map cache.
+        invalidate_derived_role_map();
+        assert!(
+            cached_directory_for(&snapshot_id, generation).is_none(),
+            "invalidate_derived_role_map must also drop the directory cache"
+        );
     }
 
     /// The interactive main loop's model path never consults the derived map:
@@ -590,5 +1166,234 @@ mod tests {
                 p.display()
             );
         }
+    }
+
+    // ── D2: workers keep the existing cheapest-clearing-floor rule ──────────
+
+    /// Only ORCHESTRATE changed (planner rule). Every other role still picks
+    /// the cheapest model that clears ITS floor, exactly as before — a
+    /// stronger, dearer model must NOT win MECHANICAL just because the
+    /// directory now exists.
+    #[test]
+    fn workers_stay_cheapest_clearing_floor() {
+        let available = vec![
+            am("anthropic", "claude-opus-4-8"), // strongest, dearest
+            am("ollama", "qwen3-coder"),        // $0, clears the mechanical floor
+        ];
+        let map = derive_role_map(&available);
+        let (mech, _) = map
+            .get(WorkflowRole::Mechanical)
+            .expect("mechanical must derive something");
+        assert_eq!(
+            mech.provider, "ollama",
+            "MECHANICAL must still be the cheapest floor-clearer, not the strongest model"
+        );
+        // ORCHESTRATE, meanwhile, is the planner's pick (strongest above the
+        // floor) — qwen3-coder (0.55) never clears the 0.80 floor, so Opus
+        // wins there, proving the two roles now use genuinely different rules.
+        let (orch, _) = map
+            .get(WorkflowRole::Orchestrate)
+            .expect("orchestrate must derive something");
+        assert_eq!(orch.provider, "anthropic");
+        assert_eq!(orch.model, "claude-opus-4-8");
+    }
+
+    /// D2's evidence-excludes-a-role rule, wired end to end: a role whose
+    /// persisted evidence shows a sub-80% micro-suite pass rate is excluded
+    /// from the derived map even though the KB heuristic alone would admit
+    /// it. `derive_role_map` itself stays pure (no persisted-file IO), so
+    /// this drives it through `CapabilityDirectory::build_with_persisted`
+    /// directly to prove the filter is really wired, not just unit-tested in
+    /// isolation.
+    #[test]
+    fn evidence_below_80pct_excludes_role_end_to_end() {
+        use super::super::capability_directory::{CapabilityDirectory, RoleEvidence};
+        // gpt-5.6 clears the MECHANICAL floor on the KB heuristic alone.
+        let available = vec![am("openai", "gpt-5.6")];
+        let baseline = derive_role_map(&available);
+        assert!(
+            baseline.get(WorkflowRole::Mechanical).is_some(),
+            "test premise: gpt-5.6 clears the mechanical floor without evidence"
+        );
+
+        // Build a directory carrying evidence that gpt-5.6 FAILS the
+        // mechanical micro-suite (< 80%), then drive it through the SAME
+        // selection core `derived_role_map()` (the IO wrapper) uses —
+        // `derive_role_map_from_directory` — to prove the exclusion is really
+        // wired into routing, not just true of the pure filter function.
+        let today = chrono::Utc::now().date_naive();
+        let mut seeded = CapabilityDirectory::build_with_persisted(&available, None);
+        for card in seeded.cards.iter_mut() {
+            if card.provider == "openai" && card.model == "gpt-5.6" {
+                card.roles.insert(
+                    WorkflowRole::Mechanical.as_str().to_string(),
+                    RoleEvidence::new(
+                        false,
+                        true,
+                        Some(0.40),
+                        Some(0.90),
+                        vec![],
+                        None,
+                        None,
+                        None,
+                        today,
+                    )
+                    .unwrap(),
+                );
+            }
+        }
+        let with_evidence = derive_role_map_from_directory(&available, &seeded);
+        assert!(
+            with_evidence.get(WorkflowRole::Mechanical).is_none(),
+            "sub-80% mechanical evidence must EXCLUDE the role from the derived map, \
+             even though the KB heuristic alone would have admitted it"
+        );
+    }
+
+    /// G7 finding F4: D2's "evidence beats the KB heuristic in both
+    /// directions" rule, the ADMIT half, wired end to end for a worker role.
+    /// `gpt-5.6`'s edit-format reliability (0.950) is below EDIT's floor
+    /// (0.97, `EDIT_RELIABILITY_FLOOR`) — the KB heuristic alone rejects it.
+    /// Pre-fix, `derive_role_map_from_directory` skipped any role recommendation
+    /// with `!r.floor_met` outright, so a model GRADUATED for that role by
+    /// real evidence was still excluded from routing; only Orchestrate's
+    /// `planner()` had an admit-by-evidence path.
+    #[test]
+    fn evidence_graduated_admits_a_below_kb_floor_worker_role_end_to_end() {
+        use super::super::capability_directory::{CapabilityDirectory, RoleEvidence};
+        let available = vec![am("openai", "gpt-5.6")];
+
+        // Test premise: without evidence, gpt-5.6 does NOT clear EDIT's floor.
+        let baseline = derive_role_map(&available);
+        assert!(
+            baseline.get(WorkflowRole::Edit).is_none(),
+            "test premise: gpt-5.6's edit-format reliability (0.950) must not clear \
+             the 0.97 EDIT floor on the KB heuristic alone"
+        );
+
+        let today = chrono::Utc::now().date_naive();
+        let mut seeded = CapabilityDirectory::build_with_persisted(&available, None);
+        for card in seeded.cards.iter_mut() {
+            if card.provider == "openai" && card.model == "gpt-5.6" {
+                card.roles.insert(
+                    WorkflowRole::Edit.as_str().to_string(),
+                    RoleEvidence::new(
+                        true, // graduated
+                        true,
+                        Some(0.92),
+                        None,
+                        vec!["run-1".to_string()],
+                        None,
+                        None,
+                        Some(today),
+                        today,
+                    )
+                    .unwrap(),
+                );
+            }
+        }
+        let with_evidence = derive_role_map_from_directory(&available, &seeded);
+        let (rm, prov) = with_evidence
+            .get(WorkflowRole::Edit)
+            .expect("EDIT graduated by evidence must be admitted despite the KB floor miss");
+        assert_eq!(rm.provider, "openai");
+        assert_eq!(rm.model, "gpt-5.6");
+        assert!(
+            !prov.floor_met,
+            "provenance must honestly report the KB floor was NOT met — evidence overrode it"
+        );
+
+        // Negative control: the SAME model with no evidence for EDIT stays excluded.
+        let unrated = CapabilityDirectory::build_with_persisted(&available, None);
+        let without_evidence = derive_role_map_from_directory(&available, &unrated);
+        assert!(
+            without_evidence.get(WorkflowRole::Edit).is_none(),
+            "without graduated evidence, the KB floor miss must still exclude the role"
+        );
+    }
+
+    #[test]
+    fn shared_inventory_projection_keeps_configured_cloud_and_observed_local_roster() {
+        use crate::cost_router::inventory::{
+            AdapterInput, Availability, CandidateSource, InventoryInputs, PinInput,
+        };
+        use crate::providers::base::{
+            AdapterAuth, AdapterContract, AdapterLocality, BillingClass, ProviderType,
+        };
+
+        let inputs = InventoryInputs {
+            adapters: vec![
+                AdapterInput {
+                    id: "openai".to_string(),
+                    provider_type: ProviderType::Builtin,
+                    contract: AdapterContract {
+                        billing: BillingClass::MeteredApi,
+                        locality: AdapterLocality::Remote,
+                        auth: AdapterAuth::ApiKey,
+                        is_cli: false,
+                        endpoint: Some("https://api.openai.com:443".to_string()),
+                    },
+                    configured: true,
+                    known_models: vec![("gpt-5.6".to_string(), Some(256_000))],
+                },
+                AdapterInput {
+                    id: "ollama".to_string(),
+                    provider_type: ProviderType::Builtin,
+                    contract: AdapterContract {
+                        billing: BillingClass::SelfHosted,
+                        locality: AdapterLocality::Local,
+                        auth: AdapterAuth::Keyless,
+                        is_cli: false,
+                        endpoint: Some("http://127.0.0.1:11434".to_string()),
+                    },
+                    configured: true,
+                    known_models: vec![("qwen3-coder".to_string(), Some(256_000))],
+                },
+                AdapterInput {
+                    id: "user-gateway".to_string(),
+                    provider_type: ProviderType::Custom,
+                    contract: AdapterContract {
+                        billing: BillingClass::MeteredApi,
+                        locality: AdapterLocality::Remote,
+                        auth: AdapterAuth::ApiKey,
+                        is_cli: false,
+                        endpoint: Some("https://gateway.example:443".to_string()),
+                    },
+                    configured: true,
+                    known_models: vec![("user-model-alpha".to_string(), Some(128_000))],
+                },
+            ],
+            locally_installed: vec![("ollama".to_string(), "qwen3-coder:30b".to_string())],
+            pins: vec![PinInput {
+                label: "local".to_string(),
+                provider: "ollama".to_string(),
+                model: "private-current-pin".to_string(),
+            }],
+            ..InventoryInputs::default()
+        };
+        let snapshot = crate::cost_router::inventory::build_snapshot(inputs, &|_, _| None);
+        let available = available_models_from_snapshot(&snapshot);
+        let labels: Vec<String> = available.iter().map(AvailableModel::label).collect();
+
+        assert!(labels.contains(&"openai/gpt-5.6".to_string()));
+        assert!(labels.contains(&"user-gateway/user-model-alpha".to_string()));
+        assert!(labels.contains(&"ollama/qwen3-coder:30b".to_string()));
+        assert!(
+            !labels.contains(&"ollama/private-current-pin".to_string()),
+            "a pin for one role must not make an unobserved local model a global derived candidate"
+        );
+        assert!(
+            !labels.contains(&"ollama/qwen3-coder".to_string()),
+            "a canonical local family in adapter metadata is not proof that the model is installed"
+        );
+
+        let facts = inventory_candidate_provenance(&snapshot);
+        assert_eq!(
+            facts["user-gateway/user-model-alpha"].sources,
+            vec![CandidateSource::UserEntry]
+        );
+        assert!(facts["user-gateway/user-model-alpha"].considered_for_derived_route);
+        assert_eq!(facts["openai/gpt-5.6"].availability, Availability::Unknown);
+        assert!(!facts["ollama/private-current-pin"].considered_for_derived_route);
     }
 }

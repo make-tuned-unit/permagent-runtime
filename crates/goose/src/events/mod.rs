@@ -16,7 +16,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{LazyLock, Mutex};
-use tokio::sync::broadcast;
+use std::time::Duration;
+use tokio::sync::{broadcast, oneshot};
 use uuid::Uuid;
 
 /// Self-knowledge descriptor for the World View surface — the live 3D
@@ -28,10 +29,8 @@ pub const WORLD_VIEW_FEATURE: crate::agents::self_knowledge::FeatureDescriptor =
         id: "world_view",
         display_name: "World View",
         category: crate::agents::self_knowledge::FeatureCategory::Surface,
-        what_it_does:
-            "A live 3D rotunda ringed by a colonnade where your three agents — you (the orchestrator), the Librarian, and the Reader — are embodied and animate from your real memory recall, worker state, and events streamed over /events. Real active goals light plaques over the working bay's benches, the Librarian pulls a book from the mezzanine wall during real describe runs, clicking a pedestal glides the camera to it, and the Mesh Stargate stands at the colonnade opening with an honest Forum plaque",
-        why_it_matters:
-            "The user can watch your background activity in real time, press T for a guided camera tour, pick any agent from the roster to follow in third-person and open its live HUD, and drive the followed agent on foot with the arrow keys or WASD",
+        what_it_does: "A live 3D world where your agents are embodied and animate from your real memory recall, worker state and events streamed over /events. It opens on a compact habitat of places that navigate_app opens by section (the app map lists them); the wider campus keeps the rotunda, with real active goals lit over the working bay and the Librarian pulling a book during real describe runs. Selecting an agent opens its desk; its Chat is the shared orchestrator conversation, and briefs and questions only open drafts",
+        why_it_matters: "The user can watch your background activity in real time, press T for a guided camera tour, pick any agent from the roster to follow in third-person and open its live HUD, and drive the followed agent on foot with the arrow keys or WASD",
         state_source: crate::agents::self_knowledge::StateSource::Static,
         teaching: &[],
     };
@@ -41,16 +40,14 @@ pub const WORLD_VIEW_FEATURE: crate::agents::self_knowledge::FeatureDescriptor =
 /// inspect what the runtime is doing. Static: editorial, no live status claim.
 /// Lives as the Activity page inside Settings (2026-08 Console consolidation) —
 /// the agent opens it via `navigate_app("Trace")`, which deep-links to
-/// Settings → Activity.
+/// History → Activity.
 pub const TRACE_FEATURE: crate::agents::self_knowledge::FeatureDescriptor =
     crate::agents::self_knowledge::FeatureDescriptor {
         id: "trace",
         display_name: "Execution trace",
         category: crate::agents::self_knowledge::FeatureCategory::Surface,
-        what_it_does:
-            "A live, chronological readout of the runtime's most recent events straight off the running system's event streams — the Activity page in Settings, each entry a timestamp and event type as tool calls, worker activity, navigations, and lifecycle signals fire in real time. It reflects the whole running system and needs no session id",
-        why_it_matters:
-            "It is the low-level, in-the-moment 'what is the system doing right now' view for inspecting or debugging behavior as it happens — distinct from the Activity timeline, which is the curated, durable record of what your agents did; when the user wants to watch the raw event stream or see what just fired under the hood, bring them here",
+        what_it_does: "A live, chronological readout of the runtime's most recent events straight off the running system's event streams — the Activity segment of the History tab, each entry a timestamp and event type as tool calls, worker activity, navigations, and lifecycle signals fire in real time. It reflects the whole running system and needs no session id",
+        why_it_matters: "It is the low-level, in-the-moment 'what is the system doing right now' view for inspecting or debugging behavior as it happens — distinct from the Activity timeline, which is the curated, durable record of what your agents did; when the user wants to watch the raw event stream or see what just fired under the hood, bring them here",
         state_source: crate::agents::self_knowledge::StateSource::Static,
         teaching: &[],
     };
@@ -79,6 +76,11 @@ static EVENT_BUS: LazyLock<EventBusInner> = LazyLock::new(|| {
 pub fn emit(event: PermagentEvent) {
     // Buffer for replay
     if let Ok(mut buf) = EVENT_BUS.buffer.lock() {
+        // Durable notification replay uses stable IDs. Replaying an already
+        // buffered event must not create a second live interruption.
+        if buf.iter().any(|existing| existing.id == event.id) {
+            return;
+        }
         buf.push_back(event.clone());
         while buf.len() > EVENT_BUFFER_SIZE {
             buf.pop_front();
@@ -90,6 +92,66 @@ pub fn emit(event: PermagentEvent) {
 /// Subscribe to the live event stream.
 pub fn subscribe() -> broadcast::Receiver<PermagentEvent> {
     EVENT_BUS.tx.subscribe()
+}
+
+/// One-shot acknowledgement for an app navigation delivered over `/events`.
+/// The acknowledgement means the frontend selected the requested route in its
+/// store; it does not claim the browser painted or the user saw the view.
+static APP_NAVIGATION_ACKS: LazyLock<Mutex<HashMap<String, oneshot::Sender<bool>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub struct AppNavigationAckWaiter {
+    event_id: String,
+    receiver: oneshot::Receiver<bool>,
+}
+
+impl AppNavigationAckWaiter {
+    /// Wait a bounded interval for the matching UI route-selection response.
+    /// Dropping/timing out removes the correlation entry so late or duplicate
+    /// messages cannot acknowledge a later request.
+    pub async fn wait(mut self, timeout: Duration) -> Option<bool> {
+        let result = tokio::time::timeout(timeout, &mut self.receiver)
+            .await
+            .ok()
+            .and_then(Result::ok);
+        cancel_app_navigation_ack(&self.event_id);
+        result
+    }
+}
+
+impl Drop for AppNavigationAckWaiter {
+    fn drop(&mut self) {
+        cancel_app_navigation_ack(&self.event_id);
+    }
+}
+
+pub fn register_app_navigation_ack(event_id: &str) -> Option<AppNavigationAckWaiter> {
+    let (sender, receiver) = oneshot::channel();
+    let mut pending = APP_NAVIGATION_ACKS.lock().ok()?;
+    if pending.contains_key(event_id) {
+        return None;
+    }
+    pending.insert(event_id.to_string(), sender);
+    Some(AppNavigationAckWaiter {
+        event_id: event_id.to_string(),
+        receiver,
+    })
+}
+
+/// Accept only the first acknowledgement for a currently pending event id.
+/// Unknown, stale, duplicated or fabricated ids are ignored.
+pub fn acknowledge_app_navigation(event_id: &str, accepted: bool) -> bool {
+    let sender = APP_NAVIGATION_ACKS
+        .lock()
+        .ok()
+        .and_then(|mut pending| pending.remove(event_id));
+    sender.is_some_and(|sender| sender.send(accepted).is_ok())
+}
+
+fn cancel_app_navigation_ack(event_id: &str) {
+    if let Ok(mut pending) = APP_NAVIGATION_ACKS.lock() {
+        pending.remove(event_id);
+    }
 }
 
 /// Is anything listening to the event stream right now?
@@ -314,7 +376,23 @@ pub enum PermagentEventType {
     /// The decision is still open and still unanswered — this only tells the
     /// confirm surface there is something to offer in one tap (D29).
     DecisionStaged,
+    /// A voice turn tried a side-effecting tool (shell, file write, goal
+    /// advance/dispatch, board change, decision creation, ...). It did NOT run.
+    /// Payload is a `VoiceConfirmRequest`; the UI renders a Confirm / Dismiss
+    /// card and answers through the voice confirm route.
+    VoiceConfirmRequested,
+    /// A pending voice confirm was approved, denied or lapsed.
+    VoiceConfirmResolved,
+    /// The suite-wide CURRENT chat session changed (the owner 2026-10-14: a new
+    /// or selected chat applies to every chat surface: desktop dock, Orb,
+    /// World voice, phone, watch). Payload: `{session_id, name, origin_client}`.
+    CurrentChatSessionChanged,
     DecisionResolved,
+    /// Option A: the independent review an owner's Approve started changed
+    /// state. The decision is still open unless the state is `approved`.
+    /// Payload: `{decision_id, goal_id, job_id, state}`; clients refetch
+    /// `GET /api/decisions/{id}/review` for the full job view.
+    DecisionReviewChanged,
     // Agent runtime state
     AgentStateChanged,
     /// Distinguishes malformed model output from tool execution failure because
@@ -437,6 +515,14 @@ pub enum PermagentEventType {
     /// destination, so the Downloads pane can toast even for a file nobody
     /// has routed yet.
     InboxFileReceived,
+    /// The agent proposed a Home dashboard layout (a template or a composed
+    /// set of cards) via `preview_dashboard_layout` (dagK home-templates
+    /// lane). NEVER a persisted change — the daemon does not touch
+    /// `dashboard.json` for this event, only `apply_dashboard_layout` does.
+    /// The frontend catches this and shows the current-vs-proposed overlay
+    /// (Apply / Keep current / Try another); P9 (predictable adaptive UIs)
+    /// is why this is a proposal event and not a silent write.
+    DashboardLayoutPreview,
 }
 
 // ── Convenience constructors ────────────────────────────────────────────────
@@ -602,6 +688,10 @@ pub fn goal_state_changed(
     to: &str,
     actor: &str,
 ) -> PermagentEvent {
+    // Lane V1: `verification_integrity.review_reached` is no longer counted
+    // here. Entering the Review column is not a review (sympy-14711 reported
+    // `review_reached=1` with no reviewer); it is counted where a reviewer
+    // actually answers (`orchestrator::review_goal_diff_with_cross_family_reviewer`).
     PermagentEvent::new(
         PermagentEventType::GoalStateChanged,
         serde_json::json!({
@@ -633,6 +723,65 @@ pub fn decision_staged(
             "answer": answer,
             "staged_via": staged_via,
             "tier": tier,
+        }),
+    )
+}
+
+/// Emitted when a voice turn is stopped at a side-effecting tool and needs an
+/// on-screen confirm. See [`voice_origin::VoiceConfirmRequest`] for the payload.
+pub fn voice_confirm_requested(req: &voice_origin::VoiceConfirmRequest) -> PermagentEvent {
+    PermagentEvent::new(
+        PermagentEventType::VoiceConfirmRequested,
+        serde_json::to_value(req).unwrap_or(Value::Null),
+    )
+}
+
+/// The current chat session moved. `origin_client` names the surface that
+/// asked (so it can skip re-switching itself); other surfaces follow.
+pub fn current_chat_session_changed(
+    session_id: &str,
+    name: &str,
+    origin_client: &str,
+) -> PermagentEvent {
+    PermagentEvent::new(
+        PermagentEventType::CurrentChatSessionChanged,
+        serde_json::json!({
+            "session_id": session_id,
+            "name": name,
+            "origin_client": origin_client,
+        }),
+    )
+}
+
+/// Emitted when a pending voice confirm is resolved (`outcome`: approved,
+/// denied, expired).
+pub fn voice_confirm_resolved(session_id: &str, confirm_id: &str, outcome: &str) -> PermagentEvent {
+    PermagentEvent::new(
+        PermagentEventType::VoiceConfirmResolved,
+        serde_json::json!({
+            "session_id": session_id,
+            "confirm_id": confirm_id,
+            "outcome": outcome,
+        }),
+    )
+}
+
+/// Option A: an owner-started independent review changed state
+/// (`pending|running|approved|not_approved|uncertain|failed|cancelled|interrupted`).
+/// Payload: ids and the state only.
+pub fn decision_review_changed(
+    decision_id: &str,
+    goal_id: &str,
+    job_id: &str,
+    state: &str,
+) -> PermagentEvent {
+    PermagentEvent::new(
+        PermagentEventType::DecisionReviewChanged,
+        serde_json::json!({
+            "decision_id": decision_id,
+            "goal_id": goal_id,
+            "job_id": job_id,
+            "state": state,
         }),
     )
 }
@@ -887,6 +1036,29 @@ pub fn app_open_item(
             "kind": kind,
             "project_id": project_id,
             "card_id": card_id,
+            "reason": reason,
+        }),
+    )
+}
+
+/// Emitted when the agent's `preview_dashboard_layout` tool proposes a Home
+/// layout (dagK home-templates lane). `layout` is the full
+/// `{ cards: [...] }` shape the frontend already knows how to render
+/// (`DashboardLayoutData`); `template_id` is `None` for an ad-hoc composed
+/// layout. The daemon never persists on this call — only
+/// `apply_dashboard_layout` (a separate, explicit tool) writes
+/// `dashboard.json` — so the frontend's overlay is always inspectable before
+/// anything changes (P9, `HOME_TEMPLATES_RESEARCH.md`).
+pub fn dashboard_layout_preview(
+    template_id: Option<&str>,
+    layout: &serde_json::Value,
+    reason: &str,
+) -> PermagentEvent {
+    PermagentEvent::new(
+        PermagentEventType::DashboardLayoutPreview,
+        serde_json::json!({
+            "template_id": template_id,
+            "layout": layout,
             "reason": reason,
         }),
     )
@@ -1162,21 +1334,26 @@ pub fn session_changed(session_id: &str, change: &str) -> PermagentEvent {
 /// `final_turn` marks the announcement made as the session closes, so the meter
 /// can keep showing a finished session's total instead of decaying to nothing.
 pub fn session_spend_changed(spend: SessionSpend<'_>) -> PermagentEvent {
-    PermagentEvent::new(
-        PermagentEventType::SessionSpendChanged,
-        serde_json::json!({
-            "session_id": spend.session_id,
-            "turn_usd": spend.turn_usd,
-            "session_usd": spend.session_usd,
-            "today_usd": spend.today_usd,
-            "total_tokens": spend.total_tokens,
-            "provider": spend.provider,
-            "model": spend.model,
-            "working_dir": spend.working_dir,
-            "estimated": spend.estimated,
-            "final_turn": spend.final_turn,
-        }),
-    )
+    let mut payload = serde_json::json!({
+        "session_id": spend.session_id,
+        "turn_usd": spend.turn_usd,
+        "session_usd": spend.session_usd,
+        "today_usd": spend.today_usd,
+        "total_tokens": spend.total_tokens,
+        "provider": spend.provider,
+        "model": spend.model,
+        "working_dir": spend.working_dir,
+        "estimated": spend.estimated,
+        "final_turn": spend.final_turn,
+    });
+    // Keep the legacy wire shape byte-compatible for emitters that do not
+    // have a projection yet. The daemon spend seam always supplies this
+    // canonical payload; older producers should not gain a surprising null
+    // field merely because the event contract grew an optional extension.
+    if let Some(budget) = spend.budget {
+        payload["budget"] = budget.clone();
+    }
+    PermagentEvent::new(PermagentEventType::SessionSpendChanged, payload)
 }
 
 /// The figures one [`session_spend_changed`] announcement carries.
@@ -1202,6 +1379,9 @@ pub struct SessionSpend<'a> {
     /// a bill.
     pub estimated: bool,
     pub final_turn: bool,
+    /// Serialized `budget-projection.v1`; optional for callers that emit a
+    /// legacy-compatible event without a projection.
+    pub budget: Option<&'a Value>,
 }
 
 /// A scheduled job changed. `change` ∈
@@ -1258,6 +1438,26 @@ pub fn finance_changed(kind: &str, change: &str) -> PermagentEvent {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn app_navigation_ack_is_bound_to_one_pending_event_and_first_response() {
+        let event_id = Uuid::now_v7().to_string();
+        let waiter = register_app_navigation_ack(&event_id).expect("unique request id");
+        assert!(!acknowledge_app_navigation("stale-or-wrong-id", true));
+        assert!(acknowledge_app_navigation(&event_id, true));
+        assert!(!acknowledge_app_navigation(&event_id, true));
+        assert_eq!(waiter.wait(Duration::from_millis(5)).await, Some(true));
+    }
+
+    #[tokio::test]
+    async fn app_navigation_ack_timeout_discards_late_responses() {
+        let event_id = Uuid::now_v7().to_string();
+        let waiter = register_app_navigation_ack(&event_id).expect("unique request id");
+        assert_eq!(waiter.wait(Duration::from_millis(1)).await, None);
+        assert!(!acknowledge_app_navigation(&event_id, true));
+        assert!(register_app_navigation_ack(&event_id).is_some());
+        cancel_app_navigation_ack(&event_id);
+    }
+
     /// A news nudge must deliver the link, on the key the client reads.
     ///
     /// The URL was fetched, used for dedup, and then dropped at emit — so
@@ -1312,6 +1512,56 @@ mod tests {
         let json = serde_json::to_string(&event).unwrap();
         assert!(json.contains("\"type\":\"daemon_started\""));
         assert!(json.contains("\"version\":\"0.1.0\""));
+    }
+
+    #[test]
+    fn session_spend_legacy_wire_shape_omits_unavailable_projection() {
+        let event = session_spend_changed(SessionSpend {
+            session_id: "session-1",
+            turn_usd: 0.0,
+            session_usd: 0.0,
+            today_usd: 0.0,
+            total_tokens: 0,
+            provider: None,
+            model: None,
+            working_dir: None,
+            estimated: false,
+            final_turn: false,
+            budget: None,
+        });
+        let payload = serde_json::to_value(event).unwrap()["payload"].clone();
+        assert!(payload.get("budget").is_none());
+        assert_eq!(payload["session_id"], "session-1");
+        assert_eq!(payload["session_usd"], 0.0);
+    }
+
+    #[test]
+    fn session_spend_projection_is_serialized_alongside_legacy_fields() {
+        let projection = serde_json::json!({
+            "provenance": {"version": "budget-projection.v1"},
+            "session": {"settledUsd": 0.0, "unknownUsd": 1.0, "band": "unknown"}
+        });
+        let event = session_spend_changed(SessionSpend {
+            session_id: "session-1",
+            turn_usd: 0.0,
+            session_usd: 0.0,
+            today_usd: 0.0,
+            total_tokens: 0,
+            provider: None,
+            model: None,
+            working_dir: None,
+            estimated: false,
+            final_turn: true,
+            budget: Some(&projection),
+        });
+        let payload = serde_json::to_value(event).unwrap()["payload"].clone();
+        assert_eq!(payload["session_usd"], 0.0);
+        assert_eq!(
+            payload["budget"]["provenance"]["version"],
+            "budget-projection.v1"
+        );
+        assert_eq!(payload["budget"]["session"]["band"], "unknown");
+        assert_eq!(payload["final_turn"], true);
     }
 
     #[test]
@@ -1457,5 +1707,45 @@ mod tests {
         assert_eq!(AgentRuntimeState::Working.as_str(), "working");
         assert_eq!(AgentRuntimeState::Available.as_str(), "available");
         assert_eq!(AgentRuntimeState::Error.as_str(), "error");
+    }
+
+    // The registry is process-global, so each test owns a unique agent id.
+
+    #[test]
+    fn agent_that_never_ran_a_turn_has_no_runtime_state() {
+        // A blank session creates no reply turn, so nothing is recorded.
+        assert_eq!(agent_runtime_state("test-never-ran"), None);
+    }
+
+    #[test]
+    fn in_flight_turn_is_working_and_finishing_returns_to_available() {
+        record_agent_working("test-lifecycle");
+        assert_eq!(
+            agent_runtime_state("test-lifecycle"),
+            Some(AgentRuntimeState::Working)
+        );
+        record_agent_done("test-lifecycle");
+        assert_eq!(
+            agent_runtime_state("test-lifecycle"),
+            Some(AgentRuntimeState::Available)
+        );
+    }
+
+    #[test]
+    fn in_flight_count_never_goes_negative() {
+        record_agent_done("test-negative");
+        record_agent_done("test-negative");
+        record_agent_error("test-negative");
+        record_agent_done("test-negative");
+        record_agent_working("test-negative");
+        assert_eq!(
+            agent_runtime_state("test-negative"),
+            Some(AgentRuntimeState::Working)
+        );
+        record_agent_done("test-negative");
+        assert_eq!(
+            agent_runtime_state("test-negative"),
+            Some(AgentRuntimeState::Available)
+        );
     }
 }

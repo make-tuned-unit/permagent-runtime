@@ -20,6 +20,10 @@ static TEMPLATE_REGISTRY: &[(&str, &str)] = &[
         "System prompt for subagents spawned to handle specific tasks",
     ),
     (
+        "subagent_system_lean.md",
+        "System prompt for a dispatched goal worker under PERMAGENT_WORKER_PROFILE=lean",
+    ),
+    (
         "recipe.md",
         "Prompt for generating recipe files from conversations",
     ),

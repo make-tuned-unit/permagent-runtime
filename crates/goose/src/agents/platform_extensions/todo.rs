@@ -188,14 +188,42 @@ impl McpClientTrait for TodoClient {
             .await
             .ok()?;
 
-        match extension_data::TodoState::from_extension_data(&metadata.extension_data) {
-            Some(state) if !state.content.trim().is_empty() => {
-                Some(format!("Current tasks and notes:\n{}\n", state.content))
-            }
-            _ => Some(
-                "Current tasks and notes:\nOnce given a task, immediately update your todo with all explicit and implicit requirements\n"
-                    .to_string(),
-            ),
-        }
+        let state = extension_data::TodoState::from_extension_data(&metadata.extension_data);
+        todo_moim(state.as_ref().map(|state| state.content.as_str()))
+    }
+}
+
+/// The todo's per-turn context: its content, or nothing while it is empty.
+///
+/// An empty todo used to add "Once given a task, immediately update your todo
+/// with all explicit and implicit requirements" to EVERY turn. After a tool
+/// result that line was the newest user-role text and the model took it as a
+/// request: 2026-11-17 app E2E S3 made an unrequested `todo_write` and an
+/// extra model call ("the turn context asks me to log requirements
+/// immediately"). When to keep a todo stays in this extension's instructions,
+/// in the cached system prompt.
+fn todo_moim(content: Option<&str>) -> Option<String> {
+    let content = content.filter(|content| !content.trim().is_empty())?;
+    Some(format!("Current tasks and notes:\n{content}\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::todo_moim;
+
+    /// 2026-11-17 (app E2E, S3): an empty todo adds nothing per turn, so
+    /// there is no standing line for the model to read as a request.
+    #[test]
+    fn an_empty_todo_adds_no_per_turn_context_20261117() {
+        assert_eq!(todo_moim(None), None);
+        assert_eq!(todo_moim(Some("  \n")), None);
+    }
+
+    #[test]
+    fn a_written_todo_is_shown_verbatim() {
+        assert_eq!(
+            todo_moim(Some("- [ ] ship it")).as_deref(),
+            Some("Current tasks and notes:\n- [ ] ship it\n")
+        );
     }
 }

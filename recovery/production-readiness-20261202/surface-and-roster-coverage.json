@@ -1,0 +1,631 @@
+{
+  "surfaceAudit": {
+    "method": "Paired Chrome, isolated profile, real loopback APIs. Opening a view records navigation coverage.",
+    "destinations": [
+      "Projects",
+      "People",
+      "Build",
+      "Grow",
+      "Finance",
+      "Automate",
+      "World",
+      "Brain",
+      "Meetings",
+      "History",
+      "Notifications",
+      "Settings",
+      "Home"
+    ],
+    "secondaryViews": [
+      {
+        "surface": "Settings",
+        "control": "Preferences",
+        "result": "opened"
+      },
+      {
+        "surface": "Settings",
+        "control": "Persona",
+        "result": "opened"
+      },
+      {
+        "surface": "Settings",
+        "control": "Agents",
+        "result": "opened"
+      },
+      {
+        "surface": "Settings",
+        "control": "Memory",
+        "result": "opened"
+      },
+      {
+        "surface": "Settings",
+        "control": "Autonomy & guardrails",
+        "result": "opened"
+      },
+      {
+        "surface": "Settings",
+        "control": "Tools",
+        "result": "opened"
+      },
+      {
+        "surface": "Settings",
+        "control": "Models",
+        "result": "opened"
+      },
+      {
+        "surface": "Settings",
+        "control": "API keys",
+        "result": "opened"
+      },
+      {
+        "surface": "Settings",
+        "control": "Devices",
+        "result": "opened"
+      },
+      {
+        "surface": "Settings",
+        "control": "Services",
+        "result": "opened"
+      },
+      {
+        "surface": "Settings",
+        "control": "Appearance",
+        "result": "opened"
+      },
+      {
+        "surface": "Settings",
+        "control": "Shortcuts",
+        "result": "opened"
+      },
+      {
+        "surface": "Settings",
+        "control": "Privacy & data",
+        "result": "opened"
+      },
+      {
+        "surface": "History",
+        "control": "Sessions",
+        "result": "opened"
+      },
+      {
+        "surface": "History",
+        "control": "Downloads",
+        "result": "opened"
+      },
+      {
+        "surface": "History",
+        "control": "Activity",
+        "result": "opened"
+      },
+      {
+        "surface": "History",
+        "control": "Spend",
+        "result": "opened"
+      },
+      {
+        "surface": "Grow",
+        "control": "Actions",
+        "result": "opened"
+      },
+      {
+        "surface": "Grow",
+        "control": "Results",
+        "result": "opened"
+      },
+      {
+        "surface": "Grow",
+        "control": "Strategy",
+        "result": "opened"
+      },
+      {
+        "surface": "Grow",
+        "control": "Calendar",
+        "result": "opened"
+      },
+      {
+        "surface": "Grow",
+        "control": "Analytics",
+        "result": "opened"
+      },
+      {
+        "surface": "Finance",
+        "control": "Household",
+        "result": "opened"
+      },
+      {
+        "surface": "Finance",
+        "control": "Holdings",
+        "result": "opened"
+      },
+      {
+        "surface": "Finance",
+        "control": "Research",
+        "result": "opened"
+      },
+      {
+        "surface": "Automate",
+        "control": "Automations",
+        "result": "opened"
+      },
+      {
+        "surface": "Automate",
+        "control": "Activity",
+        "result": "opened"
+      },
+      {
+        "surface": "Automate",
+        "control": "Skills",
+        "result": "opened"
+      },
+      {
+        "surface": "People",
+        "control": "List",
+        "result": "opened"
+      },
+      {
+        "surface": "People",
+        "control": "Graph",
+        "result": "opened"
+      },
+      {
+        "surface": "Brain",
+        "control": "List",
+        "result": "opened"
+      },
+      {
+        "surface": "Brain",
+        "control": "Graph",
+        "result": "opened"
+      }
+    ],
+    "uncaughtPageErrors": 0
+  },
+  "rosterAudit": {
+    "daemonSha256": "06dde186964ed6562c5fbb312778f5ad3c7390fad3042e5c6109f86392eff076",
+    "sourceRevision": "b99abc3fc",
+    "concurrency": 8,
+    "scope": "Repeated API coverage and restart of background and dispatch rosters. Actual executions are documented by role.",
+    "cycles": [
+      {
+        "background": [
+          "scheduler",
+          "librarian",
+          "git_steward",
+          "initiative",
+          "watcher",
+          "onboarding_coach",
+          "growth_measurement",
+          "playbook",
+          "concierge",
+          "strix",
+          "financier",
+          "forecaster",
+          "council"
+        ],
+        "dispatch": [
+          "strix",
+          "steward",
+          "permagent",
+          "cursor",
+          "reviewer",
+          "librarian",
+          "financier",
+          "claude_code",
+          "codex"
+        ],
+        "reads": [
+          {
+            "id": "claude_code",
+            "detail_kind": "dispatch_persona",
+            "work_sections": {
+              "activity": "ok",
+              "goals": "ok",
+              "spend": "ok",
+              "scheduled_jobs": "ok"
+            }
+          },
+          {
+            "id": "codex",
+            "detail_kind": "dispatch_persona",
+            "work_sections": {
+              "activity": "ok",
+              "goals": "ok",
+              "spend": "ok",
+              "scheduled_jobs": "ok"
+            }
+          },
+          {
+            "id": "concierge",
+            "detail_kind": "worker",
+            "work_sections": {
+              "activity": "ok",
+              "goals": "ok",
+              "spend": "ok",
+              "scheduled_jobs": "ok"
+            }
+          },
+          {
+            "id": "council",
+            "detail_kind": "worker",
+            "work_sections": {
+              "activity": "ok",
+              "goals": "ok",
+              "spend": "ok",
+              "scheduled_jobs": "ok"
+            }
+          },
+          {
+            "id": "cursor",
+            "detail_kind": "dispatch_persona",
+            "work_sections": {
+              "activity": "ok",
+              "goals": "ok",
+              "spend": "ok",
+              "scheduled_jobs": "ok"
+            }
+          },
+          {
+            "id": "financier",
+            "detail_kind": "dispatch_persona",
+            "work_sections": {
+              "activity": "ok",
+              "goals": "ok",
+              "spend": "ok",
+              "scheduled_jobs": "ok"
+            }
+          },
+          {
+            "id": "forecaster",
+            "detail_kind": "worker",
+            "work_sections": {
+              "activity": "ok",
+              "goals": "ok",
+              "spend": "ok",
+              "scheduled_jobs": "ok"
+            }
+          },
+          {
+            "id": "git_steward",
+            "detail_kind": "worker",
+            "work_sections": {
+              "activity": "ok",
+              "goals": "ok",
+              "spend": "ok",
+              "scheduled_jobs": "ok"
+            }
+          },
+          {
+            "id": "growth_measurement",
+            "detail_kind": "worker",
+            "work_sections": {
+              "activity": "ok",
+              "goals": "ok",
+              "spend": "ok",
+              "scheduled_jobs": "ok"
+            }
+          },
+          {
+            "id": "initiative",
+            "detail_kind": "worker",
+            "work_sections": {
+              "activity": "ok",
+              "goals": "ok",
+              "spend": "ok",
+              "scheduled_jobs": "ok"
+            }
+          },
+          {
+            "id": "librarian",
+            "detail_kind": "dispatch_persona",
+            "work_sections": {
+              "activity": "ok",
+              "goals": "ok",
+              "spend": "ok",
+              "scheduled_jobs": "ok"
+            }
+          },
+          {
+            "id": "onboarding_coach",
+            "detail_kind": "worker",
+            "work_sections": {
+              "activity": "ok",
+              "goals": "ok",
+              "spend": "ok",
+              "scheduled_jobs": "ok"
+            }
+          },
+          {
+            "id": "permagent",
+            "detail_kind": "dispatch_persona",
+            "work_sections": {
+              "activity": "ok",
+              "goals": "ok",
+              "spend": "ok",
+              "scheduled_jobs": "ok"
+            }
+          },
+          {
+            "id": "playbook",
+            "detail_kind": "worker",
+            "work_sections": {
+              "activity": "ok",
+              "goals": "ok",
+              "spend": "ok",
+              "scheduled_jobs": "ok"
+            }
+          },
+          {
+            "id": "reviewer",
+            "detail_kind": "dispatch_persona",
+            "work_sections": {
+              "activity": "ok",
+              "goals": "ok",
+              "spend": "ok",
+              "scheduled_jobs": "ok"
+            }
+          },
+          {
+            "id": "scheduler",
+            "detail_kind": "worker",
+            "work_sections": {
+              "activity": "ok",
+              "goals": "ok",
+              "spend": "ok",
+              "scheduled_jobs": "ok"
+            }
+          },
+          {
+            "id": "steward",
+            "detail_kind": "dispatch_persona",
+            "work_sections": {
+              "activity": "ok",
+              "goals": "ok",
+              "spend": "ok",
+              "scheduled_jobs": "ok"
+            }
+          },
+          {
+            "id": "strix",
+            "detail_kind": "dispatch_persona",
+            "work_sections": {
+              "activity": "ok",
+              "goals": "ok",
+              "spend": "ok",
+              "scheduled_jobs": "ok"
+            }
+          },
+          {
+            "id": "watcher",
+            "detail_kind": "worker",
+            "work_sections": {
+              "activity": "ok",
+              "goals": "ok",
+              "spend": "ok",
+              "scheduled_jobs": "ok"
+            }
+          }
+        ]
+      },
+      {
+        "background": [
+          "scheduler",
+          "librarian",
+          "git_steward",
+          "initiative",
+          "watcher",
+          "onboarding_coach",
+          "growth_measurement",
+          "playbook",
+          "concierge",
+          "strix",
+          "financier",
+          "forecaster",
+          "council"
+        ],
+        "dispatch": [
+          "steward",
+          "permagent",
+          "librarian",
+          "strix",
+          "codex",
+          "cursor",
+          "claude_code",
+          "reviewer",
+          "financier"
+        ],
+        "reads": [
+          {
+            "id": "claude_code",
+            "detail_kind": "dispatch_persona",
+            "work_sections": {
+              "activity": "ok",
+              "goals": "ok",
+              "spend": "ok",
+              "scheduled_jobs": "ok"
+            }
+          },
+          {
+            "id": "codex",
+            "detail_kind": "dispatch_persona",
+            "work_sections": {
+              "activity": "ok",
+              "goals": "ok",
+              "spend": "ok",
+              "scheduled_jobs": "ok"
+            }
+          },
+          {
+            "id": "concierge",
+            "detail_kind": "worker",
+            "work_sections": {
+              "activity": "ok",
+              "goals": "ok",
+              "spend": "ok",
+              "scheduled_jobs": "ok"
+            }
+          },
+          {
+            "id": "council",
+            "detail_kind": "worker",
+            "work_sections": {
+              "activity": "ok",
+              "goals": "ok",
+              "spend": "ok",
+              "scheduled_jobs": "ok"
+            }
+          },
+          {
+            "id": "cursor",
+            "detail_kind": "dispatch_persona",
+            "work_sections": {
+              "activity": "ok",
+              "goals": "ok",
+              "spend": "ok",
+              "scheduled_jobs": "ok"
+            }
+          },
+          {
+            "id": "financier",
+            "detail_kind": "dispatch_persona",
+            "work_sections": {
+              "activity": "ok",
+              "goals": "ok",
+              "spend": "ok",
+              "scheduled_jobs": "ok"
+            }
+          },
+          {
+            "id": "forecaster",
+            "detail_kind": "worker",
+            "work_sections": {
+              "activity": "ok",
+              "goals": "ok",
+              "spend": "ok",
+              "scheduled_jobs": "ok"
+            }
+          },
+          {
+            "id": "git_steward",
+            "detail_kind": "worker",
+            "work_sections": {
+              "activity": "ok",
+              "goals": "ok",
+              "spend": "ok",
+              "scheduled_jobs": "ok"
+            }
+          },
+          {
+            "id": "growth_measurement",
+            "detail_kind": "worker",
+            "work_sections": {
+              "activity": "ok",
+              "goals": "ok",
+              "spend": "ok",
+              "scheduled_jobs": "ok"
+            }
+          },
+          {
+            "id": "initiative",
+            "detail_kind": "worker",
+            "work_sections": {
+              "activity": "ok",
+              "goals": "ok",
+              "spend": "ok",
+              "scheduled_jobs": "ok"
+            }
+          },
+          {
+            "id": "librarian",
+            "detail_kind": "dispatch_persona",
+            "work_sections": {
+              "activity": "ok",
+              "goals": "ok",
+              "spend": "ok",
+              "scheduled_jobs": "ok"
+            }
+          },
+          {
+            "id": "onboarding_coach",
+            "detail_kind": "worker",
+            "work_sections": {
+              "activity": "ok",
+              "goals": "ok",
+              "spend": "ok",
+              "scheduled_jobs": "ok"
+            }
+          },
+          {
+            "id": "permagent",
+            "detail_kind": "dispatch_persona",
+            "work_sections": {
+              "activity": "ok",
+              "goals": "ok",
+              "spend": "ok",
+              "scheduled_jobs": "ok"
+            }
+          },
+          {
+            "id": "playbook",
+            "detail_kind": "worker",
+            "work_sections": {
+              "activity": "ok",
+              "goals": "ok",
+              "spend": "ok",
+              "scheduled_jobs": "ok"
+            }
+          },
+          {
+            "id": "reviewer",
+            "detail_kind": "dispatch_persona",
+            "work_sections": {
+              "activity": "ok",
+              "goals": "ok",
+              "spend": "ok",
+              "scheduled_jobs": "ok"
+            }
+          },
+          {
+            "id": "scheduler",
+            "detail_kind": "worker",
+            "work_sections": {
+              "activity": "ok",
+              "goals": "ok",
+              "spend": "ok",
+              "scheduled_jobs": "ok"
+            }
+          },
+          {
+            "id": "steward",
+            "detail_kind": "dispatch_persona",
+            "work_sections": {
+              "activity": "ok",
+              "goals": "ok",
+              "spend": "ok",
+              "scheduled_jobs": "ok"
+            }
+          },
+          {
+            "id": "strix",
+            "detail_kind": "dispatch_persona",
+            "work_sections": {
+              "activity": "ok",
+              "goals": "ok",
+              "spend": "ok",
+              "scheduled_jobs": "ok"
+            }
+          },
+          {
+            "id": "watcher",
+            "detail_kind": "worker",
+            "work_sections": {
+              "activity": "ok",
+              "goals": "ok",
+              "spend": "ok",
+              "scheduled_jobs": "ok"
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

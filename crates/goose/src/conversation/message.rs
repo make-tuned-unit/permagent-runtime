@@ -8,7 +8,7 @@ use rmcp::model::{
     RawTextContent, Role, TextContent,
 };
 use serde::{Deserialize, Deserializer, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -121,6 +121,31 @@ impl ToolRequest {
 /// Marker key under `ToolRequest.tool_meta` indicating the tool was already
 /// executed externally; the agent loop must skip redispatch.
 pub const TOOL_META_EXTERNAL_DISPATCH_KEY: &str = "goose.external_dispatch";
+
+/// Every tool request in `contents`, keyed by tool-call id, collected BEFORE
+/// any response is paired with one.
+///
+/// Lane R62a (A61 bug A): a transcript read back from the `messages` table is
+/// not guaranteed to hold a request ahead of its own response. The assistant
+/// row's seconds-resolution `created_timestamp` is often a second LATER than
+/// the tool-response row it produced, so an `ORDER BY created_timestamp` read
+/// puts the response first. A one-pass reader that pairs a response only with
+/// a request it has already seen then drops the pair, and a genuine verify
+/// PASS reads as "no verify" (30 of 206 worker sessions with a genuine PASS
+/// across r59/r60). Readers that pair requests with responses index them here
+/// first, so arrival order no longer decides whether a pair exists. When two
+/// requests share an id the later one wins.
+pub fn tool_requests_by_id<'a>(
+    contents: impl IntoIterator<Item = &'a MessageContent>,
+) -> HashMap<&'a str, &'a ToolRequest> {
+    contents
+        .into_iter()
+        .filter_map(|content| match content {
+            MessageContent::ToolRequest(request) => Some((request.id.as_str(), request)),
+            _ => None,
+        })
+        .collect()
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -607,6 +632,22 @@ pub struct MessageMetadata {
     pub user_visible: bool,
     /// Whether the message should be included in the agent's context window
     pub agent_visible: bool,
+    /// Marks the submitted user message that starts an interactive reply.
+    /// Internal user-role nudges are unmarked and must not reset turn-scoped guards.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub user_turn_start: bool,
+    /// PROVENANCE, separate from the turn boundary above: a person typed (or
+    /// dictated at a chat prompt) this message's text themselves. Set only by
+    /// `Agent::reply_with_origin` for a typed submission that opens a turn; a
+    /// voice transcript, an app-composed prompt, a recipe or another agent's
+    /// text starts a turn (`user_turn_start`) but is never `owner_typed`. The
+    /// owner-instruction pass (`security::owner_quote`) reads only this flag.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub owner_typed: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 impl Default for MessageMetadata {
@@ -614,6 +655,8 @@ impl Default for MessageMetadata {
         MessageMetadata {
             user_visible: true,
             agent_visible: true,
+            user_turn_start: false,
+            owner_typed: false,
         }
     }
 }
@@ -624,6 +667,8 @@ impl MessageMetadata {
         MessageMetadata {
             user_visible: false,
             agent_visible: true,
+            user_turn_start: false,
+            owner_typed: false,
         }
     }
 
@@ -632,6 +677,8 @@ impl MessageMetadata {
         MessageMetadata {
             user_visible: true,
             agent_visible: false,
+            user_turn_start: false,
+            owner_typed: false,
         }
     }
 
@@ -640,6 +687,8 @@ impl MessageMetadata {
         MessageMetadata {
             user_visible: false,
             agent_visible: false,
+            user_turn_start: false,
+            owner_typed: false,
         }
     }
 
@@ -983,6 +1032,21 @@ impl Message {
     pub fn with_visibility(mut self, user_visible: bool, agent_visible: bool) -> Self {
         self.metadata.user_visible = user_visible;
         self.metadata.agent_visible = agent_visible;
+        self
+    }
+
+    /// Mark this submitted user message as the beginning of an interactive
+    /// reply. Agent-generated user-role continuation nudges remain unmarked.
+    pub fn with_user_turn_start(mut self) -> Self {
+        self.metadata.user_turn_start = true;
+        self
+    }
+
+    /// Mark this message as typed by the owner (provenance, see
+    /// [`MessageMetadata::owner_typed`]). A typed submission also starts a turn.
+    pub fn with_owner_typed(mut self) -> Self {
+        self.metadata.user_turn_start = true;
+        self.metadata.owner_typed = true;
         self
     }
 
@@ -1330,6 +1394,42 @@ mod tests {
     fn test_message_with_text() {
         let message = Message::user().with_text("Hello");
         assert_eq!(message.as_concat_text(), "Hello");
+    }
+
+    #[test]
+    fn user_turn_marker_is_backward_compatible_and_omitted_when_false() {
+        let old_metadata: MessageMetadata = serde_json::from_value(serde_json::json!({
+            "userVisible": true,
+            "agentVisible": true
+        }))
+        .unwrap();
+        assert!(!old_metadata.user_turn_start);
+        assert!(serde_json::to_value(old_metadata)
+            .unwrap()
+            .get("userTurnStart")
+            .is_none());
+
+        let marked = Message::user().with_text("new turn").with_user_turn_start();
+        assert!(marked.metadata.user_turn_start);
+        assert!(
+            !marked.metadata.owner_typed,
+            "a turn boundary is not provenance"
+        );
+
+        // Provenance is its own flag, optional on the wire and omitted when false.
+        assert!(!old_metadata.owner_typed);
+        assert!(serde_json::to_value(old_metadata)
+            .unwrap()
+            .get("ownerTyped")
+            .is_none());
+        let typed = Message::user().with_text("hi").with_owner_typed();
+        assert!(typed.metadata.user_turn_start && typed.metadata.owner_typed);
+        assert_eq!(
+            serde_json::to_value(typed.metadata)
+                .unwrap()
+                .get("ownerTyped"),
+            Some(&serde_json::json!(true))
+        );
     }
 
     #[test]

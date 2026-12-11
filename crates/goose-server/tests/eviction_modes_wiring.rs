@@ -67,8 +67,11 @@ async fn eviction_ordering_and_effective_mode_wiring() {
     let reply_req = |request_id: String| SessionReplyRequest {
         request_id,
         user_message: Message::user().with_text("hello"),
+        origin: Default::default(),
         override_conversation: None,
         app_context: None,
+        attachment_ids: Vec::new(),
+        expected_chat_route: None,
     };
 
     // ── Wire 1: active bus request → 400 BEFORE any eviction ──
@@ -149,7 +152,9 @@ async fn eviction_ordering_and_effective_mode_wiring() {
         bus.cancel_request(&id).await;
     }
     for _ in 0..50 {
-        if bus.active_request_ids().await.is_empty() {
+        // A cancelled request is no longer listed as active; wait for its
+        // task to end.
+        if !bus.has_unfinished_requests().await {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;

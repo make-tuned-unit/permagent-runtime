@@ -8,8 +8,8 @@
  * caught them moving, since nothing had ever said what they measured.
  *
  * Now they appear when there is progress to show and name what they are
- * counting while they do; and the idle header says what the tab is for instead
- * of only that nothing is happening.
+ * counting while they do. The title stays on one line, without a subtitle,
+ * so the project picker remains aligned beside Build.
  */
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { createRoot, type Root } from 'react-dom/client';
@@ -23,8 +23,25 @@ const dashboard = vi.hoisted(() => ({
   },
 }));
 
+const harness = vi.hoisted(() => ({ runs: [] as Array<Record<string, unknown>> }));
+vi.mock('../../lib/api', async importOriginal => ({
+  ...(await importOriginal<typeof import('../../lib/api')>()),
+  api: {
+    getActiveHarnessRuns: () => Promise.resolve(harness.runs),
+    getHarnessRunHistory: () => Promise.resolve([]),
+  },
+}));
+
+/** The dashboard lists every recently-touched session; only a harness run with
+ *  a turn in flight is a Build session, so `withFlight` registers both. */
 function withFlight(...in_flight: Flight[]) {
   dashboard.data = { agent: { name: 'Aria' }, in_flight };
+  harness.runs = in_flight.map(f => ({ runId: `run-${f.id}`, sessionId: f.id, promptTitle: f.title, status: 'running', elapsedMs: 0 }));
+}
+/** A plain chat session: on the dashboard, but no harness run. */
+function withChatSessionOnly(...in_flight: Flight[]) {
+  dashboard.data = { agent: { name: 'Aria' }, in_flight };
+  harness.runs = [];
 }
 
 vi.mock('../dashboard/useDashboard', () => ({
@@ -89,6 +106,7 @@ describe('Build progress rail', () => {
     await render();
     const rail = container.querySelector('[data-testid="build-progress-rail"]') as HTMLElement;
     expect(rail).not.toBeNull();
+    expect(container.querySelector('[data-testid="view-title-block"]')?.textContent).toBe('Build');
     expect(rail.textContent).toContain('Step 3 of 5');
     expect(rail.getAttribute('aria-label')).toContain('Refactor the parser');
     expect(rail.getAttribute('aria-valuenow')).toBe('3');
@@ -98,9 +116,29 @@ describe('Build progress rail', () => {
     expect(document.querySelector('[role="tooltip"]')?.textContent).toMatch(/Step 3 of 5/);
   });
 
-  it('says what an idle Build tab is for', async () => {
+  it('a newly created chat session does not change the Build header (G4)', async () => {
+    withChatSessionOnly({ id: '20261013_1', title: 'Session 20261013_1', progress: 0 });
     await render();
-    expect(container.querySelector('[data-testid="view-header"]')!.textContent)
-      .toContain('the terminal below runs your coding agent');
+    const header = container.querySelector('[data-testid="view-header"]')!.textContent!;
+    expect(container.querySelector('[data-testid="view-title-block"]')?.textContent).toBe('Build');
+    expect(header).not.toContain('thinking');
+    expect(header).not.toContain('Session 20261013_1');
+    expect(header).not.toContain('Take over');
+    expect(container.querySelector('[data-testid="build-progress-rail"]')).toBeNull();
+  });
+
+  it('a queued or finished harness run is not a turn in flight', async () => {
+    withChatSessionOnly();
+    harness.runs = [{ runId: 'r', sessionId: 's', promptTitle: 'Queued job', status: 'queued', elapsedMs: 0 },
+      { runId: 'r2', sessionId: 's2', promptTitle: 'Done job', status: 'succeeded', elapsedMs: 9 }];
+    await render();
+    const header = container.querySelector('[data-testid="view-header"]')!.textContent!;
+    expect(header).not.toContain('thinking');
+    expect(header).not.toContain('Take over');
+  });
+
+  it('keeps the idle title block to Build without a subtitle', async () => {
+    await render();
+    expect(container.querySelector('[data-testid="view-title-block"]')?.textContent).toBe('Build');
   });
 });

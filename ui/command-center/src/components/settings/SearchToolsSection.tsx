@@ -1,12 +1,14 @@
+import { cardAttrs, cardSurface } from '../common/Card';
 import { useEffect, useState, useCallback, type CSSProperties } from 'react';
 import { FiCheck, FiExternalLink } from 'react-icons/fi';
 import { api } from '../../lib/api';
 import { useCommandCenter } from '../../lib/store';
-import { SEARCH_PROVIDERS, buildSearchExtensionQuery, saveAndEnableSearchProvider, type SearchProvider } from '../../lib/searchProviders';
+import { SEARCH_PROVIDERS, buildSearchExtensionQuery, saveAndEnableSearchProvider, setSearchProviderAlwaysSend, type SearchProvider } from '../../lib/searchProviders';
 import { useBrowserNavigate } from '../../hooks/useBrowserNavigate';
-import { font, radius, space } from '../../styles/tokens';
+import { font, space, alpha } from '../../styles/tokens';
 import { Tooltip } from '../common/Tooltip';
 import { useTheme } from '../../styles/useTheme';
+import { TextField } from '../common/Field';
 import { Button } from '../common/Button';
 import { Toggle } from '../common/Toggle';
 
@@ -126,6 +128,7 @@ export function SearchToolsSection() {
     try {
       // Keep the entry (preserves config); just flip its enabled flag.
       await api.addExtension(await buildSearchExtensionQuery(p, on));
+      await setSearchProviderAlwaysSend(p, on);
     } catch (e) {
       console.error('Failed to toggle search provider:', e);
       patch(p.id, {
@@ -147,13 +150,14 @@ export function SearchToolsSection() {
         return (
           <div
             key={p.id}
-            className="rounded-lg p-4"
-            style={{ backgroundColor: colors.surface, border: `1px solid ${colors.border}`, boxShadow: colors.cardShadow }}
+            {...cardAttrs}
+            className="p-4"
+            style={cardSurface(colors)}
           >
-            <div className="flex items-center justify-between">
-              <div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
                 <div className="text-sm" style={{ fontFamily: font.display, fontWeight: 600, color: colors.text }}>{p.displayName}</div>
-                <div className="text-[10px]" style={{ fontFamily: font.body, color: colors.textMuted }}>{p.description}</div>
+                <div className="text-pa-micro" style={{ fontFamily: font.body, color: colors.textMuted }}>{p.description}</div>
               </div>
               <div className="flex items-center gap-2">
                 {r.configured ? (
@@ -161,8 +165,8 @@ export function SearchToolsSection() {
                   // chip still renders when there is no masked value to show.
                   <Tooltip content={r.masked ? `Stored in your keychain as ${r.masked}` : null}>
                   <span
-                    className="flex items-center gap-1 text-[10px] px-2 py-0.5 rounded"
-                    style={{ backgroundColor: `${colors.success}26`, color: colors.success }}
+                    className="flex items-center gap-1 text-pa-micro px-2 py-0.5 rounded"
+                    style={{ backgroundColor: alpha(colors.success, 0.149), color: colors.success }}
                     tabIndex={0}
                   >
                     <FiCheck size={10} /> Key saved
@@ -173,62 +177,59 @@ export function SearchToolsSection() {
                   </Tooltip>
                 ) : (
                   <span
-                    className="text-[10px] px-2 py-0.5 rounded"
-                    style={{ backgroundColor: `${colors.textDim}26`, color: colors.textMuted }}
+                    className="text-pa-caption1 px-2 py-0.5 rounded"
+                    style={{ backgroundColor: alpha(colors.textDim, 0.149), color: colors.textMuted }}
                   >No key</span>
                 )}
                 <Toggle on={r.enabled} onChange={(v) => toggleEnabled(p, v)} label={`Enable ${p.displayName}`} />
               </div>
             </div>
 
-            <div className="flex items-center gap-2 mt-3">
-              <input
+            {/* Wraps: an input's intrinsic width plus three buttons outran a
+                narrow column (chat docked) and cut "Get key" off the card. */}
+            <div className="flex flex-wrap items-center gap-2 mt-3">
+              <TextField
                 type="password"
                 value={r.input}
                 onChange={e => patch(p.id, { input: e.target.value })}
                 placeholder={r.configured ? '(key saved — enter new to replace)' : 'Paste API key'}
-                className="flex-1 text-[11px] px-3 py-1.5 rounded outline-none"
-                style={{ fontFamily: font.mono, background: colors.inputBg, border: `1px solid ${colors.border}`, color: colors.text }}
+                aria-label={`${p.displayName} API key`}
+                className="flex-1 basis-40 min-w-0"
+                style={{ fontFamily: font.mono }}
               />
-              <Button
+              <Button size="regular"
                 colors={colors}
                 variant="ghostOn"
                 onClick={() => saveKey(p)}
                 disabled={r.busy || !r.input.trim()}
                 style={{
-                  '--pa-btn-border': `${colors.cyan}4D`,
+                  '--pa-btn-border': alpha(colors.cyan, 0.302),
                   '--pa-btn-border-hover': colors.cyan,
-                  '--pa-btn-pad': '6px 12px',
-                  '--pa-btn-radius': `${radius.xs}px`,
                 } as CSSProperties}
               >
                 {r.busy ? 'Saving…' : 'Save'}
               </Button>
               <Tooltip content={r.configured ? 'Start the provider and list its tools' : 'Add a key first'}>
-              <Button
+              <Button size="regular"
                 colors={colors}
                 onClick={() => testProvider(p)}
                 disabled={r.probing || !r.configured}
                 style={{
                   '--pa-btn-fg': colors.textMuted,
                   '--pa-btn-fg-hover': colors.text,
-                  '--pa-btn-pad': '6px 12px',
-                  '--pa-btn-radius': `${radius.xs}px`,
                 } as CSSProperties}
               >
                 {r.probing ? 'Testing…' : 'Test'}
               </Button>
               </Tooltip>
               <Tooltip content={`Open ${p.keyPageLabel} in the browser`}>
-              <Button
+              <Button size="regular"
                 colors={colors}
                 onClick={() => openInBrowser(p.keyPageUrl)}
                 style={{
                   '--pa-btn-fg': colors.textMuted,
                   '--pa-btn-fg-hover': colors.text,
                   '--pa-btn-bg-hover': colors.fillHover,
-                  '--pa-btn-pad': '6px 12px',
-                  '--pa-btn-radius': `${radius.xs}px`,
                 } as CSSProperties}
               >
                 {/* `.pa-btn__label` is a plain span and Tailwind's preflight
@@ -244,14 +245,14 @@ export function SearchToolsSection() {
             {r.probe && (
               <div
                 role="status"
-                className="text-[11px] mt-2"
+                className="text-pa-micro mt-2"
                 style={{ fontFamily: font.body, color: r.probe.ok ? colors.success : colors.danger }}
               >
                 {r.probe.ok ? '✓ ' : '✕ '}{r.probe.message}
               </div>
             )}
             {r.error && (
-              <div role="alert" className="text-[11px] mt-2" style={{ fontFamily: font.body, color: colors.danger }}>
+              <div role="alert" className="text-pa-micro mt-2" style={{ fontFamily: font.body, color: colors.danger }}>
                 {r.error}
               </div>
             )}

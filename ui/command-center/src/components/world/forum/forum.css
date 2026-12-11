@@ -1,0 +1,1063 @@
+/* All exploration rules are scoped;
+   importing ForumView cannot repaint the app. */
+/* The forum fills its parent (a workspace panel, or #root on the standalone
+   page). No viewport units and no minimum height: a panel can be short or
+   narrow, and the shell must shrink with it rather than overflow the panel. */
+.forum-shell {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) minmax(0,370px);
+  height:100%;
+  min-height:0;
+  overflow:hidden;
+  background:var(--forum-bg);
+  color:var(--forum-text);
+  font-family:var(--forum-body);
+  font-synthesis:none}
+.forum-shell * {
+  box-sizing:border-box}
+/* C9: the forum's own stacking order, in one place and by name. These are
+   forum-LOCAL layers — over the canvas floor, inside the forum's own
+   stacking contexts — not the app's z scale (tokens.ts `z`). The canvas host
+   keeps its literal `z-index:0` (worldLabelStacking.test reads it), and
+   every value below is the one each rule wrote by hand before. Each use
+   also carries its value as the var() fallback, so a forum element rendered
+   outside .forum-shell keeps the same order. */
+.forum-shell {
+  --forum-z-card-control:2;  /* a card's dismiss, over the card's own text */
+  --forum-z-desk:2;          /* the desk aside, over the world column's edge */
+  --forum-z-lane-right:3;    /* the right HUD lane (Walk, Fly, appearance) */
+  --forum-z-desk-toggle:3;   /* the desk toggle, top right */
+  --forum-z-lane-left:4;     /* the left HUD lane (title, rail, cards) */
+  --forum-z-appearance:5;    /* the appearance dropdown, over its lane */
+  --forum-z-conversation:35; /* the one-on-one card, over every lane */
+}
+.forum-world {
+  position:relative;
+  min-width:0;
+  min-height:0;
+  overflow:hidden;
+  /* The HUD reflows by the world's own width (see the forum-stage queries at
+     the end of this file), not the window's: a docked chat narrows the world
+     without touching the viewport. */
+  container:forum-stage / inline-size}
+/* The canvas host is its own stacking context, level with the world floor.
+   Everything drei's <Html> draws — the place tags, the agents' nameplates,
+   the Mesh plaque — is portalled into this div with a z-index up to
+   16777271 (drei's default zIndexRange), and until this rule nothing
+   contained that number: it competed directly with the HUD lanes at 3-4, so
+   the night render drew "Automate" over the Places rail's Maker hall row and
+   "Build" over "Architecture preview" in the job-feed card. Inside an isolated
+   context every label ranks below any sibling HUD layer, whatever z-index an
+   individual <Html> asks for, so the rail and cards occlude the world. */
+.forum-canvas {
+  isolation:isolate;
+  z-index:0}
+.forum-brand {
+  display:flex;
+  align-items:center;
+  gap:14px;
+  pointer-events:none;
+  padding:16px 20px;
+  background:var(--forum-bg);
+  border:1px solid var(--forum-border);
+  border-radius:var(--forum-radius);
+  box-shadow:0 8px 24px #0002}
+.forum-shell .eyebrow {
+  font:var(--pa-text-micro, 11px) var(--forum-mono);
+
+  color:var(--forum-muted)}
+.forum-shell h1 {
+  margin:5px 0;
+  color:var(--forum-text);
+  font-family:var(--forum-display)}
+.forum-shell h2 {
+  font-family:var(--forum-display);
+  margin:14px 0}
+/* 20/26 600 was the title role before A3 re-seated the ramp (title 22/26):
+   these forum headings were literal copies of it, so they take the role. */
+.forum-shell h3 {
+  font-family:var(--forum-display);
+  font-size:var(--pa-text-title, 22px);
+  font-weight:600;
+  line-height:var(--pa-leading-title, 26px);
+  margin:14px 0}
+.forum-brand p {
+  font-size:var(--pa-text-caption, 12px);
+  color:var(--forum-muted);
+  margin:0}
+.forum-panel {
+  background:var(--forum-panel);
+  border-left:1px solid var(--forum-border);
+  padding:28px;
+  min-height:0;
+  overflow-y:auto;
+  z-index:var(--forum-z-desk, 2)}
+.forum-panel p {
+  font-size:var(--pa-text-small, 13px);
+  line-height:1.6;
+  color:var(--forum-muted)}
+.forum-panel .intro {
+  margin-bottom:22px}
+.forum-shell .field-label {
+  display:block;
+  font-size:var(--pa-text-caption, 12px);
+  font-weight:500;
+  margin:15px 0 8px}
+.forum-shell select,.forum-shell textarea {
+  width:100%;
+  background:var(--forum-inset);
+  border:1px solid var(--forum-border);
+  border-radius:var(--forum-radius);
+  padding:11px;
+  color:var(--forum-text);
+  font:var(--pa-text-small, 13px) var(--forum-body);
+  color-scheme:dark}
+.forum-shell textarea {
+  resize:vertical;
+  min-height:110px}
+.forum-shell textarea.short {
+  min-height:75px}
+/* C9: no forum-local focus ring. It was 2px of the raw accent at a 3px
+   offset — on silver #00BFEF, 2.1:1 against the page — and at (0,2,0) it
+   beat the app's own ring everywhere in the forum, text entry included.
+   The global :focus-visible rules (index.css: --pa-focus-width / -ring /
+   -offset, solid under Increase Contrast, hard on the edge for fields) now
+   reach the forum like every other surface. */
+.forum-tabs {
+  display:flex;
+  border-bottom:1px solid var(--forum-border);
+  gap:12px;
+  margin:24px 0}
+.forum-tabs .pa-btn {
+  border:0;
+  border-radius:0;
+  background:transparent;
+  padding:0 0 12px;
+  font-size:var(--pa-text-caption, 12px);
+  color:var(--forum-muted);
+  border-bottom:2px solid transparent}
+.forum-tabs .pa-btn[aria-pressed=true] {
+  color:var(--forum-accent);
+  border-bottom-color:var(--forum-accent)}
+.forum-shell .agent-seal {
+  display:grid;
+  place-items:center;
+  width:54px;
+  height:54px;
+  border:2px solid;
+  border-radius:var(--pa-radius-pill, 999px);
+  background:var(--forum-bg);
+  font-size:var(--pa-text-display, 26px);
+  color:var(--forum-bronze)}
+.forum-shell .note {
+  background:var(--forum-bg);
+  padding:16px;
+  margin:22px 0;
+  border:1px solid var(--forum-border);
+  border-radius:var(--forum-radius)}
+.forum-shell .note b {
+  font-size:var(--pa-text-caption, 12px);
+  font-weight:500}
+.forum-shell .note p {
+  margin:8px 0 0;
+  font-size:var(--pa-text-caption, 12px)}
+.forum-shell .forum-primary {
+  width:100%;
+  padding:12px;
+  text-align:left;
+  font-size:var(--pa-text-caption, 12px)}
+.forum-shell .lesson-count {
+  font:var(--pa-text-micro, 11px) var(--forum-mono);
+
+  color:var(--forum-bronze)}
+.forum-shell .lesson-steps {
+  display:flex;
+  gap:10px;
+  margin-top:24px}
+.forum-shell .lesson-steps .pa-btn {
+  width:34px;
+  height:34px;
+  padding:0;
+  border:1px solid var(--forum-border);
+  border-radius:var(--pa-radius-pill, 999px)}
+/* The demonstrations nav holds three LABELLED buttons (Arrival table, Garden
+   archive, Water workshop); 34px circles clipped the words. */
+.forum-shell .garden-lesson .lesson-steps {
+  flex-wrap:wrap}
+.forum-shell .garden-lesson .lesson-steps .pa-btn {
+  width:auto;
+  height:auto;
+  min-height:34px;
+  padding:6px 14px;
+  border-radius:var(--pa-shape-capsule, 999px)}
+.forum-shell .lesson-steps .pa-btn[aria-pressed=true] {
+  border-color:var(--forum-accent);
+  color:var(--forum-accent);
+  background:var(--forum-accent-soft)}
+.forum-panel footer {
+  border-top:1px solid var(--forum-border);
+  margin-top:26px;
+  padding-top:16px;
+  display:flex;
+  justify-content:space-between;
+  font:var(--pa-text-micro, 11px) var(--forum-mono);
+  color:var(--forum-muted)}
+.forum-location {
+  pointer-events:none;
+  padding:12px 16px;
+  background:var(--forum-bg);
+  border-left:2px solid var(--forum-bronze);
+  border-radius:var(--forum-radius)}
+.forum-location span {
+  font:var(--pa-text-micro, 11px) var(--forum-mono);
+
+  color:var(--forum-muted)}
+.forum-location p {
+  font-family:var(--forum-display);
+  font-size:var(--pa-text-title, 22px);
+  margin:4px 0}
+.forum-controls {
+  pointer-events:auto;
+  font:var(--pa-text-micro, 11px) var(--forum-mono);
+  color:var(--forum-muted);
+  background:var(--forum-bg);
+  border:1px solid var(--forum-border);
+  padding:10px 14px;
+  border-radius:var(--forum-radius)}
+.forum-live {
+  pointer-events:auto;
+  font:var(--pa-text-micro, 11px) var(--forum-mono);
+  background:var(--forum-bg);
+  padding:10px 14px;
+  border-radius:var(--forum-radius)}
+.forum-live small {
+  display:block;
+  font-size:var(--pa-text-micro, 11px);
+  color:var(--forum-muted);
+  margin-top:6px}
+.forum-shell .save-state {
+  font-size:var(--pa-text-micro, 11px)}
+.forum-districts {
+  position:absolute;
+  left:28px;
+  top:158px;
+  display:flex;
+  gap:5px;
+  padding:6px;
+  background:var(--forum-bg);
+  border:1px solid var(--forum-border);
+  border-radius:var(--forum-radius)}
+.forum-waypoint {
+  background:var(--forum-bg);
+  color:var(--forum-text);
+  border:1px solid;
+  border-radius:var(--forum-radius);
+  font:var(--pa-text-micro, 11px) var(--forum-mono);
+  padding:6px 10px;
+  cursor:pointer}
+/* The waypoint label is now the shared Button primitive (adoption gate), which
+   brings its own hover/press/pending feedback through --pa-btn-* custom
+   properties (see index.css .pa-btn and components/common/Button.tsx). These
+   overrides keep its resting look — flat panel background, mono label, same
+   padding/weight — identical to the hand-rolled button it replaced; the
+   per-district border color still arrives as an inline style and wins over
+   any of these. */
+.forum-world .forum-waypoint.pa-btn {
+  --pa-btn-bg:var(--forum-bg);
+  --pa-btn-bg-hover:var(--forum-bg);
+  --pa-btn-bg-active:var(--forum-bg);
+  --pa-btn-fg:var(--forum-text);
+  --pa-btn-fg-hover:var(--forum-text);
+  --pa-btn-weight:400;
+  --pa-btn-pad:6px 10px;
+  font:var(--pa-text-micro, 11px) var(--forum-mono)}
+.forum-work {
+  margin-top:26px;
+  border-top:1px solid var(--forum-border);
+  padding-top:20px}
+.forum-job {
+  padding:10px 0;
+  border-bottom:1px solid var(--forum-border);
+  font-size:var(--pa-text-caption, 12px)}
+.forum-job b {
+  display:block;
+  font-weight:500}
+.forum-job span {
+  display:block;
+  color:var(--forum-muted);
+  font-size:var(--pa-text-micro, 11px);
+  margin-top:5px}
+@media(max-width:800px) {
+  .forum-shell {
+  grid-template-columns:minmax(0,1fr);
+  grid-template-rows:minmax(0,3fr) minmax(0,2fr);
+  height:100%;
+  min-height:0}
+.forum-world {
+  height:auto;
+  min-height:0}
+.forum-panel {
+  border-left:0;
+  padding:24px}
+.forum-brand {
+  padding:12px;
+  gap:8px}
+.forum-brand h1 {
+  font-size:var(--pa-text-display, 26px)!important}
+.forum-brand p {
+  font-size:var(--pa-text-micro, 11px);
+  max-width:230px}
+.forum-districts {
+  left:16px;
+  right:16px;
+  top:150px;
+  flex-wrap:wrap}
+.forum-districts .pa-btn {
+  font-size:var(--pa-text-micro, 11px);
+  padding:7px}
+}
+
+.forum-shell .forum-primary + .forum-primary {
+  margin-top:8px}
+.forum-tabs {
+  gap:10px;
+  flex-wrap:wrap}
+.forum-tabs .pa-btn {
+  font-size:var(--pa-text-micro, 11px)}
+.forum-transcript {
+  max-height:420px;
+  overflow-y:auto;
+  overflow-wrap:anywhere;
+  margin:16px -12px}
+.forum-conversation {
+  min-width:0;
+  display:flex;
+  flex-direction:column;
+  align-items:flex-start;
+  gap:12px}
+.forum-conversation p {
+  margin:0}
+.forum-conversation .forum-transcript {
+  align-self:stretch;
+  margin:4px -12px}
+/* The transcript's -12px side margin is for message bubbles; the empty-state
+   sentence must stay on the panel's own text edge. */
+.forum-conversation .forum-transcript > p {
+  margin:0 12px}
+
+.forum-agent-portrait { display:flex; flex-direction:column; align-items:stretch; border-left:2px solid; background:var(--forum-bg); border-radius:var(--forum-radius); margin-bottom:18px; padding:8px 12px; gap:10px; }
+.forum-agent-portrait .hero-agent-portrait { width:220px; max-width:100%; height:260px; flex-shrink:0; align-self:center; }
+.forum-agent-portrait > div:last-child { min-width:0; }
+.hero-agent-portrait canvas { display:block; }
+.forum-agent-portrait .eyebrow { line-height:1.6; font-size:var(--pa-text-micro, 11px);}
+.forum-agent-portrait h3 { font-size:18px; margin:6px 0; }
+.forum-character b { font-size:var(--pa-text-caption, 12px); font-weight:500; }
+.forum-character .forum-voice { border-left:1px solid var(--forum-bronze); padding-left:12px; font-size:var(--pa-text-caption, 12px); }
+/* Bug 5 (jobs/11-in-app-verification.md): these were two contradictory rules in
+   sequence — a wrapping `width:fit-content` row immediately overridden by a
+   `nowrap` + `overflow-x:auto` row — so fourteen districts ran off the right of
+   the panel and "Debating theatre" and "Harbor" were only reachable by a
+   horizontal scroll with no affordance at all. One rule now: the row wraps
+   inside a bounded box so every district is visible at 1280px, and if the panel
+   is short enough that even the wrapped block does not fit, it scrolls
+   vertically with a real scrollbar rather than silently clipping. */
+.forum-districts {
+  flex-wrap:wrap;
+  width:fit-content;
+  max-width:min(560px,calc(100% - 56px));
+  max-height:calc(100% - 330px);
+  overflow-y:auto;
+  overscroll-behavior:contain}
+.forum-districts .pa-btn { white-space:nowrap; flex-shrink:0; }
+.forum-gate-prompt {
+  position:absolute;
+  left:50%;
+  top:58%;
+  transform:translateX(-50%);
+  pointer-events:none;
+  font:var(--pa-text-micro, 11px) var(--forum-mono);
+
+  color:var(--forum-text);
+  background:var(--forum-bg);
+  border:1px solid var(--forum-border);
+  border-left:2px solid var(--forum-accent);
+  border-radius:var(--forum-radius);
+  padding:8px 12px}
+.forum-mesh-plaque {
+  font:var(--pa-text-micro, 11px) var(--forum-mono);
+
+  white-space:nowrap;
+  pointer-events:none;
+  color:#C9D6EA;
+  background:#0D1018CC;
+  border:1px solid #2A3550;
+  border-radius:var(--pa-radius-xxs, 2px);
+  padding:7px 14px}
+.forum-mesh-plaque[data-state="connected"] { color:#CFE2FF; border-color:#5599FF; }
+.forum-mesh-friend-label {
+  padding:3px 8px;
+  border:1px solid var(--forum-border);
+  border-radius:var(--forum-radius);
+  background:var(--forum-panel);
+  color:var(--forum-text);
+  font-family:var(--forum-mono);
+  font-size:var(--pa-text-micro, 11px);
+  font-weight:600;
+  line-height:var(--pa-leading-micro, 14px);
+  white-space:nowrap}
+.forum-mesh-controls {
+  position:absolute;
+  z-index:var(--forum-z-appearance, 5);
+  right:18px;
+  bottom:100px;
+  width:min(360px, calc(100% - 36px));
+  max-height:calc(100% - 116px);
+  overflow:auto;
+  padding:16px;
+  border:1px solid var(--forum-border);
+  border-radius:var(--forum-radius);
+  background:var(--forum-panel);
+  color:var(--forum-text);
+  box-shadow:var(--forum-shadow, 0 16px 44px #0008);
+  font-family:var(--forum-body);
+  font-size:var(--pa-text-small, 13px);
+  line-height:1.45}
+.forum-mesh-controls header,
+.forum-mesh-actions { display:flex; align-items:center; justify-content:space-between; gap:8px }
+.forum-mesh-controls header { margin-bottom:8px }
+.forum-mesh-controls header span { color:var(--forum-muted); font:var(--pa-text-micro, 11px) var(--forum-mono) }
+.forum-mesh-controls p { color:var(--forum-muted); margin:8px 0 }
+.forum-mesh-controls .forum-mesh-code { min-height:76px; font-family:var(--forum-mono); font-size:var(--pa-text-micro, 11px) }
+.forum-mesh-controls .forum-mesh-actions .pa-btn { flex:1 }
+.forum-mesh-controls details { margin-top:8px; color:var(--forum-muted); font-size:var(--pa-text-micro, 11px) }
+.forum-mesh-controls summary { cursor:pointer }
+.forum-mesh-controls .forum-verified-enrollment { border-top:1px solid var(--forum-border); margin-top:12px; padding-top:10px }
+.forum-verified-enrollment > p { overflow-wrap:anywhere }
+.forum-verified-enrollment .forum-mesh-actions { justify-content:flex-start; flex-wrap:wrap; margin:8px 0 }
+.forum-verified-enrollment .forum-mesh-actions > label,
+.forum-verified-enrollment > label { display:grid; gap:6px; min-width:min(100%, 260px); flex:1; color:var(--forum-muted); font-size:var(--pa-text-micro, 11px) }
+.forum-verified-enrollment input,
+.forum-verified-enrollment select { box-sizing:border-box; min-width:0; width:100% }
+.forum-verified-enrollment textarea { box-sizing:border-box; width:100%; max-width:100%; font-family:var(--forum-mono); font-size:var(--pa-text-micro, 11px) }
+.forum-verified-enrollment code { color:var(--forum-text); font-size:var(--pa-text-micro, 11px) }
+.verified-room-text { border-top:1px solid var(--forum-border); margin-top:12px; padding-top:10px }
+.forum-mesh-controls .forum-verified-enrollment,
+.forum-mesh-controls .forum-enrollment-task { font:inherit; color:var(--forum-text) }
+.forum-verified-enrollment > summary,
+.forum-enrollment-task > summary { padding:6px 0; font-weight:600 }
+.forum-verified-enrollment .forum-enrollment-task { border-bottom:1px solid var(--forum-border); padding:3px 0 6px }
+.forum-enrollment-task[open] > summary { margin-bottom:6px }
+.forum-runner-setup code { overflow-wrap:anywhere }
+.forum-enrollment-task > label,
+.forum-enrollment-task > span,
+.forum-enrollment-task > .forum-mesh-actions > span,
+.forum-verified-enrollment > span { width:100%; margin:6px 0; box-sizing:border-box }
+.forum-enrollment-task > .pa-btn { margin:4px 0 }
+.forum-enrollment-feedback,
+.forum-enrollment-devices,
+.forum-enrollment-keys dd { overflow-wrap:anywhere }
+.forum-enrollment-keys { margin:8px 0 }
+.forum-enrollment-keys dd { margin:2px 0 8px; color:var(--forum-muted); font-family:var(--forum-mono) }
+.forum-enrollment-devices > div { display:grid; gap:6px; margin:10px 0 }
+.verified-room-text ol { max-height:180px; overflow:auto; padding-left:24px; color:var(--forum-text); font-size:var(--pa-text-small, 13px) }
+.verified-room-text li { overflow-wrap:anywhere; margin:4px 0 }
+.verified-room-text form { display:grid; gap:6px }
+.verified-room-text form label { display:grid; gap:6px; color:var(--forum-muted); font-size:var(--pa-text-micro, 11px) }
+.verified-room-text textarea { box-sizing:border-box; width:100% }
+.verified-room-text form button { justify-self:end }
+.verified-room-text small { color:var(--forum-muted); font-size:var(--pa-text-micro, 11px) }
+.verified-link-latency { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; margin-top:12px; border-top:1px solid var(--forum-border); padding-top:12px; color:var(--forum-muted); font-size:var(--pa-text-small, 13px) }
+.verified-link-latency > details { flex:1 1 100%; min-width:0 }
+.verified-link-latency summary { width:fit-content; cursor:pointer; padding:4px 0; color:var(--forum-text); font-weight:600 }
+.verified-link-estimate { display:grid; gap:8px; max-width:420px; margin-top:8px; line-height:1.45; overflow-wrap:anywhere }
+.verified-link-estimate p { margin:0 }
+.verified-link-estimate small { display:block; line-height:1.5 }
+.verified-link-token-count, .verified-link-readout > div { display:grid; grid-template-columns:minmax(0, 1fr) auto; align-items:center; gap:12px }
+.verified-link-token-count { color:var(--forum-text) }
+.verified-link-token-count input { box-sizing:border-box; width:84px; min-width:0 }
+.verified-link-readout { display:grid; gap:6px; margin:0; padding:8px 0; border-block:1px solid var(--forum-border) }
+.verified-link-readout dd { margin:0; color:var(--forum-text); font-variant-numeric:tabular-nums }
+.forum-crosshair { pointer-events:none; position:absolute; top:50%; left:50%; color:var(--forum-accent); font:20px var(--forum-mono); transform:translate(-50%,-50%); text-shadow:0 0 4px #000; }
+.forum-interaction-prompt { pointer-events:none; position:absolute; top:58%; left:50%; transform:translateX(-50%); color:var(--forum-text); background:var(--forum-bg); border:1px solid var(--forum-border); border-left:2px solid var(--forum-accent); border-radius:var(--forum-radius); padding:8px 12px; font:var(--pa-text-micro, 11px) var(--forum-mono);white-space:nowrap; }
+@media(max-width:800px) { .forum-controls { line-height:1.6; } .forum-districts { max-width:calc(100% - 32px); max-height:calc(100% - 300px); } }
+
+/* ── HUD presence ─────────────────────────────────────────────────────
+   The HUD rests when the world is not being driven, so the view is the
+   thing you look at rather than the chrome on top of it. Everything fades
+   together and comes back on the first pointer move, key or wheel tick
+   (see useHudPresence.ts). `visibility` follows the fade so a rested HUD
+   cannot swallow a click aimed at the world behind it, and the title card
+   keeps a little presence so the place never looks unlabelled. */
+.forum-world .forum-brand,
+.forum-world .forum-districts,
+.forum-world .forum-location,
+.forum-world .forum-controls,
+.forum-world .forum-live,
+.forum-world .forum-play {
+  transition: opacity 620ms ease, transform 620ms ease, visibility 0s linear 0s;
+}
+.forum-world[data-hud='resting'] .forum-districts,
+.forum-world[data-hud='resting'] .forum-location,
+.forum-world[data-hud='resting'] .forum-controls,
+.forum-world[data-hud='resting'] .forum-live {
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(6px);
+  transition: opacity 620ms ease, transform 620ms ease, visibility 0s linear 620ms;
+}
+.forum-world[data-hud='resting'] .forum-brand { opacity: 0.32; }
+.forum-world[data-hud='resting'] .forum-play { opacity: 0.5; }
+@media (prefers-reduced-motion: reduce) {
+  .forum-world .forum-brand,
+  .forum-world .forum-districts,
+  .forum-world .forum-location,
+  .forum-world .forum-controls,
+  .forum-world .forum-live,
+  .forum-world .forum-play { transition: none; }
+}
+
+/* ── Sovereign passport in the orchestrator's Meet detail ────────────── */
+.forum-passport-detail { margin: 0 0 18px; }
+.forum-passport {
+  border: 1px solid var(--forum-border);
+  border-left: 2px solid var(--forum-bronze);
+  border-radius: var(--pa-radius-lg, 12px);
+  padding: 10px 14px 12px;
+  /* Identity details are desk content, so this card stays opaque under both
+     the regular and Reduce Transparency appearances. */
+  background: var(--forum-panel);
+  color: var(--forum-text);
+}
+/* The header is two phrases that each stay whole, and it wraps between them.
+   It was a single no-wrap row: the status was nowrap, so when the two did
+   not fit the only thing that could give was the eyebrow. That row was also
+   what set the card's width (the lane shrinks to fit), so "SOVEREIGN
+   PASSPORT" and "NOT YET READ" already filled it with nothing to spare, and
+   "LAST KNOWN · OFFLINE" or "READING PASSPORT" is wider than the 300px slot.
+   QA's WebKit night render showed the header crowded together, with the
+   sovereign's in-world "AGENT" nameplate drawn over it. The nameplate was a
+   drei <Html> label out-ranking the HUD, which `.forum-canvas` now contains.
+   Now the status stays on the eyebrow's line, pushed right, while there is
+   room, and moves whole onto a line of its own when there is not. */
+.forum-passport-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 12px;
+  row-gap: 3px;
+}
+.forum-passport-head > .eyebrow {
+  white-space: nowrap;
+}
+.forum-passport-status {
+  margin-left: auto;
+  font-family: var(--forum-mono);
+  font-size: var(--pa-text-micro, 11px);
+
+  color: var(--forum-muted);
+  white-space: nowrap;
+}
+.forum-passport[data-tone='ok'] .forum-passport-status { color: #35B37E; }
+.forum-passport[data-tone='warn'] .forum-passport-status { color: #C9821F; }
+.forum-passport[data-tone='stale'] .forum-passport-status,
+.forum-passport[data-tone='pending'] .forum-passport-status { color: var(--forum-muted); }
+.forum-passport-name {
+  font-size: 19px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  margin: 2px 0 8px;
+}
+.forum-passport-rows { display: grid; gap: 4px; margin: 0; }
+.forum-passport-rows > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 14px;
+}
+.forum-passport-rows dt {
+  font-size: var(--pa-text-micro, 11px);
+  color: var(--forum-muted);
+
+}
+.forum-passport-rows dd {
+  margin: 0;
+  font-family: var(--forum-mono);
+  font-size: var(--pa-text-micro, 11px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 190px;
+}
+.forum-passport-more {
+  margin-top: 9px;
+  border: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+  font-size: var(--pa-text-micro, 11px);
+  color: var(--forum-accent);
+  cursor: pointer;
+}
+
+/* ── Putting the Agent Desk away ──────────────────────────────────────
+   The world is the point; the desk is a panel beside it. Closing it gives
+   the canvas the whole window rather than shrinking the desk to a sliver,
+   so the grid drops to a single column and the aside is taken out of
+   layout entirely — `display:none` rather than zero width, so nothing in
+   it can keep focus or be read by a screen reader while it is away. */
+.forum-shell[data-desk='closed'] { grid-template-columns: minmax(0, 1fr); }
+.forum-shell[data-desk='closed'] .forum-panel { display: none; }
+
+/* Top right, clear of the sky bodies and of the Walk button below it. The
+   toggle stays visible while the rest of the HUD rests: it is how you get
+   the desk back, and a control you cannot find is worse than a busy frame. */
+.forum-desk-toggle {
+  position: absolute;
+  top: 28px;
+  right: 28px;
+  z-index: var(--forum-z-desk-toggle, 3);
+}
+.forum-world[data-hud='resting'] .forum-desk-toggle { opacity: 0.5; }
+.forum-desk-toggle { transition: opacity 620ms ease; }
+
+/* The skiff control sits directly above Walk in the right lane, so the two
+   travel modes read as a pair rather than as a button hidden somewhere else
+   on the frame. */
+
+/* ── The place rail ───────────────────────────────────────────────────
+   Places read down the left edge instead of across the sky. The old chip
+   cloud covered the horizon — by the project's own measurement, about a
+   third of the gas giant — and gave every place the same one-word voice.
+   A rail has room for each place to say what it is, and it slides away
+   entirely when you want the world to itself. */
+.forum-rail {
+  /* A flex item of the left lane, not a box pinned at top:96px/bottom:96px.
+     It takes the height left over between the title card and the bottom
+     cards; the list then scrolls inside that (max-height: 100%) instead of
+     running over them. `min-height: 0` is what lets it be shorter than its
+     fourteen places — a flex item will not otherwise shrink below its
+     content, and would push the bottom cards out of the frame. The floor is
+     the handle's arrow and padding, so the way back to the places stays on
+     screen however little height is left (see the handle rules below). */
+  flex: 1 1 auto;
+  min-height: 38px;
+  display: flex;
+  align-items: flex-start;
+  gap: 0;
+  pointer-events: none;
+}
+.forum-rail-list {
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px;
+  max-height: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--forum-glass);
+  backdrop-filter: var(--forum-blur);
+  -webkit-backdrop-filter: var(--forum-blur);
+  border: 1px solid var(--forum-border);
+  border-left: 0;
+  /* The handle's corner (12) and the habitat rail's: one radius for the rail
+     and the handle it opens from (was an off-scale 14). */
+  border-radius: 0 var(--pa-radius-lg, 12px) var(--pa-radius-lg, 12px) 0;
+  box-shadow: var(--forum-shadow);
+  transform: translateX(0);
+  transition: transform var(--pa-dur-smooth, 400ms) var(--pa-ease-smooth, cubic-bezier(0.22, 1, 0.36, 1)), opacity var(--pa-dur-slow, 320ms) ease;
+}
+.forum-rail[data-open='closed'] .forum-rail-list {
+  transform: translateX(-102%);
+  opacity: 0;
+  /* Without this the rail could not be opened at all.
+     The list is laid out after the 32px handle and slid 102% to the left, so
+     its RIGHT edge comes to rest exactly over the handle. `transform` moves
+     what you see and what you can click, but `opacity: 0` does not stop hit
+     testing — so an invisible panel sat on the handle and swallowed every
+     press on it. The menu looked dead because the thing you were clicking was
+     the closed menu. */
+  pointer-events: none;
+}
+.forum-rail-place {
+  --pa-btn-bg: transparent;
+  --pa-btn-fg: var(--forum-text);
+  --pa-btn-pad: 8px 14px;
+  --pa-btn-radius: 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  min-width: 190px;
+  text-align: left;
+}
+.forum-rail-place[data-active='yes'] {
+  --pa-btn-bg: var(--forum-accent-soft);
+  --pa-btn-fg: var(--forum-accent);
+}
+.forum-rail-place-name { font-size: var(--pa-text-small, 13px); font-weight: 600; }
+.forum-rail-place-sub {
+  font-size: var(--pa-text-micro, 11px);
+  color: var(--forum-muted);
+  max-width: 210px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* The handle stays put whether the rail is in or out: it is how you get the
+   rail back, so it must never travel with the thing it reopens. */
+.forum-rail-handle {
+  pointer-events: auto;
+  --pa-btn-bg: var(--forum-glass);
+  --pa-btn-pad: 10px 8px;
+  --pa-btn-radius: 0 12px 12px 0;
+  align-self: flex-start;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  margin-left: 0;
+  border: 1px solid var(--forum-border);
+  border-left: 0;
+  backdrop-filter: var(--forum-blur);
+  -webkit-backdrop-filter: var(--forum-blur);
+}
+/* On a short world the lane can give the rail less height than the handle's
+   vertical "PLACES" label, and an uncapped handle then hangs down over the
+   place card below it. Capped to the rail it loses the tail of its label
+   instead, and the rail's 38px floor keeps its arrow visible. */
+.forum-rail-handle { max-height: 100%; overflow: hidden; flex-shrink: 0; }
+.forum-rail[data-open='open'] .forum-rail-handle { order: 2; border-radius: 0 var(--pa-radius-lg, 12px) var(--pa-radius-lg, 12px) 0; }
+.forum-rail-handle-label {
+  writing-mode: vertical-rl;
+  font-size: var(--pa-text-micro, 11px);
+  /* Written case, no tracking (R1-D1): "Places". */
+  color: var(--forum-muted);
+}
+
+/* ── Dismissable cards ────────────────────────────────────────────────
+   Every panel over the world can be put away and stays away. The control
+   is the same size and place on each card, and it only appears on hover
+   or focus so it is not five crosses sitting on the view. */
+.forum-brand, .forum-location, .forum-live, .forum-controls { position: relative; }
+.forum-card-dismiss {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  --pa-btn-bg: transparent;
+  --pa-btn-fg: var(--forum-muted);
+  --pa-btn-pad: 2px 6px;
+  --pa-btn-radius: 8px;
+  font-size: var(--pa-text-body, 13px);
+  line-height: 1;
+  opacity: 0;
+  transition: opacity var(--pa-dur-base, 200ms) ease;
+  z-index: var(--forum-z-card-control, 2);
+}
+.forum-brand:hover .forum-card-dismiss,
+.forum-location:hover .forum-card-dismiss,
+.forum-live:hover .forum-card-dismiss,
+.forum-controls:hover .forum-card-dismiss,
+.forum-card-dismiss:focus-visible { opacity: 1; }
+
+.forum-restore { pointer-events: auto; }
+
+/* ── HUD lanes ────────────────────────────────────────────────────────
+   Each corner of the world that carries more than one thing is a single
+   flex column, and the things in it are in normal flow. They used to be
+   separate absolute boxes with offsets tuned by hand against each other,
+   which holds only until something is added: the place rail arrived open by
+   default and on top, and at 1512x945 it hid the title card's subtitle and
+   drew "Debating theatre" and "Harbor" over the place card and the job feed,
+   while the passport covered half of "Fly the skiff". In a column two items
+   cannot occupy the same space, whatever the window size or which cards are
+   dismissed, so there is no offset left to get wrong.
+   The lanes themselves never take the pointer — the world is dragged through
+   them — and each item that should be clickable opts back in. */
+.forum-lane {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  pointer-events: none;
+  --forum-gutter: 28px;
+}
+.forum-lane-left {
+  left: 0;
+  top: 28px;
+  bottom: 22px;
+  align-items: flex-start;
+  /* Keep clear of the right lane's buttons on a narrow world. */
+  max-width: calc(100% - 200px);
+  z-index: var(--forum-z-lane-left, 4);
+}
+/* The rail is flush with the window edge; the cards keep their gutter. */
+.forum-lane-left > :not(.forum-rail) {
+  margin-left: var(--forum-gutter);
+  flex: 0 0 auto;
+  max-width: calc(100% - var(--forum-gutter));
+}
+.forum-lane-right {
+  right: 28px;
+  /* Top bound: below the desk toggle. */
+  top: 80px;
+  bottom: 72px;
+  align-items: flex-end;
+  justify-content: flex-end;
+  z-index: var(--forum-z-lane-right, 3);
+}
+.forum-lane-right > * { pointer-events: auto; flex: 0 0 auto; }
+@media (max-width: 800px) {
+  .forum-lane { --forum-gutter: 16px; }
+  /* Full width, so the cards' percentages resolve against the world rather
+     than against a shrink-to-fit lane. */
+  .forum-lane-left { top: 16px; right: 0; max-width: none; }
+  .forum-lane-left > :not(.forum-rail) { max-width: calc(100% - 2 * var(--forum-gutter)); }
+  /* The desk toggle stays pinned top-right (top:28px; right:28px) and on a
+     phone the title card would otherwise run underneath it. */
+  .forum-lane-left > .forum-brand { max-width: calc(100% - var(--forum-gutter) - 140px); }
+  .forum-lane-right { right: 16px; bottom: 192px; }
+}
+
+.garden-view-options {display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:18px;}
+.garden-view-options label {font-size:var(--pa-text-caption, 12px);color:var(--forum-muted);}
+.garden-view-options select {margin-top:4px;}
+.garden-lesson button {display:block;width:100%;margin:10px 0;text-align:left;white-space:normal;}
+.garden-lesson details {padding:12px;border:1px solid var(--forum-border);border-radius:var(--forum-radius);}
+.garden-lesson summary {cursor:pointer;font-weight:600;}
+.garden-lesson a {color:var(--forum-accent);}
+
+/* Garden materials are warm; controls use Permagent's shared theme and glass. */
+.forum-shell[data-habitat=true] .forum-brand,
+.habitat-agent-dock,
+.forum-shell .habitat-view-tools,
+.orchestrator-conversation,
+.habitat-nameplate {
+  background:var(--forum-glass); color:var(--forum-text);
+  border:1px solid var(--forum-border); border-radius:var(--pa-radius-lg, 12px);
+  box-shadow:var(--forum-shadow); backdrop-filter:var(--forum-blur); -webkit-backdrop-filter:var(--forum-blur);
+}
+.forum-shell[data-habitat=true] .forum-brand { padding:12px 16px; }
+.forum-shell[data-habitat=true] .forum-brand::before { content:""; width:3px; align-self:stretch; border-radius:var(--pa-radius-xs, 4px); background:var(--forum-ribbon); }
+.forum-shell[data-habitat=true] .forum-brand .eyebrow { font:600 var(--pa-text-micro, 11px)/14px var(--forum-body);}
+.forum-shell[data-habitat=true] .forum-brand h1 { font-size:var(--pa-text-title, 22px)!important; line-height:var(--pa-leading-title, 26px)!important; letter-spacing:-.01em; margin:4px 0 0; }
+.forum-shell[data-habitat=true] .forum-brand p { display:none; }
+.forum-shell[data-habitat=true] .forum-location,.forum-shell[data-habitat=true] .forum-live,.forum-shell[data-habitat=true] .forum-controls { display:none; }
+.forum-shell[data-habitat=true] .forum-lane-left { max-width:338px; bottom:22px; gap:12px; --forum-gutter:22px; }
+.forum-shell[data-habitat=true] .forum-auth-notice.habitat-auth { padding:12px!important; font-size:var(--pa-text-caption, 12px); background:var(--forum-panel)!important; }
+.habitat-auth-toggle { margin-left:12px; background:none; border:0; color:var(--forum-accent); cursor:pointer; text-decoration:underline; }
+/* The rail list and handle take their glass (and its Reduce Transparency
+   collapse) from their base rules; these habitat rules only re-declared the
+   same blur, so the duplicates are gone. */
+.forum-shell[data-habitat=true] .forum-rail-list { background:var(--forum-glass); box-shadow:var(--forum-shadow); border-radius:0 var(--pa-radius-lg, 12px) var(--pa-radius-lg, 12px) 0; }
+.forum-shell[data-habitat=true] .forum-rail-handle { --pa-btn-bg:var(--forum-glass); }
+.forum-shell[data-habitat=true] .forum-rail-place { --pa-btn-radius:6px; }
+.forum-shell .habitat-view-tools { top:24px; right:24px; bottom:auto; flex-direction:row; align-items:center; justify-content:flex-start; gap:4px; padding:6px; pointer-events:auto; }
+.habitat-view-tools .pa-btn { font-size:var(--pa-text-caption, 12px); line-height:16px; min-height:32px; --pa-btn-pad:8px 12px; }
+.habitat-view-tools > .pa-btn:last-child { margin-left:4px; }
+/* Compact collaborators card (~310×135 idle): earlier denser hierarchy, ThemeColors. */
+/* The collaborator card shares the Places flex lane, so expanded Movement
+   and Work feed content take space instead of covering the final place.
+   Its own scroll area leaves room for the rail on short windows. */
+.forum-lane-left > .habitat-agent-dock { flex:0 1 auto; min-height:0; max-height:50%; }
+.habitat-agent-dock { width:310px; overflow-y:auto; box-sizing:border-box; padding:10px 12px 8px; font-size:var(--pa-text-micro, 11px); pointer-events:auto; }
+.habitat-agent-heading { display:flex; align-items:center; gap:8px; }
+.habitat-agent-emblem { width:28px; height:28px; flex-shrink:0; display:grid; place-items:center; overflow:hidden; border-radius:var(--pa-radius-pill, 999px); border:1px solid var(--identity, var(--forum-border-hi)); color:var(--identity, var(--forum-accent)); background:var(--forum-accent-soft); }
+.habitat-agent-emblem .hero-agent-portrait { width:28px; height:28px; }
+.habitat-agent-heading > div { flex:1; min-width:0; }
+.habitat-agent-heading label { font:600 var(--pa-text-micro, 11px)/var(--pa-leading-micro, 14px) var(--forum-body); color:var(--forum-muted); display:block; margin-bottom:2px; }
+.forum-shell .habitat-agent-heading select { padding:0; border:0; color:var(--forum-text); font:600 var(--pa-text-body, 13px)/18px var(--forum-display); background:transparent; height:20px; cursor:pointer; color-scheme:var(--forum-color-scheme); }
+.habitat-agent-dock .pa-btn { font:500 var(--pa-text-micro, 11px)/14px var(--forum-body); min-height:28px; }
+.habitat-agent-dock .habitat-subtle { font-size:var(--pa-text-micro, 11px); }
+.habitat-agent-status { display:flex; align-items:center; gap:6px; margin:6px 0 8px; color:var(--forum-muted); font-size:var(--pa-text-micro, 11px); line-height:var(--pa-leading-micro, 14px); }
+.habitat-agent-status > span:first-child { width:5px; height:5px; border-radius:var(--pa-radius-pill, 999px); background:var(--forum-muted); }
+.habitat-agent-status .is-working { background:var(--forum-success)!important; }
+.habitat-agent-status b { font-weight:400; }
+.habitat-station { margin-left:auto; color:var(--identity, var(--forum-accent)); }
+.habitat-agent-actions { display:flex; gap:6px; }
+.habitat-agent-actions > button { flex:1; }
+.habitat-agent-utilities { display:flex; gap:6px; justify-content:space-between; border-top:1px solid var(--forum-border); margin-top:8px; padding-top:4px; }
+.habitat-agent-utilities .pa-btn { font-size:var(--pa-text-micro, 11px); min-height:24px; }
+.habitat-movement { padding-top:8px; }
+.habitat-movement-actions { display:flex; flex-wrap:wrap; gap:5px; }
+.habitat-movement-actions .pa-btn { font-size:var(--pa-text-micro, 11px); }
+.habitat-travel { margin-top:8px; padding-bottom:4px; display:flex; gap:8px; justify-content:space-between; align-items:center; font-size:var(--pa-text-micro, 11px); color:var(--forum-muted); }
+.habitat-work-feed,.habitat-destinations { border-top:1px solid var(--forum-border); margin-top:8px; padding-top:8px; line-height:1.5; }
+.habitat-work-feed p { margin:6px 0 8px; color:var(--forum-muted); }
+.habitat-work-feed time { color:var(--forum-accent); font:var(--pa-text-micro, 11px) var(--forum-mono); }
+.habitat-destinations button { margin:0 4px 6px 0; }
+.habitat-destinations p { margin:0 0 8px; color:var(--forum-muted); }
+.habitat-nameplate { width:max-content; max-width:140px; box-sizing:border-box; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; pointer-events:none; text-align:center; padding:8px 12px; border-radius:var(--pa-radius-md, 8px); font:var(--pa-text-caption, 12px)/16px var(--forum-body); }
+.habitat-nameplate span { display:block; font-size:var(--pa-text-micro, 11px); color:var(--forum-muted); margin-top:4px; }
+.habitat-asset-alert { padding:12px; border:1px solid var(--forum-warning); color:var(--forum-text); background:var(--forum-panel); border-radius:var(--pa-radius-md, 8px); }
+.forum-shell[data-habitat=true] .forum-tabs { gap:12px; flex-wrap:wrap; }
+.forum-shell[data-habitat=true] .lesson-count { color:var(--forum-accent); }
+.forum-shell select { color-scheme:var(--forum-color-scheme); }
+.forum-shell[data-conversation="true"] .forum-brand,.forum-shell[data-conversation="true"] .forum-rail,.forum-shell[data-conversation="true"] .forum-desk-toggle,.forum-shell[data-conversation="true"] .forum-lane-right { display:none; }
+.orchestrator-conversation { position:absolute; z-index:var(--forum-z-conversation, 35); bottom:24px; left:50%; transform:translateX(-50%); width:min(460px,calc(100% - 36px)); padding:20px 24px; border-radius:var(--pa-radius-xl, 16px); }
+.orchestrator-conversation-heading { display:flex; justify-content:space-between; align-items:center; gap:16px; }
+.orchestrator-conversation-heading > span { font:600 var(--pa-text-micro, 11px)/14px var(--forum-body);color:var(--forum-muted); }
+.orchestrator-conversation button { cursor:pointer; color:var(--forum-text); font:500 var(--pa-text-caption, 12px)/16px var(--forum-body); border:1px solid var(--forum-border); border-radius:var(--pa-radius-sm, 6px); background:var(--forum-elevated); padding:8px 12px; }
+.orchestrator-conversation button:disabled { opacity:.45; cursor:default; }
+.orchestrator-conversation button:hover:not(:disabled) { background:var(--forum-accent-soft); border-color:var(--forum-border-hi); }
+.orchestrator-conversation-heading button { border:0; padding:0; background:none; color:var(--forum-muted); }
+.orchestrator-conversation h2 { margin:12px 0 8px; font:600 var(--pa-text-title, 22px)/var(--pa-leading-title, 26px) var(--forum-display); }
+.orchestrator-conversation h2 span { display:inline-block; padding-left:12px; font:var(--pa-text-micro, 11px)/14px var(--forum-body); color:var(--forum-muted); }
+.orchestrator-voice-state { display:flex; align-items:center; gap:8px; font-size:var(--pa-text-small, 13px); color:var(--forum-muted); }
+.orchestrator-voice-state i { height:6px; width:6px; border-radius:var(--pa-radius-pill, 999px); background:var(--forum-muted); }
+.orchestrator-voice-state i[data-speaking="true"] { background:var(--forum-success); }
+.orchestrator-conversation-actions { display:flex; gap:8px; margin-top:16px; }
+.orchestrator-conversation .habitat-primary { background:var(--forum-accent); color:var(--forum-ink); border-color:transparent; }
+.orchestrator-conversation .habitat-primary:hover:not(:disabled) { background:var(--forum-accent); filter:brightness(.94); }
+.orchestrator-conversation > small { display:block; color:var(--forum-muted); margin-top:12px; font-size:var(--pa-text-micro, 11px); }
+.orchestrator-transcript { max-height:180px; overflow-y:auto; border-top:1px solid var(--forum-border); margin-top:16px; padding-top:12px; font-size:var(--pa-text-caption, 12px); }
+.orchestrator-transcript b { color:var(--forum-accent); font-size:var(--pa-text-micro, 11px); }
+.orchestrator-transcript p { white-space:pre-wrap; line-height:1.5; margin:4px 0 12px; }
+@media(max-width:900px) {
+  .habitat-agent-dock { width:300px; }
+  .forum-shell[data-habitat=true] .forum-lane-left { bottom:16px; --forum-gutter:16px; }
+  .forum-shell .habitat-view-tools { right:16px; top:16px; }
+  .habitat-view-tools .pa-btn { --pa-btn-pad:8px; }
+}
+@media(max-width:620px) {
+  .forum-shell .habitat-view-tools { top:100px; }
+  .forum-shell[data-habitat=true] .forum-lane-left { max-width:260px; }
+  .forum-shell[data-habitat=true] .forum-lane-left { bottom:88px; }
+}
+
+/* A toolbar rests as a whole; an individual faded action reads as disabled. */
+.forum-world[data-hud='resting'] .habitat-view-tools .forum-play { opacity:1; }
+.habitat-world-settings { border-bottom:1px solid var(--forum-border); margin-bottom:16px; padding-bottom:12px; color:var(--forum-muted); font-size:var(--pa-text-caption, 12px); }
+.habitat-world-settings summary { cursor:pointer; }
+.habitat-world-settings .garden-view-options { margin:16px 0 0; }
+.forum-shell[data-habitat=true] .forum-panel h2 { margin-top:8px; }
+
+/* Agent desk: a compact profile, with records and settings on demand. */
+.forum-shell[data-habitat=true] .forum-panel { padding:20px; }
+.agent-desk-header { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:20px; }
+.forum-shell[data-habitat=true] .agent-desk-header h2 { margin:0; font-size:var(--pa-text-title, 22px); line-height:var(--pa-leading-title, 26px); letter-spacing:-.02em; }
+.agent-desk-header .pa-btn { min-width:30px; min-height:30px; font-size:var(--pa-text-title, 22px); color:var(--forum-muted); }
+.agent-desk-chooser-label { display:block; margin:0 0 6px; font-size:var(--pa-text-micro, 11px); color:var(--forum-muted); }
+.forum-shell[data-habitat=true] #forum-agent { padding:9px 10px; font-size:var(--pa-text-caption, 12px); }
+.forum-shell[data-habitat=true] .forum-tabs { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(0,1fr); gap:2px; margin:18px 0; padding:3px; border:1px solid var(--forum-border); border-radius:var(--pa-radius-md, 8px); background:var(--forum-inset); }
+/* The tab sits 3px inside an 8px strip: concentric, 8 − 3 = 5 (was the
+   literal 5). */
+.forum-shell[data-habitat=true] .forum-tabs .pa-btn { min-width:0; padding:8px 1px; white-space:nowrap; border:0; border-radius:calc(var(--pa-radius-md, 8px) - 3px); font-size:var(--pa-text-micro, 11px); line-height:16px; }
+/* R3-N2: the chosen tab is the app's selection thumb. It was --forum-panel
+   (surface) on the --forum-inset (inputBg) strip — the same colour on the
+   dark themes, so the choice showed only as a faint shadow. */
+.forum-shell[data-habitat=true] .forum-tabs .pa-btn[aria-pressed=true] { color:var(--forum-text); background:var(--forum-thumb); box-shadow:0 1px 3px #0002; }
+.agent-desk-profile-heading { display:grid; grid-template-columns:112px minmax(0,1fr); align-items:center; gap:16px; margin-bottom:16px; }
+.agent-desk-portrait-frame { width:112px; height:136px; overflow:hidden; border:1px solid color-mix(in srgb,var(--agent-trim) 32%,var(--forum-border)); border-radius:var(--pa-radius-xl, 16px); background:radial-gradient(ellipse at 50% 30%,color-mix(in srgb,var(--agent-trim) 18%,transparent),var(--forum-inset)); }
+.agent-desk-profile-identity { min-width:0; }
+.agent-desk-role { display:block; color:var(--forum-muted); font-size:var(--pa-text-micro, 11px); line-height:1.5; }
+.forum-shell .agent-desk-profile h3 { margin:5px 0 10px; font-size:var(--pa-text-display, 26px); line-height:1.15; letter-spacing:-.03em; overflow-wrap:anywhere; }
+.forum-panel .agent-desk-reported { display:flex; align-items:baseline; gap:6px; margin:0; font-size:var(--pa-text-micro, 11px); line-height:1.5; }
+.agent-desk-reported > span { width:5px; height:5px; flex-shrink:0; border-radius:var(--pa-radius-pill, 999px); background:var(--forum-muted); }
+.agent-desk-primary-actions { display:flex; flex-wrap:wrap; gap:6px; }
+.agent-desk-primary-actions .pa-btn { flex:1 1 auto; min-height:34px; font-size:var(--pa-text-micro, 11px); white-space:nowrap; --pa-btn-pad:7px 10px; }
+.forum-panel .agent-desk-chat-context { margin:8px 0 18px; font-size:var(--pa-text-micro, 11px); line-height:1.5; }
+/* The same inset recipe as the tab strip above it (inset fill + hairline),
+   on the same corner (was an off-scale 10). */
+.agent-desk-question { border:1px solid var(--forum-border); border-radius:var(--pa-radius-md, 8px); background:var(--forum-inset); padding:13px 14px; margin-bottom:16px; }
+.agent-desk-question .eyebrow { font-size:var(--pa-text-micro, 11px);}
+.forum-panel .agent-desk-question p { margin:8px 0 10px; font-size:var(--pa-text-caption, 12px); line-height:1.6; }
+.forum-panel .agent-desk-question .agent-desk-suggested-question { color:var(--forum-text); }
+.agent-desk-question .pa-btn { text-align:left; font-size:var(--pa-text-caption, 12px); color:var(--forum-accent); }
+.agent-desk-disclosure { border-top:1px solid var(--forum-border); }
+.agent-desk-disclosure > summary,.agent-desk-support .habitat-world-settings > summary { cursor:pointer; padding:12px 0; color:var(--forum-text); font-size:var(--pa-text-caption, 12px); line-height:18px; }
+.agent-desk-disclosure > summary > span { margin-left:8px; font-size:var(--pa-text-micro, 11px); color:var(--forum-muted); }
+.agent-desk-disclosure[open] { padding-bottom:12px; }
+.agent-desk-disclosure blockquote { margin:12px 0; padding-left:12px; border-left:2px solid var(--agent-trim,var(--forum-border)); color:var(--forum-muted); font-size:var(--pa-text-caption, 12px); line-height:1.6; }
+.agent-desk-disclosure .forum-work { margin:0; padding:0; border:0; }
+.agent-desk-disclosure .forum-passport { margin-top:4px; }
+.agent-desk-support .habitat-world-settings { border-top:1px solid var(--forum-border); border-bottom:0; padding:0; margin:0; }
+.agent-desk-support .habitat-world-settings .garden-view-options { margin:4px 0 12px; }
+@media(max-width:800px) {
+  .forum-shell[data-habitat=true][data-desk='open'] { grid-template-rows:min(30%,280px) minmax(0,1fr); }
+  .forum-shell[data-habitat=true][data-desk='closed'] { grid-template-rows:minmax(0,1fr); }
+  .forum-shell[data-habitat=true] .forum-panel { padding:16px 20px; }
+  .agent-desk-profile-heading { grid-template-columns:112px minmax(0,1fr); }
+}
+
+/* ── Narrow forum: desk under the world, HUD reflowed ─────────────────
+   With the Agent desk and the chat dock both open, the world is whatever is
+   left of the window — 318 px at 1280, 62 px at 1024 — and the title card
+   ran under the desk toggle. Below FORUM_NARROW_SHELL_PX the desk stacks
+   beneath the world (same shape the phone layout above uses), and below
+   ~520 px of world the title card collapses to its heading and the toolbar
+   becomes a column, so "Agent desk" stays in reach. */
+.forum-shell[data-narrow='true'][data-desk='open'] {
+  grid-template-columns:minmax(0,1fr);
+  grid-template-rows:minmax(240px,40%) minmax(0,1fr);
+}
+.forum-shell[data-narrow='true'][data-desk='open'] .forum-panel { border-left:0; border-top:1px solid var(--forum-border); padding:16px 20px; }
+@container forum-stage (max-width:520px) {
+  .forum-shell[data-habitat=true] .forum-brand { padding:8px 12px; gap:8px; }
+  .forum-shell[data-habitat=true] .forum-brand .eyebrow { display:none; }
+  .forum-shell[data-habitat=true] .forum-brand h1 { font-size:var(--pa-text-heading, 15px)!important; line-height:var(--pa-leading-heading, 20px)!important; margin:0; }
+  .forum-shell[data-habitat=true] .forum-lane-left { --forum-gutter:12px; top:12px; max-width:calc(100% - 156px); }
+  .forum-shell .habitat-view-tools { top:12px; right:12px; flex-direction:column; align-items:stretch; gap:2px; padding:4px; }
+  .habitat-view-tools > .pa-btn:last-child { margin-left:0; }
+  .habitat-view-tools .pa-btn { min-height:28px; --pa-btn-pad:5px 10px; white-space:nowrap; }
+}
+
+/* L3: controls own a row; appearance never hides in the desk's scroll. */
+.forum-shell .habitat-view-tools {
+  left:var(--forum-space-xl); right:var(--forum-space-xl); top:var(--forum-space-xl);
+  flex-wrap:wrap; justify-content:flex-end; gap:var(--forum-space-xl);
+}
+.forum-shell[data-habitat=true] .forum-lane-left { top:calc(var(--forum-space-huge) * 3); }
+.forum-appearance-control { position:relative; pointer-events:auto; }
+.forum-appearance-panel { position:absolute; right:0; top:100%; width:280px; max-width:100%; min-width:220px; max-height:45vh; overflow-y:auto; z-index:var(--forum-z-appearance, 5); }
+.forum-appearance-panel[hidden] { display:none; }
+.forum-shell[data-habitat=false] .forum-appearance-panel { top:auto; bottom:100%; }
+.forum-shell .agent-desk-header .pa-btn { font-size:inherit; }
+@container forum-stage (max-width:520px) {
+  .forum-shell .habitat-view-tools { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--forum-space-xl); }
+  .habitat-view-tools > .pa-btn:last-child { margin-left:0; }
+  .habitat-view-tools .forum-play .pa-btn,.habitat-view-tools .forum-appearance-control > .pa-btn { width:100%; }
+  .forum-shell[data-habitat=true] .forum-lane-left { top:calc(var(--forum-space-huge) * 4 + var(--forum-space-xl)); }
+}
+
+@container forum-stage (max-width:520px) {
+  .habitat-view-tools .forum-agora-return > .pa-btn { width:100%; }
+  .forum-shell[data-habitat=true] .forum-world:has(.habitat-view-tools .forum-play) .forum-lane-left {
+    top:calc(var(--forum-space-huge) * 5 + var(--forum-space-xl));
+  }
+}
+
+.forum-shell .forum-agora-tools {
+  top:var(--forum-space-xl);
+  right:var(--forum-space-xl);
+  bottom:auto;
+  flex-direction:row;
+  gap:var(--forum-space-xl);
+  align-items:center;
+}
+.forum-shell[data-habitat=false] .forum-agora-tools .forum-appearance-panel { top:100%; bottom:auto; }
+
+/* The Reader workbench: one box, one list, one action. Colours come from the
+   forum's own tokens; the only motion is the shared 150 ms receipt fade. */
+.reader-desk h3 { margin:0 0 8px; }
+.reader-desk h4 { margin:20px 0 8px; font-size:var(--pa-text-caption, 12px); font-weight:500; }
+.reader-desk p { font-size:var(--pa-text-caption, 12px); line-height:1.6; margin:0 0 12px; }
+.reader-desk-box { display:flex; flex-direction:column; gap:4px; align-items:center; text-align:center; padding:22px 14px; border:1px dashed var(--forum-border); border-radius:var(--pa-radius-md, 8px); background:var(--forum-inset); color:var(--forum-text); cursor:pointer; font-size:var(--pa-text-caption, 12px); }
+.reader-desk-box span { color:var(--forum-muted); font-size:var(--pa-text-micro, 11px); }
+.reader-desk-box:focus-visible { outline:2px solid var(--forum-accent); outline-offset:2px; }
+.reader-desk-box[data-dragging] { border-color:var(--forum-accent); border-style:solid; }
+.reader-desk-box[aria-disabled=true] { cursor:default; color:var(--forum-muted); }
+.reader-desk-error { color:var(--forum-text); border-left:2px solid var(--forum-accent); padding-left:10px; }
+.reader-desk-result, .reader-desk-ask { margin-top:12px; padding:13px 14px; border:1px solid var(--forum-border); border-radius:var(--pa-radius-md, 8px); background:var(--forum-bg); }
+.reader-desk-result ul { margin:8px 0; padding-left:18px; font-size:var(--pa-text-caption, 12px); line-height:1.6; }
+.reader-desk-result code { overflow-wrap:anywhere; font-size:var(--pa-text-micro, 11px); }
+.reader-desk-summary, .reader-desk-preview { color:var(--forum-muted); overflow-wrap:anywhere; }
+.reader-desk-note { color:var(--forum-muted); }
+.reader-desk-list { list-style:none; margin:0; padding:0; }
+.reader-desk-list button { display:flex; width:100%; height:auto; min-height:34px; overflow:hidden; justify-content:space-between; gap:12px; align-items:center; text-align:left; padding:9px 10px; border:0; border-bottom:1px solid var(--forum-border); background:transparent; color:var(--forum-text); font:inherit; font-size:var(--pa-text-caption, 12px); cursor:pointer; }
+.reader-desk-list button[aria-pressed=true] { background:var(--forum-inset); }
+.reader-desk-list button span { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.reader-desk-list button small { flex-shrink:0; color:var(--forum-muted); font-size:var(--pa-text-micro, 11px); }
+.reader-desk-ask textarea { width:100%; min-height:112px; }
+
+.forum-shell .note-line { margin:8px 0; font-size:var(--pa-text-micro, 11px); line-height:1.5; color:var(--forum-muted); }

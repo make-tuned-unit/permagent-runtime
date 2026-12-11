@@ -549,10 +549,10 @@
 
 ### 71. Gmail Integration
 - **Location:** `crates/goose-server/src/routes/integrations.rs`
-- **Description:** OAuth flow for Gmail. Connect/disconnect/status endpoints.
-- **Public surface:** `POST /integrations/gmail/connect`, `GET /integrations/gmail/callback`, `DELETE /integrations/gmail`
-- **Permagent usage:** Available but unused — no frontend surface
-- **Notes:** Enables email-aware agent.
+- **Description:** Legacy Gmail token status and explicit disconnect/cleanup. Current product does not offer Gmail OAuth setup or unattended mailbox onboarding.
+- **Public surface:** `GET /integrations`, `DELETE /integrations/gmail`
+- **Permagent usage:** Optional legacy extension only; user-driven mail reading is through a browser tab the user opens.
+- **Notes:** Existing credentials are preserved across upgrades; disconnect remains available for cleanup.
 
 ### 72. Tunnel (External Access)
 - **Location:** `crates/goose-server/src/routes/tunnel.rs`

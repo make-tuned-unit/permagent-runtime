@@ -67,6 +67,12 @@ export interface CanvasLegendProps {
   palette?: Partial<LegendPalette>;
   /** Position/size overrides. Defaults to the bottom-left of the canvas. */
   style?: CSSProperties;
+  /** Open on a first visit (the default). False starts it collapsed behind
+   *  its button until the user opens it; either way the choice is remembered. */
+  defaultOpen?: boolean;
+  /** The key's outer element, open or collapsed — for a canvas that lays its
+   *  scene out around the key (People graph). Called with null on unmount. */
+  onElement?: (el: HTMLElement | null) => void;
 }
 
 function Rows({ rows, palette }: { rows: LegendRow[]; palette: LegendPalette }) {
@@ -115,10 +121,12 @@ export function CanvasLegend({
   vocabularyLabel = 'What you’re looking at',
   palette,
   style,
+  defaultOpen = true,
+  onElement,
 }: CanvasLegendProps) {
   const { colors } = useTheme();
   const glass = useGlass('glass');
-  const [open, setOpen] = useState(() => readLegendOpen(canvasId));
+  const [open, setOpen] = useState(() => readLegendOpen(canvasId, defaultOpen));
   const panelId = useId();
 
   const set = useCallback((next: boolean) => {
@@ -163,13 +171,12 @@ export function CanvasLegend({
     '--pa-btn-radius': `${chipRadius > 0 ? chipRadius : radius.xs}px`,
     fontFamily: font.mono,
     fontSize: textSize.micro,
-    letterSpacing: '0.08em',
   } as CSSProperties;
 
   if (!open) {
     return (
-      <div style={anchor}>
-        <Button
+      <div ref={onElement} style={anchor}>
+        <Button size="legacy"
           colors={colors}
           variant="bare"
           type="button"
@@ -209,6 +216,7 @@ export function CanvasLegend({
 
   return (
     <section
+      ref={onElement}
       id={panelId}
       data-testid="canvas-legend"
       aria-label={`${title} — what this view shows and how to move around it`}
@@ -231,12 +239,10 @@ export function CanvasLegend({
         <span style={{
           fontFamily: font.mono,
           fontSize: textSize.micro,
-          letterSpacing: '0.14em',
-          textTransform: 'uppercase',
           color: pal.dim,
         }}>{title}</span>
         <span style={{ flex: 1 }} />
-        <Button
+        <Button size="legacy"
           colors={colors}
           variant="bare"
           type="button"
@@ -262,8 +268,6 @@ function Section({ label, palette, children }: { label: string; palette: LegendP
       <span style={{
         fontFamily: font.mono,
         fontSize: textSize.micro,
-        letterSpacing: '0.12em',
-        textTransform: 'uppercase',
         color: palette.dim,
         opacity: 0.75,
       }}>{label}</span>

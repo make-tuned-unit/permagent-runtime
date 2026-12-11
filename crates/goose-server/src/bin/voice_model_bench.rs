@@ -40,7 +40,7 @@ use permagent::conversation::message::{Message, MessageContent};
 use permagent::cost_router::cache::SystemPromptParts;
 use permagent::model::ModelConfig;
 use permagent::providers::base::{Provider, Usage};
-use permagent::providers::canonical::{cache_hit_rate_of, cost_of, maybe_get_canonical_model};
+use permagent::providers::canonical::{cache_hit_rate_of, cost_of, maybe_get_pricing};
 use permagent_daemon::routes::voice::find_speakable_boundary;
 use rmcp::model::Tool;
 use serde::{Deserialize, Serialize};
@@ -364,10 +364,10 @@ async fn run_turn(
         result.output_tokens = usage.output_tokens;
         result.cache_read_tokens = usage.cache_read_input_tokens;
         result.cache_write_tokens = usage.cache_write_input_tokens;
-        match maybe_get_canonical_model(provider_name, &model_config.model_name) {
-            Some(canonical) => {
+        match maybe_get_pricing(provider_name, &model_config.model_name) {
+            Some(pricing) => {
                 result.cache_hit_rate = cache_hit_rate_of(&usage);
-                result.cost_usd = cost_of(&usage, &canonical.cost);
+                result.cost_usd = cost_of(&usage, &pricing);
             }
             None => {
                 result.cache_hit_rate = cache_hit_rate_of(&usage);
@@ -415,7 +415,7 @@ fn projected_cost(
     turns: usize,
     runs: usize,
 ) -> Option<f64> {
-    let pricing = maybe_get_canonical_model(provider, model)?.cost;
+    let pricing = maybe_get_pricing(provider, model)?;
     let input_rate = pricing.input?;
     let output_rate = pricing.output?;
 

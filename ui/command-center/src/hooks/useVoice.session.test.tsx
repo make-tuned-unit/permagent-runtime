@@ -75,14 +75,16 @@ class MockWebSocket {
   }
 
   /** JSON frames sent by the client (start/stop control messages). */
-  jsonSent(): Array<{ type: string }> {
+  jsonSent(): Array<Record<string, unknown> & { type: string }> {
     return this.sent
       .filter((d): d is string => typeof d === 'string')
-      .map(d => JSON.parse(d) as { type: string });
+      .map(d => JSON.parse(d) as Record<string, unknown> & { type: string });
   }
 }
 
 // ── Audio mocks (mic + AudioContext) ────────────────────────────────────────
+
+const createdProcessors: Array<{ disconnect: ReturnType<typeof vi.fn> }> = [];
 
 class MockAudioContext {
   state = 'running';
@@ -91,7 +93,9 @@ class MockAudioContext {
     return { connect: vi.fn() };
   }
   createScriptProcessor() {
-    return { connect: vi.fn(), disconnect: vi.fn(), onaudioprocess: null };
+    const proc = { connect: vi.fn(), disconnect: vi.fn(), onaudioprocess: null };
+    createdProcessors.push(proc);
+    return proc;
   }
   createAnalyser() {
     return { connect: vi.fn(), fftSize: 0, smoothingTimeConstant: 0 };
@@ -104,6 +108,13 @@ class MockAudioContext {
 
 const micTrack = { stop: vi.fn() };
 const micStream = { getTracks: () => [micTrack] };
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
 
 // ── Hook host ───────────────────────────────────────────────────────────────
 
@@ -170,6 +181,147 @@ afterEach(() => {
 });
 
 describe('useVoice — session rebinding', () => {
+  it('stops a late mic stream from Start A without replacing Start B’s stream', async () => {
+    const first = deferred<MediaStream>();
+    const second = deferred<MediaStream>();
+    const trackA = { stop: vi.fn() };
+    const trackB = { stop: vi.fn() };
+    const streamA = { getTracks: () => [trackA] } as unknown as MediaStream;
+    const streamB = { getTracks: () => [trackB] } as unknown as MediaStream;
+    const getUserMedia = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia } });
+    render('session-A');
+
+    let activationA!: Promise<void>;
+    act(() => { activationA = hook.current!.activate(); });
+    act(() => hook.current!.deactivate());
+    let activationB!: Promise<void>;
+    act(() => { activationB = hook.current!.activate(); });
+    expect(getUserMedia).toHaveBeenCalledTimes(2);
+
+    second.resolve(streamB);
+    await flush();
+    expect(MockWebSocket.instances).toHaveLength(1);
+    act(() => MockWebSocket.instances[0].serverReady());
+    await flush();
+    await act(async () => { await activationB; });
+    expect(hook.current!.state).toBe('ready');
+
+    first.resolve(streamA);
+    await act(async () => { await activationA; });
+    expect(trackA.stop).toHaveBeenCalledOnce();
+    expect(trackB.stop).not.toHaveBeenCalled();
+    act(() => hook.current!.deactivate());
+    expect(trackB.stop).toHaveBeenCalledOnce();
+  });
+
+  it('ignores a late microphone failure from Start A after Start B is ready', async () => {
+    const first = deferred<MediaStream>();
+    const second = deferred<MediaStream>();
+    const trackB = { stop: vi.fn() };
+    const streamB = { getTracks: () => [trackB] } as unknown as MediaStream;
+    const getUserMedia = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia } });
+    render('session-B');
+
+    let activationA!: Promise<void>;
+    act(() => { activationA = hook.current!.activate(); });
+    act(() => hook.current!.deactivate());
+    let activationB!: Promise<void>;
+    act(() => { activationB = hook.current!.activate(); });
+    second.resolve(streamB);
+    await flush();
+    act(() => MockWebSocket.instances[0].serverReady());
+    await flush();
+    await act(async () => { await activationB; });
+    expect(hook.current!.state).toBe('ready');
+
+    first.reject(new Error('NotAllowedError: stale mic request'));
+    await act(async () => { await activationA; });
+    expect(hook.current!.state).toBe('ready');
+    expect(hook.current!.error).toBeNull();
+    expect(trackB.stop).not.toHaveBeenCalled();
+  });
+
+  it("sends hello immediately after server ready with null hardware fields", async () => {
+    const ws = await activateTo('session-A');
+    const hello = ws.jsonSent().find(
+      (m): m is Record<string, unknown> & {
+        type: 'hello';
+        protocol_version: number;
+        client: string;
+        capture_sample_rate: null;
+        capture_channels: null;
+        io_buffer_duration_ms: null;
+      } => m.type === 'hello',
+    );
+    expect(hello).toBeDefined();
+    if (!hello) throw new Error('missing hello frame');
+    expect(hello.protocol_version).toBe(1);
+    expect(hello.client).toBe('desktop_voice');
+    expect(hello.capture_sample_rate).toBeNull();
+    expect(hello.capture_channels).toBeNull();
+    expect(hello.io_buffer_duration_ms).toBeNull();
+  });
+
+  it('sends V2 start/stop envelope for user-tap turns (with explicit null VAD fields)', async () => {
+    const ws = await activateTo('session-A');
+
+    act(() => hook.current!.startRecording());
+    act(() => hook.current!.stopRecording());
+
+    const start = ws.jsonSent().find(
+      (m): m is Record<string, unknown> & {
+        type: 'start';
+        turn_id: string;
+        trigger: 'user_tap' | 'unknown';
+        audio_revision: number;
+      } => m.type === 'start',
+    );
+    expect(start).toBeDefined();
+    if (!start) throw new Error('missing start frame');
+    expect(start.turn_id).toMatch(/^web-\d+$/);
+    expect(start.trigger).toBe('user_tap');
+    expect(start.audio_revision).toBe(1);
+
+    const stop = ws.jsonSent().find(
+      (m): m is Record<string, unknown> & {
+        type: 'stop';
+        turn_id: string;
+        trigger: 'user_tap' | 'unknown';
+        audio_revision: number;
+        end_reason: string;
+        capture_duration_ms: number;
+        vad_noise_floor_rms: null;
+        vad_onset_rms: null;
+        vad_keepalive_rms: null;
+        vad_committed: null;
+        vad_voiced_ms: null;
+        vad_trailing_silence_ms: null;
+        vad_silence_window_ms: null;
+        vad_max_turn_ms: null;
+        vad_max_keepalive_gap_ms: null;
+      } => m.type === 'stop',
+    );
+    expect(stop).toBeDefined();
+    if (!stop) throw new Error('missing stop frame');
+    expect(stop.turn_id).toBe(start.turn_id);
+    expect(stop.trigger).toBe('user_tap');
+    expect(stop.audio_revision).toBe(1);
+    expect(stop.end_reason).toBe('user_tap');
+    expect(stop.capture_duration_ms).toBeGreaterThanOrEqual(0);
+    expect(stop.vad_noise_floor_rms).toBeNull();
+    expect(stop.vad_onset_rms).toBeNull();
+    expect(stop.vad_keepalive_rms).toBeNull();
+    expect(stop.vad_committed).toBeNull();
+    expect(stop.vad_voiced_ms).toBeNull();
+    expect(stop.vad_trailing_silence_ms).toBeNull();
+    expect(stop.vad_silence_window_ms).toBeNull();
+    expect(stop.vad_max_turn_ms).toBeNull();
+    expect(stop.vad_max_keepalive_gap_ms).toBeNull();
+    expect(Object.prototype.hasOwnProperty.call(stop, 'dropped_input_samples')).toBe(false);
+  });
+
   it('sends exactly one wake_start while hands-free activation awaits acknowledgement', async () => {
     render('session-A');
     act(() => { void hook.current!.setHandsFree(true); });
@@ -201,6 +353,27 @@ describe('useVoice — session rebinding', () => {
     act(() => ws2.serverReady());
     await flush();
     expect(hook.current!.state).toBe('ready');
+  });
+
+  it('tears the capture down when the server ends it, so processors never stack', async () => {
+    // Live 2026-10-15: after the server hit its 15 s cap (error + idle) the
+    // processor kept streaming, each new VAD start added another, and every
+    // capture hit the cap sooner (7.5 s, 5.0 s, ... 1.3 s).
+    const ws = await activateTo('session-A');
+    createdProcessors.length = 0;
+    act(() => hook.current!.startRecording('vad'));
+    expect(hook.current!.state).toBe('recording');
+    const first = createdProcessors[createdProcessors.length - 1];
+    act(() => {
+      ws.onmessage?.({ data: JSON.stringify({ type: 'error', message: 'This recording is too long.' }) });
+      ws.onmessage?.({ data: JSON.stringify({ type: 'idle' }) });
+    });
+    await flush();
+    expect(first.disconnect).toHaveBeenCalled();
+    expect(hook.current!.state).toBe('ready');
+    act(() => hook.current!.startRecording('vad'));
+    const recordingProcessors = createdProcessors.filter(p => !p.disconnect.mock.calls.length);
+    expect(recordingProcessors.length).toBeLessThanOrEqual(1);
   });
 
   it('drops an in-flight recording on session switch — never sends stop to the old session', async () => {

@@ -106,8 +106,8 @@ describe('PersonDetailModal — Merge into…', () => {
     await render();
     await click(buttonMatching('Merge into…'));
     // The panel's own pick-step copy proves it mounted in the body.
-    expect(container.textContent).toContain('Likely duplicates');
-    expect(container.textContent).toContain('Or search the directory');
+    expect(container.textContent).toContain('Likely Duplicates');
+    expect(container.textContent).toContain('Or Search the Directory');
   });
 
   /** Wires apiFetch for a full pick → preview → confirm merge drive, with one

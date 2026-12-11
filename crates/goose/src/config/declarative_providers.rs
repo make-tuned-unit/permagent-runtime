@@ -1,3 +1,32 @@
+//! Declarative (JSON) model providers.
+//!
+//! Two sources, both registered by [`register_declarative_providers`]:
+//! - **bundled** providers, compiled in from `src/providers/declarative/*.json`
+//!   ([`ProviderType::Declarative`]): public endpoints and generic local
+//!   runtimes only. No personal host, port, script or machine layout ships
+//!   here;
+//! - **user** providers, one `<name>.json` per provider in
+//!   [`custom_providers_dir`], i.e. `<config dir>/custom_providers/`
+//!   (`~/.permagent/custom_providers/`, or
+//!   `$PERMAGENT_PATH_ROOT/custom_providers/` when that is set)
+//!   ([`ProviderType::Custom`]).
+//!
+//! ## Split inference
+//!
+//! A *split-inference* provider serves ONE model whose layers are spread
+//! across several machines (for example a llama-server split) behind one
+//! OpenAI-compatible endpoint. It is an ordinary declarative provider:
+//! `engine: openai`, a self-hosted `cost_tier`, `requires_auth: false`, and its
+//! endpoint in an `env_vars` entry. Nothing about the kind is personal or
+//! vendor-specific, so it is first-class here, but no concrete split ships as a
+//! default: `src/providers/declarative_examples/` holds an example to copy into
+//! the user directory.
+//!
+//! Direction, not implemented: pooled split inference among verified users or
+//! agents would extend this kind from one endpoint to N peers serving the same
+//! model (a peer list with per-peer identity and verification, and a routing
+//! policy over it), without changing what a single-endpoint split means today.
+
 use crate::config::paths::Paths;
 use crate::config::Config;
 use crate::providers::anthropic::AnthropicProvider;
@@ -9,6 +38,7 @@ use anyhow::Result;
 use include_dir::{include_dir, Dir};
 use once_cell::sync::Lazy;
 use serde::{Deserialize, Deserializer, Serialize};
+use url::Url;
 
 /// Deserialize an optional string, treating empty/whitespace-only values as None.
 fn deserialize_non_empty_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
@@ -29,12 +59,66 @@ pub fn custom_providers_dir() -> std::path::PathBuf {
     Paths::config_dir().join("custom_providers")
 }
 
+/// Persist one declarative provider file and invalidate routing only when the
+/// durable definition actually changes. The caller refreshes the live registry
+/// after this write; invalidating here also covers CLI and future non-HTTP
+/// callers that share the config mutation API.
+fn write_custom_provider_file(path: &Path, contents: &str) -> Result<bool> {
+    match std::fs::read_to_string(path) {
+        Ok(existing) if existing == contents => return Ok(false),
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    std::fs::write(path, contents)?;
+    crate::providers::canonical::published_prices::clear_pricing_identity_cache();
+    crate::cost_router::invalidate_derived_role_map();
+    Ok(true)
+}
+
+/// Remove a declarative provider file and invalidate only after a real removal.
+fn remove_custom_provider_file(path: &Path) -> Result<bool> {
+    match std::fs::remove_file(path) {
+        Ok(()) => {
+            crate::providers::canonical::published_prices::clear_pricing_identity_cache();
+            crate::cost_router::invalidate_derived_role_map();
+            Ok(true)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ProviderEngine {
     OpenAI,
     Ollama,
     Anthropic,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DeclarativeCostTier {
+    LocalFree,
+    Subscription,
+    PaidApi,
+}
+
+impl From<DeclarativeCostTier> for crate::session::CostTier {
+    fn from(value: DeclarativeCostTier) -> Self {
+        match value {
+            DeclarativeCostTier::LocalFree => crate::session::CostTier::LocalFree,
+            DeclarativeCostTier::Subscription => crate::session::CostTier::Subscription,
+            DeclarativeCostTier::PaidApi => crate::session::CostTier::PaidApi,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ProviderBillingOverride {
+    pub endpoint: String,
+    pub cost_tier: DeclarativeCostTier,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -72,8 +156,15 @@ pub struct DeclarativeProviderConfig {
     pub base_path: Option<String>,
     #[serde(default)]
     pub env_vars: Option<Vec<EnvVarConfig>>,
+    /// Include this provider in automatic model discovery (the daemon's
+    /// `model_discovery` loop, `POST /config/models/refresh`, and the inventory
+    /// refresh the UI uses). `None` means true: every declarative engine
+    /// (OpenAI, Anthropic, Ollama) can list its models. `Some(false)` opts out,
+    /// and the provider keeps only its static `models` list.
     #[serde(default)]
     pub dynamic_models: Option<bool>,
+    #[serde(default)]
+    pub cost_tier: Option<DeclarativeCostTier>,
     #[serde(default)]
     pub skip_canonical_filtering: bool,
     #[serde(default, deserialize_with = "deserialize_non_empty_string")]
@@ -191,9 +282,49 @@ pub struct UpdateCustomProviderParams {
     pub base_path: Option<String>,
 }
 
+/// Validate billing choices entered through the custom-provider API.
+/// Local-free is an explicit owner declaration; endpoint locality never
+/// changes a provider's billing tier automatically. The declaration is
+/// accepted only for an OpenAI-compatible HTTP(S) endpoint. Network locality
+/// remains independently classified by the provider adapter contract.
+pub fn validate_custom_provider_cost_tier(
+    engine: &str,
+    endpoint: &str,
+    cost_tier: Option<DeclarativeCostTier>,
+) -> Result<(), String> {
+    let Some(tier) = cost_tier else {
+        return Ok(());
+    };
+    if engine != "openai_compatible" {
+        return Err(
+            "Billing tier selection is supported only for OpenAI-compatible providers.".into(),
+        );
+    }
+    if tier != DeclarativeCostTier::LocalFree {
+        return Ok(());
+    }
+    let parsed = Url::parse(endpoint.trim())
+        .map_err(|_| "Self-hosted billing requires a valid endpoint URL.".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return Err(
+            "Self-hosted billing requires an HTTP or HTTPS endpoint URL with a host.".into(),
+        );
+    }
+    Ok(())
+}
+
 pub fn create_custom_provider(
     params: CreateCustomProviderParams,
 ) -> Result<DeclarativeProviderConfig> {
+    create_custom_provider_with_cost_tier(params, None)
+}
+
+pub fn create_custom_provider_with_cost_tier(
+    params: CreateCustomProviderParams,
+    cost_tier: Option<DeclarativeCostTier>,
+) -> Result<DeclarativeProviderConfig> {
+    validate_custom_provider_cost_tier(&params.engine, &params.api_url, cost_tier)
+        .map_err(anyhow::Error::msg)?;
     let id = generate_id(&params.display_name);
 
     let api_key_env = if params.requires_auth {
@@ -232,6 +363,7 @@ pub fn create_custom_provider(
         base_path: params.base_path,
         env_vars: None,
         dynamic_models: None,
+        cost_tier,
         skip_canonical_filtering: false,
         fast_model: None,
     };
@@ -241,15 +373,25 @@ pub fn create_custom_provider(
 
     let json_content = serde_json::to_string_pretty(&provider_config)?;
     let file_path = custom_providers_dir.join(format!("{}.json", id));
-    std::fs::write(file_path, json_content)?;
+    write_custom_provider_file(&file_path, &json_content)?;
 
     Ok(provider_config)
 }
 
 pub fn update_custom_provider(params: UpdateCustomProviderParams) -> Result<()> {
+    update_custom_provider_with_cost_tier(params, None)
+}
+
+pub fn update_custom_provider_with_cost_tier(
+    params: UpdateCustomProviderParams,
+    requested_cost_tier: Option<DeclarativeCostTier>,
+) -> Result<()> {
     let loaded_provider = load_provider(&params.id)?;
     let existing_config = loaded_provider.config;
     let editable = loaded_provider.is_editable;
+    let cost_tier = requested_cost_tier.or(existing_config.cost_tier);
+    validate_custom_provider_cost_tier(&params.engine, &params.api_url, cost_tier)
+        .map_err(anyhow::Error::msg)?;
 
     let config = Config::global();
 
@@ -299,13 +441,14 @@ pub fn update_custom_provider(params: UpdateCustomProviderParams) -> Result<()> 
             base_path: params.base_path,
             env_vars: existing_config.env_vars,
             dynamic_models: existing_config.dynamic_models,
+            cost_tier,
             skip_canonical_filtering: existing_config.skip_canonical_filtering,
             fast_model: existing_config.fast_model.clone(),
         };
 
         let file_path = custom_providers_dir().join(format!("{}.json", updated_config.name));
         let json_content = serde_json::to_string_pretty(&updated_config)?;
-        std::fs::write(file_path, json_content)?;
+        write_custom_provider_file(&file_path, &json_content)?;
     }
     Ok(())
 }
@@ -318,9 +461,7 @@ pub fn remove_custom_provider(id: &str) -> Result<()> {
     let custom_providers_dir = custom_providers_dir();
     let file_path = custom_providers_dir.join(format!("{}.json", id));
 
-    if file_path.exists() {
-        std::fs::remove_file(file_path)?;
-    }
+    remove_custom_provider_file(&file_path)?;
 
     Ok(())
 }
@@ -443,6 +584,14 @@ pub fn register_declarative_providers(
 /// runtime overrides from env_vars. Called lazily (at provider instantiation)
 /// so values configured through the UI after startup are picked up.
 fn resolve_config(config: &mut DeclarativeProviderConfig) -> Result<()> {
+    let overrides = crate::config::provider_billing_overrides();
+    resolve_config_with_overrides(config, &overrides)
+}
+
+fn resolve_config_with_overrides(
+    config: &mut DeclarativeProviderConfig,
+    overrides: &HashMap<String, ProviderBillingOverride>,
+) -> Result<()> {
     if let Some(ref env_vars) = config.env_vars {
         config.base_url = expand_env_vars(&config.base_url, env_vars)?;
 
@@ -464,6 +613,53 @@ fn resolve_config(config: &mut DeclarativeProviderConfig) -> Result<()> {
             }
         }
     }
+    apply_provider_billing_overrides(config, overrides)?;
+    validate_billing_metadata_support(config)?;
+    Ok(())
+}
+
+fn normalize_endpoint_for_billing(endpoint: &str) -> Result<String> {
+    let parsed = Url::parse(endpoint.trim())
+        .map_err(|e| anyhow::anyhow!("Invalid endpoint '{}': {}", endpoint, e))?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| anyhow::anyhow!("Invalid endpoint '{}': missing host", endpoint))?
+        .to_ascii_lowercase();
+    let port = parsed
+        .port_or_known_default()
+        .ok_or_else(|| anyhow::anyhow!("Invalid endpoint '{}': missing port", endpoint))?;
+    let scheme = parsed.scheme().to_ascii_lowercase();
+    let path = match parsed.path().trim_end_matches('/') {
+        "" => "/".to_string(),
+        p => p.to_string(),
+    };
+    let query = parsed.query().map(|q| format!("?{q}")).unwrap_or_default();
+    Ok(format!("{scheme}://{host}:{port}{path}{query}"))
+}
+
+fn apply_provider_billing_overrides(
+    config: &mut DeclarativeProviderConfig,
+    overrides: &HashMap<String, ProviderBillingOverride>,
+) -> Result<()> {
+    let Some(override_cfg) = overrides.get(&config.name) else {
+        return Ok(());
+    };
+    let expected = normalize_endpoint_for_billing(&override_cfg.endpoint)?;
+    let effective = normalize_endpoint_for_billing(&config.base_url)?;
+    if expected == effective {
+        config.cost_tier = Some(override_cfg.cost_tier);
+    }
+    Ok(())
+}
+
+fn validate_billing_metadata_support(config: &DeclarativeProviderConfig) -> Result<()> {
+    if config.cost_tier.is_some() && !matches!(config.engine, ProviderEngine::OpenAI) {
+        return Err(anyhow::anyhow!(
+            "Provider '{}' declares billing metadata but engine '{:?}' does not support it",
+            config.name,
+            config.engine
+        ));
+    }
     Ok(())
 }
 
@@ -483,7 +679,7 @@ pub fn register_declarative_provider(
             registry.register_with_name::<OpenAiProvider, _, _>(
                 &config,
                 provider_type,
-                config.dynamic_models.unwrap_or(false),
+                config.dynamic_models.unwrap_or(true),
                 move |model| {
                     let mut cfg = captured.clone();
                     resolve_config(&mut cfg)?;
@@ -502,7 +698,7 @@ pub fn register_declarative_provider(
             registry.register_with_name::<OllamaProvider, _, _>(
                 &config,
                 provider_type,
-                config.dynamic_models.unwrap_or(false),
+                config.dynamic_models.unwrap_or(true),
                 move |model| {
                     let mut cfg = captured.clone();
                     resolve_config(&mut cfg)?;
@@ -521,7 +717,7 @@ pub fn register_declarative_provider(
             registry.register_with_name::<AnthropicProvider, _, _>(
                 &config,
                 provider_type,
-                config.dynamic_models.unwrap_or(false),
+                config.dynamic_models.unwrap_or(true),
                 move |model| {
                     let mut cfg = captured.clone();
                     resolve_config(&mut cfg)?;
@@ -540,6 +736,43 @@ pub fn register_declarative_provider(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
+
+    #[test]
+    #[serial_test::serial(routing_env)]
+    fn custom_provider_definition_changes_invalidate_but_noops_do_not() {
+        let _restore = crate::cost_router::derived::RoutingCacheTestGuard::new();
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("provider.json");
+
+        crate::cost_router::derived::seed_caches_for_test();
+        let initial_generation = crate::cost_router::inventory::decision_generation();
+        assert!(write_custom_provider_file(&path, "{\"models\":[\"alpha\"]}").unwrap());
+        assert!(crate::cost_router::inventory::decision_generation() > initial_generation);
+        assert!(!crate::cost_router::derived::caches_populated_for_test());
+
+        crate::cost_router::derived::seed_caches_for_test();
+        let stable_generation = crate::cost_router::inventory::decision_generation();
+        assert!(!write_custom_provider_file(&path, "{\"models\":[\"alpha\"]}").unwrap());
+        assert_eq!(
+            crate::cost_router::inventory::decision_generation(),
+            stable_generation,
+            "an identical provider definition does not churn the snapshot generation"
+        );
+        assert!(crate::cost_router::derived::caches_populated_for_test());
+
+        assert!(remove_custom_provider_file(&path).unwrap());
+        assert!(crate::cost_router::inventory::decision_generation() > stable_generation);
+        assert!(!crate::cost_router::derived::caches_populated_for_test());
+        crate::cost_router::derived::seed_caches_for_test();
+        let after_remove_generation = crate::cost_router::inventory::decision_generation();
+        assert!(!remove_custom_provider_file(&path).unwrap());
+        assert_eq!(
+            crate::cost_router::inventory::decision_generation(),
+            after_remove_generation,
+            "removing an absent provider file is a no-op"
+        );
+    }
 
     #[test]
     fn test_tanzu_json_deserializes() {
@@ -582,6 +815,12 @@ mod tests {
         assert!(!config.requires_auth);
         assert!(config.skip_canonical_filtering);
         assert_eq!(config.dynamic_models, Some(true));
+        assert_eq!(config.cost_tier, Some(DeclarativeCostTier::LocalFree));
+        assert!(config
+            .description
+            .as_deref()
+            .unwrap_or("")
+            .contains("self-hosted"));
         assert_eq!(config.supports_streaming, Some(true));
         assert_eq!(config.base_url, "${LLAMA_SWAP_HOST}/v1/chat/completions");
         assert!(config.models.is_empty());
@@ -599,16 +838,22 @@ mod tests {
     }
 
     #[test]
-    fn test_qwen38_split_json_deserializes() {
-        let json = include_str!("../providers/declarative/qwen38_split.json");
+    fn the_split_inference_example_parses_as_a_user_declarative_provider() {
+        let json = include_str!("../providers/declarative_examples/qwen38_split.example.json");
         let config: DeclarativeProviderConfig =
-            serde_json::from_str(json).expect("qwen38_split.json should parse");
+            serde_json::from_str(json).expect("qwen38_split.example.json should parse");
         assert_eq!(config.name, "qwen38_split");
         assert_eq!(config.display_name, "Qwen3.8-27B (split)");
         assert!(matches!(config.engine, ProviderEngine::OpenAI));
         assert_eq!(config.api_key_env, "");
         assert!(!config.requires_auth);
         assert!(config.skip_canonical_filtering);
+        assert_eq!(config.cost_tier, Some(DeclarativeCostTier::LocalFree));
+        assert!(config
+            .description
+            .as_deref()
+            .unwrap_or("")
+            .contains("self-hosted"));
         assert_eq!(config.supports_streaming, Some(true));
         assert_eq!(config.base_url, "${QWEN38_SPLIT_HOST}/v1/chat/completions");
         assert_eq!(config.models.len(), 1);
@@ -620,6 +865,211 @@ mod tests {
         assert_eq!(
             env_vars[0].default,
             Some("http://127.0.0.1:8081".to_string())
+        );
+    }
+
+    #[test]
+    fn the_bundled_providers_ship_no_split_inference_setup() {
+        let bundled: Vec<String> = load_fixed_providers()
+            .expect("the bundled providers load")
+            .into_iter()
+            .map(|config| config.name)
+            .collect();
+        assert!(!bundled.is_empty());
+        assert!(
+            !bundled.iter().any(|name| name == "qwen38_split"),
+            "a personal split setup is an example, not a default: {bundled:?}"
+        );
+    }
+
+    #[test]
+    fn a_user_copy_of_the_split_example_registers_as_a_custom_provider() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("qwen38_split.json"),
+            include_str!("../providers/declarative_examples/qwen38_split.example.json"),
+        )
+        .unwrap();
+        let configs = load_custom_providers(dir.path()).expect("the user file parses");
+        assert_eq!(configs.len(), 1);
+        assert_eq!(configs[0].name, "qwen38_split");
+
+        let mut registry = crate::providers::provider_registry::ProviderRegistry::new();
+        register_declarative_provider(&mut registry, configs[0].clone(), ProviderType::Custom);
+        let entry = registry
+            .entries
+            .get("qwen38_split")
+            .expect("the user copy registers");
+        assert_eq!(entry.provider_type(), ProviderType::Custom);
+    }
+
+    #[test]
+    fn test_lmstudio_json_deserializes_with_local_free_tier() {
+        let json = include_str!("../providers/declarative/lmstudio.json");
+        let config: DeclarativeProviderConfig =
+            serde_json::from_str(json).expect("lmstudio.json should parse");
+        assert_eq!(config.name, "lmstudio");
+        assert_eq!(config.cost_tier, Some(DeclarativeCostTier::LocalFree));
+    }
+
+    #[test]
+    fn test_ollama_cloud_json_deserializes_with_paid_api_tier() {
+        let json = include_str!("../providers/declarative/ollama_cloud.json");
+        let config: DeclarativeProviderConfig =
+            serde_json::from_str(json).expect("ollama_cloud.json should parse");
+        assert_eq!(config.name, "ollama_cloud");
+        assert_eq!(config.cost_tier, Some(DeclarativeCostTier::PaidApi));
+    }
+
+    #[test]
+    fn custom_provider_billing_tier_is_explicit_and_self_hosted_accepts_http_network_hosts() {
+        // A loopback address alone does not imply a free tier.
+        assert_eq!(
+            validate_custom_provider_cost_tier(
+                "openai_compatible",
+                "http://127.0.0.1:1234/v1",
+                None,
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            validate_custom_provider_cost_tier(
+                "openai_compatible",
+                "http://localhost:1234/v1",
+                Some(DeclarativeCostTier::PaidApi),
+            ),
+            Ok(())
+        );
+
+        assert_eq!(
+            validate_custom_provider_cost_tier(
+                "openai_compatible",
+                "http://gpu.lan:8080/v1",
+                Some(DeclarativeCostTier::LocalFree),
+            ),
+            Ok(()),
+            "billing classification is independent of LAN/loopback locality"
+        );
+        assert_eq!(
+            validate_custom_provider_cost_tier(
+                "openai_compatible",
+                "https://[::1]:8080/v1",
+                Some(DeclarativeCostTier::LocalFree),
+            ),
+            Ok(()),
+            "IPv6 loopback is a valid HTTP(S) endpoint, but does not imply billing tier"
+        );
+        assert!(validate_custom_provider_cost_tier(
+            "openai_compatible",
+            "file://localhost/tmp/provider",
+            Some(DeclarativeCostTier::LocalFree),
+        )
+        .unwrap_err()
+        .contains("HTTP or HTTPS"));
+        assert!(validate_custom_provider_cost_tier(
+            "anthropic_compatible",
+            "http://localhost:1234/v1",
+            Some(DeclarativeCostTier::LocalFree),
+        )
+        .unwrap_err()
+        .contains("OpenAI-compatible"));
+
+        let lan_contract = crate::providers::provider_registry::declarative_adapter_contract(
+            Some(DeclarativeCostTier::LocalFree),
+            false,
+            Some("http://192.168.50.12:8081/v1/chat/completions"),
+            false,
+        );
+        assert_eq!(
+            lan_contract.billing,
+            crate::providers::base::BillingClass::SelfHosted
+        );
+        assert_eq!(
+            lan_contract.locality,
+            crate::providers::base::AdapterLocality::Remote
+        );
+    }
+
+    #[test]
+    fn test_unknown_cost_tier_value_is_rejected() {
+        let json = serde_json::json!({
+            "name": "bad_tier_provider",
+            "engine": "openai",
+            "display_name": "Bad Tier",
+            "api_key_env": "",
+            "base_url": "http://localhost:1234/v1/chat/completions",
+            "models": [],
+            "cost_tier": "local"
+        });
+        let parsed = serde_json::from_value::<DeclarativeProviderConfig>(json);
+        assert!(parsed.is_err(), "unknown cost_tier must be rejected");
+    }
+
+    #[test]
+    fn test_billing_override_applies_only_on_exact_endpoint_match() {
+        let mut config: DeclarativeProviderConfig = serde_json::from_value(serde_json::json!({
+            "name": "lmstudio",
+            "engine": "openai",
+            "display_name": "LM Studio",
+            "api_key_env": "",
+            "base_url": "${LMSTUDIO_HOST}/v1/chat/completions",
+            "models": [],
+            "cost_tier": "local_free",
+            "supports_streaming": true,
+            "requires_auth": false,
+            "env_vars": [{
+                "name": "LMSTUDIO_HOST",
+                "required": false,
+                "secret": false,
+                "default": "http://localhost:1234"
+            }]
+        }))
+        .expect("fixture should parse");
+        let mut overrides = HashMap::new();
+        overrides.insert(
+            "lmstudio".to_string(),
+            ProviderBillingOverride {
+                endpoint: "http://localhost:1234/v1/chat/completions".to_string(),
+                cost_tier: DeclarativeCostTier::PaidApi,
+            },
+        );
+
+        resolve_config_with_overrides(&mut config, &overrides).expect("resolve should succeed");
+        assert_eq!(
+            config.cost_tier,
+            Some(DeclarativeCostTier::PaidApi),
+            "exact endpoint match must apply override"
+        );
+
+        config.base_url = "http://localhost:9999/v1/chat/completions".to_string();
+        config.cost_tier = Some(DeclarativeCostTier::LocalFree);
+        resolve_config_with_overrides(&mut config, &overrides).expect("resolve should succeed");
+        assert_eq!(
+            config.cost_tier,
+            Some(DeclarativeCostTier::LocalFree),
+            "endpoint change must invalidate override"
+        );
+    }
+
+    #[test]
+    fn test_billing_metadata_on_unsupported_engine_is_rejected_explicitly() {
+        let mut config: DeclarativeProviderConfig = serde_json::from_value(serde_json::json!({
+            "name": "custom_ollama",
+            "engine": "ollama",
+            "display_name": "Custom Ollama",
+            "api_key_env": "",
+            "base_url": "http://localhost:11434",
+            "models": [],
+            "cost_tier": "local_free"
+        }))
+        .expect("fixture should parse");
+        let overrides = HashMap::new();
+        let err = resolve_config_with_overrides(&mut config, &overrides).expect_err(
+            "billing metadata on a non-openai declarative engine must be rejected explicitly",
+        );
+        assert!(
+            err.to_string().contains("does not support"),
+            "unexpected error: {err}"
         );
     }
 

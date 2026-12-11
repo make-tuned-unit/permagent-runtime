@@ -77,6 +77,9 @@ fn default_env_filter() -> EnvFilter {
         // `permagent_daemon::…`) was silently dropped while the filter looked
         // healthy. The registry test below now red-builds on that class.
         .add_directive("permagent=info".parse().unwrap())
+        // Coding-harness context packet diagnostics use an explicit dotted
+        // target, so the crate-root directive above does not cover them.
+        .add_directive("permagent.context_packet=info".parse().unwrap())
         .add_directive("permagent_daemon=info".parse().unwrap())
         .add_directive("permagentd=info".parse().unwrap())
         .add_directive("tower_http=info".parse().unwrap())
@@ -96,6 +99,11 @@ fn default_env_filter() -> EnvFilter {
         // ("WAL checkpoint ok") were in the trap.
         .add_directive("durability=info".parse().unwrap())
         .add_directive("steward=info".parse().unwrap())
+        // Agent health: the recorder logs dropped health/pause/enable writes
+        // under this explicit target; without the directive those lines fall
+        // below the WARN floor (the #580 trap). Added at B1 integration: the
+        // health branch introduced the target but its --bins test was not run.
+        .add_directive("agent_health=info".parse().unwrap())
         // #925: the recognition-instrumentation pruner logs its retention pass
         // under this target; without the directive the INFO line ("pruned N
         // rows") falls below the WARN floor (the #580 trap).
@@ -141,6 +149,20 @@ fn default_env_filter() -> EnvFilter {
         // below the WARN floor (the #580 trap) and the answer would still be
         // missing next time.
         .add_directive("storage_cleanup=info".parse().unwrap())
+        // The #580 trap, found by the guard test below: each of these logs at
+        // INFO (or warns on a failure worth keeping) under its own target and
+        // would otherwise vanish below the WARN floor.
+        // Acceptance: the touched-file run store failure.
+        .add_directive("acceptance=info".parse().unwrap())
+        // Featured local-model seeding failures.
+        .add_directive("local_inference=info".parse().unwrap())
+        // Per-provider model refresh reports.
+        .add_directive("model_discovery=info".parse().unwrap())
+        // Audit receipt, one per nested tool call (dotted, so the `permagent`
+        // crate-root directive does not satisfy the guard on its own).
+        .add_directive("permagent.nested_tool_receipt=info".parse().unwrap())
+        // Price-catalog refresh status, refreshes and staleness.
+        .add_directive("pricing_refresh=info".parse().unwrap())
         .add_directive(LevelFilter::WARN.into())
 }
 
@@ -266,7 +288,20 @@ mod tests {
             let Ok(text) = std::fs::read_to_string(file) else {
                 continue;
             };
-            for chunk in text.split("target: \"").skip(1) {
+            let parts: Vec<&str> = text.split("target: \"").collect();
+            for (i, chunk) in parts.iter().enumerate().skip(1) {
+                // Only a target given to a tracing macro counts. A struct
+                // field with the same spelling (a test fixture's
+                // `target: "remote".into()`) is not a log target.
+                let before = parts[i - 1].trim_end();
+                let in_tracing_macro = [
+                    "trace!(", "debug!(", "info!(", "warn!(", "error!(", "event!(", "span!(",
+                ]
+                .iter()
+                .any(|m| before.ends_with(m));
+                if !in_tracing_macro {
+                    continue;
+                }
                 if let Some(target) = chunk.split('"').next() {
                     let root = target.split("::").next().unwrap_or(target);
                     target_roots.insert(root.to_string());

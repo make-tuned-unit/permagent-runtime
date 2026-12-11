@@ -12,7 +12,16 @@ import { act } from 'react-dom/test-utils';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { hardScrollEdgeSurface, ViewHeader } from './ViewHeader';
-import { type } from '../../styles/tokens';
+import { THEME_GLASS, setNativeReduceTransparency, setTheme, type } from '../../styles/tokens';
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+/** A colour as jsdom's style object reads it back (`rgba(1, 2, 3, 0.5)`). */
+function normalised(cssColor: string): string {
+  const probe = document.createElement('div');
+  probe.style.background = cssColor;
+  return probe.style.background;
+}
 
 let container: HTMLDivElement;
 let root: Root;
@@ -26,6 +35,8 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
+  setTheme('dark');
+  setNativeReduceTransparency(false);
 });
 
 function render(ui: React.ReactElement) {
@@ -37,8 +48,12 @@ describe('ViewHeader', () => {
     render(<ViewHeader title="Projects" />);
     const title = container.querySelector('[data-testid="view-title"]') as HTMLElement;
     expect(title.textContent).toBe('Projects');
+    expect(title.tagName).toBe('H1');
+    expect(title.style.margin).toBe('0px');
     expect(title.style.fontSize).toBe(`${type.title.fontSize}px`);
-    expect(title.style.letterSpacing).toBe(type.title.letterSpacing);
+    // A3: the title role carries no manual tracking any more — SF tracks
+    // itself per size under system-ui (spec §3.2), so none is written.
+    expect(title.style.letterSpacing).toBe('');
   });
 
   it('renders a subtitle when given', () => {
@@ -74,14 +89,58 @@ describe('ViewHeader', () => {
     expect(container.querySelector('[data-testid="act"]')).not.toBeNull();
   });
 
-  // ── D11 hard scroll edge ──
-  // The header stays transparent (the historical default) unless a view opts
-  // into `surface`, since some parents are already opaque behind it.
-  it('stays transparent with no `surface` prop', () => {
+  // ── Glass by default, D11 hard edge on request ──
+  // "There is no liquid glass anywhere": the toolbar every view wears used to
+  // be bare with no `surface`, so the one surface Apple names first for glass
+  // never was. With no `surface` it now wears the `glass` token's fill and rim.
+  //
+  // jsdom has no compositor, so this proves the MATERIAL IS REQUESTED — the
+  // translucent fill, the rim, the opaque collapse under Reduce Transparency,
+  // and the ABSENCE of a blur — not how any of it looks on screen.
+  it('wears the bar glass fill and rim with no `surface` prop (C1: the toolbar-band tier)', () => {
     render(<ViewHeader title="Home" />);
     const header = container.querySelector('[data-testid="view-header"]') as HTMLElement;
-    expect(header.style.background).toBe('');
-    expect(header.style.position).toBe('');
+    const token = THEME_GLASS.dark.bar;
+    expect(header.style.background).toBe(normalised(token.background));
+    expect(header.style.background).toMatch(/^rgba\(.*, 0\.\d+\)$/);
+    expect(header.style.boxShadow).not.toBe('');
+    // One hairline, from the rim — not a border doubled up beside it.
+    expect(header.style.borderBottom).toBe('');
+  });
+
+  it('draws its hairline on the bottom seam only, not as a four-sided ring', () => {
+    // The glass token's ring put a line under the titlebar band and a second
+    // one beside the rail's own right-edge hairline — a doubled seam in the
+    // header band. A docked bar has one seam: the edge the content meets.
+    render(<ViewHeader title="Home" />);
+    const header = container.querySelector('[data-testid="view-header"]') as HTMLElement;
+    expect(header.style.boxShadow).not.toMatch(/inset 0 0 0 1px/);
+    expect(header.style.boxShadow).toContain('inset 0 -1px 0 0 rgba(255,255,255,0.07)');
+  });
+
+  it('does not pay for a blur: nothing ever scrolls behind a fixed sibling bar', () => {
+    // The header sits ABOVE the scroll container over an opaque view wrapper,
+    // so a backdrop-filter would only blur a static fill into itself — a
+    // compositing pass on every tab for zero visible pixels.
+    render(<ViewHeader title="Home" />);
+    const header = container.querySelector('[data-testid="view-header"]') as HTMLElement;
+    expect(header.style.backdropFilter).toBeFalsy();
+    expect((header.style as unknown as Record<string, unknown>).WebkitBackdropFilter).toBeFalsy();
+  });
+
+  it('collapses to the flat surface under Reduce Transparency, dropping the filter', () => {
+    setNativeReduceTransparency(true);
+    render(<ViewHeader title="Home" />);
+    const header = container.querySelector('[data-testid="view-header"]') as HTMLElement;
+    expect(header.style.background).toBe(normalised(THEME_GLASS.dark.glass.opaque));
+    expect(header.style.backdropFilter).toBeFalsy();
+  });
+
+  it('`surface` still wins, and never puts a blur under its opaque fill', () => {
+    render(<ViewHeader title="Grow" surface="rgb(1, 2, 3)" />);
+    const header = container.querySelector('[data-testid="view-header"]') as HTMLElement;
+    expect(header.style.backdropFilter).toBeFalsy();
+    expect(header.style.borderBottom).not.toBe('');
   });
 
   it('`surface` paints the opaque fill and pins the header above scrolling content', () => {
@@ -111,6 +170,13 @@ const VIEWS: Array<[string, string]> = [
   ['Projects', 'projects/ProjectsView.tsx'],
   ['Build', 'build/BuildView.tsx'],
   ['Automate', 'automate/AutomateView.tsx'],
+  ['People', 'people/PeopleView.tsx'],
+  ['Grow', 'grow/GrowView.tsx'],
+  ['Finance', 'finance/FinanceView.tsx'],
+  ['History', 'history/HistoryView.tsx'],
+  ['Meetings', 'meetings/MeetingsLibrary.tsx'],
+  // Exempt by design: Brain and World are full-bleed 3D scenes with their own
+  // HUD, and Settings is a rail-navigated pane that titles itself in the rail.
 ];
 
 describe('every top-level view uses the shared header', () => {
@@ -123,20 +189,74 @@ describe('every top-level view uses the shared header', () => {
   }
 });
 
+// The Home header is the one QA judges the rail/header junction on ("1px or
+// 2px where the glass rail meets the glass header"). The seamed rim only
+// reaches that junction while Home wears the GLASS header: hand Home a
+// `surface` and it swaps to the opaque fill plus a plain `borderBottom`, and a
+// live capture of Home stops testing the seam at all. Home's scroll container
+// sits below the bar, so it has no need for the hard scroll edge. Source-level
+// on purpose: it reads the top-level props of Dashboard's <ViewHeader>
+// (indented one level inside it), not props of the JSX nested in them.
+describe('Home wears the glass header the rail seam is judged against', () => {
+  it('Dashboard passes no `surface` to its ViewHeader', () => {
+    const source = readFileSync(join(__dirname, '..', 'dashboard', 'Dashboard.tsx'), 'utf8');
+    const open = source.search(/^( *)<ViewHeader\b/m);
+    expect(open, 'Dashboard no longer renders <ViewHeader>').toBeGreaterThan(-1);
+    const indent = /^( *)/.exec(source.slice(open))![1];
+    const close = source.indexOf(`\n${indent}/>`, open);
+    expect(close, 'could not find the end of Dashboard\'s <ViewHeader>').toBeGreaterThan(open);
+    const topLevelProps = source.slice(open, close)
+      .split('\n')
+      .map(line => new RegExp(`^${indent}  ([A-Za-z]+)=`).exec(line)?.[1])
+      .filter((p): p is string => !!p);
+    expect(topLevelProps).toContain('title');
+    expect(topLevelProps).not.toContain('surface');
+  });
+});
+
 // The two screens that used to paint their own hard-scroll-edge fill by hand
 // (#1180's grow/ wrapper div, #1164's chat dock header) now go through
 // ViewHeader's `surface` prop / `hardScrollEdgeSurface` instead — this pins
 // that they stayed on the shared mechanic rather than drifting back to a
 // hand-rolled `background` + `position: 'relative'` + `zIndex: 1` trio.
 describe('grow/ and chat/ adopted the shared hard-scroll-edge mechanic', () => {
-  it('GrowView passes `surface` to ViewHeader instead of wrapping it in its own filled div', () => {
+  it('GrowView puts its lenses in ViewHeader `tabs` (own row) and paints no opaque header', () => {
     const source = readFileSync(join(__dirname, '..', 'grow', 'GrowView.tsx'), 'utf8');
-    expect(source).toMatch(/<ViewHeader[\s\S]{0,80}surface=/);
+    expect(source).toMatch(/<ViewHeader[\s\S]{0,40}title="Grow"/);
+    expect(source).not.toMatch(/<ViewHeader[\s\S]{0,80}surface=/);
+    expect(source).toMatch(/tabs=\{[\s\S]{0,1500}role="tablist"/);
+  });
+
+  it('the header is a fixed sibling ABOVE the scroller, so nothing scrolls under it', () => {
+    const grow = readFileSync(join(__dirname, '..', 'grow', 'GrowView.tsx'), 'utf8');
+    expect(grow.indexOf('<ViewHeader')).toBeLessThan(grow.indexOf('role="tabpanel"'));
+    expect(grow).not.toMatch(/<ViewHeader[\s\S]*?<\/ViewHeader>/); // self-closing, never wraps the scroller
+    const src = readFileSync(join(__dirname, 'ViewHeader.tsx'), 'utf8');
+    expect(src).toContain('flexShrink: 0');
+    expect(src).not.toMatch(/position: 'sticky'/);
+  });
+
+  it('renders `tabs` on their own row below the title and actions', () => {
+    act(() => root.render(<ViewHeader title="T" actions={<button>a</button>} tabs={<button role="tab">x</button>} />));
+    const tabs = container.querySelector('[data-testid="view-tabs"]') as HTMLElement;
+    expect(tabs).toBeTruthy();
+    expect(tabs.style.flex).toContain('100%');
+    expect(tabs.querySelector('[role="tab"]')).toBeTruthy();
   });
 
   it('ChatDock uses hardScrollEdgeSurface for its own (non-ViewHeader) header', () => {
     const source = readFileSync(join(__dirname, '..', 'chat', 'ChatDock.tsx'), 'utf8');
-    expect(source).toContain("import { hardScrollEdgeSurface } from '../common/ViewHeader'");
+    expect(source).toMatch(/import \{[^}]*hardScrollEdgeSurface[^}]*\} from '\.\.\/common\/ViewHeader'/);
     expect(source).toMatch(/\.\.\.hardScrollEdgeSurface\(/);
+  });
+
+  it('the chat dock header is the same height as the view header beside it', () => {
+    // Side by side, a dock bar a few pixels shorter than the view header reads
+    // as two apps (ruling 2026-09-21). The dock takes ViewHeader's numbers by
+    // name, so the two cannot drift apart again without this failing.
+    const source = readFileSync(join(__dirname, '..', 'chat', 'ChatDock.tsx'), 'utf8');
+    expect(source).toMatch(/minHeight: VIEW_HEADER_MIN_HEIGHT/);
+    expect(source).toMatch(/padding: `\$\{VIEW_HEADER_PADDING_Y\}px/);
+    expect(source).not.toMatch(/padding: `\$\{space\.lg\}px \$\{space\.xl\}px`/);
   });
 });

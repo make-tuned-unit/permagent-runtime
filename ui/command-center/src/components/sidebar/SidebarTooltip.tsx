@@ -5,11 +5,11 @@ import {
   TooltipBubble,
   TOOLTIP_COLD_DELAY_MS,
   TOOLTIP_WARM_WINDOW_MS,
-  isTooltipWarm,
   noteTooltipHidden,
   useTooltipDismiss,
 } from '../common/Tooltip';
 import { placeSidebarTooltip } from './tooltipPlacement';
+import { tooltipGroup } from '../../lib/motion';
 
 /**
  * Hover label for a sidebar row.
@@ -58,29 +58,32 @@ export interface TooltipTarget {
   rect: DOMRect;
   label: string;
   shortcut?: string;
+  /** Rule 8: reached from a neighbour inside the skip window, so no animation. */
+  instant?: boolean;
 }
 
 export function useSidebarTooltip() {
   const [target, setTarget] = useState<TooltipTarget | null>(null);
-  const timer = useRef<ReturnType<typeof setTimeout>>();
+  const pending = useRef<(() => void) | undefined>();
 
   const show = (el: HTMLElement | null, label: string, shortcut?: string) => {
     if (!el) return;
-    clearTimeout(timer.current);
-    const commit = () => setTarget({ rect: el.getBoundingClientRect(), label, shortcut });
-    if (isTooltipWarm()) commit();
-    else timer.current = setTimeout(commit, TOOLTIP_COLD_DELAY_MS);
+    pending.current?.();
+    // The shared group decides: 400 ms first, then instant (and unanimated)
+    // inside the 300 ms skip window.
+    pending.current = tooltipGroup.schedule(instant =>
+      setTarget({ rect: el.getBoundingClientRect(), label, shortcut, instant }));
   };
 
   const hide = () => {
-    clearTimeout(timer.current);
+    pending.current?.();
     setTarget(prev => {
       if (prev) noteTooltipHidden();
       return null;
     });
   };
 
-  useEffect(() => () => clearTimeout(timer.current), []);
+  useEffect(() => () => pending.current?.(), []);
 
   return { target, show, hide };
 }
@@ -121,6 +124,7 @@ export function SidebarTooltip({
       top={placement.top}
       transform={transform}
       fromTransform={fromTransform}
+      instant={target.instant}
       maxWidth={placement.maxWidth}
       wrap={placement.maxWidth !== undefined}
       shortcut={target.shortcut}

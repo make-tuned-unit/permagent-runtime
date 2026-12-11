@@ -1,13 +1,18 @@
 import { useState, useRef, useEffect, type CSSProperties } from 'react';
 import { FiChevronDown, FiFolder } from 'react-icons/fi';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, radius, space, textSize, transition } from '../../styles/tokens';
 import { useProjects, Project } from './useProjects';
 import { useTheme } from '../../styles/useTheme';
 import { useCommandCenter, navigateToTool } from '../../lib/store';
-import { Button } from '../common/Button';
+import { Button, sizeVars } from '../common/Button';
 import { launchTooltip, SUBSCRIPTION_FIRST_HINT } from '../grow/codingAgents';
+import { harnessLaunchDetail, harnessLaunchLine, useHarnessLaunchRoute } from './harnessRoute';
 
 import { Tooltip } from '../common/Tooltip';
+import { listenOutsideClick } from '../../lib/outsideClick';
+import { Expand } from '../common/Expand';
+import { Presence } from '../common/Presence';
+import { useGlass } from '../common/Glass';
 const PERSONAL_ID = '00000000-0000-0000-0000-000000000001';
 
 interface Props {
@@ -17,6 +22,7 @@ interface Props {
 
 export function ProjectChip({ onLaunch, onVisitSite }: Props) {
   const { colors } = useTheme();
+  const panelGlass = useGlass('panel');
   const { projects, loading, error, retry, touch } = useProjects();
   const [open, setOpen] = useState(false);
   const [sortMode, setSortMode] = useState<'recent' | 'az'>('recent');
@@ -41,11 +47,8 @@ export function ProjectChip({ onLaunch, onVisitSite }: Props) {
   // Close dropdown on outside click
   useEffect(() => {
     if (!open) return;
-    const handler = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
-    };
-    document.addEventListener('mousedown', handler);
-    return () => document.removeEventListener('mousedown', handler);
+    // On the click, not the press (C6, WCAG 2.5.2).
+    return listenOutsideClick(t => !ref.current || ref.current.contains(t), () => setOpen(false));
   }, [open]);
 
   const sorted = [...projects].sort((a, b) => {
@@ -80,7 +83,7 @@ export function ProjectChip({ onLaunch, onVisitSite }: Props) {
     <div ref={ref} style={{ position: 'relative' }}>
       {/* Chip button */}
       <Tooltip content={error ? "Couldn't load your projects" : undefined}>
-        <Button
+        <Button size="legacy"
           colors={colors}
           data-testid="project-chip"
           onClick={() => setOpen(!open)}
@@ -107,14 +110,14 @@ export function ProjectChip({ onLaunch, onVisitSite }: Props) {
       </Tooltip>
 
       {/* Dropdown */}
-      {open && (
-        <div style={{
+      <Presence show={open} anchorRef={ref}>
+<div style={{
           // Anchored to the chip's LEFT edge so the menu opens rightward
           // across the header, not off toward the browser pane.
           position: 'absolute', top: '100%', left: 0, marginTop: space.xs,
           minWidth: 280, maxHeight: 360, overflowY: 'auto',
-          background: colors.surface, border: `1px solid ${colors.border}`,
-          borderRadius: radius.md, boxShadow: colors.cardShadow,
+          ...panelGlass, border: `1px solid ${colors.border}`,
+          borderRadius: radius.md,
           zIndex: 50, padding: '4px 0',
         }}>
           {loading && (
@@ -131,7 +134,7 @@ export function ProjectChip({ onLaunch, onVisitSite }: Props) {
               <div style={{ fontSize: textSize.micro, color: colors.textDim, fontFamily: font.body, lineHeight: 1.45 }}>
                 The projects service didn't respond. Check that the daemon is running.
               </div>
-              <Button colors={colors} type="button" onClick={() => retry()}>Retry</Button>
+              <Button size="legacy" colors={colors} type="button" onClick={() => retry()}>Retry</Button>
             </div>
           )}
 
@@ -140,7 +143,7 @@ export function ProjectChip({ onLaunch, onVisitSite }: Props) {
               <div style={{ fontSize: textSize.caption, color: colors.textMuted, fontFamily: font.body, lineHeight: 1.45 }}>
                 No active projects yet — add one in Projects.
               </div>
-              <Button
+              <Button size="legacy"
                 colors={colors}
                 type="button"
                 onClick={() => { setOpen(false); navigateToTool('projects'); }}
@@ -162,16 +165,14 @@ export function ProjectChip({ onLaunch, onVisitSite }: Props) {
                 colors={colors}
                 variant="bare"
                 onClick={() => setSortMode(mode)}
+                size="small"
                 style={{
                   '--pa-btn-bg': sortMode === mode ? colors.cyanSoft : 'transparent',
                   '--pa-btn-fg': sortMode === mode ? colors.text : colors.textDim,
                   '--pa-btn-bg-hover': sortMode === mode ? colors.cyanSoft : colors.surfaceHi,
                   '--pa-btn-fg-hover': colors.text,
                   '--pa-btn-bg-active': sortMode === mode ? colors.cyanSoft : colors.surfaceHi,
-                  '--pa-btn-pad': '2px 6px',
-                  '--pa-btn-radius': `${radius.xs}px`,
                   fontFamily: font.body,
-                  fontSize: 10,
                 } as CSSProperties}
               >
                 {mode === 'recent' ? 'Recent' : 'A-Z'}
@@ -190,7 +191,7 @@ export function ProjectChip({ onLaunch, onVisitSite }: Props) {
             />
           ))}
         </div>
-      )}
+</Presence>
     </div>
   );
 }
@@ -217,7 +218,7 @@ project, isCurrent, onLaunch, onVisit }: {
           its name and chevron stay its own flex children. */}
       <button
         type="button"
-        className="pa-btn"
+        className="pa-btn pa-btn--row"
         aria-expanded={expanded}
         aria-controls={`project-agents-${project.id}`}
         onClick={() => setExpanded(!expanded)}
@@ -226,11 +227,14 @@ project, isCurrent, onLaunch, onVisit }: {
           '--pa-btn-fg': colors.text,
           '--pa-btn-bg-hover': expanded ? colors.cyanSoft : colors.surfaceHi,
           '--pa-btn-bg-active': expanded ? colors.cyanSoft : colors.surface,
-          '--pa-btn-pad': '7px 8px',
+          // C7: the large control box (a '7px 8px' pad), keeping its row
+          // corner — a full-width row, not a capsule, and no press scale
+          // (.pa-btn--row).
+          ...sizeVars('large'),
           '--pa-btn-radius': `${radius.sm}px`,
           display: 'flex', width: '100%', textAlign: 'left',
           justifyContent: 'flex-start', gap: space.md,
-          fontFamily: font.body, fontSize: textSize.caption,
+          fontFamily: font.body,
         } as CSSProperties}
       >
         <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -239,24 +243,45 @@ project, isCurrent, onLaunch, onVisit }: {
         {isCurrent && (
           <span
             data-testid="project-chip-current"
-            style={{ fontSize: textSize.micro, fontFamily: font.mono, color: colors.cyan, flexShrink: 0 }}
+            style={{ fontSize: textSize.micro, fontFamily: font.mono, color: colors.accentText, flexShrink: 0 }}
           >
             current
           </span>
         )}
         <FiChevronDown
           size={8} color={colors.textDim}
-          style={{ transform: expanded ? 'rotate(180deg)' : 'none', transition: 'transform 0.15s' }}
+          style={{ transform: expanded ? 'rotate(180deg)' : 'none', transition: transition('hover', 'transform') }}
         />
       </button>
 
-      {expanded && (
+      <Expand open={expanded}>
+<ProjectAgents project={project} onLaunch={onLaunch} onVisit={onVisit} />
+</Expand>
+    </div>
+  );
+}
+
+/**
+ * The launch row under an expanded project. Its own component so the harness
+ * route is read from the daemon each time a row opens (the user may have
+ * changed models since), not once when the chip mounted.
+ */
+function ProjectAgents({ project, onLaunch, onVisit }: {
+  project: Project;
+  onLaunch: (p: Project, agent: string) => void;
+  onVisit: (p: Project) => void;
+}) {
+  const { colors } = useTheme();
+  // 2026-11-06, flow-tests Area 3 B1: name the model the Permagent button
+  // starts on, its price, and whether it is the user's choice — BEFORE launch.
+  const harnessRoute = useHarnessLaunchRoute();
+  return (
         <div id={`project-agents-${project.id}`} style={{ padding: `${space.xs}px ${space.md}px ${space.md}px ${space.md}px`, display: 'flex', gap: space.sm, flexWrap: 'wrap' }}>
           <div
             data-testid="subscription-first-hint"
             style={{
               width: '100%',
-              fontSize: 10,
+              fontSize: textSize.micro,
               fontFamily: font.body,
               color: colors.textDim,
               lineHeight: 1.35,
@@ -292,6 +317,7 @@ project, isCurrent, onLaunch, onVisit }: {
             tooltip={launchTooltip(
               'permagent run --recipe permagent-coding --interactive',
               !!project.rootPath,
+              harnessRoute ? harnessLaunchDetail(harnessRoute) : null,
             )}
             onClick={() => onLaunch(project, 'permagent run --recipe permagent-coding --interactive')}
           />
@@ -301,9 +327,22 @@ project, isCurrent, onLaunch, onVisit }: {
             tooltip={!project.siteUrl ? "Add a site URL to open the project's site." : undefined}
             onClick={() => onVisit(project)}
           />
+          {harnessRoute && (
+            <div
+              data-testid="permagent-launch-route"
+              style={{
+                width: '100%',
+                fontSize: textSize.micro,
+                fontFamily: font.mono,
+                color: harnessRoute.differsFromChosen ? (colors.warning ?? colors.textMuted) : colors.textDim,
+                lineHeight: 1.35,
+                overflowWrap: 'anywhere',
+              }}
+            >
+              Permagent {harnessLaunchLine(harnessRoute)}
+            </div>
+          )}
         </div>
-      )}
-    </div>
   );
 }
 
@@ -321,18 +360,20 @@ label, disabled, tooltip, onClick }: {
       <Button
         colors={colors}
         onClick={disabled ? undefined : onClick}
+        // R3: the state is stated as well as drawn — aria-disabled, not the
+        // DOM attribute, so it keeps its tab stop and its tooltip.
+        aria-disabled={disabled || undefined}
+        size="regular"
         style={{
           '--pa-btn-bg': disabled ? colors.border : colors.cyanSoft,
-          '--pa-btn-fg': disabled ? colors.textDim : colors.cyan,
+          '--pa-btn-fg': disabled ? colors.textDim : colors.accentText,
           '--pa-btn-border': disabled ? colors.border : colors.borderHi,
           '--pa-btn-bg-hover': disabled ? colors.border : colors.cyanGlow,
           '--pa-btn-border-hover': disabled ? colors.border : colors.cyan,
           '--pa-btn-bg-active': disabled ? colors.border : colors.cyanSoft,
-          '--pa-btn-pad': '0 8px',
-          '--pa-btn-radius': '5px',
-          height: 24,
+          // C7: the medium control box (it was '0 8px' pinned at 24px with a
+          // 10px label; the size's corner is the shape.control it had).
           fontFamily: font.body,
-          fontSize: 10,
           cursor: disabled ? 'not-allowed' : 'pointer',
           opacity: disabled ? 0.5 : 1,
         } as CSSProperties}

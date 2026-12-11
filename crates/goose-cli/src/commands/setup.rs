@@ -73,12 +73,16 @@ pub struct NonInteractiveOpts {
     pub agent_name: Option<String>,
 }
 
-/// Test that Ollama is reachable at localhost:11434.
+/// Test that Ollama is reachable at the configured address (`OLLAMA_HOST`,
+/// default localhost:11434).
 async fn test_ollama_connection() -> Result<()> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(5))
         .build()?;
-    let resp = client.get("http://localhost:11434/api/tags").send().await?;
+    let resp = client
+        .get(format!("{}/api/tags", permagent::config::ollama_base_url()))
+        .send()
+        .await?;
     if resp.status().is_success() {
         Ok(())
     } else {
@@ -97,7 +101,7 @@ pub async fn handle_setup_interactive() -> Result<()> {
     println!();
     println!("Permagent is your personal AI agent that runs locally on your Mac.");
     println!("It learns your workflows, remembers context across sessions, and");
-    println!("connects to your tools (Gmail, Slack, and more) to act on your behalf.");
+    println!("lets you work with the sites and tools you choose to open or enable.");
     println!();
     println!("This wizard will configure your LLM provider, initialize the memory");
     println!("database, and start the background daemon.");
@@ -137,7 +141,10 @@ pub async fn handle_setup_interactive() -> Result<()> {
     let api_key = if provider_name == "ollama" {
         println!("Ollama runs locally - no API key needed.");
         // Test Ollama connection
-        print!("Testing connection to Ollama at localhost:11434... ");
+        print!(
+            "Testing connection to Ollama at {}... ",
+            permagent::config::ollama_base_url()
+        );
         match test_ollama_connection().await {
             Ok(()) => println!("connected."),
             Err(e) => {
@@ -427,14 +434,6 @@ daemon:
 
 spectral:
   db_path: ~/.permagent/spectral/permagent.db
-
-integrations: {{}}
-  # gmail:
-  #   enabled: true
-  #   scopes: ["readonly"]
-  # slack:
-  #   enabled: true
-  #   scopes: ["chat:write", "channels:read"]
 
 skills:
   auto_detect: true

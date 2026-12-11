@@ -1,5 +1,5 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, radius, space, textSize, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { useGlass } from '../common/Glass';
 import { Button } from '../common/Button';
@@ -13,6 +13,7 @@ import {
 } from './hudChrome';
 
 import { Tooltip } from '../common/Tooltip';
+import { isPopoverOpen } from '../common/Popover';
 // ── Tab definition ────────────────────────────────────────────────
 
 export interface HudTab {
@@ -57,6 +58,8 @@ export function HudShell({
     if (!visible) return;
     const handler = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        // A popover/menu on top takes this Escape (common/Popover stack).
+        if (isPopoverOpen()) return;
         e.stopImmediatePropagation();
         onClose();
       }
@@ -114,13 +117,13 @@ export function HudShell({
     <div style={panelStyle} onClick={(e) => e.stopPropagation()}>
       <div style={headerStyle}>
         <div style={{ display: 'flex', alignItems: 'center', gap: space.lg }}>
-          <span style={{ fontWeight: 600, letterSpacing: '0.05em' }}>
+          <span style={{ fontWeight: 600 }}>
             {title}
           </span>
           {statusPill}
         </div>
         <Tooltip content="Close (ESC)">
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="bare"
             type="button"
@@ -138,7 +141,7 @@ export function HudShell({
             const isDisabled = !!tab.disabled;
             const padLeft = idx === 0 ? 0 : HUD_GEOM.tabPadX;
             return (
-              <Button
+              <Button size="legacy"
                 key={tab.id}
                 colors={colors}
                 variant="bare"
@@ -166,7 +169,6 @@ export function HudShell({
                   '--pa-btn-bg-hover': 'transparent',
                   '--pa-btn-bg-active': 'transparent',
                   fontSize: textSize.micro,
-                  letterSpacing: '0.08em',
                   lineHeight: 1,
                   transition: hudTransition(reduceMotion),
                   borderBottom: isActive
@@ -181,7 +183,6 @@ export function HudShell({
                     marginLeft: space.xs,
                     color: colors.textDim,
                     fontWeight: 400,
-                    letterSpacing: '0.04em',
                   }}>
                     {tab.disabledLabel}
                   </span>
@@ -209,9 +210,8 @@ export function Section({ title, trimColor, children }: {
       <div style={{
         fontSize: textSize.micro,
         fontWeight: 700,
-        letterSpacing: '0.1em',
         color: trimColor,
-        borderBottom: `1px solid ${trimColor}30`,
+        borderBottom: `1px solid ${alpha(trimColor, 0.188)}`,
         paddingBottom: space.xxs,
         marginBottom: HUD_GEOM.sectionGap,
       }}>

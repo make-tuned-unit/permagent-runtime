@@ -172,6 +172,18 @@ lazy_static! {
 
 /// Content-only scan. Returns the first credential-shaped match.
 pub fn scan_content(content: &str) -> Option<SecretFinding> {
+    if let Some(f) = scan_content_high_confidence(content) {
+        return Some(f);
+    }
+    content.lines().find_map(scan_assignment_line)
+}
+
+/// Content scan limited to the high-confidence structural rules (PEM blocks,
+/// service-account bodies, connection strings, bearer headers, cloud key ids,
+/// well-known token prefixes). Safe to run over a whole file blob: none of these
+/// fire on ordinary code. The generic `<name> = <value>` rule is deliberately
+/// excluded — see [`scan_assignment_line`].
+pub fn scan_content_high_confidence(content: &str) -> Option<SecretFinding> {
     if RE_PRIVATE_KEY.is_match(content) {
         return Some(SecretFinding::new(
             "content_private_key",
@@ -215,22 +227,24 @@ pub fn scan_content(content: &str) -> Option<SecretFinding> {
         ));
     }
 
-    // Generic credential-named assignments — only when the *value* is a real
-    // secret, not a placeholder / env-var reference / short token. Line-scoped so
-    // one match doesn't depend on the whole file.
-    for line in content.lines() {
-        if let Some(caps) = RE_SECRET_ASSIGN.captures(line) {
-            let name = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-            let value = caps.get(2).map(|m| m.as_str()).unwrap_or("");
-            if looks_like_real_secret(value) {
-                return Some(SecretFinding::new(
-                    "content_secret_assignment",
-                    format!("contains a `{name}` assignment with a credential-shaped value"),
-                ));
-            }
-        }
-    }
+    None
+}
 
+/// The generic credential-named assignment rule, evaluated on ONE line. Fires
+/// only when the value is a real secret, not a placeholder / env-var reference /
+/// code expression / short token. This rule is low-confidence by nature, so
+/// callers should run it on lines a change ADDED, never on a whole pre-existing
+/// file.
+pub fn scan_assignment_line(line: &str) -> Option<SecretFinding> {
+    let caps = RE_SECRET_ASSIGN.captures(line)?;
+    let name = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+    let value = caps.get(2).map(|m| m.as_str()).unwrap_or("");
+    if looks_like_real_secret(value) {
+        return Some(SecretFinding::new(
+            "content_secret_assignment",
+            format!("contains a `{name}` assignment with a credential-shaped value"),
+        ));
+    }
     None
 }
 
@@ -250,6 +264,13 @@ lazy_static! {
         )$"
     )
     .unwrap();
+    /// A code expression rather than a literal: an identifier followed by
+    /// attribute access, indexing or a call (`self.cleaned_data["x"]`,
+    /// `os.environ.get(..)`, `config.password`).
+    static ref RE_EXPRESSION_CHAIN: Regex = Regex::new(
+        r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*|\[[^\]]*\]|\([^)]*\))+$"
+    )
+    .unwrap();
 }
 
 /// Whether an assignment's right-hand side looks like a *real* secret rather
@@ -258,6 +279,7 @@ lazy_static! {
 fn looks_like_real_secret(raw: &str) -> bool {
     // Strip a trailing comment, surrounding quotes, and trailing punctuation.
     let mut v = raw.trim();
+    let quoted = v.starts_with(['"', '\'', '`']);
     if let Some((head, _)) = v.split_once(" #") {
         v = head.trim_end();
     }
@@ -308,6 +330,26 @@ fn looks_like_real_secret(raw: &str) -> bool {
         || v.contains('}')
     {
         return false;
+    }
+    // Expressions, not literals: identifier chains with `.`/`[`/`(`
+    // (`self.cleaned_data["x"]`, `config.password`), and bare names
+    // (`password`, `PASSWORD_FIELD`, `passwordField`). A bare name has no digits;
+    // a quoted mixed-case letters-only value is still allowed through as a
+    // possible literal.
+    if RE_EXPRESSION_CHAIN.is_match(v) {
+        return false;
+    }
+    if !quoted && (v.contains('[') || v.contains(']')) {
+        return false;
+    }
+    let is_ident = v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !v.starts_with(|c: char| c.is_ascii_digit());
+    if is_ident && !v.chars().any(|c| c.is_ascii_digit()) {
+        let single_case = !v.chars().any(|c| c.is_ascii_lowercase())
+            || !v.chars().any(|c| c.is_ascii_uppercase());
+        if v.contains('_') || single_case || !quoted {
+            return false;
+        }
     }
     // All-identical characters (e.g. "xxxxxxxx", "00000000") are not secrets.
     if let Some(first) = v.chars().next() {
@@ -544,5 +586,56 @@ mod tests {
         );
         // Clean both → no finding.
         assert_eq!(rule("app.rs", "let port = 8080;"), None);
+    }
+
+    // ── AF1/AF2: the assignment rule rejects code expressions ──
+    #[test]
+    fn af_assignment_rejects_expression_and_name_values() {
+        for line in [
+            r#"password = self.cleaned_data["new_password1"]"#,
+            r#"password = os.environ.get("APP_PASSWORD_VALUE")"#,
+            "password = config.password_value",
+            "password = password_value",
+            "password = password",
+            "PASSWORD_FIELD = PASSWORD_FIELD_NAME",
+            "password = passwordFieldName",
+            "password = <your-password-here>",
+            "password = ...........",
+            "password = changeme",
+            "password = xxxxxxxxxx",
+            r#"password = """#,
+            "password = ${DB_PASSWORD_VALUE}",
+            "password = {{ db_password_value }}",
+        ] {
+            assert_eq!(
+                scan_assignment_line(line),
+                None,
+                "expression/placeholder must NOT hit: {line}"
+            );
+        }
+    }
+
+    #[test]
+    fn af_assignment_keeps_real_literals() {
+        for line in [
+            r#"password = "kX9mQ2vLp7RzTn4Wb8Hc""#,
+            r#"password = "kXmQzLpRvNbWtYcHjDfGsAeU""#,
+            "password = kX9mQ2vLp7RzTn4Wb8Hc",
+        ] {
+            let f = scan_assignment_line(line).unwrap_or_else(|| panic!("should hit: {line}"));
+            assert_eq!(f.rule, "content_secret_assignment");
+        }
+    }
+
+    #[test]
+    fn af_high_confidence_scan_skips_generic_assignments() {
+        let body = "password = \"kX9mQ2vLp7RzTn4Wb8Hc\"\n";
+        assert!(scan_content_high_confidence(body).is_none());
+        assert!(scan_content(body).is_some());
+        let pem = "-----BEGIN RSA PRIVATE KEY-----\nabc\n";
+        assert_eq!(
+            scan_content_high_confidence(pem).map(|f| f.rule),
+            Some("content_private_key")
+        );
     }
 }

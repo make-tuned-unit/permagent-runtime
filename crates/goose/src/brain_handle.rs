@@ -406,6 +406,34 @@ impl SafeBrain {
         })
     }
 
+    /// [`recall_cascade`](Self::recall_cascade) with the recall-to-feedback
+    /// write-back switched off: no auto-reinforce and no retrieval-event log. A
+    /// lookup the owner asked for ("find what I saved") must not strengthen
+    /// whatever it happened to return, and a tool annotated read-only must not
+    /// write. Same pipeline and ranking otherwise.
+    pub async fn recall_cascade_read_only(
+        &self,
+        query: &str,
+        context: &spectral::graph::RecognitionContext,
+    ) -> anyhow::Result<CascadeHits> {
+        let brain = self.inner.clone();
+        let query = query.to_string();
+        let context = context.clone();
+        let config = spectral::graph::cascade_layers::CascadePipelineConfig {
+            spread: acr_spread_config(),
+            write_back: false,
+            ..Default::default()
+        };
+        let result =
+            tokio::task::spawn_blocking(move || brain.recall_cascade(&query, &context, &config))
+                .await
+                .map_err(|e| anyhow::anyhow!("brain task panicked: recall_cascade_read_only: {e}"))?
+                .map_err(anyhow::Error::from)?;
+        Ok(CascadeHits {
+            merged_hits: result.merged_hits,
+        })
+    }
+
     /// Read-only retrieval that returns a receipt (`Brain::turn`).
     ///
     /// Unlike [`recall_cascade`](Self::recall_cascade), this reinforces NOTHING
@@ -581,6 +609,21 @@ impl SafeBrain {
             .map_err(Into::into)
     }
 
+    /// Load the ordered memories that share an episode with a memory. The
+    /// caller is responsible for applying a bounded window before presenting
+    /// the result to an agent.
+    pub async fn list_memories_by_episode(
+        &self,
+        episode_id: &str,
+    ) -> anyhow::Result<Vec<spectral::ingest::Memory>> {
+        let brain = self.inner.clone();
+        let episode_id = episode_id.to_string();
+        tokio::task::spawn_blocking(move || brain.list_memories_by_episode(&episode_id))
+            .await
+            .map_err(|e| anyhow::anyhow!("brain task panicked: list_memories_by_episode: {e}"))?
+            .map_err(Into::into)
+    }
+
     /// Hard-delete a memory by its logical **key** across every substrate
     /// (memories + all FK children + recognition sidecar), returning a
     /// verified `ForgetReport`.
@@ -729,12 +772,14 @@ impl SafeBrain {
         .map_err(|e| anyhow::anyhow!("brain task panicked: create_typed_entity: {e}"))?
     }
 
-    /// Look up a graph entity's canonical name by its bare 64-hex `EntityId`.
-    /// `None` if no such node exists. Used by the graph-side people bridge
+    /// Look up a graph entity's canonical name and entity type by its bare
+    /// 64-hex `EntityId`. `None` if no such node exists. Used by the
+    /// graph-side people bridge
     /// ([`crate::people_bridge::sync_people_from_graph`]) to resolve runtime /
     /// extracted persons for minting — reads the live Brain, no second Kuzu
-    /// connection.
-    pub async fn entity_canonical(&self, id_hex: &str) -> anyhow::Result<Option<String>> {
+    /// connection. Returns `(canonical, entity_type)` so a caller can refuse
+    /// to mint a `people` row for a non-person entity (project, org, …).
+    pub async fn entity_canonical(&self, id_hex: &str) -> anyhow::Result<Option<(String, String)>> {
         let brain = self.inner.clone();
         let id_hex = id_hex.to_string();
         tokio::task::spawn_blocking(move || {
@@ -742,7 +787,7 @@ impl SafeBrain {
                 .parse()
                 .map_err(|e| anyhow::anyhow!("invalid entity id hex: {e:?}"))?;
             match brain.store().get_entity(&id) {
-                Ok(Some(e)) => Ok(Some(e.canonical)),
+                Ok(Some(e)) => Ok(Some((e.canonical, e.entity_type))),
                 Ok(None) => Ok(None),
                 Err(e) => Err(anyhow::anyhow!("get_entity: {e}")),
             }
@@ -1892,6 +1937,7 @@ fn resolve_acr_spread(raw: Option<&str>) -> spectral::graph::spreading::AssocSpr
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::{Duration, TimeZone, Utc};
     use spectral::graph::spreading::SpreadMode;
 
     /// Verify that Clone shares the same underlying Arc (cheap clone).
@@ -1997,6 +2043,106 @@ mod tests {
                 .mode,
             SpreadMode::Off
         );
+    }
+
+    fn narrative_fixture() -> serde_json::Value {
+        serde_json::from_str(include_str!(
+            "../../goose-server/tests/fixtures/narrative_memory_replay.json"
+        ))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn pinned_spectral_round_trip_keeps_every_story_detail_and_uncertainty() {
+        let temp = tempfile::tempdir().unwrap();
+        let raw = spectral::Brain::open(temp.path()).unwrap();
+        let fixture = narrative_fixture();
+        let source = &fixture["source"];
+        let key = source["memory_key"].as_str().unwrap();
+        let content = source["content"].as_str().unwrap();
+        let receipt = raw
+            .remember_with(
+                key,
+                content,
+                spectral::RememberOpts {
+                    source: Some("chat".to_string()),
+                    confidence: Some(1.0),
+                    visibility: spectral::Visibility::Private,
+                    created_at: Utc.timestamp_millis_opt(1_788_500_000_000).single(),
+                    session_id: Some("story-source-session".to_string()),
+                    episode_id: Some("story-source-session".to_string()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let brain = SafeBrain::new(raw);
+
+        let exact = brain.get_memory(&receipt.memory_id).await.unwrap().unwrap();
+        assert_eq!(exact.key, key);
+        assert_eq!(exact.content, content);
+        assert_eq!(exact.episode_id.as_deref(), Some("story-source-session"));
+        assert_eq!(exact.source.as_deref(), Some("chat"));
+
+        let recall = brain
+            .recall_cascade(
+                "blue ribbon arrow cedar beacon pears Oren camp glass flute pear tart eastern pass",
+                &spectral::graph::RecognitionContext::empty().with_session("story-source-session"),
+            )
+            .await
+            .unwrap();
+        let recalled = recall
+            .merged_hits
+            .iter()
+            .find(|hit| hit.key == key)
+            .expect("the detailed source must be recalled from pinned Spectral");
+        assert_eq!(recalled.content, content);
+
+        let mut cursor = 0;
+        for beat in fixture["ordered_beats"].as_array().unwrap() {
+            let beat = beat.as_str().unwrap();
+            let relative = recalled
+                .content
+                .get(cursor..)
+                .and_then(|rest| rest.find(beat))
+                .unwrap_or_else(|| panic!("missing or out-of-order recalled detail: {beat}"));
+            cursor += relative + beat.len();
+        }
+        assert!(recalled.content.contains("remains unknown"));
+    }
+
+    #[tokio::test]
+    async fn pinned_spectral_episode_read_respects_submillisecond_turn_order() {
+        let temp = tempfile::tempdir().unwrap();
+        let raw = spectral::Brain::open(temp.path()).unwrap();
+        let base = Utc
+            .timestamp_millis_opt(1_788_500_000_000)
+            .single()
+            .unwrap();
+        let beats = ["beacon", "camp", "eastern pass"];
+        for (ordinal, beat) in beats.iter().enumerate() {
+            raw.remember_with(
+                &format!("chat-ordered-story-{ordinal}"),
+                beat,
+                spectral::RememberOpts {
+                    created_at: base.checked_add_signed(Duration::nanoseconds(ordinal as i64 + 1)),
+                    session_id: Some("ordered-story".to_string()),
+                    episode_id: Some("ordered-story".to_string()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+        let brain = SafeBrain::new(raw);
+
+        let episode = brain
+            .list_memories_by_episode("ordered-story")
+            .await
+            .unwrap();
+        let contents: Vec<&str> = episode
+            .iter()
+            .map(|memory| memory.content.as_str())
+            .collect();
+        assert_eq!(contents, beats);
     }
 }
 

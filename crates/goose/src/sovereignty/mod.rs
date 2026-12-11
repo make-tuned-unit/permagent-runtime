@@ -75,13 +75,13 @@ pub const SELF_KNOWLEDGE_FEATURE: crate::agents::self_knowledge::FeatureDescript
         display_name: "Sovereignty guard",
         category: crate::agents::self_knowledge::FeatureCategory::Guard,
         what_it_does:
-            "A fail-closed data boundary at the provider layer. When sovereign mode is on — the \
-             Sovereignty section in Settings, or SOVEREIGN_MODE=true in config — every cloud \
+            "A fail-closed data boundary at the provider layer. When sovereign mode is on — Settings → \
+             Privacy & data, or SOVEREIGN_MODE=true in config — every cloud \
              inference call is refused before any data leaves this machine, and only local models \
              (the built-in local-inference provider, or Ollama on localhost) may run; the mesh \
              side-path is refused the same way. Independently of the toggle, every cloud \
              inference call — blocked or allowed — is recorded in an append-only local egress \
-             audit log the user can read in Settings, and a strict-audit option \
+             audit log the user can read in Settings → Privacy & data, and a strict-audit option \
              (SOVEREIGN_STRICT_AUDIT) refuses an allowed cloud call whose audit write failed \
              rather than let egress go unlogged. Provider inference is all that audit covers \
              today: the Guard's own code scanner, which sends the user's source to a cloud model, \
@@ -97,8 +97,8 @@ pub const SELF_KNOWLEDGE_FEATURE: crate::agents::self_knowledge::FeatureDescript
 /// The standalone Governance surface was retired (2026-08 ruling) and its
 /// panels folded into Settings: Spend (per-session/per-project cost and the
 /// budget ceilings), Sovereignty (the data-boundary toggle and the egress
-/// audit log), Models (the worker roster and primary-model readout), and
-/// Autonomy (the pending-approvals strip). Co-located with the sovereignty
+/// audit log), Models (the primary-model readout; the worker roster moved to
+/// Agents), and Autonomy (the pending-approvals strip). Co-located with the sovereignty
 /// spine because the egress-audit "pull-the-cable" viewer is the headline
 /// control. Enforced locally on the user's own machine — not by any cloud
 /// admin.
@@ -108,30 +108,29 @@ pub const GOVERNANCE_SURFACE_FEATURE: crate::agents::self_knowledge::FeatureDesc
         display_name: "Sovereign controls (Settings)",
         category: crate::agents::self_knowledge::FeatureCategory::Surface,
         what_it_does:
-            "The controls the user governs about their own machine, all inside Settings: the \
-             Spend section (per-session and per-project token and dollar consumption drawn from \
+            "The controls the user governs about their own machine: the \
+             Spend segment of the History tab (per-session and per-project token and dollar consumption drawn from \
              the cost ledger, a running total, and the optional session and per-task budget \
-             ceilings that gate through the Decision Inbox), the Sovereignty section (the \
+             ceilings that gate through the Decision Inbox), Settings → Privacy & data (the \
              on/off data-boundary 'pull the cable' control plus the append-only egress audit \
-             log — every cloud INFERENCE call that was allowed or blocked, when, and of what \
-             kind; the Guard's code scanner and analytics egress are not in it, so a quiet log \
-             is not proof nothing left), the \
-             Models section (the active primary model, the worker roster each role can dispatch \
-             to, and the Guard's security-sweep toggle), and the Autonomy section (the \
+             log of cloud inference calls; a quiet log is not proof nothing left), Settings → \
+             Models (the active primary model and which model each role dispatches to), \
+             Settings → Agents (the worker roster and the Guard's security-sweep toggle), and \
+             Settings → Autonomy & guardrails (the \
              pending-approvals strip and the tool-approval trust level itself)",
         why_it_matters:
             "This is where the user answers 'what is this costing me, what has left my machine, \
              what am I running, and what needs my sign-off' — on their own terms. When they ask \
              about spend, want a budget cap, worry about what data left the machine, or ask \
-             which model a role uses, bring them to the matching Settings section (Spend, \
-             Sovereignty, Models, or Autonomy). These are controls the user owns and enforces \
+             which model a role uses, bring them to the matching place (History → Spend, \
+             Settings → Privacy & data, Models, Agents, or Autonomy & guardrails). These are controls the user owns and enforces \
              locally; they are not org administration and not a place other people manage",
         state_source: crate::agents::self_knowledge::StateSource::Static,
         teaching: &[crate::agents::self_knowledge::TeachingStep {
             title: "Open the sovereign controls",
-            body: "Show the user the sovereign controls in Settings — the Sovereignty section's \
-                   data boundary and egress audit log, with Spend and the worker roster on \
-                   their neighboring sections — and point out that everything here is enforced \
+            body: "Show the user the sovereign controls in Settings → Privacy & data — the \
+                   data boundary and egress audit log, with Spend under History and the worker roster \
+                   under Agents — and point out that everything here is enforced \
                    locally on their machine, not by any cloud admin.",
             open_surface: Some(crate::agents::self_knowledge::SurfaceRef {
                 tab: "Settings",
@@ -288,12 +287,33 @@ pub enum EgressKind {
     /// An embedding request.
     Embedding,
     /// A product-analytics telemetry POST (e.g. the session-started event).
+    /// Permagent's OWN usage beacon about the user — not the user's analytics.
     Telemetry,
+    /// Pulling the USER'S OWN site analytics into Permagent: a project's
+    /// first-party analytics drain, or a connected analytics provider's stats
+    /// API. Inbound data the user owns, so it must not be counted as
+    /// "telemetry" (~74k of 76k "telemetry" audit rows were these drains).
+    AnalyticsPull,
     /// An agentic code scanner driving its own cloud model over the user's source.
     CodeScan,
     /// A crash-report upload (no ambient path exists today; a future one must
     /// flow through the same boundary — see [`guard_outbound_egress`]).
     CrashReport,
+    /// Fetching the public model price list (models.dev) so cost accounting
+    /// does not go stale. Carries no user content — the request is a plain GET
+    /// of a public file — but it is still an outbound connection, so it is
+    /// audited and suppressed in sovereign mode like the rest.
+    PricingRefresh,
+    /// Listing a provider's available models (`GET /v1/models`, `api/tags`) so
+    /// new models appear without a manual refresh. Sends only the user's own
+    /// provider credential to that provider's own endpoint, no prompt content,
+    /// but it is still an outbound connection: audited and suppressed in
+    /// sovereign mode.
+    ModelDiscovery,
+    /// A cloud media-generation request (text-to-image today): the user's
+    /// prompt text goes to a third-party image model. Not inference through
+    /// the provider choke point, so it calls [`guard_session_egress`] itself.
+    MediaGeneration,
 }
 
 impl EgressKind {
@@ -302,8 +322,12 @@ impl EgressKind {
             EgressKind::Inference => "inference",
             EgressKind::Embedding => "embedding",
             EgressKind::Telemetry => "telemetry",
+            EgressKind::AnalyticsPull => "analytics_pull",
             EgressKind::CodeScan => "code_scan",
             EgressKind::CrashReport => "crash_report",
+            EgressKind::PricingRefresh => "pricing_refresh",
+            EgressKind::ModelDiscovery => "model_discovery",
+            EgressKind::MediaGeneration => "media_generation",
         }
     }
 }
@@ -532,6 +556,60 @@ pub async fn guard_outbound_egress(kind: EgressKind, destination: &str, label: &
     allowed && audited
 }
 
+/// Pure policy for an outbound request made ON BEHALF OF A SESSION that is not
+/// provider inference (cloud media generation). Unlike
+/// [`plan_outbound_egress`] it honours per-session sovereignty as well as the
+/// global mode (`sovereign` is [`is_context_sovereign`] for the session), and
+/// the record carries the session id and a hash of the user content sent —
+/// plus the content itself only when prompt capture is on, exactly like the
+/// inference guard.
+pub fn plan_session_egress(
+    kind: EgressKind,
+    session_id: &str,
+    destination: &str,
+    label: &str,
+    content: &str,
+    sovereign: bool,
+    capture_prompt: bool,
+) -> (bool, EgressRecord) {
+    let rec = EgressRecord {
+        provider: destination.to_string(),
+        model: label.to_string(),
+        session_id: session_id.to_string(),
+        project_id: None,
+        kind,
+        blocked: sovereign,
+        content_hash: hash_str(content),
+        prompt: capture_prompt.then(|| content.to_string()),
+    };
+    (!sovereign, rec)
+}
+
+/// Guard a session's non-inference cloud request (media generation) and record
+/// it to the append-only egress audit log, blocked or allowed. Returns `true`
+/// only when the session is not sovereign AND the audit row was written —
+/// fail-closed, like [`guard_outbound_egress`]. Call it as the LAST step before
+/// the request leaves, so an "allowed" row means the request was sent.
+pub async fn guard_session_egress(
+    kind: EgressKind,
+    session_id: &str,
+    destination: &str,
+    label: &str,
+    content: &str,
+) -> bool {
+    let (allowed, rec) = plan_session_egress(
+        kind,
+        session_id,
+        destination,
+        label,
+        content,
+        is_context_sovereign(session_id),
+        capture_prompts_enabled(),
+    );
+    let audited = record_egress(rec).await.is_ok();
+    allowed && audited
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -695,10 +773,84 @@ mod tests {
         assert!(del.is_err(), "egress_audit must reject DELETE");
     }
 
+    /// Media generation sends the user's prompt to a cloud image model. In a
+    /// sovereign context it must be refused AND recorded as blocked, with the
+    /// session id and only a hash of the prompt (no capture by default).
+    #[tokio::test]
+    async fn media_generation_is_refused_and_audited_in_a_sovereign_session() {
+        let pool = mem_pool().await;
+        assert_eq!(EgressKind::MediaGeneration.as_str(), "media_generation");
+
+        let prompt = "a lighthouse at dusk";
+        let (allowed, rec) = plan_session_egress(
+            EgressKind::MediaGeneration,
+            "sess-media",
+            "https://api.openai.com/v1/images/generations",
+            "openai/gpt-image-2.6-flare",
+            prompt,
+            /* sovereign */ true,
+            /* capture */ false,
+        );
+        assert!(
+            !allowed,
+            "a sovereign session must refuse cloud media generation"
+        );
+        assert!(rec.blocked);
+        assert_eq!(rec.session_id, "sess-media");
+        assert_eq!(rec.content_hash, hash_str(prompt));
+        assert!(
+            rec.prompt.is_none(),
+            "the prompt is hashed, not stored, by default"
+        );
+        record_egress_row(&pool, &rec).await.unwrap();
+
+        let (allowed, rec) = plan_session_egress(
+            EgressKind::MediaGeneration,
+            "sess-open",
+            "https://api.openai.com/v1/images/generations",
+            "openai/gpt-image-2.6-flare",
+            prompt,
+            /* sovereign */ false,
+            /* capture */ true,
+        );
+        assert!(allowed);
+        assert!(!rec.blocked);
+        assert_eq!(
+            rec.prompt.as_deref(),
+            Some(prompt),
+            "capture on stores the prompt"
+        );
+        record_egress_row(&pool, &rec).await.unwrap();
+
+        let rows = recent_egress_rows(&pool, 10).await.unwrap();
+        let blocked = rows
+            .iter()
+            .find(|r| r.session_id.as_deref() == Some("sess-media"))
+            .unwrap();
+        assert_eq!(blocked.kind, "media_generation");
+        assert!(blocked.blocked);
+    }
+
+    /// Per-session sovereignty reaches the session guard (the global-only
+    /// [`guard_outbound_egress`] cannot see it).
+    #[test]
+    fn a_session_marked_sovereign_is_sovereign_for_the_session_guard() {
+        let sid = "sess-media-registry-unit-test";
+        mark_session_sovereign(sid);
+        assert!(is_context_sovereign(sid));
+        unmark_session_sovereign(sid);
+    }
+
     #[test]
     fn telemetry_and_crash_egress_kinds_render_stable_strings() {
         assert_eq!(EgressKind::Telemetry.as_str(), "telemetry");
         assert_eq!(EgressKind::CrashReport.as_str(), "crash_report");
+        // The user's own analytics drains are a distinct kind, never "telemetry".
+        assert_eq!(EgressKind::AnalyticsPull.as_str(), "analytics_pull");
+        assert_ne!(
+            EgressKind::AnalyticsPull.as_str(),
+            EgressKind::Telemetry.as_str()
+        );
     }
 
     /// The load-bearing #327 guarantee at the policy layer: under sovereign mode

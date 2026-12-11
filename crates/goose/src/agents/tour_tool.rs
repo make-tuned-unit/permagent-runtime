@@ -17,36 +17,48 @@ use rmcp::model::Content;
 use super::Agent;
 use crate::agents::self_knowledge::teachable::{find_teachable, teachable_ids};
 use crate::agents::self_knowledge::usage::mark_taught;
-use crate::agents::self_knowledge::{find_descriptor, lesson_for, TOUR_COMPLETED_KEY};
+use crate::agents::self_knowledge::{
+    capability_names, describe_capability, find_descriptor, lesson_for, FeatureFlags,
+    TOUR_COMPLETED_KEY,
+};
 use crate::config::Config;
 use crate::mcp_utils::ToolResult;
 
 impl Agent {
+    /// Handle a `describe_capability` tool call: the full prose behind one line
+    /// of the compact capability inventory. Sync and read-only.
+    pub fn handle_describe_capability(&self, name: &str) -> ToolResult<Vec<Content>> {
+        let flags = FeatureFlags::from_live_config();
+        let text = describe_capability(name, flags).unwrap_or_else(|| {
+            format!(
+                "No capability named \"{name}\". Names: {}.",
+                capability_names(flags).join(", ")
+            )
+        });
+        Ok(vec![Content::text(text)])
+    }
+
     /// Handle a `load_feature_lesson` tool call. Sync — reads process-global
     /// descriptor data and the config flag; no async work.
     pub fn handle_load_feature_lesson(&self, feature_id: &str) -> ToolResult<Vec<Content>> {
-        // Engaging the tour — or explicitly declining it — stops the one-time
-        // first-run offer. Best-effort: a failed write only means the offer may
-        // reappear, never a hard error.
-        if let Err(e) = Config::global().set_param(TOUR_COMPLETED_KEY, true) {
-            tracing::warn!("tour: failed to set {TOUR_COMPLETED_KEY}: {e}");
-        }
-
-        if feature_id == "decline" {
-            return Ok(vec![Content::text(
-                "Tour offer dismissed — I won't bring it up again unless you ask.",
-            )]);
-        }
-
-        // Only teach real capabilities. An unknown id lists the teachable set
-        // rather than inventing a lesson.
-        let Some(descriptor) = find_descriptor(feature_id) else {
+        let descriptor = find_descriptor(feature_id);
+        if descriptor.is_none() && !feature_id.trim().eq_ignore_ascii_case("decline") {
             return Ok(vec![Content::text(format!(
                 "No lesson for \"{feature_id}\". Teachable capabilities: {}. \
                  Pass \"decline\" to stop tour offers.",
                 teachable_ids().join(", ")
             ))]);
+        }
+        // Only a real lesson or an explicit decline counts as engaging the tour.
+        if let Err(e) = Config::global().set_param(TOUR_COMPLETED_KEY, true) {
+            tracing::warn!("tour: failed to set {TOUR_COMPLETED_KEY}: {e}");
+        }
+        let Some(descriptor) = descriptor else {
+            return Ok(vec![Content::text(
+                "Tour offer dismissed — I won't bring it up again unless you ask.",
+            )]);
         };
+        let feature_id = descriptor.id;
 
         // Real lesson text from the descriptor (authored steps, or a "explain it
         // in your own words" note built from its description).

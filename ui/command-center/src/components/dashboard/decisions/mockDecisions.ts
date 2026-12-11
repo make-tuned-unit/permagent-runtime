@@ -19,6 +19,7 @@ import type {
   DispatchEvidenceData,
   EvidenceDigestData,
   HistoryItem,
+  OwnerReviewView,
 } from './types';
 import { DecisionConflictError } from './types';
 
@@ -55,14 +56,15 @@ const PENDING: Decision[] = [
   openDecision({
     id: 'dec-001',
     kind: 'approve_review',
+    approveStartsReview: true,
     goal_id: 'goal-queue-saving',
     project_id: 'proj-permagent',
     goal_title: 'Decision queue saving',
     rank: 0.95,
     headline: 'Ship the change: decision queue saving',
     detail:
-      'Worker for goal goal-queue-saving reported success; the goal moved to Review. ' +
-      'Inspect the work and answer approve (Review → Complete) or reject (Review → InProgress for rework).',
+      "This goal's work is finished and waiting for your review. Check the evidence, then approve to mark it " +
+      'done or reject to send it back for another attempt.',
     created_at: minutesAgo(192),
   }),
   openDecision({
@@ -113,6 +115,55 @@ const PENDING: Decision[] = [
     payload: { reason: 'stuck' },
     created_at: minutesAgo(48),
   }),
+  // The 2026-09-25 screenshot case: a goal parked by its wall-clock cap with
+  // nothing salvaged. The headline is the daemon's own (quoted, cut at 80);
+  // the body must show neither it nor this detail.
+  openDecision({
+    id: 'dec-004a-wallclock',
+    kind: 'unblock',
+    goal_id: 'goal-event-analytics',
+    project_id: 'proj-events',
+    goal_title:
+      'Instrument event detail pages with cta_visible, scroll_depth analytics and event_id on event_cta_click',
+    rank: 0.72,
+    headline: '"Instrument event detail pages with cta_visible, scroll_depth analytics…" is out of budget and needs your direction'
+      .slice(0, 79) + '…',
+    detail:
+      'Goal 01a0d5ea-8084-4c3e-9d0e-5b2f4c1f7a90 parked: wallclock cap exhausted (240s elapsed of 240s). ' +
+      'Last error: worker exceeded its time bound; salvage: no commits past the dispatch baseline — nothing to salvage',
+    payload: { reason: 'wallclock_cap', spent: 240, cap: 240 },
+    created_at: minutesAgo(13),
+  }),
+  openDecision({
+    id: 'dec-004c-tool',
+    kind: 'tool_approval',
+    rank: 0.66,
+    headline: 'Run a shell command in the permagent-runtime repo',
+    detail: 'developer__shell requested by chat session 20260925_14 (request req-8812)',
+    payload: {
+      session_id: '20260925_14',
+      request_id: 'req-8812',
+      tool_name: 'developer__shell',
+      arguments: { command: 'git log --oneline -5', cwd: './example-project' },
+    },
+    created_at: minutesAgo(9),
+  }),
+  openDecision({
+    id: 'dec-004d-delete',
+    kind: 'risk_gate',
+    goal_id: 'goal-old-spike',
+    project_id: 'proj-permagent',
+    goal_title: 'Spike: evaluate the old voice pipeline',
+    rank: 0.64,
+    headline: 'Delete the goal "Spike: evaluate the old voice pipeline"',
+    detail: 'user_data_deletion of goal goal-old-spike',
+    payload: {
+      action_class: 'user_data_deletion',
+      description: 'Delete the goal and its notes',
+      requested_by: 'your agent',
+    },
+    created_at: minutesAgo(6),
+  }),
   // Draft-carrying proposal — exercises "approve with edits" (payload.draft):
   // revise the text and accept (answer='edit'); the daemon learns the
   // draft→revision delta (edit-as-training). Fixture keeps `detail` == `draft`
@@ -144,6 +195,7 @@ const PENDING: Decision[] = [
     openDecision({
       id: id as string,
       kind: 'approve_review',
+      approveStartsReview: true,
       goal_id: `goal-${id}`,
       project_id: 'proj-permagent',
       headline: headline as string,
@@ -167,11 +219,27 @@ const PENDING: Decision[] = [
   ),
 ];
 
+// Read-only fixture surface for unit tests that need one example per shipped
+// mock kind without recreating payloads by hand.
+export const MOCK_PENDING_DECISIONS: readonly Decision[] = PENDING;
+
 // ── Evidence digests (served via the goal card in the real daemon) ─────────
 
 const DISPATCH_EVIDENCE: Record<string, DispatchEvidenceData> = {
+  'goal-event-analytics': {
+    worktree_path: './example-project/.worktrees/cli-01a0d5ea',
+    baseline_commit: '9c21e0b',
+    head_commit: null,
+    commits: [],
+    diffstat: '',
+    files_changed: 0,
+    insertions: 0,
+    deletions: 0,
+    push_target: null,
+    worker_summary: '',
+  },
   'goal-queue-saving': {
-    worktree_path: '/Users/jesse/dev/.permagent-goal-worktrees/cli-f69980d2',
+    worktree_path: './example-project/.worktrees/cli-f69980d2',
     baseline_commit: 'a1190cd',
     head_commit: '7d4f9ea',
     commits: ['7d4f9ea Create thread: Canada renewable energy and emissions targets'],
@@ -246,7 +314,7 @@ const DIGESTS: Record<string, EvidenceDigestData> = {
     verifier: {
       status: 'pass',
       rationale: 'Plan matches approved scope. No public API changes outside /api/decisions.',
-      model: 'qwen2.5:7b',
+      model: 'localmodel:7b',
       degraded_reason: null,
     },
     started_at: minutesAgo(200),
@@ -306,6 +374,28 @@ const resolved: HistoryItem[] = [...HISTORY];
 
 const LIST_CAP = 10;
 
+/** Approve-then-review in the mock: approving a goal starts a review that
+ *  runs for MOCK_REVIEW_MS and then approves (the goal lands on the next
+ *  approve). Latest job per decision. */
+const MOCK_REVIEW_MS = 20_000;
+const reviews = new Map<string, OwnerReviewView>();
+function mockReview(decisionId: string, goalId: string | null): OwnerReviewView {
+  const now = new Date().toISOString();
+  return {
+    jobId: `mock-review-${decisionId}-${Date.now()}`, decisionId, goalId, state: 'running', outcome: null,
+    reason: null, findings: [], candidateHead: 'a1b2c3d', trunkHead: '9f8e7d6', createdAt: now, startedAt: now,
+    finishedAt: null, elapsedSecs: 0, timeLimitSecs: 600, currentReviewer: 'Independent reviewer (mock)',
+    spentUsd: 0, heldUsd: 0.05, commitSpentUsd: 0, reviewsOfThisCommit: 1, maxReviewsPerCommit: 3,
+    canReviewAgain: false, reviewAgainBlocked: null, cancelNote: 'Sending back stops the review. Money already spent on it is not refunded.',
+  };
+}
+function advance(r: OwnerReviewView): OwnerReviewView {
+  if (r.state !== 'running' || !r.startedAt) return r;
+  const ms = Date.now() - Date.parse(r.startedAt);
+  if (ms < MOCK_REVIEW_MS) return { ...r, elapsedSecs: Math.floor(ms / 1000), spentUsd: Math.round((ms / MOCK_REVIEW_MS) * 3) / 100 };
+  return { ...r, state: 'approved', outcome: 'approved', elapsedSecs: Math.floor(MOCK_REVIEW_MS / 1000), finishedAt: new Date().toISOString(), spentUsd: 0.03 };
+}
+
 export const mockDecisionsClient: DecisionsClient = {
   async list(opts?: { all?: boolean }): Promise<DecisionsResponse> {
     await sleep(LATENCY_MS);
@@ -316,10 +406,20 @@ export const mockDecisionsClient: DecisionsClient = {
       decisions: (opts?.all ? pending : pending.slice(0, LIST_CAP)).map(d => ({ ...d })),
       total_pending: pending.length,
       handled_count: resolved.length,
+      // The redesign's windowed agent-only count (daemon lane D3): since the
+      // most recent 9 PM, agent-resolved rows only.
+      handled: (() => {
+        const since = new Date();
+        if (since.getHours() < 21) since.setDate(since.getDate() - 1);
+        since.setHours(21, 0, 0, 0);
+        const count = resolved.filter(r => r.acted_by === 'henry-policy' && (r.resolved_at ?? '') >= since.toISOString()).length;
+        return { count, since: since.toISOString() };
+      })(),
       goals_in_flight: 6,
       goals_needing_attention: 0,
       attention_goals: [],
       oldest_pending_at: oldest,
+      owner_reviews: [...reviews.values()].map(advance),
     };
   },
 
@@ -327,6 +427,22 @@ export const mockDecisionsClient: DecisionsClient = {
     await sleep(LATENCY_MS);
     const idx = pending.findIndex(d => d.id === id);
     if (idx === -1) throw new DecisionConflictError();
+    // Approve-then-review: approving a goal first starts (or finds running)
+    // an independent review — 202, the decision stays open. Once that review
+    // has approved, the next approve lands it (200, below).
+    if (pending[idx].kind === 'approve_review' && pending[idx].approveStartsReview === true && body.answer === 'approve') {
+      const existing = reviews.get(id);
+      const current = existing ? advance(existing) : null;
+      if (!current || (current.state !== 'approved')) {
+        const review = current && current.state === 'running' ? current : mockReview(id, pending[idx].goal_id);
+        reviews.set(id, review);
+        return { kind: 'review', decision: { ...pending[idx] }, effect: null, effect_error: null, review };
+      }
+    }
+    if (pending[idx].kind === 'approve_review' && body.answer === 'reject') {
+      const existing = reviews.get(id);
+      if (existing && existing.state === 'running') reviews.set(id, { ...advance(existing), state: 'cancelled', outcome: 'owner_rejected', finishedAt: new Date().toISOString() });
+    }
     // 409 path: this fixture was "answered in another window" — resolve it
     // out from under the caller and report the conflict.
     if (id === 'dec-002-conflict') {
@@ -335,11 +451,11 @@ export const mockDecisionsClient: DecisionsClient = {
         ...gone,
         status: 'answered',
         answer: 'approve',
-        acted_by: 'jesse',
+        acted_by: 'owner',
         resolved_at: new Date().toISOString(),
         seq: seq--,
         outcome: 'approve',
-        audit_acted_by: 'jesse',
+        audit_acted_by: 'owner',
         audit_created_at: new Date().toISOString(),
       });
       throw new DecisionConflictError();
@@ -352,11 +468,11 @@ export const mockDecisionsClient: DecisionsClient = {
       answer_note: body.note ?? null,
       answer_choice_id: body.choice_id ?? null,
       answer_input: body.input_text ?? null,
-      acted_by: 'jesse',
+      acted_by: 'owner',
       resolved_at: new Date().toISOString(),
       seq: seq--,
       outcome: body.answer,
-      audit_acted_by: 'jesse',
+      audit_acted_by: 'owner',
       audit_created_at: new Date().toISOString(),
     };
     resolved.unshift(done);
@@ -368,7 +484,13 @@ export const mockDecisionsClient: DecisionsClient = {
           : d.kind === 'automation_proposal' && body.answer === 'approve'
             ? 'automation proposal approved'
             : null;
-    return { decision: done, effect, effect_error: null };
+    return { kind: 'answered', decision: done, effect, effect_error: null };
+  },
+
+  async review(id: string): Promise<OwnerReviewView | null> {
+    await sleep(LATENCY_MS);
+    const r = reviews.get(id);
+    return r ? advance(r) : null;
   },
 
   async history(): Promise<DecisionHistoryResponse> {

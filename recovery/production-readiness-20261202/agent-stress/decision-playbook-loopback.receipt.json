@@ -1,0 +1,61 @@
+{
+  "captured_at_utc": "2026-12-02T23:15:52.314756+00:00",
+  "fixture": "two synthetic choice decisions in an isolated project and profile",
+  "candidate_daemon_sha256": "f90db5af061c6e6b16aff38e85489cb417d899f855daf6d9e1dbbc1e6de4221a",
+  "model_backend": "loopback Ollama-API-compatible HTTP stub called through the candidate Ollama provider adapter; no installed Ollama service or LLM; canned deterministic hint",
+  "network_boundary": "daemon sandbox allows only its HTTP port and the loopback mock port; all external destinations denied",
+  "playbook_settings": {
+    "enabled": true,
+    "tick_secs_configured": 60,
+    "minimum_enforced_by_candidate": 60
+  },
+  "decision_rows_seeded_by": "direct SQLite inserts into disposable spectral/permagent.db because no decision creation API exists",
+  "answer_path": "ordinary owner-token POST /api/decisions/{id}/answer",
+  "secrets_recorded": false,
+  "result": "passed",
+  "project": {
+    "id": "01a2390b-059a-7943-898c-140d186b90d8",
+    "slug": "decision-playbook-ssnevh50",
+    "title": "Synthetic Decision Playbook fixture"
+  },
+  "decision_ids": [
+    "4fb0b777-0f2b-4b6c-a171-6b5d500bbdb6",
+    "0502c799-28ad-4ef1-b9bd-10c1f22019bc"
+  ],
+  "decision_headlines": [
+    "Prefer reversible infrastructure changes",
+    "Keep project observability on-device"
+  ],
+  "direct_seed_open_count": 2,
+  "model_requests_before_restart": 1,
+  "model_request": {
+    "endpoint_path": "/v1/chat/completions",
+    "model": "synthetic-local-fixture",
+    "stream": true,
+    "includes_both_decision_headlines": true,
+    "prompt_excerpt": "You distill a user's past product and engineering decisions into a few short, reusable \"playbook\" hints about how they tend to decide, so an assistant can plan more like they would.\n\nYou are given numbered items \u2014 each a past decision they answered, or a draft of yours they revised before accepting. Output ONLY a JSON array of 0 to 4 objects, no prose and no markdown fences:\n[{\"hint\": \"<one sentence>\", \"from\": [<item numbers>]}]\n\nRules:\n- Each hint is ONE sentence describing a TENDENCY or PREFERENCE, phrased as a soft generalization (\"tends to\", \"prefers\", \"usually\"), referring to them as \"the user\".\n- \"from\" lists the item numbers the hint is grounded in; ground each hint in at least two items.\n- Only emit a hint that genuinely generalizes across the items. If nothing does, output [].\n- Never invent a preference the items do not support. These are HINTS, not rules.\nPast decisions and draft-revisions by the user for project \"decision-playbook-ssnevh50\", each numbered:\n[1] The user was asked: Keep project observability on-device. They answered: Keep diagnostics in the local project store.\n[2] The user was asked: Prefer reversible infrastructure changes. They answered: Use a reversible migration with an explicit rollback.\n\nDistill 0 to 4 short hints about how the user tends to decide or what they prefer on this project, each grounded in at least two of the numbered items. Respond with ONLY the JSON array described in your instructions.",
+    "response_hint": "The user tends to prefer reversible changes and local control for project infrastructure.",
+    "response_from_item_numbers": [
+      1,
+      2
+    ]
+  },
+  "memory_before_restart": {
+    "id": "3a09b1497efd5099",
+    "key": "playbook:decision-playbook-ssnevh50:d240663afec53430",
+    "source": "permagent.playbook",
+    "text": "The user tends to prefer reversible changes and local control for project infrastructure. (A playbook hint distilled from your past decision 0502c799-28ad-4ef1-b9bd-10c1f22019bc, decision 4fb0b777-0f2b-4b6c-a171-6b5d500bbdb6.)",
+    "project_slug_in_key": true,
+    "both_decision_ids_in_text": true,
+    "count": 1
+  },
+  "after_restart": {
+    "memory_count": 1,
+    "same_memory_id": true,
+    "same_text": true,
+    "model_request_count": 1,
+    "duplicate_created": false
+  },
+  "daemon_log_sha256": "395f0a47e0fe9af771b2c7e662a7b04852d34be5922734a556a401272023ff76",
+  "temporary_profile_removed": true
+}

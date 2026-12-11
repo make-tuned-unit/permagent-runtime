@@ -1,0 +1,105 @@
+{
+  "model": "gemma4:e4b-it-qat",
+  "source": "synthetic local coding turn",
+  "requests": [
+    {
+      "route": "/api/generate",
+      "model": "gemma4:e4b-it-qat",
+      "schema": false,
+      "has_fixture_text": false,
+      "http": 200,
+      "returned_model": "gemma4:e4b-it-qat",
+      "done": true
+    },
+    {
+      "route": "/api/generate",
+      "model": "gemma4:e4b-it-qat",
+      "schema": true,
+      "has_fixture_text": false,
+      "http": 200,
+      "returned_model": "gemma4:e4b-it-qat",
+      "done": true
+    },
+    {
+      "route": "/api/generate",
+      "model": "gemma4:e4b-it-qat",
+      "schema": true,
+      "has_fixture_text": false,
+      "http": 200,
+      "returned_model": "gemma4:e4b-it-qat",
+      "done": true
+    },
+    {
+      "route": "/api/generate",
+      "model": "gemma4:e4b-it-qat",
+      "schema": true,
+      "has_fixture_text": true,
+      "http": 200,
+      "returned_model": "gemma4:e4b-it-qat",
+      "done": true
+    }
+  ],
+  "path": "loopback observer on explicit trusted batch route",
+  "accepted_turn": {
+    "accepted": true
+  },
+  "seeded": true,
+  "scheduled_batch": {
+    "start_time": "15:36",
+    "launched_in_window": true,
+    "manual_request_sent": false,
+    "descriptions": [
+      "Mira reviewed ticket QA-417 on April 24 and kept it open for a second review. Related terms: ticket, tickets, review, reviewed, reviews, QA-417. Categories: support, issue tracking, customer service.",
+      "Inez received an estimate of $480 for the pump, and the pump has not been ordered. Related terms: estimate, estimates, pump, pumps, received, receive. Categories: sales, purchasing, inquiry.",
+      "Nia measured a ferry crossing time of 18 minutes without recording a departure time. Related terms: Nia, measure, measurement, measurements, time, timed, timing, ferry, crossing, crossing time. Categories: measurement, time, transport, data."
+    ],
+    "factual_checks": {
+      "ticket_identity_and_date": true,
+      "ticket_remains_open": true,
+      "estimate_without_order": true,
+      "duration_and_missing_departure": true
+    },
+    "all_three_survived_restart": true
+  },
+  "description": "Mira reviewed ticket QA-417 on April 24 and kept it open for a second review. Related terms: ticket, tickets, review, reviewed, reviews, QA-417. Categories: support, issue tracking, customer service.",
+  "persisted_after_restart": true,
+  "search_after_restart": {
+    "query": "Mira QA-417",
+    "rank_in_first_five": 1
+  },
+  "description_vocabulary_search": [
+    {
+      "query": "tickets",
+      "rank_in_first_five": 1
+    },
+    {
+      "query": "reviews",
+      "rank_in_first_five": 1
+    },
+    {
+      "query": "support",
+      "rank_in_first_five": 1
+    },
+    {
+      "query": "issue",
+      "rank_in_first_five": 1
+    },
+    {
+      "query": "tracking",
+      "rank_in_first_five": 1
+    },
+    {
+      "query": "customer",
+      "rank_in_first_five": 1
+    },
+    {
+      "query": "service",
+      "rank_in_first_five": 1
+    }
+  ],
+  "backend_log_markers": {
+    "description generated on explicitly selected Ollama backend": 3
+  },
+  "binary_sha256": "06dde186964ed6562c5fbb312778f5ad3c7390fad3042e5c6109f86392eff076",
+  "source_revision_for_routing": "b99abc3fc"
+}

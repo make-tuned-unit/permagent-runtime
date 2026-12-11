@@ -43,23 +43,30 @@ const DRAWINGS: Record<string, { count: number; why: string }> = {
     count: 1,
     why: 'the cumulative helped/hindered polyline — a data graphic',
   },
+  'components/grow/DailyPageviewsChart.tsx': {
+    count: 1,
+    why: 'the daily pageviews bars and fitted trendline — a data graphic',
+  },
   'components/projects/MarketPanel.tsx': {
     count: 1,
     why: 'the per-row market history series — a data graphic',
   },
-  'components/finance/FinanceView.tsx': {
+  'components/finance/FinanceHero.tsx': {
     count: 1,
-    why: 'the holdings P&L sparkline and its fitted trend line',
+    why: 'hero sparkline, data graphic',
+  },
+  'components/grow/GrowHero.tsx': {
+    count: 1,
+    why: 'hero sparkline, data graphic',
+  },
+  'components/dashboard/cards/ProjectHealthGridCard.tsx': {
+    count: 1,
+    why: 'the per-project 14-day activity sparkline — a data graphic',
   },
   'components/dashboard/Echo.tsx': {
     count: 1,
     why: 'the 132x46 red string of memory — an animated signature mark with a '
       + 'gradient and a self-drawing dash offset, not a glyph',
-  },
-  'components/settings/agents/AgentPortrait.tsx': {
-    count: 1,
-    why: 'generated identity art: a 64x64 per-agent silhouette built from a '
-      + 'variant spec, different for every agent',
   },
   'components/settings/SettingsView.tsx': {
     count: 1,
@@ -78,6 +85,10 @@ const DRAWINGS: Record<string, { count: number; why: string }> = {
       + 'and leave a rump set of orphans with no stated reason. It is already '
       + 'shaped the way a local set should be: one named module, keyed by the '
       + "daemon's own names, with its rationale at the top",
+  },
+  'components/settings/EgressAuditSection.tsx': {
+    count: 1,
+    why: 'the 24h hourly traffic timeline (allowed/blocked stacked bars) — a data graphic',
   },
 };
 

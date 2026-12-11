@@ -23,7 +23,7 @@
  * render the app.
  */
 
-import { setNativeReduceTransparency } from './tokens';
+import { setNativeIncreaseContrast, setNativeReduceTransparency } from './tokens';
 
 let _started = false;
 
@@ -53,6 +53,19 @@ export function initReduceTransparencyBridge(): void {
       }),
     )
     .catch(() => { /* no event bus — the startup read above still applies */ });
+
+  import('@tauri-apps/api/core')
+    .then(({ invoke }) => invoke<boolean>('increase_contrast'))
+    .then(v => setNativeIncreaseContrast(Boolean(v)))
+    .catch(() => { /* browser media query remains available */ });
+
+  import('@tauri-apps/api/event')
+    .then(({ listen }) =>
+      listen<boolean>('accessibility-increase-contrast', e => {
+        setNativeIncreaseContrast(Boolean(e.payload));
+      }),
+    )
+    .catch(() => { /* no event bus */ });
 }
 
 /** Test seam: forget that the bridge was started. */

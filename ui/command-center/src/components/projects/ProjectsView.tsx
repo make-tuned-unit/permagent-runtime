@@ -1,21 +1,35 @@
-import { useState, useEffect, useCallback, useRef, type CSSProperties } from 'react';
-import { concentric, duration, ease, font, radius, space, textSize } from '../../styles/tokens';
-import { Button } from '../common/Button';
+import { useState, useEffect, useLayoutEffect, useCallback, useRef, type CSSProperties } from 'react';
+import { concentric, duration, ease, font, radius, space, textSize, z, transition, pressScale, pageInset } from '../../styles/tokens';
+import { Button, sizeVars } from '../common/Button';
 import { useGlass } from '../common/Glass';
+import { Menu, MenuItem } from '../common/Popover';
+import { SearchField, Select, TextField } from '../common/Field';
 import { useTheme } from '../../styles/useTheme';
 import { apiFetch } from '../../lib/api';
 import { insertRoadmapGoal } from '../../lib/roadmapClient';
 import { toast } from '../../lib/notifications';
 import { useGoalEvents } from '../../lib/useGoalEvents';
+import { createVelocityTracker, ghostPosition, useGhostSettle } from '../../lib/dragGhost';
 import { useCommandCenter } from '../../lib/store';
 import { ProjectWorkspace } from './ProjectWorkspace';
 import { CardDetailModal } from './CardDetailModal';
 import { PERSONAL_ID, CANCELLABLE_STATES, type Project, type BoardColumn, type Card } from './types';
 import { ViewHeader } from '../common/ViewHeader';
 import { StateBlock } from '../common/StateBlock';
+import { Chip } from '../common/Chip';
+import { relativeTimeAgo } from '../../lib/time-decay';
+import { useProjectSignals, type ProjectSignal } from './useProjectSignals';
+import './projectsCollection.css';
 
 
 import { Tooltip } from '../common/Tooltip';
+import { Expand } from '../common/Expand';
+import { GlassView } from '../common/GlassView';
+import { cardAttrs } from '../common/Card';
+import { Segmented } from '../common/SegmentedControl';
+import { ProjectTable } from './ProjectTable';
+import { statusTone } from './projectStatus';
+import { useWorkspaceVisible } from '../../lib/workspaceVisibility';
 function isProject(value: unknown): value is Project {
   if (!value || typeof value !== 'object') return false;
   const project = value as Record<string, unknown>;
@@ -38,9 +52,12 @@ function isProject(value: unknown): value is Project {
  * ActivityEvent shape — never fabricate an id.
  */
 function emitProjectSelected(project: Project, sessionId: string | null = null) {
+  // Project navigation also works in the browser; this optional native
+  // activity signal does not. Importing the JS package alone is not a bridge.
+  if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return;
   import('@tauri-apps/api/core')
     .then(({ invoke }) => {
-      invoke('emit_activity', {
+      return invoke('emit_activity', {
         event_type: 'project_selected',
         source_surface: 'project_picker',
         payload: { project_id: project.id, project_name: project.name },
@@ -48,11 +65,12 @@ function emitProjectSelected(project: Project, sessionId: string | null = null) 
         project_id: `project:${project.slug}`,
       });
     })
-    .catch(() => { /* not in Tauri context */ });
+    .catch(() => { /* best-effort activity must not break project navigation */ });
 }
 
 export function ProjectsView() {
-  const { gradient, colors } = useTheme();
+  const { colors } = useTheme();
+  const workspaceVisible = useWorkspaceVisible();
   const [projects, setProjects] = useState<Project[]>([]);
   // The selection is shared with Grow and Build now (J7), and remembered
   // across launches by the store rather than by this view.
@@ -68,7 +86,18 @@ export function ProjectsView() {
   const projectsRev = useCommandCenter(s => s.projectsRev);
   const requestGeneration = useRef(0);
 
+  const foreground = useRef(workspaceVisible);
+  const navigationRevision = useRef(0);
+  useLayoutEffect(() => {
+    foreground.current = workspaceVisible;
+    navigationRevision.current++;
+    return () => { foreground.current = false; };
+  }, [workspaceVisible, activeProjectId, pendingProjectNavigation]);
+
   const loadProjects = useCallback(async () => {
+    if (!foreground.current) return;
+    const selectedAtStart = useCommandCenter.getState().currentProjectId;
+    const navigationAtStart = navigationRevision.current;
     const generation = ++requestGeneration.current;
     try {
       const data = await apiFetch<unknown>('/api/projects');
@@ -78,6 +107,13 @@ export function ProjectsView() {
       }
       setProjects(data);
       setError(false);
+      // A cached list can predate a project selected in another workspace.
+      // Validate the selection only against a fresh, foreground response.
+      if (foreground.current && data.length > 0 && selectedAtStart && navigationRevision.current === navigationAtStart
+        && useCommandCenter.getState().currentProjectId === selectedAtStart
+        && !data.some(project => project.id === selectedAtStart)) {
+        setActiveProjectId(null);
+      }
     } catch {
       if (generation !== requestGeneration.current) return;
       // Surface the failure instead of leaving a blank surface. Transient poll
@@ -88,11 +124,15 @@ export function ProjectsView() {
       if (generation !== requestGeneration.current) return;
       setLoading(false);
     }
-  }, []);
+  }, [setActiveProjectId]);
 
   const retry = useCallback(() => { setLoading(true); loadProjects(); }, [loadProjects]);
 
   useEffect(() => {
+    if (!workspaceVisible) {
+      ++requestGeneration.current;
+      return;
+    }
     loadProjects();
     // Poll for new projects every 5s + refetch on window focus
     const interval = setInterval(loadProjects, 5000);
@@ -103,20 +143,12 @@ export function ProjectsView() {
       window.removeEventListener('focus', onFocus);
       ++requestGeneration.current;
     };
-  }, [loadProjects]);
+  }, [loadProjects, workspaceVisible]);
 
   // Event-driven refetch (#629): fires only on a real remote mutation.
   useEffect(() => {
-    if (projectsRev > 0) loadProjects();
-  }, [projectsRev, loadProjects]);
-
-  // The restore is the store's (it reads the remembered id at creation); this
-  // only drops a remembered id the list no longer contains, so a deleted
-  // project cannot leave every surface pointed at nothing.
-  useEffect(() => {
-    if (loading || projects.length === 0 || !activeProjectId) return;
-    if (!projects.some(p => p.id === activeProjectId)) setActiveProjectId(null);
-  }, [loading, projects, activeProjectId, setActiveProjectId]);
+    if (workspaceVisible && projectsRev > 0) loadProjects();
+  }, [projectsRev, loadProjects, workspaceVisible]);
 
   // Agent/voice navigation: open a specific project when pendingProjectNavigation
   // is set. The id is resolved daemon-side against the LIVE project list
@@ -131,7 +163,7 @@ export function ProjectsView() {
   // navigation self-heals against a lagging cache without ever looping forever.
   const refreshedForPendingRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!pendingProjectNavigation || loading || projects.length === 0) return;
+    if (!workspaceVisible || !pendingProjectNavigation || loading || projects.length === 0) return;
     const target = projects.find(p => p.id === pendingProjectNavigation);
     if (target) {
       setActiveProjectId(target.id);
@@ -153,7 +185,7 @@ export function ProjectsView() {
     // can never resolve (and rather than re-loading on every future poll).
     refreshedForPendingRef.current = null;
     setPendingProjectNavigation(null);
-  }, [pendingProjectNavigation, loading, projects, setPendingProjectNavigation, loadProjects]);
+  }, [workspaceVisible, pendingProjectNavigation, loading, projects, setPendingProjectNavigation, loadProjects]);
 
   const openProject = useCallback((id: string) => {
     setActiveProjectId(id);
@@ -161,6 +193,23 @@ export function ProjectsView() {
     const project = projects.find(p => p.id === id);
     if (project) emitProjectSelected(project);
   }, [projects, setActiveProjectId]);
+
+  const createProject = useCallback(async (name: string) => {
+    const navigationAtStart = navigationRevision.current;
+    const selectionAtStart = useCommandCenter.getState().currentProjectId;
+    const created = await apiFetch<unknown>('/api/projects', {
+      method: 'POST',
+      body: JSON.stringify({ name: name.trim() }),
+    });
+    if (!isProject(created)) throw new Error('The project was created, but the response was incomplete. Retry to refresh the project list.');
+    setProjects(current => [created, ...current.filter(project => project.id !== created.id)]);
+    setError(false);
+    if (foreground.current && navigationAtStart === navigationRevision.current
+      && useCommandCenter.getState().currentProjectId === selectionAtStart) {
+      setActiveProjectId(created.id);
+      void loadProjects();
+    }
+  }, [loadProjects, setActiveProjectId]);
 
   const backToAll = useCallback(() => {
     setActiveProjectId(null);
@@ -182,9 +231,9 @@ export function ProjectsView() {
 
   if (loading) {
     return (
-      <div style={{ width: '100%', height: '100%', display: 'grid', placeItems: 'center', background: gradient.workspace, color: colors.textMuted, fontFamily: font.body, fontSize: textSize.small }}>
+      <GlassView style={{ width: '100%', height: '100%', display: 'grid', placeItems: 'center', color: colors.textMuted, fontFamily: font.body, fontSize: textSize.small }}>
         Loading projects...
-      </div>
+      </GlassView>
     );
   }
 
@@ -192,14 +241,14 @@ export function ProjectsView() {
   // instead of a blank canvas.
   if (error && projects.length === 0) {
     return (
-      <div style={{ width: '100%', height: '100%', display: 'grid', placeItems: 'center', background: gradient.workspace, fontFamily: font.body }}>
+      <GlassView style={{ width: '100%', height: '100%', display: 'grid', placeItems: 'center', fontFamily: font.body }}>
         <StateBlock
           tone="error"
           title="Couldn't load projects"
           detail="The projects service didn't respond. Check that the daemon is running, then try again."
           onRetry={retry}
         />
-      </div>
+      </GlassView>
     );
   }
 
@@ -220,7 +269,7 @@ export function ProjectsView() {
   }
 
   return (
-    <AllProjectsView projects={projects} onOpenProject={openProject} onStatusChange={handleStatusChange} />
+    <AllProjectsView projects={projects} onOpenProject={openProject} onStatusChange={handleStatusChange} onCreateProject={createProject} />
   );
 }
 
@@ -243,13 +292,14 @@ const SECONDARY_STATUSES = [
 ];
 
 function AllProjectsView({
-projects, onOpenProject, onStatusChange }: {
+projects, onOpenProject, onStatusChange, onCreateProject }: {
   projects: Project[];
   onOpenProject: (id: string) => void;
-  onStatusChange: (id: string, status: string) => void;
+  onStatusChange: (id: string, status: string) => Promise<void>;
+  onCreateProject: (name: string) => Promise<void>;
 }) {
   const { colors } = useTheme();
-  const { gradient } = useTheme();
+  useTheme();
   // White veils vanish on silver's white surfaces — flip to a faint graphite
   // tint there — which is exactly what `fillSubtle`/`fillHover` now are.
   const stripVeil = colors.fillSubtle;
@@ -261,6 +311,14 @@ projects, onOpenProject, onStatusChange }: {
   // The chip tint, one rung up the same neutral ladder (4/7/11).
   const [dragOverCol, setDragOverCol] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [query, setQuery] = useState('');
+  const [createOpen, setCreateOpen] = useState(false);
+  const [newProjectName, setNewProjectName] = useState('');
+  const [createError, setCreateError] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
+  const creatingRef = useRef(false);
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'paused' | 'archived'>('all');
+  const matches = (p: Project) => `${p.name} ${p.description} ${(p.tags ?? []).join(' ')}`.toLowerCase().includes(query.trim().toLowerCase());
 
   const handleDragStart = (e: React.DragEvent, projectId: string) => {
     e.dataTransfer.setData('text/plain', projectId);
@@ -291,63 +349,156 @@ projects, onOpenProject, onStatusChange }: {
     if (b.id === PERSONAL_ID) return 1;
     return new Date(b.lastOpenedAt).getTime() - new Date(a.lastOpenedAt).getTime();
   };
-  const active = projects.filter(p => p.status === 'active').sort(byRecency);
+  const active = projects.filter(p => p.status === 'active' && matches(p)).sort(byRecency);
+  const shownActive = statusFilter === 'all' || statusFilter === 'active' ? active : [];
+  const filteredCount = projects.filter(p => (statusFilter === 'all' || p.status === statusFilter) && matches(p)).length;
   const hasShelved = projects.some(p => p.status === 'paused' || p.status === 'archived');
+  // P3 (QA 2026-09-24): the grid showed name/description/tags only, with no
+  // way to tell which project needed attention without opening it. Fetched
+  // for the active grid only — the shelved sections are collapsed by default
+  // and load their signal once expanded, below.
+  const [layout, setLayout] = useState<'cards' | 'table'>(() => {
+    try { return localStorage.getItem('pa.projects.layout') === 'table' ? 'table' : 'cards'; } catch { return 'cards'; }
+  });
+  const pickLayout = (next: 'cards' | 'table') => {
+    setLayout(next);
+    try { localStorage.setItem('pa.projects.layout', next); } catch { /* per-viewer convenience only */ }
+  };
+  const submitProject = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const name = newProjectName.trim();
+    if (!name || creatingRef.current) return;
+    creatingRef.current = true;
+    setCreating(true);
+    setCreateError(null);
+    try {
+      await onCreateProject(name);
+      setNewProjectName('');
+      setCreateOpen(false);
+    } catch (error) {
+      setCreateError(error instanceof Error ? error.message : String(error));
+    } finally {
+      creatingRef.current = false;
+      setCreating(false);
+    }
+  };
+  const tableRows = projects.filter(p => (statusFilter === 'all' || p.status === statusFilter) && matches(p)).sort(byRecency);
+  const signals = useProjectSignals((layout === 'table' ? tableRows : active).map(p => p.id));
 
   return (
-    <div style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', background: gradient.workspace, color: colors.text, fontFamily: font.body }}>
+    <GlassView className="project-collection-page" style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', color: colors.text, fontFamily: font.body,
+      '--project-collection-border': colors.border, '--project-collection-surface': colors.surface,
+      '--project-collection-text': colors.text, '--project-collection-muted': colors.textMuted,
+      '--project-collection-drop-border': colors.borderHi, '--project-collection-drop-fill': colors.cyanSoft,
+    } as CSSProperties}>
       <ViewHeader
         title="Projects"
-        subtitle={`${active.length} active — drag a card onto Paused or Archived below to shelve it`}
+        subtitle={`${filteredCount} of ${projects.length} projects`}
+        actions={<div className="project-collection-controls">
+          <Button colors={colors} size="regular" type="button" onClick={() => { setCreateOpen(value => !value); setCreateError(null); }}>
+            New project
+          </Button>
+          <Segmented kind="value" size="small" label="Projects layout" value={layout} onChange={pickLayout}
+            items={[{ key: 'cards', label: 'Cards' }, { key: 'table', label: 'Table' }]} />
+          <SearchField aria-label="Search projects" placeholder="Search projects" value={query}
+            onChange={e => setQuery(e.target.value)} />
+          <label className="project-collection-filter">
+            <span>Status</span>
+            <Select aria-label="Filter projects by status" value={statusFilter}
+              onChange={e => setStatusFilter(e.target.value as typeof statusFilter)}>
+              <option value="all">All</option><option value="active">Active</option>
+              <option value="paused">Paused</option><option value="archived">Archived</option>
+            </Select>
+          </label>
+        </div>}
       />
 
-      <div style={{ flex: 1, overflowY: 'auto', padding: `18px ${space.huge}px` }}>
+      {createOpen && (
+        <form onSubmit={submitProject} aria-label="Create project" style={{
+          display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: space.md,
+          margin: `${space.md}px ${pageInset.x}px 0`, padding: space.lg,
+          border: `1px solid ${colors.border}`, borderRadius: radius.md, background: colors.surface,
+        }}>
+          <TextField
+            aria-label="Project name"
+            autoFocus
+            value={newProjectName}
+            onChange={event => { setNewProjectName(event.target.value); setCreateError(null); }}
+            placeholder="Project name"
+            disabled={creating}
+            style={{ flex: '1 1 240px' }}
+          />
+          <Button colors={colors} size="regular" type="submit" disabled={creating || !newProjectName.trim()} pending={creating}>
+            Create project
+          </Button>
+          <Button colors={colors} size="regular" type="button" variant="bare" disabled={creating} onClick={() => { setCreateOpen(false); setCreateError(null); }}>
+            Cancel
+          </Button>
+          {createError && <div role="alert" style={{ flexBasis: '100%', color: colors.danger, fontSize: textSize.micro }}>{createError}</div>}
+        </form>
+      )}
+
+      <div className="project-collection-scroll" style={{ flex: 1, overflowY: 'auto', padding: `${space.lg}px ${pageInset.x}px` }}>
+        {layout === 'table' && (
+          <ProjectTable projects={tableRows} signals={signals} onOpen={onOpenProject} />
+        )}
         {/* ACTIVE — the page. Responsive grid, drop target for reactivation. */}
+        {layout === 'cards' && (statusFilter === 'all' || statusFilter === 'active') && <section aria-labelledby="projects-active-heading" className="project-collection-group">
+        <div className="project-collection-group-heading">
+          <div>
+            <h2 id="projects-active-heading">Active</h2>
+            <p>Projects currently in progress</p>
+          </div>
+          <span className="project-collection-count">{active.length}</span>
+        </div>
         <div
+          className={`project-card-grid${dragOverCol === 'active' ? ' is-drop-target' : ''}`}
+          style={{ '--project-collection-drop-border': colors.borderHi, '--project-collection-drop-fill': colors.cyanSoft } as CSSProperties}
           onDragOver={(e) => handleDragOver(e, 'active')}
           onDragLeave={handleDragLeave}
           onDrop={(e) => handleDrop(e, 'active')}
-          style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))',
-            gap: space.xl,
-            borderRadius: radius.lg,
-            padding: space.xs,
-            border: dragOverCol === 'active' ? `1px solid ${colors.borderHi}` : '1px solid transparent',
-            background: dragOverCol === 'active' ? colors.cyanSoft : 'transparent',
-            transition: 'all 150ms',
-          }}
         >
-          {active.map(project => (
+          {shownActive.map(project => (
             <ProjectCard
               key={project.id}
+              onStatusChange={status => onStatusChange(project.id, status)}
               project={project}
+              signal={signals[project.id]}
               onOpen={() => onOpenProject(project.id)}
               onDragStart={(e) => handleDragStart(e, project.id)}
             />
           ))}
-          {active.length === 0 && (
+          {shownActive.length === 0 && (
             <div style={{ gridColumn: '1 / -1' }}>
               <StateBlock
                 tone="empty"
-                title="No active projects yet"
-                detail={hasShelved
+                title={query.trim() ? "No active projects match" : "No active projects yet"}
+                detail={query.trim() ? 'Try another search, or check the other status groups.' : hasShelved
                   ? 'Create one, or drag a project out of the Paused or Archived shelves below to reactivate it.'
                   : 'Create your first project to start organizing goals, people, and documents.'}
               />
+              {!query.trim() && !hasShelved && (
+                <div style={{ display: 'flex', justifyContent: 'center', marginTop: -space.md }}>
+                  <Button colors={colors} size="regular" type="button" onClick={() => { setCreateOpen(true); setCreateError(null); }}>
+                    Create project
+                  </Button>
+                </div>
+              )}
             </div>
           )}
         </div>
+        </section>}
 
         {/* PAUSED / ARCHIVED — slim disclosure shelves, also drop targets. */}
-        {SECONDARY_STATUSES.map(col => {
-          const colProjects = projects.filter(p => p.status === col.key).sort(byRecency);
+        {layout === 'cards' && SECONDARY_STATUSES.filter(col => statusFilter === 'all' || statusFilter === col.key).map(col => {
+          const colProjects = projects.filter(p => p.status === col.key && matches(p)).sort(byRecency);
           const isOver = dragOverCol === col.key;
-          const isOpen = expanded[col.key] ?? false;
+          const isOpen = statusFilter === col.key || !!query.trim() || (expanded[col.key] ?? false);
           const shelfId = `projects-shelf-${col.key}`;
           return (
             <div
               key={col.key}
+              className="project-collection-group project-shelf"
               onDragOver={(e) => handleDragOver(e, col.key)}
               onDragLeave={handleDragLeave}
               onDrop={(e) => handleDrop(e, col.key)}
@@ -355,7 +506,7 @@ projects, onOpenProject, onStatusChange }: {
                 marginTop: 14, borderRadius: radius.lg,
                 border: isOver ? `1px solid ${colors.borderHi}` : `1px solid ${colors.border}`,
                 background: isOver ? colors.cyanSoft : stripVeil,
-                transition: 'all 150ms',
+                transition: transition('hover', 'border-color', 'background-color'),
               }}
             >
               {/* Disclosure toggle for the shelf below it, so it keeps its own
@@ -371,68 +522,91 @@ projects, onOpenProject, onStatusChange }: {
                   '--pa-btn-fg': colors.textMuted,
                   '--pa-btn-fg-hover': colors.text,
                   '--pa-btn-bg-hover': 'transparent',
-                  '--pa-btn-pad': '9px 14px',
+                  // The large control box (C4: was a '9px 14px' pad).
+                  ...sizeVars('large'),
                   width: '100%', gap: space.md, justifyContent: 'flex-start',
                   fontFamily: font.body,
                 } as CSSProperties}
               >
                 <span style={{
-                  fontSize: 10, transform: isOpen ? 'rotate(90deg)' : 'none',
-                  transition: 'transform 150ms', display: 'inline-block',
+                  fontSize: textSize.micro, transform: isOpen ? 'rotate(90deg)' : 'none',
+                  transition: transition('hover', 'transform'), display: 'inline-block',
                 }}>▶</span>
-                <span style={{ fontSize: textSize.micro, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.06em' }}>
+                <span style={{ fontSize: textSize.micro, fontWeight: 600 }}>
                   {col.label}
                 </span>
-                <span style={{ fontSize: 10, color: colors.textDim, background: chipVeil, padding: `${space.xxs}px ${space.sm}px`, borderRadius: radius.md }}>
+                <span style={{ fontSize: textSize.micro, color: colors.textDim, background: chipVeil, padding: `${space.xxs}px ${space.sm}px`, borderRadius: radius.md }}>
                   {colProjects.length}
                 </span>
                 {!isOpen && colProjects.length > 0 && (
-                  <span style={{ fontSize: 10, color: colors.textDim, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  <span style={{ fontSize: textSize.micro, color: colors.textDim, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     {colProjects.slice(0, 4).map(p => p.name).join(' · ')}{colProjects.length > 4 ? ' · …' : ''}
                   </span>
                 )}
-                {isOver && <span style={{ fontSize: 10, color: colors.cyan, marginLeft: 'auto' }}>drop to {col.label.toLowerCase()}</span>}
+                {isOver && <span style={{ fontSize: textSize.micro, color: colors.accentText, marginLeft: 'auto' }}>drop to {col.label.toLowerCase()}</span>}
               </button>
-              {isOpen && colProjects.length > 0 && (
-                <div id={shelfId} style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))',
-                  gap: space.lg, padding: `${space.xs}px ${space.xl}px ${space.xl}px`,
-                }}>
+              <Expand open={isOpen}>
+                {colProjects.length > 0 ? (
+<div id={shelfId} className="project-card-grid project-shelf-grid">
                   {colProjects.map(project => (
                     <ProjectCard
                       key={project.id}
+                      onStatusChange={status => onStatusChange(project.id, status)}
                       project={project}
                       onOpen={() => onOpenProject(project.id)}
                       onDragStart={(e) => handleDragStart(e, project.id)}
                     />
                   ))}
                 </div>
-              )}
-              {isOpen && colProjects.length === 0 && (
-                <div id={shelfId} style={{ padding: `${space.xs}px 14px ${space.xl}px`, fontSize: textSize.micro, color: colors.textDim }}>Empty.</div>
-              )}
+                ) : (
+<div id={shelfId} style={{ padding: `${space.xs}px 14px ${space.xl}px`, fontSize: textSize.micro, color: colors.textDim }}>Empty.</div>
+                )}
+              </Expand>
             </div>
           );
         })}
       </div>
-    </div>
+    </GlassView>
   );
 }
 
 function ProjectCard({
-project, onOpen, onDragStart }: {
+  project, signal, onOpen, onDragStart, onStatusChange,
+}: {
+  onStatusChange?: (status: string) => Promise<void>;
   project: Project;
+  /** Open tasks / goals in flight / last activity (P3). Absent while the
+   *  fetch is in flight or for a shelved project the grid never fetched — the
+   *  signal row is simply left off rather than shown as zeros, so "no signal
+   *  yet" is never confused with "genuinely quiet". */
+  signal?: ProjectSignal;
   onOpen: () => void;
   onDragStart: (e: React.DragEvent) => void;
 }) {
   const { colors, reduceMotion } = useTheme();
-  const tagVeil = colors.fillHover;
-  // The chip tint, one rung up the same neutral ladder (4/7/11).
+  const [statusPending, setStatusPending] = useState(false);
   const isPersonal = project.id === PERSONAL_ID;
+  const hasSignal = !!signal && (signal.openTasks > 0 || signal.goalsInFlight > 0 || !!signal.lastActivityAt);
+  const visibleTags = project.tags.slice(0, 3);
+  const remainingTags = project.tags.length - visibleTags.length;
 
   return (
+    <article
+      className="project-collection-card"
+      {...cardAttrs}
+      data-reduce-motion={reduceMotion ? 'true' : undefined}
+      style={{
+        '--project-card-surface': colors.surface,
+        '--project-card-border': colors.border,
+        '--project-card-border-hover': colors.borderHi,
+        '--project-card-text': colors.text,
+        '--project-card-muted': colors.textMuted,
+        '--project-card-dim': colors.textDim,
+        '--project-card-inset': colors.fillSubtle,
+      } as CSSProperties}
+    >
     <div
+      className="project-collection-card-open"
       role="button"
       tabIndex={0}
       aria-label={`Open project ${project.name}`}
@@ -440,43 +614,81 @@ project, onOpen, onDragStart }: {
       onDragStart={onDragStart}
       onClick={onOpen}
       onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onOpen(); } }}
-      style={{
-        padding: `${space.lg}px ${space.xl}px`, borderRadius: radius.md,
-        background: colors.surface,
-        border: `1px solid ${colors.border}`,
-        cursor: 'pointer',
-        transition: reduceMotion ? 'none' : 'all 150ms',
-      }}
-      onMouseEnter={e => { (e.currentTarget as HTMLElement).style.borderColor = colors.borderHi; }}
-      onMouseLeave={e => { (e.currentTarget as HTMLElement).style.borderColor = colors.border; }}
-      onFocus={e => { (e.currentTarget as HTMLElement).style.borderColor = colors.borderHi; }}
-      onBlur={e => { (e.currentTarget as HTMLElement).style.borderColor = colors.border; }}
     >
-      <div style={{ display: 'flex', alignItems: 'center', gap: space.sm }}>
-        {isPersonal && (
-          <span style={{ fontSize: 10, padding: `${space.xxs}px ${space.xs}px`, borderRadius: radius.xs, background: colors.cyanSoft, color: colors.cyan, fontWeight: 600 }}>
-            DEFAULT
-          </span>
+      <div className="project-collection-card-heading">
+        {isPersonal && <Chip kind="static" tone="accent">Default</Chip>}
+        {!isPersonal && (
+          <span aria-hidden="true" data-testid="project-status-dot"
+            style={{ width: 8, height: 8, borderRadius: '50%', flexShrink: 0, alignSelf: 'center', background: colors[statusTone(project.status).dot] }} />
         )}
-        <span style={{ fontSize: textSize.small, fontWeight: 600, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+        <span className="project-collection-card-title">
           {project.name}
         </span>
       </div>
-      {project.description && (
-        <div style={{ fontSize: textSize.micro, color: colors.textMuted, marginTop: space.xs, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+      {project.description ? (
+        <div className="project-collection-card-description">
           {project.description}
         </div>
-      )}
-      {project.tags.length > 0 && (
-        <div style={{ display: 'flex', gap: space.xs, marginTop: space.sm, flexWrap: 'wrap' }}>
-          {project.tags.slice(0, 3).map((tag, ti) => (
-            <span key={`${tag}-${ti}`} style={{ fontSize: 10, padding: `${space.xxs}px ${space.xs}px`, borderRadius: radius.xs, background: tagVeil, color: colors.textDim }}>
-              {tag}
-            </span>
-          ))}
+      ) : <div className="project-collection-card-description" aria-hidden="true" />}
+      {/* P3 live signal: what's actually in flight, so a reader can tell
+          which project needs a look without opening it (NN/g H1, visibility
+          of system status; HAX G4, contextually relevant info). Same Chip
+          primitive the rest of the app uses for counts, not a hand-rolled
+          pill — R6/R7 convergence. */}
+      {hasSignal ? (
+        <div data-testid="project-card-signal" className="project-collection-card-signal">
+          {signal!.goalsInFlight > 0 && (
+            <Chip kind="count" tone="accent" quiet title={`${signal!.goalsInFlight} goal${signal!.goalsInFlight === 1 ? '' : 's'} in flight`}>
+              {signal!.goalsInFlight} goal{signal!.goalsInFlight === 1 ? '' : 's'}
+            </Chip>
+          )}
+          {signal!.openTasks > 0 && (
+            <Chip kind="count" quiet title={`${signal!.openTasks} open task${signal!.openTasks === 1 ? '' : 's'}`}>
+              {signal!.openTasks} open
+            </Chip>
+          )}
+          {signal!.lastActivityAt && (
+            <Tooltip content={new Date(signal!.lastActivityAt).toLocaleString()}>
+              <span style={{ fontSize: textSize.caption1, color: colors.textMuted }}>
+                {relativeTimeAgo(signal!.lastActivityAt) || 'just now'}
+              </span>
+            </Tooltip>
+          )}
         </div>
+      ) : <div className="project-collection-card-signal" aria-hidden="true" />}
+      <div className="project-collection-card-tags" aria-label={project.tags.length ? `${project.tags.length} project tags` : undefined}>
+          {visibleTags.map((tag, ti) => (
+            <Tooltip key={`${tag}-${ti}`} content={tag}>
+              <span className="project-collection-tag">{tag}</span>
+            </Tooltip>
+          ))}
+          {remainingTags > 0 && <span className="project-collection-tag project-collection-tag-more">+{remainingTags}</span>}
+      </div>
+    </div>
+    <div className="project-collection-card-footer">
+      {isPersonal || !onStatusChange ? (
+        <span className="project-collection-card-personal">Default workspace</span>
+      ) : (
+        <label className="project-collection-card-status">
+          <span>Status</span>
+          <Select size="small" aria-label={`Status for ${project.name}`} value={project.status} style={{ minWidth: 115, fontWeight: 600 }}
+            disabled={statusPending}
+            aria-busy={statusPending || undefined}
+            onChange={async e => {
+              if (statusPending) return;
+              setStatusPending(true);
+              try {
+                await onStatusChange(e.target.value);
+              } finally {
+                setStatusPending(false);
+              }
+            }}>
+            <option value="active">Active</option><option value="paused">Paused</option><option value="archived">Archived</option>
+          </Select>
+        </label>
       )}
     </div>
+    </article>
   );
 }
 
@@ -510,13 +722,16 @@ const CARD_CHIP_RADIUS = concentric(CARD_RADIUS, CARD_PAD);
 
 export function ProjectKanban({ project }: { project: Project }) {
   const { colors, reduceMotion } = useTheme();
-  const { gradient } = useTheme();
+  useTheme();
   // The drag ghost is the one thing on this board that floats over everything
   // else, so it is the one thing allowed to be glass (D1). Columns and cards
   // are content and stay opaque.
   const ghostGlass = useGlass('glass');
   const [columns, setColumns] = useState<BoardColumn[]>([]);
   const [cards, setCards] = useState<Card[]>([]);
+  const [scope, setScope] = useState<'active' | 'history' | 'all'>('active');
+  const terminal = (col: BoardColumn) => ['complete', 'cancelled'].includes(col.stateBinding ?? '') || /^(done|complete|completed|cancelled|canceled)$/i.test(col.name);
+  const historyCount = cards.filter(card => columns.some(col => col.id === card.columnId && terminal(col))).length;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
   const [addingCardCol, setAddingCardCol] = useState<string | null>(null);
@@ -538,11 +753,35 @@ export function ProjectKanban({ project }: { project: Project }) {
     });
   }, []);
 
+  // Horizontal overflow of the board itself: at narrow widths the last columns
+  // (Review / Done) sit past the right edge with nothing saying so (QA
+  // 2026-10-07 Q20). A hard edge plus a "more columns" control appears while
+  // there is more to the right.
+  const boardScrollRef = useRef<HTMLDivElement>(null);
+  const [moreRight, setMoreRight] = useState(false);
+  const noteBoardOverflow = useCallback((el: HTMLDivElement) => {
+    setMoreRight(el.scrollWidth - el.clientWidth - el.scrollLeft > 4);
+  }, []);
+  useEffect(() => {
+    const el = boardScrollRef.current;
+    if (!el) return;
+    noteBoardOverflow(el);
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => noteBoardOverflow(el));
+    ro.observe(el);
+    return () => ro.disconnect();
+  });
+
   // Pointer-based card drag (bypasses HTML5 DnD which Tauri's native layer consumes)
   const [draggingCard, setDraggingCard] = useState<string | null>(null);
   const [ghostPos, setGhostPos] = useState<{ x: number; y: number } | null>(null);
   const [ghostLabel, setGhostLabel] = useState('');
   const colRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  // Motion rules 6, 9, 10: the ghost rides a transform, resists at the window
+  // edge, and glides on release (spring seeded with the pointer velocity). It
+  // is decorative: the drop logic in the pointer effect is unchanged.
+  const ghostVelocity = useRef(createVelocityTracker());
+  const { position: settlePos, start: startSettle, cancel: cancelSettle } = useGhostSettle();
   // Distinguish a click (open detail) from a drag (move column): a press that
   // never travels past the threshold is a click. #503.
   const pressStart = useRef<{ x: number; y: number } | null>(null);
@@ -606,13 +845,18 @@ export function ProjectKanban({ project }: { project: Project }) {
     if (!pendingCard || pendingCard.projectId !== project.id) return;
     if (!cards.some(c => c.id === pendingCard.cardId)) return;
     const cardId = pendingCard.cardId;
+    const targetColumn = columns.find(col => col.id === cards.find(card => card.id === cardId)?.columnId);
+    if (targetColumn && scope !== 'all' && (terminal(targetColumn) ? scope !== 'history' : scope !== 'active')) {
+      setScope(terminal(targetColumn) ? 'history' : 'active');
+      return;
+    }
     setHighlightedCardId(cardId);
     clearPendingCardNavigation();
     const el = cardEls.current.get(cardId);
-    el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    el?.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'center' });
     const timer = setTimeout(() => setHighlightedCardId(null), 2600);
     return () => clearTimeout(timer);
-  }, [pendingCard, project.id, cards, clearPendingCardNavigation]);
+  }, [pendingCard, project.id, cards, columns, scope, reduceMotion, clearPendingCardNavigation]);
 
   // Set or clear a to-do's due date, then refetch so the badge reflects what
   // actually persisted rather than what we hoped would.
@@ -646,12 +890,26 @@ export function ProjectKanban({ project }: { project: Project }) {
         dragMoved.current = true;
       }
       setGhostPos({ x: e.clientX, y: e.clientY });
+      ghostVelocity.current.push({ x: e.clientX, y: e.clientY }, e.timeStamp);
       setDragOverCol(getColumnAtPoint(e.clientX, e.clientY));
     };
     const onUp = async (e: PointerEvent) => {
       const targetCol = getColumnAtPoint(e.clientX, e.clientY);
       const cardId = draggingCard;
       const moved = dragMoved.current;
+      if (moved) {
+        const box = { w: 200, h: 32 };
+        const bounds = { w: window.innerWidth, h: window.innerHeight };
+        const offset = { x: space.md, y: -space.xl };
+        const from = ghostPosition({ x: e.clientX, y: e.clientY }, offset, box, bounds);
+        // Only a drop into ANOTHER column flies there; the same column glides home.
+        const movedCol = targetCol && cards.find(c => c.id === draggingCard)?.columnId !== targetCol;
+        const col = movedCol && targetCol ? colRefs.current.get(targetCol)?.getBoundingClientRect() : null;
+        const home = pressStart.current;
+        const to = col ? { x: col.left + space.lg, y: col.top + space.lg }
+          : home ? ghostPosition(home, offset, box, bounds) : from;
+        startSettle(from, to, ghostVelocity.current.velocity());
+      }
       setDraggingCard(null);
       setGhostPos(null);
       setDragOverCol(null);
@@ -688,7 +946,7 @@ export function ProjectKanban({ project }: { project: Project }) {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
     };
-  }, [draggingCard, cards, project.id, loadBoard, getColumnAtPoint, openGoalDetail]);
+  }, [draggingCard, cards, project.id, loadBoard, getColumnAtPoint, openGoalDetail, startSettle]);
 
   const handleCardPointerDown = (e: React.PointerEvent, cardId: string, title: string) => {
     e.preventDefault();
@@ -696,6 +954,9 @@ export function ProjectKanban({ project }: { project: Project }) {
     dragMoved.current = false;
     setDraggingCard(cardId);
     setGhostPos({ x: e.clientX, y: e.clientY });
+    cancelSettle();
+    ghostVelocity.current.reset();
+    ghostVelocity.current.push({ x: e.clientX, y: e.clientY }, e.timeStamp);
     setGhostLabel(title);
   };
 
@@ -750,44 +1011,67 @@ export function ProjectKanban({ project }: { project: Project }) {
 
   if (loading) {
     return (
-      <div style={{ width: '100%', height: '100%', display: 'grid', placeItems: 'center', background: gradient.workspace, color: colors.textMuted, fontFamily: font.body, fontSize: textSize.small }}>
-        Loading board...
-      </div>
+      <GlassView
+        role="status"
+        aria-label="Loading board"
+        style={{ width: '100%', flex: 1, minHeight: 0, display: 'flex', gap: space.lg, padding: space.xxl, boxSizing: 'border-box' }}
+      >
+        {/* Skeleton in the board's own final shape: columns with card blocks. */}
+        {[3, 2, 2, 1].map((n, c) => (
+          <div key={c} style={{ flex: 1, minWidth: 200, background: colors.bgDeeper, borderRadius: COLUMN_RADIUS, padding: COLUMN_INSET, display: 'flex', flexDirection: 'column', gap: space.sm }}>
+            <div style={{ width: 90, height: 12, borderRadius: radius.xs, background: colors.border, margin: space.md }} />
+            {Array.from({ length: n }, (_, i) => (
+              <div key={i} style={{ height: 64, borderRadius: radius.md, background: colors.surface, border: `1px solid ${colors.border}` }} />
+            ))}
+          </div>
+        ))}
+      </GlassView>
     );
   }
 
   // Fetch failed — a recoverable error rather than a blank board.
   if (error && columns.length === 0) {
     return (
-      <div style={{ width: '100%', flex: 1, minHeight: 0, display: 'grid', placeItems: 'center', background: gradient.workspace, fontFamily: font.body }}>
+      <GlassView style={{ width: '100%', flex: 1, minHeight: 0, display: 'grid', placeItems: 'center', fontFamily: font.body }}>
         <StateBlock
           tone="error"
           title="Couldn't load this board"
           detail="The board's columns and cards didn't load. Check the daemon connection and try again."
           onRetry={retryBoard}
         />
-      </div>
+      </GlassView>
     );
   }
 
   // Loaded cleanly but there is no board configured yet.
   if (columns.length === 0) {
     return (
-      <div style={{ width: '100%', flex: 1, minHeight: 0, display: 'grid', placeItems: 'center', background: gradient.workspace, fontFamily: font.body }}>
+      <GlassView style={{ width: '100%', flex: 1, minHeight: 0, display: 'grid', placeItems: 'center', fontFamily: font.body }}>
         <StateBlock
           tone="empty"
           title="No board yet"
           detail="This project doesn't have any columns. A board is created automatically once the project has its first goal or card."
         />
-      </div>
+      </GlassView>
     );
   }
 
   return (
-    <div style={{ width: '100%', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', background: gradient.workspace, color: colors.text, fontFamily: font.body }}>
+    <GlassView style={{ width: '100%', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', color: colors.text, fontFamily: font.body }}>
+      <nav aria-label="Board scope" style={{ display: 'flex', flexWrap: 'wrap', gap: space.md, padding: space.lg }}>
+        {(['active', 'history', 'all'] as const).map(value => <Button key={value} colors={colors} size="regular"
+          variant={scope === value ? 'ghostOn' : 'ghost'} aria-pressed={scope === value} onClick={() => setScope(value)}>
+          {value === 'active' ? `Active work (${cards.length - historyCount})` : value === 'history' ? `History (${historyCount})` : `All tasks (${cards.length})`}
+        </Button>)}
+      </nav>
       {/* Kanban columns */}
-      <div style={{ flex: 1, display: 'flex', gap: space.lg, padding: space.xxl, overflow: 'auto' }}>
-        {columns.map(col => {
+      <div style={{ flex: 1, minHeight: 0, position: 'relative', display: 'flex' }}>
+      <div
+        ref={boardScrollRef}
+        onScroll={e => noteBoardOverflow(e.currentTarget)}
+        style={{ flex: 1, display: 'flex', gap: space.lg, padding: space.xxl, overflow: 'auto' }}
+      >
+        {columns.filter(col => scope === 'all' || (scope === 'history' ? terminal(col) : !terminal(col))).map(col => {
           const colCards = cards.filter(c => c.columnId === col.id).sort((a, b) => a.position - b.position);
           const isOver = dragOverCol === col.id;
           const isScrolled = scrolledCols.has(col.id);
@@ -823,7 +1107,7 @@ export function ProjectKanban({ project }: { project: Project }) {
                 borderBottom: `1px solid ${isScrolled ? colors.border : 'transparent'}`,
                 transition: reduceMotion ? 'none' : `border-color ${duration.fast}ms ${ease.out}`,
               }}>
-                <span style={{ fontSize: textSize.caption, fontWeight: 600, color: colors.textMuted, textTransform: 'uppercase', letterSpacing: '0.05em', flex: 1 }}>
+                <span style={{ fontSize: textSize.caption, fontWeight: 600, color: colors.textMuted, flex: 1 }}>
                   {col.name}
                 </span>
                 <span style={{
@@ -875,11 +1159,17 @@ export function ProjectKanban({ project }: { project: Project }) {
               {/* Add card */}
               {addingCardCol === col.id ? (
                 <div style={{ marginTop: space.md, display: 'flex', flexDirection: 'column', gap: space.xs }}>
-                  <input
+                  {/* C4: the Field primitive (rim, hover rim, the global ring —
+                      its ring was suppressed inline). */}
+                  <TextField
                     ref={inputRef}
+                    aria-label="New card title"
                     value={newCardTitle}
                     onChange={e => setNewCardTitle(e.target.value)}
                     onKeyDown={e => {
+                      // An Enter (or Escape) that belongs to an IME
+                      // composition is the input method's (R2).
+                      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                       if (e.key === 'Enter') handleAddCard(col.id);
                       if (e.key === 'Escape') { setAddingCardCol(null); setNewCardTitle(''); }
                     }}
@@ -887,42 +1177,36 @@ export function ProjectKanban({ project }: { project: Project }) {
                     style={{
                       // The draft card is a card: same corner as the ones above
                       // it, so it lands in the stack instead of beside it.
-                      padding: `${space.sm}px ${space.md}px`, borderRadius: CARD_RADIUS,
-                      background: colors.inputBg,
-                      border: `1px solid ${colors.border}`,
-                      color: colors.text, fontFamily: font.body, fontSize: textSize.caption,
-                      outline: 'none',
+                      borderRadius: CARD_RADIUS, fontFamily: font.body,
                     }}
                   />
                   <div style={{ display: 'flex', gap: space.xs }}>
                     <Button
                       colors={colors}
                       variant="ghostOn"
+                      size="regular"
                       onClick={() => handleAddCard(col.id)}
                       style={{
                         '--pa-btn-bg': colors.cyanSoft,
                         '--pa-btn-bg-hover': colors.cyanSoft,
                         '--pa-btn-border': colors.borderHi,
                         '--pa-btn-border-hover': colors.cyan,
-                        '--pa-btn-pad': `${space.xs}px 0`,
-                        '--pa-btn-radius': `${CARD_CHIP_RADIUS}px`,
                         '--pa-btn-weight': 600,
-                        flex: 1, fontSize: textSize.micro, fontFamily: font.body,
+                        flex: 1, fontFamily: font.body,
                       } as CSSProperties}
                     >
                       Add
                     </Button>
                     <Button
                       colors={colors}
+                      size="regular"
                       onClick={() => { setAddingCardCol(null); setNewCardTitle(''); }}
                       style={{
                         '--pa-btn-fg': colors.textMuted,
                         '--pa-btn-fg-hover': colors.text,
                         '--pa-btn-border': colors.border,
                         '--pa-btn-border-hover': colors.borderHi,
-                        '--pa-btn-pad': `${space.xs}px ${space.md}px`,
-                        '--pa-btn-radius': `${CARD_CHIP_RADIUS}px`,
-                        fontSize: textSize.micro, fontFamily: font.body,
+                        fontFamily: font.body,
                       } as CSSProperties}
                     >
                       Cancel
@@ -930,7 +1214,7 @@ export function ProjectKanban({ project }: { project: Project }) {
                   </div>
                 </div>
               ) : (
-                <Button
+                <Button size="legacy"
                   colors={colors}
                   onClick={() => setAddingCardCol(col.id)}
                   style={{
@@ -957,6 +1241,27 @@ export function ProjectKanban({ project }: { project: Project }) {
           );
         })}
       </div>
+      {moreRight && (
+        <div style={{ position: 'absolute', top: 0, right: 0, bottom: 0, width: 1, background: colors.borderHi, pointerEvents: 'none' }}>
+          <Button size="legacy"
+            colors={colors}
+            variant="bare"
+            flashSuccess={false}
+            aria-label="Show more columns"
+            onClick={() => boardScrollRef.current?.scrollBy({ left: Math.round((boardScrollRef.current?.clientWidth ?? 0) / 2), behavior: reduceMotion ? 'auto' : 'smooth' })}
+            style={{
+              position: 'absolute', right: space.md, top: '50%', transform: 'translateY(-50%)', pointerEvents: 'auto',
+              '--pa-btn-fg': colors.textMuted, '--pa-btn-fg-hover': colors.text,
+              '--pa-btn-pad': `${space.sm}px ${space.md}px`, '--pa-btn-radius': `${radius.pill}px`,
+              background: colors.surface, border: `1px solid ${colors.border}`,
+              fontSize: textSize.micro, fontFamily: font.body,
+            } as CSSProperties}
+          >
+            More columns ›
+          </Button>
+        </div>
+      )}
+      </div>
 
       {/* Card detail (#503 sibling) — opened by a click that did not drag. */}
       {detailCardId && (
@@ -975,21 +1280,25 @@ export function ProjectKanban({ project }: { project: Project }) {
           furthest thing off the page, and `glassSurface` already supplies the
           rim; `elevationFloating` is appended for the drop shadow that says
           "lifted", and collapses with the rest under Reduce Transparency. */}
-      {draggingCard && ghostPos && (
+      {((draggingCard && ghostPos) || settlePos) && (
         <div style={{
-          position: 'fixed', left: ghostPos.x + space.md, top: ghostPos.y - space.xl,
+          position: 'fixed', left: 0, top: 0, willChange: 'transform',
+          transform: (() => {
+            const at = settlePos ?? ghostPosition(ghostPos!, { x: space.md, y: -space.xl }, { w: 200, h: 32 }, { w: window.innerWidth, h: window.innerHeight });
+            return `translate3d(${at.x}px, ${at.y}px, 0)`;
+          })(),
           padding: `${space.sm}px ${space.lg}px`, borderRadius: CARD_RADIUS,
           ...ghostGlass,
           border: `1px solid ${colors.cyan}`,
           boxShadow: [ghostGlass.boxShadow, colors.elevationFloating].filter(Boolean).join(', '),
           fontSize: textSize.caption, fontWeight: 500, color: colors.text,
-          pointerEvents: 'none', zIndex: 9999, maxWidth: 200,
+          pointerEvents: 'none', zIndex: z.tooltip, maxWidth: 200,
           overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
         }}>
           {ghostLabel}
         </div>
       )}
-    </div>
+    </GlassView>
   );
 }
 
@@ -1017,8 +1326,9 @@ card, onPointerDown, onOpen, isDragging, onDelete, onCancel, onSetDueDate, highl
   // The card's own menu is the one floating control ON a card, so it — and
   // nothing else in this component — wears the glass (D1/D2: one glass plane,
   // never glass on glass; the card underneath stays an opaque content fill).
-  const menuGlass = useGlass('glass');
   const [showMenu, setShowMenu] = useState(false);
+  const menuTriggerRef = useRef<HTMLButtonElement>(null);
+  const closeMenu = useCallback(() => setShowMenu(false), []);
   const [editingDue, setEditingDue] = useState(false);
   const isGoal = card.cardType === 'goal';
   const dueDate = typeof card.metadataJson?.dueDate === 'string' ? card.metadataJson.dueDate : null;
@@ -1032,7 +1342,7 @@ card, onPointerDown, onOpen, isDragging, onDelete, onCancel, onSetDueDate, highl
    * Hover LIFTS: `elevationRaised` + the `surfaceHi` fill, which is the Mac
    * pointer affordance D10 asks for and this card had nothing of (it only
    * changed its border colour). Press SETTLES: the shadow collapses back to
-   * flat and the card scales to 0.98 under the finger, which is the physical
+   * flat and the card scales to `pressScale` (0.97) under the finger, which is the physical
    * feedback that this thing is now attached to the pointer — the affordance
    * that says press-to-drag before the drag has travelled a pixel.
    *
@@ -1066,13 +1376,20 @@ card, onPointerDown, onOpen, isDragging, onDelete, onCancel, onSetDueDate, highl
         // Press feedback first, then the parent's drag bookkeeping — a press
         // that never travels is a click, and it still gets its press state.
         const el = e.currentTarget as HTMLElement;
-        el.style.transform = 'scale(0.98)';
+        el.style.transform = `scale(${pressScale})`;
         el.style.boxShadow = restShadow;
         el.style.cursor = 'grabbing';
         onPointerDown(e);
       }}
       onPointerUp={e => { (e.currentTarget as HTMLElement).style.cursor = 'grab'; lift(e.currentTarget as HTMLElement); }}
       onKeyDown={e => {
+        // R2-H1: only keys aimed at the card itself. React bubbles keydown
+        // from the portalled card menu (and from the menu trigger, the
+        // due-date editor) through this element, so Enter on "Delete card"
+        // ran the action AND opened the card. Not stopPropagation on the
+        // menu wrapper: that would also stop Popover's document-level
+        // Escape listener.
+        if (e.target !== e.currentTarget) return;
         if (onOpen && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onOpen(); }
         if (e.key === 'Escape') setShowMenu(false);
       }}
@@ -1098,10 +1415,10 @@ card, onPointerDown, onOpen, isDragging, onDelete, onCancel, onSetDueDate, highl
       }}
       onMouseEnter={e => lift(e.currentTarget as HTMLElement)}
       onMouseLeave={e => { settle(e.currentTarget as HTMLElement); (e.currentTarget as HTMLElement).style.cursor = 'grab'; setShowMenu(false); }}
-      onFocus={e => {
-        lift(e.currentTarget as HTMLElement);
-        (e.currentTarget as HTMLElement).style.boxShadow = [hoverShadow, `0 0 0 2px ${colors.cyanGlow}`].join(', ');
-      }}
+      // Keyboard focus lifts the card like hover; the ring is the global
+      // focus ring (C4: the extra `0 0 0 2px cyanGlow` halo is gone — a neon
+      // glow, and a second ring beside the real one).
+      onFocus={e => lift(e.currentTarget as HTMLElement)}
       onBlur={e => settle(e.currentTarget as HTMLElement)}
     >
       <div style={{ display: 'flex', alignItems: 'flex-start', gap: space.sm }}>
@@ -1118,6 +1435,7 @@ card, onPointerDown, onOpen, isDragging, onDelete, onCancel, onSetDueDate, highl
             it is both hittable and identifiable before it is hovered. */}
         <Tooltip content="Card actions">
           <button
+            ref={menuTriggerRef}
             className="pa-btn"
             data-testid={`card-menu-${card.id}`}
             aria-label={`Card actions for ${card.title}`}
@@ -1152,9 +1470,11 @@ card, onPointerDown, onOpen, isDragging, onDelete, onCancel, onSetDueDate, highl
         </div>
       )}
       {editingDue && onSetDueDate ? (
-        <input
+        <TextField
+          size="small"
           type="date"
           autoFocus
+          aria-label="Due date"
           defaultValue={dueDate ?? ''}
           onPointerDown={e => e.stopPropagation()}
           onClick={e => e.stopPropagation()}
@@ -1164,22 +1484,18 @@ card, onPointerDown, onOpen, isDragging, onDelete, onCancel, onSetDueDate, highl
             if (e.key === 'Enter') { onSetDueDate((e.target as HTMLInputElement).value || null); setEditingDue(false); }
             if (e.key === 'Escape') setEditingDue(false);
           }}
-          style={{
-            marginTop: space.xs, fontSize: textSize.micro, padding: `${space.xxs}px ${space.xs}px`, width: '100%', boxSizing: 'border-box',
-            borderRadius: CARD_CHIP_RADIUS, border: `1px solid ${colors.border}`,
-            background: colors.surface, color: colors.text,
-          }}
+          style={{ marginTop: space.xs, width: '100%' }}
         />
       ) : dueDate ? (
         <Tooltip content={onSetDueDate ? 'Change the due date' : undefined}>
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="bare"
             onPointerDown={e => e.stopPropagation()}
             onClick={e => { e.stopPropagation(); if (onSetDueDate) setEditingDue(true); }}
             style={{
               '--pa-btn-bg': colors.cyanSoft,
-              '--pa-btn-fg': colors.cyan,
+              '--pa-btn-fg': colors.accentText,
               // Without a handler this chip is a label, not an affordance: it must
               // not light up under the mouse as if it did something.
               '--pa-btn-bg-hover': colors.cyanSoft,
@@ -1200,103 +1516,37 @@ card, onPointerDown, onOpen, isDragging, onDelete, onCancel, onSetDueDate, highl
           fontSize: textSize.micro, padding: `1px ${space.sm}px`, borderRadius: CARD_CHIP_RADIUS,
           marginTop: space.xs, display: 'inline-block',
           background: isGoal ? colors.purpleSoft : colors.cyanSoft,
-          color: isGoal ? colors.purpleBright : colors.cyan,
+          color: isGoal ? colors.purpleBright : colors.accentText,
         }}>
           {card.cardType}
         </span>
       )}
-      {showMenu && (
-        <div
-          role="menu"
-          onPointerDown={e => e.stopPropagation()}
-          style={{
-            position: 'absolute', top: '100%', right: 0, marginTop: space.xxs, zIndex: 10,
-            // Menu chrome is the floating control layer — the one place on this
-            // board glass belongs. `useGlass` carries its own rim and hairline,
-            // so only the elevation step is added on top; it collapses to an
-            // opaque fill under Reduce Transparency (D14).
-            ...menuGlass,
-            border: `1px solid ${colors.border}`, borderRadius: radius.glass,
-            boxShadow: [menuGlass.boxShadow, colors.elevationOverlay].filter(Boolean).join(', '),
-            padding: space.xs, minWidth: 100,
-          }}>
-          {/* The menu rows keep their own elements: `role="menuitem"` is what
-              makes this a menu, and `Button` would flatten it. They take the
-              shared `.pa-btn` interaction rules instead. */}
+      {/* C4: the card menu is the Menu primitive — portalled panel glass at
+          z.popover (one material, the tier's own rim), shape.menu, the
+          snappy morph in and 150ms exit, ↑/↓/Home/End, Escape / outside
+          press to close and focus back to the trigger; rows are MenuItems
+          with the instant macOS highlight (destructive rows in dangerOnGlass
+          on dangerFill). It was an absolute glass box at zIndex 10 with a
+          second border and elevation over the tier's own, radius.glass, and
+          raw .pa-btn rows. The wrapper keeps a press inside the portalled
+          menu from reaching the card's drag handler (React bubbles portal
+          events through it). */}
+      <span onPointerDown={e => e.stopPropagation()} onClick={e => e.stopPropagation()}
+        onContextMenu={e => e.stopPropagation()}>
+        <Menu open={showMenu} onClose={closeMenu} anchorRef={menuTriggerRef} placement="bottom-end"
+          label={`Card actions for ${card.title}`} minWidth={140}>
           {onCancel && (
-            <button
-              className="pa-btn"
-              role="menuitem"
-              onClick={(e) => { e.stopPropagation(); setShowMenu(false); onCancel(); }}
-              style={{
-                '--pa-btn-fg': colors.warning,
-                '--pa-btn-bg-hover': colors.warning + '1A',
-                '--pa-btn-bg-active': colors.warning + '2E',
-                '--pa-btn-pad': `${space.sm}px ${space.md}px`,
-                '--pa-btn-radius': `${concentric(radius.glass, space.xs)}px`,
-                width: '100%', justifyContent: 'flex-start', textAlign: 'left',
-                fontSize: textSize.micro, fontFamily: font.body,
-              } as CSSProperties}
-            >
-              Cancel goal
-            </button>
+            <MenuItem destructive onSelect={onCancel}>Cancel goal</MenuItem>
           )}
           {onSetDueDate && (
-            <button
-              className="pa-btn"
-              role="menuitem"
-              onClick={(e) => { e.stopPropagation(); setShowMenu(false); setEditingDue(true); }}
-              style={{
-                '--pa-btn-fg': colors.textMuted,
-                '--pa-btn-fg-hover': colors.text,
-                '--pa-btn-bg-hover': colors.borderHi,
-                '--pa-btn-bg-active': colors.cyanSoft,
-                '--pa-btn-pad': `${space.sm}px ${space.md}px`,
-                '--pa-btn-radius': `${concentric(radius.glass, space.xs)}px`,
-                width: '100%', justifyContent: 'flex-start', textAlign: 'left',
-                fontSize: textSize.micro, fontFamily: font.body,
-              } as CSSProperties}
-            >
-              {dueDate ? 'Change due date' : 'Set due date'}
-            </button>
+            <MenuItem onSelect={() => setEditingDue(true)}>{dueDate ? 'Change due date' : 'Set due date'}</MenuItem>
           )}
           {onSetDueDate && dueDate && (
-            <button
-              className="pa-btn"
-              role="menuitem"
-              onClick={(e) => { e.stopPropagation(); setShowMenu(false); onSetDueDate(null); }}
-              style={{
-                '--pa-btn-fg': colors.textMuted,
-                '--pa-btn-fg-hover': colors.text,
-                '--pa-btn-bg-hover': colors.borderHi,
-                '--pa-btn-bg-active': colors.cyanSoft,
-                '--pa-btn-pad': `${space.sm}px ${space.md}px`,
-                '--pa-btn-radius': `${concentric(radius.glass, space.xs)}px`,
-                width: '100%', justifyContent: 'flex-start', textAlign: 'left',
-                fontSize: textSize.micro, fontFamily: font.body,
-              } as CSSProperties}
-            >
-              Clear due date
-            </button>
+            <MenuItem onSelect={() => onSetDueDate(null)}>Clear due date</MenuItem>
           )}
-          <button
-            className="pa-btn"
-            role="menuitem"
-            onClick={(e) => { e.stopPropagation(); setShowMenu(false); onDelete(); }}
-            style={{
-              '--pa-btn-fg': colors.danger,
-              '--pa-btn-bg-hover': colors.danger + '1A',
-              '--pa-btn-bg-active': colors.danger + '2E',
-              '--pa-btn-pad': `${space.sm}px ${space.md}px`,
-              '--pa-btn-radius': `${concentric(radius.glass, space.xs)}px`,
-              width: '100%', justifyContent: 'flex-start', textAlign: 'left',
-              fontSize: textSize.micro, fontFamily: font.body,
-            } as CSSProperties}
-          >
-            Delete card
-          </button>
-        </div>
-      )}
+          <MenuItem destructive onSelect={onDelete}>Delete card</MenuItem>
+        </Menu>
+      </span>
     </div>
   );
 }

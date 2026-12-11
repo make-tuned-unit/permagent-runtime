@@ -20,9 +20,11 @@ import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import ReactMarkdown from 'react-markdown';
 import { FiDownload } from 'react-icons/fi';
 import { api } from '../../lib/api';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
+import { useBrowserNavigate } from '../../hooks/useBrowserNavigate';
 import { Button } from '../common/Button';
+import { IconButton as PaIconButton } from '../common/IconButton';
 import { DetailModal } from '../common/DetailModal';
 import type { ProjectDocument } from './types';
 
@@ -55,6 +57,7 @@ export function DocumentViewer({ projectId, doc, onClose }: {
   onClose: () => void;
 }) {
   const { colors } = useTheme();
+  const openInBrowser = useBrowserNavigate();
   const kind = useMemo(() => pickRenderer(doc.mime_type, doc.filename), [doc]);
 
   const [objectUrl, setObjectUrl] = useState<string | null>(null);
@@ -86,7 +89,10 @@ export function DocumentViewer({ projectId, doc, onClose }: {
   const download = async () => {
     try {
       const blob = await api.fetchProjectDocumentBlob(projectId, doc.id);
-      const url = URL.createObjectURL(blob);
+      // Always octet-stream: the bytes can be an attacker's HTML file, and on
+      // macOS 11.0-11.2 (no WKDownload) a download click could instead render
+      // the blob as a top-level document on the app origin.
+      const url = URL.createObjectURL(new Blob([blob], { type: 'application/octet-stream' }));
       const a = document.createElement('a');
       a.href = url;
       a.download = doc.filename;
@@ -113,7 +119,7 @@ export function DocumentViewer({ projectId, doc, onClose }: {
       width="min(1000px, 94vw)"
       height="88vh"
       headerRight={<>
-        <span style={{ fontFamily: font.mono, fontSize: 10, color: colors.textDim, flexShrink: 0 }}>
+        <span style={{ fontFamily: font.mono, fontSize: textSize.caption1, color: colors.textMuted, flexShrink: 0 }}>
           {doc.mime_type} · {formatSize(doc.size_bytes)}
         </span>
         <IconButton title="Download" onClick={download} colors={colors}><FiDownload size={15} /></IconButton>
@@ -128,7 +134,7 @@ export function DocumentViewer({ projectId, doc, onClose }: {
     >
       {error
         ? <Notice colors={colors}>Couldn’t load this document: {error}</Notice>
-        : renderContent(kind, { objectUrl, text, doc, colors, onDownload: download })}
+        : renderContent(kind, { objectUrl, text, doc, colors, openInBrowser, onDownload: download })}
     </DetailModal>
   );
 }
@@ -142,6 +148,11 @@ function renderContent(
     text: string | null;
     doc: ProjectDocument;
     colors: ReturnType<typeof useTheme>['colors'];
+    /** Where web links in a document go. A link MUST NOT navigate this window:
+     *  a markdown file can come from the in-app browser (untrusted), and an app
+     *  window sitting on a remote page is the case the native navigation hook
+     *  (ipc_origin::app_window_may_navigate) exists to prevent. */
+    openInBrowser: (url: string) => boolean;
     /** Resolves true/false — the fallback's Download button reads it to decide
      *  whether it may confirm. */
     onDownload: () => Promise<boolean>;
@@ -165,7 +176,27 @@ function renderContent(
     case 'markdown':
       return text !== null
         ? <div className="markdown-body" style={{ padding: '18px 22px', fontSize: textSize.small, lineHeight: 1.6, color: colors.text }}>
-            <ReactMarkdown>{text}</ReactMarkdown>
+            <ReactMarkdown
+              components={{
+                a({ href, children }) {
+                  const isWeb = !!href && /^https?:\/\//i.test(href);
+                  return (
+                    <a
+                      href={href}
+                      rel="noopener noreferrer"
+                      onClick={(e) => {
+                        // Never let the default action navigate the app window.
+                        e.preventDefault();
+                        if (isWeb) ctx.openInBrowser(href!);
+                      }}
+                      style={{ color: colors.accentText, cursor: 'pointer' }}
+                    >
+                      {children}
+                    </a>
+                  );
+                },
+              }}
+            >{text}</ReactMarkdown>
           </div>
         : <Loading colors={colors} />;
 
@@ -190,7 +221,7 @@ function renderContent(
           <div style={{ fontSize: textSize.small, color: colors.textMuted }}>
             No inline preview for <span style={{ fontFamily: font.mono }}>{doc.mime_type || 'this type'}</span>.
           </div>
-          <Button
+          <Button size="large"
             colors={colors}
             onClick={onDownload}
             style={{
@@ -198,9 +229,6 @@ function renderContent(
               '--pa-btn-bg-hover': colors.fillActive,
               '--pa-btn-border': colors.border,
               '--pa-btn-border-hover': colors.borderHi,
-              '--pa-btn-pad': '8px 14px',
-              '--pa-btn-radius': `${radius.md}px`,
-              fontSize: textSize.caption,
               gap: space.md,
             } as CSSProperties}
           >
@@ -235,7 +263,7 @@ function CsvTable({ text, colors }: { text: string; colors: ReturnType<typeof us
           {body.map((row, r) => (
             <tr key={r}>
               {row.map((cell, c) => (
-                <td key={c} style={{ padding: `${space.xs}px ${space.lg}px`, borderBottom: `1px solid ${colors.border}22` }}>{cell}</td>
+                <td key={c} style={{ padding: `${space.xs}px ${space.lg}px`, borderBottom: `1px solid ${colors.border}` }}>{cell}</td>
               ))}
             </tr>
           ))}
@@ -284,23 +312,15 @@ function IconButton({ title, onClick, colors, children }: {
 }) {
   return (
     <Tooltip content={title}>
-      <Button
+      <PaIconButton
+        size="regular"
         colors={colors}
-        variant="bare"
         // The only child is a glyph, so the title has to be said out loud too.
-        aria-label={title}
+        label={title}
         onClick={onClick}
-        style={{
-          '--pa-btn-fg': colors.textMuted,
-          '--pa-btn-fg-hover': colors.text,
-          '--pa-btn-bg-hover': 'transparent',
-          '--pa-btn-bg-active': 'transparent',
-          '--pa-btn-pad': '4px',
-          flexShrink: 0,
-        } as CSSProperties}
       >
         {children}
-      </Button>
+      </PaIconButton>
     </Tooltip>
   );
 }

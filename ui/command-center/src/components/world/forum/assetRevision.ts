@@ -1,0 +1,1 @@
+export const FORUM_ASSET_REVISION = "4d856f40bd6e5724";

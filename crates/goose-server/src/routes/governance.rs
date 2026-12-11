@@ -245,13 +245,15 @@ mod tests {
 
     #[test]
     fn per_session_band_reflects_session_ceiling() {
-        // Session ceilings default soft $10 / gate $25 / hard $50.
+        // Read the ceilings rather than restating them: a hardcoded $12 sat
+        // exactly on the gate line once the defaults moved to $5/$12/$25.
         let cfg = BudgetConfig::default();
+        let c = &cfg.session;
         let rows = vec![
-            row("ok", "/d", 1.0, 10),
-            row("soft", "/d", 12.0, 10),
-            row("gate", "/d", 30.0, 10),
-            row("hard", "/d", 60.0, 10),
+            row("ok", "/d", c.soft / 2.0, 10),
+            row("soft", "/d", (c.soft + c.gate) / 2.0, 10),
+            row("gate", "/d", (c.gate + c.hard) / 2.0, 10),
+            row("hard", "/d", c.hard * 2.0, 10),
         ];
         let snap = build_spend_snapshot(rows, &BTreeMap::new(), &cfg, 100);
         let band = |id: &str| {
@@ -390,9 +392,12 @@ mod tests {
             ])
             .unwrap();
 
-        // Blocking creation of the temporary file forces the single atomic
-        // save to fail before the original config can be replaced.
-        std::fs::create_dir(config_path.with_extension("tmp")).unwrap();
+        // A read-only directory stops the atomic save from creating its
+        // temporary file (each writer now gets a unique one, so blocking a
+        // fixed `config.tmp` no longer injects the failure), so the save fails
+        // before the original config can be replaced.
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
         let req = SetBudgetRequest {
             session: Some(CeilingsPatch {
                 soft: Some(1.0),
@@ -401,7 +406,9 @@ mod tests {
             }),
             task: None,
         };
-        assert!(apply_budget_patch(&req, &config).is_err());
+        let patched = apply_budget_patch(&req, &config);
+        std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(patched.is_err());
 
         assert_eq!(
             config.get_param::<f64>(budget::KEY_SESSION_SOFT).unwrap(),

@@ -1,0 +1,10 @@
+{"_note":"SYNTHETIC. Modelled on the documented AX structure of macOS Calculator (display AXStaticText, keypad AXButtons described by digit/operator).",
+ "windows":[{"role":"AXWindow","subrole":"AXStandardWindow","title":"Calculator","frame":[300,200,230,360],"children":[
+  {"role":"AXStaticText","description":"main display","value":"0","frame":[310,230,210,50]},
+  {"role":"AXGroup","frame":[300,290,230,270],"children":[
+    {"role":"AXButton","description":"clear","title":"AC","frame":[300,290,57,45],"actions":["AXPress"]},
+    {"role":"AXButton","description":"7","frame":[300,340,57,45],"actions":["AXPress"]},
+    {"role":"AXButton","description":"8","frame":[357,340,57,45],"actions":["AXPress"]},
+    {"role":"AXButton","description":"9","frame":[414,340,57,45],"actions":["AXPress"]},
+    {"role":"AXButton","description":"add","title":"+","frame":[471,340,57,45],"actions":["AXPress"]},
+    {"role":"AXButton","description":"equals","title":"=","frame":[471,500,57,45],"actions":["AXPress"]}]}]}]}

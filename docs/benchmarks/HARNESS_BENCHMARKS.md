@@ -28,6 +28,20 @@ Rules:
   the live `PERMAGENT_ROLE_*` mapping and results must stay attributable
   after the config changes.
 
+Provider keys for isolated runs (2026-11-06, QA flow tests P0 #3): a run with a
+non-default `PERMAGENT_PATH_ROOT` now gets its own Keychain service
+(`permagent:<hash of the root>`), which starts empty. It no longer reads the
+live `permagent` blob silently. A runner that wants the live keys must opt in
+explicitly with `PERMAGENT_KEYRING_SERVICE=permagent`. `permagent-eval
+--use-keyring`, `scripts/bench/model_defaults_chat.py` and
+`model_defaults_sweep.py` set this opt-in. A borrowed blob is **read-only** in
+that process: `set_secret`/`delete_secret` fail and do not rewrite the live
+keys. Any other runner that sets its own root and relies on the Keychain (for
+example the harness-resume `run_growth_task.py`) has two choices. It can set the
+same variable, or it can pass the keys as env with `PERMAGENT_DISABLE_KEYRING=1`.
+If it does neither, it fails provider auth. A bundled CLI built before this
+change ignores the variable and reads the live blob as before.
+
 Task suite (one per work class): `lookup` (single-symbol navigation),
 `multi_file` (structural edit across construction sites), `writing`
 (~600-word launch post), `scaffold` (build-from-scratch CLI with tests

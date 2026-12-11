@@ -120,6 +120,21 @@ pub struct ManageExtensionsParams {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct FindToolsParams {
+    /// Keywords describing what you need, e.g. "stock quote" or "merge people".
+    /// Empty lists deferred tools alphabetically.
+    #[serde(default)]
+    pub query: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct EnableToolsParams {
+    /// Exact tool names from find_tools. `name__*` enables every tool of one
+    /// extension (capped per call).
+    pub names: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ReadResourceParams {
     pub uri: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -137,7 +152,11 @@ pub const LIST_RESOURCES_TOOL_NAME: &str = "list_resources";
 pub const SEARCH_AVAILABLE_EXTENSIONS_TOOL_NAME: &str = "search_available_extensions";
 pub const MANAGE_EXTENSIONS_TOOL_NAME: &str = "manage_extensions";
 pub const MANAGE_EXTENSIONS_TOOL_NAME_COMPLETE: &str = "extensionmanager__manage_extensions";
+pub const FIND_TOOLS_TOOL_NAME: &str = "find_tools";
+pub const ENABLE_TOOLS_TOOL_NAME: &str = "enable_tools";
+pub const ENABLE_TOOLS_TOOL_NAME_COMPLETE: &str = "extensionmanager__enable_tools";
 pub const SEARCH_MEMORY_TOOL_NAME: &str = "search_memory";
+pub const GET_MEMORY_TOOL_NAME: &str = "get_memory";
 
 pub struct ExtensionManagerClient {
     info: InitializeResult,
@@ -159,6 +178,8 @@ impl ExtensionManagerClient {
             Available tools:
             - search_available_extensions: Find extensions available to enable/disable
             - manage_extensions: Enable or disable extensions
+            - find_tools: Find a tool that is not in your tool list yet, by keyword
+            - enable_tools: Add found tools to your tool list for this session
             - list_resources: List resources from extensions
             - read_resource: Read specific resources from extensions
 
@@ -218,6 +239,20 @@ impl ExtensionManagerClient {
         action: ManageExtensionAction,
         extension_name: String,
     ) -> Result<Vec<Content>, ErrorData> {
+        if action == ManageExtensionAction::Enable
+            && crate::agents::platform_extensions::is_owner_enabled_only(&extension_name)
+        {
+            return Err(ErrorData::new(
+                ErrorCode::INVALID_REQUEST,
+                format!(
+                    "'{extension_name}' can only be switched on by the user (it spends money or \
+                     acts on their computer). Ask them to turn it on {}; do not try another way.",
+                    crate::agents::platform_extensions::owner_enable_location(&extension_name)
+                ),
+                None,
+            ));
+        }
+
         let extension_manager = self
             .context
             .extension_manager
@@ -271,6 +306,85 @@ impl ExtensionManagerClient {
             &extension_name,
             &key,
         ))
+    }
+
+    /// Every tool the session could be shown, before text-chat tiering, with the
+    /// plan that says which are core: the catalog `find_tools` searches and
+    /// `enable_tools` resolves against.
+    async fn tier_catalog(
+        &self,
+        session_id: &str,
+    ) -> Result<(Vec<Tool>, crate::agents::tool_tiering::TierPlan), ExtensionManagerToolError> {
+        let manager = self
+            .context
+            .extension_manager
+            .as_ref()
+            .and_then(|weak| weak.upgrade())
+            .ok_or(ExtensionManagerToolError::ManagerUnavailable)?;
+        let tools: Vec<Tool> = manager
+            .get_prefixed_tools(session_id, None)
+            .await
+            .map_err(|e| ExtensionManagerToolError::OperationFailed {
+                message: format!("Failed to list tools: {e}"),
+            })?
+            .into_iter()
+            .filter(crate::agents::reply_parts::is_tool_visible_to_model)
+            .collect();
+        let plan = crate::agents::tool_tiering::plan_for(
+            session_id,
+            &manager,
+            &crate::agents::tool_tiering::TierConfig::from_global(),
+        )
+        .await;
+        Ok((tools, plan))
+    }
+
+    async fn handle_find_tools(
+        &self,
+        session_id: &str,
+        arguments: Option<JsonObject>,
+    ) -> Result<Vec<Content>, ExtensionManagerToolError> {
+        use crate::agents::tool_tiering as tiering;
+        let params: FindToolsParams = match arguments {
+            Some(arguments) => serde_json::from_value(serde_json::Value::Object(arguments))?,
+            None => FindToolsParams {
+                query: String::new(),
+            },
+        };
+        let (all, mut plan) = self.tier_catalog(session_id).await?;
+        if !tiering::is_active(session_id) {
+            plan.allowlist = vec![tiering::ALL_TOOLS_PATTERN.to_string()];
+        }
+        let text = if params.query.trim().is_empty() {
+            tiering::render_overview(&tiering::find_deferred(&all, &plan, "", usize::MAX))
+        } else {
+            tiering::render_discovery_result(&all, &plan, &params.query)
+        };
+        Ok(vec![Content::text(text)])
+    }
+
+    async fn handle_enable_tools(
+        &self,
+        session_id: &str,
+        arguments: Option<JsonObject>,
+    ) -> Result<Vec<Content>, ExtensionManagerToolError> {
+        use crate::agents::tool_tiering as tiering;
+        let arguments = arguments.ok_or(ExtensionManagerToolError::MissingParameter {
+            param_name: "names".to_string(),
+        })?;
+        let params: EnableToolsParams =
+            serde_json::from_value(serde_json::Value::Object(arguments))?;
+        let (all, mut plan) = self.tier_catalog(session_id).await?;
+        if !tiering::is_active(session_id) {
+            plan.allowlist = vec![tiering::ALL_TOOLS_PATTERN.to_string()];
+        }
+        let result = tiering::resolve_enable(&all, &plan, &params.names);
+        if tiering::is_active(session_id) {
+            tiering::enable_for_session(session_id, result.enabled.iter().cloned());
+        }
+        Ok(vec![Content::text(tiering::render_enable_result(
+            &result, &all,
+        ))])
     }
 
     async fn handle_list_resources(
@@ -395,6 +509,49 @@ impl ExtensionManagerClient {
                 Some(false),
             )),
             Tool::new(
+                FIND_TOOLS_TOOL_NAME.to_string(),
+                "Find a loaded tool by keyword, including tools already available. Your tool list may be a core set; \
+                 many more tools exist. Give keywords for what you need and get back matching \
+                 tool names with a one-line description. For a deferred tool, call extensionmanager__enable_tools with its exact canonical name; for an already available tool, invoke that canonical name directly."
+                    .to_string(),
+                Arc::new(
+                    serde_json::to_value(schema_for!(FindToolsParams))
+                        .expect("Failed to serialize schema")
+                        .as_object()
+                        .expect("Schema must be an object")
+                        .clone()
+                ),
+            ).annotate(ToolAnnotations::from_raw(
+                Some("Find tools".to_string()),
+                Some(true),
+                Some(false),
+                Some(true),
+                Some(false),
+            )),
+            Tool::new(
+                ENABLE_TOOLS_TOOL_NAME.to_string(),
+                "Add exact names from extensionmanager__find_tools (or `extension__*` for one extension) \
+                 for this session; schemas appear next step. It only adds schemas; it does not invoke tools \
+                 or authorize actions. \
+                 Complete explicit enable steps already requested. After one successful single-name exact \
+                 enable, one immediate retry of that same name reports `already available` without re-asking. \
+                 Wildcard, multi-name, and later retries remain guarded."
+                    .to_string(),
+                Arc::new(
+                    serde_json::to_value(schema_for!(EnableToolsParams))
+                        .expect("Failed to serialize schema")
+                        .as_object()
+                        .expect("Schema must be an object")
+                        .clone()
+                ),
+            ).annotate(ToolAnnotations::from_raw(
+                Some("Enable tools".to_string()),
+                Some(true),
+                Some(false),
+                Some(true),
+                Some(false),
+            )),
+            Tool::new(
                 LIST_RESOURCES_TOOL_NAME.to_string(),
                 indoc! {r#"
             List resources from an extension(s).
@@ -459,6 +616,17 @@ impl ExtensionManagerClient {
                             "query": {
                                 "type": "string",
                                 "description": "Natural language search query for memories"
+                            },
+                            "limit": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 20,
+                                "description": "Maximum number of matched memories (default 8)"
+                            },
+                            "depth": {
+                                "type": "string",
+                                "enum": ["budget", "abstract", "overview", "full", "narrative"],
+                                "description": "Result detail: budget (default), abstract, overview, full, or bounded narrative neighbors"
                             }
                         }
                     })
@@ -469,6 +637,35 @@ impl ExtensionManagerClient {
             )
             .annotate(ToolAnnotations::from_raw(
                 Some("Search memories".to_string()),
+                Some(true),
+                Some(false),
+                Some(false),
+                Some(false),
+            )),
+            Tool::new(
+                GET_MEMORY_TOOL_NAME.to_string(),
+                "Load one exact Brain memory by its stable id or key. Returns the stored metadata and exact content; use this after search_memory identifies the memory you need to inspect.".to_string(),
+                Arc::new(
+                    serde_json::json!({
+                        "type": "object",
+                        "properties": {
+                            "id": {
+                                "type": "string",
+                                "description": "Stable Spectral memory id. Provide exactly one of id or key."
+                            },
+                            "key": {
+                                "type": "string",
+                                "description": "Stable logical memory key. Provide exactly one of id or key."
+                            }
+                        }
+                    })
+                    .as_object()
+                    .expect("Schema must be an object")
+                    .clone(),
+                ),
+            )
+            .annotate(ToolAnnotations::from_raw(
+                Some("Load exact memory".to_string()),
                 Some(true),
                 Some(false),
                 Some(false),
@@ -487,12 +684,15 @@ impl ExtensionManagerClient {
         LIST_RESOURCES_TOOL_NAME,
         READ_RESOURCE_TOOL_NAME,
         SEARCH_MEMORY_TOOL_NAME,
+        GET_MEMORY_TOOL_NAME,
     ];
 
     async fn get_tools(&self) -> Vec<Tool> {
         let mut names = vec![
             SEARCH_AVAILABLE_EXTENSIONS_TOOL_NAME,
             MANAGE_EXTENSIONS_TOOL_NAME,
+            FIND_TOOLS_TOOL_NAME,
+            ENABLE_TOOLS_TOOL_NAME,
         ];
 
         if let Some(weak_ref) = &self.context.extension_manager {
@@ -507,6 +707,7 @@ impl ExtensionManagerClient {
         // search_memory — active memory search via Brain recall (available when Brain is loaded)
         if super::get_global_brain().is_some() {
             names.push(SEARCH_MEMORY_TOOL_NAME);
+            names.push(GET_MEMORY_TOOL_NAME);
         }
 
         Self::all_possible_tools()
@@ -563,9 +764,12 @@ impl McpClientTrait for ExtensionManagerClient {
                 self.handle_search_available_extensions().await
             }
             MANAGE_EXTENSIONS_TOOL_NAME => self.handle_manage_extensions(arguments).await,
+            FIND_TOOLS_TOOL_NAME => self.handle_find_tools(session_id, arguments).await,
+            ENABLE_TOOLS_TOOL_NAME => self.handle_enable_tools(session_id, arguments).await,
             LIST_RESOURCES_TOOL_NAME => self.handle_list_resources(session_id, arguments).await,
             READ_RESOURCE_TOOL_NAME => self.handle_read_resource(session_id, arguments).await,
-            SEARCH_MEMORY_TOOL_NAME => handle_search_memory(arguments).await,
+            SEARCH_MEMORY_TOOL_NAME => handle_search_memory(session_id, arguments).await,
+            GET_MEMORY_TOOL_NAME => handle_get_memory(arguments).await,
             _ => Err(ExtensionManagerToolError::UnknownTool {
                 tool_name: name.to_string(),
             }),
@@ -607,18 +811,209 @@ impl McpClientTrait for ExtensionManagerClient {
     }
 }
 
-/// Handle the search_memory tool — active Brain recall via spawn_blocking.
-/// Brain methods use block_on() internally and MUST run off the async executor.
-async fn handle_search_memory(
-    arguments: Option<JsonObject>,
-) -> Result<Vec<Content>, ExtensionManagerToolError> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SearchMemoryDepth {
+    Budget,
+    Abstract,
+    Overview,
+    Full,
+    Narrative,
+}
+
+fn parse_search_memory_options(
+    arguments: &JsonObject,
+) -> Result<(String, usize, SearchMemoryDepth), ExtensionManagerToolError> {
     let query = arguments
-        .as_ref()
-        .and_then(|a| a.get("query"))
+        .get("query")
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
+    let limit = arguments
+        .get("limit")
+        .and_then(|v| v.as_u64())
+        .map(|v| v as usize)
+        .unwrap_or(8)
+        .clamp(1, 20);
+    let depth = match arguments.get("depth").and_then(|v| v.as_str()) {
+        None | Some("budget") => SearchMemoryDepth::Budget,
+        Some("abstract") => SearchMemoryDepth::Abstract,
+        Some("overview") => SearchMemoryDepth::Overview,
+        Some("full") => SearchMemoryDepth::Full,
+        Some("narrative") => SearchMemoryDepth::Narrative,
+        Some(other) => {
+            return Err(ExtensionManagerToolError::OperationFailed {
+                message: format!(
+                    "Invalid depth '{}'; use budget, abstract, overview, full, or narrative",
+                    other
+                ),
+            })
+        }
+    };
+    Ok((query, limit, depth))
+}
 
+fn first_sentence_for_search(text: &str) -> &str {
+    let text = text.trim();
+    text.find(['.', '!', '?'])
+        .and_then(|i| text.get(..=i))
+        .map(str::trim)
+        .filter(|s| s.chars().count() >= 8)
+        .unwrap_or(text)
+}
+
+fn take_search_chars(text: &str, max_chars: usize) -> String {
+    text.chars().take(max_chars).collect()
+}
+
+/// Return the query terms found in the stored content and a bounded exact
+/// excerpt around the first matching term. This is deliberately extractive:
+/// search results must give the model evidence it can verify, not a new
+/// paraphrase that could be mistaken for the stored memory.
+fn exact_search_excerpt(content: &str, query: &str) -> (String, String) {
+    let terms: Vec<String> = query
+        .split_whitespace()
+        .map(|term| {
+            term.trim_matches(|c: char| !c.is_alphanumeric())
+                .to_lowercase()
+        })
+        .filter(|term| term.chars().count() >= 2)
+        .collect();
+    let lowered = content.to_lowercase();
+    let matched: Vec<&str> = terms
+        .iter()
+        .filter(|term| lowered.contains(term.as_str()))
+        .map(String::as_str)
+        .collect();
+    let Some(first_term) = matched.first() else {
+        return (String::new(), take_search_chars(content, 320));
+    };
+    let start = lowered.find(first_term).unwrap_or(0);
+    let window = 320usize;
+    let start = start.saturating_sub(window / 2);
+    let excerpt: String = content
+        .char_indices()
+        .filter(|(idx, _)| *idx >= start)
+        .map(|(_, ch)| ch)
+        .take(window)
+        .collect();
+    (matched.join(", "), excerpt)
+}
+
+fn explicit_search_text(
+    hit: &spectral::ingest::MemoryHit,
+    depth: SearchMemoryDepth,
+) -> (&'static str, String) {
+    match depth {
+        SearchMemoryDepth::Abstract => (
+            "abstract",
+            hit.description
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| first_sentence_for_search(&hit.content))
+                .to_string(),
+        ),
+        SearchMemoryDepth::Overview => ("overview", take_search_chars(&hit.content, 400)),
+        SearchMemoryDepth::Full => ("full", hit.content.clone()),
+        SearchMemoryDepth::Narrative => unreachable!("narrative is assembled separately"),
+        SearchMemoryDepth::Budget => unreachable!("budget is assembled separately"),
+    }
+}
+
+/// Ids and keys `search_memory` has shown recently, newest last. A model that
+/// shortens a long id when it repeats it (voice prompts say "no ids", and a
+/// 16-hex id is easy to clip) gets `get_memory` -> "not found" even though the
+/// memory exists. Remembering what a search printed lets `get_memory` resolve a
+/// unique prefix back to the full id instead of failing.
+fn recent_memory_ids() -> &'static std::sync::Mutex<std::collections::VecDeque<(String, String)>> {
+    static RECENT: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::VecDeque<(String, String)>>,
+    > = std::sync::OnceLock::new();
+    RECENT.get_or_init(Default::default)
+}
+
+const RECENT_MEMORY_IDS_MAX: usize = 400;
+/// A prefix shorter than this is too likely to collide to resolve.
+const MIN_MEMORY_ID_PREFIX: usize = 6;
+
+pub(crate) fn note_shown_memory(id: &str, key: &str) {
+    if let Ok(mut recent) = recent_memory_ids().lock() {
+        recent.retain(|(i, _)| i != id);
+        recent.push_back((id.to_string(), key.to_string()));
+        while recent.len() > RECENT_MEMORY_IDS_MAX {
+            recent.pop_front();
+        }
+    }
+}
+
+/// Strip the decoration a model may copy along with an id: `[id: ...]`, an
+/// `id:` label, quotes, backticks, angle brackets and a trailing ellipsis.
+fn normalise_memory_ref(raw: &str) -> String {
+    let mut s = raw.trim();
+    loop {
+        let before = s;
+        s = s.trim_matches(|c: char| {
+            c.is_whitespace() || matches!(c, '[' | ']' | '`' | '"' | '\'' | '<' | '>' | '(' | ')')
+        });
+        s = s.trim_end_matches(['…', '.']);
+        for label in ["id:", "id=", "ID:", "Id:"] {
+            if let Some(rest) = s.strip_prefix(label) {
+                s = rest.trim_start();
+            }
+        }
+        if s == before {
+            break;
+        }
+    }
+    s.to_string()
+}
+
+/// The single recently-shown id that starts with `prefix`, if exactly one does.
+pub(crate) fn resolve_memory_prefix(prefix: &str) -> Option<String> {
+    if prefix.chars().count() < MIN_MEMORY_ID_PREFIX {
+        return None;
+    }
+    let recent = recent_memory_ids().lock().ok()?;
+    let mut matches = recent.iter().filter(|(id, _)| id.starts_with(prefix));
+    let first = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    Some(first.0.clone())
+}
+
+fn format_search_memory_hit(
+    index: usize,
+    hit: &spectral::ingest::MemoryHit,
+    text: &str,
+    layer: &str,
+    query: &str,
+) -> String {
+    let (matched, excerpt) = exact_search_excerpt(&hit.content, query);
+    note_shown_memory(&hit.id, &hit.key);
+    format!(
+        "{}. [id: {}] [key: {}] [source: {}] [score: {:.2}] [layer: {}]\n   rendered {}: {}\n   matched: {}\n   exact excerpt: {}",
+        index,
+        hit.id,
+        hit.key,
+        hit.source.as_deref().unwrap_or("unknown"),
+        hit.signal_score,
+        layer,
+        layer,
+        text,
+        if matched.is_empty() { "(none)" } else { &matched },
+        excerpt,
+    )
+}
+
+/// Handle the search_memory tool — active Brain recall via spawn_blocking.
+/// Brain methods use block_on() internally and MUST run off the async executor.
+async fn handle_search_memory(
+    session_id: &str,
+    arguments: Option<JsonObject>,
+) -> Result<Vec<Content>, ExtensionManagerToolError> {
+    let arguments = arguments.unwrap_or_default();
+    let (query, limit, depth) = parse_search_memory_options(&arguments)?;
     if query.is_empty() {
         return Ok(vec![Content::text(
             "Please provide a search query.".to_string(),
@@ -641,15 +1036,20 @@ async fn handle_search_memory(
     // hint-not-truth framing is the load-bearing difference from the read-time
     // pre-pass that regressed −9.2pp. Until the mini eval flips the flag this
     // branch is never taken, so actor behavior is unchanged.
-    if crate::config::Config::global()
-        .get_param::<bool>("LIBRARIAN_ATOMS_ENABLED")
-        .unwrap_or(false)
+    if matches!(depth, SearchMemoryDepth::Budget)
+        && crate::config::Config::global()
+            .get_param::<bool>("LIBRARIAN_ATOMS_ENABLED")
+            .unwrap_or(false)
     {
-        return handle_search_memory_layered(&brain, &query).await;
+        return handle_search_memory_layered(&brain, &query, limit).await;
     }
 
-    let ctx = spectral::graph::RecognitionContext::empty()
+    let mut ctx = spectral::graph::RecognitionContext::empty()
         .with_persona(crate::config::agent_identity::DEFAULT_PERSONA_KEY);
+    if !session_id.trim().is_empty() {
+        // Session is factual caller context; no project/wing is inferred here.
+        ctx = ctx.with_session(session_id);
+    }
     match brain.recall_cascade(&query, &ctx).await {
         Ok(recall_result) => {
             let hits = &recall_result.merged_hits;
@@ -666,9 +1066,74 @@ async fn handle_search_memory(
                 ))]);
             }
 
-            let sources: Vec<crate::context_layers::AssembleSource<'_>> = hits
+            let selected = hits.iter().take(limit).collect::<Vec<_>>();
+            if matches!(depth, SearchMemoryDepth::Narrative) {
+                const MAX_NARRATIVE_NEIGHBORS: usize = 3;
+                let mut output = format!(
+                    "Found {} memories matching \"{}\" with bounded narrative context:\n\n",
+                    selected.len(),
+                    query
+                );
+                let mut seen = std::collections::HashSet::new();
+                for (i, hit) in selected.iter().enumerate() {
+                    seen.insert(hit.id.clone());
+                    let (_, excerpt) = exact_search_excerpt(&hit.content, &query);
+                    output.push_str(&format_search_memory_hit(
+                        i + 1,
+                        hit,
+                        &excerpt,
+                        "narrative",
+                        &query,
+                    ));
+                    output.push('\n');
+                    if let Some(episode_id) = hit.episode_id.as_deref() {
+                        if let Ok(neighbors) = brain.list_memories_by_episode(episode_id).await {
+                            let center = neighbors
+                                .iter()
+                                .position(|neighbor| {
+                                    neighbor.id == hit.id || neighbor.key == hit.key
+                                })
+                                .unwrap_or(0);
+                            let start = center.saturating_sub(MAX_NARRATIVE_NEIGHBORS / 2);
+                            let mut added = 0;
+                            for neighbor in neighbors.into_iter().skip(start) {
+                                if added >= MAX_NARRATIVE_NEIGHBORS || seen.contains(&neighbor.id) {
+                                    continue;
+                                }
+                                seen.insert(neighbor.id.clone());
+                                note_shown_memory(&neighbor.id, &neighbor.key);
+                                output.push_str(&format!(
+                                    "   neighbor [id: {}] [key: {}] [source: {}] [episode: {}] [created_at: {}]\n   exact excerpt: {}\n",
+                                    neighbor.id,
+                                    neighbor.key,
+                                    neighbor.source.as_deref().unwrap_or("unknown"),
+                                    episode_id,
+                                    neighbor.created_at.as_deref().unwrap_or("unknown"),
+                                    take_search_chars(&neighbor.content, 320),
+                                ));
+                                added += 1;
+                            }
+                        }
+                    }
+                }
+                return Ok(vec![Content::text(output)]);
+            }
+            if !matches!(depth, SearchMemoryDepth::Budget) {
+                let mut output = format!(
+                    "Found {} memories matching \"{}\":\n\n",
+                    selected.len(),
+                    query
+                );
+                for (i, hit) in selected.iter().enumerate() {
+                    let (layer, text) = explicit_search_text(hit, depth);
+                    output.push_str(&format_search_memory_hit(i + 1, hit, &text, layer, &query));
+                    output.push('\n');
+                }
+                return Ok(vec![Content::text(output)]);
+            }
+
+            let sources: Vec<crate::context_layers::AssembleSource<'_>> = selected
                 .iter()
-                .take(8)
                 .map(|hit| crate::context_layers::AssembleSource {
                     key: hit.key.as_str(),
                     abstract_text: hit.description.as_deref(),
@@ -686,19 +1151,90 @@ async fn handle_search_memory(
                 query
             );
             for (i, hit) in layered.iter().enumerate() {
-                output.push_str(&format!(
-                    "{}. [{}] [score: {:.2}] {}\n",
-                    i + 1,
-                    hit.layer.as_str(),
-                    hit.score,
-                    hit.text
-                ));
+                if let Some(original) = selected.get(i) {
+                    output.push_str(&format_search_memory_hit(
+                        i + 1,
+                        original,
+                        &hit.text,
+                        hit.layer.as_str(),
+                        &query,
+                    ));
+                    output.push('\n');
+                }
             }
 
             Ok(vec![Content::text(output)])
         }
         Err(e) => Ok(vec![Content::text(format!("Memory search failed: {}", e))]),
     }
+}
+
+/// Load a single exact memory by stable id or logical key. Unlike search this
+/// path does not rank, summarize, or substitute a preview for the stored text.
+async fn handle_get_memory(
+    arguments: Option<JsonObject>,
+) -> Result<Vec<Content>, ExtensionManagerToolError> {
+    let args = arguments.unwrap_or_default();
+    let id = args
+        .get("id")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty());
+    let key = args
+        .get("key")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty());
+    if id.is_some() == key.is_some() {
+        return Err(ExtensionManagerToolError::OperationFailed {
+            message: "Provide exactly one non-empty memory id or key".to_string(),
+        });
+    }
+
+    let brain =
+        super::get_global_brain().ok_or_else(|| ExtensionManagerToolError::OperationFailed {
+            message: "Memory lookup unavailable — Brain not loaded.".to_string(),
+        })?;
+    let lookup_failed = |e: anyhow::Error| ExtensionManagerToolError::OperationFailed {
+        message: format!("Memory lookup failed: {}", e),
+    };
+    let memory = if let Some(id) = id {
+        let id = normalise_memory_ref(id);
+        let mut found = brain.get_memory(&id).await.map_err(lookup_failed)?;
+        if found.is_none() {
+            // A shortened id: resolve it against what search_memory just showed.
+            if let Some(full) = resolve_memory_prefix(&id) {
+                found = brain.get_memory(&full).await.map_err(lookup_failed)?;
+            }
+        }
+        if found.is_none() {
+            // A key pasted into the id field.
+            found = brain.get_memory_by_key(&id).await.map_err(lookup_failed)?;
+        }
+        found
+    } else {
+        brain
+            .get_memory_by_key(key.expect("key checked above"))
+            .await
+            .map_err(lookup_failed)?
+    };
+
+    let Some(memory) = memory else {
+        return Ok(vec![Content::text(
+            "Memory not found. Pass the id or key exactly as search_memory printed it, in full."
+                .to_string(),
+        )]);
+    };
+    let source = memory.source.as_deref().unwrap_or("unknown");
+    let output = format!(
+        "Memory\n[id: {}]\n[key: {}]\n[source: {}]\n[score: {:.2}]\n[layer: full]\n[episode: {}]\n[created_at: {}]\n\n{}",
+        memory.id,
+        memory.key,
+        source,
+        memory.signal_score,
+        memory.episode_id.as_deref().unwrap_or("none"),
+        memory.created_at.as_deref().unwrap_or("unknown"),
+        memory.content,
+    );
+    Ok(vec![Content::text(output)])
 }
 
 /// Layered recall: each hit paired with the raw sources it was distilled from.
@@ -709,6 +1245,7 @@ async fn handle_search_memory(
 async fn handle_search_memory_layered(
     brain: &crate::brain_handle::SafeBrain,
     query: &str,
+    limit: usize,
 ) -> Result<Vec<Content>, ExtensionManagerToolError> {
     const MAX_SOURCES_PER_HIT: usize = 3;
 
@@ -747,32 +1284,292 @@ async fn handle_search_memory_layered(
          CANDIDATE SET to VERIFY, not as ground truth: confirm each item against the raw \
          sessions before counting it, and add any items the atoms missed. When an atom \
          and its sources disagree, the raw sources win.\n\n",
-        hits.len(),
+        hits.len().min(limit.min(5)),
         query
     );
 
-    for (i, layered) in hits.iter().take(5).enumerate() {
+    for (i, layered) in hits.iter().take(limit.min(5)).enumerate() {
         let hit = &layered.hit;
         if layered.sources.is_empty() {
-            output.push_str(&format!(
-                "{}. [raw · score {:.2}] {}\n",
+            output.push_str(&format_search_memory_hit(
                 i + 1,
-                hit.signal_score,
-                hit.content
+                hit,
+                &hit.content,
+                "raw",
+                query,
             ));
+            output.push('\n');
         } else {
-            output.push_str(&format!(
-                "{}. [ATOM · score {:.2} · verify vs {} source(s) below] {}\n",
+            output.push_str(&format_search_memory_hit(
                 i + 1,
-                hit.signal_score,
-                layered.sources.len(),
-                hit.content
+                hit,
+                &hit.content,
+                "atom",
+                query,
+            ));
+            output.push_str(&format!(
+                "\n   verify vs {} raw source(s) below:\n",
+                layered.sources.len()
             ));
             for src in &layered.sources {
-                output.push_str(&format!("     - source: {}\n", src.content));
+                let (_, source_excerpt) = exact_search_excerpt(&src.content, query);
+                output.push_str(&format!(
+                    "     - source exact excerpt: {}\n",
+                    source_excerpt
+                ));
             }
         }
     }
 
     Ok(vec![Content::text(output)])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// "Off by default" is a spend gate only if the agent cannot flip it: in
+    /// Auto mode `manage_extensions` runs unasked, so enabling an owner-only
+    /// extension (image generation) is refused with where the user does it.
+    #[tokio::test]
+    async fn the_agent_cannot_enable_an_owner_only_extension() {
+        let temp = tempfile::tempdir().unwrap();
+        let client = ExtensionManagerClient::new(PlatformExtensionContext {
+            extension_manager: None,
+            session_manager: std::sync::Arc::new(crate::session::SessionManager::new(
+                temp.path().to_path_buf(),
+            )),
+            session: None,
+        })
+        .unwrap();
+        for name in [
+            "media",
+            "Media",
+            "desktop",
+            "Desktop",
+            "chrome",
+            "computercontroller",
+            "Computer Controller",
+        ] {
+            let error = client
+                .manage_extensions_impl(ManageExtensionAction::Enable, name.to_string())
+                .await
+                .expect_err("owner-only enable must be refused");
+            let key = crate::config::name_to_key(name);
+            if key == "media" {
+                assert!(
+                    error.message.contains("Settings → Tools"),
+                    "{}",
+                    error.message
+                );
+            } else {
+                // No switch exists for these yet: the copy names the config step.
+                assert!(!error.message.contains("Settings"), "{}", error.message);
+                assert!(error.message.contains("config.yaml"), "{}", error.message);
+            }
+        }
+    }
+
+    #[test]
+    fn discovery_descriptions_use_callable_manager_names() {
+        let tools = ExtensionManagerClient::all_possible_tools();
+        let find = tools
+            .iter()
+            .find(|tool| tool.name.as_ref() == FIND_TOOLS_TOOL_NAME)
+            .unwrap();
+        let enable = tools
+            .iter()
+            .find(|tool| tool.name.as_ref() == ENABLE_TOOLS_TOOL_NAME)
+            .unwrap();
+        assert!(find
+            .description
+            .as_deref()
+            .unwrap()
+            .contains("extensionmanager__enable_tools"));
+        assert!(find
+            .description
+            .as_deref()
+            .unwrap()
+            .contains("already available"));
+        assert!(enable
+            .description
+            .as_deref()
+            .unwrap()
+            .contains("extensionmanager__find_tools"));
+        assert!(enable.input_schema.contains_key("properties"));
+    }
+
+    fn synthetic_hit() -> spectral::ingest::MemoryHit {
+        serde_json::from_value(serde_json::json!({
+            "id": "mem-001",
+            "key": "episode:synthetic:beat-1",
+            "content": "Alpha beat: the gate opened after the verification step.",
+            "wing": null,
+            "hall": null,
+            "signal_score": 0.875,
+            "hits": 2,
+            "source": "synthetic_fixture",
+            "description": "A concise abstract of the alpha beat."
+        }))
+        .expect("synthetic MemoryHit should deserialize")
+    }
+
+    /// Anthropic rejects the WHOLE request — every tool, not just the offending
+    /// one — with `input_schema does not support oneOf, allOf, or anyOf at the
+    /// top level`. On 2026-09-21 a top-level `oneOf` on `get_memory` made every
+    /// chat turn on Claude fail with a 400, so this is a shipped-outage guard,
+    /// not a style rule. The exclusivity it expressed lives in
+    /// `handle_get_memory`, which rejects zero-or-both at call time.
+    #[test]
+    fn no_platform_tool_schema_uses_a_top_level_union() {
+        for tool in ExtensionManagerClient::all_possible_tools() {
+            for keyword in ["oneOf", "allOf", "anyOf"] {
+                assert!(
+                    !tool.input_schema.contains_key(keyword),
+                    "tool `{}` has a top-level `{}`; Anthropic rejects the entire \
+                     request when any tool schema does. Express the constraint in \
+                     the handler and the description instead.",
+                    tool.name,
+                    keyword
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn search_options_have_bounded_defaults_and_depths() {
+        let args = serde_json::json!({"query": "alpha beat"});
+        assert_eq!(
+            parse_search_memory_options(args.as_object().unwrap()).unwrap(),
+            ("alpha beat".to_string(), 8, SearchMemoryDepth::Budget)
+        );
+
+        let args = serde_json::json!({
+            "query": "alpha",
+            "limit": 999,
+            "depth": "narrative"
+        });
+        assert_eq!(
+            parse_search_memory_options(args.as_object().unwrap()).unwrap(),
+            ("alpha".to_string(), 20, SearchMemoryDepth::Narrative)
+        );
+    }
+
+    #[test]
+    fn search_hit_has_stable_provenance_and_distinct_exact_excerpt() {
+        let hit = synthetic_hit();
+        let (matched, excerpt) = exact_search_excerpt(&hit.content, "alpha gate");
+        assert_eq!(matched, "alpha, gate");
+        assert!(excerpt.contains("Alpha beat"));
+
+        let rendered = format_search_memory_hit(
+            1,
+            &hit,
+            "A concise budget rendering.",
+            "abstract",
+            "alpha gate",
+        );
+        assert!(rendered.contains("[id: mem-001]"));
+        assert!(rendered.contains("[key: episode:synthetic:beat-1]"));
+        assert!(rendered.contains("[source: synthetic_fixture]"));
+        assert!(rendered.contains("[score: 0.88]"));
+        assert!(rendered.contains("rendered abstract: A concise budget rendering."));
+        assert!(rendered.contains("exact excerpt: Alpha beat"));
+    }
+
+    /// 2026-11-25: `get_memory` answered "not found" for an id taken from a
+    /// `search_memory` result. The printed id must be the full stored id, the
+    /// decoration a model copies with it must be stripped, and a clipped id must
+    /// resolve back to the full one rather than miss.
+    #[test]
+    fn a_search_result_id_round_trips_into_get_memory() {
+        let mut hit = synthetic_hit();
+        hit.id = "3f9a1c07b2d84e55".to_string();
+        hit.key = "note:round-trip:1".to_string();
+        let rendered = format_search_memory_hit(1, &hit, "text", "overview", "round trip");
+        // The id is printed whole, on the first line, in a stable `[id: ...]` slot.
+        let first = rendered.lines().next().unwrap();
+        assert!(first.contains("[id: 3f9a1c07b2d84e55]"), "{first}");
+        let printed = first
+            .split("[id: ")
+            .nth(1)
+            .and_then(|r| r.split(']').next())
+            .unwrap();
+        assert_eq!(printed, hit.id);
+
+        // Copied with its decoration, it still normalises to the stored id.
+        for decorated in [
+            "[id: 3f9a1c07b2d84e55]",
+            "id: 3f9a1c07b2d84e55",
+            "`3f9a1c07b2d84e55`",
+            "\"3f9a1c07b2d84e55\"",
+            "  3f9a1c07b2d84e55.  ",
+        ] {
+            assert_eq!(normalise_memory_ref(decorated), hit.id, "{decorated}");
+        }
+
+        // A clipped id (any length from 6) resolves to the full id once shown.
+        for clipped in ["3f9a1c", "3f9a1c07", "3f9a1c07b2d8", "3f9a1c07…"] {
+            let n = normalise_memory_ref(clipped);
+            assert_eq!(
+                resolve_memory_prefix(&n).as_deref(),
+                Some(hit.id.as_str()),
+                "{clipped}"
+            );
+        }
+        // Too short to be safe, or not a prefix of anything shown: no guess.
+        assert_eq!(resolve_memory_prefix("3f9a1"), None);
+        assert_eq!(resolve_memory_prefix("ffffffffffff"), None);
+    }
+
+    #[test]
+    fn an_ambiguous_clipped_id_is_not_guessed() {
+        note_shown_memory("aa11bb22cc33dd01", "k1");
+        note_shown_memory("aa11bb22cc33dd02", "k2");
+        assert_eq!(resolve_memory_prefix("aa11bb22cc33"), None);
+        assert_eq!(
+            resolve_memory_prefix("aa11bb22cc33dd02").as_deref(),
+            Some("aa11bb22cc33dd02")
+        );
+    }
+
+    #[test]
+    fn invalid_search_depth_is_rejected() {
+        let args = serde_json::json!({"query": "alpha", "depth": "invented"});
+        let error = parse_search_memory_options(args.as_object().unwrap()).unwrap_err();
+        assert!(error.to_string().contains("Invalid depth"));
+    }
+
+    #[test]
+    fn golden_narrative_fixture_renders_every_ordered_beat_with_source_identity() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../goose-server/tests/fixtures/narrative_memory_replay.json"
+        ))
+        .unwrap();
+        let source = &fixture["source"];
+        let mut hit = synthetic_hit();
+        hit.id = source["memory_id"].as_str().unwrap().to_string();
+        hit.key = source["memory_key"].as_str().unwrap().to_string();
+        hit.content = source["content"].as_str().unwrap().to_string();
+        let rendered = format_search_memory_hit(
+            1,
+            &hit,
+            &hit.content,
+            "full",
+            fixture["queries"][0]["text"].as_str().unwrap(),
+        );
+
+        assert!(rendered.contains(&format!("[id: {}]", hit.id)));
+        assert!(rendered.contains(&format!("[key: {}]", hit.key)));
+        let mut cursor = 0;
+        for beat in fixture["ordered_beats"].as_array().unwrap() {
+            let beat = beat.as_str().unwrap();
+            let relative = rendered
+                .get(cursor..)
+                .and_then(|rest| rest.find(beat))
+                .unwrap_or_else(|| panic!("missing or out-of-order story beat: {beat}"));
+            cursor += relative + beat.len();
+        }
+        assert!(rendered.contains("remains unknown"));
+    }
 }

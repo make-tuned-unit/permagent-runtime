@@ -1,0 +1,46 @@
+{
+  "candidateDaemonSha256": "2428b456b2737c8f303a741ac5da90fa91bd9a7319b7f982af9671bf3e284994",
+  "product": {
+    "present": true,
+    "symbol": "AAPL",
+    "currency": "USD",
+    "exchange": "NasdaqGS",
+    "price": 345.67,
+    "previousClose": 350.95,
+    "change": -5.279999999999973,
+    "changePercent": -1.5044878187775959,
+    "quotedAt": "2026-12-03T18:09:32+00:00",
+    "marketClosed": false,
+    "quoteError": null
+  },
+  "reference": {
+    "source": "https://api.nasdaq.com/api/quote/AAPL/chart?assetclass=stocks",
+    "asOf": "Dec 3, 2026 1:09 PM ET",
+    "sameMinute": "1:09 PM ET",
+    "price": 345.7205,
+    "previousClose": 350.95
+  },
+  "markToMarket": {
+    "entryPrice": 150.25,
+    "shares": 4,
+    "costBasis": 601.0,
+    "last": 345.67,
+    "expectedMarketValue": 1382.68,
+    "actualMarketValue": 1382.68,
+    "expectedUnrealized": 781.68,
+    "actualUnrealized": 781.68,
+    "expectedUnrealizedPct": 130.063228,
+    "actualUnrealizedPct": 130.063228,
+    "expectedNetPnl": 781.68,
+    "actualNetPnl": 781.68,
+    "matches": true
+  },
+  "checks": {
+    "previousCloseMatchesToCent": true,
+    "changeUsesPriorSession": true,
+    "percentageUsesPriorSession": true,
+    "sameMinuteReferenceWithin20BasisPoints": true,
+    "holdingInternalArithmetic": true
+  },
+  "passed": true
+}

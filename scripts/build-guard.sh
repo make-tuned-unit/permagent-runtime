@@ -53,6 +53,18 @@ ALLOW_SHARED_TARGET="${ALLOW_SHARED_TARGET:-0}"
 # guard that believes it is guarding is worse than no guard.
 WORKTREES_ROOT="${WORKTREES_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/permagent-worktrees}"
 
+# Pin the toolchain managers to their real homes. A test that points HOME at a
+# tempdir and then runs a hermit shim (cargo/rustc/rustfmt) otherwise installs a
+# whole 1.4 GB toolchain into that tempdir (eleven copies, 4 GiB free, 2026-10-20).
+# A variable already set, or a directory that does not exist, is left alone.
+for pair in "RUSTUP_HOME:.rustup" "CARGO_HOME:.cargo" \
+  "HERMIT_STATE_DIR:Library/Caches/hermit" "HERMIT_STATE_DIR:.cache/hermit"; do
+  var="${pair%%:*}"; rel="${pair#*:}"
+  if [ -z "${!var:-}" ] && [ -n "${HOME:-}" ] && [ -d "$HOME/$rel" ]; then
+    export "$var=$HOME/$rel"
+  fi
+done
+
 log() { printf '[build-guard %s] %s\n' "$(date '+%H:%M:%S')" "$*" >&2; }
 
 # ---- args ------------------------------------------------------------------

@@ -9,7 +9,8 @@ import { useCallback, useEffect, useState, type CSSProperties } from 'react';
 import { apiFetch } from '../../lib/api';
 import { font, radius, space, type, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
-import { Button } from '../common/Button';
+import { Button, sizeVars } from '../common/Button';
+import { TextField } from '../common/Field';
 import { Toggle } from '../common/Toggle';
 
 interface CategoryView {
@@ -147,16 +148,20 @@ export function DataSourcesSection() {
               className="pa-btn"
               aria-selected={on}
               onClick={() => setCategory(c.name)}
+              data-size="regular"
               style={{
-                ...type.micro,
+                // C5: the medium control box from the size tokens (24px,
+                // 13px label, the control corner) — was a literal 6x10 pad
+                // with an 11px label. A wrapping filter of every catalogue
+                // category, so not equal segments (Segmented would be a
+                // layout redesign); it keeps its tab semantics.
+                ...sizeVars('regular'),
                 '--pa-btn-bg': 'transparent',
-                '--pa-btn-fg': on ? colors.cyan : colors.text,
+                '--pa-btn-fg': on ? colors.accentText : colors.text,
                 '--pa-btn-border': on ? colors.cyan : colors.border,
                 '--pa-btn-bg-hover': on ? colors.cyanSoft : colors.surfaceHi,
                 '--pa-btn-border-hover': on ? colors.cyan : colors.borderHi,
                 '--pa-btn-bg-active': on ? colors.cyanGlow : colors.surface,
-                '--pa-btn-pad': '6px 10px',
-                '--pa-btn-radius': `${radius.sm}px`,
                 fontFamily: font.body,
               } as CSSProperties}
             >
@@ -180,7 +185,7 @@ export function DataSourcesSection() {
               border: `1px solid ${colors.border}`,
               borderRadius: radius.md,
               padding: `${space.xl}px 14px`,
-              background: colors.bgDeeper,
+              background: colors.fillSubtle,
               display: 'flex',
               flexDirection: 'column',
               gap: space.md,
@@ -206,30 +211,22 @@ export function DataSourcesSection() {
             </div>
             {e.enabled && e.auth.toLowerCase() === 'apikey' && (
               <div style={{ display: 'flex', gap: space.sm, alignItems: 'center' }}>
-                <input
+                <TextField
                   type="password"
                   autoComplete="off"
+                  aria-label={`${e.name} API key`}
                   placeholder={e.keyPresent ? 'key saved — paste to replace' : 'API key'}
                   value={keyDraft[e.slug] ?? ''}
                   onChange={(ev) => setKeyDraft((d) => ({ ...d, [e.slug]: ev.target.value }))}
-                  style={{
-                    flex: 1, fontFamily: font.mono, fontSize: textSize.micro, color: colors.text,
-                    background: colors.inputBg, border: `1px solid ${colors.border}`,
-                    borderRadius: radius.sm, padding: `${space.sm}px ${space.md}px`, outline: 'none', minWidth: 0,
-                  }}
+                  style={{ flex: 1, minWidth: 0, fontFamily: font.mono }}
                 />
-                <Button
+                <Button size="regular"
                   colors={colors}
                   variant="ghostOn"
                   type="button"
                   disabled={busy === e.slug || !(keyDraft[e.slug] ?? '').trim()}
                   onClick={() => saveKey(e.slug)}
-                  style={{
-                    ...type.micro,
-                    '--pa-btn-pad': '6px 10px',
-                    '--pa-btn-radius': `${radius.sm}px`,
-                    fontFamily: font.body,
-                  } as CSSProperties}
+                  style={{ fontFamily: font.body } as CSSProperties}
                 >
                   Save key
                 </Button>

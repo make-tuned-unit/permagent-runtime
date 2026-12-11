@@ -5,9 +5,9 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering};
 #[cfg(not(windows))]
 use std::sync::Arc;
-#[cfg(not(windows))]
-use std::sync::Mutex;
-use std::time::Duration;
+#[cfg(all(not(windows), not(test)))]
+use std::sync::LazyLock;
+use std::time::{Duration, Instant};
 
 use rmcp::model::{CallToolResult, Content};
 use schemars::JsonSchema;
@@ -15,11 +15,11 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, BufReader};
 #[cfg(not(windows))]
 use tokio::sync::OnceCell;
-#[cfg(not(windows))]
-use tokio::task::JoinHandle;
 use tokio_stream::{wrappers::SplitStream, StreamExt};
 
+use super::shell_call_log::{self, ShellCallRecord};
 use crate::agents::platform_extensions::goal_engine::{self, worker_git_env};
+use crate::agents::platform_extensions::worktree_env;
 use crate::subprocess::SubprocessExt;
 
 /// Check if the current process is running inside a Flatpak sandbox.
@@ -137,6 +137,10 @@ pub struct ShellParams {
     pub command: String,
     #[serde(default)]
     pub timeout_secs: Option<u64>,
+    /// Only for osascript/cliclick GUI scripting: the owner's own words from
+    /// their chat message, verbatim, asking for it. Currently ignored: a confirmation is still requested.
+    #[serde(default)]
+    pub owner_instruction: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -192,6 +196,7 @@ fn resolve_login_shell_path() -> Option<String> {
     // would cause goose to receive SIGTTIN and be suspended on startup.
     cmd.wrap(ProcessSession);
 
+    // permagent-dispatch: seam=login_shell_path_probe_v1 class=excluded reason=deterministic_local authority=typed_local_subprocess
     let mut child = cmd.spawn().ok()?;
 
     let mut stdout = child.stdout().take()?;
@@ -226,70 +231,107 @@ fn resolve_login_shell_path() -> Option<String> {
     }
 }
 
-/// Resolves the user's login-shell PATH in the background.
+/// The user's login-shell PATH, resolved at most once and then cached.
 ///
-/// Spawned at `ShellTool` construction so the ~hundreds-of-ms cost of sourcing
-/// the user's shell profile overlaps with the rest of agent setup and the
-/// first LLM turn. The first `shell` invocation awaits the result; subsequent
-/// invocations read from the cached cell.
+/// `ShellTool::new` starts resolving it in the background so the
+/// ~hundreds-of-ms cost of sourcing the user's shell profile overlaps with the
+/// rest of agent setup and the first LLM turn. The first `get` awaits the
+/// result; later calls read the cached cell.
+///
+/// Lane R62b: one process-wide instance ([`shared_login_path`]) serves both
+/// the `shell` tool and the `verify` tool, so a check `verify` runs resolves
+/// `python3` (or `node`, `cargo`, ...) on the same PATH the worker's own shell
+/// commands used.
 #[cfg(not(windows))]
-struct LoginPath {
+pub(crate) struct LoginPath {
     cell: OnceCell<Option<Arc<str>>>,
-    handle: Mutex<Option<JoinHandle<Option<String>>>>,
 }
 
 #[cfg(not(windows))]
 impl LoginPath {
-    fn spawn() -> Self {
-        let handle = tokio::task::spawn_blocking(resolve_login_shell_path);
+    #[cfg(not(test))]
+    fn lazy() -> Self {
         Self {
             cell: OnceCell::new(),
-            handle: Mutex::new(Some(handle)),
         }
     }
 
-    #[cfg(test)]
-    fn resolved(value: Option<String>) -> Self {
+    /// A trusted fixed PATH that never consults the interactive login shell.
+    pub(crate) fn fixed(value: Option<String>) -> Self {
         let cell = OnceCell::new();
         let _ = cell.set(value.map(Arc::from));
-        Self {
-            cell,
-            handle: Mutex::new(None),
-        }
+        Self { cell }
     }
 
-    async fn get(&self) -> Option<Arc<str>> {
+    /// A PATH that is already known, so no login shell is ever spawned.
+    #[cfg(test)]
+    pub(crate) fn resolved(value: Option<String>) -> Self {
+        let cell = OnceCell::new();
+        let _ = cell.set(value.map(Arc::from));
+        Self { cell }
+    }
+
+    pub(crate) async fn get(&self) -> Option<Arc<str>> {
         self.cell
             .get_or_init(|| async {
-                let handle = self
-                    .handle
-                    .lock()
-                    .expect("login_path mutex poisoned")
-                    .take();
-                match handle {
-                    Some(h) => h.await.ok().flatten().map(Arc::from),
-                    None => None,
-                }
+                tokio::task::spawn_blocking(resolve_login_shell_path)
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(Arc::from)
             })
             .await
             .clone()
     }
+
+    /// Start resolving in the background without waiting for the result.
+    fn prewarm(self: &Arc<Self>) {
+        if self.cell.initialized() {
+            return;
+        }
+        let this = Arc::clone(self);
+        tokio::spawn(async move {
+            this.get().await;
+        });
+    }
+}
+
+#[cfg(all(not(windows), not(test)))]
+static PROCESS_LOGIN_PATH: LazyLock<Arc<LoginPath>> = LazyLock::new(|| Arc::new(LoginPath::lazy()));
+
+/// Lane R62b: the login-shell PATH source every developer-tool child process
+/// shares — [`ShellTool`] and `verify::VerifyTool` both read it, so the two
+/// can never resolve a program differently. A unit test build gets a fresh,
+/// already-resolved `None` instead: tests never spawn a login shell and never
+/// initialize the process-wide cell.
+#[cfg(all(not(windows), not(test)))]
+pub(crate) fn shared_login_path() -> Arc<LoginPath> {
+    Arc::clone(&PROCESS_LOGIN_PATH)
+}
+
+#[cfg(all(not(windows), test))]
+pub(crate) fn shared_login_path() -> Arc<LoginPath> {
+    Arc::new(LoginPath::resolved(None))
 }
 
 pub struct ShellTool {
     output_dir: tempfile::TempDir,
     call_index: AtomicUsize,
     #[cfg(not(windows))]
-    login_path: LoginPath,
+    login_path: Arc<LoginPath>,
 }
 
 impl ShellTool {
     pub fn new() -> std::io::Result<Self> {
+        #[cfg(not(windows))]
+        let login_path = shared_login_path();
+        #[cfg(not(windows))]
+        login_path.prewarm();
         Ok(Self {
             output_dir: tempfile::tempdir()?,
             call_index: AtomicUsize::new(0),
             #[cfg(not(windows))]
-            login_path: LoginPath::spawn(),
+            login_path,
         })
     }
 
@@ -299,7 +341,7 @@ impl ShellTool {
             output_dir: tempfile::tempdir()?,
             call_index: AtomicUsize::new(0),
             #[cfg(not(windows))]
-            login_path: LoginPath::resolved(None),
+            login_path: Arc::new(LoginPath::resolved(None)),
         })
     }
 
@@ -323,17 +365,60 @@ impl ShellTool {
         #[cfg(windows)]
         let login_path_ref: Option<&str> = None;
 
+        // A command the caller gave no timeout falls back to the operator's
+        // default cap, if one is set (b31 sphinx-9320: a worker's repro looped
+        // ~16 min on an unfixed re-prompt and ate the attempt).
+        let caller_timeout_secs = params.timeout_secs.filter(|value| *value > 0);
+        // r53 (2026-11-10): and it ends before the run's wall reserve, the
+        // time kept for review and landing (verify's checks already do).
+        let wall_timeout = shell_timeout_within_run_wall(
+            caller_timeout_secs.or_else(default_shell_timeout_secs),
+            crate::agents::platform_extensions::goal_engine::remaining_run_wall(),
+            crate::agents::platform_extensions::goal_engine::run_wall_reserve(),
+        );
+        if wall_timeout.no_time_left() {
+            return Self::error_result(SHELL_NO_WALL_TIME, None);
+        }
+        let effective_timeout_secs = wall_timeout.secs;
+        let (timeout_source, timeout_secs) =
+            shell_call_log::timeout_source(caller_timeout_secs, effective_timeout_secs);
+        let call_id = shell_call_log::begin(&params.command, timeout_source, timeout_secs);
+        let started = Instant::now();
         let execution = match run_command(
             &params.command,
-            params.timeout_secs,
+            effective_timeout_secs,
             working_dir,
             login_path_ref,
         )
         .await
         {
             Ok(execution) => execution,
-            Err(error) => return Self::error_result(&error, None),
+            Err(error) => {
+                shell_call_log::end(
+                    call_id,
+                    ShellCallRecord {
+                        elapsed_ms: started.elapsed().as_millis() as u64,
+                        timed_out: false,
+                        timeout_source,
+                        timeout_secs,
+                        exit_code: None,
+                        command_prefix: shell_call_log::command_prefix(&params.command),
+                    },
+                );
+                return Self::error_result(&error, None);
+            }
         };
+        shell_call_log::end(
+            call_id,
+            ShellCallRecord {
+                elapsed_ms: started.elapsed().as_millis() as u64,
+                timed_out: execution.timed_out,
+                timeout_source,
+                timeout_secs,
+                exit_code: execution.exit_code,
+                command_prefix: shell_call_log::command_prefix(&params.command),
+            },
+        );
 
         // Derive stdout, stderr, and interleaved display from the single tagged-line buffer
         let (raw_stdout, raw_stderr, interleaved) = split_lines(&execution.lines);
@@ -392,9 +477,23 @@ impl ShellTool {
         .collect();
 
         let is_error = if execution.timed_out {
-            if let Some(timeout_secs) = params.timeout_secs {
+            if wall_timeout.by_run_wall {
+                rendered.push_str(&format!(
+                    "\n\nCommand stopped after {} seconds: the run's remaining wall clock reached \
+                     the reserve kept for review and landing. This is not a code failure. Commit \
+                     what you have and finish.",
+                    effective_timeout_secs.unwrap_or(0)
+                ));
+            } else if let Some(timeout_secs) = params.timeout_secs.filter(|value| *value > 0) {
                 rendered.push_str(&format!(
                     "\n\nCommand timed out after {} seconds",
+                    timeout_secs
+                ));
+            } else if let Some(timeout_secs) = effective_timeout_secs {
+                rendered.push_str(&format!(
+                    "\n\nCommand timed out after the default cap of {} seconds. If it is \
+                     stuck (waiting on input, looping), fix the command; if it genuinely needs \
+                     longer, narrow it or rerun with an explicit timeout_secs.",
                     timeout_secs
                 ));
             } else {
@@ -414,7 +513,7 @@ impl ShellTool {
         // Each shell call runs in a fresh process, so a `cd` inside the command
         // is silently lost. Saying where the next call will actually start turns
         // a would-be wrong-directory failure into a recoverable one.
-        if command_changes_dir(&params.command) {
+        if cd_would_be_lost(&params.command) {
             let next_dir = working_dir
                 .map(|p| p.display().to_string())
                 .or_else(|| {
@@ -483,6 +582,71 @@ struct ExecutionOutput {
     output_collection_error: Option<String>,
 }
 
+/// Kills the process group led by the pid inside when dropped, unless disarmed
+/// by setting it to `None`. See `run_command`.
+struct GroupKillOnDrop(Option<u32>);
+
+impl Drop for GroupKillOnDrop {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0.take() {
+            super::super::goal_engine::kill_process_group(pid);
+        }
+    }
+}
+
+/// Cap for shell commands that carry no `timeout_secs`, from
+/// `PERMAGENT_SHELL_DEFAULT_TIMEOUT_SECS`. Unset (the default) means no cap.
+/// What a shell call is refused with once the run is inside its wall reserve.
+const SHELL_NO_WALL_TIME: &str = "NOT RUN - the run's remaining wall clock is inside the reserve \
+     kept for review and landing, so no command was started. This is not a code failure. Commit \
+     what you have and finish.";
+
+/// A shell call's timeout once the run's wall reserve is accounted for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RunWallShellTimeout {
+    /// The timeout to run with (`None`: none at all).
+    secs: Option<u64>,
+    /// The run's wall, not the caller or the default cap, set it.
+    by_run_wall: bool,
+}
+
+impl RunWallShellTimeout {
+    /// The run is already inside its reserve: no command may start.
+    fn no_time_left(&self) -> bool {
+        self.by_run_wall && self.secs == Some(0)
+    }
+}
+
+/// Pure (r53, 2026-11-10): `effective` (the caller's timeout or the default
+/// cap; `None`: none) bounded so the command ends before the run's wall
+/// reserve, `goal_engine::check_time_box`'s rule for verify's checks. In r53
+/// workers ran sympy test commands under their own 2500 s timeouts into the
+/// last minutes of the run, leaving the review no time. `remaining` is the
+/// run's remaining wall (`None`: unbounded, nothing changes).
+fn shell_timeout_within_run_wall(
+    effective: Option<u64>,
+    remaining: Option<std::time::Duration>,
+    reserve: std::time::Duration,
+) -> RunWallShellTimeout {
+    let bounded = crate::agents::platform_extensions::goal_engine::check_time_box(
+        effective.map(std::time::Duration::from_secs),
+        remaining,
+        reserve,
+    )
+    .map(|bound| bound.as_secs());
+    RunWallShellTimeout {
+        secs: bounded,
+        by_run_wall: bounded != effective,
+    }
+}
+
+fn default_shell_timeout_secs() -> Option<u64> {
+    std::env::var("PERMAGENT_SHELL_DEFAULT_TIMEOUT_SECS")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .filter(|value| *value > 0)
+}
+
 async fn run_command(
     command_line: &str,
     timeout_secs: Option<u64>,
@@ -494,8 +658,16 @@ async fn run_command(
     command.stdout(Stdio::piped());
     command.stderr(Stdio::piped());
     command.stdin(Stdio::null());
+    // b19 (sphinx-9320): the worker's own `bash -c "... python -m pytest"` is
+    // the same shape that orphaned a 15.7 GB pytest. Lead a process group so a
+    // timeout or a cancelled tool call kills the tree, not just `bash`. A
+    // command that exits normally is NOT group-killed: backgrounding a server
+    // is allowed (`shell_does_not_hang_on_backgrounded_process`).
+    super::verify::lead_own_process_group(&mut command);
+    command.kill_on_drop(true);
 
     let mut child = command
+        // permagent-dispatch: seam=shell_tool_process_v1 class=excluded reason=local_tool_command authority=shell_timeout_supervision
         .spawn()
         .map_err(|error| format!("Failed to spawn shell command: {}", error))?;
 
@@ -507,6 +679,10 @@ async fn run_command(
         .stderr
         .take()
         .ok_or_else(|| "Failed to capture stderr".to_string())?;
+
+    // Armed until the child exits: if this future is dropped mid-wait (the tool
+    // call was cancelled) the group dies with it instead of being orphaned.
+    let mut group_guard = GroupKillOnDrop(child.id());
 
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let output_task = tokio::spawn(collect_tagged_lines(child_stdout, child_stderr, tx));
@@ -520,6 +696,9 @@ async fn run_command(
                 .code(),
             Err(_) => {
                 timed_out = true;
+                if let Some(pid) = group_guard.0.take() {
+                    super::super::goal_engine::kill_process_group(pid);
+                }
                 let _ = child.start_kill();
                 let _ = child.wait().await;
                 None
@@ -532,6 +711,9 @@ async fn run_command(
             .map_err(|error| format!("Failed waiting on shell command: {}", error))?
             .code()
     };
+
+    // The child exited on its own: whatever it backgrounded is deliberately left.
+    group_guard.0 = None;
 
     const OUTPUT_DRAIN_TIMEOUT_MILLIS: u64 = 500;
     let mut output_collection_error = None;
@@ -599,7 +781,43 @@ fn goal_worktree_git_env(working_dir: Option<&std::path::Path>) -> Vec<(String, 
     env
 }
 
-fn build_shell_command(
+/// Lane R62b: the environment a developer-tool child process gets on top of
+/// what it inherits — the login-shell PATH when one resolved, and inside a
+/// goal worktree the push-blocking git config ([`goal_worktree_git_env`]).
+/// [`build_shell_command`] applies it to every `shell` command and `verify`
+/// applies the same pairs to every check it spawns, so a check finds the same
+/// `python3` the worker's shell found (A61 bug B: verify inherited the process
+/// PATH and hit homebrew python 3.14 without pytest, while the shell used
+/// `/usr/bin/python3` with pytest).
+///
+/// K2: inside a goal worktree the worktree's prepared environment is
+/// activated on top ([`worktree_env::shell_activation`]): its virtualenv's
+/// `bin` and `node_modules/.bin` go first on PATH, `VIRTUAL_ENV` is set, and
+/// the hardening variables (`PIP_REQUIRE_VIRTUALENV`, `PIP_USER=0`,
+/// `PYTHONNOUSERSITE`, an npm prefix/cache inside the harness state root)
+/// keep a stray install from writing to the user's machine. Every other
+/// directory gets exactly what it got before.
+pub(crate) fn child_process_env(
+    working_dir: Option<&std::path::Path>,
+    login_path: Option<&str>,
+) -> Vec<(String, String)> {
+    let mut env = Vec::new();
+    match working_dir.and_then(worktree_env::shell_activation) {
+        Some(activation) => {
+            let inherited = std::env::var("PATH").ok();
+            env.extend(activation.child_env(login_path.or(inherited.as_deref())));
+        }
+        None => {
+            if let Some(path) = login_path {
+                env.push(("PATH".to_string(), path.to_string()));
+            }
+        }
+    }
+    env.extend(goal_worktree_git_env(working_dir));
+    env
+}
+
+pub(crate) fn build_shell_command(
     command_line: &str,
     working_dir: Option<&std::path::Path>,
     login_path: Option<&str>,
@@ -624,12 +842,7 @@ fn build_shell_command(
         if let Some(path) = working_dir {
             command.current_dir(path);
         }
-        if let Some(path) = login_path {
-            command.env("PATH", path);
-        }
-        for (key, value) in goal_worktree_git_env(working_dir) {
-            command.env(key, value);
-        }
+        command.envs(child_process_env(working_dir, login_path));
         command
     };
 
@@ -642,32 +855,116 @@ fn build_shell_command(
             if let Some(dir) = working_dir {
                 command.arg(format!("--directory={}", dir.display()));
             }
-            if let Some(path) = login_path {
-                command.arg(format!("--env=PATH={}", path));
-            }
-            for (key, value) in goal_worktree_git_env(working_dir) {
+            for (key, value) in child_process_env(working_dir, login_path) {
                 command.arg(format!("--env={}={}", key, value));
             }
             command.arg(&shell).arg("-c").arg(command_line);
             command
         } else {
-            let mut command = tokio::process::Command::new(shell);
-            command.arg("-c").arg(command_line);
+            let mut command = match network_fence_wrapper(working_dir) {
+                Some(sandbox) => {
+                    let mut command = tokio::process::Command::new(sandbox);
+                    command
+                        .args(["-p", NETWORK_FENCE_PROFILE])
+                        .arg(&shell)
+                        .arg("-c")
+                        .arg(command_line);
+                    command
+                }
+                None => {
+                    let mut command = tokio::process::Command::new(shell);
+                    command.arg("-c").arg(command_line);
+                    command
+                }
+            };
             if let Some(path) = working_dir {
                 command.current_dir(path);
             }
-            if let Some(path) = login_path {
-                command.env("PATH", path);
-            }
-            for (key, value) in goal_worktree_git_env(working_dir) {
-                command.env(key, value);
-            }
+            command.envs(child_process_env(working_dir, login_path));
             command
         }
     };
 
     command.set_no_window();
     command
+}
+
+// ── Benchmark network fence ───────────────────────────────────────────────
+//
+// 2026-11-06 failure analysis: on SWE-bench tasks, goal workers with network
+// access fetched the answer key — `pip download django==3.1` (the release that
+// ships the fix), `sympy==1.13.3`, GitHub API searches for the issue's pull
+// request — in 11 runs across three deepseek-reasoner arms, 10 of them graded
+// solved. The acceptance filter's `answer_key_search` rule caught only one
+// (django-14155, by then a lost candidate). The reference baseline
+// (mini-swe-agent) ran with `docker --network none`, so the comparison was not
+// like for like.
+//
+// With `PERMAGENT_WORKER_NETWORK_FENCE` on, every shell/verify child a goal
+// worker runs in its worktree is started under macOS `sandbox-exec` with a
+// profile that denies outbound IP traffic except to localhost (test suites
+// start local servers). It is enforced by the kernel, so an interpreter
+// one-liner cannot get round it the way it can a command-text check. The
+// worktree environment is prepared by the host bootstrap before the worker
+// starts, outside this fence. Default OFF: a product goal worker installing a
+// package or reading docs online is a feature; the eval runner turns this on.
+// Other platforms run unfenced for now (warned once).
+
+/// Config key (and env var — Config reads both) for the network fence.
+pub const WORKER_NETWORK_FENCE_KEY: &str = "PERMAGENT_WORKER_NETWORK_FENCE";
+
+/// Deny all outbound IP traffic except to localhost; everything else allowed.
+pub const NETWORK_FENCE_PROFILE: &str = "(version 1)(allow default)\
+(deny network-outbound (remote ip))\
+(allow network-outbound (remote ip \"localhost:*\"))";
+
+const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
+
+/// Is the fence on? Accepts a bool and the integer 1 (Config turns
+/// `PERMAGENT_WORKER_NETWORK_FENCE=1` into a JSON number).
+pub(crate) fn network_fence_enabled() -> bool {
+    let config = crate::config::Config::global();
+    if let Ok(on) = config.get_param::<bool>(WORKER_NETWORK_FENCE_KEY) {
+        return on;
+    }
+    config
+        .get_param::<i64>(WORKER_NETWORK_FENCE_KEY)
+        .map(|n| n == 1)
+        .unwrap_or(false)
+}
+
+/// The kernel network sandbox launcher this platform has (macOS
+/// `sandbox-exec`, run with [`NETWORK_FENCE_PROFILE`]), whatever the fence
+/// setting. Step 2b's review evidence checks always run under it.
+pub(crate) fn network_sandbox_launcher() -> Option<&'static str> {
+    (cfg!(target_os = "macos") && std::path::Path::new(SANDBOX_EXEC).exists())
+        .then_some(SANDBOX_EXEC)
+}
+
+/// The sandbox launcher to wrap a child in, when the fence applies: the fence
+/// is on, the child runs inside a goal worktree, and the platform has one.
+fn network_fence_wrapper(working_dir: Option<&std::path::Path>) -> Option<&'static str> {
+    let in_goal_worktree = working_dir
+        .and_then(worktree_env::goal_worktree_run_id)
+        .is_some();
+    network_fence_wrapper_for(in_goal_worktree, network_fence_enabled())
+}
+
+fn network_fence_wrapper_for(in_goal_worktree: bool, enabled: bool) -> Option<&'static str> {
+    if !(enabled && in_goal_worktree) {
+        return None;
+    }
+    if let Some(sandbox) = network_sandbox_launcher() {
+        return Some(sandbox);
+    }
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    WARNED.call_once(|| {
+        tracing::warn!(
+            "{WORKER_NETWORK_FENCE_KEY} is on but this platform has no sandbox launcher; \
+             goal worker commands run with network access"
+        );
+    });
+    None
 }
 
 /// Split tagged lines into (stdout, stderr, interleaved) strings.
@@ -725,6 +1022,25 @@ fn command_changes_dir(command_line: &str) -> bool {
         .split(['\n', ';', '&', '|', '('])
         .filter_map(|segment| segment.split_whitespace().next())
         .any(|word| DIR_CHANGERS.contains(&word.to_ascii_lowercase().as_str()))
+}
+
+/// Does a directory change in this command leave the caller expecting a new
+/// directory that the next call will not have? A `cd` followed by more work in
+/// the same command (`cd a && b`, `cd a; b`, `(cd a && b)`, `cd a\nb`) did its
+/// job already, so only a `cd` in the final statement (a bare `cd dir`, or
+/// `ls; cd dir`) is lost.
+fn cd_would_be_lost(command_line: &str) -> bool {
+    if !command_changes_dir(command_line) {
+        return false;
+    }
+    command_line
+        .split(['\n', ';', '&', '|', '('])
+        .filter_map(|segment| segment.split_whitespace().next())
+        .next_back()
+        .is_some_and(|word| {
+            ["cd", "pushd", "popd", "set-location", "sl"]
+                .contains(&word.to_ascii_lowercase().as_str())
+        })
 }
 
 /// Build a human-readable truncation notice with platform-appropriate commands.
@@ -815,6 +1131,80 @@ mod tests {
     use super::*;
     use rmcp::model::RawContent;
 
+    /// r53 (2026-11-10): a shell call ends before the run's wall reserve. A
+    /// worker's own 2500 s timeout is cut to the line; a shorter one stands;
+    /// inside the reserve no command starts; an unbounded run is untouched.
+    #[test]
+    fn a_shell_call_ends_before_the_run_wall_reserve() {
+        let secs = std::time::Duration::from_secs;
+        let reserve = secs(180);
+        let cut = shell_timeout_within_run_wall(Some(2500), Some(secs(500)), reserve);
+        assert_eq!(
+            cut,
+            RunWallShellTimeout {
+                secs: Some(320),
+                by_run_wall: true,
+            }
+        );
+        assert!(!cut.no_time_left());
+        assert_eq!(
+            shell_timeout_within_run_wall(Some(60), Some(secs(500)), reserve),
+            RunWallShellTimeout {
+                secs: Some(60),
+                by_run_wall: false,
+            }
+        );
+        // No timeout of its own: the run's wall gives it one.
+        assert_eq!(
+            shell_timeout_within_run_wall(None, Some(secs(500)), reserve),
+            RunWallShellTimeout {
+                secs: Some(320),
+                by_run_wall: true,
+            }
+        );
+        assert!(shell_timeout_within_run_wall(Some(2500), Some(secs(170)), reserve).no_time_left());
+        assert!(shell_timeout_within_run_wall(None, Some(secs(180)), reserve).no_time_left());
+        for effective in [None, Some(2500)] {
+            assert_eq!(
+                shell_timeout_within_run_wall(effective, None, reserve),
+                RunWallShellTimeout {
+                    secs: effective,
+                    by_run_wall: false,
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn network_fence_wraps_only_goal_worktree_children_when_enabled() {
+        assert_eq!(network_fence_wrapper_for(false, true), None);
+        assert_eq!(network_fence_wrapper_for(true, false), None);
+        assert_eq!(network_fence_wrapper_for(false, false), None);
+        if cfg!(target_os = "macos") && std::path::Path::new(SANDBOX_EXEC).exists() {
+            assert_eq!(network_fence_wrapper_for(true, true), Some(SANDBOX_EXEC));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn network_fence_profile_still_runs_ordinary_commands() {
+        if !std::path::Path::new(SANDBOX_EXEC).exists() {
+            return;
+        }
+        let out = std::process::Command::new(SANDBOX_EXEC)
+            .args([
+                "-p",
+                NETWORK_FENCE_PROFILE,
+                "/bin/sh",
+                "-c",
+                "echo fenced-ok",
+            ])
+            .output()
+            .expect("sandbox-exec runs");
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "fenced-ok");
+    }
+
     #[test]
     fn goal_worktree_git_env_blocks_push_only_in_goal_worktrees() {
         let goal_path = std::path::Path::new("/repo-parent")
@@ -839,6 +1229,114 @@ mod tests {
         assert!(goal_worktree_git_env(Some(std::path::Path::new("/ordinary/project"))).is_empty());
     }
 
+    /// K2: a goal worktree's prepared environment comes first on PATH and the
+    /// hardening variables are set; an ordinary directory is unchanged.
+    #[cfg(not(windows))]
+    #[test]
+    fn child_process_env_activates_the_worktree_environment_only_in_goal_worktrees() {
+        let layout = worktree_env::EnvLayout::from_state_root();
+        let run_id = format!("k2-env-{}", std::process::id());
+        let venv_bin = layout.venv_dir(&run_id).join("bin");
+        let activation = worktree_env::Activation {
+            path_prepend: vec![venv_bin.display().to_string()],
+            env: vec![
+                (
+                    "VIRTUAL_ENV".into(),
+                    layout.venv_dir(&run_id).display().to_string(),
+                ),
+                ("PIP_REQUIRE_VIRTUALENV".into(), "1".into()),
+                ("PYTHONNOUSERSITE".into(), "1".into()),
+                ("npm_config_prefix".into(), "/state/npm-prefix".into()),
+            ],
+        };
+        std::fs::create_dir_all(layout.run_dir(&run_id)).unwrap();
+        std::fs::write(
+            layout.activation_path(&run_id),
+            serde_json::to_string(&activation).unwrap(),
+        )
+        .unwrap();
+
+        let worktree = std::path::Path::new("/repos")
+            .join(goal_engine::GOAL_WORKTREES_DIR)
+            .join(&run_id);
+        let env = child_process_env(Some(&worktree), Some("/usr/bin:/bin"));
+        let get = |key: &str| env.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
+        assert_eq!(
+            get("PATH"),
+            Some(format!("{}:/usr/bin:/bin", venv_bin.display()))
+        );
+        assert_eq!(get("PIP_REQUIRE_VIRTUALENV").as_deref(), Some("1"));
+        assert_eq!(get("PYTHONNOUSERSITE").as_deref(), Some("1"));
+        assert_eq!(
+            get("npm_config_prefix").as_deref(),
+            Some("/state/npm-prefix")
+        );
+        assert!(get("GIT_CONFIG_COUNT").is_some(), "the push block is kept");
+
+        // A goal worktree with no activation file still gets the hardening.
+        let bare = std::path::Path::new("/repos")
+            .join(goal_engine::GOAL_WORKTREES_DIR)
+            .join("k2-never-bootstrapped");
+        let env = child_process_env(Some(&bare), Some("/usr/bin"));
+        assert!(env.contains(&("PIP_USER".to_string(), "0".to_string())));
+        assert!(env.contains(&("PATH".to_string(), "/usr/bin".to_string())));
+
+        // Ordinary directories: exactly the login PATH, nothing else.
+        assert_eq!(
+            child_process_env(
+                Some(std::path::Path::new("/ordinary/project")),
+                Some("/usr/bin")
+            ),
+            vec![("PATH".to_string(), "/usr/bin".to_string())]
+        );
+        let _ = std::fs::remove_dir_all(layout.run_dir(&run_id));
+    }
+
+    /// K2 end to end through the real shell tool: a command in a goal
+    /// worktree sees the activated environment.
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn shell_in_a_goal_worktree_runs_with_the_activated_environment() {
+        let parent = tempfile::tempdir().unwrap();
+        let run_id = format!("k2-shell-{}", std::process::id());
+        let worktree = parent
+            .path()
+            .join(goal_engine::GOAL_WORKTREES_DIR)
+            .join(&run_id);
+        std::fs::create_dir_all(&worktree).unwrap();
+        let layout = worktree_env::EnvLayout::from_state_root();
+        let venv = layout.venv_dir(&run_id);
+        let activation = worktree_env::Activation {
+            path_prepend: vec![venv.join("bin").display().to_string()],
+            env: vec![
+                ("VIRTUAL_ENV".into(), venv.display().to_string()),
+                ("PIP_REQUIRE_VIRTUALENV".into(), "1".into()),
+            ],
+        };
+        std::fs::create_dir_all(layout.run_dir(&run_id)).unwrap();
+        std::fs::write(
+            layout.activation_path(&run_id),
+            serde_json::to_string(&activation).unwrap(),
+        )
+        .unwrap();
+
+        let tool = ShellTool::new_for_test().unwrap();
+        let result = tool
+            .shell_with_cwd(
+                ShellParams {
+                    command: "printenv VIRTUAL_ENV; printenv PIP_REQUIRE_VIRTUALENV".to_string(),
+                    timeout_secs: None,
+                    owner_instruction: None,
+                },
+                Some(&worktree),
+            )
+            .await;
+        let text = extract_text(&result);
+        assert!(text.contains(&venv.display().to_string()), "{text}");
+        assert!(text.lines().any(|l| l.trim() == "1"), "{text}");
+        let _ = std::fs::remove_dir_all(layout.run_dir(&run_id));
+    }
+
     fn extract_text(result: &CallToolResult) -> &str {
         match &result.content[0].raw {
             RawContent::Text(text) => &text.text,
@@ -861,6 +1359,7 @@ mod tests {
             .shell(ShellParams {
                 command: "echo hello".to_string(),
                 timeout_secs: None,
+                owner_instruction: None,
             })
             .await;
 
@@ -876,6 +1375,7 @@ mod tests {
             .shell(ShellParams {
                 command: "echo fail && exit 7".to_string(),
                 timeout_secs: None,
+                owner_instruction: None,
             })
             .await;
 
@@ -893,6 +1393,7 @@ mod tests {
                 ShellParams {
                     command: "pwd".to_string(),
                     timeout_secs: None,
+                    owner_instruction: None,
                 },
                 Some(dir.path()),
             )
@@ -1044,8 +1545,9 @@ mod tests {
         let result = tool
             .shell_with_cwd(
                 ShellParams {
-                    command: "cd / && echo moved".to_string(),
+                    command: "echo moved; cd /".to_string(),
                     timeout_secs: None,
+                    owner_instruction: None,
                 },
                 Some(dir.path()),
             )
@@ -1064,6 +1566,37 @@ mod tests {
         );
     }
 
+    #[test]
+    fn cd_would_be_lost_only_for_trailing_cd() {
+        assert!(cd_would_be_lost("cd /tmp"));
+        assert!(cd_would_be_lost("ls; cd src"));
+        assert!(cd_would_be_lost("make && cd out"));
+        assert!(!cd_would_be_lost("cd /x && git status"));
+        assert!(!cd_would_be_lost("cd a; b"));
+        assert!(!cd_would_be_lost("(cd a && b)"));
+        assert!(!cd_would_be_lost("cd a\nb"));
+        assert!(!cd_would_be_lost("echo plain"));
+    }
+
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn shell_omits_cwd_note_for_cd_then_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let tool = ShellTool::new_for_test().unwrap();
+        let result = tool
+            .shell_with_cwd(
+                ShellParams {
+                    command: "cd / && echo moved".to_string(),
+                    timeout_secs: None,
+                    owner_instruction: None,
+                },
+                Some(dir.path()),
+            )
+            .await;
+        assert_eq!(result.is_error, Some(false));
+        assert!(!extract_text(&result).contains("directory changes do not persist"));
+    }
+
     #[cfg(not(windows))]
     #[tokio::test]
     async fn shell_omits_cwd_note_for_plain_commands() {
@@ -1072,6 +1605,7 @@ mod tests {
             .shell(ShellParams {
                 command: "echo plain".to_string(),
                 timeout_secs: None,
+                owner_instruction: None,
             })
             .await;
 
@@ -1097,6 +1631,7 @@ mod tests {
             .shell(ShellParams {
                 command: "echo before && sleep 300 & echo bgpid:$! && echo after".to_string(),
                 timeout_secs: None,
+                owner_instruction: None,
             })
             .await;
 

@@ -1,0 +1,51 @@
+{
+  "id": "fin-01-new-folder",
+  "title": "Finder: create a folder in the temp dir",
+  "kind": "functional",
+  "app": "Finder",
+  "bundle_id": "com.apple.finder",
+  "target": {
+    "window_title_regex": "^cu-finder$",
+    "document_path": null,
+    "url_prefix": null
+  },
+  "goal": "In the open Finder window (cu-finder), create a new folder named cu-made.",
+  "setup": [
+    {
+      "op": "mkdir",
+      "path": "$CU_ROOT/cu-finder"
+    },
+    {
+      "op": "open_finder_window",
+      "path": "$CU_ROOT/cu-finder",
+      "title": "cu-finder"
+    }
+  ],
+  "success_check": {
+    "kind": "path_is_dir",
+    "path": "$CU_ROOT/cu-finder/cu-made"
+  },
+  "reset": [
+    {
+      "op": "close_test_finder_window"
+    },
+    {
+      "op": "rm_rf",
+      "path": "$CU_ROOT"
+    }
+  ],
+  "cost_estimate_usd": {
+    "low": 0.08,
+    "high": 0.3
+  },
+  "max_steps": 20,
+  "requires_capabilities": [
+    "ax_tree",
+    "menu",
+    "key_chord",
+    "text_entry",
+    "settle_wait"
+  ],
+  "per_run_budget_usd": 0.5,
+  "notes": "Finder is a singleton: the guard keys on the exact window title cu-finder, never the app alone."
+}

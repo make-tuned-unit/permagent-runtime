@@ -295,7 +295,7 @@ pub fn choose_and_forecast_with(
     }
 
     let outcome = ets_outcome;
-    let (method, point, residuals, mase, folds, wins, selection) = match &outcome {
+    let (method, point, mase, folds, wins, selection) = match &outcome {
         GateOutcome::Promoted {
             median_ratio,
             wins,
@@ -305,11 +305,9 @@ pub fn choose_and_forecast_with(
             match fit {
                 Some(fit) => {
                     let p = baseline::ets_forecast(&fit, y.len(), horizon);
-                    let r = fit.residuals.clone();
                     (
                         Method::Ets,
                         p,
-                        r,
                         Some(*median_ratio),
                         *folds,
                         *wins,
@@ -365,7 +363,8 @@ pub fn choose_and_forecast_with(
             detail: "no method could produce a forecast for this series".into(),
         });
     }
-    let (p10, p90) = baseline::residual_interval(&point, &residuals, non_negative);
+    let (p10, p90) =
+        baseline::historical_interval(y, m, &point, method == Method::Ets, non_negative);
     Ok(Forecast {
         series_id: series_id.to_string(),
         made_at,
@@ -382,33 +381,18 @@ pub fn choose_and_forecast_with(
     })
 }
 
-/// Seasonal naive, plus its own one-step residuals so the interval is measured
-/// rather than assumed.
+/// Seasonal naive with the scoring evidence used to select it.
 fn naive_result(
     y: &[f64],
     horizon: usize,
     m: usize,
     base: &FoldScores,
     why: &str,
-) -> (
-    Method,
-    Vec<f64>,
-    Vec<f64>,
-    Option<f64>,
-    usize,
-    usize,
-    String,
-) {
+) -> (Method, Vec<f64>, Option<f64>, usize, usize, String) {
     let point = seasonal_naive(y, horizon, m);
-    let residuals: Vec<f64> = if y.len() > m {
-        y.windows(m + 1).map(|w| w[m] - w[0]).collect()
-    } else {
-        Vec::new()
-    };
     (
         Method::SeasonalNaive,
         point,
-        residuals,
         base.median(),
         base.mases.len(),
         0,

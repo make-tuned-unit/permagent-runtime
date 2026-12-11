@@ -9,6 +9,7 @@
 
 import { useSyncExternalStore } from 'react';
 import { synthesizeVoice } from './api';
+import { meetingIsRecording, meetingSoundBlocked, onMeetingSoundBlocked } from './meetingRecorder';
 
 const LS_KEY = 'permagent-speak-replies';
 
@@ -17,6 +18,7 @@ let enabled = ((): boolean => {
 })();
 const subscribers = new Set<() => void>();
 let currentAudio: HTMLAudioElement | null = null;
+let stopOnMeetingStart: (() => void) | null = null;
 /** Monotonic token — a mute or a newer reply invalidates in-flight synthesis. */
 let playSeq = 0;
 
@@ -150,11 +152,17 @@ export async function maybeSpeakReply(
   const text = speakableText(markdown);
   if (!text) return;
   const seq = ++playSeq;
+  // A reply already playing when a meeting starts is stopped (registered once; instant outside the desktop app).
+  stopOnMeetingStart ??= onMeetingSoundBlocked(() => stopSpeaking());
   try {
+    // Own-sound rule: nothing plays through this webview while a meeting records.
+    if (await meetingIsRecording()) return;
     const blob = await synthesizeVoice(text, voiceId);
     if (seq !== playSeq || !enabled) return; // muted or superseded meanwhile
     stopSpeaking();
     playSeq = seq; // stopSpeaking bumped it; this playback stays valid
+    // Synthesis takes seconds: a meeting may have started since the check above.
+    if (meetingSoundBlocked()) return;
     const audio = new Audio(URL.createObjectURL(blob));
     currentAudio = audio;
     audio.onended = () => {

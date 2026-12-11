@@ -1,0 +1,267 @@
+{
+  "candidateSha256": "2f9ad59c2ee4bb0479db424876fe46a8d3df6e666c2f6d72ffc3572d3a23d1cf",
+  "source": {
+    "packages": [
+      "react",
+      "vue",
+      "svelte",
+      "typescript",
+      "vite",
+      "eslint",
+      "express",
+      "webpack"
+    ],
+    "start": "2025-10-01",
+    "end": "2026-09-30",
+    "trainDays": 210,
+    "horizonDays": 7,
+    "disjointTestWeeksPerPackage": 22,
+    "method": "rolling-origin, seven-day stride, exact observation dates, missing days cause an explicit unavailable result",
+    "report": "All series and all seven horizons, empirical coverage and last-week-persistence baseline, no iid confidence claim",
+    "url": "https://api.npmjs.org/downloads/range/2025-10-01:2026-09-30/react,vue,svelte,typescript,vite,eslint,express,webpack"
+  },
+  "dataSha256": "97bcb6e9277a24708974521e7297a08d437998eb850cd8f78c99660589b8a970",
+  "nominalInterval": "10th to 90th percentile (80%)",
+  "methodCounts": {
+    "seasonal_naive": 158,
+    "ets": 18
+  },
+  "setup": "Historical npm download counts, unchanged observation dates. Each isolated replay receives 210 past values, with collection timestamp at import, and forecasts via GET /api/projects/{id}/market. Future values are held in the evaluation process. Weekday persistence uses the observation seven days before each outcome.",
+  "limitations": "Overlapping training periods, disjoint weekly holdouts, correlated packages and dates. Coverage is descriptive for this cohort.",
+  "byHorizon": {
+    "1": {
+      "observations": 176,
+      "covered": 154,
+      "fractionCovered": 0.875,
+      "belowP10": 4,
+      "aboveP90": 18,
+      "meanAbsolutePercentageError": 3.785,
+      "sameWeekdayPreviousWeekMAPE": 3.892
+    },
+    "2": {
+      "observations": 176,
+      "covered": 136,
+      "fractionCovered": 0.7727,
+      "belowP10": 12,
+      "aboveP90": 28,
+      "meanAbsolutePercentageError": 5.035,
+      "sameWeekdayPreviousWeekMAPE": 5.064
+    },
+    "3": {
+      "observations": 176,
+      "covered": 131,
+      "fractionCovered": 0.7443,
+      "belowP10": 22,
+      "aboveP90": 23,
+      "meanAbsolutePercentageError": 6.616,
+      "sameWeekdayPreviousWeekMAPE": 6.658
+    },
+    "4": {
+      "observations": 176,
+      "covered": 147,
+      "fractionCovered": 0.8352,
+      "belowP10": 14,
+      "aboveP90": 15,
+      "meanAbsolutePercentageError": 8.274,
+      "sameWeekdayPreviousWeekMAPE": 8.28
+    },
+    "5": {
+      "observations": 176,
+      "covered": 147,
+      "fractionCovered": 0.8352,
+      "belowP10": 15,
+      "aboveP90": 14,
+      "meanAbsolutePercentageError": 7.696,
+      "sameWeekdayPreviousWeekMAPE": 7.621
+    },
+    "6": {
+      "observations": 176,
+      "covered": 107,
+      "fractionCovered": 0.608,
+      "belowP10": 30,
+      "aboveP90": 39,
+      "meanAbsolutePercentageError": 7.277,
+      "sameWeekdayPreviousWeekMAPE": 7.32
+    },
+    "7": {
+      "observations": 176,
+      "covered": 139,
+      "fractionCovered": 0.7898,
+      "belowP10": 15,
+      "aboveP90": 22,
+      "meanAbsolutePercentageError": 4.777,
+      "sameWeekdayPreviousWeekMAPE": 4.809
+    }
+  },
+  "byPackage": {
+    "react": {
+      "allDays": {
+        "observations": 154,
+        "covered": 128,
+        "fractionCovered": 0.8312,
+        "belowP10": 7,
+        "aboveP90": 19,
+        "meanAbsolutePercentageError": 5.48,
+        "sameWeekdayPreviousWeekMAPE": 5.48
+      },
+      "seventhDay": {
+        "observations": 22,
+        "covered": 20,
+        "fractionCovered": 0.9091,
+        "belowP10": 0,
+        "aboveP90": 2,
+        "meanAbsolutePercentageError": 4.48,
+        "sameWeekdayPreviousWeekMAPE": 4.48
+      }
+    },
+    "vue": {
+      "allDays": {
+        "observations": 154,
+        "covered": 113,
+        "fractionCovered": 0.7338,
+        "belowP10": 18,
+        "aboveP90": 23,
+        "meanAbsolutePercentageError": 7.692,
+        "sameWeekdayPreviousWeekMAPE": 7.607
+      },
+      "seventhDay": {
+        "observations": 22,
+        "covered": 16,
+        "fractionCovered": 0.7273,
+        "belowP10": 2,
+        "aboveP90": 4,
+        "meanAbsolutePercentageError": 5.022,
+        "sameWeekdayPreviousWeekMAPE": 5.038
+      }
+    },
+    "svelte": {
+      "allDays": {
+        "observations": 154,
+        "covered": 120,
+        "fractionCovered": 0.7792,
+        "belowP10": 14,
+        "aboveP90": 20,
+        "meanAbsolutePercentageError": 10.227,
+        "sameWeekdayPreviousWeekMAPE": 10.581
+      },
+      "seventhDay": {
+        "observations": 22,
+        "covered": 18,
+        "fractionCovered": 0.8182,
+        "belowP10": 1,
+        "aboveP90": 3,
+        "meanAbsolutePercentageError": 7.426,
+        "sameWeekdayPreviousWeekMAPE": 7.614
+      }
+    },
+    "typescript": {
+      "allDays": {
+        "observations": 154,
+        "covered": 118,
+        "fractionCovered": 0.7662,
+        "belowP10": 15,
+        "aboveP90": 21,
+        "meanAbsolutePercentageError": 5.078,
+        "sameWeekdayPreviousWeekMAPE": 5.103
+      },
+      "seventhDay": {
+        "observations": 22,
+        "covered": 18,
+        "fractionCovered": 0.8182,
+        "belowP10": 2,
+        "aboveP90": 2,
+        "meanAbsolutePercentageError": 4.088,
+        "sameWeekdayPreviousWeekMAPE": 4.153
+      }
+    },
+    "vite": {
+      "allDays": {
+        "observations": 154,
+        "covered": 123,
+        "fractionCovered": 0.7987,
+        "belowP10": 14,
+        "aboveP90": 17,
+        "meanAbsolutePercentageError": 5.128,
+        "sameWeekdayPreviousWeekMAPE": 4.965
+      },
+      "seventhDay": {
+        "observations": 22,
+        "covered": 18,
+        "fractionCovered": 0.8182,
+        "belowP10": 2,
+        "aboveP90": 2,
+        "meanAbsolutePercentageError": 4.834,
+        "sameWeekdayPreviousWeekMAPE": 4.759
+      }
+    },
+    "eslint": {
+      "allDays": {
+        "observations": 154,
+        "covered": 123,
+        "fractionCovered": 0.7987,
+        "belowP10": 13,
+        "aboveP90": 18,
+        "meanAbsolutePercentageError": 4.798,
+        "sameWeekdayPreviousWeekMAPE": 4.878
+      },
+      "seventhDay": {
+        "observations": 22,
+        "covered": 17,
+        "fractionCovered": 0.7727,
+        "belowP10": 2,
+        "aboveP90": 3,
+        "meanAbsolutePercentageError": 4.084,
+        "sameWeekdayPreviousWeekMAPE": 4.145
+      }
+    },
+    "express": {
+      "allDays": {
+        "observations": 154,
+        "covered": 117,
+        "fractionCovered": 0.7597,
+        "belowP10": 15,
+        "aboveP90": 22,
+        "meanAbsolutePercentageError": 5.017,
+        "sameWeekdayPreviousWeekMAPE": 5.017
+      },
+      "seventhDay": {
+        "observations": 22,
+        "covered": 17,
+        "fractionCovered": 0.7727,
+        "belowP10": 3,
+        "aboveP90": 2,
+        "meanAbsolutePercentageError": 3.949,
+        "sameWeekdayPreviousWeekMAPE": 3.949
+      }
+    },
+    "webpack": {
+      "allDays": {
+        "observations": 154,
+        "covered": 119,
+        "fractionCovered": 0.7727,
+        "belowP10": 16,
+        "aboveP90": 19,
+        "meanAbsolutePercentageError": 6.249,
+        "sameWeekdayPreviousWeekMAPE": 6.249
+      },
+      "seventhDay": {
+        "observations": 22,
+        "covered": 15,
+        "fractionCovered": 0.6818,
+        "belowP10": 3,
+        "aboveP90": 4,
+        "meanAbsolutePercentageError": 4.332,
+        "sameWeekdayPreviousWeekMAPE": 4.332
+      }
+    }
+  },
+  "allDays": {
+    "observations": 1232,
+    "covered": 961,
+    "fractionCovered": 0.78,
+    "belowP10": 112,
+    "aboveP90": 159,
+    "meanAbsolutePercentageError": 6.209,
+    "sameWeekdayPreviousWeekMAPE": 6.235
+  }
+}

@@ -20,7 +20,7 @@ use std::sync::Arc;
 use tempfile::tempdir;
 
 fn ontology_toml() -> &'static str {
-    include_str!("../assets/ontology.toml")
+    include_str!("fixtures/ontology.sample.toml")
 }
 
 /// Content in the approval shape the hall rule keys on: a question the agent
@@ -266,4 +266,12 @@ async fn backfill_aborts_without_writing_when_a_snapshot_cannot_be_taken() {
         4,
         "no row may move when the pre-write snapshot failed"
     );
+}
+
+/// Test binaries and examples never act on real machine state (launchd,
+/// LaunchAgent plists, the user's trading bot): see
+/// `permagent::config::base::real_side_effects_forbidden`.
+#[ctor::ctor(unsafe)]
+fn forbid_real_side_effects_in_this_binary() {
+    permagent::config::base::forbid_real_side_effects();
 }

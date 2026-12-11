@@ -20,10 +20,13 @@
  * that arrived as `application/octet-stream`.
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { meetingSoundBlocked, onMeetingSoundBlocked } from '../../lib/meetingRecorder';
 import { font, radius, space, textSize } from '../../styles/tokens';
 import type { ThemeColors } from '../../styles/tokens';
 import { api } from '../../lib/api';
+import { Button } from '../common/Button';
+import { DetailModal } from '../common/DetailModal';
 
 /** Poster/still box, and the Reel's own width. One number, so the two line up. */
 const MEDIA_W = 72;
@@ -78,15 +81,18 @@ function useGrowMediaUrl(
 }
 
 export function PostStill({
-  projectId, cardId, filename, cacheKey, colors,
+  projectId, cardId, filename, cacheKey, colors, alt,
 }: {
   projectId: string;
   cardId: string;
   filename: string;
   cacheKey?: string;
   colors: ThemeColors;
+  /** The post's headline: what the still says, for a screen reader and the viewer's title. */
+  alt?: string;
 }) {
   const { url } = useGrowMediaUrl(projectId, cardId, filename, cacheKey);
+  const [open, setOpen] = useState(false);
   if (!url) {
     return (
       <div style={{
@@ -95,15 +101,65 @@ export function PostStill({
       }} />
     );
   }
+  // A 72px thumbnail is not enough to approve a post from: the person
+  // pressing Approve has to be able to read what the image says. So the
+  // thumbnail is a button (click or Enter) that opens it full size in the
+  // app's one detail shell, which owns Escape, the focus trap and focus return.
   return (
-    <img
-      src={url}
-      alt=""
-      style={{
-        width: MEDIA_W, height: MEDIA_H, objectFit: 'cover', borderRadius: radius.sm,
-        border: `1px solid ${colors.border}`,
-      }}
-    />
+    <>
+      <Button size="legacy"
+        colors={colors}
+        variant="bare"
+        type="button"
+        className="pa-btn--composite"
+        onClick={(e) => {
+          // Focus the thumbnail BEFORE the viewer opens. WebKit — the engine
+          // the desktop app runs in — does not focus a button on click, so the
+          // viewer recorded <body> as its opener and Escape handed focus back
+          // to nothing: the next Tab started from the top of the document and
+          // the Grow tabs had lost their place. Chromium focuses on click,
+          // which is why this only ever showed up in the app.
+          e.currentTarget.focus();
+          setOpen(true);
+        }}
+        aria-label={alt ? `View image full size: ${alt}` : 'View image full size'}
+        title="View full size"
+        style={{
+          '--pa-btn-pad': '0',
+          '--pa-btn-radius': `${radius.sm}px`,
+          cursor: 'zoom-in', flexShrink: 0,
+        } as CSSProperties}
+      >
+        <img
+          src={url}
+          alt={alt ?? ''}
+          style={{
+            width: MEDIA_W, height: MEDIA_H, objectFit: 'cover', borderRadius: radius.sm,
+            border: `1px solid ${colors.border}`, display: 'block',
+          }}
+        />
+      </Button>
+      {open && (
+        <DetailModal
+          title={alt || 'Post image'}
+          onClose={() => setOpen(false)}
+          width="min(900px, 94vw)"
+          height="88vh"
+          bodyStyle={{ padding: 0, minHeight: 0, background: colors.bgDeeper }}
+        >
+          <div style={{
+            width: '100%', height: '100%', display: 'flex',
+            alignItems: 'center', justifyContent: 'center', padding: space.md, boxSizing: 'border-box',
+          }}>
+            <img
+              src={url}
+              alt={alt ?? ''}
+              style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
+            />
+          </div>
+        </DetailModal>
+      )}
+    </>
   );
 }
 
@@ -152,13 +208,24 @@ export function PostVideo({
       </div>
     );
   }
+  return <GatedVideo shell={shell} poster={poster.url ?? undefined} url={url} type={type} filename={filename} />;
+}
+
+/** The reel, silent while a meeting records: WebKit plays through a process the recorder cannot tell from another app, so
+ *  its sound would be written into the meeting as the other side. No autoplay; a play during a meeting is paused at once,
+ *  and a reel already playing when a meeting starts is paused. */
+function GatedVideo({ shell, poster, url, type, filename }: { shell: CSSProperties; poster?: string; url: string; type?: string | null; filename: string }) {
+  const ref = useRef<HTMLVideoElement>(null);
+  useEffect(() => onMeetingSoundBlocked(() => ref.current?.pause()), []);
   return (
     <video
+      ref={ref}
+      onPlay={e => { if (meetingSoundBlocked()) e.currentTarget.pause(); }}
       data-testid="post-reel"
       controls
       preload="metadata"
       playsInline
-      poster={poster.url ?? undefined}
+      poster={poster}
       style={{ ...shell, objectFit: 'cover', display: 'block' }}
     >
       <source src={url} type={type && type.startsWith('video/') ? type : mimeForFile(filename)} />

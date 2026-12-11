@@ -1,6 +1,6 @@
 # permagent-gmail-mcp
 
-Read-only Gmail MCP extension for Permagent. Exposes Gmail tools to the agent via the MCP stdio transport.
+Legacy optional Gmail MCP extension for existing/manual configurations. The current Command Center does not provide Gmail OAuth setup or unattended mailbox onboarding. For user-driven mail reading, open the site in the Command Center browser; this does not grant background access to a closed tab.
 
 ## Tools (Phase 1 — read-only)
 
@@ -11,14 +11,9 @@ Read-only Gmail MCP extension for Permagent. Exposes Gmail tools to the agent vi
 | `gmail__list_labels` | List all Gmail labels/folders |
 | `gmail__list_threads` | List recent email threads with pagination |
 
-## Prerequisites
+## Legacy prerequisites
 
-**Phase 1 uses user-provided Google OAuth credentials.** A Permagent-owned OAuth project is planned for production.
-
-1. Go to [Google Cloud Console](https://console.cloud.google.com/apis/credentials)
-2. Create a new OAuth 2.0 Client ID (Desktop app type)
-3. Enable the Gmail API for your project
-4. Note your Client ID and Client Secret
+The extension requires a previously authorized token and a manual extension configuration. The current product does not provide OAuth onboarding; do not create a new OAuth project for the browser-reading workflow.
 
 ## Installation
 
@@ -26,28 +21,13 @@ Read-only Gmail MCP extension for Permagent. Exposes Gmail tools to the agent vi
 pip install -e ui/extensions/permagent-gmail-mcp/
 ```
 
-## Connect Gmail
+## Existing credential cleanup
 
-### Via CLI
-```bash
-permagent integrations connect gmail
-```
-This opens the browser for OAuth consent, exchanges the code for tokens, and stores them at `~/.permagent/secrets/gmail_token.json` (chmod 600).
+Previously stored Gmail credentials are not deleted by an upgrade. To explicitly revoke/remove them, run `permagent integrations disconnect gmail` or call `DELETE /integrations/gmail` on the daemon.
 
-### Via REST API (Command Center)
-```bash
-# Initiate OAuth flow
-curl -X POST http://localhost:3000/integrations/gmail/connect \
-  -H 'Content-Type: application/json' \
-  -d '{"client_id": "...", "client_secret": "..."}'
+## Existing manual configuration
 
-# Revoke
-curl -X DELETE http://localhost:3000/integrations/gmail
-```
-
-## Config
-
-The extension is registered in `~/.permagent/config.yaml` after connecting:
+An already provisioned installation may register the extension in `~/.permagent/config.yaml`:
 
 ```yaml
 extensions:

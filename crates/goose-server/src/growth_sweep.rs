@@ -18,7 +18,8 @@
 //! not a grade."
 
 use crate::state::AppState;
-use permagent::growth::sweep;
+use permagent::agent_health::Outcome as HealthOutcome;
+use permagent::growth::{sweep, two_step};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -65,11 +66,35 @@ fn announce(state_label: &str) {
 /// tick-rate announcement would make every open client refetch four times a
 /// day to be told nothing changed.
 fn announce_measured(report: &sweep::SweepReport) {
-    for project_id in &report.projects_judged {
+    announce_changed(&report.projects_judged);
+}
+
+/// One `project_changed(_, "growth_actions")` per project, for any pass that
+/// moved something a card shows.
+fn announce_changed(projects: &[String]) {
+    for project_id in projects {
         permagent::events::emit(permagent::events::project_changed(
             project_id,
             "growth_actions",
         ));
+    }
+}
+
+/// How a measurement pass ended, for the agent-health record. A verdict
+/// written is the artifact; a pass with every window still open is idle; a pass
+/// that errored and judged nothing, or failed outright, is a failure.
+fn measurement_outcome<E: std::fmt::Display>(
+    outcome: &Result<sweep::SweepReport, E>,
+) -> HealthOutcome {
+    match outcome {
+        Ok(report) if report.windows_judged > 0 => HealthOutcome::Produced {
+            artifact: "verdicts",
+        },
+        Ok(report) => match report.errors.first() {
+            Some(first) => HealthOutcome::failed_from(first),
+            None => HealthOutcome::CleanPass,
+        },
+        Err(e) => HealthOutcome::failed_from(&e.to_string()),
     }
 }
 
@@ -82,12 +107,41 @@ async fn run_once(state: &AppState) {
         }
     };
     announce("working");
-    let outcome = sweep::run(&pool, chrono::Utc::now()).await;
+    let now = chrono::Utc::now();
+    // Two-step actions first (`two_step`): step 1's tracking seen arriving, a
+    // before-reading frozen once it is ready, or the action ended when the
+    // tracking never came. Its errors never stop the measurement pass.
+    match two_step::advance(&pool, now).await {
+        Ok(staged) => {
+            if staged.step1_seen + staged.baselines_ready + staged.ended > 0 {
+                tracing::info!(
+                    target: "permagentd::growth",
+                    considered = staged.considered,
+                    step1_seen = staged.step1_seen,
+                    baselines_ready = staged.baselines_ready,
+                    ended = staged.ended,
+                    "growth two-step pass"
+                );
+            }
+            for error in &staged.errors {
+                tracing::warn!(target: "permagentd::growth", "two-step error: {error}");
+            }
+            announce_changed(&staged.projects_changed);
+        }
+        Err(e) => tracing::warn!(target: "permagentd::growth", "two-step pass failed: {e}"),
+    }
+    let outcome = sweep::run(&pool, now).await;
     announce(if outcome.is_ok() {
         "available"
     } else {
         "error"
     });
+    permagent::agent_health::record(
+        &pool,
+        permagent::growth::GROWTH_MEASUREMENT_FEATURE.id,
+        measurement_outcome(&outcome),
+    )
+    .await;
     match outcome {
         // Silence when there was nothing to judge. Most passes find every
         // window still open, and a log line per tick would bury the ones that
@@ -112,6 +166,33 @@ async fn run_once(state: &AppState) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_measurement_pass_is_a_verdict_idle_or_a_failure() {
+        let judged: Result<_, String> = Ok(sweep::SweepReport {
+            windows_judged: 2,
+            ..Default::default()
+        });
+        assert!(matches!(
+            measurement_outcome(&judged),
+            HealthOutcome::Produced { .. }
+        ));
+        let idle: Result<_, String> = Ok(sweep::SweepReport::default());
+        assert_eq!(measurement_outcome(&idle), HealthOutcome::CleanPass);
+        let errored: Result<_, String> = Ok(sweep::SweepReport {
+            errors: vec!["read events: database is locked".into()],
+            ..Default::default()
+        });
+        assert!(matches!(
+            measurement_outcome(&errored),
+            HealthOutcome::Failed { .. }
+        ));
+        let failed: Result<sweep::SweepReport, String> = Err("boom".into());
+        assert!(matches!(
+            measurement_outcome(&failed),
+            HealthOutcome::Failed { .. }
+        ));
+    }
+
     use super::*;
 
     #[tokio::test]

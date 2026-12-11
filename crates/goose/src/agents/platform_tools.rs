@@ -5,6 +5,47 @@ pub const PLATFORM_MANAGE_SCHEDULE_TOOL_NAME: &str = "platform__manage_schedule"
 
 pub const PLATFORM_LOAD_FEATURE_LESSON_TOOL_NAME: &str = "platform__load_feature_lesson";
 
+pub const PLATFORM_DESCRIBE_CAPABILITY_TOOL_NAME: &str = "platform__describe_capability";
+
+/// Detail on demand for the compact capability inventory: the system prompt
+/// lists every tool group, background worker and surface as one line, and this
+/// returns the full description of one of them. Read-only; added to a session
+/// only when its prompt carries the compact inventory.
+pub fn describe_capability_tool() -> Tool {
+    Tool::new(
+        PLATFORM_DESCRIBE_CAPABILITY_TOOL_NAME.to_string(),
+        indoc! {r#"
+            Return the full description of one capability from your inventory:
+            what it does and why it matters. Your system prompt lists every tool
+            group, background worker and app surface as a single line; call this
+            with a name from that list when you need more than the line says,
+            before you tell the user how something works or whether it can do
+            what they ask.
+
+            Pass `name` = the capability's name as the inventory writes it
+            (e.g. "Finance") or its id. An unknown name returns the list of names.
+        "#}
+        .to_string(),
+        object!({
+            "type": "object",
+            "required": ["name"],
+            "properties": {
+                "name": {
+                    "type": "string",
+                    "description": "Capability name or id from the inventory in your system prompt."
+                }
+            }
+        }),
+    )
+    .annotate(
+        ToolAnnotations::with_title("Describe capability".to_string())
+            .read_only(true)
+            .destructive(false)
+            .idempotent(true)
+            .open_world(false),
+    )
+}
+
 /// Teaching tool: fetch one capability's lesson on demand (so the per-turn
 /// prompt stays lean), open its real surface, and mark it taught. Use it to
 /// onboard the user into anything they haven't tried — whether they ask

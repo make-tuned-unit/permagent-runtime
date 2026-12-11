@@ -11,6 +11,17 @@ description.workspace = true
 [features]
 default = ["code-mode", "local-inference", "aws-providers", "telemetry", "otel", "rustls-tls"]
 telemetry = []
+# Makes `config::base::real_side_effects_forbidden()` true, so real Polybot,
+# scanner and launchd control refuse. Enabled ONLY from other crates'
+# [dev-dependencies]; resolver 2 keeps dev-dependency features out of their
+# normal builds. Never enable it in a build that ships.
+test-side-effect-gate = []
+# The owner-instruction pass (`security::owner_quote`): lets the owner's own chat
+# message stand in for an approval prompt. OFF in every shipping build: the
+# Opus review (Q1-Q6) found the pass unsound, so every gate asks until those
+# are fixed. A compile-time switch on purpose: not a config key, env var or
+# anything else the agent's shell could change.
+owner-quote-pass = []
 # Spectral's recognition subsystem, consumer side. Gates the RecognitionSink
 # seam (recognize() alongside every recall), per-project wing rules, the v22
 # verdict-column migration, and tool-event feed writes. Requires NO Spectral
@@ -32,6 +43,7 @@ code-mode = ["dep:pctx_code_mode"]
 local-inference = [
     "dep:candle-core",
     "dep:candle-nn",
+    "dep:objc2-metal",
     "dep:candle-transformers",
     "dep:llama-cpp-2",
     "dep:tokenizers",
@@ -73,6 +85,7 @@ native-tls = [
 workspace = true
 
 [dependencies]
+permagent-eval = { path = "../permagent-eval" }
 spectral = { workspace = true }
 lru = { workspace = true }
 rmcp = { workspace = true, features = [
@@ -110,9 +123,9 @@ hex = "0.4.3"
 # Reader (#296) Phase 2: PDF text-layer extraction (same lopdf approach as the
 # computercontroller pdf_tool; reused here to route output to the Brain).
 lopdf = "0.41.0"
-# Grow stills: branded PNG posters when the local mflux sidecar is down.
-# png-only so we do not pull JPEG/GIF/WebP into the daemon.
-image = { version = "0.25", default-features = false, features = ["png"] }
+# Grow stills: branded PNG posters when the local mflux sidecar is down; valid
+# sidecar JPEG responses are decoded and normalized to the Calendar's PNG.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 base64 = { workspace = true }
 url = { workspace = true }
 axum = { workspace = true }
@@ -170,6 +183,8 @@ tokio-util = { workspace = true, features = ["compat"] }
 agent-client-protocol-schema = { workspace = true }
 sacp = { workspace = true, features = ["unstable"] }
 unicode-normalization = "0.1"
+# Grapheme counting that matches the phone's Swift String.count (captures limits).
+unicode-segmentation = "1"
 
 # For local Whisper transcription (optional, behind "local-inference" feature)
 candle-core = { version = "0.11", default-features = false, optional = true }
@@ -226,6 +241,7 @@ keyring = { version = "3.6.2", features = ["windows-native"] }
 
 # Platform-specific GPU acceleration for Whisper and local inference
 [target.'cfg(target_os = "macos")'.dependencies]
+objc2-metal = { version = "0.3", default-features = false, features = ["MTLDevice"], optional = true }
 candle-core = { version = "0.11", default-features = false, features = ["metal"], optional = true }
 candle-nn = { version = "0.11", default-features = false, features = ["metal"], optional = true }
 llama-cpp-2 = { version = "0.1.151", features = ["sampler", "metal", "mtmd"], optional = true }
@@ -243,6 +259,9 @@ libc = "0.2.186"
 keyring = { version = "3.6.2", features = ["sync-secret-service"] }
 libc = "0.2.186"
 backtrace = "0.3"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
 serial_test = { workspace = true }

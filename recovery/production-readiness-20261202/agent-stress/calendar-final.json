@@ -1,0 +1,126 @@
+{
+  "result": "passed",
+  "fixture": "synthetic-only; no real provider/account/social post",
+  "candidate_daemon": "/private/tmp/permagent-20261202-verified-goal-candidate",
+  "daemon_port": 56490,
+  "mock_postiz_url": "http://127.0.0.1:56491",
+  "external_network_policy": "sandbox-exec denies network except localhost; file writes restricted to disposable work root",
+  "phases": [
+    "isolated daemon started; bearer token read only from fresh profile",
+    "draft created via ordinary project-card route",
+    "generated local compose PNG and read it back through ordinary media route",
+    "approved through ordinary route; mock received one upload and one POST /posts",
+    "explicit receipt refresh performed GET /posts and mapped PUBLISHED to posted",
+    "daemon restarted on same isolated profile; GET read back durable receipt",
+    "paired Chromium and actual Grow UI rejected mismatched receipt and linked correct Postiz ID",
+    "Lost receipt: simultaneous approval and stale edit blocked, restart retained reservation, three invalid lookups refused, correct receipt linked with GET, exactly one provider create",
+    "Daemon interrupted: simultaneous approval and stale edit blocked, restart retained reservation, three invalid lookups refused, correct receipt linked with GET, exactly one provider create",
+    "failed media upload safely retried; exactly one provider create",
+    "Downloads attachment routed to Calendar; the user's original PNG and filename reached the approved upload"
+  ],
+  "mock_counts": {
+    "upload": 6,
+    "create_post": 5,
+    "list_posts": 10,
+    "unexpected": 0
+  },
+  "mock_request_paths": [
+    [
+      "POST",
+      "/upload"
+    ],
+    [
+      "POST",
+      "/posts"
+    ],
+    [
+      "GET",
+      "/posts"
+    ],
+    [
+      "POST",
+      "/upload"
+    ],
+    [
+      "POST",
+      "/posts"
+    ],
+    [
+      "GET",
+      "/posts"
+    ],
+    [
+      "GET",
+      "/posts"
+    ],
+    [
+      "GET",
+      "/posts"
+    ],
+    [
+      "GET",
+      "/posts"
+    ],
+    [
+      "GET",
+      "/posts"
+    ],
+    [
+      "POST",
+      "/upload"
+    ],
+    [
+      "POST",
+      "/posts"
+    ],
+    [
+      "GET",
+      "/posts"
+    ],
+    [
+      "GET",
+      "/posts"
+    ],
+    [
+      "GET",
+      "/posts"
+    ],
+    [
+      "GET",
+      "/posts"
+    ],
+    [
+      "POST",
+      "/upload"
+    ],
+    [
+      "POST",
+      "/upload"
+    ],
+    [
+      "POST",
+      "/posts"
+    ],
+    [
+      "POST",
+      "/upload"
+    ],
+    [
+      "POST",
+      "/posts"
+    ]
+  ],
+  "http_state_after_restart": {
+    "postStatus": "posted",
+    "publisherPostId": "fixture-post-published-01",
+    "publisherIntegrationId": "fixture-integration-01",
+    "publisherState": "PUBLISHED",
+    "publisherReleaseUrl": "https://fixture.invalid/release/fixture-post-published-01",
+    "publisherLastCheckedAt_present": true
+  },
+  "synthetic_png_bytes": 27046,
+  "restart_persistence": true,
+  "work_root": "/private/tmp/permagent-calendar-e2e-sjg7rc0c",
+  "candidateDaemonSha256": "bf2a2f9c8a6b36cea455b099d0377ccde9842ae51a7a41070d2d510eba116f51",
+  "pairedUiIndexSha256": "1e5cd7e9431429fa5858010618cc2728e7767f096176c7b5d7e12dff54dfd504"
+}

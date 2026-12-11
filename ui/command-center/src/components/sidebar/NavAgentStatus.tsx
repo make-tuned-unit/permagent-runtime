@@ -22,18 +22,18 @@
  *    is never "Henry" — `henry` is a load-bearing id elsewhere, not a display
  *    string.
  */
-import type { CSSProperties } from 'react';
 import { useCommandCenter } from '../../lib/store';
-import { useDashboard } from '../dashboard/useDashboard';
+import type { DashboardData } from '../dashboard/useDashboard';
+import { useOrchestratorName } from '../world/shared/useOrchestratorName';
 import { space, textSize, font } from '../../styles/tokens';
 import { useTheme, type ThemeColors } from '../../styles/useTheme';
 
 export type NavAgentState = 'online' | 'thinking' | 'offline';
 
 const STATE_WORD: Record<NavAgentState, string> = {
-  online: 'online',
+  online: 'hub connected',
   thinking: 'thinking',
-  offline: 'offline',
+  offline: 'hub unreachable',
 };
 
 /**
@@ -43,19 +43,15 @@ const STATE_WORD: Record<NavAgentState, string> = {
  * left behind: a gray dot is honest, a green or pulsing one built on data the
  * daemon has stopped confirming is not.
  */
-export function resolveNavAgentState(rawState: string | undefined, unreachable: boolean): NavAgentState {
+export function resolveNavAgentState(rawState: string | undefined, unreachable: boolean, turnsInFlight?: number): NavAgentState {
   if (unreachable) return 'offline';
-  if (rawState === 'thinking') return 'thinking';
+  // "thinking" needs a turn actually in flight; a bare state string from an
+  // older daemon (which called any recently touched session "thinking") is not
+  // enough once the payload says nothing is running.
+  if (rawState === 'thinking' && (turnsInFlight === undefined || turnsInFlight > 0)) return 'thinking';
   return 'online';
 }
 
-/** Combines the two sources described above into what the nav row needs. */
-export function useNavAgentStatus(): { name: string; state: NavAgentState; word: string } {
-  const name = useCommandCenter(s => s.agentName);
-  const { data, error } = useDashboard();
-  const state = resolveNavAgentState(data?.agent.state, error);
-  return { name, state, word: STATE_WORD[state] };
-}
 
 function dotColor(colors: ThemeColors, state: NavAgentState): string {
   if (state === 'offline') return colors.stale;
@@ -85,64 +81,60 @@ export function NavStatusDot({ state, size = 8 }: { state: NavAgentState; size?:
   );
 }
 
-/** OPEN rail (208px): a quiet line under the Home row — dot, name, state word. */
-export function NavStatusLine({ name, state, word }: { name: string; state: NavAgentState; word: string }) {
-  const { colors } = useTheme();
-  return (
-    <div
-      data-testid="nav-status-line"
-      // Screen readers get one clean sentence; the dot is decorative (aria-hidden).
-      aria-label={`${name} is ${word}`}
-      style={{
-        display: 'flex', alignItems: 'center', gap: space.sm,
-        // 34px left inset lines the text up under the row's label (12px row
-        // padding + 18px icon + 4px of the row's own icon/label gap).
-        padding: `0 ${space.xl}px ${space.md}px 34px`,
-        fontFamily: font.body,
-      }}
-    >
-      <NavStatusDot state={state} />
-      <span style={{ fontSize: textSize.small, color: colors.text, fontWeight: 500, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-        {name}
-      </span>
-      <span style={{ fontSize: textSize.micro, color: colors.textDim, whiteSpace: 'nowrap' }}>
-        {word}
-      </span>
-    </div>
-  );
-}
+
 
 /**
- * COLLAPSED rail (64px): the dot alone, badged onto the Home row's icon so it
- * reads as belonging to Home rather than floating loose in the rail. Hover
- * uses the sidebar's existing tooltip machinery — `onHover`/`onLeave` are the
- * same `showTooltip`/`hideTooltip` pair every other row already wires through
- * `useSidebarTooltip()`, just given "{name} · {word}" instead of a row label.
+ * The agent's status on a view's title line — "Henry · thinking" beside the H1.
+ *
+ * The user, twice: the dot does not belong in the rail. Expanded it was a second
+ * line of chrome under Home; collapsed it was a green dot floating next to an
+ * icon, marking a row rather than saying anything, and reading as decoration
+ * you cannot act on. The agreed home for this is the Home heading, where it
+ * sits next to the name of the thing it is the status OF and has room for the
+ * word as well as the colour.
  */
-export function NavStatusBadge({
-  name, state, word, onHover, onLeave,
-}: {
-  name: string; state: NavAgentState; word: string;
-  onHover: (el: HTMLElement | null, label: string) => void;
-  onLeave: () => void;
+export function HeaderAgentStatus({ data, error }: {
+  /** The Home view's OWN dashboard payload — passed in, not re-fetched. */
+  data: DashboardData | null;
+  error: unknown;
 }) {
+  // Taken as props rather than calling `useDashboard()` here, because that
+  // hook is not shared state: every call starts its own 15-second poller. The
+  // first version of this component called it, which meant Home fetched
+  // /api/dashboard twice on every tick, and the header and the body beneath it
+  // could disagree about the agent's state for up to fifteen seconds.
+  const { colors } = useTheme();
+  const storeName = useCommandCenter(s => s.agentName);
+  // ONE resolver for the agent's name, shared with the World.
+  //
+  // QA found the header reading "Home · Agent online" while the World called
+  // the same agent Ada: the header read the store's `agentName`, whose
+  // default is the literal word "Agent". The dashboard payload's
+  // `agent.name` is no better — it is the default persona ("Henry"), which is
+  // why the rail's tests deliberately ignored it. `useOrchestratorName` is the
+  // configured name the user chose, is module-cached (so this adds no fetch),
+  // and is exactly what the World's nameplate and passport use.
+  const configured = useOrchestratorName();
+  const name = configured
+    ?? (storeName && storeName !== 'Agent' ? storeName : null)
+    ?? 'Your agent';
+  const state = resolveNavAgentState(data?.agent.state, Boolean(error), data?.in_flight?.length);
+  const word = STATE_WORD[state];
   return (
     <span
-      data-testid="nav-status-badge"
+      data-testid="header-agent-status"
       role="status"
-      tabIndex={0}
-      aria-label={`${name} is ${word}`}
-      onMouseEnter={e => onHover(e.currentTarget, `${name} · ${word}`)}
-      onMouseLeave={onLeave}
-      onFocus={e => onHover(e.currentTarget, `${name} · ${word}`)}
-      onBlur={onLeave}
+      aria-label={`${name} — ${word}`}
       style={{
-        position: 'absolute', bottom: space.xxs, right: space.xxs,
-        lineHeight: 0, borderRadius: '50%',
-        cursor: 'default',
-      } as CSSProperties}
+        display: 'inline-flex', alignItems: 'center', gap: space.sm,
+        fontFamily: font.body, whiteSpace: 'nowrap',
+      }}
     >
       <NavStatusDot state={state} size={7} />
+      <span style={{ fontSize: textSize.small, color: colors.textMuted, fontWeight: 500 }}>
+        {name}
+      </span>
+      <span style={{ fontSize: textSize.micro, color: colors.textDim }}>{word}</span>
     </span>
   );
 }

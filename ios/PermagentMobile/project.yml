@@ -21,12 +21,64 @@ targets:
       - path: PermagentMobile/Permagent.icon
         type: file
       - path: Shared
+      # Permagent Capture: the store/parser (Core) is shared by the app, the
+      # Share Extension and the logic tests; the share-sheet UI (UI) by the app
+      # (DEBUG design preview only) and the extension.
+      - path: Capture/Core
+      - path: Capture/UI
+      # Sync to the Mac (drain, per-capture state, planner): app only, never the extension.
+      - path: Capture/Sync
+    entitlements:
+      path: Capture/Entitlements/Permagent.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.ai.permagent.ios
     dependencies:
       # Embedded companion — installing the iOS app offers (and by default
       # installs) the Watch app. Bundle id MUST be a prefix of the watch id.
       - target: PermagentWatch
         embed: true
         codeSign: true
+      # The Share Extension ("Permagent" in the share sheet).
+      - target: PermagentShare
+        embed: true
+        codeSign: true
+    postBuildScripts:
+      - name: Embed Git Revision Metadata
+        script: |
+          set -euo pipefail
+          REPO_ROOT="${SRCROOT}/.."
+          APP_PLIST="${TARGET_BUILD_DIR}/${INFOPLIST_PATH}"
+          GIT_BIN="$(xcrun --find git || true)"
+          SHA="${PERMAGENT_GIT_SHA:-}"
+          DIRTY="${PERMAGENT_GIT_DIRTY:-}"
+          if [[ -n "${GIT_BIN}" ]] && "${GIT_BIN}" -C "${REPO_ROOT}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+            if [[ -z "${SHA}" ]]; then
+              SHA="$("${GIT_BIN}" -C "${REPO_ROOT}" rev-parse HEAD 2>/dev/null || true)"
+            fi
+            if [[ -z "${DIRTY}" ]]; then
+              if [[ -n "$("${GIT_BIN}" -C "${REPO_ROOT}" status --porcelain --untracked-files=normal 2>/dev/null)" ]]; then
+                DIRTY="true"
+              else
+                DIRTY="false"
+              fi
+            fi
+          fi
+          if [[ -z "${DIRTY}" ]]; then
+            DIRTY="unknown"
+          fi
+          if [[ -z "${SHA}" ]]; then
+            if [[ "${CONFIGURATION}" == "Release" ]]; then
+              echo "error: unable to determine git sha for release build; set PERMAGENT_GIT_SHA"
+              exit 1
+            fi
+            SHA="unknown"
+          fi
+          /usr/libexec/PlistBuddy -c "Set :PermagentGitSHA ${SHA}" "${APP_PLIST}" || \
+            /usr/libexec/PlistBuddy -c "Add :PermagentGitSHA string ${SHA}" "${APP_PLIST}"
+          /usr/libexec/PlistBuddy -c "Delete :PermagentGitDirty" "${APP_PLIST}" || true
+          /usr/libexec/PlistBuddy -c "Add :PermagentGitDirty string ${DIRTY}" "${APP_PLIST}"
+        runOnlyWhenInstalling: false
     settings:
       base:
         # Team Z58XSBM78S cannot claim ai.permagent.mobile (that ID belongs to
@@ -68,7 +120,7 @@ targets:
         # Build number must be unique and INCREASING for every TestFlight
         # upload. `scripts/ios_build_number.sh` sets it from the git commit
         # count, which is monotonic and needs no bookkeeping.
-        CURRENT_PROJECT_VERSION: 936
+        CURRENT_PROJECT_VERSION: 3553
       configs:
         # Simulator/dev builds stay signing-free so a plain `xcodebuild build`
         # needs no certificate. This MUST NOT reach Release: an archive built
@@ -88,6 +140,8 @@ targets:
         # has any effect on the shipped bundle.
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        PermagentGitSHA: unknown
+        PermagentGitDirty: unknown
         NSMicrophoneUsageDescription: Permagent uses the microphone to dictate notes, record meetings you choose to record, and talk with your agent.
         NSCameraUsageDescription: Permagent uses the camera to scan the pairing QR code displayed on your Mac.
         NSLocalNetworkUsageDescription: Permagent connects to your Permagent hub on your local network or tailnet.
@@ -169,15 +223,17 @@ targets:
       - path: PermagentMobile/VoiceOrbView.swift
       - path: PermagentMobile/VoiceOrbDrive.swift
       - path: PermagentMobile/Theme.swift
+      - path: PermagentMobile/DesignPolicy.swift
       - path: PermagentMobile/MobiusFrames
       - path: PermagentMobile/Fonts
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: ai.permagent.ios.watchkitapp
+        SKIP_INSTALL: YES
         SWIFT_VERSION: "6.0"
         DEVELOPMENT_TEAM: Z58XSBM78S
         MARKETING_VERSION: "1.31.0"
-        CURRENT_PROJECT_VERSION: 936
+        CURRENT_PROJECT_VERSION: 3553
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         TARGETED_DEVICE_FAMILY: "4"
         GENERATE_INFOPLIST_FILE: "NO"
@@ -200,11 +256,89 @@ targets:
         # foreground. Network turns still relay through the paired phone.
         WKRunsIndependentlyOfCompanionApp: true
         WKCompanionAppBundleIdentifier: ai.permagent.ios
+        # Direct voice (WatchVoiceClient) reaches the hub's LAN gateway over
+        # TLS pinned by fingerprint; local networking covers the plain-ws
+        # loopback rehearsal hub on the simulator only.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
         NSMicrophoneUsageDescription: Permagent uses the microphone so you can chat with your agent and dictate notes. Audio is transcribed on your Mac.
         ITSAppUsesNonExemptEncryption: false
         INAlternativeAppNames:
           - INAlternativeAppName: Henry
             INAlternativeAppNamePronunciationHint: henry
+        UIAppFonts:
+          - Inter-Regular.otf
+          - Inter-Medium.otf
+          - Inter-SemiBold.otf
+          - Inter-Bold.otf
+          - Manrope-SemiBold.ttf
+          - Manrope-Bold.ttf
+          - Manrope-ExtraBold.ttf
+          - JetBrainsMono-Regular.ttf
+          - JetBrainsMono-Medium.ttf
+  # Permagent Capture: the iOS Share Extension. It writes ONLY to the App Group
+  # store - no network, no hub token, no Keychain - and the host app reads
+  # (and, in a later gate, drains) it. APPLICATION_EXTENSION_API_ONLY makes
+  # "uses only extension-safe API" a compile error rather than a review item.
+  PermagentShare:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Capture/Core
+      - path: Capture/UI
+      - path: Capture/Extension
+        excludes:
+          - "Info.plist"
+      - path: PermagentMobile/Theme.swift
+      - path: PermagentMobile/DesignPolicy.swift
+      - path: Shared/Motion.swift
+      - path: PermagentMobile/Fonts
+    entitlements:
+      path: Capture/Entitlements/PermagentShare.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.ai.permagent.ios
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ai.permagent.ios.share
+        PRODUCT_NAME: PermagentShare
+        # Embedded in the app; must not install itself or the archive turns
+        # into a "Generic Xcode Archive" that Organizer cannot upload.
+        SKIP_INSTALL: YES
+        SWIFT_VERSION: "6.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        # Lets Theme.swift omit the one reference that would pull the hub client
+        # (and its token) into the extension.
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) CAPTURE_EXTENSION"
+        DEVELOPMENT_TEAM: Z58XSBM78S
+        # An embedded extension's versions MUST equal its host app's or App
+        # Store Connect rejects the upload. scripts/ios_build_number.sh stamps
+        # every occurrence of these two keys in this file.
+        MARKETING_VERSION: "1.31.0"
+        CURRENT_PROJECT_VERSION: 3553
+      configs:
+        Debug:
+          CODE_SIGNING_ALLOWED: "NO"
+        Release:
+          CODE_SIGN_STYLE: Automatic
+    info:
+      path: Capture/Extension/Info.plist
+      properties:
+        CFBundleDisplayName: Permagent
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        ITSAppUsesNonExemptEncryption: false
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
+          NSExtensionAttributes:
+            # An explicit rule, never TRUEPREDICATE (App Review rejects it):
+            # one web link, one web page (Safari), or text.
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsWebURLWithMaxCount: 1
+              NSExtensionActivationSupportsWebPageWithMaxCount: 1
+              NSExtensionActivationSupportsText: true
         UIAppFonts:
           - Inter-Regular.otf
           - Inter-Medium.otf
@@ -232,20 +366,37 @@ targets:
       # pbxproj that already references the file (as Xcode writes it locally)
       # is regenerated away. This list is the source of truth.
       - path: PermagentMobileTests
+      - path: ../../crates/goose-server/src/routes/voice_fixtures/protocol_fixture.json
+        createIntermediateGroups: false
+        buildPhase: resources
       - path: PermagentMobile/VoiceVAD.swift
       - path: PermagentMobile/VoiceAudioRoute.swift
+      - path: PermagentMobile/VoiceProtocolTypes.swift
       # The orb's motion targets and the silent-idle classifier — both
       # Foundation-only, so they belong here rather than in a UI test.
       - path: PermagentMobile/VoiceIdle.swift
       - path: PermagentMobile/VoiceOrbDrive.swift
       - path: PermagentMobile/VoiceClipboard.swift
       - path: PermagentMobile/VoiceEnroll.swift
+      - path: PermagentMobile/HubEvents.swift
       - path: PermagentMobile/ChatStream.swift
+      - path: PermagentMobile/ModelSwitchFeedback.swift
+      - path: PermagentMobile/DesignPolicy.swift
+      # Pairing as a transaction (HubConfig, claim flow, host display): Foundation-only.
+      - path: PermagentMobile/PairingFlow.swift
       # The meeting recorder's durable queue. Foundation-only on purpose, so
       # the state machine that decides when audio may be deleted is tested
       # here — without a microphone, a hub, or the app target.
       - path: PermagentMobile/MeetingQueue.swift
       - path: Shared/WatchBridge.swift
+      # Permagent Capture: store, canonicaliser, payload parser and the share
+      # sheet's state machine. Foundation/SwiftUI only, so no app, no extension.
+      - path: Capture/Core
+      - path: Capture/UI/CaptureShareModel.swift
+      - path: Capture/Sync
+      # The shared motion kit (tokens, rubber band, shake offsets). SwiftUI only,
+      # no Theme.swift dependency, so the test bundle can compile it directly.
+      - path: Shared/Motion.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: ai.permagent.ios.tests
@@ -262,7 +413,43 @@ targets:
       configs:
         Debug:
           CODE_SIGNING_ALLOWED: "NO"
+  # End-to-end proof that the REAL Share Extension works: drives Safari's share
+  # sheet on a simulator, saves through Permagent, and checks the inbox. Not in
+  # CI (needs a booted simulator with network and the share sheet's layout).
+  PermagentCaptureUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: PermagentCaptureUITests
+    dependencies:
+      - target: Permagent
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ai.permagent.ios.captureuitests
+        SWIFT_VERSION: "6.0"
+        GENERATE_INFOPLIST_FILE: "YES"
+        TEST_TARGET_NAME: Permagent
 schemes:
+  # The shipping scheme: `xcodebuild archive -scheme Permagent` needs a shared
+  # scheme (xcodegen does not create one once `schemes:` is declared). Building
+  # it builds the embedded Watch app and the Share extension too.
+  Permagent:
+    build:
+      targets:
+        Permagent: all
+    run:
+      config: Debug
+    archive:
+      config: Release
+  PermagentCaptureUITests:
+    build:
+      targets:
+        Permagent: all
+        PermagentCaptureUITests: test
+    test:
+      config: Debug
+      targets:
+        - PermagentCaptureUITests
   PermagentTests:
     build:
       targets:

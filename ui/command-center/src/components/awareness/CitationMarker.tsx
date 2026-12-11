@@ -1,13 +1,15 @@
-import { useId, useState, type CSSProperties } from 'react';
+import { useId, useRef, useState, type CSSProperties } from 'react';
 import { FiArrowUpRight, FiInfo } from 'react-icons/fi';
 import type { ProbedMemoryRef, RecalledMemoryRef } from '../../lib/store';
 import { useCommandCenter } from '../../lib/store';
 import type { BrainMemoryTarget } from '../brain/brainMemoryFocus';
 import { probedFocusTarget, recalledFocusTarget } from './citationFocus';
-import { ease, font, radius, space, type ThemeColors, textSize } from '../../styles/tokens';
+import { font, radius, shape, space, type ThemeColors, textSize, alpha, z } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
+import { sizeVars } from '../common/Button';
 import { useGlass } from '../common/Glass';
 import { Tooltip } from '../common/Tooltip';
+import { Presence } from '../common/Presence';
 
 interface Props {
   probed: ProbedMemoryRef[];
@@ -22,6 +24,7 @@ export function CitationMarker({ probed, recalled }: Props) {
   const focusBrainMemory = useCommandCenter(s => s.focusBrainMemory);
   const listId = useId();
   const [expanded, setExpanded] = useState(false);
+  const anchorRef = useRef<HTMLDivElement>(null);
   const total = probed.length + recalled.length;
   if (total === 0) return null;
 
@@ -35,7 +38,7 @@ export function CitationMarker({ probed, recalled }: Props) {
   };
 
   return (
-    <div style={{ position: 'relative', display: 'inline-block' }}>
+    <div ref={anchorRef} style={{ position: 'relative', display: 'inline-block' }}>
       {/* A disclosure toggle, not an action: it opens the citation list below
           and there is nothing to await, so the pending floor and the success
           tick would both be the wrong signal. It takes the shared `.pa-btn`
@@ -48,39 +51,52 @@ export function CitationMarker({ probed, recalled }: Props) {
         aria-controls={listId}
         onClick={() => setExpanded(!expanded)}
         style={{
-          '--pa-btn-bg': expanded ? colors.purpleSoft : `${colors.purple}18`,
+          '--pa-btn-bg': expanded ? colors.purpleSoft : alpha(colors.purple, 0.094),
           '--pa-btn-fg': expanded ? colors.purple : colors.textDim,
-          '--pa-btn-border': expanded ? colors.purpleGlow : `${colors.purple}30`,
+          '--pa-btn-border': expanded ? colors.purpleGlow : alpha(colors.purple, 0.188),
           '--pa-btn-bg-hover': colors.purpleSoft,
           '--pa-btn-fg-hover': colors.purple,
           '--pa-btn-border-hover': colors.purpleGlow,
           '--pa-btn-bg-active': colors.purpleSoft,
-          '--pa-btn-pad': '2px 8px',
-          '--pa-btn-radius': '10px',
+          // C8: the small control box (a '2px 8px' pad, 10px label -> 20px,
+          // 11px), keeping the capsule a chip has.
+          ...sizeVars('small'),
+          '--pa-btn-radius': `${radius.pill}px`,
           gap: space.xs,
-          fontSize: 10, fontFamily: font.body,
+          fontFamily: font.body,
         } as CSSProperties}
       >
         <FiInfo size={10} />
         based on {total} {total === 1 ? 'memory' : 'memories'}
       </button>
 
-      {expanded && (
-        <div id={listId} style={{
+      {/* R3: restyled in place, NOT moved onto Popover — Popover would add
+          Escape / outside-press dismissal, move focus into the panel and close
+          on Tab out, none of which this click-toggled disclosure does today.
+          The panel takes the menu's tokens instead: the glass rim is the edge
+          (no cyan borderHi over it — same box, the 1px stays, transparent),
+          the menu corner, a layer token (was a literal 100), and its section
+          labels in their written case with no tracking (R1-D1; the 10px size
+          is frozen for the product ruling). */}
+      <Presence show={expanded} anchorRef={anchorRef}>
+<div id={listId} style={{
           position: 'absolute', bottom: '100%', right: 0,
           marginBottom: space.sm, width: 320,
           ...glass,
-          border: `1px solid ${colors.borderHi}`,
-          borderRadius: radius.md, padding: '8px 0',
+          border: '1px solid transparent',
+          borderRadius: shape.menu, padding: `${space.md}px 0`,
           // The glass rim supersedes `cardHighlight`: the material carries its
           // own specular top edge, in both polarities, so the silver-only
           // highlight override is no longer needed here.
           boxShadow: `${glass.boxShadow}, ${colors.cardShadow}`,
-          zIndex: 100,
+          // z.dock, not z.popover: it is not portalled and has no dismissal
+          // of its own, so like the literal 100 it stays BELOW modals (120),
+          // the tray and toasts — and above the chat's own layers (≤ 70).
+          zIndex: z.dock,
           maxHeight: 280, overflow: 'auto',
         }}>
           {probed.length > 0 && (
-            <div style={{ padding: `${space.xs}px ${space.xl}px ${space.xxs}px`, fontSize: 10, fontWeight: 600, fontFamily: font.display, color: colors.textMuted, textTransform: 'uppercase', letterSpacing: 0.5 }}>
+            <div style={{ padding: `${space.xs}px ${space.xl}px ${space.xxs}px`, fontSize: textSize.micro, fontWeight: 600, fontFamily: font.display, color: colors.textMutedOnGlass }}>
               Probed memories
             </div>
           )}
@@ -89,16 +105,16 @@ export function CitationMarker({ probed, recalled }: Props) {
               <button
                 type="button"
                 onClick={() => open(probedFocusTarget(m))}
-                onMouseEnter={e => { (e.currentTarget as HTMLElement).style.background = colors.purpleSoft; }}
-                onMouseLeave={e => { (e.currentTarget as HTMLElement).style.background = 'transparent'; }}
+                className="pa-row"
+                data-interactive="true"
                 style={memoryRowStyle(colors)}
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: space.sm, marginBottom: space.xxs }}>
-                  <span style={{ fontSize: 10, fontFamily: font.mono, color: colors.cyan }}>
+                  <span style={{ fontSize: textSize.micro, fontFamily: font.mono, color: colors.accentText }}>
                     {m.relevance.toFixed(2)}
                   </span>
                   {m.wing && (
-                    <span style={{ padding: '0 4px', borderRadius: 3, fontSize: 10, background: colors.cyanSoft, color: colors.cyan }}>
+                    <span style={{ padding: '0 4px', borderRadius: radius.xs, fontSize: textSize.micro, background: colors.cyanSoft, color: colors.accentText }}>
                       {m.wing}
                     </span>
                   )}
@@ -112,7 +128,7 @@ export function CitationMarker({ probed, recalled }: Props) {
             </Tooltip>
           ))}
           {recalled.length > 0 && (
-            <div style={{ padding: `${space.xs}px ${space.xl}px ${space.xxs}px`, fontSize: 10, fontWeight: 600, fontFamily: font.display, color: colors.textMuted, textTransform: 'uppercase', letterSpacing: 0.5 }}>
+            <div style={{ padding: `${space.xs}px ${space.xl}px ${space.xxs}px`, fontSize: textSize.micro, fontWeight: 600, fontFamily: font.display, color: colors.textMutedOnGlass }}>
               Recalled memories
             </div>
           )}
@@ -121,12 +137,12 @@ export function CitationMarker({ probed, recalled }: Props) {
               <button
                 type="button"
                 onClick={() => open(recalledFocusTarget(m))}
-                onMouseEnter={e => { (e.currentTarget as HTMLElement).style.background = colors.purpleSoft; }}
-                onMouseLeave={e => { (e.currentTarget as HTMLElement).style.background = 'transparent'; }}
+                className="pa-row"
+                data-interactive="true"
                 style={memoryRowStyle(colors)}
               >
               <div style={{ display: 'flex', alignItems: 'center', gap: space.sm, marginBottom: space.xxs }}>
-                <span style={{ fontSize: 10, fontFamily: font.mono, color: colors.purple }}>
+                <span style={{ fontSize: textSize.micro, fontFamily: font.mono, color: colors.purple }}>
                   score: {m.signal_score.toFixed(2)}
                 </span>
                 <span style={{ flex: 1 }} />
@@ -139,7 +155,7 @@ export function CitationMarker({ probed, recalled }: Props) {
             </Tooltip>
           ))}
         </div>
-      )}
+</Presence>
     </div>
   );
 }
@@ -149,13 +165,20 @@ export function CitationMarker({ probed, recalled }: Props) {
  *  a meta line and a summary line laid out by the button itself, and
  *  `.pa-btn`'s inline-flex + centring would collapse that into one centred
  *  row. */
+/** C8: a citation row takes the row recipe (`.pa-row` + data-interactive,
+ *  index.css): the purple wash is its instant hover / press fill — it was two
+ *  mouse handlers writing the row's background (no keyboard path) — and the
+ *  focus ring is drawn inside the row. Square, full-bleed rows as before. */
 function memoryRowStyle(colors: ThemeColors): React.CSSProperties {
   return {
     display: 'block', width: '100%', textAlign: 'left',
-    background: 'transparent', border: 'none', borderBottom: `1px solid ${colors.border}`,
+    '--pa-row-bg': 'transparent',
+    '--pa-row-hover': colors.purpleSoft,
+    '--pa-row-active': colors.purpleSoft,
+    '--pa-row-radius': '0px',
+    border: 'none', borderBottom: `1px solid ${colors.border}`,
     padding: `${space.xs}px ${space.xl}px`, cursor: 'pointer', color: 'inherit', fontFamily: font.body,
-    transition: `background 120ms ${ease.out}`,
-  };
+  } as React.CSSProperties;
 }
 
 /** "Open ↗" affordance — signals the row deep-links into the Brain. */

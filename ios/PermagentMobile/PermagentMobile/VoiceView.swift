@@ -8,7 +8,12 @@
 //            binary frames: raw Float32 LE mono PCM @ 16 kHz
 //            {"type":"stop"}
 //   server → {"type":"transcript","text":…}
+//            {"type":"transcript_partial","text":…} while STT is active
 //            {"type":"reply_start"}
+//            {"type":"audio_segment","segment_id":"…","text":"…",
+//             "sample_rate":24000,"duration_ms":1234,
+//             "word_timings":[{"word":"…","start_ms":0,"end_ms":240,
+//                              "start_utf16":0,"end_utf16":3}]}
 //            binary frames: Float32 LE mono PCM @ 24 kHz (queued, played in order)
 //            {"type":"clipboard","text":…}  copy on this device as soon as the
 //            tool runs (often mid-turn, before confirmation audio). Write the
@@ -37,6 +42,104 @@
 import SwiftUI
 import AVFoundation
 import UIKit
+import QuartzCore
+import OSLog
+import Combine
+
+// MARK: - Voice transcript/playback protocol helpers
+
+struct VoiceReplyHighlight: Equatable {
+    let segmentID: String
+    let word: String
+    let range: NSRange
+}
+
+/// UIKit owns the scrolling here because SwiftUI's `Text` cannot expose the
+/// on-screen rect of one attributed substring. Keeping one text view lets us
+/// scroll the active word into view instead of jumping a long answer straight
+/// to its bottom as soon as playback starts.
+private struct VoiceReplyTranscriptView: UIViewRepresentable {
+    let text: String
+    let highlight: NSRange?
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    final class Coordinator {
+        var renderedText = ""
+        var renderedFontSize: CGFloat = 0
+        var highlightedRange = NSRange(location: NSNotFound, length: 0)
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.backgroundColor = .clear
+        view.isEditable = false
+        view.isSelectable = false
+        view.isScrollEnabled = true
+        view.showsVerticalScrollIndicator = false
+        view.textContainerInset = UIEdgeInsets(top: 2, left: 0, bottom: 2, right: 0)
+        view.textContainer.lineFragmentPadding = 0
+        view.adjustsFontForContentSizeCategory = true
+        return view
+    }
+
+    func updateUIView(_ view: UITextView, context: Context) {
+        let fullRange = NSRange(location: 0, length: (text as NSString).length)
+        let bodyFont = UIFontMetrics(forTextStyle: .body).scaledFont(
+            for: UIFont(name: "Inter-Regular", size: 17) ?? UIFont.systemFont(ofSize: 17),
+            compatibleWith: view.traitCollection)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .left
+        paragraph.paragraphSpacing = 12
+        let baseAttributes: [NSAttributedString.Key: Any] = [
+            .font: bodyFont,
+            .foregroundColor: UIColor(Brand.text),
+            .paragraphStyle: paragraph,
+        ]
+
+        if context.coordinator.renderedText != text || context.coordinator.renderedFontSize != bodyFont.pointSize {
+            view.attributedText = NSAttributedString(string: text, attributes: baseAttributes)
+            context.coordinator.renderedText = text
+            context.coordinator.renderedFontSize = bodyFont.pointSize
+            context.coordinator.highlightedRange = NSRange(location: NSNotFound, length: 0)
+        }
+
+        let requested = highlight.flatMap { range -> NSRange? in
+            guard range.location >= 0, range.length > 0,
+                  range.location <= fullRange.length,
+                  range.length <= fullRange.length - range.location else { return nil }
+            return range
+        } ?? NSRange(location: NSNotFound, length: 0)
+
+        guard requested != context.coordinator.highlightedRange else { return }
+        let old = context.coordinator.highlightedRange
+        if old.location != NSNotFound, NSMaxRange(old) <= fullRange.length {
+            view.textStorage.addAttributes(baseAttributes, range: old)
+        }
+        if requested.location != NSNotFound {
+            view.textStorage.addAttributes([
+                .font: UIFont(name: "Inter-Bold", size: bodyFont.pointSize) ?? UIFont.boldSystemFont(ofSize: bodyFont.pointSize),
+                .foregroundColor: UIColor(Brand.cyanInk),
+            ], range: requested)
+            view.layoutIfNeeded()
+            let glyphRect = view.layoutManager.boundingRect(
+                forGlyphRange: requested, in: view.textContainer
+            ).offsetBy(dx: view.textContainerInset.left, dy: view.textContainerInset.top)
+            let visibleRect = view.bounds.insetBy(dx: 0, dy: max(12, view.bounds.height * 0.15))
+            if !visibleRect.intersects(glyphRect) {
+                if UIAccessibility.isReduceMotionEnabled {
+                    UIView.performWithoutAnimation { view.scrollRangeToVisible(requested) }
+                } else {
+                    view.scrollRangeToVisible(requested)
+                }
+            }
+        }
+        context.coordinator.highlightedRange = requested
+        view.accessibilityLabel = "Agent reply"
+        view.accessibilityValue = text
+    }
+}
 
 // ── Mic pipe: input-format buffers → 16 kHz mono Float32 frames ──────────────
 // Lives on the audio tap thread only (serial), so the converter needs no lock.
@@ -47,6 +150,8 @@ private final class MicPipe: @unchecked Sendable {
     /// The format the converter was built for. A tap buffer in any OTHER format
     /// must be dropped, never fed in — see `convert`.
     private let inFormat: AVAudioFormat
+    var wireSampleRate: Int { Int(outFormat.sampleRate.rounded()) }
+    var wireChannels: Int { Int(outFormat.channelCount) }
 
     init?(from inputFormat: AVAudioFormat) {
         guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else { return nil }
@@ -144,12 +249,34 @@ final class VoiceEngine: ObservableObject {
         case listening    // capturing + streaming mic frames
         case thinking     // stop sent, awaiting STT + reply
         case speaking     // TTS audio queued/playing
+        case feedback     // deterministic empty-STT recovery playback
         case failed(String)  // fatal (no pairing / mic denied / audio init)
     }
 
-    @Published private(set) var state: ConvState = .idle
+    @Published private(set) var state: ConvState = .idle {
+        didSet {
+            // A turn in progress defers the suite's current-chat switch.
+            let turn: Bool
+            switch state {
+            case .listening, .thinking, .speaking, .feedback: turn = true
+            default: turn = false
+            }
+            CurrentChatMonitor.shared.setBusy("voice", turn)
+        }
+    }
+    private var followCurrentChat: AnyCancellable?
     @Published private(set) var transcript = ""
+    /// Provisional STT text while the hub is still decoding the capture.
+    /// `transcript` supersedes this as soon as the final frame arrives.
+    @Published private(set) var transcriptPartial = ""
     @Published private(set) var reply = ""
+    /// A completed turn may have no assistant reply (empty STT, a transport
+    /// loss, or a server error). Keep it visible until the next turn so the
+    /// screen never looks like it is still listening without feedback.
+    @Published private(set) var turnFeedback: VoiceTurnFeedback = .none
+    /// The word whose PCM is currently being rendered by AVAudioPlayerNode.
+    /// This is deliberately nil between turns and after the final buffer drains.
+    @Published private(set) var replyHighlight: VoiceReplyHighlight?
     /// Last paste-ready body from a `clipboard` frame — retappable if the
     /// automatic pasteboard write raced a switch to Notes.
     @Published private(set) var lastClipboard: String?
@@ -173,7 +300,7 @@ final class VoiceEngine: ObservableObject {
     /// conversation with the agent already listening, not into a screen you
     /// have to hold a button on to be heard. Push-to-talk is still one tap
     /// away. Turning it off mid-turn ends that turn rather than stranding it.
-    @Published var handsFree = true { didSet { if !handsFree && state == .listening { endTurn() } } }
+    @Published var handsFree = true { didSet { if !handsFree && state == .listening { endTurn(reason: .userTap) } } }
 
     /// Hands-free turn-taking. The state machine (thresholds, silence window,
     /// 60 s turn cap) lives in VoiceVAD.swift, pure and unit-tested — this
@@ -192,6 +319,10 @@ final class VoiceEngine: ObservableObject {
     /// Raw playback RMS while the agent is speaking — gates barge-in on speaker
     /// so his own voice from the same speaker is not treated as an interrupt.
     private var playbackRms: Float = 0
+    /// The tap can report a short zero-RMS gap between TTS buffers. Keep that
+    /// observation separate from the RMS value so speakerphone VAD does not
+    /// mistake the gap for a confirmed user barge.
+    private var playbackTapAt: CFTimeInterval?
     private var identityQuietGate = VoiceIdentityQuietGate()
 
     private var sessionId = ""
@@ -208,6 +339,65 @@ final class VoiceEngine: ObservableObject {
     )!
     private var pendingBuffers = 0
     private var replyEnded = false
+    /// Fences server frames after interruption/reconnect. This is separate
+    /// from the AVAudioPlayerNode epoch because a late WebSocket frame can
+    /// otherwise revive `.speaking` after local playback was canceled.
+    private var replyLifecycle = VoiceReplyLifecycle()
+    /// Completion callbacks from a prior player generation may arrive after a
+    /// route change/reconnect. They must never drain a new reply's counter.
+    private var playbackGeneration = VoicePlaybackEpoch()
+    private var transcriptBuffer = VoiceTranscriptBuffer()
+    /// Metadata frames are queued in wire order and paired one-for-one with
+    /// the next binary frame. An old hub simply leaves this queue empty.
+    private struct PendingReplySegment {
+        // Malformed or timing-incompatible metadata remains queued so its
+        // corresponding PCM frame can still play, but must not participate in
+        // duration/highlight calculations.
+        let segment: VoiceReplySegment?
+        let displayRange: NSRange
+    }
+    private var pendingReplySegments: [PendingReplySegment] = []
+    private var replySegmentQueue = VoiceReplySegmentQueue()
+    private var timingDisabledForReply = false
+    private struct PlaybackItem {
+        let segment: VoiceReplySegment?
+        let displayRange: NSRange
+        let startSeconds: Double
+        let durationSeconds: Double
+    }
+    private var playbackItems: [PlaybackItem] = []
+    private var scheduledAudioSeconds: Double = 0
+    private var playbackStartedAt: CFTimeInterval?
+    private var playbackHighlightTask: Task<Void, Never>?
+    private var replySegmentRanges: [(segmentID: String, text: String, range: NSRange)] = []
+    private var replyTextAuthoritative = false
+    private let voiceLogger = Logger(subsystem: "com.permagent.mobile", category: "voice")
+    private var captureStartedAt: CFTimeInterval?
+    private var replyWaitStartedAt: CFTimeInterval?
+    private var firstAudioLogged = false
+    private var transcriptLogged = false
+    private var serverReady = false
+    private var helloAudioRevision = 1
+    private var turnSequence = 0
+    private var wireSampleRateHz = 16_000
+    private var wireChannelCount = 1
+    private var activeTurnID: String?
+    private var activeTurnTrigger: VoiceTurnTrigger?
+    private var activeTurnAudioRevision: Int?
+    private var activeTurnStartedAt: CFTimeInterval?
+    private var activeTurnPrerollDurationMS: Int?
+    private var activeTurnWireSamplesSent = 0
+    private var activeTurnSendFailures = 0
+    private var activeTurnEndReason: VoiceTurnEndReason = .unknown
+    private var activeCaptureCapMS: Double = VoiceCapturePolicy.userMaxTurnMS
+    private var captureCapTask: Task<Void, Never>?
+    private var feedbackPlaybackActive = false
+    private var activeFeedbackTurnID: String?
+    private var expectedFeedbackTurnID: String?
+    private var lastCompletedTurnID: String?
+    private var waitingForAutomaticQuiet = false
+    private var lastAutomaticVoiceLikeAt: TimeInterval?
+    private var automaticQuietTask: Task<Void, Never>?
 
     // ── Lifecycle ────────────────────────────────────────────────────────────
 
@@ -244,7 +434,7 @@ final class VoiceEngine: ObservableObject {
         // and the wait becomes the slower of the two rather than the total.
         async let sessionTask: String? = {
             if let provided { return provided }
-            return try? await MobileSession.chatSessionId()
+            return try? await MobileSession.currentChatSessionId()
         }()
         async let micGranted = AVAudioApplication.requestRecordPermission()
 
@@ -270,13 +460,30 @@ final class VoiceEngine: ObservableObject {
             return
         }
         self.sessionId = resolved
+        // Every start is a foreground catch-up: if the hub's current chat is
+        // not what the chat screen shows, it follows (before `active`, so this
+        // engine's own subscriber ignores it).
+        let monitor = CurrentChatMonitor.shared
+        monitor.start()
+        if provided == nil { monitor.reconcile(hub: resolved) }
+        followCurrentChat = monitor.$change.compactMap { $0 }.sink { [weak self] change in
+            self?.rebindIfIdle(to: change.sessionId)
+        }
         active = true
         await connect()
     }
 
     func stop() {
+        endCaptureMetrics(reason: "stop")
+        followCurrentChat = nil
+        CurrentChatMonitor.shared.setBusy("voice", false)
         active = false
+        captureCapTask?.cancel()
+        captureCapTask = nil
+        automaticQuietTask?.cancel()
+        automaticQuietTask = nil
         connectEpoch += 1
+        replyLifecycle.invalidate()
         if let routeObserver {
             NotificationCenter.default.removeObserver(routeObserver)
             self.routeObserver = nil
@@ -285,16 +492,94 @@ final class VoiceEngine: ObservableObject {
         wsTask = nil
         routeApplyTask?.cancel()
         routeApplyTask = nil
+        resetReplyPlayback()
         teardownGraph()
-        pendingBuffers = 0
         playbackRms = 0
+        playbackTapAt = nil
         level = 0
+        feedbackPlaybackActive = false
+        activeFeedbackTurnID = nil
+        expectedFeedbackTurnID = nil
+        lastCompletedTurnID = nil
+        waitingForAutomaticQuiet = false
+        lastAutomaticVoiceLikeAt = nil
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         state = .idle
         enrolling = false
         enrollPrompt = nil
         enrollHave = 0
         teachWord = nil
+    }
+
+    #if DEBUG
+    func prepareDesignPreview() {
+        state = .ready
+        transcript = "Help me turn this idea into something extraordinary."
+        reply = "Let's make something meaningful.\n\nI'll keep the details in view, connect the right tools, and work through it with you."
+    }
+    #endif
+
+    private func resetReplyPlayback() {
+        playbackGeneration.advance()
+        playbackHighlightTask?.cancel()
+        playbackHighlightTask = nil
+        playbackStartedAt = nil
+        replyWaitStartedAt = nil
+        playbackItems.removeAll(keepingCapacity: true)
+        pendingReplySegments.removeAll(keepingCapacity: true)
+        replySegmentQueue.reset()
+        timingDisabledForReply = false
+        scheduledAudioSeconds = 0
+        pendingBuffers = 0
+        replyEnded = false
+        replyHighlight = nil
+    }
+
+    private func resetReplyForTurn() {
+        resetReplyPlayback()
+        replyLifecycle.beginTurn()
+        reply = ""
+        replyTextAuthoritative = false
+        replySegmentRanges.removeAll(keepingCapacity: true)
+    }
+
+    private var captureRouteLabel: String {
+        Self.usingExternalOutput() ? "external" : "speakerphone"
+    }
+
+    private func beginCaptureMetrics() {
+        captureStartedAt = CACurrentMediaTime()
+        replyWaitStartedAt = nil
+        firstAudioLogged = false
+        transcriptLogged = false
+        voiceLogger.info("voice_capture_begin route=\(self.captureRouteLabel, privacy: .public) vp=\(self.captureUsesVoiceProcessing, privacy: .public) onset=\(self.vad.effectiveOnset, privacy: .public) keepalive=\(self.vad.effectiveKeepalive, privacy: .public)")
+    }
+
+    private func endCaptureMetrics(reason: String) {
+        guard let started = captureStartedAt else { return }
+        let now = CACurrentMediaTime()
+        let elapsed = max(0, (now - started) * 1_000)
+        let metrics = vad.metrics
+        voiceLogger.info(
+            "voice_capture_end reason=\(reason, privacy: .public) route=\(self.captureRouteLabel, privacy: .public) duration_ms=\(elapsed, privacy: .public) frames=\(metrics.frameCount, privacy: .public) voiced_frames=\(metrics.voicedFrameCount, privacy: .public) noise_floor_rms=\(metrics.noiseFloorRMS, privacy: .public)"
+        )
+        captureStartedAt = nil
+        replyWaitStartedAt = reason == "stop" ? nil : now
+    }
+
+    private func logFirstAudioIfNeeded() {
+        guard !firstAudioLogged, let started = replyWaitStartedAt else { return }
+        firstAudioLogged = true
+        let latency = max(0, (CACurrentMediaTime() - started) * 1_000)
+        voiceLogger.info("voice_first_audio_ms=\(latency, privacy: .public) route=\(self.captureRouteLabel, privacy: .public)")
+        replyWaitStartedAt = nil
+    }
+
+    private func logTranscriptIfNeeded() {
+        guard !transcriptLogged, let started = replyWaitStartedAt else { return }
+        transcriptLogged = true
+        let latency = max(0, (CACurrentMediaTime() - started) * 1_000)
+        voiceLogger.info("voice_final_transcript_ms=\(latency, privacy: .public) route=\(self.captureRouteLabel, privacy: .public)")
     }
 
     // ── Audio graph ──────────────────────────────────────────────────────────
@@ -369,7 +654,19 @@ final class VoiceEngine: ObservableObject {
             input.voiceProcessingOtherAudioDuckingConfiguration =
                 .init(enableAdvancedDucking: false, duckingLevel: .min)
         }
-        let inFormat = input.inputFormat(forBus: 0)
+        var inFormat = input.inputFormat(forBus: 0)
+        var micless = false
+        #if DEBUG
+        // The simulator has no microphone (0 Hz, 0 ch). With an injected WAV
+        // pending, run micless: a synthetic 16 kHz format feeds the pipe and
+        // no input tap is installed; the injected frames are the capture.
+        if (inFormat.sampleRate <= 0 || inFormat.channelCount == 0), !Self.injectConsumed,
+           ProcessInfo.processInfo.environment["PERMAGENT_INJECT_WAV"]?.hasPrefix("/") == true,
+           let synthetic = AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1) {
+            inFormat = synthetic
+            micless = true
+        }
+        #endif
         guard inFormat.sampleRate > 0, inFormat.channelCount > 0 else {
             throw AudioSetupError.unusableInputFormat(inFormat.sampleRate,
                                                       inFormat.channelCount)
@@ -379,6 +676,8 @@ final class VoiceEngine: ObservableObject {
         guard let pipe = MicPipe(from: inFormat) else {
             throw AudioSetupError.converterUnavailable(inFormat.sampleRate)
         }
+        wireSampleRateHz = pipe.wireSampleRate
+        wireChannelCount = pipe.wireChannels
         // Touching `mainMixerNode` is itself what wires the mixer to the output
         // node, at the HARDWARE format — so it has to be sound before anything
         // is connected to it.
@@ -414,6 +713,7 @@ final class VoiceEngine: ObservableObject {
         // no check is planted. Everything it touches is already safe to use off
         // the main actor: `pipe` is @unchecked Sendable and confined to this
         // thread, and the only main-actor work hops explicitly via Task.
+        if !micless {
         input.installTap(onBus: 0, bufferSize: 4096, format: inFormat) { @Sendable [weak self] buffer, _ in
             guard let self else { return }
             let (data, rms, voiceLike) = pipe.convert(buffer)
@@ -422,6 +722,7 @@ final class VoiceEngine: ObservableObject {
                 return
             }
             Task { @MainActor in self.handleMicFrame(data, rms: rms, voiceLike: voiceLike) }
+        }
         }
         // Playback tap — the orb's TRUTH while the agent speaks. The level used
         // to be pulsed once per delivered TTS chunk, but the daemon synthesizes
@@ -458,7 +759,83 @@ final class VoiceEngine: ObservableObject {
         self.engine = engine
         self.playerNode = player
         graphBuilt = true
+        #if DEBUG
+        startInjectedFeedIfNeeded()
+        #endif
     }
+
+    #if DEBUG
+    /// Debug-only test hook: the simulators have no microphone. When launched
+    /// with PERMAGENT_INJECT_WAV=<absolute 16 kHz mono 16-bit WAV>, the first
+    /// time the voice socket is ready this feeds that file's samples (paced in
+    /// real time, then 2 s of silence for the VAD) through the same path as the
+    /// mic, once per launch. Real mic frames are dropped only while it feeds.
+    private static var injectConsumed = false
+    private var injectFeeding = false
+
+    private func startInjectedFeedIfNeeded() {
+        guard !Self.injectConsumed, !injectFeeding,
+              let path = ProcessInfo.processInfo.environment["PERMAGENT_INJECT_WAV"],
+              path.hasPrefix("/") else { return }
+        guard let wav = try? Data(contentsOf: URL(fileURLWithPath: path)), wav.count > 44 else {
+            NSLog("permagent-inject: voice WAV unreadable at %@", path)
+            return
+        }
+        // Locate the data chunk (header may carry extra chunks).
+        var offset = 12
+        var pcm = Data()
+        while offset + 8 <= wav.count {
+            let id = String(decoding: wav[offset..<offset + 4], as: UTF8.self)
+            let size = Int(wav[offset + 4]) | Int(wav[offset + 5]) << 8
+                | Int(wav[offset + 6]) << 16 | Int(wav[offset + 7]) << 24
+            if id == "data" {
+                pcm = wav.subdata(in: (offset + 8)..<min(wav.count, offset + 8 + size))
+                break
+            }
+            offset += 8 + size + (size & 1)
+        }
+        guard !pcm.isEmpty else { return }
+        Self.injectConsumed = true
+        injectFeeding = true
+        let rate = wireSampleRateHz
+        var samples: [Float] = pcm.withUnsafeBytes { raw in
+            let i16 = raw.bindMemory(to: Int16.self)
+            return (0..<i16.count).map { Float(Int16(littleEndian: i16[$0])) / 32768 }
+        }
+        if rate != 16_000 {
+            // Nearest-neighbour resample to the wire rate (the WAV is 16 kHz).
+            let ratio = Double(rate) / 16_000
+            samples = (0..<Int(Double(samples.count) * ratio)).map { samples[min(samples.count - 1, Int(Double($0) / ratio))] }
+        }
+        samples += [Float](repeating: 0, count: rate * 2)
+        NSLog("permagent-inject: voice capture replaced by injected audio %@ (%d samples @ %d Hz)",
+              path, samples.count, rate)
+        Task { @MainActor [weak self] in
+            // Wait for the connected, ready state (up to 90 s).
+            for _ in 0..<900 {
+                guard let self else { return }
+                if self.state == .ready || self.state == .listening { break }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            let frame = max(1, rate * 85 / 1000)
+            var i = 0
+            while i < samples.count, let self {
+                let chunk = Array(samples[i..<min(samples.count, i + frame)])
+                i += frame
+                var sum: Float = 0
+                for v in chunk { sum += v * v }
+                let rms = (sum / Float(chunk.count)).squareRoot()
+                let bins = chunk.withUnsafeBufferPointer {
+                    VoiceSpectrum.byteBins(samples: $0.baseAddress!, count: chunk.count)
+                }
+                let data = chunk.withUnsafeBufferPointer { Data(buffer: $0) }
+                self.handleMicFrame(data, rms: rms, voiceLike: VoiceSpectrum.looksLikeVoice(bins), injected: true)
+                try? await Task.sleep(for: .milliseconds(85))
+            }
+            self?.injectFeeding = false
+        }
+    }
+    #endif
 
     private func teardownGraph() {
         guard graphBuilt else { return }
@@ -514,6 +891,14 @@ final class VoiceEngine: ObservableObject {
     private func applyCurrentRoute() {
         applySpeakerOverride()
         applyVADConfigForCurrentRoute()
+        sendHello(incrementRevision: true)
+        if state == .listening {
+            endTurn(reason: .routeChange)
+            return
+        }
+        if state == .feedback {
+            cancelFeedbackPlayback(turnID: activeFeedbackTurnID)
+        }
         guard !rebuildingGraph else { return }
         if !graphBuilt {
             try? buildGraph()
@@ -551,6 +936,11 @@ final class VoiceEngine: ObservableObject {
         guard !rebuildingGraph else { return }
         rebuildingGraph = true
         defer { rebuildingGraph = false }
+        // A route rebuild stops AVAudioPlayerNode without invoking every
+        // scheduled-buffer completion. Drop the old playback timeline first,
+        // otherwise a highlight task and pending-buffer count can survive with
+        // no node left to drain them.
+        resetReplyPlayback()
         teardownGraph()
         try buildGraph()
     }
@@ -568,8 +958,35 @@ final class VoiceEngine: ObservableObject {
     /// a barge-in.
     private func handlePlaybackLevel(rawRms: Float, orbLevel: Float) {
         playbackRms = rawRms
+        let now = CACurrentMediaTime()
+        playbackTapAt = now
+        // Peak envelope: between two scheduled TTS buffers the tap reads ~0
+        // while the room is still ringing with the last buffer's echo.
+        if rawRms >= playbackPeakRms || now - playbackPeakAt > Self.playbackPeakHold {
+            playbackPeakRms = rawRms
+            playbackPeakAt = now
+        }
         guard state == .speaking else { return }
         level = orbLevel
+    }
+
+    /// Recent playback peak (held ~1.5 s) used to size the expected speaker
+    /// echo, and the confirmation streak for automatic barge-in on the
+    /// loudspeaker. 2026-10-13 13:01 ADT: a hands-free reply on speakerphone
+    /// was torn down ~6 s in by an automatic barge-in (immediate reconnect, no
+    /// user tap) because the instantaneous gate saw the mic over a floor sized
+    /// from a momentary playback dip.
+    private static let playbackPeakHold: CFTimeInterval = 1.5
+    private static let speakerBargeConfirmations = 3
+    private static let speakerBargeWindow: CFTimeInterval = 1.2
+    private var playbackPeakRms: Float = 0
+    private var playbackPeakAt: CFTimeInterval = 0
+    private var speakerBargeCount = 0
+    private var speakerBargeFirstAt: CFTimeInterval = 0
+
+    private var playbackRecentlyObserved: Bool {
+        guard state == .speaking, let playbackTapAt else { return false }
+        return CACurrentMediaTime() - playbackTapAt < 0.35
     }
 
     /// Rolling pre-roll of the most recent mic frames, kept while NOT
@@ -600,7 +1017,10 @@ final class VoiceEngine: ObservableObject {
         }
     }
 
-    private func handleMicFrame(_ data: Data, rms: Float, voiceLike: Bool) {
+    private func handleMicFrame(_ data: Data, rms: Float, voiceLike: Bool, injected: Bool = false) {
+        #if DEBUG
+        if injectFeeding && !injected { return }
+        #endif
         droppedTapStreak = 0
         if let cfg = pendingVADConfig, state != .listening {
             vad = VoiceVAD(config: cfg)
@@ -610,7 +1030,7 @@ final class VoiceEngine: ObservableObject {
             level = min(1, rms * 12)
         }
         if state == .listening {
-            wsTask?.send(.data(data)) { _ in }
+            sendAudioFrame(data)
         } else if state == .ready {
             preRoll.append(data)
             if preRoll.count > Self.preRollFrames { preRoll.removeFirst() }
@@ -629,6 +1049,25 @@ final class VoiceEngine: ObservableObject {
             enrolling: enrolling,
             isListening: state == .listening
         ) {
+            if state == .ready, waitingForAutomaticQuiet {
+                let now = Date().timeIntervalSince1970
+                if rms > vad.effectiveKeepalive || !voiceLike {
+                    lastAutomaticVoiceLikeAt = now
+                    if automaticQuietTask == nil {
+                        armAutomaticQuietTimer()
+                    }
+                }
+                if !VoiceAutomaticQuietRearmer.shouldRearm(
+                    waiting: waitingForAutomaticQuiet,
+                    lastVoiceLikeAt: lastAutomaticVoiceLikeAt,
+                    now: now,
+                    quietMS: VoiceCapturePolicy.automaticRearmQuietMS
+                ) {
+                    return
+                }
+                waitingForAutomaticQuiet = false
+                lastAutomaticVoiceLikeAt = nil
+            }
             vadStep(rms: rms, voiceLike: voiceLike)
         }
     }
@@ -645,8 +1084,8 @@ final class VoiceEngine: ObservableObject {
         default: phase = .inactive
         }
         switch vad.step(rms: rms, phase: phase, now: Date().timeIntervalSince1970, voiceLike: voiceLike) {
-        case .beginTurn: enterListening()  // NOT beginTurn(): the VAD stamped its own clocks
-        case .endTurn: endTurn()
+        case .beginTurn: enterListening(trigger: .vad)  // NOT beginTurn(): the VAD stamped its own clocks
+        case .endTurn(let reason): endTurn(reason: reason)
         case .interrupt:
             // Don't barge-in the teach prompt. Kitchen speakerphone hears
             // ASK_FIRST and would reconnect, dropping the word off the orb
@@ -656,10 +1095,39 @@ final class VoiceEngine: ObservableObject {
             // mic hears. Ignore barge while playback is actually coming out.
             if VoiceAudioRoute.ignoreBargeIn(
                 speakerphone: !Self.usingExternalOutput(),
-                playbackRms: playbackRms,
-                micRms: rms
-            ) { break }
-            interrupt()
+                playbackRms: max(playbackRms, CACurrentMediaTime() - playbackPeakAt < Self.playbackPeakHold ? playbackPeakRms : 0),
+                micRms: rms,
+                playbackRecentlyObserved: playbackRecentlyObserved
+            ) {
+                voiceLogger.info(
+                    "voice_barge_ignored route=speakerphone playback_recent=\(self.playbackRecentlyObserved, privacy: .public) playback_rms=\(self.playbackRms, privacy: .public) mic_rms=\(rms, privacy: .public)"
+                )
+                // VoiceVAD clears its barge streak when it emits .interrupt;
+                // returning here re-arms hands-free without touching the
+                // active socket or playback queue.
+                break
+            }
+            if !Self.usingExternalOutput() {
+                // No AEC on the loudspeaker: one over-floor burst is as likely
+                // echo as a voice. Demand several within a short window.
+                let t = CACurrentMediaTime()
+                if speakerBargeCount == 0 || t - speakerBargeFirstAt > Self.speakerBargeWindow {
+                    speakerBargeCount = 0
+                    speakerBargeFirstAt = t
+                }
+                speakerBargeCount += 1
+                if speakerBargeCount < Self.speakerBargeConfirmations {
+                    voiceLogger.info(
+                        "voice_barge_pending route=speakerphone count=\(self.speakerBargeCount, privacy: .public) mic_rms=\(rms, privacy: .public) playback_rms=\(self.playbackRms, privacy: .public)"
+                    )
+                    break
+                }
+                speakerBargeCount = 0
+                voiceLogger.info(
+                    "voice_barge_confirmed route=speakerphone mic_rms=\(rms, privacy: .public) playback_peak=\(self.playbackPeakRms, privacy: .public)"
+                )
+            }
+            interrupt(source: .automaticBargeIn)
         case .none: break
         }
     }
@@ -680,47 +1148,183 @@ final class VoiceEngine: ObservableObject {
     /// here used to inherit the previous hands-free turn's epoch, and the cap
     /// could end it on the first frame after hands-free came back on.
     func beginTurn() {
-        guard state == .ready, wsTask != nil else { return }
+        guard wsTask != nil else { return }
+        waitingForAutomaticQuiet = false
+        lastAutomaticVoiceLikeAt = nil
+        automaticQuietTask?.cancel()
+        automaticQuietTask = nil
+        if state == .feedback {
+            cancelFeedbackPlayback(turnID: activeFeedbackTurnID)
+        }
+        guard state == .ready else { return }
         vad.noteTurnBegan(at: Date().timeIntervalSince1970)
-        enterListening()
+        enterListening(trigger: .userTap)
     }
 
     /// Send `start` and switch to `.listening`. The VAD's clocks are already
     /// stamped, by whichever path got here.
-    private func enterListening() {
+    private func enterListening(trigger: VoiceTurnTrigger = .unknown) {
         guard state == .ready, wsTask != nil else { return }
+        activeCaptureCapMS = VoiceCapturePolicy.maxTurnMS(trigger: trigger)
+        armCaptureCapTimer()
+        transcriptBuffer.reset()
         transcript = ""
-        reply = ""
+        transcriptPartial = ""
+        resetReplyForTurn()
+        turnFeedback = .none
         notice = nil
-        sendText(#"{"type":"start","sample_rate":16000}"#)
+        turnSequence &+= 1
+        activeTurnID = "ios-\(turnSequence)"
+        activeTurnTrigger = trigger
+        activeTurnAudioRevision = helloAudioRevision
+        activeTurnStartedAt = CACurrentMediaTime()
+        activeTurnWireSamplesSent = 0
+        activeTurnSendFailures = 0
+        activeTurnEndReason = .unknown
+        let startMessage = VoiceStartMessage(
+            sample_rate: wireSampleRateHz,
+            turn_id: activeTurnID,
+            trigger: trigger,
+            audio_revision: activeTurnAudioRevision
+        )
+        sendJSON(startMessage)
         // Flush the lead-in BEFORE any live frame, so the hub hears the word
         // from its beginning rather than from the moment it got loud enough
         // to notice. Ordering matters: these are older than everything the
         // tap will deliver next.
         let lead = preRoll
         preRoll.removeAll(keepingCapacity: true)
+        let preRollSamples = lead.reduce(0) { partialResult, frame in
+            partialResult + (frame.count / MemoryLayout<Float>.size)
+        }
+        if wireSampleRateHz > 0 {
+            activeTurnPrerollDurationMS = Int((Double(preRollSamples) * 1_000.0 / Double(wireSampleRateHz)).rounded())
+        } else {
+            activeTurnPrerollDurationMS = nil
+        }
         for frame in lead {
-            wsTask?.send(.data(frame)) { _ in }
+            sendAudioFrame(frame)
         }
         state = .listening
+        beginCaptureMetrics()
     }
 
-    func endTurn() {
+    func endTurn(reason: VoiceTurnEndReason = .userTap) {
         guard state == .listening else { return }
+        if activeTurnTrigger == .vad || activeTurnTrigger == .barge {
+            waitingForAutomaticQuiet = reason == .maxTurn || reason == .noiseAbort
+            lastAutomaticVoiceLikeAt = Date().timeIntervalSince1970
+            if waitingForAutomaticQuiet {
+                armAutomaticQuietTimer()
+            } else {
+                automaticQuietTask?.cancel()
+                automaticQuietTask = nil
+            }
+        } else {
+            waitingForAutomaticQuiet = false
+            lastAutomaticVoiceLikeAt = nil
+            automaticQuietTask?.cancel()
+            automaticQuietTask = nil
+        }
+        activeTurnEndReason = reason
+        endCaptureMetrics(reason: reason.rawValue)
         vad.noteTurnEnded()
+        lastCompletedTurnID = activeTurnID
+        let socketEpoch = connectEpoch
+        let socket = wsTask
+        level = 0
+        state = .thinking
+        armThinkingWatchdog()
+        let turnEpoch = thinkingEpoch
         // The stop send used to discard its error: a failed send left the
         // daemon recording forever and this client in .thinking with no exit.
-        wsTask?.send(.string(#"{"type":"stop"}"#)) { [weak self] error in
+        let metrics = vad.metrics
+        let stopMessage = VoiceStopMessage(
+            turn_id: activeTurnID,
+            audio_revision: activeTurnAudioRevision,
+            trigger: activeTurnTrigger,
+            end_reason: activeTurnEndReason,
+            capture_duration_ms: activeTurnStartedAt.map { Int(max(0, (CACurrentMediaTime() - $0) * 1_000.0).rounded()) },
+            preroll_duration_ms: activeTurnPrerollDurationMS,
+            vad_noise_floor_rms: metrics.noiseFloorRMS,
+            vad_onset_rms: vad.effectiveOnset,
+            vad_keepalive_rms: vad.effectiveKeepalive,
+            vad_committed: metrics.committed,
+            vad_voiced_ms: Int(metrics.voicedMs.rounded()),
+            vad_trailing_silence_ms: Int(metrics.trailingSilenceMs.rounded()),
+            vad_silence_window_ms: Int(metrics.silenceWindowMs.rounded()),
+            vad_max_turn_ms: Int(activeCaptureCapMS.rounded()),
+            vad_max_keepalive_gap_ms: Int(metrics.maxKeepaliveGapMs.rounded()),
+            capture_frames: metrics.frameCount,
+            voiced_frames: metrics.voicedFrameCount,
+            dropped_input_samples: nil,
+            wire_samples_sent: activeTurnWireSamplesSent,
+            send_failures: activeTurnSendFailures
+        )
+        let stopPayload = (try? JSONEncoder().encode(stopMessage)).flatMap { String(data: $0, encoding: .utf8) }
+        let stopText = stopPayload ?? #"{"type":"stop"}"#
+        socket?.send(.string(stopText)) { [weak self] error in
             guard error != nil else { return }
             Task { @MainActor [weak self] in
-                guard let self, self.state == .thinking else { return }
+                guard let self,
+                      self.connectEpoch == socketEpoch,
+                      socket === self.wsTask,
+                      self.thinkingEpoch == turnEpoch,
+                      self.state == .thinking else { return }
                 self.notice = "Connection hiccup — try that again."
                 self.state = .ready
             }
         }
+        activeTurnID = nil
+        activeTurnTrigger = nil
+        activeTurnAudioRevision = nil
+        activeTurnStartedAt = nil
+        activeTurnPrerollDurationMS = nil
+        captureCapTask?.cancel()
+        captureCapTask = nil
+    }
+
+    private func armCaptureCapTimer() {
+        captureCapTask?.cancel()
+        let capMS = max(0, activeCaptureCapMS)
+        captureCapTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(Int(capMS.rounded())))
+            guard let self, self.state == .listening else { return }
+            self.endTurn(reason: .maxTurn)
+        }
+    }
+
+    private func armAutomaticQuietTimer() {
+        automaticQuietTask?.cancel()
+        automaticQuietTask = Task { @MainActor [weak self] in
+            defer { self?.automaticQuietTask = nil }
+            while let self, self.waitingForAutomaticQuiet, self.state == .ready {
+                let now = Date().timeIntervalSince1970
+                if VoiceAutomaticQuietRearmer.shouldRearm(
+                    waiting: self.waitingForAutomaticQuiet,
+                    lastVoiceLikeAt: self.lastAutomaticVoiceLikeAt,
+                    now: now,
+                    quietMS: VoiceCapturePolicy.automaticRearmQuietMS
+                ) {
+                    self.waitingForAutomaticQuiet = false
+                    self.lastAutomaticVoiceLikeAt = nil
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+        }
+    }
+
+    private func cancelFeedbackPlayback(turnID: String?) {
+        if let turnID {
+            sendJSON(VoiceFeedbackCancelMessage(turn_id: turnID))
+        }
+        feedbackPlaybackActive = false
+        activeFeedbackTurnID = nil
+        resetReplyPlayback()
+        playerNode?.stop()
         level = 0
-        state = .thinking
-        armThinkingWatchdog()
+        state = .ready
     }
 
     /// `.thinking` has no natural exit if the daemon parks (tool approval
@@ -740,20 +1344,54 @@ final class VoiceEngine: ObservableObject {
         }
     }
 
-    /// Barge-in: silence is instant (playback torn down first), then the turn is
-    /// cancelled daemon-side by reconnecting a fresh socket — the close sets the
-    /// handler's cancellation flag so it stops synthesizing further sentences.
+    /// An explicit orb tap tears playback down and cancels the daemon
+    /// immediately. Automatic VAD candidates that look like speaker echo are
+    /// filtered before this method; a confirmed barge cancels immediately.
     func interrupt() {
-        guard state == .speaking || state == .thinking else { return }
-        playerNode?.stop()
-        pendingBuffers = 0
-        replyEnded = false
-        level = 0
-        reconnect()
+        if state == .feedback {
+            cancelFeedbackPlayback(turnID: activeFeedbackTurnID)
+            beginTurn()
+            return
+        }
+        interrupt(source: .explicitUser)
     }
 
-    private func reconnect() {
+    private func interrupt(source: VoiceReplyInterruptSource) {
+        guard state == .speaking || state == .thinking else { return }
+        let plan = replyLifecycle.requestCancellation(source: source, replyEnded: replyEnded)
+        voiceLogger.info(
+            "voice_reply_interrupt source=\(String(describing: source), privacy: .public) route=\(self.captureRouteLabel, privacy: .public) reply_ended=\(self.replyEnded, privacy: .public) pending_buffers=\(self.pendingBuffers, privacy: .public) playback_generation=\(self.playbackGeneration.value, privacy: .public)"
+        )
+        switch plan {
+        case .localOnly:
+            resetReplyPlayback()
+            playerNode?.stop()
+            level = 0
+            state = .ready
+        case .immediate:
+            resetReplyPlayback()
+            playerNode?.stop()
+            level = 0
+            reconnect(reason: "explicit_interrupt")
+        }
+    }
+
+    /// The suite's current chat moved. The monitor only publishes when no turn
+    /// is in flight, so it is safe to re-point the socket at the new session
+    /// here (between turns, never mid-sentence).
+    private func rebindIfIdle(to id: String) {
+        guard active, id != sessionId else { return }
+        sessionId = id
+        reconnect(reason: "current_chat_changed")
+    }
+
+    private func reconnect(reason: String) {
+        voiceLogger.info(
+            "voice_socket_reconnect reason=\(reason, privacy: .public) reply_ended=\(self.replyEnded, privacy: .public) pending_buffers=\(self.pendingBuffers, privacy: .public) playback_generation=\(self.playbackGeneration.value, privacy: .public)"
+        )
         connectEpoch += 1
+        replyLifecycle.invalidate()
+        resetReplyPlayback()
         wsTask?.cancel(with: .goingAway, reason: nil)
         wsTask = nil
         state = .connecting
@@ -763,14 +1401,18 @@ final class VoiceEngine: ObservableObject {
     // ── WebSocket ────────────────────────────────────────────────────────────
 
     private func connect() async {
+        let epoch = connectEpoch
         state = .connecting
+        serverReady = false
         guard let config = await APIClient.shared.currentConfig(),
               var comps = URLComponents(url: config.baseURL, resolvingAgainstBaseURL: false)
         else {
+            guard epoch == connectEpoch, active else { return }
             state = .failed("Not paired with a hub yet — pair from Settings → Devices on your Mac first.")
             active = false
             return
         }
+        guard epoch == connectEpoch, active else { return }
         comps.scheme = comps.scheme == "https" ? "wss" : "ws"
         comps.path = "/voice"
         comps.queryItems = [
@@ -783,7 +1425,6 @@ final class VoiceEngine: ObservableObject {
             active = false
             return
         }
-        let epoch = connectEpoch
         let task = URLSession.shared.webSocketTask(with: url)
         task.maximumMessageSize = VoiceTransport.maximumIncomingMessageBytes
         wsTask = task
@@ -809,26 +1450,82 @@ final class VoiceEngine: ObservableObject {
     }
 
     private func handleDisconnect() {
+        voiceLogger.info(
+            "voice_socket_disconnect transport=1 state=\(String(describing: self.state), privacy: .public) reply_ended=\(self.replyEnded, privacy: .public) pending_buffers=\(self.pendingBuffers, privacy: .public)"
+        )
         wsTask = nil
+        serverReady = false
+        replyLifecycle.invalidate()
+        resetReplyPlayback()
         playerNode?.stop()
-        pendingBuffers = 0
         guard active else { return }
         state = .connecting
-        notice = "Reconnecting to your hub…"
+        turnFeedback = .connectionLost
+        notice = turnFeedback.message
         let epoch = connectEpoch
         Task {
             try? await Task.sleep(for: .seconds(2))
             guard self.active, epoch == self.connectEpoch else { return }
-            self.notice = nil
             await self.connect()
         }
+    }
+
+    private func appendReplySegment(_ segment: VoiceReplySegment) -> NSRange {
+        guard !segment.text.isEmpty else {
+            let location = (reply as NSString).length
+            return NSRange(location: location, length: 0)
+        }
+        let separator = reply.isEmpty ? "" : (reply.hasSuffix("\n\n") ? "" : "\n\n")
+        reply += separator + segment.text
+        let location = ((reply as NSString).length - (segment.text as NSString).length)
+        let range = NSRange(location: location, length: (segment.text as NSString).length)
+        replySegmentRanges.append((segmentID: segment.segmentID, text: segment.text, range: range))
+        return range
+    }
+
+    /// `reply_text` is the durable, complete answer. Re-find segment text in
+    /// it so a hub that normalizes whitespace/punctuation still highlights the
+    /// correct UTF-16 range.
+    private func remapReplySegmentRanges() {
+        let nsReply = reply as NSString
+        var searchLocation = 0
+        replySegmentRanges = replySegmentRanges.map { item in
+            let needle = item.text as NSString
+            guard needle.length > 0, searchLocation <= nsReply.length else { return item }
+            let found = nsReply.range(of: needle as String, options: [], range: NSRange(location: searchLocation, length: nsReply.length - searchLocation))
+            guard found.location != NSNotFound else { return item }
+            searchLocation = found.location + found.length
+            return (segmentID: item.segmentID, text: item.text, range: found)
+        }
+        playbackItems = playbackItems.map { item in
+            guard let segment = item.segment,
+                  let mapped = replySegmentRanges.first(where: {
+                      $0.segmentID == segment.segmentID && $0.text == segment.text
+                  }) else { return item }
+            return PlaybackItem(segment: segment, displayRange: mapped.range,
+                                startSeconds: item.startSeconds,
+                                durationSeconds: item.durationSeconds)
+        }
+    }
+
+    private func segmentRange(for segment: VoiceReplySegment) -> NSRange {
+        replySegmentRanges.first(where: { $0.segmentID == segment.segmentID && $0.text == segment.text })?.range
+            ?? NSRange(location: 0, length: 0)
     }
 
     private struct ServerMsg: Decodable {
         let type: String
         let text: String?
         let message: String?
+        let turn_id: String?
         let sample_rate: Int?
+        let cancelled: Bool?
+        let segment_id: VoiceWireSegmentID?
+        let duration_ms: Int?
+        let outcome: String?
+        let words: [VoiceReplyWordTiming]?
+        let word_timings: [VoiceReplyWordTiming]?
+        let timings: [VoiceReplyWordTiming]?
         let word: String?
         let have: Int?
         let need: Int?
@@ -837,6 +1534,17 @@ final class VoiceEngine: ObservableObject {
         let available: Bool?
         let downloading: Bool?
         let reason: String?
+
+        var replySegment: VoiceReplySegment? {
+            guard (type == "audio_segment" || type == "reply_segment"), let segmentID = segment_id?.value else { return nil }
+            return VoiceReplySegment(
+                segmentID: segmentID,
+                text: text ?? "",
+                sampleRate: sample_rate ?? 24_000,
+                durationMS: duration_ms ?? 0,
+                words: words ?? word_timings ?? timings ?? []
+            )
+        }
     }
 
     private func handleMessage(_ message: URLSessionWebSocketTask.Message) {
@@ -846,14 +1554,76 @@ final class VoiceEngine: ObservableObject {
                   let msg = try? JSONDecoder().decode(ServerMsg.self, from: data) else { return }
             switch msg.type {
             case "ready":
-                state = .ready
-            case "transcript":
+                serverReady = true
+                turnFeedback = .none
                 notice = nil
-                transcript = msg.text ?? ""
+                state = .ready
+                expectedFeedbackTurnID = nil
+                activeFeedbackTurnID = nil
+                sendHello(incrementRevision: false)
+            case "transcript_partial":
+                transcriptBuffer.acceptPartial(msg.text ?? "")
+                transcriptPartial = transcriptBuffer.partial
+            case "turn_outcome":
+                replyLifecycle.receiveTerminalWithoutReply()
+                // New daemons make short/empty/STT-failed turns explicit
+                // before their legacy `idle` frame. Older daemons take the
+                // existing `error`/`idle` paths below, so this is additive.
+                switch (msg.outcome ?? "").lowercased() {
+                case "empty_stt", "capture_rejected_short":
+                    turnFeedback = .emptyCapture
+                case "capture_rejected_malformed":
+                    turnFeedback = .error("Microphone data was invalid — try again.")
+                case "disconnected", "capture_disconnected":
+                    turnFeedback = .connectionLost
+                default:
+                    turnFeedback = .error(msg.reason ?? msg.message ?? "Voice stopped — try again.")
+                }
+                notice = turnFeedback.message
+                if state == .thinking || state == .listening || state == .speaking || state == .feedback {
+                    state = .ready
+                }
+                expectedFeedbackTurnID = lastCompletedTurnID
+            case "feedback_start":
+                let disposition = voiceFeedbackStartDisposition(
+                    feedbackTurnID: msg.turn_id,
+                    expectedTurnID: expectedFeedbackTurnID,
+                    activeListeningTurnID: state == .listening ? activeTurnID : nil
+                )
+                if disposition == .cancel {
+                    sendJSON(VoiceFeedbackCancelMessage(turn_id: msg.turn_id))
+                    break
+                }
+                feedbackPlaybackActive = true
+                activeFeedbackTurnID = msg.turn_id
+                replyEnded = false
+                state = .feedback
+            case "transcript":
+                turnFeedback = .none
+                notice = nil
+                transcriptBuffer.acceptFinal(msg.text ?? "")
+                transcript = transcriptBuffer.final
+                transcriptPartial = ""
+                logTranscriptIfNeeded()
             case "reply_start":
                 if state == .thinking || state == .ready { state = .thinking }
+            case "audio_segment", "reply_segment":
+                guard replyLifecycle.acceptsAudio || feedbackPlaybackActive else { break }
+                guard let segment = msg.replySegment else { break }
+                let timingOrderOK = replySegmentQueue.acceptMetadata(segmentID: segment.segmentID)
+                if !timingOrderOK { timingDisabledForReply = true }
+                let range = replyTextAuthoritative ? segmentRange(for: segment) : appendReplySegment(segment)
+                let usable = !timingDisabledForReply && segment.sampleRate == Int(playbackFormat.sampleRate)
+                    && segment.hasValidTimings && range.length > 0
+                pendingReplySegments.append(PendingReplySegment(
+                    segment: usable ? segment : nil,
+                    displayRange: usable ? range : NSRange(location: 0, length: 0)
+                ))
             case "reply_text":
+                guard replyLifecycle.acceptsAudio else { break }
                 reply = msg.text ?? ""
+                replyTextAuthoritative = true
+                remapReplySegmentRanges()
             case "clipboard":
                 if let body = msg.text, !body.isEmpty {
                     lastClipboard = body
@@ -923,20 +1693,36 @@ final class VoiceEngine: ObservableObject {
                 // The server's learned identity check rejected this capture.
                 // Require actual quiet before hands-free re-arms or the same
                 // ambient talker immediately opens another recording.
+                endCaptureMetrics(reason: "speaker_rejected")
                 vad.noteTurnEnded()
                 identityQuietGate.lock()
                 preRoll.removeAll(keepingCapacity: true)
                 level = 0
                 notice = nil
-                if state == .thinking || state == .listening || state == .speaking {
+                if state == .thinking || state == .listening || state == .speaking || state == .feedback {
                     state = .ready
                 }
             case "reply_end":
                 replyEnded = true
+                replyLifecycle.receiveReplyEnd()
                 if pendingBuffers == 0, state == .speaking || state == .thinking {
-                    finishSpeaking()
+                    finishPlayback()
+                }
+            case "feedback_end":
+                if let turnID = msg.turn_id,
+                   let activeFeedbackTurnID,
+                   turnID != activeFeedbackTurnID {
+                    break
+                }
+                replyEnded = true
+                feedbackPlaybackActive = false
+                activeFeedbackTurnID = nil
+                expectedFeedbackTurnID = nil
+                if pendingBuffers == 0, state == .feedback {
+                    finishPlayback()
                 }
             case "idle":
+                replyLifecycle.receiveTerminalWithoutReply()
                 // Empty / too-short capture — back to ready, no toast.
                 // Rejected speaker-print is the same path. Enrollment idle
                 // opens the next sentence; pronunciation teach still wins.
@@ -954,28 +1740,30 @@ final class VoiceEngine: ObservableObject {
                     notice = nil
                     state = .ready
                     enterListening()
-                } else if state == .thinking || state == .listening || state == .speaking {
-                    notice = nil
+                } else if state == .thinking || state == .listening || state == .speaking || state == .feedback {
+                    if turnFeedback == .none { notice = nil }
                     state = .ready
                 }
             case "error":
+                replyLifecycle.receiveTerminalWithoutReply()
                 if VoiceIdle.isTransientEmptyTurn(msg.message) {
-                    notice = nil
-                    if state == .thinking || state == .listening || state == .speaking {
+                    turnFeedback = .emptyCapture
+                    notice = turnFeedback.message
+                    if state == .thinking || state == .listening || state == .speaking || state == .feedback {
                         state = .ready
                     }
                     break
                 }
-                notice = msg.message ?? "Voice error"
+                turnFeedback = .error(msg.message ?? "Voice stopped — try again.")
+                notice = turnFeedback.message
                 // Transient recovery on a live socket, like the web hook: return
                 // to ready after a beat so a too-short press can't wedge a turn.
-                if state == .thinking || state == .listening || state == .speaking {
+                if state == .thinking || state == .listening || state == .speaking || state == .feedback {
                     let epoch = connectEpoch
                     Task {
                         try? await Task.sleep(for: .seconds(2))
                         guard epoch == self.connectEpoch, self.wsTask != nil else { return }
                         if self.state == .thinking || self.state == .listening {
-                            self.notice = nil
                             self.state = .ready
                         }
                     }
@@ -991,12 +1779,106 @@ final class VoiceEngine: ObservableObject {
     }
 
     private func sendText(_ text: String) {
-        wsTask?.send(.string(text)) { _ in }
+        wsTask?.send(.string(text)) { [weak self] error in
+            guard error != nil else { return }
+            Task { @MainActor [weak self] in
+                self?.activeTurnSendFailures += 1
+            }
+        }
+    }
+
+    private func sendJSON<T: Encodable>(_ payload: T) {
+        guard let data = try? JSONEncoder().encode(payload),
+              let text = String(data: data, encoding: .utf8) else { return }
+        sendText(text)
+    }
+
+    private func sendAudioFrame(_ data: Data) {
+        guard !data.isEmpty else { return }
+        let samples = data.count / MemoryLayout<Float>.size
+        activeTurnWireSamplesSent += samples
+        wsTask?.send(.data(data)) { [weak self] error in
+            guard error != nil else { return }
+            Task { @MainActor [weak self] in
+                self?.activeTurnSendFailures += 1
+            }
+        }
+    }
+
+    private func bundleValue(_ key: String) -> String? {
+        guard let value = Bundle.main.object(forInfoDictionaryKey: key) else { return nil }
+        if let string = value as? String, !string.isEmpty { return string }
+        if let number = value as? NSNumber { return number.stringValue }
+        return nil
+    }
+
+    private func makeHelloMessage() -> VoiceHelloMessage {
+        let session = AVAudioSession.sharedInstance()
+        let inputs = session.currentRoute.inputs.prefix(8).map { input in
+            VoiceHelloInput(
+                port_type: input.portType.rawValue,
+                port_name: input.portName,
+                uid: input.uid
+            )
+        }
+        let ioBufferDurationMS: Int? = {
+            let ms = Int((session.ioBufferDuration * 1_000.0).rounded())
+            return ms > 0 ? ms : nil
+        }()
+        let captureRate = captureSampleRate > 0 ? Int(captureSampleRate.rounded()) : nil
+        let captureCh = captureChannels > 0 ? Int(captureChannels) : nil
+        return VoiceHelloMessage(
+            protocol_version: 1,
+            client: "ios_voice",
+            app_version: bundleValue("CFBundleShortVersionString"),
+            build_number: bundleValue("CFBundleVersion"),
+            git_sha: bundleValue("PermagentGitSHA"),
+            git_dirty: {
+                guard let raw = Bundle.main.object(forInfoDictionaryKey: "PermagentGitDirty") else {
+                    return nil
+                }
+                if let value = raw as? Bool { return value }
+                if let value = raw as? NSNumber { return value.boolValue }
+                if let value = raw as? String {
+                    let lowered = value.lowercased()
+                    if lowered == "true" || lowered == "1" { return true }
+                    if lowered == "false" || lowered == "0" { return false }
+                }
+                return nil
+            }(),
+            capabilities: [
+                VoiceProtocolCapability.helloV1,
+                VoiceProtocolCapability.turnTelemetryV2,
+                VoiceProtocolCapability.feedbackPlayback,
+            ],
+            audio_revision: helloAudioRevision,
+            inputs: inputs.isEmpty ? nil : Array(inputs),
+            capture_sample_rate: captureRate,
+            capture_channels: captureCh,
+            wire_sample_rate: wireSampleRateHz > 0 ? wireSampleRateHz : nil,
+            wire_channels: wireChannelCount > 0 ? wireChannelCount : nil,
+            wire_encoding: "pcm_f32le",
+            io_buffer_duration_ms: ioBufferDurationMS
+        )
+    }
+
+    private func sendHello(incrementRevision: Bool) {
+        guard serverReady, wsTask != nil else { return }
+        if incrementRevision {
+            helloAudioRevision &+= 1
+        }
+        sendJSON(makeHelloMessage())
     }
 
     // ── Playback: schedule 24 kHz Float32 chunks in arrival order ────────────
 
     private func playChunk(_ data: Data) {
+        guard replyLifecycle.acceptsAudio || feedbackPlaybackActive else {
+            voiceLogger.info(
+                "voice_audio_frame_dropped lifecycle=\(String(describing: self.replyLifecycle.phase), privacy: .public) generation=\(self.replyLifecycle.generation, privacy: .public) bytes=\(data.count, privacy: .public)"
+            )
+            return
+        }
         let n = data.count / MemoryLayout<Float>.size
         guard n > 0, let player = playerNode,
               let buf = AVAudioPCMBuffer(pcmFormat: playbackFormat, frameCapacity: AVAudioFrameCount(n))
@@ -1008,39 +1890,139 @@ final class VoiceEngine: ObservableObject {
         // unwrapping it crashes the app in the middle of the agent speaking;
         // dropping one buffer is the correct trade.
         guard let channels = buf.floatChannelData else { return }
+        logFirstAudioIfNeeded()
         data.withUnsafeBytes { raw in
             guard let base = raw.baseAddress else { return }
             memcpy(channels[0], base, n * MemoryLayout<Float>.size)
         }
+        // Metadata is consumed only here, immediately before its PCM is
+        // scheduled. This pairs each ordered frame with exactly one buffer;
+        // old hubs leave the queue empty and continue to play normally.
+        let pending = pendingReplySegments.isEmpty ? nil : pendingReplySegments.removeFirst()
+        let framingOK = replySegmentQueue.consumePCM()
+        let fallbackDuration = Double(n) / playbackFormat.sampleRate
+        let duration = max(0.001, pending?.segment?.durationSeconds ?? fallbackDuration)
+        playbackItems.append(PlaybackItem(
+            segment: framingOK ? pending?.segment : nil,
+            displayRange: framingOK ? (pending?.displayRange ?? NSRange(location: 0, length: 0)) : NSRange(location: 0, length: 0),
+            startSeconds: scheduledAudioSeconds,
+            durationSeconds: duration
+        ))
+        scheduledAudioSeconds += duration
         // No per-chunk level pulse here: chunks arrive far ahead of playback,
         // so they are the wrong clock for the orb. The player tap installed in
         // startAudio() drives `level` from the audio actually being heard.
         pendingBuffers += 1
-        state = .speaking
+        state = feedbackPlaybackActive ? .feedback : .speaking
         // Same inherited-isolation trap as the mic tap above: this completion
         // runs on an audio thread, and without @Sendable it would carry a
         // main-actor check that traps the moment a TTS buffer finishes.
-        player.scheduleBuffer(buf) { @Sendable [weak self] in
+        // Use dataPlayedBack rather than AVAudioPlayerNode's dataConsumed
+        // default: consumed means the node accepted the buffer, not that the
+        // speaker rendered it. reply_end must not reopen capture while queued
+        // speech is still inaudible.
+        let generation = playbackGeneration.value
+        player.scheduleBuffer(
+            buf,
+            completionCallbackType: VoicePlaybackDrainPolicy.waitsForPlayback
+                ? .dataPlayedBack
+                : .dataConsumed
+        ) { @Sendable [weak self] _ in
             guard let self else { return }
-            Task { @MainActor in self.bufferDrained() }
+            Task { @MainActor in self.bufferDrained(generation: generation) }
         }
-        if !player.isPlaying { player.play() }
+        if !player.isPlaying {
+            playbackStartedAt = CACurrentMediaTime()
+            voiceLogger.info(
+                "voice_playback_start generation=\(generation, privacy: .public) queued_buffers=\(self.pendingBuffers, privacy: .public)"
+            )
+            player.play()
+            startPlaybackHighlighting()
+        }
     }
 
-    private func bufferDrained() {
+    private func startPlaybackHighlighting() {
+        playbackHighlightTask?.cancel()
+        let epoch = connectEpoch
+        playbackHighlightTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let self, self.connectEpoch == epoch, self.state == .speaking,
+                      let elapsed = self.playbackElapsed() else { return }
+                self.updateReplyHighlight(elapsed: elapsed)
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+        }
+    }
+
+    private func playbackElapsed() -> TimeInterval? {
+        if let player = playerNode, let render = player.lastRenderTime,
+           let time = player.playerTime(forNodeTime: render),
+           time.sampleRate > 0, time.sampleTime >= 0 {
+            return Double(time.sampleTime) / time.sampleRate
+        }
+        guard let started = playbackStartedAt else { return nil }
+        return CACurrentMediaTime() - started
+    }
+
+    private func updateReplyHighlight(elapsed: TimeInterval) {
+        guard elapsed.isFinite, elapsed >= 0,
+              let item = playbackItems.first(where: {
+                  elapsed >= $0.startSeconds && elapsed < $0.startSeconds + $0.durationSeconds
+              }), let segment = item.segment,
+              let index = voiceReplyWordIndex(
+                  at: Int(max(0, elapsed - item.startSeconds) * 1_000), in: segment
+              ) else {
+            replyHighlight = nil
+            return
+        }
+        let ranges = segment.displayRanges()
+        guard index < ranges.count, ranges[index].length > 0 else {
+            replyHighlight = nil
+            return
+        }
+        let globalRange = NSRange(
+            location: item.displayRange.location + ranges[index].location,
+            length: ranges[index].length
+        )
+        let next = VoiceReplyHighlight(
+            segmentID: segment.segmentID,
+            word: segment.words[index].word,
+            range: globalRange
+        )
+        if replyHighlight != next { replyHighlight = next }
+    }
+
+    private func stopPlaybackHighlighting() {
+        playbackHighlightTask?.cancel()
+        playbackHighlightTask = nil
+        playbackStartedAt = nil
+        playbackItems.removeAll(keepingCapacity: true)
+        pendingReplySegments.removeAll(keepingCapacity: true)
+        scheduledAudioSeconds = 0
+        replyHighlight = nil
+    }
+
+    private func bufferDrained(generation: Int) {
+        guard playbackGeneration.accepts(generation) else { return }
         pendingBuffers = max(0, pendingBuffers - 1)
         if pendingBuffers == 0 {
             level = 0
             playbackRms = 0
-            if replyEnded && state == .speaking {
-                finishSpeaking()
+            playbackTapAt = nil
+            voiceLogger.info(
+                "voice_playback_drained generation=\(self.playbackGeneration.value, privacy: .public) reply_ended=\(self.replyEnded, privacy: .public)"
+            )
+            if replyEnded && (state == .speaking || state == .feedback || state == .thinking) {
+                finishPlayback()
             }
         }
     }
 
     /// After his line finishes: if a word is on the Orb, open the mic.
-    private func finishSpeaking() {
+    private func finishPlayback() {
+        stopPlaybackHighlighting()
         state = .ready
+        if feedbackPlaybackActive { return }
         if teachWord != nil {
             enterListening()
         } else if enrolling, enrollPrompt != nil {
@@ -1056,18 +2038,26 @@ final class VoiceEngine: ObservableObject {
     private func beginEnrollmentTake() {
         guard enrolling, enrollPrompt != nil, state == .ready else { return }
         VoiceEnroll.openTake(&vad, now: Date().timeIntervalSince1970)
-        enterListening()
+        enterListening(trigger: .unknown)
+    }
+
+    /// Non-mic UI actions can abandon a live capture. Those exits must emit
+    /// the same `stop` envelope as any other turn completion so the server sees
+    /// an explicit endpoint reason instead of a silent state reset.
+    private func stopListeningForEnrollAction(_ action: VoiceEnrollmentControlAction) {
+        guard state == .listening else { return }
+        // Branch reasons:
+        // - beginEnroll: interruption (user switched modes mid-capture)
+        // - skipEnroll: interruption (user intentionally abandoned enrollment)
+        // - clearEnroll: interruption (user cleared enrollment state mid-capture)
+        endTurn(reason: voiceEndReasonForEnrollmentAction(action))
     }
 
     func beginEnroll() {
         guard teachWord == nil, wsTask != nil else { return }
-        // enroll_start on the hub drops any in-flight recording so a leftover
-        // Stop cannot STT the kitchen into a chat turn.
-        if state == .listening {
-            vad.noteTurnEnded()
-            level = 0
-            state = .ready
-        }
+        // Switch to enrollment through the same stop path used everywhere
+        // else, so the abandoned chat capture is explicit telemetry.
+        stopListeningForEnrollAction(.beginEnroll)
         enrolling = true
         enrollHave = 0
         enrollNeed = VoiceEnroll.need
@@ -1080,11 +2070,7 @@ final class VoiceEngine: ObservableObject {
         enrolling = false
         enrollPrompt = nil
         enrollHave = 0
-        if state == .listening {
-            vad.noteTurnEnded()
-            level = 0
-            state = .ready
-        }
+        stopListeningForEnrollAction(.skipEnroll)
         sendText(#"{"type":"enroll_skip"}"#)
     }
 
@@ -1092,11 +2078,7 @@ final class VoiceEngine: ObservableObject {
         enrolling = false
         enrollPrompt = nil
         enrollHave = 0
-        if state == .listening {
-            vad.noteTurnEnded()
-            level = 0
-            state = .ready
-        }
+        stopListeningForEnrollAction(.clearEnroll)
         sendText(#"{"type":"enroll_clear"}"#)
     }
 }
@@ -1176,121 +2158,216 @@ private struct BlobOrb: View {
 // ── The screen ───────────────────────────────────────────────────────────────
 
 struct VoiceView: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// An already-resolved hub session, when the caller has one. `nil` means
     /// "resolve it yourself" — see `VoiceEngine.start(sessionId:)`.
     var sessionId: String? = nil
     @Environment(\.dismiss) private var dismiss
     @StateObject private var engine = VoiceEngine()
     @State private var pressing = false
+    @State private var showingModelPicker = false
+    @State private var showingAgentControls = false
+    @ObservedObject private var modelSelection = ModelSelectionStore.shared
 
     var body: some View {
         ZStack {
-            Brand.deepVoid.ignoresSafeArea()
-            Brand.shell.ignoresSafeArea()
+            AppBackdrop()
 
             VStack(spacing: 0) {
                 header
-                Spacer()
 
-                // The particle sphere, shared with the desktop conversation
-                // view (VoiceOrbView ← VoiceOrb.tsx). Replaces the old
-                // breathing-rings BlobOrb, which made the same product read
-                // as two different apps mid-conversation.
-                VoiceOrbView(
-                    level: Double(engine.level),
-                    speaking: engine.state == .speaking,
-                    thinking: engine.state == .thinking,
-                    listening: engine.state == .listening
-                        || (engine.state == .ready && engine.handsFree)
-                        || engine.teachWord != nil,
-                    teachWord: engine.teachWord
-                )
-                    .onTapGesture {
-                        if engine.teachWord != nil { return }
-                        engine.interrupt()
+                GeometryReader { geometry in
+                    ScrollView {
+                        VStack(spacing: 12) {
+                            assistantConversation
+                            Spacer(minLength: 0)
+                            orb(diameter: VoiceConversationLayout.orbDiameter)
+                            status
+                            voicePromptBand
+                            ChatDecisionStrip()
+                        }
+                        .frame(maxWidth: .infinity)
+                        .frame(minHeight: geometry.size.height)
                     }
-                    .accessibilityLabel(orbAccessibility)
-                    .accessibilityAddTraits(.isButton)
+                    .scrollIndicators(.hidden)
+                }
 
-                Text(statusLine)
-                    .font(.brandLabel)
-                    .foregroundStyle(statusColor)
-                    .padding(.top, 26)
-                    .animation(Motion.ease, value: engine.state)
-
-                conversationText
-                    .padding(.top, 14)
-
-                ChatDecisionStrip()
-                    .padding(.top, 12)
-
-                Spacer()
-                controls
+                liveTranscript.padding(.top, 12)
+                controls.padding(.top, VoiceConversationLayout.captionControlGap)
             }
             .padding(.horizontal, 24)
         }
-        .task { await engine.start(sessionId: sessionId) }
+        .task {
+            #if DEBUG
+            if DesignPreview.enabled {
+                engine.prepareDesignPreview()
+                return
+            }
+            #endif
+            await modelSelection.refresh(scope: .voice)
+            await engine.start(sessionId: sessionId)
+        }
         .onDisappear { engine.stop() }
+        .sheet(isPresented: $showingModelPicker) {
+            NavigationStack {
+                ModelPickerView(scope: .voice)
+            }
+            .presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: $showingAgentControls) {
+            NavigationStack {
+                AgentsView()
+            }
+            .presentationDetents([.medium, .large])
+        }
     }
 
     // ── Chrome ───────────────────────────────────────────────────────────────
 
+    private func orb(diameter: CGFloat) -> some View {
+        // The particle sphere, shared with the desktop conversation view
+        // (VoiceOrbView ← VoiceOrb.tsx). Voice conversation keeps the product
+        // diameter fixed; text is bounded in its own bands instead.
+        VoiceOrbView(
+            level: Double(engine.level),
+            speaking: engine.state == .speaking,
+            thinking: engine.state == .thinking,
+            listening: engine.state == .listening
+                || (engine.state == .ready && engine.handsFree)
+                || engine.teachWord != nil,
+            teachWord: engine.teachWord,
+            diameter: diameter
+        )
+        // A Button underneath, so the PRESS answers (scale 0.97), not the release.
+        .pressable {
+            if engine.teachWord != nil { return }
+            engine.interrupt()
+        }
+        .accessibilityLabel(orbAccessibility)
+        .accessibilityAddTraits(.isButton)
+    }
+
+    private var status: some View {
+        Text(statusLine)
+            .font(.brandLabel)
+            .foregroundStyle(statusColor)
+            .padding(.top, 4)
+            .motion(Motion.expand, value: engine.state)
+    }
+
     private var header: some View {
         HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("VOICE").font(.brandLabel).foregroundStyle(Brand.cyanInk)
-                Text(AgentIdentity.shared.displayName).font(.brandTitle).foregroundStyle(Brand.text)
+            Button {
+                showingAgentControls = true
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Voice").font(.brandCaption).foregroundStyle(Brand.textMuted)
+                    HStack(spacing: 6) {
+                        Text(AgentIdentity.shared.displayName)
+                            .font(.brandTitle)
+                            .foregroundStyle(Brand.text)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(Brand.textMuted)
+                    }
+                }
             }
+            .buttonStyle(.pressable)
+            .accessibilityLabel("Open \(AgentIdentity.shared.displayName) agent controls")
+            .accessibilityHint("Shows active and background agents.")
             Spacer()
+            Button {
+                showingModelPicker = true
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 17, weight: .semibold))
+                    if !modelSelection.voiceModel.isEmpty {
+                        Text(modelSelection.voiceModel)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .frame(maxWidth: 130)
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                    }
+                }
+                .foregroundStyle(Brand.text)
+                .frame(minWidth: 38, minHeight: 38)
+                .padding(.horizontal, modelSelection.voiceModel.isEmpty ? 0 : 8)
+                .glassChrome(in: Capsule(), interactive: true)
+            }
+            .buttonStyle(.pressable)
+            .accessibilityLabel(modelSelection.accessibilityLabel(scope: .voice))
+            .accessibilityHint("Applies to the next spoken turn.")
             Button {
                 engine.stop()
                 dismiss()
             } label: {
                 Image(systemName: "xmark")
-                    .font(.subheadline.weight(.semibold))
+                    .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(Brand.text)
                     .frame(width: 38, height: 38)
+                    .glassChrome(in: Circle(), interactive: true)
             }
-            .glassChrome(in: Circle(), interactive: true)
+            .buttonStyle(.pressable)
             .accessibilityLabel("End voice conversation")
         }
         .padding(.top, 16)
     }
 
-    private var conversationText: some View {
-        VStack(spacing: 10) {
-            if let word = engine.teachWord {
-                Text(word)
-                    .font(.brandTitle)
+    private var assistantConversation: some View {
+        Group {
+            if !engine.reply.isEmpty {
+                VoiceReplyTranscriptView(text: engine.reply, highlight: engine.replyHighlight?.range)
+                    .frame(height: VoiceConversationLayout.assistantChatHeight)
+                    .accessibilityLabel("Agent reply")
+                    .transition(.enterScaleFade)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: engine.reply.isEmpty ? 34 : VoiceConversationLayout.assistantChatHeight)
+        .padding(.horizontal, 8)
+        // Keyed on the structural change, never on the text: `reply` grows per segment.
+        .motion(Motion.expand, value: engine.reply.isEmpty)
+    }
+
+    /// Status, teaching, and enrollment prompts stay independent from the
+    /// durable assistant reply. A late error must remain visible even when an
+    /// earlier reply is still on screen, and teach/enroll guidance must not be
+    /// hidden by the reply transcript.
+    private var voicePromptBand: some View {
+        VStack(spacing: 4) {
+            if let word = engine.teachWord, !word.isEmpty {
+                Text("Say \(word)")
+                    .font(.brandCaption.weight(.semibold))
+                    .foregroundStyle(Brand.cyanInk)
+                    .accessibilityLabel("Say \(word)")
+                    .transition(.enterScaleFade)
+            }
+            if let prompt = engine.enrollPrompt, !prompt.isEmpty {
+                Text(prompt)
+                    .font(.brandCaption)
                     .foregroundStyle(Brand.text)
                     .multilineTextAlignment(.center)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                    .background(Brand.surfaceHi, in: Capsule())
-                    .accessibilityLabel("Say \(word)")
+                    .accessibilityLabel("Enrollment prompt")
+                    .transition(.enterScaleFade)
             }
-            if !engine.transcript.isEmpty {
-                Text(engine.transcript)
-                    .font(.brandCaption)
-                    .foregroundStyle(Brand.textMuted)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(3)
-            }
-            if !engine.reply.isEmpty {
-                ScrollView {
-                    Text(engine.reply)
-                        .font(.brandBody)
-                        .foregroundStyle(Brand.text)
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: .infinity)
-                }
-                .frame(maxHeight: 220)
-            }
-            if let notice = engine.notice {
+            if let notice = engine.notice, !notice.isEmpty {
                 Text(notice)
                     .font(.brandCaption)
                     .foregroundStyle(Brand.warning)
                     .multilineTextAlignment(.center)
+                    .accessibilityLabel("Voice status")
+                    .transition(.enterScaleFade)
+            }
+            if case .failed(let why) = engine.state {
+                Text(why)
+                    .font(.brandCaption)
+                    .foregroundStyle(Brand.danger)
+                    .multilineTextAlignment(.center)
+                    .accessibilityLabel("Voice unavailable")
+                    .transition(.enterScaleFade)
             }
             if engine.lastClipboard != nil {
                 Button("Copy again") {
@@ -1298,46 +2375,83 @@ struct VoiceView: View {
                 }
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(Brand.cyanInk)
-            }
-            if case .failed(let why) = engine.state {
-                Text(why)
-                    .font(.brandCaption)
-                    .foregroundStyle(Brand.danger)
-                    .multilineTextAlignment(.center)
+                .buttonStyle(.pressable)
+                .transition(.enterScaleFade)
             }
         }
-        .frame(minHeight: 90, alignment: .top)
+        .frame(maxWidth: .infinity)
+        .frame(minHeight: 34, maxHeight: 96)
         .padding(.horizontal, 8)
-        .animation(Motion.ease, value: engine.transcript)
-        .animation(Motion.ease, value: engine.reply)
+        .motion(Motion.expand, value: engine.notice)
+        .motion(Motion.expand, value: engine.teachWord)
+        .motion(Motion.expand, value: engine.enrollPrompt)
+        .motion(Motion.expand, value: engine.lastClipboard != nil)
+    }
+
+    private var liveTranscript: some View {
+        Group {
+            if !engine.transcript.isEmpty || !engine.transcriptPartial.isEmpty {
+                VStack(spacing: 3) {
+                    ScrollView {
+                    Text(engine.transcript.isEmpty ? engine.transcriptPartial : engine.transcript)
+                        .font(.inter(18))
+                        .italic()
+                        .foregroundStyle(engine.transcript.isEmpty ? Brand.textMuted : Brand.text)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity)
+                    }
+                    .scrollIndicators(.hidden)
+                    if engine.transcript.isEmpty && !engine.transcriptPartial.isEmpty {
+                        Text("Transcribing…")
+                            .font(.caption2)
+                            .foregroundStyle(Brand.textMuted)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("What you said")
+                .accessibilityValue(engine.transcript.isEmpty ? engine.transcriptPartial : engine.transcript)
+                .transition(.enterScaleFade)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: DesignPolicy.voiceCaptionHeight(accessibilitySize: dynamicTypeSize.isAccessibilitySize), alignment: .bottom)
+        // Only the appearance of text animates; partials arrive several times a second.
+        .motion(Motion.expand, value: engine.transcript.isEmpty)
+        .motion(Motion.expand, value: engine.transcriptPartial.isEmpty)
     }
 
     private var controls: some View {
         VStack(spacing: 18) {
             if !engine.handsFree {
                 pushToTalkButton
+                    .transition(.enterScaleFade)
             }
             Button {
                 engine.handsFree.toggle()
             } label: {
                 HStack(spacing: 7) {
                     Image(systemName: engine.handsFree ? "waveform.badge.mic" : "hand.raised.fill")
-                        .font(.caption.weight(.semibold))
-                    Text(engine.handsFree ? "Hands-free on — \(AgentIdentity.shared.nameCapitalized) is listening" : "Go hands-free")
-                        .font(.caption.weight(.semibold))
+                        .font(.system(size: 18, weight: .semibold))
+                    Text(engine.handsFree ? "Hands-free" : "Enable hands-free")
+                        .font(.subheadline.weight(.medium))
                 }
-                .foregroundStyle(engine.handsFree ? Brand.onAccent : Brand.textMuted)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-                .background(engine.handsFree ? AnyShapeStyle(Brand.cyan) : AnyShapeStyle(Color.clear))
-                .clipShape(Capsule())
+                .foregroundStyle(engine.handsFree ? Brand.cyanInk : Brand.textMuted)
+                .padding(.horizontal, 22)
+                .frame(minHeight: DesignPolicy.controlSize)
+                .glassChrome(in: Capsule(), interactive: true)
             }
-            .glassChrome(in: Capsule(), interactive: true)
+            .buttonStyle(.pressable)
             .disabled(!interactable)
-            .animation(Motion.ease, value: engine.handsFree)
+            .accessibilityLabel(engine.handsFree ? "Hands-free enabled. Tap to switch to push to talk." : "Enable hands-free voice.")
+            .motion(Motion.expand, value: engine.handsFree)
 
         }
-        .padding(.bottom, 34)
+        .padding(.bottom, 12)
+        .motion(Motion.expand, value: engine.handsFree)
     }
 
     private var pushToTalkButton: some View {
@@ -1351,8 +2465,8 @@ struct VoiceView: View {
                 .font(.system(size: 28, weight: .semibold))
                 .foregroundStyle(pressing ? Brand.onAccent : Brand.cyan)
         }
-        .scaleEffect(pressing ? 1.08 : 1)
-        .animation(Motion.spring, value: pressing)
+        .scaleEffect(pressing && !reduceMotion ? 1.08 : 1)
+        .motion(Motion.expand, value: pressing)
         .gesture(
             DragGesture(minimumDistance: 0)
                 .onChanged { _ in
@@ -1380,6 +2494,9 @@ struct VoiceView: View {
     }
 
     private var statusLine: String {
+        if case .emptyCapture = engine.turnFeedback { return "DIDN’T CATCH THAT — TRY AGAIN" }
+        if case .connectionLost = engine.turnFeedback { return "RECONNECTING TO YOUR HUB…" }
+        if case .error = engine.turnFeedback { return "VOICE STOPPED — TRY AGAIN" }
         if engine.teachWord != nil {
             switch engine.state {
             case .speaking: return "PLACING A WORD ON THE ORB"
@@ -1394,6 +2511,7 @@ struct VoiceView: View {
         case .listening: return "LISTENING…"
         case .thinking: return "THINKING… TAP THE ORB TO CANCEL"
         case .speaking: return "SPEAKING — TAP THE ORB TO INTERRUPT"
+        case .feedback: return "PLAYING FEEDBACK — TAP TO TALK"
         case .failed: return "VOICE UNAVAILABLE"
         }
     }
@@ -1403,6 +2521,7 @@ struct VoiceView: View {
         case .failed: return Brand.danger
         case .listening: return Brand.cyan
         case .speaking: return Brand.cyan
+        case .feedback: return Brand.cyan
         default: return Brand.textMuted
         }
     }

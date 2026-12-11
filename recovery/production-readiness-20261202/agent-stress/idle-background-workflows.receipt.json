@@ -1,0 +1,95 @@
+{
+  "synthetic_fixture": {
+    "project_id": "01a2386c-f252-7e92-9cff-5162d529178d",
+    "project_name": "Synthetic Idle Agent 2026-12-02",
+    "slug": "synthetic-idle-agent-20261202",
+    "repo": "/private/tmp/permagent-20261202-run-repo/agent-fixture",
+    "git_status": "## main\\n?? UNCOMMITTED-FIXTURE.txt"
+  },
+  "binary_phases": {
+    "pre_rebuild_daemon_sha256": "06dde186964ed6562c5fbb312778f5ad3c7390fad3042e5c6109f86392eff076",
+    "updated_daemon_sha256": "c113a18b37d83c94370117acd3c10aed5dbc8f6edaf18aab8753334a0abe6480",
+    "updated_restart_daemon_sha256": "c113a18b37d83c94370117acd3c10aed5dbc8f6edaf18aab8753334a0abe6480",
+    "wrapper_sha256": "861f6bfdc997a43e00358882f69656c41da3c47638faf03a54f011c471318d57"
+  },
+  "sandbox": {
+    "profile": "macOS sandbox-exec; deny default",
+    "filesystem": "all /Users/j reads/writes denied; writes only temp data root plus /dev/null; Git config/ignore explicitly redirected to temp root",
+    "network": "only localhost:51065 allowed for daemon bind/inbound/outbound",
+    "provider": "provider secrets filtered/absent; Initiative draft provider and model explicitly empty; template draft used",
+    "external_attempts": "automatic models.dev pricing refresh attempt was denied by sandbox; no remote response, account access, or spend"
+  },
+  "first_updated_sweep_utc": "2026-12-02T20:38:58Z",
+  "first_updated_sweep_log": "git-health sweep complete; proposed=0",
+  "owner_visible_api_records": {
+    "decision": {
+      "id": "01a2386d-4afd-7a52-8a20-02577d339654",
+      "kind": "automation_proposal",
+      "headline": "Automate `git status --short --branch`?",
+      "status": "open"
+    },
+    "steward_card": {
+      "id": "01a2387b-5bc2-7661-b205-16b71dc13a47",
+      "title": "Steward: repo-health report \u2014 primary working tree has uncommitted changes",
+      "metadata": {
+        "steward_report": true,
+        "created_by_agent": "steward",
+        "repo_path": "/private/tmp/permagent-20261202-run-repo/agent-fixture",
+        "summary": "primary working tree has uncommitted changes",
+        "stale_merged_branches": [],
+        "orphaned_worktrees": [],
+        "health_flags": [
+          "primary working tree has uncommitted changes"
+        ],
+        "needs_human_attention": false,
+        "steward_alert_after": "initial"
+      }
+    },
+    "steward_briefing": {
+      "id": "01a2387b-5bc3-7d11-8ae1-8193b74ee804",
+      "from": "Steward",
+      "severity": "attention",
+      "summary": "Synthetic Idle Agent 2026-12-02: primary working tree has uncommitted changes",
+      "created_at": "2026-12-02T20:38:58.243369+00:00"
+    }
+  },
+  "after_updated_binary_restart_and_another_300s_sweep": {
+    "counts": {
+      "decision": 1,
+      "steward_card": 1,
+      "steward_briefing": 1
+    },
+    "ids": {
+      "decision": [
+        "01a2386d-4afd-7a52-8a20-02577d339654"
+      ],
+      "steward_card": [
+        "01a2387b-5bc2-7661-b205-16b71dc13a47"
+      ],
+      "steward_briefing": [
+        "01a2387b-5bc3-7d11-8ae1-8193b74ee804"
+      ]
+    },
+    "card_titles": [
+      "Steward: repo-health report \u2014 primary working tree has uncommitted changes"
+    ],
+    "briefing_summaries": [
+      "Synthetic Idle Agent 2026-12-02: primary working tree has uncommitted changes"
+    ]
+  },
+  "invariants": {
+    "decision_count": 1,
+    "steward_card_count": 1,
+    "steward_briefing_count": 1,
+    "same_record_ids_after_restart": true,
+    "decision_unanswered": true,
+    "repo_only_contains_synthetic_untracked_marker": true
+  },
+  "no_actions_approved_or_applied": true,
+  "limitations": [
+    "The older binary Initiative pass produced the decision, but its Steward tick was blocked by an incomplete sandbox allowlist for /dev/null and Git global config. The updated binary run corrected that harness and completed the real Steward cycle.",
+    "Daemon startup logs a nonfatal domain-cluster cleanup warning: no such column _pm_consolidated_into.",
+    "Automatic pricing refresh attempted models.dev but egress was denied; startup currently attempts this despite the no-network sandbox."
+  ],
+  "temp_run_root": "/private/tmp/permagent-20261202-run-data"
+}

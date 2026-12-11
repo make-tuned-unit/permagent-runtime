@@ -2,12 +2,18 @@ import type { ComponentType } from 'react';
 import { StatsCard } from './StatsCard';
 import { InFlightCard } from './InFlightCard';
 import { RecentCard } from './RecentCard';
-import { DecisionsCard } from './DecisionsCard';
+import { WaitingForYouCard } from './WaitingForYouCard';
 import { TimelineCard } from './TimelineCard';
 import { TodosCard } from './TodosCard';
 import { ManifestCard } from './ManifestCard';
 import { GrowthResultsCard } from './GrowthResultsCard';
 import { CouncilCard } from './CouncilCard';
+import { TodayFocusCard } from './TodayFocusCard';
+import { OvernightDigestCard } from './OvernightDigestCard';
+import { FleetKpisCard } from './FleetKpisCard';
+import { StalledPatternCard } from './StalledPatternCard';
+import { ProjectHealthGridCard } from './ProjectHealthGridCard';
+import { CalendarCard } from './CalendarCard';
 
 /**
  * Dashboard card registration mechanism (issue #182).
@@ -71,6 +77,19 @@ export interface CardManifest {
   source: string;
   /** Optional inline setup flow shown when the endpoint reports unconfigured. */
   configure?: CardConfigure;
+  /** `true` for a card whose content is naturally short and doesn't grow (a
+   *  one-line status strip) — drawn at its content's height, up to
+   *  `defaultSize.h`, instead of stretching to fill a reserved grid row
+   *  (dagK Phase-1 presentation pass: "card height must follow content"). */
+  autoHeight?: boolean;
+}
+
+/** A named size a card can be dropped into (grid units: 12 columns, 60px rows). */
+export interface CardSizePreset {
+  id: string;
+  label: string;
+  w: number;
+  h: number;
 }
 
 export interface CardRegistryEntry {
@@ -78,11 +97,27 @@ export interface CardRegistryEntry {
   name: string;
   description: string;
   defaultSize: { w: number; h: number };
+  /** Sizes the Layouts gallery / Customize can offer, smallest first. A card
+   *  that draws differently by size (Calendar) declares where it changes. */
+  sizePresets?: CardSizePreset[];
   /** Present for manifest cards; drives the ManifestCard renderer. */
   manifest?: CardManifest;
   /** Provenance for the picker's "from …" indicator. Absent ⇒ first-party. */
   source?: string;
 }
+
+/**
+ * Calendar sizes on Home. The card is minimised there — today's date, "Next
+ * up" and today's list — at every size, and expands into focus (full width)
+ * for the Day / Week / Month calendar; these presets set how much room the
+ * minimised card takes. Outside Home the card still switches on its measured
+ * width (`COMPACT_BELOW_PX` in CalendarCard.tsx).
+ */
+export const CALENDAR_SIZE_PRESETS: CardSizePreset[] = [
+  { id: 'compact', label: 'Compact — next up and today', w: 4, h: 4 },
+  { id: 'medium', label: 'Medium — today at a glance, expands to the full calendar', w: 7, h: 8 },
+  { id: 'large', label: 'Large — full width, expands to the full calendar', w: 12, h: 9 },
+];
 
 /**
  * First-party code cards. Adding one here is still the path for a bespoke,
@@ -94,14 +129,27 @@ export const CARD_REGISTRY: Record<string, CardRegistryEntry> = {
   // nav status indicator beside Home (components/sidebar/NavAgentStatus.tsx).
   // useLayout.ts strips any persisted 'hero' card so an old layout degrades
   // to "not there" instead of a MissingCard ghost tile.
-  decisions: { component: DecisionsCard, name: 'Decisions',      description: 'What your agent needs from you', defaultSize: { w: 5, h: 4 } },
+  decisions: { component: WaitingForYouCard, name: 'Decisions',      description: 'What your agent needs from you', defaultSize: { w: 5, h: 4 } },
   stats:     { component: StatsCard,    name: 'Stats',           description: 'Sessions today, memory nodes',  defaultSize: { w: 5, h: 4 } },
-  in_flight: { component: InFlightCard, name: 'In Flight',       description: 'Goals your agent is actively working',defaultSize: { w: 12, h: 3 } },
-  recent:    { component: RecentCard,   name: 'Recent Activity', description: 'Recently completed sessions',   defaultSize: { w: 12, h: 4 } },
+  in_flight: { component: InFlightCard, name: 'Active goals', description: 'Goals in Ready or In Progress. Some may be queued or waiting; this is not a count of running workers.', defaultSize: { w: 12, h: 3 } },
+  recent:    { component: RecentCard,   name: 'Recent conversations', description: 'Your recent conversations',   defaultSize: { w: 12, h: 4 } },
   timeline:  { component: TimelineCard, name: 'Timeline',        description: 'What your agents did, day by day', defaultSize: { w: 12, h: 6 } },
   todos:     { component: TodosCard,    name: 'To-dos',          description: 'Dated cards from every board, soonest first', defaultSize: { w: 5, h: 6 } },
   growth_results: { component: GrowthResultsCard, name: 'Growth', description: 'Growth actions across all projects — trendline and per-project performance', defaultSize: { w: 12, h: 6 } },
   council: { component: CouncilCard, name: 'Council', description: 'Weekly debate across your connected models, with actions in the Decision Inbox', defaultSize: { w: 12, h: 6 } },
+  // Calendar is a first-party code card (not the daemon's manifest): it needs
+  // its own state — view, period, popover — and merge order puts this entry
+  // ahead of the manifest of the same type, so existing layouts pick it up.
+  calendar: { component: CalendarCard, name: 'Calendar', description: 'Day, week and month calendar with your next event up top', defaultSize: { w: 7, h: 8 }, sizePresets: CALENDAR_SIZE_PRESETS },
+  // dagK home-templates lane — Morning Briefing + Operator Command Center's
+  // new synthesis cards (HOME_TEMPLATES_RESEARCH.md §3). henry_status and
+  // job_health are daemon-served MANIFEST cards instead (see
+  // dashboard_cards.rs's builtin_card_manifests) — they need no entry here.
+  today_focus: { component: TodayFocusCard, name: "Today's Focus", description: 'The one thing today needs from you, and why', defaultSize: { w: 7, h: 4 } },
+  overnight_digest: { component: OvernightDigestCard, name: 'Overnight', description: 'What happened while you were away', defaultSize: { w: 3, h: 4 } },
+  fleet_kpis: { component: FleetKpisCard, name: 'Fleet KPIs', description: 'Projects, active goals, stalled goals and decisions at a glance', defaultSize: { w: 12, h: 2 } },
+  stalled_pattern: { component: StalledPatternCard, name: 'Shared blockers', description: 'Stalled goals across projects that share the same blocker', defaultSize: { w: 12, h: 3 } },
+  project_health_grid: { component: ProjectHealthGridCard, name: 'Project health', description: 'One row per project — active goals, held goals, status', defaultSize: { w: 12, h: 5 } },
 };
 
 /** Turn a declarative manifest into a registry entry backed by ManifestCard. */

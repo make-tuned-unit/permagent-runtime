@@ -8,7 +8,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
 import { Html } from '@react-three/drei';
 import * as THREE from 'three';
-import { getReduceMotion, radius, space, textSize } from '../../../styles/tokens';
+import { getReduceMotion, radius, space, textSize, font, alpha } from '../../../styles/tokens';
 import { useTheme } from '../../../styles/useTheme';
 import { useGlass } from '../../common/Glass';
 import { ENV, type AgentHudState } from '../shared/palette';
@@ -16,6 +16,7 @@ import { getAgentRuntimeStates } from '../shared/agentStatus';
 import type { AgentIdentity } from './roster';
 import { getMotion } from './motion';
 import { createAgentRig } from './rig';
+import { loadBlenderArmor, type BlenderArmor } from './blenderArmor';
 import {
   BONE_NAMES,
   POSES,
@@ -53,6 +54,12 @@ const LOOK_DAMP = 6;
 const LABEL_ON_DIST = 18;
 const LABEL_OFF_DIST = 20; // hysteresis so the label doesn't strobe at the boundary
 
+declare global {
+  interface Window {
+    __worldAgentScreens?: Record<string, { client: [number, number]; ndcZ: number }>;
+  }
+}
+
 // Shared hover-ring resources (created once, app lifetime).
 let hoverRingGeo: THREE.RingGeometry | null = null;
 let hoverRingMat: THREE.MeshBasicMaterial | null = null;
@@ -85,7 +92,12 @@ interface TransitionState {
 }
 
 interface AgentCharacterProps {
+  armorVariant?: 'world' | 'forum';
   identity: AgentIdentity;
+  /** Optional visual motion source for isolated scene layers such as Forum. */
+  motion?: Pick<import('./motion').MotionState, 'x' | 'y' | 'z' | 'heading' | 'walking' | 'strideDistance' | 'engaged'>;
+  /** Resolve peer positions from the same isolated visual layer, when present. */
+  motionForAgent?: (id: string) => Pick<import('./motion').MotionState, 'x' | 'y' | 'z' | 'heading' | 'walking' | 'strideDistance' | 'engaged'> | undefined;
   hudState: AgentHudState;
   hovered: boolean;
   /** Whichever agent id is currently hovered scene-wide (or null) — drives
@@ -98,7 +110,10 @@ interface AgentCharacterProps {
 }
 
 export function AgentCharacterV2({
+  armorVariant = 'world',
   identity,
+  motion: motionOverride,
+  motionForAgent,
   hudState,
   hovered,
   hoveredAgentId,
@@ -107,6 +122,7 @@ export function AgentCharacterV2({
   onClick,
 }: AgentCharacterProps) {
   const groupRef = useRef<THREE.Group>(null);
+  const screenScratch = useRef(new THREE.Vector3());
   const [labelOn, setLabelOn] = useState(false);
   // Stable per-agent phase (idPhase.ts) — the fix for seven agents breathing/
   // swaying/blinking in lockstep off the one shared r3f clock. Derived from the
@@ -117,9 +133,22 @@ export function AgentCharacterV2({
   // is a reload away, which matches how the setting is surfaced elsewhere.
   const reduceMotion = useMemo(() => getReduceMotion(), []);
   const { colors } = useTheme();
-  const nameplateGlass = useGlass('glass');
+  // R1-M8: one per agent over the WebGL canvas — the control tier (12px
+  // blur), so N nameplates do not each pay a 24px panel blur.
+  const nameplateGlass = useGlass('control');
   // Damped look-at state (yaw/pitch), persisted across frames outside React.
   const look = useRef({ yaw: 0, pitch: 0 });
+
+  const [armor, setArmor] = useState<BlenderArmor | null>(null);
+  useEffect(() => {
+    let mounted = true;
+    setArmor(null);
+    loadBlenderArmor(identity.id).then(
+      value => { if (mounted) setArmor(value); },
+      () => { console.warn('[world] Authored character unavailable; retaining live procedural rig'); },
+    );
+    return () => { mounted = false; };
+  }, [identity.id]);
 
   const rig = useMemo(
     () =>
@@ -127,13 +156,14 @@ export function AgentCharacterV2({
         trimColor: identity.trimColor,
         weathering: identity.weathering,
         crown: identity.isHenry,
+        armor,
         // Every roster id maps to a signature-gear variant (rig.gearChunks);
         // 'librarian'/'henry' additionally keep their tablet/presence extras.
         variant: (['henry', 'librarian', 'reader', 'watcher', 'steward', 'strix', 'financier'].includes(identity.id)
           ? identity.id
           : null) as import('./rig').RigVariant,
       }),
-    [identity],
+    [identity, armor],
   );
   useEffect(() => () => rig.dispose(), [rig]);
 
@@ -172,7 +202,7 @@ export function AgentCharacterV2({
 
   useFrame((r3f, rawDt) => {
     const g = groupRef.current;
-    const m = getMotion(identity.id);
+    const m = motionOverride ?? motionForAgent?.(identity.id) ?? getMotion(identity.id);
     if (!g || !m) return;
     const dt = Math.min(rawDt, 0.1);
     const t = r3f.clock.elapsedTime;
@@ -186,6 +216,18 @@ export function AgentCharacterV2({
     // ── Position + heading from the motion store ──
     g.position.set(m.x, m.y, m.z);
     g.rotation.y = m.heading;
+    if (import.meta.env.DEV && typeof window !== 'undefined') {
+      const projected = screenScratch.current.set(m.x, m.y + 1.2, m.z).project(r3f.camera);
+      const rect = r3f.gl.domElement.getBoundingClientRect();
+      const screens = (window.__worldAgentScreens ??= {});
+      screens[identity.id] = {
+        client: [
+          rect.left + (projected.x + 1) * rect.width / 2,
+          rect.top + (1 - projected.y) * rect.height / 2,
+        ],
+        ndcZ: projected.z,
+      };
+    }
 
     // ── Resolve target pose ──
     // The pure state→body mapping (poses.resolvePose, unit-tested): tending is a
@@ -265,13 +307,17 @@ export function AgentCharacterV2({
 
     // ── Ambient motion (layered on top of the blended pose) ──
     if (m.walking) {
-      // Walk bob + limb swing.
-      bones.root.position.y += 0.05 * Math.abs(Math.sin(t * 8));
-      const swing = Math.sin(t * 8) * 0.45;
-      bones.thighL.rotateX(swing);
-      bones.thighR.rotateX(-swing);
-      bones.armL.rotateX(-swing * 0.55);
-      bones.armR.rotateX(swing * 0.55);
+      // Forum stride follows distance traveled, so pausing cannot leave feet skating.
+      const cycle = armorVariant === 'forum' ? (m.strideDistance ?? 0) * Math.PI * 2 / 1.05 : t * 8;
+      const swing = Math.sin(cycle) * (armorVariant === 'forum' ? .32 : .45);
+      bones.root.position.y += armorVariant === 'forum' ? .012 * (1 - Math.cos(cycle * 2)) : .05 * Math.abs(Math.sin(cycle));
+      bones.thighL.rotateX(swing);bones.thighR.rotateX(-swing);
+      if(armorVariant === 'forum'){
+        bones.calfL.rotateX(Math.max(0,-Math.sin(cycle))*.42);
+        bones.calfR.rotateX(Math.max(0,Math.sin(cycle))*.42);
+        bones.spine.rotateY(-Math.sin(cycle)*.025);
+      }
+      bones.armL.rotateX(-swing*.55);bones.armR.rotateX(swing*.55);
       g.rotation.z = 0;
     } else if (pose === 'tending') {
       // Unhurried haul/set sway (bible §4): a slow stoop-and-place cadence on the arms,
@@ -323,7 +369,7 @@ export function AgentCharacterV2({
       lookDZ = cam.z - m.z;
       hasLookTarget = true;
     } else if (hoveredId) {
-      const hoveredM = getMotion(hoveredId);
+      const hoveredM = motionForAgent?.(hoveredId) ?? getMotion(hoveredId);
       if (hoveredM) {
         lookDX = hoveredM.x - m.x;
         lookDY = hoveredM.y + HEAD_HEIGHT - headWorldY;
@@ -334,7 +380,7 @@ export function AgentCharacterV2({
       const runtimeStates = getAgentRuntimeStates();
       for (let i = 0; i < runtimeStates.length; i++) {
         if (runtimeStates[i].id !== identity.id && runtimeStates[i].hudState === 'working') {
-          const workerM = getMotion(runtimeStates[i].id);
+          const workerM = motionForAgent?.(runtimeStates[i].id) ?? getMotion(runtimeStates[i].id);
           if (workerM) {
             lookDX = workerM.x - m.x;
             lookDY = workerM.y + HEAD_HEIGHT - headWorldY;
@@ -370,7 +416,7 @@ export function AgentCharacterV2({
       // (0 = body … 1 = code). Scaling rig.root implodes/reforms the whole avatar
       // symmetrically; the code stream + his Agora glyph carry the crossing. The
       // literal per-vertex skinned-mesh shatter is deferred polish (see PR).
-      const emb = 1 - getDissolve(); // 1 fully embodied … 0 fully code
+      const emb = armorVariant === 'forum' ? 1 : 1 - getDissolve(); // 1 fully embodied … 0 fully code
       rig.root.scale.setScalar(Math.max(0.0001, emb));
       rig.root.visible = emb > 0.02;
       // Henry presides — publish his live position so W4 can gather light where he
@@ -465,11 +511,11 @@ export function AgentCharacterV2({
           <div
             style={{
               ...nameplateGlass,
-              color: colors.cyan,
+              color: colors.accentText,
               padding: `${space.xs}px ${space.xl}px`,
               borderRadius: radius.sm,
               fontSize: `${textSize.small}px`,
-              fontFamily: 'monospace',
+              fontFamily: font.mono,
               border: `1px solid ${colors.borderHi}`,
               whiteSpace: 'nowrap',
             }}
@@ -483,19 +529,19 @@ export function AgentCharacterV2({
       )}
 
       {/* Always-on small label, camera within 18u only (bible §4) */}
-      {labelOn && !hovered && (
-        <Html position={[0, 2.7, 0]} center distanceFactor={12} style={{ pointerEvents: 'none' }}>
+      {(labelOn || (armorVariant === 'forum' && identity.isHenry)) && !hovered && (
+        <Html position={[0, 2.7, 0]} center distanceFactor={armorVariant === 'forum' && identity.isHenry ? undefined : 12} style={{ pointerEvents: 'none' }}>
           <div
             style={{
-              color: `${ENV.marble}B3`,
-              fontSize: '10px',
-              fontFamily: 'monospace',
+              color: alpha(ENV.marble, 0.702),
+              fontSize: textSize.micro,
+              fontFamily: font.mono,
               letterSpacing: '0.08em',
               textShadow: `0 0 6px ${ENV.deepVoid}`,
               whiteSpace: 'nowrap',
             }}
           >
-            {identity.name.toUpperCase()}
+            {identity.name}
           </div>
         </Html>
       )}
