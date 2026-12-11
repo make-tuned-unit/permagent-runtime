@@ -34,6 +34,7 @@ use std::collections::VecDeque;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -82,8 +83,6 @@ static SPAWN_ATTEMPTED: AtomicBool = AtomicBool::new(false);
 /// child mutex serializes spawn/publication with shutdown taking the child.
 static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 
-/// How often the supervisor checks whether the child is still alive.
-const SUPERVISE_POLL_MS: u64 = 500;
 /// Consecutive restarts before we stop trying. A daemon that cannot stay up is
 /// a real fault; restarting it forever would hide that and burn CPU.
 const MAX_RESTARTS: u32 = 5;
@@ -95,8 +94,8 @@ const HEALTHY_RUN_SECS: u64 = 120;
 
 /// Handles to a spawned sidecar for health monitoring.
 struct SpawnedDaemon {
-    /// Set by the output-reader task when the child terminates.
-    exited: Arc<AtomicBool>,
+    /// Disconnected by the output reader once the child slot has been cleared.
+    exited: Receiver<()>,
     /// Ring buffer of the last [`STDERR_TAIL_LINES`] stderr lines.
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
     /// Where the full output is being written.
@@ -145,8 +144,12 @@ fn start_daemon_blocking(app: &tauri::AppHandle) -> Result<(), Box<dyn std::erro
         }
         return Ok(());
     }
-    if is_daemon_running() {
-        eprintln!("[permagent-app] daemon detected on :3001");
+    if daemon_port_in_use() {
+        // A listener can own the port before the daemon has initialized (or
+        // belong to another program). Never start a competing sidecar here.
+        if !wait_for_daemon(EXTERNAL_WAIT_SECS) {
+            surface_daemon_failure(app, "port 3001 is in use but the backend is not responding");
+        }
         return Ok(());
     }
 
@@ -166,36 +169,24 @@ fn start_daemon_blocking(app: &tauri::AppHandle) -> Result<(), Box<dyn std::erro
 
     // Mode 3: fresh machine — spawn the bundled sidecar.
     match spawn_sidecar(app) {
-        Ok(spawned) => match wait_for_spawned(&spawned) {
-            PollOutcome::Healthy => {
-                supervise_sidecar(app.clone(), spawned);
-            }
-            PollOutcome::Aborted => {
-                if SHUTTING_DOWN.load(Ordering::SeqCst) {
-                    return Ok(());
-                }
-                eprintln!(
-                    "[permagent-app] ERROR: spawned daemon exited before becoming healthy; stderr tail:"
-                );
+        Ok(spawned) => {
+            let failure = match wait_for_spawned(&spawned) {
+                PollOutcome::Healthy => None,
+                PollOutcome::Aborted if SHUTTING_DOWN.load(Ordering::SeqCst) => return Ok(()),
+                PollOutcome::Aborted => Some("backend startup check interrupted"),
+                PollOutcome::TimedOut => Some("backend slow to start"),
+            };
+            if let Some(detail) = failure {
                 dump_stderr_tail(&spawned);
                 surface_daemon_failure(
                     app,
-                    "backend crashed on startup (see ~/.permagent/logs/daemon-sidecar.log)",
+                    &format!("{detail} (see ~/.permagent/logs/daemon-sidecar.log)"),
                 );
             }
-            PollOutcome::TimedOut => {
-                eprintln!(
-                    "[permagent-app] WARNING: spawned daemon not healthy after {SPAWNED_WAIT_SECS}s; stderr tail:"
-                );
-                dump_stderr_tail(&spawned);
-                // Leave the child running — first boots can be slow and the
-                // frontend can retry. Its boot screen owns the visible state.
-                surface_daemon_failure(
-                    app,
-                    "backend slow to start (see ~/.permagent/logs/daemon-sidecar.log)",
-                );
-            }
-        },
+            // An early exit needs the same bounded restart budget as a later
+            // crash. Keep watching a slow first boot after its health timeout.
+            supervise_sidecar(app.clone(), spawned);
+        }
         Err(e) => {
             // Dev runs (non-bundled): the sidecar binary doesn't exist next
             // to the app binary. Degrade to the historical wait-only
@@ -232,13 +223,8 @@ fn supervise_sidecar(app: tauri::AppHandle, spawned: SpawnedDaemon) {
 
         loop {
             let started = std::time::Instant::now();
-            // Wait for this child to die (or the app to quit).
-            while !exited.load(Ordering::SeqCst) {
-                if SHUTTING_DOWN.load(Ordering::SeqCst) {
-                    return;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(SUPERVISE_POLL_MS));
-            }
+            // The output reader wakes us on exit. An idle daemon needs no timer.
+            let _ = exited.recv();
             if SHUTTING_DOWN.load(Ordering::SeqCst) {
                 return; // expected: the app is quitting
             }
@@ -270,8 +256,10 @@ fn supervise_sidecar(app: tauri::AppHandle, spawned: SpawnedDaemon) {
             // Another daemon may have taken :3001 in the meantime (a user ran
             // one by hand, or launchd stepped in). That one wins — the module
             // contract is that a user-managed daemon is never fought over.
-            if is_daemon_running() {
-                eprintln!("[permagent-app] :3001 is served again; supervisor standing down");
+            if daemon_port_in_use() || launchd_plist_path().exists() {
+                eprintln!(
+                    "[permagent-app] daemon now externally managed; supervisor standing down"
+                );
                 return;
             }
 
@@ -282,7 +270,7 @@ fn supervise_sidecar(app: tauri::AppHandle, spawned: SpawnedDaemon) {
                     exited = next.exited;
                 }
                 Err(e) => {
-                    eprintln!("[permagent-app] daemon restart failed: {e}");
+                    surface_daemon_failure(&app, &format!("backend could not restart: {e}"));
                     return;
                 }
             }
@@ -353,8 +341,8 @@ fn spawn_sidecar(app: &tauri::AppHandle) -> Result<SpawnedDaemon, Box<dyn std::e
     // Hold the child slot through spawn + publication: either shutdown sees
     // this child and stops it, or its flag prevents any new spawn.
     let mut daemon_child = DAEMON_CHILD.lock().unwrap();
-    if SHUTTING_DOWN.load(Ordering::SeqCst) {
-        return Err("app is shutting down".into());
+    if SHUTTING_DOWN.load(Ordering::SeqCst) || daemon_child.is_some() {
+        return Err("app is shutting down or a sidecar is still running".into());
     }
     let (mut rx, child) = app
         .shell()
@@ -376,9 +364,8 @@ fn spawn_sidecar(app: &tauri::AppHandle) -> Result<SpawnedDaemon, Box<dyn std::e
         "--- permagentd sidecar spawned by Permagent.app (pid {pid}) ---"
     );
 
-    let exited = Arc::new(AtomicBool::new(false));
+    let (exit_sender, exited) = mpsc::channel();
     let stderr_tail = Arc::new(Mutex::new(VecDeque::new()));
-    let exited_writer = exited.clone();
     let tail_writer = stderr_tail.clone();
 
     // Reader task: runs on the Tokio pool, so it keeps draining while
@@ -408,14 +395,13 @@ fn spawn_sidecar(app: &tauri::AppHandle) -> Result<SpawnedDaemon, Box<dyn std::e
                     if daemon_child.as_ref().map(|child| child.pid()) == Some(pid) {
                         *daemon_child = None;
                     }
-                    // Publish the exit only after clearing this child's slot,
-                    // so the supervisor cannot have its replacement erased.
-                    exited_writer.store(true, Ordering::SeqCst);
+
                     break;
                 }
                 _ => {}
             }
         }
+        drop(exit_sender);
     });
 
     Ok(SpawnedDaemon {
@@ -427,13 +413,10 @@ fn spawn_sidecar(app: &tauri::AppHandle) -> Result<SpawnedDaemon, Box<dyn std::e
 
 /// Poll until the spawned daemon is healthy, it dies, or we time out.
 fn wait_for_spawned(spawned: &SpawnedDaemon) -> PollOutcome {
-    let exited = spawned.exited.clone();
-    let outcome = poll_until(
-        SPAWNED_WAIT_SECS,
-        is_daemon_running,
-        move || SHUTTING_DOWN.load(Ordering::SeqCst) || exited.load(Ordering::SeqCst),
-        POLL_STEP_MS,
-    );
+    let outcome = poll_daemon(SPAWNED_WAIT_SECS, || {
+        SHUTTING_DOWN.load(Ordering::SeqCst)
+            || !matches!(spawned.exited.try_recv(), Err(TryRecvError::Empty))
+    });
     if outcome == PollOutcome::Healthy {
         eprintln!("[permagent-app] spawned daemon is healthy on :3001");
     }
@@ -444,12 +427,7 @@ fn wait_for_spawned(spawned: &SpawnedDaemon) -> PollOutcome {
 /// whether it became healthy (the historical `wait_for_daemon`, with the
 /// result now reported instead of swallowed).
 fn wait_for_daemon(timeout_secs: u64) -> bool {
-    match poll_until(
-        timeout_secs,
-        is_daemon_running,
-        || SHUTTING_DOWN.load(Ordering::SeqCst),
-        POLL_STEP_MS,
-    ) {
+    match poll_daemon(timeout_secs, || SHUTTING_DOWN.load(Ordering::SeqCst)) {
         PollOutcome::Healthy => {
             eprintln!("[permagent-app] daemon ready");
             true
@@ -472,29 +450,60 @@ fn poll_until(
     aborted: impl Fn() -> bool,
     step_ms: u64,
 ) -> PollOutcome {
-    let steps = (timeout_secs * 1000) / step_ms.max(1);
-    for _ in 0..steps {
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+    loop {
         if healthy() {
             return PollOutcome::Healthy;
         }
         if aborted() {
             return PollOutcome::Aborted;
         }
-        std::thread::sleep(std::time::Duration::from_millis(step_ms));
-    }
-    if healthy() {
-        PollOutcome::Healthy
-    } else if aborted() {
-        PollOutcome::Aborted
-    } else {
-        PollOutcome::TimedOut
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return PollOutcome::TimedOut;
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(step_ms.max(1))));
     }
 }
 
-/// Quick check: is something listening on the daemon port? TCP accept only
-/// starts after the daemon has fully initialized (bind is the last step of
-/// startup), so this is a faithful health probe.
-fn is_daemon_running() -> bool {
+fn poll_daemon(timeout_secs: u64, aborted: impl Fn() -> bool) -> PollOutcome {
+    let url = crate::runtime_target::target().url("/api/version");
+    let client = match daemon_client(Some(Duration::from_millis(300))) {
+        Ok(client) => client,
+        Err(detail) => {
+            eprintln!("[permagent-app] {detail}");
+            return PollOutcome::Aborted;
+        }
+    };
+    poll_until(
+        timeout_secs,
+        || daemon_ready(&client, &url),
+        aborted,
+        POLL_STEP_MS,
+    )
+}
+
+fn daemon_ready(client: &reqwest::Client, url: &str) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Version {
+        permagentd_version: String,
+    }
+
+    tauri::async_runtime::block_on(async {
+        let Ok(response) = client.get(url).send().await else {
+            return false;
+        };
+        response.status() == reqwest::StatusCode::OK
+            && response.url().as_str() == url
+            && response
+                .json::<Version>()
+                .await
+                .is_ok_and(|version| !version.permagentd_version.is_empty())
+    })
+}
+
+/// Any listener claims the port. Only a daemon serving its version is ready.
+fn daemon_port_in_use() -> bool {
     std::net::TcpStream::connect_timeout(
         &crate::runtime_target::target().address().parse().unwrap(),
         std::time::Duration::from_millis(50),
@@ -662,6 +671,56 @@ mod tests {
     #[test]
     fn poll_until_times_out() {
         assert_eq!(poll_until(0, || false, || false, 1), PollOutcome::TimedOut);
+    }
+
+    #[test]
+    fn a_reserved_port_is_not_ready_until_it_serves_http() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/api/version", listener.local_addr().unwrap());
+        let client = daemon_client(Some(Duration::from_millis(60))).unwrap();
+        assert!(!daemon_ready(&client, &url));
+    }
+
+    #[test]
+    fn readiness_requires_the_daemon_version_response() {
+        use std::io::{BufRead, BufReader};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/api/version", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for (status, body) in [
+                (
+                    "503 Service Unavailable",
+                    r#"{"permagentd_version":"test"}"#,
+                ),
+                ("200 OK", "ok"),
+                ("200 OK", r#"{"permagentd_version":"test"}"#),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = BufReader::new(&stream);
+                let mut line = String::new();
+                request.read_line(&mut line).unwrap();
+                assert_eq!(line, "GET /api/version HTTP/1.1\r\n");
+                loop {
+                    line.clear();
+                    if request.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        let client = daemon_client(Some(Duration::from_secs(2))).unwrap();
+        assert!(!daemon_ready(&client, &url));
+        assert!(!daemon_ready(&client, &url));
+        assert!(daemon_ready(&client, &url));
+        server.join().unwrap();
     }
 
     #[test]
