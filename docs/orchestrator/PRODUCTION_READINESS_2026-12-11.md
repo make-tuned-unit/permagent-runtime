@@ -21,6 +21,8 @@ The document libraries still constrain ZIP below the patched version. Update or 
 
 The Command Center production npm audit returned zero advisories. Migrating Vitest and its coverage plugin to 4.1.12 removed the tinypool dependency. The dev-inclusive audit reported zero critical, six high and six moderate findings after the migration. All 196 cases in the migrated test files passed. The full suite and coverage check apply to the candidate under the existing baseline.
 
-## Harness performance
+## Performance
 
-Start with the benchmark in the [jcode review](../research/JCODE_HARNESS_REVIEW_2026-12-11.md). Measure daemon and child-process memory, p95 first visible text, and post-cancellation recovery with 1, 4 and 8 active sessions on the same host. Use the baseline to select a concurrency or eviction change. The review also specifies tests for overlapping file edits and for batching updates to hidden chats without losing stream order.
+The World walking probe now rejects distant static meshes before raycasting. In the authored 213-mesh habitat, 200 alternating 0.05 m steps from the arrival point took 3,800 mesh raycasts, down from 809,400 on the prior revision. Both runs completed all steps and returned to the same coordinates. The collision regression covers transformed static meshes, a side obstacle, and an actor moving into the path.
+
+For the agent harness, start with the benchmark in the [jcode review](../research/JCODE_HARNESS_REVIEW_2026-12-11.md). Measure daemon and child-process memory, p95 first visible text, and post-cancellation recovery with 1, 4 and 8 active sessions on the same host. Use the baseline to select a concurrency or eviction change. The review also specifies tests for overlapping file edits and for batching updates to hidden chats without losing stream order.
