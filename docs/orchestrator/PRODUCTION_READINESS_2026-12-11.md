@@ -15,7 +15,9 @@ Hold the production tag until the dependency, distribution, and device checks be
 
 ## Dependency audit on December 11
 
-The compatible lockfile updates took the Tauri shell from 28 RustSec package/advisory matches to zero and the root workspace from 53 to 22. The root matches span 16 distinct advisories. Fourteen matches come from two incompatible ZIP versions held by the document libraries. Other remaining packages include quick-xml, libsqlite3-sys, lopdf, rmcp, curve25519-dalek, crypto-bigint and rsa. Use a fresh advisory database for the release decision.
+The compatible lockfile updates took the Tauri shell from 28 RustSec package/advisory matches to zero and the root workspace from 53 to 22. Fourteen matches come from two ZIP versions. Of the 16 distinct advisories, 12 fail the workspace policy and four have existing exceptions. The failing packages are zip, libsqlite3-sys, rmcp, curve25519-dalek and crypto-bigint. The exceptions cover lopdf, quick-xml and rsa. All 16 have patched releases. [Hosted audit](https://github.com/make-tuned-unit/permagent-runtime/actions/runs/48821631153/job/150111756946)
+
+The document libraries still constrain ZIP below the patched version. Update or replace those readers alongside the direct ZIP dependencies. For SQLite, align SQLx, rusqlite and Spectral before exercising existing databases. For MCP, upgrade SACP and the Code Mode dependencies alongside the runtime. For cryptography, verify JWT signing and verification and exercise both supported Mac architectures. The direct lopdf update in Reader and MCP can proceed independently. Refresh RustSec data before tagging.
 
 The Command Center production npm audit returned zero advisories. Migrating Vitest and its coverage plugin to 4.1.12 removed the tinypool dependency. The dev-inclusive audit reported zero critical, six high and six moderate findings after the migration. All 196 cases in the migrated test files passed. The full suite and coverage check apply to the candidate under the existing baseline.
 
