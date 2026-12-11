@@ -14,9 +14,9 @@ describe('inhabited garden paths',()=>{
         const path=findHabitatPath(start,end);expect(path,`${station.id} has a route`).not.toBeNull();const feet=new Vector3(...start);
         for(const target of path!){let budget=2000;
           while(Math.hypot(feet.x-target[0],feet.z-target[2])>.025){
-            expect(--budget,`${station.id} step budget`).toBeGreaterThan(0);
+            if (--budget <= 0) throw new Error(`${station.id} exhausted the step budget toward ${target}`);
             const dx=target[0]-feet.x,dz=target[2]-feet.z,d=Math.hypot(dx,dz),step=Math.min(.05,d);
-            expect(attemptWalk(feet,dx/d*step,dz/d*step),`${station.id} blocked at ${feet.toArray()} toward ${target}`).toBe(true);
+            if (!attemptWalk(feet,dx/d*step,dz/d*step)) throw new Error(`${station.id} blocked at ${feet.toArray()} toward ${target}`);
           }
         }
         expect(feet.distanceTo(new Vector3(...end))).toBeLessThan(.04);
@@ -39,13 +39,15 @@ describe('inhabited garden paths',()=>{
         council.x=lead.x+(target[0]-lead.x)/distance*1.2;council.z=lead.z+(target[2]-lead.z)/distance*1.2;
         council.y=habitatElevation(council.x,council.z);
       }
+      const otherStations = HABITAT_STATIONS.filter(s => s.id !== 'henry');
       let frames=0;
       for(let frame=0;frame<2400&&getHabitatTravel('henry')?.moving;frame++){frames++;
         advanceHabitatAgent('henry',.05);
         const lead=getForumMotion('henry')!;
-        for(const s of HABITAT_STATIONS.filter(s=>s.id!=='henry')){
+        for(const s of otherStations){
           const other=getForumMotion(s.id)!;
-          expect(Math.hypot(lead.x-other.x,lead.z-other.z),`clear of ${s.id}`).toBeGreaterThanOrEqual(.71);
+          const clearance = Math.hypot(lead.x - other.x, lead.z - other.z);
+          if (!(clearance >= .71)) throw new Error(`Clearance from ${s.id} fell to ${clearance} on frame ${frame}`);
         }
       }
       expect(getHabitatTravel('henry')?.label).toBe('Arrived');

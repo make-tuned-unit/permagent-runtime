@@ -219,8 +219,9 @@ describe('habitat ambient social controller', () => {
         resetHabitatSocial(); setHabitatSocialSeed(seed); bootAgents(); prepareHabitatSocial();
         return getHabitatSocialPlan().map(e => [e.kind, Math.round(e.at * 1000), e.kind === 'stroll' ? e.agent : ''].join(':'));
       };
-      expect(firstAt(5)).toEqual(firstAt(5));
-      expect(firstAt(5)).not.toEqual(firstAt(6));
+      const seedFive = firstAt(5);
+      expect(firstAt(5)).toEqual(seedFive);
+      expect(firstAt(6)).not.toEqual(seedFive);
     });
 
     it('runs one stroll at a time over 30 min: caps, per-agent cooldowns, a scheduler-started meet, activity past the first cycle', () => {
@@ -379,36 +380,32 @@ describe('habitat ambient social controller', () => {
 
   describe('lively ambient scheduler', () => {
     const idle = (id: string) => getHabitatSocialPhase(id) === 'idle';
-    const walkers = () => HABITAT_STATIONS.filter(s => !idle(s.id)).map(s => s.id);
     function run(seconds: number, input: Partial<Parameters<typeof advanceHabitatSocial>[0]> = {}, inputEvery = 0) {
       const starts: { id: string; at: number }[] = [];
       const meets: string[] = [];
       const wasIdle = new Map(HABITAT_STATIONS.map(s => [s.id, idle(s.id)]));
       let maxWalkers = 0, sinceInput = 0;
-      let lastMeeting = '';
+      let lastMeeting: ReturnType<typeof getHabitatMeetingReservation> = null;
+      const frame = { dt: 0.05, active: true, reducedMotion: false, conversation: false, liveWorking: [], following: null, directing: null, ambient: 'lively' as const, ...input };
       const steps = Math.ceil(seconds / 0.05);
       for (let i = 0; i < steps; i++) {
         sinceInput += 0.05;
         if (inputEvery > 0 && sinceInput >= inputEvery) { noteHabitatUserInput(); sinceInput = 0; }
-        advanceHabitatSocial({ dt: 0.05, active: true, reducedMotion: false, conversation: false, liveWorking: [], following: null, directing: null, ambient: 'lively', ...input });
+        advanceHabitatSocial(frame);
         for (const station of HABITAT_STATIONS) advanceHabitatAgent(station.id, 0.05);
-        const now = walkers();
-        maxWalkers = Math.max(maxWalkers, now.length);
         const meeting = getHabitatMeetingReservation();
-        if (meeting) {
-          const key = `${meeting.id}:${meeting.agents.slice().sort().join('+')}`;
-          if (key !== lastMeeting) {
-            meets.push(meeting.agents.slice().sort().join('+'));
-            lastMeeting = key;
-          }
-        } else {
-          lastMeeting = '';
+        if (meeting && meeting !== lastMeeting) {
+          meets.push(meeting.agents.slice().sort().join('+'));
         }
+        lastMeeting = meeting;
+        let walkers = 0;
         for (const station of HABITAT_STATIONS) {
           const nowIdle = idle(station.id);
+          if (!nowIdle) walkers++;
           if (wasIdle.get(station.id) && !nowIdle) starts.push({ id: station.id, at: getHabitatSocialClock() });
           wasIdle.set(station.id, nowIdle);
         }
+        maxWalkers = Math.max(maxWalkers, walkers);
       }
       return { starts, meets, maxWalkers };
     }

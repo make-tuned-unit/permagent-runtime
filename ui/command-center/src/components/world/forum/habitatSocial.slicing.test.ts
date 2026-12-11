@@ -7,7 +7,7 @@
  * proves routes inside the mounting task or a frame; the work is split into
  * bounded background slices and still produces the same plan.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { findHabitatPath, findHabitatPathSteps } from './habitatMotion';
@@ -114,30 +114,46 @@ describe('habitat social planning stays off the input path', () => {
     expect(isHabitatSocialPlanning()).toBe(false);
   });
 
-  it('an interrupted first plan (the synchronous fallback cancels the job) leaves the same plan as a clean one', () => {
-    // Fixed 1 ms per clock read, so the 6 ms slices fall on the same nodes every run.
-    let t = 0;
-    vi.spyOn(performance, 'now').mockImplementation(() => (t += 1));
-    try {
-      setHabitatSocialSeed(3);
-      prepareHabitatSocial();
-      const clean = JSON.parse(JSON.stringify(getHabitatSocialPlan()));
-      resetHabitatSocial();
-      setHabitatSocialSeed(3);
-      scheduleHabitatSocialPreparation();
-      const total = finishBackgroundPlanning();
-      // Cut the job at several points near its end (inside the slot chain), then ask for the plan early.
-      for (let cut = total - 1; cut >= Math.max(1, total - 12); cut--) {
+  describe('an interrupted first plan leaves the same plan as a clean one', () => {
+    let clean: ReturnType<typeof getHabitatSocialPlan>;
+    let total: number;
+
+    function useSliceClock() {
+      // Fixed 1 ms per read. Keep every 6 ms slice on the same nodes without
+      // recording a Vitest mock call for each node across all twelve replays.
+      let time = 0;
+      vi.stubGlobal('performance', { now: () => ++time });
+    }
+    beforeAll(() => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      useSliceClock();
+      try {
+        resetHabitatSocial();
+        setHabitatSocialSeed(3);
+        prepareHabitatSocial();
+        clean = structuredClone(getHabitatSocialPlan());
         resetHabitatSocial();
         setHabitatSocialSeed(3);
         scheduleHabitatSocialPreparation();
-        for (let i = 0; i < cut && isHabitatSocialPlanning(); i++) vi.advanceTimersToNextTimer();
-        // Asking for the plan before it is ready runs the synchronous planner over the part-built chain.
-        expect(JSON.parse(JSON.stringify(getHabitatSocialPlan())), `cut at task ${cut} of ${total}`).toEqual(clean);
+        total = finishBackgroundPlanning();
+        expect(total).toBeGreaterThan(12);
+      } finally {
+        resetHabitatSocial();
+        vi.unstubAllGlobals();
+        vi.useRealTimers();
       }
-    } finally {
-      vi.mocked(performance.now).mockRestore();
-    }
+    });
+    beforeEach(useSliceClock);
+    afterEach(() => vi.unstubAllGlobals());
+
+    it.each(Array.from({ length: 12 }, (_, i) => i + 1))('cancels and completes synchronously with %i tasks left', remaining => {
+      setHabitatSocialSeed(3);
+      scheduleHabitatSocialPreparation();
+      for (let i = 0; i < total - remaining; i++) vi.advanceTimersToNextTimer();
+      expect(isHabitatSocialPlanning()).toBe(true);
+      // Asking early runs the synchronous fallback over the part-built slot chain.
+      expect(getHabitatSocialPlan()).toEqual(clean);
+    });
   });
 
   it('leaving the World cancels queued planning', () => {

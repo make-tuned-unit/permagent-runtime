@@ -22,9 +22,11 @@ function walkRoute(start: Point3, target: Point3) {
   for (const point of path) {
     let steps = 0; const maxSteps = Math.ceil(Math.hypot(feet.x - point[0], feet.z - point[2]) / .1) + 10;
     while (Math.hypot(feet.x - point[0], feet.z - point[2]) > .025) {
-      expect(++steps, `progress toward ${point}`).toBeLessThanOrEqual(maxSteps);
+      if (++steps > maxSteps) throw new Error(`No progress from ${start} toward ${point}`);
       const dx = point[0] - feet.x, dz = point[2] - feet.z, distance = Math.hypot(dx, dz), step = Math.min(.1, distance);
-      expect(attemptWalk(feet, dx / distance * step, dz / distance * step), `obstruction from ${start} to ${target} at ${feet.toArray()} toward ${point}`).toBe(true);
+      if (!attemptWalk(feet, dx / distance * step, dz / distance * step)) {
+        throw new Error(`Obstruction from ${start} to ${target} at ${feet.toArray()} toward ${point}`);
+      }
     }
   }
   expect(Math.hypot(feet.x - target[0], feet.z - target[2])).toBeLessThan(.08);

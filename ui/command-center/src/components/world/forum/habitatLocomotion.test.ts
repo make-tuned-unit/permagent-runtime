@@ -274,12 +274,20 @@ describe('real routes: no stop at corners, continuous gait, exact stance foot', 
 
 describe('routes: fillets over every station-to-station route', () => {
   const pts = (): Point3[] => [HABITAT_START, ...HABITAT_STATIONS.map(s => s.position), ORCHESTRATOR_TABLE_SEAT];
+  function placeHenryAt(from: Point3) {
+    HABITAT_STATIONS.forEach((station, index) => {
+      const motion = getForumMotion(station.id)!;
+      motion.x = station.id === 'henry' ? from[0] : 300 + index * 3;
+      motion.y = from[1];
+      motion.z = station.id === 'henry' ? from[2] : 300;
+    });
+  }
   it('arcs every corner; planned stops are at most 5 of the 182 routes; no arc point sits within the arrival radius of the end of its leg', () => {
     const all = pts();
     let routes = 0, corners = 0, filleted = 0, fallbacks = 0, withStop = 0, nearEnd = 0;
     for (let i = 0; i < all.length; i++) for (let j = 0; j < all.length; j++) {
       if (i === j) continue;
-      HABITAT_STATIONS.forEach((s, k) => { const o = getForumMotion(s.id)!; o.x = s.id === 'henry' ? all[i][0] : 300 + k * 3; o.y = all[i][1]; o.z = s.id === 'henry' ? all[i][2] : 300; });
+      placeHenryAt(all[i]);
       if (!commandHabitatAgent('henry', all[j])) continue;
       const f = getLastHabitatFillet()!, t = getHabitatTravel('henry')!; routes++; corners += f.corners; filleted += f.filleted; fallbacks += f.fallbacks; if (f.stops.size) withStop++;
       // R1 invariant: from every non-stop point to the end of its leg (a stop or the destination) there is more than the arrival radius.
@@ -293,33 +301,37 @@ describe('routes: fillets over every station-to-station route', () => {
     expect(withStop).toBeLessThanOrEqual(5); // before the one-sided arcs: 35 of 182, all at obstacle corners with the outside open
     expect(nearEnd).toBe(0);
   });
-  it('walks every filleted route against the real colliders in 0.1 m steps (no test path is raw A*)', () => {
+  it.each(pts().map((_, i) => i))('walks every filleted route from origin %i against the real colliders in 0.1 m steps', i => {
     const all = pts();
-    for (let i = 0; i < all.length; i++) for (let j = 0; j < all.length; j++) {
+    for (let j = 0; j < all.length; j++) {
       if (i === j) continue;
-      HABITAT_STATIONS.forEach((s, k) => { const o = getForumMotion(s.id)!; o.x = s.id === 'henry' ? all[i][0] : 300 + k * 3; o.y = all[i][1]; o.z = s.id === 'henry' ? all[i][2] : 300; });
-      if (!commandHabitatAgent('henry', all[j])) continue;
+      placeHenryAt(all[i]);
+      expect(commandHabitatAgent('henry', all[j]), `route ${i}->${j}`).toBe(true);
       const path = getHabitatTravel('henry')!.path, feet = new Vector3(...all[i]);
       for (const p of path) {
         let guard = 0;
-        while (Math.hypot(feet.x - p[0], feet.z - p[2]) > 1e-4 && guard++ < 400) {
+        while (Math.hypot(feet.x - p[0], feet.z - p[2]) > 1e-4) {
+          if (++guard > 400) throw new Error(`${i}->${j} made insufficient progress toward ${p}`);
           const dx = p[0] - feet.x, dz = p[2] - feet.z, d = Math.hypot(dx, dz), step = Math.min(0.1, d);
           if (!attemptWalk(feet, dx / d * step, dz / d * step)) throw new Error(`${i}->${j} blocked at ${feet.toArray()} toward ${p}`);
         }
       }
     }
-  });
-  it('arrives within the time bound on every route into Henry\'s commons and every route from START', () => {
+  }, 10_000); // Each origin walks all 13 destinations against the real collision meshes.
+  it.each([[3, 1], [2, 1], [9, 1], [0, 1], [0, 4], [0, 3], [5, 12], [12, 5], [8, 2]])('arrives within the time bound from %i to %i', (i, j) => {
     const all = pts();
-    for (const [i, j] of [[3, 1], [2, 1], [9, 1], [0, 1], [0, 4], [0, 3], [5, 12], [12, 5], [8, 2]]) {
-      HABITAT_STATIONS.forEach((s, k) => { const o = getForumMotion(s.id)!; o.x = s.id === 'henry' ? all[i][0] : 300 + k * 3; o.y = all[i][1]; o.z = s.id === 'henry' ? all[i][2] : 300; });
-      expect(commandHabitatAgent('henry', all[j])).toBe(true);
-      const t = getHabitatTravel('henry')!, m = getForumMotion('henry')!; let len = 0, x = m.x, z = m.z; for (const p of t.path) { len += Math.hypot(p[0] - x, p[2] - z); x = p[0]; z = p[2]; }
-      const frames = walk(0.05, 4000), seconds = frames * 0.05, ideal = len / stationFor('henry').pace;
-      expect(t.label, `${i}->${j}`).not.toMatch(/occupied/);
-      expect(seconds, `${i}->${j}: ${seconds.toFixed(1)} s against ${ideal.toFixed(1)} s`).toBeLessThanOrEqual(ideal * 1.12 + 1.2 + t.stops.size * 2.2);
-      expect(Math.abs(t.loco.u - Math.round(t.loco.u)), `${i}->${j} lands feet together`).toBeLessThan(0.03);
+    placeHenryAt(all[i]);
+    expect(commandHabitatAgent('henry', all[j])).toBe(true);
+    const t = getHabitatTravel('henry')!;
+    let len = 0, previous = all[i];
+    for (const p of t.path) {
+      len += Math.hypot(p[0] - previous[0], p[2] - previous[2]);
+      previous = p;
     }
+    const seconds = walk(0.05, 4000) * 0.05, ideal = len / stationFor('henry').pace;
+    expect(t.label, `${i}->${j}`).not.toMatch(/occupied/);
+    expect(seconds, `${i}->${j}: ${seconds.toFixed(1)} s against ${ideal.toFixed(1)} s`).toBeLessThanOrEqual(ideal * 1.12 + 1.2 + t.stops.size * 2.2);
+    expect(Math.abs(t.loco.u - Math.round(t.loco.u)), `${i}->${j} lands feet together`).toBeLessThan(0.03);
   });
 });
 

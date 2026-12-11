@@ -1,7 +1,32 @@
 import { describe, expect, it } from 'vitest';
 import { Mesh, MeshBasicMaterial, Raycaster, Vector3 } from 'three';
 import { terraceHullGeometry, terraceSurfaceGeometry } from './habitatTerrace';
-import { habitatHeight, onHabitat } from './habitatLayout';
+import { HABITAT_DECOR, HABITAT_SOLIDS, decorSolidSize, habitatHeight, habitatWalkable, onGardenBridge, onHabitat } from './habitatLayout';
+
+it('matches the authored footprints at obstacle edges, bridge crossings and band boundaries', () => {
+  const solids = [
+    ...HABITAT_SOLIDS,
+    ...HABITAT_DECOR.filter(p => p.solid).map(p => ({ name: p.asset, at: p.position, size: decorSolidSize(p) })),
+  ];
+  for (const margin of [-.1, 0, .3, .47, .5, .51, 1]) {
+    function check(x: number, z: number) {
+      const expected = onHabitat(x, z, .8) && !solids.some(s =>
+        Math.abs(x - s.at[0]) < s.size[0] / 2 + margin && Math.abs(z - s.at[2]) < s.size[2] / 2 + margin
+        && (s.name !== 'water garden' || !onGardenBridge(x, z)));
+      if (habitatWalkable(x, z, margin) !== expected) throw new Error(`Walkability differs at (${x}, ${z}) for margin ${margin}`);
+    }
+    for (const { at: [x, , z], size } of solids) {
+      check(x, z);
+      for (const sign of [-1, 1]) {
+        for (const epsilon of [-1e-8, 0, 1e-8]) {
+          check(x + sign * (size[0] / 2 + margin + epsilon), z);
+          check(x, z + sign * (size[2] / 2 + margin + epsilon));
+        }
+      }
+    }
+    for (let z = -56; z <= 16; z += 4) for (let x = -16; x <= 16; x++) check(x, z);
+  }
+});
 
 describe('continuous rounded terrace',()=>{
   it('covers the whole walkable footprint at its exact height without protruding corner tiles',()=>{

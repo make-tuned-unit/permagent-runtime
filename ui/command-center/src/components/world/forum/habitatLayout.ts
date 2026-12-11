@@ -178,6 +178,27 @@ export function decorSolidSize(p:GardenDecorPlacement):Point3 {
   const angle=p.asset==='bench'?p.heading:0,c=Math.abs(Math.cos(angle)),s=Math.abs(Math.sin(angle));
   return [(width*c+depth*s)*p.scale,height*p.scale,(width*s+depth*c)*p.scale];
 }
+
+// All placements above are authored at module initialization. Share their rotated
+// footprints between navigation and the collision meshes, including the benches.
+const decorSolids: HabitatSolid[] = HABITAT_DECOR.filter(p => p.solid).map(p => {
+  const size = decorSolidSize(p);
+  return { name: p.asset, at: [p.position[0], p.position[1] + size[1] / 2, p.position[2]], size };
+});
+const navigationSolids = [...HABITAT_SOLIDS, ...decorSolids];
+const bandSize = 4;
+const indexedMargin = 0.5;
+const solidsByBand = new Map<number, HabitatSolid[]>();
+for (const solid of navigationSolids) {
+  const extent = solid.size[2] / 2 + indexedMargin;
+  const first = Math.floor((solid.at[2] - extent) / bandSize);
+  const last = Math.floor((solid.at[2] + extent) / bandSize);
+  for (let band = first; band <= last; band++) {
+    const solids = solidsByBand.get(band);
+    if (solids) solids.push(solid);
+    else solidsByBand.set(band, [solid]);
+  }
+}
 export function habitatCollisionSource() {
   const root=new Group(), material=new MeshStandardMaterial();
   const ground=new Mesh(terrainGeometry(),material);ground.name='connected garden terraces';root.add(ground);const bridge=new Mesh(gardenBridgeGeometry(),material);bridge.name='walkable garden bridge';root.add(bridge);
@@ -187,13 +208,19 @@ export function habitatCollisionSource() {
   const bridgeGap0=OBSERVATORY_BRIDGE.x0,bridgeGap1=OBSERVATORY_BRIDGE.x1;
   solids.push({name:'north rail west',at:[(-12+bridgeGap0)/2,4.2,-27.6],size:[12+bridgeGap0,2,.25]},{name:'north rail east',at:[(12+bridgeGap1)/2,4.2,-27.6],size:[12-bridgeGap1,2,.25]},{name:'south rail',at:[0,.5,15.6],size:[25,1,.25]});
   for(const {a,b} of observatoryGuardSegments())solids.push({name:'observatory guard',at:[(a[0]+b[0])/2,OBSERVATORY_WING_HEIGHT+.5,(a[1]+b[1])/2],size:[Math.abs(b[0]-a[0])+.08,1,Math.abs(b[1]-a[1])+.08]});
-  HABITAT_DECOR.forEach(p=>{if(p.solid)solids.push({name:p.asset,at:[p.position[0],p.position[1]+p.solid[1]*p.scale/2,p.position[2]],size:decorSolidSize(p)});});
+  solids.push(...decorSolids);
   for(const s of solids){const m=s.name==='water garden'?material.clone():material;if(s.name==='water garden')m.name='Water';const mesh=new Mesh(new BoxGeometry(...s.size),m);mesh.name=s.name;mesh.position.set(...s.at);root.add(mesh);}
   root.updateMatrixWorld(true);return root;
 }
 /** Navigation uses the same solid footprint as rendering/collision. */
 export function habitatWalkable(x:number,z:number,margin=.47) {
   if(!onHabitat(x,z,.8))return false;
-  if(HABITAT_SOLIDS.some(s=>!(s.name==='water garden'&&onGardenBridge(x,z))&&Math.abs(x-s.at[0])<s.size[0]/2+margin&&Math.abs(z-s.at[2])<s.size[2]/2+margin))return false;
-  return !HABITAT_DECOR.some(p=>{if(!p.solid)return false;const size=decorSolidSize(p);return Math.abs(x-p.position[0])<size[0]/2+margin&&Math.abs(z-p.position[2])<size[2]/2+margin;});
+  const solids = margin <= indexedMargin ? solidsByBand.get(Math.floor(z / bandSize)) : navigationSolids;
+  if (!solids) return true;
+  for (const s of solids) {
+    if (Math.abs(x - s.at[0]) < s.size[0] / 2 + margin && Math.abs(z - s.at[2]) < s.size[2] / 2 + margin) {
+      if (s.name !== 'water garden' || !onGardenBridge(x, z)) return false;
+    }
+  }
+  return true;
 }
