@@ -793,7 +793,6 @@ const PUBLIC_DAEMON_PATHS = [
   '/system_info',
   '/api/system_info',
   '/api/tailnet/status',
-  '/api/tailnet/access',
   '/api/version',
   '/api/desktop',
   '/api/browser/navigate',

@@ -254,6 +254,41 @@ async fn control_plane_requires_token_and_our_origin() {
         "/diagnostics/{{id}} must require the token"
     );
 
+    // The Serve configuration requires a credential. An empty object also
+    // prevents the test from changing the host's configuration on regression.
+    for method in ["GET", "PUT"] {
+        let resp = app
+            .clone()
+            .oneshot(req(
+                method,
+                "/api/tailnet/access",
+                None,
+                None,
+                None,
+                Some(serde_json::json!({})),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::UNAUTHORIZED,
+            "{method} tailnet access"
+        );
+    }
+    let resp = app
+        .clone()
+        .oneshot(req(
+            "PUT",
+            "/api/tailnet/access",
+            Some(&token),
+            None,
+            None,
+            Some(serde_json::json!({})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
     // ── Origin guard: foreign browser origins are 403 on every rail ──
     // Even WITH a valid token: a malicious page that somehow stole one still
     // cannot drive the daemon cross-origin from a browser.

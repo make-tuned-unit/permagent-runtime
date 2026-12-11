@@ -387,10 +387,6 @@ pub fn routes(state: Arc<AppState>) -> Router {
         // modern /api surface (also what the vite dev proxy forwards).
         .route("/api/system_info", get(system_info))
         .route("/api/tailnet/status", get(tailnet_status))
-        .route(
-            "/api/tailnet/access",
-            get(tailnet_access_get).put(tailnet_access_put),
-        )
         .with_state(state)
 }
 
@@ -400,6 +396,11 @@ pub fn routes(state: Arc<AppState>) -> Router {
 pub fn protected_routes(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/diagnostics/{session_id}", get(diagnostics))
+        // Changing Serve configuration controls who can reach the hub.
+        .route(
+            "/api/tailnet/access",
+            get(tailnet_access_get).put(tailnet_access_put),
+        )
         .with_state(state)
 }
 
