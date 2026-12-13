@@ -269,7 +269,15 @@ async fn infer(
             );
         }
     }
-    let reply=json_response(&client,"api/chat",json!({"model":MODEL,"messages":messages,"tools":schemas,"stream":false,"options":{"num_ctx":32768,"num_predict":512,"temperature":0}})).await?;
+    let reply = json_response(
+        &client,
+        "api/chat",
+        json!({
+            "model": MODEL, "messages": messages, "tools": schemas, "stream": false,
+            "think": false, "options": {"num_ctx": 32768, "num_predict": 512, "temperature": 0}
+        }),
+    )
+    .await?;
     Ok(pick_call(&reply))
 }
 
