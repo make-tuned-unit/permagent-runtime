@@ -83,7 +83,7 @@ class FloatModelBoundary extends Component<{ children: ReactNode }, { failed: bo
 /** Full-body fallback remains visible while the model loads or if WebGL fails. */
 function HenrySilhouette() {
   return (
-    <div className="float-fallback" role="img" aria-label="Henry full-body avatar">
+    <div className="float-fallback" role="img" aria-label="Full-body agent avatar">
       <div className="fallback-henry__head"><span /><span /></div>
       <div className="fallback-henry__torso"><i /><i /></div>
       <div className="fallback-henry__arm fallback-henry__arm--left" />
@@ -238,7 +238,7 @@ export default function FloatWidgetApp() {
             <FiMessageSquare aria-hidden="true" size={20} />
           </button>
           <span className="float-sep" aria-hidden />
-          <button type="button" className="float-btn" aria-label={pinned ? 'Unpin Henry from the desktop' : 'Pin Henry on the desktop'} aria-pressed={pinned} onClick={() => { if (pinned) { setPinned(false); requestFloatUnpin(); } else { setPinned(true); requestFloatPin(); } }}>
+          <button type="button" className="float-btn" aria-label={pinned ? 'Unpin avatar from the desktop' : 'Pin avatar on the desktop'} aria-pressed={pinned} onClick={() => { if (pinned) { setPinned(false); requestFloatUnpin(); } else { setPinned(true); requestFloatPin(); } }}>
             <FiMapPin aria-hidden="true" size={18} />
           </button>
           <span className="float-sep" aria-hidden />

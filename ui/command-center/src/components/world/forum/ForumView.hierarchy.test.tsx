@@ -74,7 +74,7 @@ it('enters the Agora directly from the garden and returns on the garden side of 
 });
 it('exposes the desktop pet pin in the default World header without starting voice', async () => {
   await render();
-  const pin = host.querySelector<HTMLButtonElement>('[aria-label="Pin Henry on the desktop"]')!;
+  const pin = host.querySelector<HTMLButtonElement>('[aria-label="Pin avatar on the desktop"]')!;
   expect(pin).toBeTruthy();
   expect(pin.tagName).toBe('BUTTON');
   expect(pin.getAttribute('aria-pressed')).toBe('false');
@@ -86,7 +86,7 @@ it('exposes the desktop pet pin in the default World header without starting voi
     pin.click();
   });
   expect(getFloatMode()).toBe('pinned');
-  const unpin = host.querySelector<HTMLButtonElement>('[aria-label="Unpin Henry from the desktop"]')!;
+  const unpin = host.querySelector<HTMLButtonElement>('[aria-label="Unpin avatar from the desktop"]')!;
   expect(unpin.getAttribute('aria-pressed')).toBe('true');
   expect(localStorage.getItem('permagent-voice-start')).toBeNull();
   expect(useCommandCenter.getState().voiceEngine).toBeNull();

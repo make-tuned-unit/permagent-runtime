@@ -1594,18 +1594,19 @@ function ServicesPanel() {
 }
 
 function FloatHenryPreference() {
+  const agentName = useCommandCenter(s => s.agentName);
   const mode = useSyncExternalStore(subscribeFloatMode, getFloatMode, getFloatMode);
   return (
-    <Row label="Show Henry" hint="Keep Henry visible across tabs and apps, including while the microphone is off.">
+    <Row label={`Show ${agentName}`} hint="Keep the avatar visible across tabs and apps, including while the microphone is off.">
       <Select
-        aria-label="Henry desktop visibility"
+        aria-label={`${agentName} desktop visibility`}
         value={mode}
         onChange={event => setFloatMode(event.target.value as FloatMode)}
         wrapperStyle={SELECT_LAYOUT}
       >
         <option value="off">Off</option>
         <option value="voice-only">When voice is active</option>
-        <option value="pinned">Keep Henry visible</option>
+        <option value="pinned">Keep {agentName} visible</option>
       </Select>
     </Row>
   );
@@ -1628,7 +1629,7 @@ function AppearancePanel() {
   return (
     <div>
       <H1 sub="How Permagent looks while it runs alongside you.">Appearance</H1>
-      <Section title="Henry on your desktop" sub="Choose when Henry's full body stays in a small floating window.">
+      <Section title="Desktop avatar" sub="Choose when the avatar appears in a floating window.">
         <FloatHenryPreference />
       </Section>
       <Section title="Theme" sub="System matches macOS neutral colors — silver by day, neutral graphite when your other apps go dark.">

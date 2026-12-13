@@ -38,7 +38,7 @@ async function openWidget(): Promise<void> {
   const readyToken = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
   const win = new WebviewWindow(FLOAT_LABEL, {
     url: `index.html?view=float&readyToken=${encodeURIComponent(readyToken)}`,
-    title: 'Henry',
+    title: useCommandCenter.getState().agentName,
     ...FLOAT_WINDOW,
     // Options take logical desktop points; persisted positions are physical.
     x: pos.x,
@@ -65,7 +65,7 @@ async function openWidget(): Promise<void> {
     await new Promise(resolve => window.setTimeout(resolve, 75));
   }
   await win.close().catch(() => undefined);
-  throw new Error('Floating Henry did not become ready in time');
+  throw new Error('The floating avatar did not become ready in time');
 }
 
 async function closeWidget(): Promise<void> {

@@ -11,7 +11,7 @@ export function FloatPinButton({ className, style }: { className?: string; style
   const { colors } = useTheme();
   const [pinned, setPinned] = useState(() => getFloatMode() === 'pinned');
   useEffect(() => subscribeFloatMode(() => setPinned(getFloatMode() === 'pinned')), []);
-  const label = pinned ? 'Unpin Henry from the desktop' : 'Pin Henry on the desktop';
+  const label = pinned ? 'Unpin avatar from the desktop' : 'Pin avatar on the desktop';
   return (
     <Button
       type="button"
@@ -26,7 +26,7 @@ export function FloatPinButton({ className, style }: { className?: string; style
       flashSuccess={false}
       onClick={() => setFloatMode(pinned ? 'voice-only' : 'pinned')}
     >
-      <FiMapPin aria-hidden="true" size={14} /><span>{pinned ? 'Unpin Henry' : 'Pin Henry'}</span>
+      <FiMapPin aria-hidden="true" size={14} /><span>{pinned ? 'Unpin avatar' : 'Pin avatar'}</span>
     </Button>
   );
 }

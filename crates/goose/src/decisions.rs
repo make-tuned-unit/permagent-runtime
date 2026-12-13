@@ -7628,7 +7628,10 @@ mod tests {
             &serde_json::json!({}),
             false,
         );
-        assert_eq!(automation["approve"], "Records your approval.");
+        assert_eq!(
+            automation["approve"],
+            "Makes the draft available for setup in Automate."
+        );
     }
 
     /// D6: a scheduled-job unblock offers only what `scheduled_job_resume`

@@ -358,11 +358,11 @@ describe('floatVoiceView', () => {
   });
   it('ignores a stale fault while a live session is healthy', () => {
     const v = floatVoiceView(true, 'ready', 'old');
-    expect(v).toEqual({ ring: 'listening', title: undefined, label: 'End voice. Henry is listening' });
+    expect(v).toEqual({ ring: 'listening', title: undefined, label: 'End voice. Agent is listening' });
   });
   it('shows a stored fault on the idle start button', () => {
     const v = floatVoiceView(false, null, 'No mic');
     expect(v.ring).toBe('error');
-    expect(v.label).toBe('Start voice with Henry (No mic)');
+    expect(v.label).toBe('Start voice (No mic)');
   });
 });

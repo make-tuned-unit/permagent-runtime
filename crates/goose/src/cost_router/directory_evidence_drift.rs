@@ -39,9 +39,9 @@ fn today() -> NaiveDate {
 /// `graduate.rs`'s module doc), with the fizzbuzz smoke solved and a 90%
 /// pass rate — a qualifying run for the ORCHESTRATE role when
 /// `dag_selection_pct` is also present.
-fn qualifying_run_json(day: u32) -> serde_json::Value {
+fn qualifying_run_json(date: NaiveDate) -> serde_json::Value {
     serde_json::json!({
-        "generated_at": format!("2026-09-0{day}T00:00:00Z"),
+        "generated_at": format!("{date}T00:00:00Z"),
         "dag_selection_pct": 0.97,
         "tiers": [{
             "provider": "anthropic",
@@ -106,11 +106,13 @@ fn graduate_runs_into_directory_writes_evidence_the_real_crate_accepts() {
 
     // (2)
     let mut run_paths = Vec::new();
+    let latest = today();
     for day in 1..=3 {
+        let date = latest - chrono::Duration::days(3 - day);
         let run_path = tmp.path().join(format!("run{day}.json"));
         std::fs::write(
             &run_path,
-            serde_json::to_vec(&qualifying_run_json(day)).expect("serialize fixture"),
+            serde_json::to_vec(&qualifying_run_json(date)).expect("serialize fixture"),
         )
         .expect("write fixture run file");
         run_paths.push(run_path);

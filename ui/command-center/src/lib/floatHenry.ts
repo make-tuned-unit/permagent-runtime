@@ -294,7 +294,7 @@ export function floatVoiceView(
   const fault = voiceError && (!voiceActive || state === 'error') ? voiceError : null;
   const ring = fault ? 'error' : floatRing(state);
   const label = voiceActive
-    ? fault ? `End voice (${fault})` : `End voice. Henry is ${ring}`
-    : fault ? `Start voice with Henry (${fault})` : 'Start voice with Henry';
+    ? fault ? `End voice (${fault})` : `End voice. Agent is ${ring}`
+    : fault ? `Start voice (${fault})` : 'Start voice';
   return { ring, title: fault ?? undefined, label };
 }

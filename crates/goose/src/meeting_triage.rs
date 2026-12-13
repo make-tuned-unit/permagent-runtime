@@ -1076,7 +1076,6 @@ async fn ensure_triage_session(
     project_name: &str,
     idempotent_recording: bool,
 ) -> Result<(Arc<crate::session::SessionManager>, crate::session::Session), String> {
-    use crate::agents::reply_parts::AccountedFastCompletion;
     use crate::session::SessionType;
 
     let budget_task_id = triage_budget_task_id(project_id, recording_id, triage_id);
@@ -1097,11 +1096,27 @@ async fn ensure_triage_session(
         .await
         .map_err(|e| e.to_string())?
         .into_iter()
-        .find(|s| s.name == name)
+        .find(|s| {
+            // An interrupted older setup could leave an empty, unlinked session
+            // with a generic budget. Leave its accounting intact on retry.
+            s.name == name
+                && (s.message_count != 0
+                    || s.extension_data
+                        .get_extension_state(MEETING_TRIAGE_EXTENSION, "v1")
+                        .is_some()
+                    || crate::session::budget_task_id(&s.extension_data)
+                        .is_none_or(|task| task == budget_task_id))
+        })
     {
         session
     } else {
-        AccountedFastCompletion::ensure_background_session(manager.clone(), &name)
+        manager
+            .create_session(
+                std::env::current_dir().map_err(|e| e.to_string())?,
+                name.clone(),
+                SessionType::Hidden,
+                crate::config::GooseMode::Auto,
+            )
             .await
             .map_err(|e| e.to_string())?
     };
@@ -4843,6 +4858,15 @@ mod tests {
 
         {
             let manager = Arc::new(SessionManager::new(directory.path().to_path_buf()));
+            let orphan =
+                crate::agents::reply_parts::AccountedFastCompletion::ensure_background_session(
+                    manager.clone(),
+                    &triage_session_name(project_id, recording_id),
+                )
+                .await
+                .unwrap();
+            let orphan_task = crate::session::budget_task_id(&orphan.extension_data).unwrap();
+            assert_ne!(orphan_task, expected_task);
             let (_, session) = ensure_triage_session(
                 Arc::clone(&manager),
                 project_id,
@@ -4855,6 +4879,12 @@ mod tests {
             )
             .await
             .unwrap();
+            assert_ne!(session.id, orphan.id);
+            let orphan = manager.get_session(&orphan.id, false).await.unwrap();
+            assert_eq!(
+                crate::session::budget_task_id(&orphan.extension_data),
+                Some(orphan_task)
+            );
             session_id = session.id.clone();
             first_message_count = session.message_count;
             let mut legacy_extension = session.extension_data.clone();

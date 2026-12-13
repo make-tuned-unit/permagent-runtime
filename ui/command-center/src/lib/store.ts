@@ -2081,7 +2081,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         if (!expectedChatRoute) {
           return retainDraftWithError('Could not verify the selected model route for this image. Your full draft and attachments are still in the composer; retry when the model route is available.');
         }
-        setAttachmentStatus(nativeImages.length === 1 ? 'Preparing image for Henry…' : `Preparing ${nativeImages.length} images for Henry…`);
+        setAttachmentStatus(nativeImages.length === 1 ? 'Preparing image…' : `Preparing ${nativeImages.length} images…`);
         try {
           const prepared = await Promise.all(nativeImages.map(f => prepareImageForVision(f)));
           images = prepared.map(p => ({ data: p.data, mime_type: p.mime_type }));

@@ -29031,7 +29031,8 @@ async fn drain_dispatched_goals_with(
     }
 
     let mut pending: HashMap<String, (String, String)> = HashMap::new();
-    let mut accounted: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut seen_descendants = std::collections::HashSet::new();
+    let mut accounted = std::collections::HashSet::new();
     // N5 (B0 run 2026-09-29): keyed by CARD, not session. One goal with three
     // attempt sessions was reported as three goals ("goal worker _2/_3/_4",
     // "3 goal(s) finished"): `on_status` fires once per goal state change and
@@ -29138,14 +29139,14 @@ async fn drain_dispatched_goals_with(
             if accounted.contains(&session_id) {
                 continue;
             }
-            discovered_new = true;
-            accounted.insert(session_id.clone());
-            // A descendant with no matching goal card (e.g. hard-deleted, or
-            // not a goal worker at all) is accounted for so it is never
-            // rechecked, but never waited on.
+            // Dispatch writes the goal identity after creating the session.
+            // Recheck unmatched children. Only a new child extends the idle wait.
+            discovered_new |= seen_descendants.insert(session_id.clone());
             if let Some((card_id, project_id)) =
                 goal_card_for_worker_session(pool, &session_id).await?
             {
+                accounted.insert(session_id.clone());
+                discovered_new = true;
                 projects.insert(project_id.clone());
                 awaited_cards.insert(card_id.clone());
                 // R52b: first sighting of this CARD, not this session — a
@@ -71990,17 +71991,15 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             );
         }
 
-        // The next dispatch gets past the breaker: this fixture's project has
-        // no root, so it stops at the working-directory refusal instead —
-        // never at another zero-progress park.
+        // The breaker lets dispatch reach worker selection. The fixture has no extension manager.
         let err = dispatch_goal_fn(&context, &probe_cache, &card.id, None, None)
             .await
-            .expect_err("the fixture project has no working directory");
+            .expect_err("the fixture has no extension manager");
         assert!(
             !err.contains("zero-progress circuit breaker"),
             "an approved goal must not be parked by the breaker again: {err}"
         );
-        assert!(err.contains("no working directory is known"), "{err}");
+        assert_eq!(err, "Extension manager not available");
         assert!(
             decisions::find_open_decision_for_goal(&pool, &card.id, "unblock")
                 .await
@@ -75534,21 +75533,34 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             .unwrap();
         let card = setup_goal_in_state(&pool, "in_progress", 0).await;
         let extension_data = serde_json::json!({ "goal_worker.v1": card.id }).to_string();
-        sqlx::query("UPDATE sessions SET extension_data = ? WHERE id = ?")
-            .bind(extension_data)
-            .bind(&child.id)
-            .execute(&pool)
-            .await
-            .unwrap();
+        // Publish the identity only after the drain has seen the session once.
+        let hook_pool = pool.clone();
+        let mut stamp = Some((child.id, extension_data));
+        let mut first_iteration = true;
+        let hook: DrainIterationHook = Box::new(move || {
+            let update = if first_iteration { None } else { stamp.take() };
+            first_iteration = false;
+            let pool = hook_pool.clone();
+            Box::pin(async move {
+                if let Some((id, data)) = update {
+                    sqlx::query("UPDATE sessions SET extension_data = ? WHERE id = ?")
+                        .bind(data)
+                        .bind(id)
+                        .execute(&pool)
+                        .await
+                        .unwrap();
+                }
+            })
+        });
 
         let summary = drain_dispatched_goals_with(
             &pool,
             &coordinator.id,
-            std::time::Duration::from_millis(75),
+            std::time::Duration::from_millis(250),
             std::time::Duration::from_millis(10),
             DrainCapPolicy::ParkOnExpiry,
             |_, _| {},
-            None,
+            Some(hook),
             DrainRedispatch {
                 dispatch: None,
                 max_redispatch: 0,
@@ -77320,7 +77332,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         let review = &updated.metadata_json[AUTO_LAND_REVIEW_METADATA_KEY];
         assert_eq!(review[REVIEWED_HEAD_FIELD], worker, "{review}");
         assert_eq!(
-            review["skipped_scratch_checkpoints"],
+            updated.metadata_json[EVIDENCE_RESYNC_METADATA_KEY]["skipped_checkpoints"],
             serde_json::json!([checkpoint.sha])
         );
         assert_eq!(
@@ -98732,13 +98744,10 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         guard
     }
 
-    /// (a) The worker said done, its tip carries a diff, no verify passed:
-    /// the filter judges the tip (Unverified) and it lands; no same-model
-    /// continuation is requeued.
+    /// A scored but unverified candidate returns to Ready for review.
     #[tokio::test]
     #[serial_test::serial(headless_dispatch_policy)]
-    async fn u1_a_done_attempt_with_a_diff_and_no_verified_pass_is_filtered_before_any_continuation(
-    ) {
+    async fn u1_a_scored_unverified_tip_requires_native_review_before_landing() {
         let _mode = ModeGuard::set(AcceptanceMode::Filters);
         let _policy = u1_install_policy();
         let _score = acceptance_wiring::stub_reviewer_score(Some(1.0), vec![]);
@@ -98755,12 +98764,12 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             "unverified",
             "the candidate the worker committed was filtered: {after}"
         );
-        assert_eq!(
-            r66a_state(&pool, &card.id).await,
-            "complete",
-            "no continuation was requeued: the unverified candidate landed"
-        );
-        assert_eq!(git_v1(repo.path(), &["rev-parse", "HEAD"]), head);
+        assert_eq!(r66a_state(&pool, &card.id).await, "ready");
+        assert!(after["last_error"]
+            .as_str()
+            .unwrap()
+            .contains("native Approved review binding"));
+        assert_ne!(git_v1(repo.path(), &["rev-parse", "HEAD"]), head);
         assert_eq!(after["attempt_count"], 1, "no attempt was spent");
     }
 
@@ -98785,9 +98794,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         assert!(after["candidate_log"].is_null(), "{after}");
     }
 
-    /// (c) A goal whose dispatch allowance is spent, with a committed tip no
-    /// attempt ever judged: the filter judges it before the refusal, the
-    /// receipt counts it, and a candidate the filter lands is not failed.
+    /// The exhausted dispatch still judges the candidate and records its receipt.
     #[tokio::test]
     #[serial_test::serial(headless_dispatch_policy)]
     async fn u2_an_exhausted_allowance_judges_the_best_tip_before_failing_the_goal() {
@@ -98814,22 +98821,18 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             "dispatch allowance exhausted",
             Some("coord-session-1"),
         )
-        .await
-        .expect("the filter settled the goal instead of the refusal");
-
-        assert!(!note.is_empty());
+        .await;
+        assert!(
+            note.is_none(),
+            "unapproved work cannot settle a refused dispatch"
+        );
         let after = x4_meta(&pool, &card.id).await;
         assert_eq!(
             x4_entry(&after, &head)["acceptance"]["outcome"],
             "unverified"
         );
-        assert_ne!(
-            r66a_state(&pool, &card.id).await,
-            "failed",
-            "a candidate the filter landed is not a failed goal"
-        );
-        assert_eq!(r66a_state(&pool, &card.id).await, "complete");
-        assert_eq!(git_v1(repo.path(), &["rev-parse", "HEAD"]), head);
+        assert_eq!(r66a_state(&pool, &card.id).await, "ready");
+        assert_ne!(git_v1(repo.path(), &["rev-parse", "HEAD"]), head);
         let receipt = permagent_eval::harness_log::scan(
             &crate::agents::platform_extensions::acceptance_landing::receipt_line(),
         );
@@ -98875,18 +98878,15 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         }
     }
 
-    /// S1 (a): with a best-of partner still running, a primary that stalled
-    /// with a diff is judged NOW (its acceptance is on the candidate log while
-    /// the partner runs) and held as a candidate; the landing is taken when the
-    /// partner ends.
+    /// Judge the primary while its partner runs, then require approval before landing.
     #[tokio::test]
     #[serial_test::serial(headless_dispatch_policy, receipts_global_registry, routing_env)]
-    async fn s1_a_stalled_primary_is_judged_now_and_lands_when_the_partner_ends() {
+    async fn s1_a_stalled_primary_is_judged_while_the_partner_runs() {
         let _mode = ModeGuard::set(AcceptanceMode::Filters);
         let _best_of = BestOfGuard::set(2);
         let _policy = u1_install_policy();
         let _score = acceptance_wiring::stub_reviewer_score(Some(1.0), vec![]);
-        let (repo, _base, tips, pool, card) =
+        let (repo, base, tips, pool, card) =
             n_goal_with_two_attempts("s1-stall", [("fix.txt", "a\n"), ("other.txt", "b\n")]).await;
         bo::reserve_partner(&card.id, std::time::Duration::from_secs(30));
         let (task_pool, card_id, project_id) =
@@ -98925,12 +98925,8 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         );
         bo::finish_partner(&card.id);
         handler.await.unwrap().unwrap();
-        assert_eq!(r66a_state(&pool, &card.id).await, "complete");
-        let head = git_v1(repo.path(), &["rev-parse", "HEAD"]);
-        assert!(
-            head == tips[0] || head == tips[1],
-            "one of the two tips landed"
-        );
+        assert_eq!(r66a_state(&pool, &card.id).await, "ready");
+        assert_eq!(git_v1(repo.path(), &["rev-parse", "HEAD"]), base);
         n_assert_selector_scratch_cleaned(repo.path());
     }
 
@@ -98973,13 +98969,10 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         bo::finish_partner(&card.id);
     }
 
-    /// S2: a recorded escalation request that nothing can serve (no
-    /// escalation worker is configured here) is not dropped: the next engine
-    /// tick downgrades it to landing the best existing tip, clears the request
-    /// and records the reason on the card.
+    /// A failed escalation records the downgrade and keeps the unapproved tip off trunk.
     #[tokio::test]
     #[serial_test::serial(headless_dispatch_policy, receipts_global_registry, routing_env)]
-    async fn s2_an_unserviceable_escalation_request_lands_the_best_tip_with_the_reason() {
+    async fn s2_an_unserviceable_escalation_records_the_reason_and_withholds_the_tip() {
         let _mode = ModeGuard::set(AcceptanceMode::Filters);
         let _policy = u1_install_policy();
         let _score = acceptance_wiring::stub_reviewer_score(Some(1.0), vec![]);
@@ -99011,9 +99004,9 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             settle_stranded_ready_goals(&pool, "coord-session-1", &projects, &awaited, &mut tried)
                 .await;
 
-        assert_eq!(settled, 1, "the tick took the goal over");
-        assert_eq!(r66a_state(&pool, &card.id).await, "complete");
-        assert_eq!(git_v1(repo.path(), &["rev-parse", "HEAD"]), head);
+        assert_eq!(settled, 0, "the unapproved tip cannot settle the goal");
+        assert_eq!(r66a_state(&pool, &card.id).await, "ready");
+        assert_ne!(git_v1(repo.path(), &["rev-parse", "HEAD"]), head);
         let after = x4_meta(&pool, &card.id).await;
         assert!(
             after["acceptance_escalation_requested"].is_null(),
@@ -99063,12 +99056,10 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         );
     }
 
-    /// S3: the run's cap sweep no longer skips a Ready goal that is not budget
-    /// exhausted but holds an unlanded tip; the tip goes through the filter and
-    /// lands before the run reports the goal.
+    /// The cap sweep judges the pending tip before timing out the unapproved goal.
     #[tokio::test]
     #[serial_test::serial(headless_dispatch_policy, receipts_global_registry, routing_env)]
-    async fn s3_the_cap_sweep_salvages_a_ready_goal_with_a_diff() {
+    async fn s3_the_cap_sweep_judges_a_ready_goal_without_landing_an_unapproved_diff() {
         let _mode = ModeGuard::set(AcceptanceMode::Filters);
         let _policy = u1_install_policy();
         let _score = acceptance_wiring::stub_reviewer_score(Some(1.0), vec![]);
@@ -99102,8 +99093,8 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             "unverified",
             "the tip was judged: {after}"
         );
-        assert_eq!(r66a_state(&pool, &card.id).await, "complete");
-        assert_eq!(git_v1(repo.path(), &["rev-parse", "HEAD"]), head);
+        assert_eq!(r66a_state(&pool, &card.id).await, "failed");
+        assert_ne!(git_v1(repo.path(), &["rev-parse", "HEAD"]), head);
     }
 
     /// S3 (legacy): outside `filters` mode a Ready goal that is not budget
@@ -99297,15 +99288,10 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         }
     }
 
-    /// (A) astropy-14995 / sphinx-8269: the stalled attempt's tip is judged
-    /// Unverified and chosen, but the card had no dispatch evidence to re-point,
-    /// so landing read an empty `commits` list, asked for a fresh verify the
-    /// environment could not run and refused the judged commit as "no commits
-    /// past the baseline". The evidence is now seeded from the tip's worktree
-    /// and the commit lands.
+    /// A stalled attempt without dispatch evidence is judged and still needs approval.
     #[tokio::test]
     #[serial_test::serial(headless_dispatch_policy)]
-    async fn b31_a_judged_tip_lands_though_the_stalled_attempt_left_no_dispatch_evidence() {
+    async fn b31_a_judged_tip_without_dispatch_evidence_requires_native_approval() {
         let _mode = ModeGuard::set(AcceptanceMode::Filters);
         let _policy = u1_install_policy();
         let _score = acceptance_wiring::stub_reviewer_score(Some(1.0), vec![]);
@@ -99320,28 +99306,24 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         )
         .await;
 
-        match outcome {
-            SalvageOutcome::Salvaged { .. } => {}
-            SalvageOutcome::NotSalvaged { note } => {
-                panic!("the judged tip was not landed: {note}")
-            }
-        }
-        assert_eq!(git_v1(&w.repo, &["rev-parse", "main"]), w.tip);
-        assert_eq!(r66a_state(&w.pool, &w.card.id).await, "complete");
+        assert!(
+            matches!(&outcome, SalvageOutcome::NotSalvaged { note }
+            if note.contains("native Approved review binding")),
+            "{outcome:?}"
+        );
+        assert_ne!(git_v1(&w.repo, &["rev-parse", "main"]), w.tip);
+        assert_ne!(r66a_state(&w.pool, &w.card.id).await, "complete");
         let after = x4_meta(&w.pool, &w.card.id).await;
-        assert_eq!(after["dispatch_evidence"]["head_commit"], w.tip);
-        assert_eq!(after["dispatch_evidence"]["landing"]["outcome"], "landed");
         assert_eq!(
             x4_entry(&after, &w.tip)["acceptance"]["outcome"],
             "unverified"
         );
     }
 
-    /// (A) The judged diff is the commit: edits left uncommitted in the
-    /// attempt's worktree after it do not stop the commit landing.
+    /// Unapproved salvage preserves the judged commit and later uncommitted edits.
     #[tokio::test]
     #[serial_test::serial(headless_dispatch_policy)]
-    async fn b31_a_dirty_worktree_after_the_judged_commit_does_not_block_the_landing() {
+    async fn b31_unapproved_salvage_preserves_the_dirty_worktree() {
         let _mode = ModeGuard::set(AcceptanceMode::Filters);
         let _policy = u1_install_policy();
         let _score = acceptance_wiring::stub_reviewer_score(Some(1.0), vec![]);
@@ -99358,10 +99340,16 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         .await;
 
         assert!(
-            matches!(outcome, SalvageOutcome::Salvaged { .. }),
+            matches!(&outcome, SalvageOutcome::NotSalvaged { note }
+            if note.contains("native Approved review binding")),
             "{outcome:?}"
         );
-        assert_eq!(git_v1(&w.repo, &["rev-parse", "main"]), w.tip);
+        assert_ne!(git_v1(&w.repo, &["rev-parse", "main"]), w.tip);
+        assert_eq!(git_v1(&w.worktree, &["rev-parse", "HEAD"]), w.tip);
+        assert_eq!(
+            std::fs::read_to_string(w.worktree.join("work.txt")).unwrap(),
+            "edited after the commit\n"
+        );
     }
 
     /// (B) sphinx-8035: attempt 1's tip was judged Unverified and scored low,
@@ -99436,11 +99424,9 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         assert!(after["acceptance_landing"].is_null(), "{after}");
     }
 
-    /// (B) The legacy "required independent review" guard: in `filters` mode a
-    /// goal whose tip the filter judged (and did not fail) is not refused for an
-    /// unmeasurable change; `legacy` keeps the refusal.
+    /// Both modes require a pinned review candidate even after a filter score.
     #[tokio::test]
-    async fn b31_filters_mode_does_not_park_a_judged_tip_for_an_unmeasurable_required_review() {
+    async fn b31_required_review_refuses_an_unpinned_candidate_in_both_modes() {
         let pool = test_pool().await;
         let card = setup_goal_in_state(&pool, "review", 1).await;
         persist_card_meta(&pool, &card.id, |m| {
@@ -99470,16 +99456,8 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         .unwrap();
         let card = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
 
-        {
-            let _mode = ModeGuard::set(AcceptanceMode::Filters);
-            let outcome = independent_review_before_auto_land(&pool, &card, None, true).await;
-            assert!(
-                matches!(outcome, AutoLandReview::NotRequired { .. }),
-                "{outcome:?}"
-            );
-        }
-        {
-            let _mode = ModeGuard::set(AcceptanceMode::Legacy);
+        for mode in [AcceptanceMode::Filters, AcceptanceMode::Legacy] {
+            let _mode = ModeGuard::set(mode);
             let outcome = independent_review_before_auto_land(&pool, &card, None, true).await;
             assert!(
                 matches!(
@@ -99519,11 +99497,11 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
 
         assert_eq!(
             swept,
-            (1, 1),
+            (1, 0),
             "the sweep skipped the goal instead of waiting for its handler"
         );
-        assert_eq!(git_v1(&w.repo, &["rev-parse", "main"]), w.tip);
-        assert_eq!(r66a_state(&w.pool, &w.card.id).await, "complete");
+        assert_ne!(git_v1(&w.repo, &["rev-parse", "main"]), w.tip);
+        assert_ne!(r66a_state(&w.pool, &w.card.id).await, "complete");
         let audited: Vec<String> = sqlx::query_scalar(
             "SELECT outcome FROM decision_audit WHERE decision_id = ? ORDER BY seq",
         )
@@ -99533,7 +99511,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         .unwrap();
         assert_eq!(
             audited,
-            vec!["run_end_salvage_sweep goals=1 landed=1 skipped_in_flight=0".to_string()]
+            vec!["run_end_salvage_sweep goals=1 landed=0 skipped_in_flight=0".to_string()]
         );
     }
 
@@ -100121,16 +100099,14 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         n_assert_selector_scratch_cleaned(repo.path());
     }
 
-    /// BEST_OF=1 is today's behaviour: the same two tied candidates are never
-    /// compared (no pairwise call is even queued), the old rule lands the
-    /// scored attempt 2, and no selector is recorded.
+    /// With one attempt the selector is idle and a score alone cannot land the tip.
     #[tokio::test]
     #[serial_test::serial(headless_dispatch_policy)]
     async fn n1_best_of_one_never_consults_the_selector() {
         let _mode = ModeGuard::set(AcceptanceMode::Filters);
         let _policy = u1_install_policy();
         let _score = acceptance_wiring::stub_reviewer_score(Some(1.0), vec![]);
-        let (repo, _base, tips, pool, card) =
+        let (repo, base, tips, pool, card) =
             n_goal_with_two_attempts("one", [("fix.txt", "the fix\n"), ("fix.txt", "the fix\n")])
                 .await;
         assert_eq!(bo::best_of(), 1);
@@ -100139,8 +100115,9 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             .await
             .unwrap();
 
-        assert_eq!(git_v1(repo.path(), &["rev-parse", "HEAD"]), tips[1]);
+        assert_eq!(git_v1(repo.path(), &["rev-parse", "HEAD"]), base);
         let after = x4_meta(&pool, &card.id).await;
+        assert_eq!(after["acceptance_landing"]["tip"], tips[1]);
         assert!(after["acceptance_landing"]["selector"].is_null(), "{after}");
         assert!(
             x4_entry(&after, &tips[0])["diff_signature"].is_null(),
@@ -100195,7 +100172,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         let _best_of = BestOfGuard::set(2);
         let _policy = u1_install_policy();
         let _score = acceptance_wiring::stub_reviewer_score(Some(1.0), vec![]);
-        let (repo, _base, tips, pool, card) =
+        let (repo, base, _tips, pool, card) =
             n_goal_with_two_attempts("wait", [("fix.txt", "a\n"), ("other.txt", "b\n")]).await;
         bo::reserve_partner(&card.id, std::time::Duration::from_secs(30));
         let goal = card.id.clone();
@@ -100214,11 +100191,12 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             started.elapsed() >= std::time::Duration::from_millis(350),
             "the landing ran before the partner finished"
         );
-        assert!(
-            git_v1(repo.path(), &["rev-parse", "HEAD"]) == tips[0]
-                || git_v1(repo.path(), &["rev-parse", "HEAD"]) == tips[1],
-            "one of the two attempts landed"
-        );
+        assert_eq!(git_v1(repo.path(), &["rev-parse", "HEAD"]), base);
+        let after = x4_meta(&pool, &card.id).await;
+        assert!(after["last_error"]
+            .as_str()
+            .unwrap()
+            .contains("native Approved review binding"));
         assert!(!bo::partner_running(&card.id));
         n_assert_selector_scratch_cleaned(repo.path());
     }
@@ -100300,16 +100278,10 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         assert!(!bo::partner_running(&card.id));
     }
 
-    /// N1: BEST_OF=2 starts a second, independent attempt of the same goal in
-    /// the same dispatch: its own session (the engine cuts it its own worktree
-    /// off the same seed), charged to the same goal's headless allowance, its
-    /// session on the goal's `worker_session_ids` so the goal's token budget
-    /// counts it, and the partner marker names both. The card still names the
-    /// first as its worker. (Two attempts' briefs being the same brief is
-    /// `goal_engine`'s `n1_a_partner_task_is_the_same_brief_...`.)
+    /// A native best-of dispatch cannot give its primary permit to a second worker.
     #[tokio::test]
     #[serial_test::serial(headless_dispatch_policy, receipts_global_registry, routing_env)]
-    async fn n1_best_of_two_dispatches_a_second_independent_attempt() {
+    async fn n1_native_best_of_two_requires_a_separate_partner_claim() {
         std::env::set_var("PERMAGENT_ROLE_EDIT_PROVIDER", "ollama");
         std::env::set_var("PERMAGENT_ROLE_EDIT_MODEL", "qwen3");
         let _mode = ModeGuard::set(AcceptanceMode::Filters);
@@ -100328,32 +100300,19 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         std::env::remove_var("PERMAGENT_ROLE_EDIT_PROVIDER");
         std::env::remove_var("PERMAGENT_ROLE_EDIT_MODEL");
         let primary = result.expect("the dispatch succeeds");
-        // The partner starts in the background; wait for it to register.
-        let mut after = x4_meta(&pool, &card.id).await;
-        for _ in 0..100 {
-            if after["worker_session_ids"].as_array().map(Vec::len) == Some(2) {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            after = x4_meta(&pool, &card.id).await;
-        }
-        let ids = after["worker_session_ids"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        assert_eq!(ids.len(), 2, "two attempts were dispatched: {after}");
-        assert_ne!(ids[0], ids[1], "distinct sessions");
-        assert_eq!(ids[0], serde_json::json!(primary));
-        assert_eq!(after["worker_session_id"], serde_json::json!(primary));
-        assert_eq!(after["best_of_partner"]["partner_session_id"], ids[1]);
-        assert_eq!(
-            after["best_of_partner"]["primary_session_id"],
-            serde_json::json!(primary)
-        );
-        assert_eq!(
-            after["headless_dispatch_budget"]["dispatch_count"], 2,
-            "the partner is charged to the same goal's allowance: {after}"
-        );
+        let after = x4_meta(&pool, &card.id).await;
+        assert_eq!(after["worker_session_ids"], serde_json::json!([primary]));
+        assert_eq!(after["worker_session_id"], primary);
+        assert!(after["best_of_partner"].is_null());
+        assert!(!bo::partner_running(&card.id));
+        assert_eq!(after["headless_dispatch_budget"]["dispatch_count"], 1);
+        let claims: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM goal_attempts WHERE goal_id = ?")
+                .bind(&card.id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(claims, 1);
     }
     /// An offline wiring fixture for the real harness path: DAG dispatch
     /// claims a Ready goal, the in-process worker gets a scripted LocalFree
