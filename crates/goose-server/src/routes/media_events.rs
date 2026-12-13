@@ -90,7 +90,7 @@ impl Packet {
         // byte-identical to the Python sender's json.dumps(...,separators=(',',':')).
         let identity = serde_json::to_vec(&(session, &self.job_id, self.milestone))
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        let expected = format!("henry-media-{:x}", Sha256::digest(identity));
+        let expected = format!("henry-media-{}", hex::encode(Sha256::digest(identity)));
         if self.message_id != expected || key != expected {
             return Err(StatusCode::BAD_REQUEST);
         }

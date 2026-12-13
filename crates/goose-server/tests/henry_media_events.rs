@@ -21,7 +21,7 @@ const LINK: &str =
 
 fn packet(session: &str, milestone: &str, event_id: i64) -> Value {
     let identity = serde_json::to_vec(&(session, JOB, milestone)).unwrap();
-    let id = format!("henry-media-{:x}", Sha256::digest(identity));
+    let id = format!("henry-media-{}", hex::encode(Sha256::digest(identity)));
     json!({"event_id":event_id, "job_id":JOB, "milestone":milestone, "title":"Big Buck Bunny",
            "playback_url":(milestone == "ready").then_some(LINK), "message_id":id})
 }
