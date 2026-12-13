@@ -31,6 +31,7 @@ targets:
     entitlements:
       path: Capture/Entitlements/Permagent.entitlements
       properties:
+        aps-environment: "$(PERMAGENT_APS_ENVIRONMENT)"
         com.apple.security.application-groups:
           - group.ai.permagent.ios
     dependencies:
@@ -128,8 +129,10 @@ targets:
         # "No Team Found in Archive" — which is exactly how TestFlight upload
         # failed on 2026-08-02. Release signs normally via automatic signing.
         Debug:
+          PERMAGENT_APS_ENVIRONMENT: development
           CODE_SIGNING_ALLOWED: "NO"
         Release:
+          PERMAGENT_APS_ENVIRONMENT: production
           CODE_SIGN_STYLE: Automatic
     info:
       path: PermagentMobile/Info.plist
@@ -140,6 +143,7 @@ targets:
         # has any effect on the shipped bundle.
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        PermagentAPNsEnvironment: "$(PERMAGENT_APS_ENVIRONMENT)"
         PermagentGitSHA: unknown
         PermagentGitDirty: unknown
         NSMicrophoneUsageDescription: Permagent uses the microphone to dictate notes, record meetings you choose to record, and talk with your agent.
@@ -369,6 +373,8 @@ targets:
       - path: ../../crates/goose-server/src/routes/voice_fixtures/protocol_fixture.json
         createIntermediateGroups: false
         buildPhase: resources
+      - path: PermagentMobile/PrivateMediaChat.swift
+      - path: PermagentMobile/DevicePush.swift
       - path: PermagentMobile/VoiceVAD.swift
       - path: PermagentMobile/VoiceAudioRoute.swift
       - path: PermagentMobile/VoiceProtocolTypes.swift

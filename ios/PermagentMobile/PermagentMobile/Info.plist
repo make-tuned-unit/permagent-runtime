@@ -52,6 +52,8 @@
 	<string>Permagent connects to your Permagent hub on your local network or tailnet.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Permagent uses the microphone to dictate notes, record meetings you choose to record, and talk with your agent.</string>
+	<key>PermagentAPNsEnvironment</key>
+	<string>$(PERMAGENT_APS_ENVIRONMENT)</string>
 	<key>PermagentGitDirty</key>
 	<string>unknown</string>
 	<key>PermagentGitSHA</key>

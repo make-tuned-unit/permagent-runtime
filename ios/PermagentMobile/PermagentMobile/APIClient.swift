@@ -8,6 +8,7 @@ enum APIError: Error { case unauthorized, badStatus(Int), notPaired, dictationUn
 actor APIClient {
     static let shared = APIClient()
     private var config: HubConfig?
+    private var inspectedChatModes: [String: Bool] = [:]
 
     /// Stores the pairing. The in-memory client only switches once the Keychain
     /// write succeeded, so the two never disagree; false means nothing changed.
@@ -155,6 +156,11 @@ actor APIClient {
         _ path: String, method: String, body: B?
     ) async throws -> T {
         guard let config = currentConfig() else { throw APIError.notPaired }
+        let (data, _) = try await response(path, method: method, body: body, config: config)
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    private func response<B: Encodable>(_ path: String, method: String, body: B?, config: HubConfig, inspectPrivacy: Bool = false) async throws -> (Data, HTTPURLResponse) {
         var req = URLRequest(url: config.baseURL.appendingPathComponent(path))
         req.httpMethod = method
         req.setValue("Bearer \(config.token)", forHTTPHeaderField: "Authorization")
@@ -162,11 +168,53 @@ actor APIClient {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.httpBody = try JSONEncoder().encode(body)
         }
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        let (data, resp) = try await URLSession.shared.data(for: req, delegate: inspectPrivacy ? PrivateEndpointRedirects.refuse : nil)
         guard let http = resp as? HTTPURLResponse else { throw APIError.badStatus(0) }
         if http.statusCode == 401 { throw APIError.unauthorized }
         guard (200..<300).contains(http.statusCode) else { throw APIError.badStatus(http.statusCode) }
-        return try JSONDecoder().decode(T.self, from: data)
+        return (data, http)
+    }
+
+    func createPrivateMediaChat() async throws -> String {
+        struct Create: Encodable { let workingDir = "/tmp"; let privateMedia = true }
+        struct Session: Decodable { let id: String }
+        guard let config = currentConfig() else { throw APIError.notPaired }
+        let (data, http) = try await response("/api/sessions", method: "POST", body: Create(), config: config, inspectPrivacy: true)
+        guard PrivateMediaChat.confirmed(by: http) else {
+            throw APIError.daemon("Update your Mac to use private media chat. Your request stays on this iPhone.")
+        }
+        let id = try JSONDecoder().decode(Session.self, from: data).id
+        guard !id.isEmpty, currentConfig()?.token == config.token else { throw APIError.notPaired }
+        let key = PrivateMediaChat.key(hub: config.baseURL, session: id)
+        UserDefaults.standard.set(true, forKey: key)
+        inspectedChatModes[key] = true
+        return id
+    }
+
+    private func inspectChat(_ id: String, config: HubConfig) async throws -> (Data, Bool) {
+        let (data, http) = try await response("/api/sessions/\(id)", method: "GET", body: Optional<Int>.none, config: config, inspectPrivacy: true)
+        guard let current = currentConfig(), current.baseURL == config.baseURL,
+              current.token == config.token else { throw APIError.notPaired }
+        let key = PrivateMediaChat.key(hub: config.baseURL, session: id)
+        if PrivateMediaChat.confirmed(by: http) { UserDefaults.standard.set(true, forKey: key) }
+        let isPrivate = UserDefaults.standard.bool(forKey: key)
+        inspectedChatModes[key] = isPrivate
+        return (data, isPrivate)
+    }
+
+    func readChat(_ id: String) async throws -> (bubbles: [ChatBubble], isPrivate: Bool) {
+        struct Session: Decodable { let conversation: [StoredMessage]? }
+        guard let config = currentConfig() else { throw APIError.notPaired }
+        let (data, isPrivate) = try await inspectChat(id, config: config)
+        let session = try JSONDecoder().decode(Session.self, from: data)
+        return (ChatTranscript.bubbles(from: session.conversation ?? []), isPrivate)
+    }
+
+    private func privateReply(_ id: String, config: HubConfig, explicit: Bool) async throws -> Bool {
+        let key = PrivateMediaChat.key(hub: config.baseURL, session: id)
+        if explicit || UserDefaults.standard.bool(forKey: key) { return true }
+        if let known = inspectedChatModes[key] { return known }
+        return try await inspectChat(id, config: config).1
     }
 
     private struct EventSubscriber {
@@ -238,7 +286,7 @@ actor APIClient {
     /// render only frames tagged with this turn's request id. Dropping this
     /// stream cancels nothing on the hub; callers treat a loss as "stopped
     /// watching" and catch up from the transcript.
-    nonisolated func replyStream(_ text: String, sessionId: String) -> AsyncThrowingStream<ReplyDelta, Error> {
+    nonisolated func replyStream(_ text: String, sessionId: String, privateMedia: Bool = false) -> AsyncThrowingStream<ReplyDelta, Error> {
         AsyncThrowingStream { continuation in
             let work = Task {
                 do {
@@ -247,6 +295,7 @@ actor APIClient {
                         continuation.finish(throwing: APIError.notPaired); return
                     }
                     let requestId = UUID().uuidString.lowercased()
+                    let isPrivate = try await self.privateReply(sessionId, config: config, explicit: privateMedia || PrivateMediaChat.isCommand(text))
 
                     // 1. Watch first, so no frame of this turn can slip past
                     //    between starting it and listening (the hub's replay
@@ -263,7 +312,8 @@ actor APIClient {
                     try Self.check(watchResp)
 
                     // 2. Start the turn on the hub.
-                    var req = URLRequest(url: config.baseURL.appendingPathComponent("/sessions/\(sessionId)/reply"))
+                    guard await self.currentConfig()?.token == config.token else { throw APIError.notPaired }
+                    var req = URLRequest(url: config.baseURL.appendingPathComponent(PrivateMediaChat.replyPath(session: sessionId, isPrivate: isPrivate)))
                     req.httpMethod = "POST"
                     req.setValue("Bearer \(config.token)", forHTTPHeaderField: "Authorization")
                     req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -276,7 +326,7 @@ actor APIClient {
                     req.httpBody = try JSONEncoder().encode(
                         SessionReplyRequest(request_id: requestId, user_message: msg)
                     )
-                    let (body, resp) = try await URLSession.shared.data(for: req)
+                    let (body, resp) = try await URLSession.shared.data(for: req, delegate: isPrivate ? PrivateEndpointRedirects.refuse : nil)
                     if let http = resp as? HTTPURLResponse,
                        let refusal = ChatConnection.replyRefusal(status: http.statusCode, body: body) {
                         throw APIError.daemon(refusal)
@@ -744,12 +794,7 @@ enum MobileSession {
     /// when it was live - the user's words and the agent's answers - not a
     /// transcript of every tool call underneath them.
     static func adopt(_ id: String) async throws -> [ChatBubble] {
-        struct Session: Decodable { let conversation: [StoredMessage]? }
-
-        let session = try await APIClient.shared.get("/api/sessions/\(id)", as: Session.self)
-        // The mapping (segment joins, role filtering) is ChatTranscript's -
-        // pure and regression-tested in ChatStreamTests.
-        return ChatTranscript.bubbles(from: session.conversation ?? [])
+        try await APIClient.shared.readChat(id).bubbles
     }
 
     /// The last current-chat id the hub gave us - the offline fallback and the

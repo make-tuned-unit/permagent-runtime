@@ -797,46 +797,129 @@ struct ChatView: View {
     @FocusState private var composerFocused: Bool
     @State private var decisionTick = 0
     @ObservedObject private var currentChat = CurrentChatMonitor.shared
+    @ObservedObject private var notifications = ConversationNotifications.shared
     /// True while the open thread was picked from History and is NOT the
     /// suite's current chat. Browsing changes nothing; the first SEND in it
     /// makes it current for every surface.
     @State private var browsingNonCurrent = false
+    @State private var isPrivateMedia = false
+    @State private var openingChat = false
+    @State private var privateEntryPending = false
+    @State private var draftsBySession: [String: String] = [:]
+    @State private var chatVisible = false
+    @State private var transcriptRefreshPending = false
+    @State private var transcriptRevision = 0
+
+    private func requestTranscriptRefresh(for changedSession: String? = nil) {
+        guard let sessionId, changedSession == nil || changedSession == sessionId else { return }
+        transcriptRefreshPending = true
+        transcriptRevision += 1
+    }
+
+    private func refreshVisibleTranscript() async {
+        guard transcriptRefreshPending, chatVisible, scenePhase == .active,
+              !sending, !hubTurnLive, let id = sessionId else { return }
+        let revision = transcriptRevision
+        guard let loaded = try? await APIClient.shared.readChat(id), !Task.isCancelled,
+              transcriptRevision == revision, chatVisible, scenePhase == .active,
+              sessionId == id, !sending, !hubTurnLive else { return }
+        isPrivateMedia = loaded.isPrivate
+        applyTranscript(loaded.bubbles)
+        transcriptRefreshPending = false
+    }
+
+    private func applyTranscript(_ loaded: [ChatBubble]) {
+        let prefix = zip(messages, loaded).prefix { old, new in
+            old.role == new.role && old.text == new.text && old.thinking == new.thinking
+        }.count
+        guard prefix != messages.count || prefix != loaded.count else { return }
+        messages.replaceSubrange(prefix..., with: loaded.dropFirst(prefix))
+    }
+
+    private func restoreTranscript(_ id: String) async {
+        let revision = transcriptRevision
+        guard let loaded = try? await APIClient.shared.readChat(id), sessionId == id,
+              !Task.isCancelled, revision == transcriptRevision else { return }
+        isPrivateMedia = loaded.isPrivate
+        applyTranscript(loaded.bubbles)
+    }
 
     /// Start fresh: the hub creates a new plain chat and makes it current for
     /// every surface. The old thread is NOT deleted - it stays on the hub and
     /// is one tap away in Conversations, which is why this needs no
     /// confirmation.
-    private func newConversation() {
+    private func switchDraft(to id: String) {
+        guard id != sessionId else { return }
+        if let sessionId, !draft.isEmpty { draftsBySession[sessionId] = draft }
+        draft = draftsBySession.removeValue(forKey: id) ?? ""
+    }
+
+    private func newConversation(privateMedia: Bool = false) {
+        guard !openingChat, !sending, !hubTurnLive else { return }
+        openingChat = true
+        privateEntryPending = privateMedia
         composerFocused = false
+        let tapsAtStart = notifications.alertTaps
         Task {
             do {
-                let id = try await MobileSession.startNewChat()
-                currentChat.noteShown(id)
+                let id: String
+                let madeCurrent: Bool
+                if privateMedia {
+                    // No draft text leaves the phone until the hub acknowledges privacy.
+                    id = try await APIClient.shared.createPrivateMediaChat()
+                    madeCurrent = await MobileSession.makeCurrent(id)
+                } else {
+                    id = try await MobileSession.startNewChat()
+                    madeCurrent = true
+                }
+                if madeCurrent { currentChat.noteShown(id) }
+                if notifications.alertTaps == tapsAtStart { notifications.forgetSelection() }
+                switchDraft(to: id)
                 sessionId = id
-                browsingNonCurrent = false
+                isPrivateMedia = privateMedia
+                privateEntryPending = false
+                browsingNonCurrent = !madeCurrent
                 sessionError = nil
                 Motion.animate(Motion.enter) { messages = [] }
             } catch {
                 sessionError = Self.describeChatFailure(error)
             }
+            openingChat = false
+            await openAlertIfReady()
         }
     }
 
     /// Open a past conversation: render its history. The hub stays the source
     /// of truth - nothing is reconstructed on device - and opening does NOT
     /// change the suite's current chat (sending in it does).
-    private func openSession(_ id: String) async {
+    private func openSession(_ id: String, fromAlert: Bool = false) async {
         composerFocused = false
         showHistory = false
         do {
-            let loaded = try await MobileSession.adopt(id)
+            let loaded = try await APIClient.shared.readChat(id)
+            if fromAlert {
+                // A tapped alert is an explicit choice: it may leave a chat
+                // that is only being caught up, but never a local send.
+                guard notifications.requestedSession == id, !sending else { return }
+                notifications.opened(id)
+                hubTurnLive = false
+            } else { notifications.forgetSelection() }
+            switchDraft(to: id)
             sessionId = id
+            isPrivateMedia = loaded.isPrivate
+            privateEntryPending = false
             browsingNonCurrent = id != currentChat.appliedId
             sessionError = nil
-            Motion.animate(Motion.expand) { messages = loaded }
+            Motion.animate(Motion.expand) { messages = loaded.bubbles }
         } catch {
             sessionError = Self.describeChatFailure(error)
         }
+    }
+
+    private func openAlertIfReady() async {
+        guard chatVisible, scenePhase == .active, !openingChat, !sending,
+              let id = notifications.requestedSession else { return }
+        await openSession(id, fromAlert: true)
     }
 
     /// The current hub chat for this screen, resolved once and reused.
@@ -852,13 +935,17 @@ struct ChatView: View {
     /// show it. The history load never calls makeCurrent.
     private func followCurrent(_ id: String) async {
         guard id != sessionId || browsingNonCurrent else { return }
+        guard !openingChat, !privateEntryPending, notifications.requestedSession == nil else { return }
+        notifications.forgetSelection()
+        switchDraft(to: id)
         composerFocused = false
         sessionId = id
+        isPrivateMedia = false
         browsingNonCurrent = false
         sessionError = nil
         hubTurnLive = false
-        let loaded = (try? await MobileSession.adopt(id)) ?? []
-        Motion.animate(Motion.enter) { messages = loaded }
+        messages = []
+        requestTranscriptRefresh(for: id)
     }
 
     /// Name the failure. One catch-all string ("Couldn't reach …") sent Jesse
@@ -937,6 +1024,11 @@ struct ChatView: View {
                         // taps inside message rows (links, buttons) still land.
                         .scrollDismissesKeyboard(.interactively)
                         .simultaneousGesture(TapGesture().onEnded { composerFocused = false })
+                        .refreshable {
+                            await notifications.resolveAlert()
+                            await openAlertIfReady()
+                            requestTranscriptRefresh()
+                        }
                         .onChange(of: messages.count) { _, _ in
                             if let last = messages.last {
                                 Motion.animate(Motion.expand) { proxy.scrollTo(last.id, anchor: .bottom) }
@@ -944,6 +1036,10 @@ struct ChatView: View {
                         }
                     }
                     ChatDecisionStrip(tick: decisionTick)
+                    if let sessionError {
+                        Text(sessionError).font(.brandCaption).foregroundStyle(ChatSurface.muted)
+                            .padding(.horizontal)
+                    }
                     composer
                 }
             }
@@ -970,7 +1066,12 @@ struct ChatView: View {
             // the stream made it here.
             .onChange(of: scenePhase) { _, phase in
                 guard phase == .active else { return }
-                if hubTurnLive { Task { await catchUpFromHub() } }
+                // A tap that resolved while the scene was still inactive
+                // waits here; otherwise the previous chat would stay open.
+                if notifications.requestedSession != nil {
+                    Task { await openAlertIfReady() }
+                } else if hubTurnLive { Task { await catchUpFromHub() } }
+                requestTranscriptRefresh()
                 // Frames are lost while backgrounded: ask the hub which chat
                 // is current and follow it if it moved.
                 Task { await currentChat.refresh() }
@@ -982,10 +1083,25 @@ struct ChatView: View {
             // A text reply in flight defers any switch to the end of the turn.
             .onChange(of: sending) { _, _ in
                 currentChat.setBusy("chat", sending || hubTurnLive)
+                if !sending && transcriptRefreshPending { requestTranscriptRefresh() }
+                if !sending { Task { await openAlertIfReady() } }
             }
             .onChange(of: hubTurnLive) { _, _ in
                 currentChat.setBusy("chat", sending || hubTurnLive)
+                if !hubTurnLive && transcriptRefreshPending { requestTranscriptRefresh() }
+                if !hubTurnLive { Task { await openAlertIfReady() } }
             }
+            .onAppear {
+                chatVisible = true
+                requestTranscriptRefresh()
+                Task { await openAlertIfReady() }
+            }
+            .onDisappear { chatVisible = false }
+            .task(id: notifications.requestedSession) { await openAlertIfReady() }
+            .onReceive(NotificationCenter.default.publisher(for: .conversationTranscriptChanged)) { hint in
+                requestTranscriptRefresh(for: hint.object as? String)
+            }
+            .task(id: transcriptRevision) { await refreshVisibleTranscript() }
             // Cold launch: put the ongoing conversation back on screen. A
             // reply that finished while the app was closed is simply THERE —
             // and one still running shows the catching-up row until it lands.
@@ -1002,11 +1118,7 @@ struct ChatView: View {
                 if sessionId == nil { sessionId = MobileSession.persistedId }
                 guard let sid = sessionId else { return }
                 if note.userInfo?["finished"] as? Bool == true {
-                    Task {
-                        if let loaded = try? await MobileSession.adopt(sid) {
-                            Motion.animate(Motion.enter) { messages = loaded }
-                        }
-                    }
+                    requestTranscriptRefresh(for: sid)
                 } else if !hubTurnLive {
                     Task { await catchUpFromHub() }
                 }
@@ -1037,14 +1149,15 @@ struct ChatView: View {
 
             Button { showingModelPicker = true } label: {
                 HStack(spacing: 6) {
-                    Text(identity.nameCapitalized).font(.brandHeadline)
+                    Text(isPrivateMedia ? "Private media" : identity.nameCapitalized).font(.brandHeadline)
                     Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
                 }
                 .foregroundStyle(ChatSurface.text)
                 .frame(minHeight: DesignPolicy.controlSize)
             }
             .buttonStyle(.pressable)
-            .accessibilityLabel("\(identity.nameCapitalized), model settings")
+            .disabled(isPrivateMedia || privateEntryPending)
+            .accessibilityLabel(isPrivateMedia ? "Private media" : "\(identity.nameCapitalized), model settings")
 
             Spacer()
 
@@ -1061,7 +1174,7 @@ struct ChatView: View {
                     .frame(width: DesignPolicy.controlSize, height: DesignPolicy.controlSize)
                     .glassChrome(in: Circle(), interactive: true)
             }
-            .disabled(messages.isEmpty && sessionId == nil)
+            .disabled(openingChat || sending || hubTurnLive || (messages.isEmpty && sessionId == nil && !privateEntryPending))
             .buttonStyle(.pressable)
             .accessibilityLabel("New conversation")
         }
@@ -1137,7 +1250,9 @@ struct ChatView: View {
     /// familiar chat apps trained everyone on.
     private var composer: some View {
         VStack(spacing: 10) {
-            TextField("Chat with \(identity.nameCapitalized)", text: $draft, axis: .vertical)
+            TextField(isPrivateMedia ? "Ask about your media" : "Chat with \(identity.nameCapitalized)", text: $draft, axis: .vertical)
+                .autocorrectionDisabled(isPrivateMedia || privateEntryPending)
+                .disabled(openingChat || privateEntryPending)
                 .lineLimit(1...5)
                 .font(.system(size: 16))
                 .foregroundStyle(ChatSurface.text)
@@ -1146,6 +1261,12 @@ struct ChatView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 10) {
                 Menu {
+                    Button {
+                        newConversation(privateMedia: true)
+                    } label: {
+                        Label("New private media chat", systemImage: "lock.rectangle.stack")
+                    }
+                    .disabled(openingChat || sending || hubTurnLive)
                     Button {
                         newConversation()
                     } label: {
@@ -1164,27 +1285,30 @@ struct ChatView: View {
                         .frame(width: DesignPolicy.controlSize, height: DesignPolicy.controlSize)
                 }
                 .buttonStyle(.pressable)
-                Button {
-                    showingModelPicker = true
-                } label: {
-                    HStack(spacing: 5) {
-                        Text(modelSelection.chatModel.isEmpty
-                            ? "Choose model"
-                            : modelSelection.chatModel)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 9, weight: .semibold))
+                .accessibilityLabel("Conversation actions")
+                if !isPrivateMedia && !privateEntryPending {
+                    Button {
+                        showingModelPicker = true
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text(modelSelection.chatModel.isEmpty
+                                ? "Choose model"
+                                : modelSelection.chatModel)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.system(size: 9, weight: .semibold))
+                        }
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(ChatSurface.muted)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: DesignPolicy.controlSize)
+                        .background(ChatSurface.control, in: Capsule())
                     }
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(ChatSurface.muted)
-                    .padding(.horizontal, 12)
-                    .frame(minHeight: DesignPolicy.controlSize)
-                    .background(ChatSurface.control, in: Capsule())
+                    .buttonStyle(.pressable)
+                    .accessibilityLabel(modelSelection.accessibilityLabel(scope: .chat))
+                    .accessibilityHint("Applies to the next chat turn.")
                 }
-                .buttonStyle(.pressable)
-                .accessibilityLabel(modelSelection.accessibilityLabel(scope: .chat))
-                .accessibilityHint("Applies to the next chat turn.")
                 Spacer()
                 // The trailing control is one slot with two jobs: talk to
                 // Henry when there is nothing to send, send when there is.
@@ -1203,7 +1327,7 @@ struct ChatView: View {
                     .disabled(!canSend)
                     .accessibilityLabel("Send")
                     .transition(.enterScaleFade)
-                } else {
+                } else if !isPrivateMedia && !privateEntryPending {
                     dictateButton
                     Button { AppRoute.shared.talk() } label: {
                         Image(systemName: "waveform")
@@ -1276,7 +1400,7 @@ struct ChatView: View {
     }
 
     private var canSend: Bool {
-        !sending && hasDraft
+        !sending && !openingChat && !privateEntryPending && hasDraft
     }
 
     /// Whether there is anything to send — drives WHICH control occupies the
@@ -1292,7 +1416,7 @@ struct ChatView: View {
 
     private func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !sending else { return }
+        guard canSend else { return }
         draft = ""
         sending = true
         sentCount += 1
@@ -1320,7 +1444,7 @@ struct ChatView: View {
                     browsingNonCurrent = false
                     if await MobileSession.makeCurrent(sid) { currentChat.noteShown(sid) }
                 }
-                for try await delta in APIClient.shared.replyStream(text, sessionId: sid) {
+                for try await delta in APIClient.shared.replyStream(text, sessionId: sid, privateMedia: isPrivateMedia) {
                     if idx < messages.count {
                         if showingApprovalNotice && (!delta.text.isEmpty || !delta.thinking.isEmpty) {
                             acc.reset()
@@ -1383,8 +1507,9 @@ struct ChatView: View {
     /// and reconcile against anything that happened while the app was away.
     private func initialRestore() async {
         guard messages.isEmpty, sessionId == nil,
-              let id = MobileSession.persistedId else { return }
+              let id = notifications.savedSelection ?? MobileSession.persistedId else { return }
         sessionId = id
+        browsingNonCurrent = id != currentChat.appliedId
         await catchUpFromHub()
     }
 
@@ -1394,11 +1519,11 @@ struct ChatView: View {
     /// hub's truth); the event stream is only the "done yet?" signal.
     private func catchUpFromHub() async {
         guard let sid = sessionId else { hubTurnLive = false; return }
-        if let loaded = try? await MobileSession.adopt(sid) {
-            Motion.animate(Motion.enter) { messages = loaded }
-        }
+        await restoreTranscript(sid)
+        guard sessionId == sid, !Task.isCancelled else { return }
         do {
             for try await event in APIClient.shared.sessionEvents(sessionId: sid) {
+                guard sessionId == sid, !Task.isCancelled else { return }
                 switch event {
                 case .activeRequests(let ids):
                     if ids.isEmpty {
@@ -1409,9 +1534,8 @@ struct ChatView: View {
                     }
                     hubTurnLive = true
                 case .finished:
-                    if let loaded = try? await MobileSession.adopt(sid) {
-                        Motion.animate(Motion.enter) { messages = loaded }
-                    }
+                    await restoreTranscript(sid)
+                    guard sessionId == sid, !Task.isCancelled else { return }
                     hubTurnLive = false
                     return
                 }
@@ -1421,9 +1545,8 @@ struct ChatView: View {
             // hubTurnLive set: the next foreground pass retries.
         }
         // Stream ended without a terminal frame — re-sync and settle.
-        if let loaded = try? await MobileSession.adopt(sid) {
-            Motion.animate(Motion.enter) { messages = loaded }
-        }
+        await restoreTranscript(sid)
+        guard sessionId == sid, !Task.isCancelled else { return }
         hubTurnLive = false
     }
 

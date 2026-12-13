@@ -9,6 +9,7 @@ import Foundation
 import SwiftUI
 
 struct ControlHubView: View {
+    @ObservedObject private var notifications = ConversationNotifications.shared
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -19,6 +20,17 @@ struct ControlHubView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
 
                     YourMacCard()
+
+                    VStack(alignment: .leading, spacing: 5) {
+                        Toggle("Conversation alerts", isOn: Binding(get: { notifications.enabled }, set: { wantsAlerts in
+                            Task { await notifications.setEnabled(wantsAlerts) }
+                        }))
+                        .disabled(notifications.asking || !notifications.canEnable)
+                        Text(notifications.status ?? "Show a generic alert on this iPhone. Conversation details stay inside the app.")
+                            .font(.brandCaption)
+                            .foregroundStyle(ChatSurface.muted)
+                    }
+                    .padding()
 
                     hubLink(destination: AgentsView(),
                             icon: "person.2.fill",

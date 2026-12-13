@@ -9,6 +9,7 @@ import SwiftUI
 @main
 @MainActor
 struct PermagentApp: App {
+    @UIApplicationDelegateAdaptor(ConversationNotificationDelegate.self) private var notificationDelegate
     @StateObject private var session = HubSession()
 
     init() {
@@ -93,7 +94,10 @@ private struct RootView: View {
         // that belong to this Mac. (Held ones wait for the owner.)
         .onChange(of: scenePhase) { _, phase in
             if phase == .active && session.isPaired && !isDesignPreview {
-                Task { await HubSession.reconcileIfHubIdUnknown() }
+                Task {
+                    await ConversationNotifications.shared.activate(await APIClient.shared.currentConfig())
+                    await HubSession.reconcileIfHubIdUnknown()
+                }
                 CaptureDrain.shared.requestDrain()
             }
         }
@@ -220,6 +224,7 @@ final class HubSession: ObservableObject {
             // "your agent" even though the chat header updates.
             await AgentIdentity.shared.refresh()
         }
+        await ConversationNotifications.shared.activate(await APIClient.shared.currentConfig())
         isPaired = paired
         // The Keychain pairing is the one source of truth; make the Capture marker
         // agree with it (rewritten only when they differ, never cleared because a
@@ -256,6 +261,7 @@ final class HubSession: ObservableObject {
             break
         }
         await AgentIdentity.shared.refresh()
+        await ConversationNotifications.shared.activate(await APIClient.shared.currentConfig())
         isPaired = true
         pairingEpoch += 1
         HubWatchRelay.shared.pushStatus()
@@ -457,15 +463,20 @@ final class HubSession: ObservableObject {
         // A re-pair starts a fresh stream; the one on the old hub must not keep counting.
         listenTask?.cancel()
         guard let stream = await APIClient.shared.eventStream(types: [
-            "decision_created", "decision_resolved", "identity_changed",
+            "decision_created", "decision_resolved", "identity_changed", "session_message_appended",
         ]) else { return }
         listenTask = Task {
             for await update in stream {
                 guard !Task.isCancelled else { return }
                 switch update {
                 case .connected:
+                    NotificationCenter.default.post(name: .conversationTranscriptChanged, object: nil)
                     await refreshDecisionCount()
                     await AgentIdentity.shared.refresh()
+                case .changed(let frame) where frame.type == "session_message_appended":
+                    if let id = frame.payload?.session_id, !id.isEmpty {
+                        NotificationCenter.default.post(name: .conversationTranscriptChanged, object: id)
+                    }
                 case .changed(let frame) where frame.type == "identity_changed":
                     await AgentIdentity.shared.refresh()
                 case .changed: await refreshDecisionCount()
@@ -511,6 +522,7 @@ enum AppTab: Hashable {
 
 struct MainTabs: View {
     @EnvironmentObject var session: HubSession
+    @ObservedObject private var notifications = ConversationNotifications.shared
     // Observe so a later identity_changed (Settings rename) rebuilds the tab
     // bar. Observing alone is not enough on iOS 26: the liquid-glass tab bar
     // snapshots `.tabItem` on first insert, which is why the chat tab used to
@@ -549,7 +561,9 @@ struct MainTabs: View {
         .liquidGlassTabMinimize()
         .onAppear {
             if !voiceSetupCompleted { showVoiceSetup = true }
+            followNotification()
         }
+        .onChange(of: notifications.openChat) { _, open in if open { followNotification() } }
         .task(id: session.pairingEpoch) {
             // After a pairing change: learn what is held, ask once, and send what
             // belongs to this Mac.
@@ -565,5 +579,11 @@ struct MainTabs: View {
                 showVoiceSetup = false
             }
         }
+    }
+
+    private func followNotification() {
+        guard notifications.openChat else { return }
+        notifications.openChat = false
+        if notifications.enabled { tab = .chat }
     }
 }
