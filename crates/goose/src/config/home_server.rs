@@ -31,7 +31,21 @@ const TOOLS: &[(&str, &str)] = &[
     ("search_releases", "Search for release choices by title."),
 ];
 
-pub fn valid_relay_token(value: &str) -> bool {
+pub fn checked_endpoint(endpoint: &str) -> Result<Url> {
+    let url = Url::parse(endpoint)?;
+    ensure!(
+        url.scheme() == "https"
+            && url.host().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none(),
+        "enter an HTTPS URL without credentials, query or fragment"
+    );
+    Ok(url)
+}
+
+pub fn valid_scoped_token(value: &str) -> bool {
     (32..=150).contains(&value.len())
         && value
             .bytes()
@@ -76,7 +90,7 @@ pub fn relay_token(dir: &Path) -> Result<String> {
         .take(162)
         .read_to_string(&mut raw)?;
     ensure!(
-        raw.len() <= 161 && valid_relay_token(raw.trim()),
+        raw.len() <= 161 && valid_scoped_token(raw.trim()),
         "invalid relay token"
     );
     Ok(raw.trim().to_owned())
@@ -168,16 +182,7 @@ impl MediaGateway {
     }
 
     fn base_url(&self) -> Result<Url> {
-        let mut url = Url::parse(&self.endpoint)?;
-        ensure!(
-            url.scheme() == "https"
-                && url.host().is_some()
-                && url.username().is_empty()
-                && url.password().is_none()
-                && url.query().is_none()
-                && url.fragment().is_none(),
-            "enter an HTTPS API base URL without credentials, query or fragment"
-        );
+        let mut url = checked_endpoint(&self.endpoint)?;
         if !url.path().ends_with('/') {
             url.path_segments_mut()
                 .map_err(|_| anyhow::anyhow!("invalid API path"))?
@@ -217,7 +222,7 @@ impl MediaGateway {
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(12));
         if let Some(pem) = &self.ca_pem {
-            builder = builder.tls_certs_merge([reqwest::Certificate::from_pem(pem.as_bytes())?]);
+            builder = builder.tls_certs_only([reqwest::Certificate::from_pem(pem.as_bytes())?]);
         }
         Ok(MediaClient {
             url,

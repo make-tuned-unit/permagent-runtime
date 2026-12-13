@@ -181,7 +181,7 @@ async fn receive(
     let provided = one_header(request.headers(), header::AUTHORIZATION.as_str())
         .and_then(|v| v.strip_prefix("Bearer "))
         .ok_or(StatusCode::UNAUTHORIZED)?;
-    if !home_server::valid_relay_token(provided) {
+    if !home_server::valid_scoped_token(provided) {
         return Err(StatusCode::UNAUTHORIZED);
     }
     let legacy_vault = receiver.vault.clone();

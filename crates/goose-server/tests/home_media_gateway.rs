@@ -77,7 +77,7 @@ async fn household_gateway_binds_tools_jobs_links_and_retries_to_one_enrollment(
     let endpoint = format!("{origin}/den/v1");
     let new_gateway = || MediaGateway::new(endpoint.clone(), BEARER.into(), Some(pem.clone()));
     let mut gateway = new_gateway();
-    gateway.events_vault = Some(dir);
+    gateway.events_vault = Some(dir.clone());
     assert!(MediaGateway::new(endpoint.clone(), BEARER.into(), None)
         .connect()?
         .schemas()
@@ -172,7 +172,10 @@ async fn household_gateway_binds_tools_jobs_links_and_retries_to_one_enrollment(
         1
     );
 
-    Enrollment::PrivateMedia(new_gateway()).save()?;
+    let mut replacement = new_gateway();
+    replacement.events_vault = Some(dir);
+    Enrollment::PrivateMedia(replacement).save()?;
+    assert_eq!(callback(RELAY, &packet).send().await?.status(), 403);
     let held = send_turn(reply(), &state, session, "Request Fixture Film", history()).await?;
     assert!(held.contains("different home server connection"), "{held}");
     assert_eq!(calls.lock().unwrap().len(), 1);

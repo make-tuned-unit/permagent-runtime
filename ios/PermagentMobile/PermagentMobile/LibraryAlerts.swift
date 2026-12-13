@@ -45,12 +45,13 @@ private extension LibraryPair {
         config.urlCredentialStorage = nil
         config.timeoutIntervalForResource = 12
         guard let url = markerURL, let host = url.host else { throw URLError(.badURL) }
-        let session = URLSession(configuration: config, delegate: LibraryTLS(host: host, port: url.port ?? 443, pin: pin), delegateQueue: nil)
+        let tls = LibraryTLS(host: host, port: url.port ?? 443, pin: pin)
+        let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
 
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
-        let (bytes, response) = try await session.bytes(for: request)
+        let (bytes, response) = try await session.bytes(for: request, delegate: tls)
         guard let http = response as? HTTPURLResponse, http.statusCode == 200,
               response.url == url, http.mimeType == "application/json" else { throw URLError(.badServerResponse) }
         var data = Data()
@@ -76,8 +77,8 @@ private final class LibraryTLS: NSObject, URLSessionTaskDelegate {
         self.pin = pin
     }
 
-    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge) async
-        -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+    func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
         let space = challenge.protectionSpace
         guard space.authenticationMethod == NSURLAuthenticationMethodServerTrust,
               space.host.caseInsensitiveCompare(host) == .orderedSame, space.port == port, let trust = space.serverTrust,
@@ -86,8 +87,11 @@ private final class LibraryTLS: NSObject, URLSessionTaskDelegate {
               SecTrustSetNetworkFetchAllowed(trust, false) == errSecSuccess,
               SecTrustSetAnchorCertificates(trust, [leaf] as CFArray) == errSecSuccess,
               SecTrustSetAnchorCertificatesOnly(trust, true) == errSecSuccess,
-              SecTrustEvaluateWithError(trust, nil) else { return (.cancelAuthenticationChallenge, nil) }
-        return (.useCredential, URLCredential(trust: trust))
+              SecTrustEvaluateWithError(trust, nil) else {
+            completionHandler(.cancelAuthenticationChallenge, nil)
+            return
+        }
+        completionHandler(.useCredential, URLCredential(trust: trust))
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,

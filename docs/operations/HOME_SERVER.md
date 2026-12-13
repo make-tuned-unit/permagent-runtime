@@ -4,7 +4,7 @@ Run the following commands on the computer running your Permagent hub, as the ac
 
 ## General tools
 
-For a household service that exposes an MCP Streamable HTTP endpoint, run `permagent home-server add-tools`. Enter the name, endpoint and authentication headers for that service in the setup dialog. This registers its tools as an ordinary agent extension. You can add more than one service and manage them in the Tools settings.
+For a household service that exposes an MCP Streamable HTTP endpoint, run `permagent home-server add-tools`. Enter the name, endpoint and authentication headers for that service in the setup dialog. This registers its tools as an ordinary agent extension. Tool results can reach the model selected for that chat. You can add more than one service and manage them in the Tools settings.
 
 ## Private media
 
@@ -15,7 +15,7 @@ permagent home-server connect https://media.home.example/api/v1
 permagent home-server status
 ```
 
-The CLI prompts for the gateway bearer token and verifies the tools advertised by the server before saving the connection. For a household certificate authority, add `--ca-file /path/to/home-ca.pem`. Configure a tool-capable GGUF model in the hub's local Ollama service through Permagent's `local_default_model` setting. The hub contacts IPv4 loopback on port 11434 by default. Set `PERMAGENT_PRIVATE_MEDIA_OLLAMA_PORT` on the hub process to use another local port.
+The CLI prompts for the gateway bearer token and verifies the tools advertised by the server before saving the connection. For a household certificate authority, add `--ca-file /path/to/home-ca.pem`. The connection then uses that CA as its trust root and verifies the server hostname. Configure a tool-capable GGUF model in the hub's local Ollama service through Permagent's `local_default_model` setting. The hub contacts IPv4 loopback on port 11434 by default. Set `PERMAGENT_PRIVATE_MEDIA_OLLAMA_PORT` on the hub process to use another local port.
 
 Open **Private media** in the iPhone chat header and start a fresh conversation. Try “What movies are in my library?” A read-only gateway can expose just its library. A gateway with request and status support can return a job ID and let the user check its progress in the same chat. Numbered release choices require a gateway that implements release search and selection.
 
@@ -66,4 +66,10 @@ After APNs setup on the hub, enable **Conversation alerts** on the paired iPhone
 
 A home library can also expose a single readiness marker directly to the phone. In **Control → Library alerts**, scan the server’s QR code or paste its pairing code. The phone records the current marker as its baseline. A change shows “Ready to watch.” iOS schedules the background checks.
 
-The pairing code is a JSON object with `type` set to `permagent-library-v1`, the full HTTPS marker `url`, the lowercase DER leaf certificate fingerprint in `certificateSHA256`, and a dedicated marker-read `token` of 32–150 URL-safe characters. The phone pins that certificate, verifies the hostname and refuses redirects. The endpoint returns `{"marker":"0123456789abcdef0123456789abcdef"}` with content type `application/json`. Change the 32-character lowercase hex marker on a readiness update. Supply a new code when the certificate or token changes. Existing Henry QR codes and saved iPhone pairings continue to work.
+Run the following on the hub to print a code the iPhone can paste. Supply the fingerprint from the server operator or its leaf certificate. The command prompts for the dedicated read token. The printed code contains that credential.
+
+```sh
+permagent home-server library-code https://library.home.example/ready --fingerprint "$LEAF_SHA256"
+```
+
+For servers that issue their own codes, the pairing code is a JSON object with `type` set to `permagent-library-v1`, the full HTTPS marker `url`, the lowercase DER leaf certificate fingerprint in `certificateSHA256`, and a dedicated marker-read `token` of 32–150 URL-safe characters. The phone pins that certificate, verifies the hostname and refuses redirects. The endpoint returns `{"marker":"0123456789abcdef0123456789abcdef"}` with content type `application/json`. Change the 32-character lowercase hex marker on a readiness update. Supply a new code when the certificate or token changes. Existing Henry QR codes and saved iPhone pairings continue to work.
