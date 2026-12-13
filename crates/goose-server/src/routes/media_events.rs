@@ -213,6 +213,11 @@ async fn receive(
         .pool_clone()
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let notify = receiver.app.media_push.is_some()
+        && receiver
+            .app
+            .device_registry
+            .has_media_recipient(&session_id);
     match media_receipt::record(
         &pool,
         &session_id,
@@ -220,6 +225,7 @@ async fn receive(
         &packet.message_id,
         &digest,
         packet.render(),
+        notify,
     )
     .await
     .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
@@ -232,7 +238,9 @@ async fn receive(
                 PermagentEventType::SessionMessageAppended,
                 serde_json::json!({"session_id": session_id}),
             ));
-            super::media_push::notify_session(&receiver.app, &session_id).await;
+            if notify {
+                super::media_push::wake(&receiver.app);
+            }
         }
     }
     Ok(Json(Receipt {

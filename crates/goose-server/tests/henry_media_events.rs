@@ -249,5 +249,53 @@ async fn paired_delivery_is_private_atomic_and_idempotent() {
         .query_row("SELECT cursor FROM bindings", [], |row| row.get(0))
         .unwrap();
     assert_eq!(cursor, 0);
+    // A worker can restart after the HTTP acknowledgement. Its durable handoff coalesces
+    // per conversation and clearing an older generation cannot race away a newer one.
+    use permagent::session::media_receipt::{clear_alert, pending_alerts, record, Delivery};
+    assert!(pending_alerts(&pool).await.unwrap().is_empty());
+    sqlx::query("CREATE TRIGGER fail_outbox BEFORE INSERT ON henry_media_alert_outbox BEGIN SELECT RAISE(ABORT, 'fixture'); END").execute(&pool).await.unwrap();
+    let admit = |event, id: &'static str| {
+        record(&pool, &session, event, id, "digest", "Fixture".into(), true)
+    };
+    assert!(admit(20, "synthetic-20").await.is_err());
+    let failed: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM henry_media_event_receipts WHERE event_id=20")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(failed, 0);
+    let failed_messages: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM henry_media_transcript WHERE message_id='synthetic-20'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(failed_messages, 0);
+    sqlx::query("DROP TRIGGER fail_outbox")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(admit(20, "synthetic-20").await.unwrap(), Delivery::Appended);
+    let reopened = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(permagent::config::paths::Paths::spectral_db()),
+    )
+    .await
+    .unwrap();
+    let pending = pending_alerts(&reopened).await.unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].0, session);
+    assert_eq!(admit(20, "synthetic-20").await.unwrap(), Delivery::Replayed);
+    assert_eq!(pending_alerts(&reopened).await.unwrap(), pending);
+    assert_eq!(admit(21, "synthetic-21").await.unwrap(), Delivery::Appended);
+    let newer = pending_alerts(&reopened).await.unwrap();
+    assert_eq!(newer.len(), 1);
+    assert_ne!(newer[0].1, pending[0].1);
+    clear_alert(&reopened, &session, &pending[0].1)
+        .await
+        .unwrap();
+    assert_eq!(pending_alerts(&pool).await.unwrap(), newer);
+    clear_alert(&reopened, &session, &newer[0].1).await.unwrap();
+    assert!(pending_alerts(&pool).await.unwrap().is_empty());
     server.abort();
 }

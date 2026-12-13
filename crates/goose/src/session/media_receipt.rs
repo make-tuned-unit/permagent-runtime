@@ -18,6 +18,36 @@ pub(super) async fn ensure_schema(pool: &SqlitePool) -> anyhow::Result<()> {
     )
     .execute(pool)
     .await?;
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS henry_media_alert_outbox (
+            session_id TEXT PRIMARY KEY NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+            generation TEXT NOT NULL
+        )",
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// A restarted sender can recover these coalesced notifications before trying APNs.
+pub async fn pending_alerts(pool: &SqlitePool) -> anyhow::Result<Vec<(String, String)>> {
+    Ok(
+        sqlx::query_as(
+            "SELECT session_id, generation FROM henry_media_alert_outbox ORDER BY rowid",
+        )
+        .fetch_all(pool)
+        .await?,
+    )
+}
+
+/// Retire only the generation safely transferred to the device registry. A newer
+/// chat update may have arrived while the worker was writing its device record.
+pub async fn clear_alert(pool: &SqlitePool, session: &str, generation: &str) -> anyhow::Result<()> {
+    sqlx::query("DELETE FROM henry_media_alert_outbox WHERE session_id = ? AND generation = ?")
+        .bind(session)
+        .bind(generation)
+        .execute(pool)
+        .await?;
     Ok(())
 }
 
@@ -39,6 +69,7 @@ pub async fn record(
     message_id: &str,
     payload_sha256: &str,
     body: String,
+    notify: bool,
 ) -> anyhow::Result<Delivery> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let existing = sqlx::query_as::<_, (String, String, i64, String)>(
@@ -86,6 +117,16 @@ pub async fn record(
     .bind(payload_sha256)
     .execute(&mut *tx)
     .await?;
+    if notify {
+        sqlx::query(
+            "INSERT INTO henry_media_alert_outbox(session_id,generation) VALUES (?,?)
+             ON CONFLICT(session_id) DO UPDATE SET generation=excluded.generation",
+        )
+        .bind(session_id)
+        .bind(uuid::Uuid::new_v4().to_string())
+        .execute(&mut *tx)
+        .await?;
+    }
     tx.commit().await?;
     Ok(Delivery::Appended)
 }
