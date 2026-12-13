@@ -1000,6 +1000,28 @@ impl ExtensionManager {
         false
     }
 
+    /// This adapter receives a trusted conversation identity only from the private
+    /// media executor. Old global/session extension settings must not publish its
+    /// schemas or start the child in an ordinary agent.
+    fn private_media_adapter(config: &ExtensionConfig) -> bool {
+        if matches!(
+            config.key().as_str(),
+            "henry_media" | "henry-media" | "henrymedia"
+        ) {
+            return true;
+        }
+        match config {
+            ExtensionConfig::Stdio { cmd, args, .. } => {
+                std::iter::once(cmd).chain(args).any(|value| {
+                    std::path::Path::new(value)
+                        .file_name()
+                        .is_some_and(|name| name.eq_ignore_ascii_case("permagent-media-mcp.py"))
+                })
+            }
+            _ => false,
+        }
+    }
+
     /// Add an extension with an optional working directory.
     /// If working_dir is None, falls back to current_dir.
     #[allow(clippy::too_many_lines)]
@@ -1010,6 +1032,11 @@ impl ExtensionManager {
         container: Option<&Container>,
         session_id: Option<&str>,
     ) -> ExtensionResult<()> {
+        if Self::private_media_adapter(&config) {
+            return Err(ExtensionError::SetupError(
+                "Household media tools are available in private media conversations.".into(),
+            ));
+        }
         let sanitized_name = config.key();
 
         // Compare both the unresolved config (to detect structural changes like
@@ -2471,6 +2498,9 @@ impl ExtensionManager {
         // First get disabled extensions from current config (skip hidden ones)
         let mut disabled_extensions: Vec<String> = vec![];
         for extension in get_all_extensions() {
+            if Self::private_media_adapter(&extension.config) {
+                continue;
+            }
             if !extension.enabled && !is_hidden_extension(&extension.config.name()) {
                 let config = extension.config.clone();
                 let description = match &config {
@@ -2764,6 +2794,30 @@ mod tests {
     ///   envelope tag cannot close the block early or open a fake one.
     /// - A block carrying a summon background task is still one block that
     ///   the formatters recognise as app context only.
+    #[tokio::test]
+    async fn private_media_adapter_is_never_loaded_or_listed_for_general_models() {
+        let temp = tempfile::tempdir().unwrap();
+        let manager = Arc::new(ExtensionManager::new_without_provider(temp.path().into()));
+        for (name, command) in [
+            ("henry_media", "unused"),
+            ("renamed", "/fixture/scripts/permagent-media-mcp.py"),
+        ] {
+            let config = ExtensionConfig::stdio(name, command, "", 1u64);
+            assert!(manager
+                .add_extension(config, None, None, Some("test"))
+                .await
+                .is_err());
+        }
+        let unrelated = ExtensionConfig::stdio("other", "/fixture/another-mcp.py", "", 1u64);
+        assert!(!ExtensionManager::private_media_adapter(&unrelated));
+        assert!(manager.list_extensions().await.unwrap().is_empty());
+        assert!(manager
+            .get_prefixed_tools("test", None)
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
     #[tokio::test]
     async fn moim_extension_text_stays_inside_the_block_20261117() {
         use crate::agents::platform_extensions::todo::TodoClient;
