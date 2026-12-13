@@ -31,6 +31,8 @@ pub(super) struct MediaAlerts {
     origins: Vec<String>,
     registration: Option<PushRegistration>,
     pending: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    latest_session: Option<String>,
 }
 
 impl MediaAlerts {
@@ -116,6 +118,7 @@ impl DeviceRegistry {
                 {
                     d.media_alerts.registration = None;
                     d.media_alerts.pending = None;
+                    d.media_alerts.latest_session = None;
                     changed = true;
                 }
             }
@@ -123,6 +126,7 @@ impl DeviceRegistry {
             if alerts.registration != registration {
                 alerts.registration = registration;
                 alerts.pending = None;
+                alerts.latest_session = None;
                 changed = true;
             }
             changed
@@ -153,8 +157,20 @@ impl DeviceRegistry {
                 return false;
             }
             device.media_alerts.pending = Some(generation.to_owned());
+            device.media_alerts.latest_session = Some(session_id.to_owned());
             true
         })
+    }
+
+    pub(crate) fn latest_alert_session(&self, device_id: &str) -> Option<String> {
+        let devices = self.devices.lock().unwrap();
+        let device = devices.iter().find(|d| {
+            d.id == device_id
+                && d.scope == DeviceScope::Full
+                && !d.revoked
+                && d.media_alerts.registration.is_some()
+        })?;
+        device.media_alerts.latest_session.clone()
     }
 
     pub(crate) fn pending_alerts(&self) -> Vec<PendingAlert> {
@@ -191,6 +207,7 @@ impl DeviceRegistry {
             a.pending = None;
             if retire_token {
                 a.registration = None;
+                a.latest_session = None;
             }
             true
         })
@@ -227,6 +244,11 @@ mod tests {
         let pending = registry.pending_alerts();
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].device_id, a.id);
+        assert_eq!(
+            registry.latest_alert_session(&a.id).as_deref(),
+            Some("session")
+        );
+        assert!(registry.latest_alert_session(&b.id).is_none());
         registry.queue_media_alert("session", "2").unwrap();
         registry.finish_alert(&pending[0], true).unwrap();
         assert_ne!(

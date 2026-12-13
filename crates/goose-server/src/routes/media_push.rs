@@ -263,6 +263,21 @@ pub(crate) async fn register(
     store(&state.device_registry, &id, Some(registration))
 }
 
+/// Resolve a content-free notification tap on the paired connection.
+pub(crate) async fn latest(
+    State(state): State<Arc<AppState>>,
+    Extension(principal): Extension<AuthPrincipal>,
+) -> Result<axum::response::Response, StatusCode> {
+    use axum::response::IntoResponse;
+    let AuthPrincipal::Device(id) = principal else {
+        return Err(StatusCode::FORBIDDEN);
+    };
+    Ok(match state.device_registry.latest_alert_session(&id) {
+        Some(session) => Json(serde_json::json!({"session_id": session})).into_response(),
+        None => StatusCode::NO_CONTENT.into_response(),
+    })
+}
+
 pub(crate) async fn unregister(
     State(state): State<Arc<AppState>>,
     Extension(principal): Extension<AuthPrincipal>,

@@ -295,6 +295,10 @@ pub fn routes(state: Arc<AppState>) -> Router {
             "/api/devices/me/push-token",
             post(super::media_push::register).delete(super::media_push::unregister),
         )
+        .route(
+            "/api/devices/me/latest-conversation-alert",
+            get(super::media_push::latest),
+        )
         .route("/api/devices/{id}", patch(rename_device))
         .route("/api/devices/{id}/revoke", post(revoke_device))
         .route(

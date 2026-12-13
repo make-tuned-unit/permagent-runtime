@@ -119,8 +119,7 @@ pub async fn record(
     .await?;
     if notify {
         sqlx::query(
-            "INSERT INTO henry_media_alert_outbox(session_id,generation) VALUES (?,?)
-             ON CONFLICT(session_id) DO UPDATE SET generation=excluded.generation",
+            "INSERT OR REPLACE INTO henry_media_alert_outbox(session_id,generation) VALUES (?,?)",
         )
         .bind(session_id)
         .bind(uuid::Uuid::new_v4().to_string())
