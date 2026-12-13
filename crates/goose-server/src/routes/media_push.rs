@@ -272,9 +272,21 @@ pub(crate) async fn latest(
     let AuthPrincipal::Device(id) = principal else {
         return Err(StatusCode::FORBIDDEN);
     };
-    Ok(match state.device_registry.latest_alert_session(&id) {
-        Some(session) => Json(serde_json::json!({"session_id": session})).into_response(),
-        None => StatusCode::NO_CONTENT.into_response(),
+    let Some(session) = state.device_registry.latest_alert_session(&id) else {
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    };
+    let pool = state
+        .session_manager()
+        .pool_clone()
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let exists = permagent::session::media_transcript::is_private(&pool, &session)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    Ok(if exists {
+        Json(serde_json::json!({"session_id": session})).into_response()
+    } else {
+        StatusCode::NO_CONTENT.into_response()
     })
 }
 

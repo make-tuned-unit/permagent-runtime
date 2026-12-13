@@ -124,9 +124,11 @@ impl DeviceRegistry {
             }
             let alerts = &mut records[index].media_alerts;
             if alerts.registration != registration {
+                if registration.is_none() {
+                    alerts.pending = None;
+                    alerts.latest_session = None;
+                }
                 alerts.registration = registration;
-                alerts.pending = None;
-                alerts.latest_session = None;
                 changed = true;
             }
             changed
@@ -255,6 +257,14 @@ mod tests {
             registry.pending_alerts()[0].generation,
             pending[0].generation
         );
+        let before_rotation = registry.pending_alerts().pop().unwrap();
+        registry
+            .set_push_registration(&a.id, registration("cccc"))
+            .unwrap();
+        registry.finish_alert(&before_rotation, true).unwrap();
+        let after_rotation = registry.pending_alerts().pop().unwrap();
+        assert_eq!(after_rotation.registration.token, "cccc");
+        assert_eq!(before_rotation.generation, after_rotation.generation);
         registry.revoke(&a.id).unwrap();
         assert!(registry.pending_alerts().is_empty());
         registry.queue_media_alert("session", "3").unwrap();
