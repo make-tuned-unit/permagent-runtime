@@ -390,6 +390,14 @@ const ROUTE_COVERAGE: &[(&str, Result<&str, &str>)] = &[
     ),
     ("librarian", Ok("librarian")),
     ("local_inference", Ok("model_manager")),
+    (
+        "media_events",
+        Err("loopback callback for private media milestones"),
+    ),
+    (
+        "media_push",
+        Err("paired-device registration and delivery of conversation alerts"),
+    ),
     ("meetings", Ok("meeting_dictation")),
     ("model_discovery", Ok("model_manager")),
     (
@@ -404,6 +412,10 @@ const ROUTE_COVERAGE: &[(&str, Result<&str, &str>)] = &[
     ),
     ("packs", Ok("cost_optimizer")),
     ("people", Ok("people")),
+    (
+        "private_media",
+        Err("private chat execution is isolated from general agent tools"),
+    ),
     ("program", Err("declarative program DAG hand-off, internal")),
     ("project_stack_detection", Ok("projects")),
     ("projects", Ok("projects")),
