@@ -1263,7 +1263,11 @@ mod tests {
         let get = |key: &str| env.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
         assert_eq!(
             get("PATH"),
-            Some(format!("{}:/usr/bin:/bin", venv_bin.display()))
+            Some(format!(
+                "{}:{}:/usr/bin:/bin",
+                venv_bin.display(),
+                layout.scratch_dir(&run_id).join("tools").display()
+            ))
         );
         assert_eq!(get("PIP_REQUIRE_VIRTUALENV").as_deref(), Some("1"));
         assert_eq!(get("PYTHONNOUSERSITE").as_deref(), Some("1"));
@@ -1274,12 +1278,17 @@ mod tests {
         assert!(get("GIT_CONFIG_COUNT").is_some(), "the push block is kept");
 
         // A goal worktree with no activation file still gets the hardening.
+        let bare_run_id = format!("{run_id}-bare");
         let bare = std::path::Path::new("/repos")
             .join(goal_engine::GOAL_WORKTREES_DIR)
-            .join("k2-never-bootstrapped");
+            .join(&bare_run_id);
         let env = child_process_env(Some(&bare), Some("/usr/bin"));
         assert!(env.contains(&("PIP_USER".to_string(), "0".to_string())));
-        assert!(env.contains(&("PATH".to_string(), "/usr/bin".to_string())));
+        let bare_tools = layout.scratch_dir(&bare_run_id).join("tools");
+        assert!(env.contains(&(
+            "PATH".to_string(),
+            format!("{}:/usr/bin", bare_tools.display())
+        )));
 
         // Ordinary directories: exactly the login PATH, nothing else.
         assert_eq!(
@@ -1290,6 +1299,7 @@ mod tests {
             vec![("PATH".to_string(), "/usr/bin".to_string())]
         );
         let _ = std::fs::remove_dir_all(layout.run_dir(&run_id));
+        let _ = std::fs::remove_dir_all(layout.run_dir(&bare_run_id));
     }
 
     /// K2 end to end through the real shell tool: a command in a goal

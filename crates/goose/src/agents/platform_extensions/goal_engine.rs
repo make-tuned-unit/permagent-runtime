@@ -2408,15 +2408,8 @@ pub(crate) async fn create_goal_worktree(
     baseline: &str,
     run_id: &str,
 ) -> Result<PathBuf, String> {
-    let base_dir = goal_worktrees_dir(repo);
-    if let Err(e) = std::fs::create_dir_all(&base_dir) {
-        return Err(format!(
-            "Failed to create goal worktree directory {}: {}",
-            base_dir.display(),
-            e
-        ));
-    }
-    let dest = base_dir.join(run_id);
+    // Git creates missing parent directories after it validates the baseline.
+    let dest = goal_worktrees_dir(repo).join(run_id);
 
     // D2: `git worktree add -b` creates the branch before it fails on an
     // occupied path. Remember whether the branch was already there, so a

@@ -128,6 +128,8 @@ jobs:
           trap 'kill "$monitor_pid" 2>/dev/null || true' EXIT
           cargo test --locked --workspace --exclude permagent-brain-tests --lib --tests
         env:
+          # Exercise deep orchestration futures with the production runtime's stack size.
+          RUST_MIN_STACK: "67108864"
           RUST_BACKTRACE: ${{ matrix.os == 'ubuntu-latest' && 'full' || '0' }}
           RUST_LIB_BACKTRACE: ${{ matrix.os == 'ubuntu-latest' && 'full' || '0' }}
       - name: Brain tests (V8-free, isolated from workspace feature unification)
