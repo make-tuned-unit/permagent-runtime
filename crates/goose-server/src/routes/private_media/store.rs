@@ -1,4 +1,4 @@
-use super::{local::MediaCall, unavailable, ErrorResponse};
+use super::{local::MediaCall, releases::Candidate, unavailable, ErrorResponse};
 use permagent::conversation::message::Message;
 use permagent::session::media_transcript::append_media_transcript;
 use sha2::{Digest, Sha256};
@@ -76,6 +76,14 @@ pub(super) async fn begin(
         UNIQUE(session_id, request_id))").execute(&mut *tx).await.map_err(|_| unavailable())?;
     sqlx::query("CREATE INDEX IF NOT EXISTS henry_media_turn_order ON henry_media_turns(session_id,turn_order)")
         .execute(&mut *tx).await.map_err(|_| unavailable())?;
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS henry_media_choices(
+        session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+        request_id TEXT NOT NULL, choices_json TEXT NOT NULL)",
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(|_| unavailable())?;
     let inserted = sqlx::query(
         "INSERT INTO henry_media_turns(session_id,request_id,input_digest,user_message_id)
         VALUES (?,?,?,?) ON CONFLICT DO NOTHING",
@@ -212,6 +220,42 @@ pub(super) async fn previous_proposal(
         .flatten()
         .map(|s| serde_json::from_str(&s))
         .transpose()?)
+}
+
+/// Only the most recent list is retained. Selection requires the immediately
+/// preceding turn to have displayed the list successfully in this conversation.
+pub(super) async fn save_choices(
+    pool: &SqlitePool,
+    session: &str,
+    request: &str,
+    choices: &[Candidate],
+) -> anyhow::Result<()> {
+    sqlx::query("INSERT INTO henry_media_choices(session_id,request_id,choices_json) VALUES (?,?,?)
+        ON CONFLICT(session_id) DO UPDATE SET request_id=excluded.request_id,choices_json=excluded.choices_json")
+        .bind(session).bind(request).bind(serde_json::to_string(choices)?).execute(pool).await?;
+    Ok(())
+}
+
+pub(super) async fn select_choice(
+    pool: &SqlitePool,
+    session: &str,
+    request: &str,
+    number: usize,
+) -> anyhow::Result<Option<MediaCall>> {
+    let choices: Option<String> = sqlx::query_scalar("SELECT c.choices_json FROM henry_media_choices c
+        JOIN henry_media_turns t ON t.session_id=c.session_id AND t.request_id=c.request_id
+        WHERE c.session_id=? AND t.reply_json IS NOT NULL AND t.turn_order=(
+            SELECT MAX(p.turn_order) FROM henry_media_turns p WHERE p.session_id=c.session_id AND p.turn_order<(
+                SELECT turn_order FROM henry_media_turns WHERE session_id=c.session_id AND request_id=?))")
+        .bind(session).bind(request).fetch_optional(pool).await?;
+    let choices: Vec<Candidate> = choices
+        .map(|s| serde_json::from_str(&s))
+        .transpose()?
+        .unwrap_or_default();
+    Ok(number
+        .checked_sub(1)
+        .and_then(|index| choices.into_iter().nth(index))
+        .map(Candidate::into_request))
 }
 
 pub(super) async fn record_job(
@@ -367,6 +411,45 @@ mod tests {
             ["Request Example (2008)", "Check status."]
         );
         assert_eq!(job, Some(returned));
+        let (_, candidates) =
+            super::super::releases::read(&json!({"ok":true,"result":{"status":"ready",
+            "untrusted_provider_data":true, "results":[{"candidate_id":"a".repeat(64),
+                "title":"Private search", "acquisition_authorized":false}]}}))
+            .unwrap();
+        save_choices(&pool, "A", "two", &candidates).await.unwrap();
+        assert!(select_choice(&pool, "A", "three", 1)
+            .await
+            .unwrap()
+            .is_none());
+        finish(&pool, "A", "two", "Displayed search options".into())
+            .await
+            .unwrap();
+        assert_eq!(
+            select_choice(&pool, "A", "three", 1)
+                .await
+                .unwrap()
+                .unwrap()
+                .arguments["candidate_id"],
+            "a".repeat(64)
+        );
+        assert!(select_choice(&pool, "A", "three", 2)
+            .await
+            .unwrap()
+            .is_none());
+        begin(&pool, "B", "three", "Request option 1", true)
+            .await
+            .unwrap();
+        assert!(select_choice(&pool, "B", "three", 1)
+            .await
+            .unwrap()
+            .is_none());
+        begin(&pool, "A", "later", "Request option 1", true)
+            .await
+            .unwrap();
+        assert!(select_choice(&pool, "A", "later", 1)
+            .await
+            .unwrap()
+            .is_none());
         let shared: String = sqlx::query_scalar("SELECT group_concat(content_json) FROM messages")
             .fetch_one(&pool)
             .await

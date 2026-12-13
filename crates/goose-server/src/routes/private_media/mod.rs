@@ -1,6 +1,7 @@
 //! Household media is a separate, local-only chat execution path. The general agent,
 //! extensions, prompt builder, telemetry and post-turn workers never see these turns.
 mod local;
+mod releases;
 mod store;
 
 use super::errors::ErrorResponse;
@@ -77,6 +78,8 @@ pub(super) fn matches_intent(text: &str) -> bool {
         .next()
         .is_some_and(|word| word.eq_ignore_ascii_case("/media"));
     explicit
+        || releases::requested(text)
+        || releases::media_link(text)
         || MEDIA.is_match(text)
         || (!ORDINARY_WORK.is_match(text)
             && (WATCH_OR_EDITION.is_match(text) || TITLE_REQUEST.is_match(text)))
