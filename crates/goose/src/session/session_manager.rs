@@ -3941,6 +3941,8 @@ impl SessionStorage {
                     info!("Initializing Spectral schema at {:?}", self.db_path);
                     spectral_schema::init_spectral_db(&self.pool).await?;
                 }
+                super::media_transcript::ensure_schema(&self.pool).await?;
+                super::media_receipt::ensure_schema(&self.pool).await?;
                 Ok::<(), anyhow::Error>(())
             })
             .await?;

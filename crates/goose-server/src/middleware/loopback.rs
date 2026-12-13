@@ -177,6 +177,16 @@ pub fn check_bridge_request(
     authority: Option<&str>,
     auth: &BridgeAuth,
 ) -> Result<(), (StatusCode, &'static str)> {
+    check_direct_local_request(headers, authority)?;
+    check_credential(headers, auth)
+        .map_err(|status| (status, "the bridge or daemon token is missing or wrong"))
+}
+
+/// Reject reverse-proxied requests even when the proxy itself connects on loopback.
+pub(crate) fn check_direct_local_request(
+    headers: &HeaderMap,
+    authority: Option<&str>,
+) -> Result<(), (StatusCode, &'static str)> {
     if headers.keys().any(|name| {
         let name = name.as_str();
         PROXY_HEADERS.contains(&name) || name.starts_with("tailscale-")
@@ -193,8 +203,7 @@ pub fn check_bridge_request(
     if !host.is_some_and(is_loopback_host) {
         return Err((StatusCode::FORBIDDEN, "the Host is not a loopback address"));
     }
-    check_credential(headers, auth)
-        .map_err(|status| (status, "the bridge or daemon token is missing or wrong"))
+    Ok(())
 }
 
 async fn guard_bridge(

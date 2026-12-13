@@ -387,6 +387,8 @@ pub enum PermagentEventType {
     /// or selected chat applies to every chat surface: desktop dock, Orb,
     /// World voice, phone, watch). Payload: `{session_id, name, origin_client}`.
     CurrentChatSessionChanged,
+    /// An external event appended to a conversation. Only its opaque session ID is broadcast.
+    SessionMessageAppended,
     DecisionResolved,
     /// Option A: the independent review an owner's Approve started changed
     /// state. The decision is still open unless the state is `approved`.

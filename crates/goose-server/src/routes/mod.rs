@@ -51,6 +51,7 @@ pub mod job_health;
 pub mod librarian;
 #[cfg(feature = "local-inference")]
 pub mod local_inference;
+pub mod media_events;
 pub mod meetings;
 pub mod model_discovery;
 pub mod model_review;
@@ -106,6 +107,8 @@ pub fn configure(state: Arc<crate::state::AppState>) -> Router {
     let mut public = Router::new()
         .merge(status::routes(state.clone()))
         .merge(version::routes(state.clone()))
+        // Dedicated local delivery credential, independent of pairing/daemon auth.
+        .merge(media_events::routes(state.clone()))
         // `/events` WS: token-validated inside its upgrade handler (bearer
         // header for native clients, `?token=` for browsers), like `/voice`.
         .merge(events::routes(state.clone()))
