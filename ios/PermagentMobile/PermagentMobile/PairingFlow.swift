@@ -325,3 +325,54 @@ enum KeychainLoad: Equatable {
     case notFound
     case unreadable
 }
+
+/// A separate, marker-only library pairing. The optional endpoint keeps Keychain
+/// entries written by the original Henry client decodable after an upgrade.
+struct LibraryPair: Codable, Equatable {
+    let host: String
+    let pin: String
+    let key: String
+    private let endpoint: URL?
+    var marker: String = ""
+
+    var markerURL: URL? {
+        if let endpoint { return endpoint }
+        return URL(string: "https://\(host):8920/henry-media/v1/ready")
+    }
+
+    init(code: String) throws {
+        guard code.utf8.count <= 4096 else { throw URLError(.badURL) }
+        let raw = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        if raw.hasPrefix("henry-alert-v1:") {
+            let parts = raw.components(separatedBy: ":")
+            guard parts.count == 4, parts[2].wholeMatch(of: /[0-9a-f]{64}/) != nil,
+                  parts[3].wholeMatch(of: /[0-9a-f]{64}/) != nil else { throw URLError(.badURL) }
+            let octets = parts[1].components(separatedBy: ".").compactMap { UInt8($0) }
+            guard octets.count == 4, octets.map(String.init).joined(separator: ".") == parts[1],
+                  octets[0] == 100, (64...127).contains(octets[1]) else { throw URLError(.badURL) }
+            host = parts[1]
+            pin = parts[2]
+            key = parts[3]
+            endpoint = nil
+            return
+        }
+        struct Invite: Decodable {
+            let type: String
+            let url: String
+            let certificateSHA256: String
+            let token: String
+        }
+        let invite = try JSONDecoder().decode(Invite.self, from: Data(raw.utf8))
+        guard invite.type == "permagent-library-v1",
+              invite.certificateSHA256.wholeMatch(of: /[0-9a-f]{64}/) != nil,
+              invite.token.wholeMatch(of: /[a-zA-Z0-9_-]{32,150}/) != nil,
+              let parts = URLComponents(string: invite.url), parts.scheme == "https",
+              let name = parts.host, !name.isEmpty, parts.user == nil, parts.password == nil,
+              parts.query == nil, parts.fragment == nil, (1...65535).contains(parts.port ?? 443),
+              let url = parts.url else { throw URLError(.badURL) }
+        endpoint = url
+        host = name
+        pin = invite.certificateSHA256
+        key = invite.token
+    }
+}

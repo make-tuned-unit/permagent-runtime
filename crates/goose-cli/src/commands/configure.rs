@@ -1155,7 +1155,7 @@ fn configure_stdio_extension() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn configure_streamable_http_extension() -> anyhow::Result<()> {
+pub(super) fn configure_streamable_http_extension() -> anyhow::Result<()> {
     let name = prompt_extension_name("my-remote-extension")?;
 
     let uri: String = cliclack::input("What is the Streaming HTTP endpoint URI?")

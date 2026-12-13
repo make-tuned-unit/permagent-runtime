@@ -6,6 +6,7 @@ mod experiments;
 pub mod extensions;
 pub mod gmail_oauth;
 pub mod goose_mode;
+pub mod home_server;
 #[cfg(test)]
 mod identity_name_guard;
 pub mod local_model;

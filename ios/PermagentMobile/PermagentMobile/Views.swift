@@ -281,12 +281,12 @@ struct PairingView: View {
     }
 }
 
-private final class CameraPreviewView: UIView {
+final class CameraPreviewView: UIView {
     override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
     var previewLayer: AVCaptureVideoPreviewLayer { layer as! AVCaptureVideoPreviewLayer }
 }
 
-private struct QRScannerView: UIViewRepresentable {
+struct QRScannerView: UIViewRepresentable {
     let onCode: (String) -> Void
     let onUnavailable: () -> Void
 

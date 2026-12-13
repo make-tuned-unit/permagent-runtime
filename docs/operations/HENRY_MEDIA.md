@@ -2,7 +2,9 @@
 
 Choose **Private media** from the chat header to start a conversation on the paired Mac. Use this entry for bare titles or ambiguous requests. The phone verifies the hub's private capability before sending the first message. A private conversation keeps its route when reopened. If the local model, adapter or service is unavailable, the conversation displays a hold.
 
-## Runtime enrollment
+For a new household, enroll the service on the Permagent hub. [Connect a home server](HOME_SERVER.md)
+
+## Existing Henry runtime enrollment
 
 Media tools are disabled by default. The hub operator provisions the HomeServer adapter and its private credential using the HomeServer integration contract. The runtime expects the deployed adapter under the current user's `Library/Application Support/HenryHomeLab/permagent-media/current/scripts`. It runs with the paired event profile. The phone uses its existing device pairing.
 

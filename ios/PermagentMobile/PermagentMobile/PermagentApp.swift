@@ -5,6 +5,7 @@
 // this process (HubWatchRelay).
 
 import SwiftUI
+import BackgroundTasks
 
 @main
 @MainActor
@@ -25,6 +26,7 @@ struct PermagentApp: App {
         // the screen is locked. Install and activate the delegate before any
         // SwiftUI view task or pairing bootstrap is allowed to run.
         HubWatchRelay.shared.start()
+        LibraryAlerts.shared.prepare()
     }
 
     var body: some Scene {
@@ -35,6 +37,9 @@ struct PermagentApp: App {
         WindowGroup(content: {
             RootView(session: session)
         })
+        .backgroundTask(.appRefresh(LibraryAlerts.taskID)) {
+            await LibraryAlerts.shared.refreshInBackground()
+        }
     }
 }
 
@@ -90,6 +95,10 @@ private struct RootView: View {
         // A light / dark flip lands on one frame (rule 7).
         .themeInstant()
         .task { if !isDesignPreview { await session.bootstrap() } }
+        .task(id: scenePhase == .active && session.isPaired) {
+            guard scenePhase == .active, session.isPaired, !isDesignPreview else { return }
+            await LibraryAlerts.shared.watchWhileActive()
+        }
         // Captures the Share Extension saved while the app was away: send the ones
         // that belong to this Mac. (Held ones wait for the owner.)
         .onChange(of: scenePhase) { _, phase in

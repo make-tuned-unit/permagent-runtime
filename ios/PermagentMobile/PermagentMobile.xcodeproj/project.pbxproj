@@ -108,6 +108,7 @@
 		573DE0D0913FFA9E8BDFB241 /* CaptureShareModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DA9243F834C5C9DC972FEC5 /* CaptureShareModel.swift */; };
 		57BEF27AD071B08631B6B9A1 /* mobius_02.webp in Resources */ = {isa = PBXBuildFile; fileRef = 0C853FA9D10A529C2BEA5227 /* mobius_02.webp */; };
 		58625170219551841AD46ECE /* mobius_73.webp in Resources */ = {isa = PBXBuildFile; fileRef = F2C357BC721A2F9D99617979 /* mobius_73.webp */; };
+		5ABFE0BB147EF71A31849B2B /* LibraryAlerts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DFDC179EABF4A45F5361D41 /* LibraryAlerts.swift */; };
 		5B30E073BB2ECAB6E33164B1 /* AgentsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0EDD200AC9AB1D53EB3754 /* AgentsView.swift */; };
 		5C4EA5781B7412D7C742223F /* mobius_29.webp in Resources */ = {isa = PBXBuildFile; fileRef = F6C7E6718CD9980470FB3A90 /* mobius_29.webp */; };
 		5DACE5C30A67AB589D464C2F /* mobius_25.webp in Resources */ = {isa = PBXBuildFile; fileRef = E4595A217F1BC6673A61434F /* mobius_25.webp */; };
@@ -426,6 +427,7 @@
 		2A99E35886ACF7D278D83071 /* HubEventsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HubEventsTests.swift; sourceTree = "<group>"; };
 		2D057DD50738AF82B6EEFAFB /* mobius_34.webp */ = {isa = PBXFileReference; path = mobius_34.webp; sourceTree = "<group>"; };
 		2DA9243F834C5C9DC972FEC5 /* CaptureShareModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureShareModel.swift; sourceTree = "<group>"; };
+		2DFDC179EABF4A45F5361D41 /* LibraryAlerts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryAlerts.swift; sourceTree = "<group>"; };
 		31E0A38315F3D90399F7CEB0 /* CaptureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureTests.swift; sourceTree = "<group>"; };
 		35FFE4F55D2B4E8532D3FAD0 /* PermagentCaptureUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = PermagentCaptureUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		37120DC59C45803562C55A0A /* Inter-SemiBold.otf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "Inter-SemiBold.otf"; sourceTree = "<group>"; };
@@ -751,6 +753,7 @@
 				F5AA2EF36586AAA6F25200CA /* HubEvents.swift */,
 				AB802A52CAC11A9A4198B405 /* HubWatchRelay.swift */,
 				004E18064E0FDB2E41E29212 /* Info.plist */,
+				2DFDC179EABF4A45F5361D41 /* LibraryAlerts.swift */,
 				62C3A4C5A4A0A00406133931 /* MeetingCapture.swift */,
 				E02F592311BD44E2348A4ED1 /* MeetingQueue.swift */,
 				9B150CAEF7EF145516B4E342 /* MeetingUploader.swift */,
@@ -1359,6 +1362,7 @@
 				969E272CC336191295B24887 /* HomeView.swift in Sources */,
 				CD6622F9957375945E502F73 /* HubEvents.swift in Sources */,
 				F310BCAAC678B5CC3C3868FD /* HubWatchRelay.swift in Sources */,
+				5ABFE0BB147EF71A31849B2B /* LibraryAlerts.swift in Sources */,
 				4B4EF2D8CA35E5A6F5985152 /* MeetingCapture.swift in Sources */,
 				E446300D7BCEB7C17695ACA6 /* MeetingQueue.swift in Sources */,
 				35639B5AA14214FCA92D561C /* MeetingUploader.swift in Sources */,
@@ -1493,7 +1497,7 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = Capture/Entitlements/PermagentShare.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 3553;
+				CURRENT_PROJECT_VERSION = 4144;
 				DEVELOPMENT_TEAM = Z58XSBM78S;
 				INFOPLIST_FILE = Capture/Extension/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -1593,7 +1597,7 @@
 				CODE_SIGNING_ALLOWED = NO;
 				CODE_SIGN_ENTITLEMENTS = Capture/Entitlements/Permagent.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 3553;
+				CURRENT_PROJECT_VERSION = 4144;
 				DEVELOPMENT_TEAM = Z58XSBM78S;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				INFOPLIST_FILE = PermagentMobile/Info.plist;
@@ -1716,7 +1720,7 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGNING_ALLOWED = NO;
 				CODE_SIGN_ENTITLEMENTS = Capture/Entitlements/PermagentShare.entitlements;
-				CURRENT_PROJECT_VERSION = 3553;
+				CURRENT_PROJECT_VERSION = 4144;
 				DEVELOPMENT_TEAM = Z58XSBM78S;
 				INFOPLIST_FILE = Capture/Extension/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -1762,7 +1766,7 @@
 				CODE_SIGN_ENTITLEMENTS = Capture/Entitlements/Permagent.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 3553;
+				CURRENT_PROJECT_VERSION = 4144;
 				DEVELOPMENT_TEAM = Z58XSBM78S;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				INFOPLIST_FILE = PermagentMobile/Info.plist;
@@ -1784,7 +1788,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 3553;
+				CURRENT_PROJECT_VERSION = 4144;
 				DEVELOPMENT_TEAM = Z58XSBM78S;
 				ENABLE_ON_DEMAND_RESOURCES = NO;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -1803,7 +1807,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGNING_ALLOWED = NO;
-				CURRENT_PROJECT_VERSION = 3553;
+				CURRENT_PROJECT_VERSION = 4144;
 				DEVELOPMENT_TEAM = Z58XSBM78S;
 				ENABLE_ON_DEMAND_RESOURCES = NO;
 				GENERATE_INFOPLIST_FILE = NO;

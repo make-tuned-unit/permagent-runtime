@@ -981,6 +981,12 @@ enum Command {
         command: crate::commands::packs::PacksCommand,
     },
 
+    /// Connect this hub to a household service
+    HomeServer {
+        #[command(subcommand)]
+        command: crate::commands::home_server::HomeServerCommand,
+    },
+
     /// Configure goose settings
     #[command(about = "Configure Permagent settings")]
     Configure {},
@@ -1455,6 +1461,7 @@ fn get_command_name(command: &Option<Command>) -> &'static str {
         Some(Command::Worker { .. }) => "worker",
         Some(Command::Models { .. }) => "models",
         Some(Command::Packs { .. }) => "packs",
+        Some(Command::HomeServer { .. }) => "home-server",
         Some(Command::Configure {}) => "configure",
         Some(Command::Setup { .. }) => "setup",
         Some(Command::ImportAgent { .. }) => "import-agent",
@@ -2394,6 +2401,9 @@ pub async fn cli() -> anyhow::Result<()> {
         }
         Some(Command::Packs { command }) => {
             crate::commands::packs::handle_packs_command(command).await
+        }
+        Some(Command::HomeServer { command }) => {
+            crate::commands::home_server::handle(command).await
         }
         Some(Command::Configure {}) => handle_configure().await,
         Some(Command::Setup {

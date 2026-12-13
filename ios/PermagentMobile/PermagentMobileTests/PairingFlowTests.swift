@@ -455,3 +455,33 @@ final class PairingFlowRevokesOldDeviceTests: XCTestCase {
         XCTAssertEqual(store.currentPairing()?.hubBinding, hub.config.hubId)
     }
 }
+
+final class LibraryAlertPairingTests: XCTestCase {
+    private let pin = String(repeating: "a", count: 64)
+    private let token = String(repeating: "b", count: 64)
+
+    private func invite(_ url: String) throws -> String {
+        let json = try JSONEncoder().encode(["type": "permagent-library-v1", "url": url,
+            "certificateSHA256": pin, "token": token])
+        return String(decoding: json, as: UTF8.self)
+    }
+
+    func testHomeEndpointAndExistingPairings() throws {
+        let url = "https://library.home.example:8443/household/update"
+        let home = try LibraryPair(code: invite(url))
+        XCTAssertEqual(home.markerURL?.absoluteString, url)
+        XCTAssertEqual(try JSONDecoder().decode(LibraryPair.self, from: JSONEncoder().encode(home)), home)
+        let legacy = try LibraryPair(code: "henry-alert-v1:100.64.0.9:\(pin):\(token)")
+        let old = try JSONEncoder().encode(["host":"100.64.0.9","pin":pin,"key":token,"marker":""])
+        XCTAssertEqual(try JSONDecoder().decode(LibraryPair.self, from: old), legacy)
+        XCTAssertEqual(legacy.markerURL?.absoluteString, "https://100.64.0.9:8920/henry-media/v1/ready")
+        XCTAssertThrowsError(try LibraryPair(code: "henry-alert-v1:192.168.1.8:\(pin):\(token)"))
+    }
+
+    func testRejectsInsecureOrCredentialBearingMarkerURLs() throws {
+        for url in ["http://home.example/ready", "https://a:b@home.example/ready",
+                    "https://home.example/ready?token=other", "https://home.example/ready#fragment"] {
+            XCTAssertThrowsError(try LibraryPair(code: invite(url)))
+        }
+    }
+}

@@ -157,7 +157,9 @@ pub(super) async fn classify(
         || history.is_some_and(|h| {
             h.iter().any(|m| {
                 m.id.as_deref().is_some_and(|id| {
-                    id.starts_with("henry-media-") || id.starts_with("private-turn-")
+                    id.starts_with("henry-media-")
+                        || id.starts_with("private-media-")
+                        || id.starts_with("private-turn-")
                 }) || matches_intent(&m.as_concat_text())
             })
         });
@@ -209,24 +211,28 @@ pub(super) async fn respond(
         && message.has_only_text_content()
         && !text.trim().is_empty()
         && text.len() <= 8192;
-    let turn = store::begin(pool, session, request, &text, text_only).await?;
+    let connection = local::Connection::selected().ok().flatten();
+    let key = connection.as_ref().map(local::Connection::key);
+    let turn = store::begin(pool, session, request, &text, text_only, key.as_deref()).await?;
     if let Some(reply) = turn.reply {
         return Ok(reply);
     }
     let answer = if !text_only {
         UNSUPPORTED.into()
-    } else if !local::enabled() {
-        Answer::Held(HOLD.into())
-    } else {
+    } else if !turn.same_server && connection.is_some() {
+        Answer::Held("This conversation belongs to a different home server connection. Start a new private media conversation to use the current server.".into())
+    } else if let Some(connection) = connection {
         match tokio::time::timeout(
             std::time::Duration::from_secs(180),
-            local::run(pool, session, request, &text, turn.call),
+            local::run(pool, session, request, &text, turn.call, connection),
         )
         .await
         {
             Ok(Ok(answer)) => answer,
             _ => Answer::Held(HOLD.into()),
         }
+    } else {
+        Answer::Held(HOLD.into())
     };
     store::finish(pool, session, request, answer).await
 }

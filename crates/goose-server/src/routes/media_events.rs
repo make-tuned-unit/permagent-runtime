@@ -9,6 +9,7 @@ use axum::{
     routing::post,
     Json, Router,
 };
+use permagent::config::home_server::{self, Enrollment};
 use permagent::events::{self, PermagentEvent, PermagentEventType};
 use permagent::session::media_receipt::{self, Delivery};
 use regex::Regex;
@@ -24,9 +25,10 @@ use uuid::Uuid;
 static SESSION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z").unwrap());
 static UNSAFE_TITLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{C}").unwrap());
-static PLAYBACK: LazyLock<Regex> = LazyLock::new(|| {
+const LEGACY_ORIGIN: &str = "https://100.118.4.87:8920";
+static PLAYBACK_PATH: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
-        r"\Ahttps://100\.118\.4\.87:8920/Videos/[a-f0-9]{32}/stream\?Static=true",
+        r"\A/Videos/[a-f0-9]{32}/stream\?Static=true",
         r"(?:&MediaSourceId=[a-f0-9]{32})?\z"
     ))
     .unwrap()
@@ -72,17 +74,25 @@ struct Packet {
 }
 
 impl Packet {
-    fn validate(&self, session: &str, key: &str) -> Result<(), StatusCode> {
+    fn validate(
+        &self,
+        session: &str,
+        key: &str,
+        origin: &str,
+        prefix: &str,
+    ) -> Result<(), StatusCode> {
         let valid_job = Uuid::parse_str(&self.job_id).is_ok_and(|id| id.to_string() == self.job_id);
         if !SESSION.is_match(session)
             || !valid_job
             || self.event_id <= 0
             || !(1..=300).contains(&self.title.chars().count())
             || UNSAFE_TITLE.is_match(&self.title)
-            || self
-                .playback_url
-                .as_ref()
-                .is_some_and(|link| self.milestone != Milestone::Ready || !PLAYBACK.is_match(link))
+            || self.playback_url.as_ref().is_some_and(|link| {
+                self.milestone != Milestone::Ready
+                    || !link
+                        .strip_prefix(origin)
+                        .is_some_and(|path| PLAYBACK_PATH.is_match(path))
+            })
         {
             return Err(StatusCode::BAD_REQUEST);
         }
@@ -90,15 +100,20 @@ impl Packet {
         // byte-identical to the Python sender's json.dumps(...,separators=(',',':')).
         let identity = serde_json::to_vec(&(session, &self.job_id, self.milestone))
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        let expected = format!("henry-media-{}", hex::encode(Sha256::digest(identity)));
+        let expected = format!("{prefix}{}", hex::encode(Sha256::digest(identity)));
         if self.message_id != expected || key != expected {
             return Err(StatusCode::BAD_REQUEST);
         }
         Ok(())
     }
 
-    fn render(&self) -> String {
-        let mut body = format!("{}. ", self.milestone.label());
+    fn render(&self, legacy: bool) -> String {
+        let label = if self.milestone == Milestone::Ready && !legacy {
+            "Ready to watch"
+        } else {
+            self.milestone.label()
+        };
+        let mut body = format!("{label}. ");
         for c in self.title.chars() {
             // Titles are data inside Markdown-capable clients. Escape link syntax,
             // including the punctuation in a bare URL, and flatten Unicode line separators.
@@ -166,17 +181,28 @@ async fn receive(
     let provided = one_header(request.headers(), header::AUTHORIZATION.as_str())
         .and_then(|v| v.strip_prefix("Bearer "))
         .ok_or(StatusCode::UNAUTHORIZED)?;
-    if !valid_credential(provided) {
+    if !home_server::valid_relay_token(provided) {
         return Err(StatusCode::UNAUTHORIZED);
     }
-    let vault = receiver
-        .vault
-        .as_ref()
-        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    let token_vault = vault.clone();
-    let token = tokio::task::spawn_blocking(move || private_vault::token(&token_vault))
-        .await
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)??;
+    let legacy_vault = receiver.vault.clone();
+    let (token, origin, connection_id) = tokio::task::spawn_blocking(move || {
+        let unavailable = StatusCode::SERVICE_UNAVAILABLE;
+        match Enrollment::load().map_err(|_| unavailable)? {
+            Some(Enrollment::PrivateMedia(gateway)) => {
+                let token = gateway.enrolled_relay_token().map_err(|_| unavailable)?;
+                let origin = gateway.playback_origin().map_err(|_| unavailable)?;
+                Ok((token, origin, Some(gateway.id)))
+            }
+            Some(Enrollment::Disabled) => Err(unavailable),
+            None => {
+                let token = home_server::relay_token(legacy_vault.as_deref().ok_or(unavailable)?)
+                    .map_err(|_| unavailable)?;
+                Ok((token, LEGACY_ORIGIN.to_owned(), None))
+            }
+        }
+    })
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)??;
     auth::validate_token_value(Some(&token), Some(provided))?;
     // Fail closed on a mis-provisioned credential reused from the normal auth plane.
     if auth::validate_with_devices(
@@ -194,25 +220,50 @@ async fn receive(
     let Json(packet) = Json::<Packet>::from_request(request, &())
         .await
         .map_err(|rejection| rejection.status())?;
-    packet.validate(&session_id, &key)?;
-    let journal = vault.clone();
-    let session = session_id.clone();
-    let job = packet.job_id.clone();
-    let bound = tokio::task::spawn_blocking(move || private_vault::bound(&journal, &session, &job))
-        .await
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)??;
-    if !bound {
-        return Err(StatusCode::FORBIDDEN);
-    }
-    let digest = hex::encode(Sha256::digest(
-        serde_json::to_vec(&packet).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
-    ));
+    let legacy = connection_id.is_none();
+    let prefix = if legacy {
+        "henry-media-"
+    } else {
+        "private-media-"
+    };
+    packet.validate(&session_id, &key, &origin, prefix)?;
     let pool = receiver
         .app
         .session_manager()
         .pool_clone()
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let bound = if let Some(connection_id) = connection_id {
+        // The hub recorded this job from the gateway's receipt. A relay cannot bind
+        // an arbitrary conversation by sending a callback or editing its own files.
+        sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM henry_media_turns t
+            JOIN private_media_connections c USING(session_id)
+            WHERE t.session_id=? AND t.accepted_job_id=? AND c.server=?)",
+        )
+        .bind(&session_id)
+        .bind(&packet.job_id)
+        .bind(connection_id)
+        .fetch_one(&pool)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+    } else {
+        let vault = receiver
+            .vault
+            .clone()
+            .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+        let session = session_id.clone();
+        let job = packet.job_id.clone();
+        tokio::task::spawn_blocking(move || private_vault::bound(&vault, &session, &job))
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)??
+    };
+    if !bound {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let digest = hex::encode(Sha256::digest(
+        serde_json::to_vec(&packet).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+    ));
     let notify = receiver.app.media_push.is_some()
         && receiver
             .app
@@ -224,7 +275,7 @@ async fn receive(
         packet.event_id,
         &packet.message_id,
         &digest,
-        packet.render(),
+        packet.render(legacy),
         notify,
     )
     .await
@@ -249,64 +300,16 @@ async fn receive(
     }))
 }
 
-fn valid_credential(value: &str) -> bool {
-    (32..=150).contains(&value.len())
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-}
-
 #[cfg(unix)]
 mod private_vault {
-    use super::valid_credential;
     use axum::http::StatusCode;
     use rusqlite::{Connection, OpenFlags};
-    use std::{
-        fs::{self, File, OpenOptions},
-        io::Read,
-        os::unix::fs::{MetadataExt, OpenOptionsExt},
-        path::Path,
-        time::Duration,
-    };
-
+    use std::{path::Path, time::Duration};
     const UNAVAILABLE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
 
-    fn private_file(vault: &Path, name: &str) -> Result<File, StatusCode> {
-        // SAFETY: geteuid has no preconditions.
-        let uid = unsafe { libc::geteuid() };
-        if vault.canonicalize().map_err(|_| UNAVAILABLE)? != vault {
-            return Err(UNAVAILABLE);
-        }
-        let dir = fs::symlink_metadata(vault).map_err(|_| UNAVAILABLE)?;
-        if !dir.is_dir() || dir.uid() != uid || dir.mode() & 0o077 != 0 {
-            return Err(UNAVAILABLE);
-        }
-        let file = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(vault.join(name))
-            .map_err(|_| UNAVAILABLE)?;
-        let meta = file.metadata().map_err(|_| UNAVAILABLE)?;
-        if !meta.is_file() || meta.uid() != uid || meta.mode() & 0o077 != 0 || meta.nlink() != 1 {
-            return Err(UNAVAILABLE);
-        }
-        Ok(file)
-    }
-
-    pub(super) fn token(vault: &Path) -> Result<String, StatusCode> {
-        let mut raw = String::new();
-        private_file(vault, "native-events-token")?
-            .take(162)
-            .read_to_string(&mut raw)
-            .map_err(|_| UNAVAILABLE)?;
-        if raw.len() > 161 || !valid_credential(raw.trim()) {
-            return Err(UNAVAILABLE);
-        }
-        Ok(raw.trim().to_owned())
-    }
-
     pub(super) fn bound(vault: &Path, session: &str, job: &str) -> Result<bool, StatusCode> {
-        let _verified = private_file(vault, "events.sqlite")?;
+        permagent::config::home_server::verify_legacy_relay_journal(vault)
+            .map_err(|_| UNAVAILABLE)?;
         // Only the owner can modify the checked directory. Ask SQLite itself to reject
         // symlinks too, and never create, migrate, or advance the source's journal.
         let db = Connection::open_with_flags(
@@ -330,9 +333,6 @@ mod private_vault {
 mod private_vault {
     use axum::http::StatusCode;
     use std::path::Path;
-    pub(super) fn token(_: &Path) -> Result<String, StatusCode> {
-        Err(StatusCode::SERVICE_UNAVAILABLE)
-    }
     pub(super) fn bound(_: &Path, _: &str, _: &str) -> Result<bool, StatusCode> {
         Err(StatusCode::SERVICE_UNAVAILABLE)
     }
@@ -355,10 +355,16 @@ mod tests {
             "message_id": ID,
         });
         let packet: Packet = serde_json::from_value(valid.clone()).unwrap();
-        assert!(packet.validate("session-17", ID).is_ok());
-        assert!(packet.validate("other-session", ID).is_err());
-        assert!(packet.validate("session-17", "bad-key").is_err());
-        let body = packet.render();
+        assert!(packet
+            .validate("session-17", ID, LEGACY_ORIGIN, "henry-media-")
+            .is_ok());
+        assert!(packet
+            .validate("other-session", ID, LEGACY_ORIGIN, "henry-media-")
+            .is_err());
+        assert!(packet
+            .validate("session-17", "bad-key", LEGACY_ORIGIN, "henry-media-")
+            .is_err());
+        let body = packet.render(true);
         assert!(body.starts_with(
             r"Ready to watch in Jellyfin. A \[title\]\(https\:\/\/invalid\.example\)"
         ));
@@ -378,7 +384,7 @@ mod tests {
         ] {
             let mut bad = valid.clone();
             bad[field] = value;
-            assert!(!serde_json::from_value::<Packet>(bad).is_ok_and(|p| p.validate("session-17", ID).is_ok()), "{field}");
+            assert!(!serde_json::from_value::<Packet>(bad).is_ok_and(|p| p.validate("session-17", ID, LEGACY_ORIGIN, "henry-media-").is_ok()), "{field}");
         }
         let mut missing = valid;
         missing.as_object_mut().unwrap().remove("playback_url");

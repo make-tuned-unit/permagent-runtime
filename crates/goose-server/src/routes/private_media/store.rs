@@ -5,6 +5,7 @@ use sha2::{Digest, Sha256};
 use sqlx::{Row, SqlitePool};
 
 pub(super) struct Turn {
+    pub same_server: bool,
     pub reply: Option<Message>,
     pub call: Option<MediaCall>,
 }
@@ -62,6 +63,7 @@ pub(super) async fn begin(
     request: &str,
     text: &str,
     text_only: bool,
+    server: Option<&str>,
 ) -> Result<Turn, ErrorResponse> {
     let digest = hex::encode(Sha256::digest(
         serde_json::json!([text, text_only]).to_string(),
@@ -84,6 +86,30 @@ pub(super) async fn begin(
     .execute(&mut *tx)
     .await
     .map_err(|_| unavailable())?;
+    // Pin the destination before saving the first input or dispatching a tool. A replay,
+    // proposed title or saved candidate must never cross a household connection change.
+    sqlx::query("CREATE TABLE IF NOT EXISTS private_media_connections(
+        session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE, server TEXT NOT NULL)")
+        .execute(&mut *tx).await.map_err(|_| unavailable())?;
+    let server = server.unwrap_or("disconnected");
+    sqlx::query(
+        "INSERT OR IGNORE INTO private_media_connections(session_id,server)
+        SELECT ?, CASE WHEN EXISTS(SELECT 1 FROM henry_media_transcript WHERE session_id=?)
+            THEN 'legacy' ELSE ? END",
+    )
+    .bind(session)
+    .bind(session)
+    .bind(server)
+    .execute(&mut *tx)
+    .await
+    .map_err(|_| unavailable())?;
+    let same_server =
+        sqlx::query_scalar("SELECT server=? FROM private_media_connections WHERE session_id=?")
+            .bind(server)
+            .bind(session)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|_| unavailable())?;
     let inserted = sqlx::query(
         "INSERT INTO henry_media_turns(session_id,request_id,input_digest,user_message_id)
         VALUES (?,?,?,?) ON CONFLICT DO NOTHING",
@@ -128,7 +154,11 @@ pub(super) async fn begin(
         .transpose()
         .map_err(|_| unavailable())?;
     tx.commit().await.map_err(|_| unavailable())?;
-    Ok(Turn { call, reply })
+    Ok(Turn {
+        call,
+        reply,
+        same_server,
+    })
 }
 
 /// Store the exact authorized name and arguments before invoking MCP. After a crash
@@ -348,10 +378,29 @@ mod tests {
             Some("first")
         );
 
-        let first = begin(&pool, "A", "one", "Request Example (2008)", true)
-            .await
-            .unwrap();
-        assert!(first.call.is_none() && first.reply.is_none());
+        let first = begin(
+            &pool,
+            "A",
+            "one",
+            "Request Example (2008)",
+            true,
+            Some("legacy"),
+        )
+        .await
+        .unwrap();
+        assert!(first.same_server && first.call.is_none() && first.reply.is_none());
+        // A resumed hold may contain a saved mutation or release choice.
+        let other = begin(
+            &pool,
+            "A",
+            "one",
+            "Request Example (2008)",
+            true,
+            Some("new-home"),
+        )
+        .await
+        .unwrap();
+        assert!(!other.same_server);
         let call: MediaCall = serde_json::from_value(
             json!({"name":"media_request","arguments":{"title":"Example","year":2008}}),
         )
@@ -365,14 +414,23 @@ mod tests {
         )
         .await
         .unwrap();
-        let retry = begin(&pool, "A", "one", "Request Example (2008)", true)
-            .await
-            .unwrap();
+        let retry = begin(
+            &pool,
+            "A",
+            "one",
+            "Request Example (2008)",
+            true,
+            Some("legacy"),
+        )
+        .await
+        .unwrap();
         assert_eq!(retry.call.unwrap().arguments, call.arguments);
         assert!(retry.reply.is_none());
-        assert!(begin(&pool, "A", "one", "Another title", true)
-            .await
-            .is_err());
+        assert!(
+            begin(&pool, "A", "one", "Another title", true, Some("legacy"))
+                .await
+                .is_err()
+        );
         let returned = uuid::Uuid::new_v4();
         record_job(&pool, "A", "one", returned).await.unwrap();
         assert!(owns_job(&pool, "A", returned).await.unwrap());
@@ -380,11 +438,18 @@ mod tests {
         finish(&pool, "A", "one", "Confirmed receipt".into())
             .await
             .unwrap();
-        assert!(begin(&pool, "A", "one", "Request Example (2008)", true)
-            .await
-            .unwrap()
-            .reply
-            .is_some());
+        assert!(begin(
+            &pool,
+            "A",
+            "one",
+            "Request Example (2008)",
+            true,
+            Some("legacy")
+        )
+        .await
+        .unwrap()
+        .reply
+        .is_some());
 
         let mut tx = pool.begin().await.unwrap();
         let callback = Message::assistant()
@@ -396,12 +461,19 @@ mod tests {
             .unwrap();
         tx.commit().await.unwrap();
 
-        begin(&pool, "A", "two", "Check status.", true)
+        begin(&pool, "A", "two", "Check status.", true, Some("legacy"))
             .await
             .unwrap();
-        begin(&pool, "A", "three", "Later private title", true)
-            .await
-            .unwrap();
+        begin(
+            &pool,
+            "A",
+            "three",
+            "Later private title",
+            true,
+            Some("legacy"),
+        )
+        .await
+        .unwrap();
         let (history, job) = local_context(&pool, "A", "two").await.unwrap();
         assert_eq!(
             history
@@ -436,16 +508,30 @@ mod tests {
             .await
             .unwrap()
             .is_none());
-        begin(&pool, "B", "three", "Request option 1", true)
-            .await
-            .unwrap();
+        begin(
+            &pool,
+            "B",
+            "three",
+            "Request option 1",
+            true,
+            Some("legacy"),
+        )
+        .await
+        .unwrap();
         assert!(select_choice(&pool, "B", "three", 1)
             .await
             .unwrap()
             .is_none());
-        begin(&pool, "A", "later", "Request option 1", true)
-            .await
-            .unwrap();
+        begin(
+            &pool,
+            "A",
+            "later",
+            "Request option 1",
+            true,
+            Some("legacy"),
+        )
+        .await
+        .unwrap();
         assert!(select_choice(&pool, "A", "later", 1)
             .await
             .unwrap()

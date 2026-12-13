@@ -233,6 +233,9 @@ final class ConversationNotificationDelegate: NSObject, UIApplicationDelegate, U
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        if notification.request.identifier == "library-ready" && notification.request.trigger == nil {
+            return [.banner, .list]
+        }
         guard notification.request.trigger is UNPushNotificationTrigger else { return [] }
         await ConversationNotifications.shared.receivedHint(open: false)
         return []

@@ -32,6 +32,12 @@ struct ControlHubView: View {
                     }
                     .padding()
 
+                    hubLink(destination: LibraryAlertsView(),
+                            icon: "bell.badge",
+                            title: "Library alerts",
+                            subtitle: "Private ready-to-watch notifications on this iPhone",
+                            accent: ChatSurface.spark)
+
                     hubLink(destination: AgentsView(),
                             icon: "person.2.fill",
                             title: "Agents at work",
