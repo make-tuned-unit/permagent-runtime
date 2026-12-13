@@ -9,7 +9,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { concentric, radius, space, getThemedColors, setTheme } from '../../styles/tokens';
+import { concentric, radius, space, getThemedColors, setTheme, alpha } from '../../styles/tokens';
 import {
   CHIP_BTN_RADIUS,
   CHIP_RADIUS,
@@ -67,9 +67,12 @@ describe('PTY attach / reattach behaviour is frozen (gate 6)', () => {
   it('keeps terminalReattach.ts byte-identical to the pre-R15 hash', () => {
     // Captured 2026-09-02 before any chrome restyle. Do not touch reattach /
     // minimize-recover logic from a visual lane.
+    // RE-FROZEN 2026-09-19 for a behaviour fix, not a restyle: a tab restored
+    // over a dead PTY now bumps `respawn` (its pane remounts and spawns a
+    // shell) and drops its launch fields. Pinned in terminalReattach.test.ts.
     const src = read('terminalReattach.ts');
     const hash = createHash('sha256').update(src).digest('hex');
-    expect(hash).toBe('95f5e668b243efea5229ecfbe0398a7d8e6ce285c9a3ddc989ea7c3b235addf9');
+    expect(hash).toBe('934da4e8115ea84666c1779be3a9d7316aa870788b6a40c4bb90b8234daea5c2');
   });
 
   it('keeps the Terminal mount/setup effect (attach + fit + listeners) byte-identical', () => {
@@ -79,7 +82,36 @@ describe('PTY attach / reattach behaviour is frozen (gate 6)', () => {
       src.indexOf('}, []); // Mount once'),
     );
     const hash = createHash('sha256').update(body).digest('hex');
-    expect(hash).toBe('bd440f3e73bb584a7ef5b7c77b799b208e074ac5ffcdc6409c3c4af723214faa');
+    // RE-FROZEN 2026-09-18, at the dogfood merge. The previous hash
+    // (bd440f3e…) was captured on a snapshot that predated the runtime lane's
+    // `onPtyData` tap, which adds `onPtyDataRef.current?.(…)` beside the three
+    // existing `term.write(…)` calls (live chunk, replay backlog, reattach
+    // replay) and changes nothing else in this effect — the merged body is
+    // byte-identical to the runtime branch's.
+    //
+    // That is the gate working, not failing: it is here so a VISUAL lane
+    // cannot quietly edit attach/reattach, and a visual lane did not. Moving
+    // the hash is only ever correct alongside a deliberate behavioural change,
+    // stated — as this one is.
+    // RE-FROZEN 2026-09-24 for a behaviour fix: the reattach branch now
+    // re-arms an undelivered Grow follow-up prompt (`armFollowUp`), because a
+    // Build-pane remount between spawn and delivery cancelled it and nothing
+    // re-armed it: the harness started and the prompt was never pasted.
+    // Pinned in Terminal.followUp.test.tsx.
+    // RE-FROZEN 2026-09-24 (second fix that day) for a behaviour fix: the
+    // reattach replay is parsed at the grid each byte was PAINTED for
+    // (`planReplay`/`writeReplay` over the backend's grid marks) and the
+    // xterm is fitted to its container only afterwards. Parsed at the pop-out
+    // window's size, a harness's absolute-row frames from every earlier pane
+    // size scattered through the screen and scrollback. Pinned in
+    // replayGeometry.test.ts and Terminal.reattach.test.tsx.
+    // RE-FROZEN 2026-10-07 for a behaviour fix made on 2026-09-27 (5c4a8ee1,
+    // "Fail closed on unlinked Grow harness completion") that never moved this
+    // pin: the Grow-completion callback in this effect now writes a visible
+    // "completion not verified" notice to the terminal when the daemon reports
+    // `implemented: false` or the call fails, instead of swallowing it. The
+    // hash was stale on the base commit, not changed by this lane.
+    expect(hash).toBe('b11d5a4d68691ee54a38761a5b33e82031dd7eb369caf826a9d59d13f7b7a0ea');
   });
 
   it('still measures the opaque pty-terminal container (no padding on it)', () => {
@@ -105,7 +137,8 @@ describe('PTY attach / reattach behaviour is frozen (gate 6)', () => {
 describe('glass language on chrome only (gates 1–4, 7)', () => {
   it('uses useGlass for chrome material and never names backdropFilter', () => {
     const manager = read('TerminalManager.tsx');
-    expect(manager).toContain("useGlass('glass')");
+    // R1-M8: the chrome strip is a toolbar band — the bar tier.
+    expect(manager).toContain("useGlass('bar')");
     expect(manager).toContain('chromeGlass');
     for (const name of CHROME_FILES) {
       const bare = withoutComments(read(name));
@@ -151,7 +184,10 @@ describe('glass language on chrome only (gates 1–4, 7)', () => {
   it('dangerWash is a theme-derived tint, not a Tailwind red', () => {
     setTheme('dark');
     const colors = getThemedColors();
-    expect(dangerWash(colors)).toBe(`${colors.danger}33`);
+    // A2: alpha() instead of the `#RRGGBB` + "33" suffix — same pixels
+    // (0x33 / 255 = 0.2), valid for any colour format.
+    expect(dangerWash(colors)).toBe(alpha(colors.danger, 0.2));
+    expect(dangerWash(colors)).toMatch(/^rgba\(\d+,\d+,\d+,0\.2\)$/);
     expect(withoutComments(read('TerminalManager.tsx'))).not.toMatch(/red-\d+|bg-white\/|text-dark-/);
   });
 

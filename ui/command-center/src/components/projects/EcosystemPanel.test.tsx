@@ -96,7 +96,7 @@ it('renders grouped cited items and sends the refresh research to Henry', async 
     .find(button => button.textContent === 'Refresh intelligence');
   await act(async () => refresh?.click());
   const store = useCommandCenter.getState();
-  expect(store.sendMessage).toHaveBeenCalledWith(expect.stringContaining('research_project_intel'));
+  expect(store.sendMessage).toHaveBeenCalledWith(expect.stringContaining('research_project_intel'), undefined, { origin: 'composed' });
   expect(store.chatDockOpen).toBe(true);
   expect(writeText).not.toHaveBeenCalled();
   expect(container.textContent).toContain('Henry is researching…');

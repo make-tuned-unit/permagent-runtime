@@ -37,8 +37,8 @@ describe('Polybot pill', () => {
       board: { polybotEnabled: true, polybot: { found: true, running: false, paused: false, stale: false } },
       error: null, asOf: 1,
     });
-    expect(missing.label).toBe('NOT INSTALLED');
-    expect(stopped.label).toBe('STOPPED');
+    expect(missing.label).toBe('Not Installed');
+    expect(stopped.label).toBe('Stopped');
   });
 
   it('is live only when a real reading says the process is up', () => {
@@ -46,7 +46,7 @@ describe('Polybot pill', () => {
       board: { polybotEnabled: true, polybot: { found: true, running: true, paused: false, stale: false } },
       error: null, asOf: 1,
     });
-    expect(s).toMatchObject({ label: 'RUNNING', live: true });
+    expect(s).toMatchObject({ label: 'Running', live: true });
   });
 
   it('reports a paused process as paused, never as running', () => {
@@ -54,7 +54,7 @@ describe('Polybot pill', () => {
       board: { polybotEnabled: true, polybot: { found: true, running: true, paused: true, stale: false } },
       error: null, asOf: 1,
     });
-    expect(s.label).toBe('PAUSED');
+    expect(s.label).toBe('Paused');
   });
 });
 
@@ -70,7 +70,7 @@ describe('Picker pill', () => {
       board: { pickerEnabled: true, picker: { reachable: false, baseUrl: 'http://localhost:8080', scanInProgress: false } },
       error: null, asOf: 1,
     });
-    expect(s).toMatchObject({ label: 'SCANNER DOWN', unreachable: true });
+    expect(s).toMatchObject({ label: 'Scanner Down', unreachable: true });
   });
 
   it('pulses only while a scan is genuinely in flight', () => {
@@ -83,7 +83,7 @@ describe('Picker pill', () => {
       error: null, asOf: 1,
     });
     expect(idle.pulse).toBe(false);
-    expect(scanning).toMatchObject({ label: 'SCANNING', pulse: true, live: true });
+    expect(scanning).toMatchObject({ label: 'Scanning', pulse: true, live: true });
   });
 });
 

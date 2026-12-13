@@ -7,9 +7,6 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
-  # Single source of truth for the sherpa-onnx prebuilt lib version.
-  # Must match the sherpa-onnx crate version in crates/goose-server/Cargo.toml.
-  SHERPA_ONNX_VERSION: 1.13.2
   # macos-26 image (2026-07-10): OpenSSL headers left the default include path,
   # breaking llama-cpp-sys-2's vendored cpp-httplib (openssl/err.h not found).
   # Point cmake at the brew openssl explicitly; harmless on ubuntu.
@@ -43,6 +40,7 @@ jobs:
       #    rustflags are Windows-msvc-target only, so this clobbers nothing here.)
       CARGO_PROFILE_TEST_DEBUG: "line-tables-only"
       CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
+      CARGO_BUILD_JOBS: ${{ matrix.os == 'ubuntu-latest' && '2' || 'default' }}
       CFLAGS: ${{ matrix.os == 'ubuntu-latest' && '-g0' || '' }}
       CXXFLAGS: ${{ matrix.os == 'ubuntu-latest' && '-g0' || '' }}
       RUSTFLAGS: ${{ matrix.os == 'ubuntu-latest' && '-C strip=debuginfo' || '' }}
@@ -78,6 +76,8 @@ jobs:
       - name: Resolve sherpa-onnx prebuilt lib paths
         shell: bash
         run: |
+          SHERPA_ONNX_VERSION="$(python3 .github/scripts/sherpa-onnx-version.py)"
+          echo "SHERPA_ONNX_VERSION=$SHERPA_ONNX_VERSION" >> "$GITHUB_ENV"
           case "${{ runner.os }}-${{ runner.arch }}" in
             Linux-X64)    stem="sherpa-onnx-v${SHERPA_ONNX_VERSION}-linux-x64-shared-lib" ;;
             macOS-ARM64)  stem="sherpa-onnx-v${SHERPA_ONNX_VERSION}-osx-arm64-shared-lib" ;;
@@ -143,10 +143,8 @@ jobs:
         run: npm ci
       - name: Typecheck
         run: npm run typecheck
-      # `vite build` directly (not `npm run build`, which would re-run tsc —
-      # the Typecheck step above already gated it).
-      - name: Build
-        run: npx vite build
+      - name: Build native and browser frontends
+        run: node scripts/build-desktop.mjs
       - name: Tests
         run: npm test
 
@@ -176,9 +174,12 @@ jobs:
       - name: Stage placeholder bundle inputs
         run: |
           set -euo pipefail
-          mkdir -p ui/command-center/dist
+          mkdir -p ui/command-center/dist ui/command-center/dist-browser
+          touch ui/command-center/dist/index.html ui/command-center/dist-browser/index.html
           cd ui/desktop/src-tauri
-          mkdir -p binaries resources/mcp-runtime resources/whisper
+          mkdir -p binaries resources/mcp-runtime resources/whisper audiocap
+          touch audiocap/permagent-audiocap audiocap/THIRD_PARTY_NOTICES.md
+          chmod +x audiocap/permagent-audiocap
           # Read the sidecar list out of tauri.conf.json rather than repeating
           # it here. A hand-kept copy silently falls behind: adding the CLI to
           # bundle.externalBin left this step still staging only the daemon,
@@ -193,7 +194,7 @@ jobs:
               chmod +x "$bin-$triple"
             done
           done
-          touch binaries/libsherpa-onnx-c-api.dylib binaries/libonnxruntime.1.24.4.dylib binaries/libonnxruntime.dylib
+          touch binaries/libsherpa-onnx-c-api.dylib binaries/libonnxruntime.dylib
       - name: Check shell crate
         run: cargo check --locked --manifest-path ui/desktop/src-tauri/Cargo.toml
       - name: Test shell crate

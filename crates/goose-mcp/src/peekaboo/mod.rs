@@ -4,7 +4,40 @@
 //! and invoke peekaboo. This module does not expose its own MCP server —
 //! peekaboo is accessed through the `computer_control` tool on macOS.
 
-const BREW_FORMULA: &str = "steipete/tap/peekaboo";
+pub const BREW_FORMULA: &str = "steipete/tap/peekaboo";
+
+/// Environment variable the OWNER sets to approve installing Peekaboo from its
+/// third-party Homebrew tap. The agent cannot set the app's environment, and
+/// nothing installs without it.
+pub const INSTALL_APPROVAL_ENV: &str = "PERMAGENT_APPROVE_PEEKABOO_INSTALL";
+
+/// True only when the owner explicitly approved the install.
+pub fn install_approved() -> bool {
+    approval_value_is_yes(std::env::var(INSTALL_APPROVAL_ENV).ok().as_deref())
+}
+
+fn approval_value_is_yes(v: Option<&str>) -> bool {
+    matches!(
+        v.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+        Some("1" | "true" | "yes")
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::approval_value_is_yes;
+
+    #[test]
+    fn install_requires_an_explicit_yes() {
+        assert!(!approval_value_is_yes(None));
+        assert!(!approval_value_is_yes(Some("")));
+        assert!(!approval_value_is_yes(Some("0")));
+        assert!(!approval_value_is_yes(Some("maybe")));
+        for yes in ["1", "true", "TRUE", " yes "] {
+            assert!(approval_value_is_yes(Some(yes)), "{yes}");
+        }
+    }
+}
 
 pub fn is_peekaboo_installed() -> bool {
     std::process::Command::new("which")

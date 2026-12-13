@@ -224,3 +224,11 @@ async fn test_local_inference_vision_text_only_model_graceful() {
         "stream should complete without crashing when images sent to text-only model"
     );
 }
+
+/// Test binaries and examples never act on real machine state (launchd,
+/// LaunchAgent plists, the user's trading bot): see
+/// `permagent::config::base::real_side_effects_forbidden`.
+#[ctor::ctor(unsafe)]
+fn forbid_real_side_effects_in_this_binary() {
+    permagent::config::base::forbid_real_side_effects();
+}

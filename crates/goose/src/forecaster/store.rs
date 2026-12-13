@@ -299,6 +299,44 @@ pub async fn get(pool: &Pool<Sqlite>, id: &str) -> Result<Option<Series>, String
     row.as_ref().map(row_to_series).transpose()
 }
 
+/// Resolve a tool target before computing or recording any forecast. A bare
+/// existing ID retains the original API. A name needs an exact project scope.
+pub async fn resolve_forecast_target(
+    pool: &Pool<Sqlite>,
+    project_id: Option<&str>,
+    series_id: Option<&str>,
+    name: Option<&str>,
+) -> Result<String, String> {
+    let id = series_id.map(str::trim);
+    let name = name.map(str::trim);
+    if id == Some("") || name == Some("") {
+        return Err("A supplied series ID or name must be nonempty.".into());
+    }
+    let Some(project) = project_id else {
+        return match (id, name) {
+            (Some(id), None) => Ok(id.to_string()),
+            _ => {
+                Err("Use a project and its exact listed series name, or a listed series ID.".into())
+            }
+        };
+    };
+    let matches: Vec<String> = if let Some(name) = name {
+        sqlx::query_scalar("SELECT id FROM forecaster_series WHERE project_id = ? AND (label = ? OR subject = ?) LIMIT 2")
+            .bind(project).bind(name).bind(name).fetch_all(pool).await
+    } else if let Some(id) = id {
+        sqlx::query_scalar("SELECT id FROM forecaster_series WHERE project_id = ? AND id = ?")
+            .bind(project).bind(id).fetch_all(pool).await
+    } else {
+        return Err("Choose an exact listed series name or ID.".into());
+    }.map_err(|e| format!("Could not resolve the forecast series: {e}"))?;
+    match matches.as_slice() {
+        [found] if id.is_none_or(|id| id == found) => Ok(found.clone()),
+        [_] => Err("The supplied series ID and name identify different series. Check the project listing.".into()),
+        [] => Err("No series in this project exactly matches the supplied target. Check the project listing.".into()),
+        _ => Err("That name matches multiple series in this project. Choose a specific listed ID.".into()),
+    }
+}
+
 /// Move a proposed series to `active`. The review gate's apply step.
 pub async fn set_status(
     pool: &Pool<Sqlite>,
@@ -515,6 +553,48 @@ mod tests {
 
     fn knobs() -> Knobs {
         Knobs::default()
+    }
+
+    #[tokio::test]
+    async fn named_forecast_requires_a_unique_exact_project_match_and_consistent_id() {
+        let pool = pool().await;
+        let mut request = BindRequest::new("first", SourceKind::Npm, "one");
+        request.label = Some("My series");
+        let first = bind(&pool, &knobs(), request.clone()).await.unwrap();
+        request.project_id = "second";
+        let second = bind(&pool, &knobs(), request.clone()).await.unwrap();
+        let lookup = |project, id, name| resolve_forecast_target(&pool, project, id, name);
+        assert_eq!(lookup(None, Some(&first.id), None).await.unwrap(), first.id);
+        assert_eq!(
+            lookup(Some("first"), None, Some("My series"))
+                .await
+                .unwrap(),
+            first.id
+        );
+        assert_eq!(
+            lookup(Some("second"), Some(&second.id), Some("one"))
+                .await
+                .unwrap(),
+            second.id
+        );
+        assert!(lookup(Some("first"), Some(&second.id), Some("My series"))
+            .await
+            .is_err());
+        assert!(lookup(Some("first"), Some(&second.id), None).await.is_err());
+        assert!(lookup(Some("first"), None, Some("My")).await.is_err());
+        assert!(lookup(None, None, Some("My series")).await.is_err());
+        request.project_id = "first";
+        request.subject = "another";
+        bind(&pool, &knobs(), request).await.unwrap();
+        assert!(lookup(Some("first"), None, Some("My series"))
+            .await
+            .unwrap_err()
+            .contains("multiple"));
+        let saved: i64 = sqlx::query_scalar("SELECT count(*) FROM forecaster_forecasts")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(saved, 0);
     }
 
     #[tokio::test]

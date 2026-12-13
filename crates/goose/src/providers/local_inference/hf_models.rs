@@ -561,11 +561,18 @@ pub fn parse_model_spec(spec: &str) -> Result<(String, String)> {
     Ok((repo_id.to_string(), quant.to_string()))
 }
 
+/// Upper bound on one Hugging Face metadata request.
+const METADATA_LOOKUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
 /// Resolve a model spec to all GGUF files for that quantization (handles shards).
 pub async fn resolve_model_spec_full(spec: &str) -> Result<(String, ResolvedModel)> {
     let (repo_id, quant) = parse_model_spec(spec)?;
 
-    let client = reqwest::Client::new();
+    // A metadata lookup, not the file download: bounded, so a stalled
+    // connection cannot hold Settings (or daemon-start seeding) forever.
+    let client = reqwest::Client::builder()
+        .timeout(METADATA_LOOKUP_TIMEOUT)
+        .build()?;
     let url = format!("{}/{}?blobs=true", HF_API_BASE, repo_id);
     let response = client
         .get(&url)

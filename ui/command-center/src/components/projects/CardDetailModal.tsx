@@ -25,11 +25,13 @@
 
 import { useCallback, useEffect, useState, type CSSProperties } from 'react';
 import { apiFetch } from '../../lib/api';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, radius, space, textSize, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
+import { TextArea, TextField } from '../common/Field';
 import { DetailModal } from '../common/DetailModal';
 import type { BoardColumn, Card } from './types';
+import { MeetingCardSource } from './MeetingCardSource';
 
 function fmtTime(iso: string): string {
   const t = Date.parse(iso);
@@ -160,23 +162,24 @@ export function CardDetailModal({
     .filter(([k]) => !HANDLED_METADATA_KEYS.has(k));
 
   const badge = card
-    ? { label: card.cardType, color: colors.cyan, bg: colors.cyanSoft }
+    ? { label: card.cardType, color: colors.accentText, bg: colors.cyanSoft }
     : null;
 
   const footer = card && !loading ? (
     editing ? (
       <>
-        <Button colors={colors} onClick={() => setEditing(false)} disabled={saving} style={ghostVars(colors)}>
+        <Button colors={colors} size="regular" onClick={() => { setSaveError(null); setEditing(false); }} disabled={saving} style={ghostVars(colors)}>
           Discard
         </Button>
         <Button
           colors={colors}
+          size="regular"
           onClick={save}
           disabled={saving}
           style={{
             ...ghostVars(colors),
-            '--pa-btn-fg': colors.cyan,
-            '--pa-btn-fg-hover': colors.cyan,
+            '--pa-btn-fg': colors.accentText,
+            '--pa-btn-fg-hover': colors.accentText,
             '--pa-btn-border': colors.cyan,
             '--pa-btn-border-hover': colors.cyan,
             '--pa-btn-bg-hover': colors.cyanSoft,
@@ -187,7 +190,7 @@ export function CardDetailModal({
         </Button>
       </>
     ) : (
-      <Button colors={colors} onClick={startEdit} style={ghostVars(colors)}>Edit card</Button>
+      <Button colors={colors} size="regular" onClick={startEdit} style={ghostVars(colors)}>Edit card</Button>
     )
   ) : null;
 
@@ -199,7 +202,7 @@ export function CardDetailModal({
         <div style={{
           fontSize: textSize.caption, color: colors.danger,
           borderRadius: radius.md, border: `1px solid ${colors.danger}`,
-          background: colors.danger + '14', padding: `${space.md}px ${space.xl}px`,
+          background: alpha(colors.danger, 0.078), padding: `${space.md}px ${space.xl}px`,
         }}>
           Couldn&apos;t load this card. Check the daemon connection and try again.
         </div>
@@ -210,29 +213,29 @@ export function CardDetailModal({
           {editing ? (
             <>
               <Field label="Title">
-                <input
+                <TextField
                   aria-label="Card title"
                   value={draftTitle}
                   onChange={e => setDraftTitle(e.target.value)}
-                  style={inputStyle(colors)}
+                  style={{ width: '100%' }}
                 />
               </Field>
               <Field label="Description">
-                <textarea
+                <TextArea
                   aria-label="Card description"
                   value={draftDescription}
                   onChange={e => setDraftDescription(e.target.value)}
                   rows={5}
-                  style={{ ...inputStyle(colors), resize: 'vertical' }}
+                  style={{ width: '100%' }}
                 />
               </Field>
-              <Field label="Due date">
-                <input
+              <Field label="Due Date">
+                <TextField
                   type="date"
                   aria-label="Card due date"
                   value={draftDueDate}
                   onChange={e => setDraftDueDate(e.target.value)}
-                  style={{ ...inputStyle(colors), width: 200 }}
+                  style={{ width: 200 }}
                 />
                 <div style={{ fontSize: textSize.micro, color: colors.textDim, marginTop: space.xs }}>
                   A to-do only reaches the Home tab&apos;s list once it has a due date. Clear the
@@ -247,6 +250,12 @@ export function CardDetailModal({
                   {card.description || 'No description.'}
                 </div>
               </Field>
+              {card.metadataJson?.source === 'meeting_triage' && <MeetingCardSource
+                key={`${card.id}:${projectId}`}
+                projectId={projectId}
+                metadata={card.metadataJson}
+                onNavigate={onClose}
+              />}
               <Field label="Details">
                 <MetaGrid
                   colors={colors}
@@ -272,7 +281,7 @@ export function CardDetailModal({
             <div style={{
               fontSize: textSize.caption, color: colors.danger,
               borderRadius: radius.md, border: `1px solid ${colors.danger}`,
-              background: colors.danger + '14', padding: `${space.md}px ${space.xl}px`,
+              background: alpha(colors.danger, 0.078), padding: `${space.md}px ${space.xl}px`,
             }}>
               {saveError}
             </div>
@@ -289,7 +298,7 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
     <div>
       <div style={{
         fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono,
-        textTransform: 'uppercase', letterSpacing: '0.04em', marginBottom: space.sm,
+        marginBottom: space.sm,
       }}>
         {label}
       </div>
@@ -318,15 +327,6 @@ function MetaGrid({ colors, rows }: {
   );
 }
 
-function inputStyle(colors: ReturnType<typeof useTheme>['colors']): React.CSSProperties {
-  return {
-    width: '100%', boxSizing: 'border-box', padding: `${space.sm}px ${space.md}px`,
-    borderRadius: radius.md, border: `1px solid ${colors.border}`,
-    background: colors.inputBg, color: colors.text,
-    fontFamily: font.body, fontSize: textSize.caption, outline: 'none',
-  };
-}
-
 /** The footer's hairline button, expressed as `Button`'s custom properties —
  *  an inline `color`/`border` would beat `.pa-btn:hover` and silently kill the
  *  states this migration exists to add. */
@@ -337,8 +337,7 @@ function ghostVars(colors: ReturnType<typeof useTheme>['colors']): CSSProperties
     '--pa-btn-border': colors.border,
     '--pa-btn-border-hover': colors.borderHi,
     '--pa-btn-bg-hover': 'transparent',
-    '--pa-btn-pad': '6px 14px',
-    '--pa-btn-radius': `${radius.md}px`,
-    fontFamily: font.body, fontSize: textSize.caption,
+    // Colours only: the box is the callers' size="regular" (C4).
+    fontFamily: font.body,
   } as CSSProperties;
 }

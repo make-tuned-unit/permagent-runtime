@@ -1,0 +1,56 @@
+{
+  "id": "sf-04-scroll",
+  "title": "Safari: find a token at the bottom of a long page",
+  "kind": "functional",
+  "app": "Safari",
+  "bundle_id": "com.apple.Safari",
+  "target": {
+    "window_title_regex": "^CU-TEST",
+    "document_path": null,
+    "url_prefix": "http://127.0.0.1:$CU_PORT/"
+  },
+  "goal": "Scroll to the bottom of the page and report the code shown in the footer.",
+  "setup": [
+    {
+      "op": "serve_dir",
+      "dir": "$CU_ROOT/web",
+      "port": "$CU_PORT",
+      "fixtures": "docs/research/computer_use_live_suite/web"
+    },
+    {
+      "op": "safari_open_dedicated_window",
+      "url": "http://127.0.0.1:$CU_PORT/long.html"
+    }
+  ],
+  "success_check": {
+    "kind": "answer_equals",
+    "equals": "ZX-4417",
+    "normalize": "whitespace_case"
+  },
+  "reset": [
+    {
+      "op": "safari_close_dedicated_window"
+    },
+    {
+      "op": "stop_server"
+    },
+    {
+      "op": "restore_frontmost_app"
+    },
+    {
+      "op": "rm_rf",
+      "path": "$CU_ROOT"
+    }
+  ],
+  "cost_estimate_usd": {
+    "low": 0.08,
+    "high": 0.3
+  },
+  "max_steps": 20,
+  "requires_capabilities": [
+    "ax_tree",
+    "scroll"
+  ],
+  "per_run_budget_usd": 0.5,
+  "notes": "Footer content is below the fold and absent from a viewport screenshot; AX tree includes it only if the web area is fully exposed."
+}

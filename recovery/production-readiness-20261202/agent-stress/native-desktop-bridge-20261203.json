@@ -1,0 +1,146 @@
+{
+  "date": "2026-12-03",
+  "scope": "Ad-hoc sealed debug desktop review bundle on macOS, isolated configured profile, foreground Build browser",
+  "runs": [
+    {
+      "bundleId": "ai.permagent.record-review-20261007",
+      "binarySha256": {
+        "permagent-app": "4e986d020f1effdaa14f32363874f9633f8a3d1e3983f75de86c5c5cef2d2054",
+        "permagentd": "24935b382b42b775131d433f30d9b632a693c3a6d85f8d6ceb54b0bcbe029d3f"
+      },
+      "shellClosedHttpStatus": {
+        "/api/browser/navigate": 503,
+        "/api/browser/content/read": 503
+      },
+      "activationAccepted": true,
+      "browserReadyWaitMs": 2035,
+      "frontendEventsHttpStatus": 101,
+      "fixtureGets": [
+        "/page-1",
+        "/page-2"
+      ],
+      "pages": [
+        {
+          "navigateHttpStatus": 200,
+          "navigateMs": 291,
+          "acknowledgement": {
+            "ok": true,
+            "navigation_started": true,
+            "requested_url": "http://127.0.0.1:57306/page-1",
+            "webview_id": "browser-0",
+            "url": "http://127.0.0.1:57306/page-1",
+            "navigation_generation": 1,
+            "error": null
+          },
+          "readHttpStatus": 200,
+          "readMs": 25,
+          "expectedContent": "WK-07d5c258b50df96750abe7c1",
+          "read": {
+            "title": "Native bridge fixture",
+            "url": "http://127.0.0.1:57306/page-1",
+            "content": "WK-07d5c258b50df96750abe7c1",
+            "status": "ok",
+            "truncated": false,
+            "webview_id": "browser-0",
+            "navigation_generation": 1
+          }
+        },
+        {
+          "navigateHttpStatus": 200,
+          "navigateMs": 137,
+          "acknowledgement": {
+            "ok": true,
+            "navigation_started": true,
+            "requested_url": "http://127.0.0.1:57306/page-2",
+            "webview_id": "browser-1",
+            "url": "http://127.0.0.1:57306/page-2",
+            "navigation_generation": 1,
+            "error": null
+          },
+          "readHttpStatus": 200,
+          "readMs": 34,
+          "expectedContent": "WK-7226b6bd3e767ce41c0abd96",
+          "read": {
+            "title": "Native bridge fixture",
+            "url": "http://127.0.0.1:57306/page-2",
+            "content": "WK-7226b6bd3e767ce41c0abd96",
+            "status": "ok",
+            "truncated": false,
+            "webview_id": "browser-1",
+            "navigation_generation": 1
+          }
+        }
+      ]
+    },
+    {
+      "bundleId": "ai.permagent.record-review-20261007",
+      "binarySha256": {
+        "permagent-app": "4e986d020f1effdaa14f32363874f9633f8a3d1e3983f75de86c5c5cef2d2054",
+        "permagentd": "24935b382b42b775131d433f30d9b632a693c3a6d85f8d6ceb54b0bcbe029d3f"
+      },
+      "shellClosedHttpStatus": {
+        "/api/browser/navigate": 503,
+        "/api/browser/content/read": 503
+      },
+      "activationAccepted": true,
+      "browserReadyWaitMs": 2792,
+      "frontendEventsHttpStatus": 101,
+      "fixtureGets": [
+        "/page-1",
+        "/page-2"
+      ],
+      "pages": [
+        {
+          "navigateHttpStatus": 200,
+          "navigateMs": 480,
+          "acknowledgement": {
+            "ok": true,
+            "navigation_started": true,
+            "requested_url": "http://127.0.0.1:57375/page-1",
+            "webview_id": "browser-0",
+            "url": "http://127.0.0.1:57375/page-1",
+            "navigation_generation": 1,
+            "error": null
+          },
+          "readHttpStatus": 200,
+          "readMs": 22,
+          "expectedContent": "WK-65aa6a4753eaf095c2d6b245",
+          "read": {
+            "title": "Native bridge fixture",
+            "url": "http://127.0.0.1:57375/page-1",
+            "content": "WK-65aa6a4753eaf095c2d6b245",
+            "status": "ok",
+            "truncated": false,
+            "webview_id": "browser-0",
+            "navigation_generation": 1
+          }
+        },
+        {
+          "navigateHttpStatus": 200,
+          "navigateMs": 154,
+          "acknowledgement": {
+            "ok": true,
+            "navigation_started": true,
+            "requested_url": "http://127.0.0.1:57375/page-2",
+            "webview_id": "browser-1",
+            "url": "http://127.0.0.1:57375/page-2",
+            "navigation_generation": 1,
+            "error": null
+          },
+          "readHttpStatus": 200,
+          "readMs": 42,
+          "expectedContent": "WK-99b8fec7868e5f43cbf9c7d5",
+          "read": {
+            "title": "Native bridge fixture",
+            "url": "http://127.0.0.1:57375/page-2",
+            "content": "WK-99b8fec7868e5f43cbf9c7d5",
+            "status": "ok",
+            "truncated": false,
+            "webview_id": "browser-1",
+            "navigation_generation": 1
+          }
+        }
+      ]
+    }
+  ]
+}

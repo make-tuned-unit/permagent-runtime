@@ -23,7 +23,7 @@ export function Panel({ title, action, children }: { title: string; action?: Rea
       <div style={{ display: 'flex', alignItems: 'center', marginBottom: space.lg }}>
         <span style={{
           fontSize: textSize.micro, fontWeight: 600, color: colors.textMuted,
-          textTransform: 'uppercase', letterSpacing: '0.06em', flex: 1,
+          flex: 1,
         }}>
           {title}
         </span>

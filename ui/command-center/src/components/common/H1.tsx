@@ -19,7 +19,7 @@ export function H1({ children, sub }: { children: React.ReactNode; sub?: string 
   const { colors } = useTheme();
   return (
     <div style={{ marginBottom: space.huge }}>
-      <div style={{ ...type.title, fontFamily: font.display, color: colors.text }}>{children}</div>
+      <h1 style={{ ...type.title, margin: 0, fontFamily: font.display, color: colors.text }}>{children}</h1>
       {sub && (
         <div style={{
           fontSize: textSize.small, color: colors.textMuted,

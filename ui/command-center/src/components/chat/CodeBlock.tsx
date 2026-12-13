@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef, type CSSProperties } from 'react';
 import { FiCopy, FiCheck, FiAlertCircle } from 'react-icons/fi';
-import { font, space } from '../../styles/tokens';
+import { font, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { useCopyToClipboard } from '../../lib/clipboard';
 import { Button } from '../common/Button';
@@ -67,8 +67,8 @@ export function CodeBlock({ language, code }: { language: string; code: string }
         className="flex items-center justify-between px-3 py-1"
         style={{ backgroundColor: colors.surface, borderBottom: `1px solid ${colors.border}` }}
       >
-        <span className="text-[10px]" style={{ fontFamily: font.mono, color: colors.textMuted }}>{language}</span>
-        <Button
+        <span className="text-pa-caption1" style={{ fontFamily: font.mono, color: colors.textMuted }}>{language}</span>
+        <Button size="legacy"
           colors={colors}
           variant="bare"
           onClick={handleCopy}
@@ -82,7 +82,7 @@ export function CodeBlock({ language, code }: { language: string; code: string }
             '--pa-btn-bg-hover': 'transparent',
             '--pa-btn-pad': '0',
             fontFamily: font.mono,
-            fontSize: 10,
+            fontSize: textSize.micro,
             gap: space.xs,
           } as CSSProperties}
         >
@@ -93,11 +93,11 @@ export function CodeBlock({ language, code }: { language: string; code: string }
       </div>
       {html ? (
         <div
-          className="overflow-x-auto p-3 text-[12px] leading-relaxed [&_pre]:!bg-transparent [&_pre]:!m-0 [&_pre]:!p-0 [&_code]:!text-[12px]"
+          className="overflow-x-auto p-3 text-pa-caption leading-relaxed [&_pre]:!bg-transparent [&_pre]:!m-0 [&_pre]:!p-0 [&_code]:!text-pa-caption"
           dangerouslySetInnerHTML={{ __html: html }}
         />
       ) : (
-        <pre className="overflow-x-auto p-3 text-[12px] leading-relaxed" style={{ fontFamily: font.mono, color: colors.text }}>
+        <pre className="overflow-x-auto p-3 text-pa-caption leading-relaxed" style={{ fontFamily: font.mono, color: colors.text }}>
           <code>{code}</code>
         </pre>
       )}

@@ -21,7 +21,7 @@ use spectral::{Brain, DeviceId};
 use tempfile::tempdir;
 
 fn ontology_toml() -> &'static str {
-    include_str!("../assets/ontology.toml")
+    include_str!("fixtures/ontology.sample.toml")
 }
 
 #[tokio::test]
@@ -96,4 +96,12 @@ async fn read_through_latency_for_realistic_panel() {
     tokio::task::spawn_blocking(move || drop(brain))
         .await
         .expect("brain drop task");
+}
+
+/// Test binaries and examples never act on real machine state (launchd,
+/// LaunchAgent plists, the user's trading bot): see
+/// `permagent::config::base::real_side_effects_forbidden`.
+#[ctor::ctor(unsafe)]
+fn forbid_real_side_effects_in_this_binary() {
+    permagent::config::base::forbid_real_side_effects();
 }

@@ -1,0 +1,680 @@
+{
+  "schema": "permagent.world.detail-v4.hero.census.v1",
+  "generated": "2026-10-13T02:17:41Z",
+  "budgets_reference": "/Users/j/Documents/dev/permagent-worktrees/wq-reports/astra/ruling-world-production-20261012.md section 2 Budgets",
+  "assets": [
+    {
+      "asset": "hero-robot",
+      "budget_source": "ruling: characters",
+      "budget_note": "ceiling includes runtime wardrobe (agentWardrobe.ts, <= ~2.5k tris)",
+      "lod0": {
+        "file": "hero-robot.lod0.glb",
+        "triangles": 21104,
+        "primitives_draw_calls": 41,
+        "bytes": 617696,
+        "materials": [
+          "Ceramic \u2022 warm ivory",
+          "Trim \u2022 graphite and brass",
+          "Eyes \u2022 jade phosphor",
+          "Faceplate \u2022 deep teal glass"
+        ],
+        "texture_decoded_bytes": 43690
+      },
+      "lod1": {
+        "file": "hero-robot.lod1.glb",
+        "triangles": 6396,
+        "primitives_draw_calls": 31,
+        "bytes": 249784,
+        "materials": [
+          "Ceramic \u2022 warm ivory",
+          "Trim \u2022 graphite and brass",
+          "Eyes \u2022 jade phosphor",
+          "Faceplate \u2022 deep teal glass"
+        ],
+        "texture_decoded_bytes": 43690
+      },
+      "lod2": {
+        "file": "hero-robot.lod2.glb",
+        "triangles": 2900,
+        "primitives_draw_calls": 31,
+        "bytes": 121404,
+        "materials": [
+          "Ceramic \u2022 warm ivory",
+          "Trim \u2022 graphite and brass",
+          "Eyes \u2022 jade phosphor",
+          "Faceplate \u2022 deep teal glass"
+        ],
+        "texture_decoded_bytes": 43690,
+        "method": "geometric decimation (Blender Decimate collapse, uniform ratio 0.3567) of the detail-0.3 build to <= 2900 tris; no baking; nodes, pivots, anchors and materials identical to LOD1"
+      },
+      "textures_lod0": [
+        {
+          "name": "trim_graphite_and_brass_palette_basecolor",
+          "mime": "image/png",
+          "width": 64,
+          "height": 64,
+          "colorspace": "sRGB",
+          "bytes": 420
+        },
+        {
+          "name": "trim_graphite_and_brass_palette_orm",
+          "mime": "image/png",
+          "width": 64,
+          "height": 64,
+          "colorspace": "linear",
+          "bytes": 405
+        }
+      ],
+      "checks": {
+        "lod0_triangles": {
+          "value": 21104,
+          "with_wardrobe_allowance": 23604,
+          "ceiling": 24000,
+          "pass": true
+        },
+        "lod1_triangles": {
+          "value": 6396,
+          "ceiling": 10000,
+          "pass": true
+        },
+        "max_texture_px": {
+          "value": 64,
+          "ceiling": 1024,
+          "pass": true
+        },
+        "lod0_bytes": {
+          "value": 617696,
+          "ceiling": 1500000,
+          "pass": true
+        },
+        "collision_present": {
+          "value": "hero-robot.collision.glb",
+          "pass": true
+        },
+        "anchors_present": {
+          "value": 23,
+          "pass": true
+        },
+        "lod2_triangles": {
+          "value": 2900,
+          "ceiling": 3000,
+          "pass": true
+        }
+      },
+      "pass": true
+    },
+    {
+      "asset": "arrival-table",
+      "budget_source": "ruling: hero table / bookcase",
+      "budget_note": "",
+      "lod0": {
+        "file": "arrival-table.lod0.glb",
+        "triangles": 5780,
+        "primitives_draw_calls": 2,
+        "bytes": 452268,
+        "materials": [
+          "Timber \u2022 oiled walnut",
+          "Trim \u2022 brass and bronze"
+        ],
+        "texture_decoded_bytes": 7034196
+      },
+      "lod1": {
+        "file": "arrival-table.lod1.glb",
+        "triangles": 1562,
+        "primitives_draw_calls": 2,
+        "bytes": 237956,
+        "materials": [
+          "Timber \u2022 oiled walnut",
+          "Trim \u2022 brass and bronze"
+        ],
+        "texture_decoded_bytes": 7034196
+      },
+      "lod2": {
+        "file": "arrival-table.lod2.glb",
+        "triangles": 960,
+        "primitives_draw_calls": 2,
+        "bytes": 195196,
+        "materials": [
+          "Timber \u2022 oiled walnut",
+          "Trim \u2022 brass and bronze"
+        ],
+        "texture_decoded_bytes": 7034196,
+        "method": "geometric decimation (Blender Decimate collapse, uniform ratio 0.6455) of the detail-0.3 build to <= 960 tris; no baking; nodes, pivots, anchors and materials identical to LOD1"
+      },
+      "textures_lod0": [
+        {
+          "name": "walnut_v2_normal",
+          "mime": "image/jpeg",
+          "width": 512,
+          "height": 512,
+          "colorspace": "linear",
+          "bytes": 42813
+        },
+        {
+          "name": "walnut_v2_basecolor",
+          "mime": "image/jpeg",
+          "width": 1024,
+          "height": 1024,
+          "colorspace": "sRGB",
+          "bytes": 84744
+        },
+        {
+          "name": "trim_brass_and_bronze_palette_basecolor",
+          "mime": "image/jpeg",
+          "width": 64,
+          "height": 64,
+          "colorspace": "sRGB",
+          "bytes": 893
+        },
+        {
+          "name": "trim_brass_and_bronze_palette_orm",
+          "mime": "image/jpeg",
+          "width": 64,
+          "height": 64,
+          "colorspace": "linear",
+          "bytes": 906
+        }
+      ],
+      "checks": {
+        "lod0_triangles": {
+          "value": 5780,
+          "with_wardrobe_allowance": 5780,
+          "ceiling": 12000,
+          "pass": true
+        },
+        "lod1_triangles": {
+          "value": 1562,
+          "ceiling": 4000,
+          "pass": true
+        },
+        "max_texture_px": {
+          "value": 1024,
+          "ceiling": 1024,
+          "pass": true
+        },
+        "lod0_bytes": {
+          "value": 452268,
+          "ceiling": 1500000,
+          "pass": true
+        },
+        "collision_present": {
+          "value": "arrival-table.collision.glb",
+          "pass": true
+        },
+        "anchors_present": {
+          "value": 18,
+          "pass": true
+        },
+        "lod2_triangles": {
+          "value": 960,
+          "ceiling": 1000,
+          "pass": true
+        }
+      },
+      "pass": true
+    },
+    {
+      "asset": "arrival-chair",
+      "budget_source": "ruling: repeated desk / bench / planter",
+      "budget_note": "",
+      "lod0": {
+        "file": "arrival-chair.lod0.glb",
+        "triangles": 4716,
+        "primitives_draw_calls": 3,
+        "bytes": 501244,
+        "materials": [
+          "Fabric \u2022 moss weave",
+          "Timber \u2022 oiled walnut",
+          "Trim \u2022 brass and bronze"
+        ],
+        "texture_decoded_bytes": 9830398
+      },
+      "lod1": {
+        "file": "arrival-chair.lod1.glb",
+        "triangles": 1260,
+        "primitives_draw_calls": 3,
+        "bytes": 359720,
+        "materials": [
+          "Fabric \u2022 moss weave",
+          "Timber \u2022 oiled walnut",
+          "Trim \u2022 brass and bronze"
+        ],
+        "texture_decoded_bytes": 9830398
+      },
+      "lod2": {
+        "file": "arrival-chair.lod2.glb",
+        "triangles": 480,
+        "primitives_draw_calls": 3,
+        "bytes": 317456,
+        "materials": [
+          "Fabric \u2022 moss weave",
+          "Timber \u2022 oiled walnut",
+          "Trim \u2022 brass and bronze"
+        ],
+        "texture_decoded_bytes": 9830398,
+        "method": "geometric decimation (Blender Decimate collapse, uniform ratio 0.4143) of the detail-0.3 build to <= 480 tris; no baking; nodes, pivots, anchors and materials identical to LOD1"
+      },
+      "textures_lod0": [
+        {
+          "name": "w5_weave_a_normal",
+          "mime": "image/jpeg",
+          "width": 512,
+          "height": 512,
+          "colorspace": "linear",
+          "bytes": 78430
+        },
+        {
+          "name": "w5_weave_a_basecolor",
+          "mime": "image/jpeg",
+          "width": 512,
+          "height": 512,
+          "colorspace": "sRGB",
+          "bytes": 71562
+        },
+        {
+          "name": "walnut_v2_normal",
+          "mime": "image/jpeg",
+          "width": 512,
+          "height": 512,
+          "colorspace": "linear",
+          "bytes": 42813
+        },
+        {
+          "name": "walnut_v2_basecolor",
+          "mime": "image/jpeg",
+          "width": 1024,
+          "height": 1024,
+          "colorspace": "sRGB",
+          "bytes": 84744
+        },
+        {
+          "name": "trim_brass_and_bronze_palette_basecolor",
+          "mime": "image/jpeg",
+          "width": 64,
+          "height": 64,
+          "colorspace": "sRGB",
+          "bytes": 893
+        },
+        {
+          "name": "trim_brass_and_bronze_palette_orm",
+          "mime": "image/jpeg",
+          "width": 64,
+          "height": 64,
+          "colorspace": "linear",
+          "bytes": 906
+        }
+      ],
+      "checks": {
+        "lod0_triangles": {
+          "value": 4716,
+          "with_wardrobe_allowance": 4716,
+          "ceiling": 6000,
+          "pass": true
+        },
+        "lod1_triangles": {
+          "value": 1260,
+          "ceiling": 2000,
+          "pass": true
+        },
+        "max_texture_px": {
+          "value": 1024,
+          "ceiling": 1024,
+          "pass": true
+        },
+        "lod0_bytes": {
+          "value": 501244,
+          "ceiling": 1500000,
+          "pass": true
+        },
+        "collision_present": {
+          "value": "arrival-chair.collision.glb",
+          "pass": true
+        },
+        "anchors_present": {
+          "value": 5,
+          "pass": true
+        },
+        "lod2_triangles": {
+          "value": 480,
+          "ceiling": 500,
+          "pass": true
+        }
+      },
+      "pass": true
+    },
+    {
+      "asset": "arrival-folio",
+      "budget_source": "lane: small hand prop",
+      "budget_note": "",
+      "lod0": {
+        "file": "arrival-folio.lod0.glb",
+        "triangles": 756,
+        "primitives_draw_calls": 4,
+        "bytes": 86616,
+        "materials": [
+          "Leather \u2022 tobacco",
+          "Trim \u2022 brass and bronze"
+        ],
+        "texture_decoded_bytes": 2839892
+      },
+      "lod1": {
+        "file": "arrival-folio.lod1.glb",
+        "triangles": 376,
+        "primitives_draw_calls": 4,
+        "bytes": 68768,
+        "materials": [
+          "Leather \u2022 tobacco",
+          "Trim \u2022 brass and bronze"
+        ],
+        "texture_decoded_bytes": 2839892
+      },
+      "textures_lod0": [
+        {
+          "name": "leather_normal",
+          "mime": "image/jpeg",
+          "width": 512,
+          "height": 512,
+          "colorspace": "linear",
+          "bytes": 26931
+        },
+        {
+          "name": "leather_basecolor",
+          "mime": "image/jpeg",
+          "width": 512,
+          "height": 512,
+          "colorspace": "sRGB",
+          "bytes": 10213
+        },
+        {
+          "name": "trim_brass_and_bronze_palette_basecolor",
+          "mime": "image/jpeg",
+          "width": 64,
+          "height": 64,
+          "colorspace": "sRGB",
+          "bytes": 893
+        },
+        {
+          "name": "trim_brass_and_bronze_palette_orm",
+          "mime": "image/jpeg",
+          "width": 64,
+          "height": 64,
+          "colorspace": "linear",
+          "bytes": 906
+        }
+      ],
+      "checks": {
+        "lod0_triangles": {
+          "value": 756,
+          "with_wardrobe_allowance": 756,
+          "ceiling": 2000,
+          "pass": true
+        },
+        "lod1_triangles": {
+          "value": 376,
+          "ceiling": 600,
+          "pass": true
+        },
+        "max_texture_px": {
+          "value": 512,
+          "ceiling": 1024,
+          "pass": true
+        },
+        "lod0_bytes": {
+          "value": 86616,
+          "ceiling": 1500000,
+          "pass": true
+        },
+        "collision_present": {
+          "value": "arrival-folio.collision.glb",
+          "pass": true
+        },
+        "anchors_present": {
+          "value": 3,
+          "pass": true
+        }
+      },
+      "pass": true
+    },
+    {
+      "asset": "arrival-cup",
+      "budget_source": "lane: small hand prop",
+      "budget_note": "",
+      "lod0": {
+        "file": "arrival-cup.lod0.glb",
+        "triangles": 1450,
+        "primitives_draw_calls": 2,
+        "bytes": 49284,
+        "materials": [
+          "Stoneware \u2022 oat glaze",
+          "Trim \u2022 brass and bronze"
+        ],
+        "texture_decoded_bytes": 43690
+      },
+      "lod1": {
+        "file": "arrival-cup.lod1.glb",
+        "triangles": 492,
+        "primitives_draw_calls": 2,
+        "bytes": 20680,
+        "materials": [
+          "Stoneware \u2022 oat glaze",
+          "Trim \u2022 brass and bronze"
+        ],
+        "texture_decoded_bytes": 43690
+      },
+      "textures_lod0": [
+        {
+          "name": "trim_brass_and_bronze_palette_basecolor",
+          "mime": "image/jpeg",
+          "width": 64,
+          "height": 64,
+          "colorspace": "sRGB",
+          "bytes": 893
+        },
+        {
+          "name": "trim_brass_and_bronze_palette_orm",
+          "mime": "image/jpeg",
+          "width": 64,
+          "height": 64,
+          "colorspace": "linear",
+          "bytes": 906
+        }
+      ],
+      "checks": {
+        "lod0_triangles": {
+          "value": 1450,
+          "with_wardrobe_allowance": 1450,
+          "ceiling": 1500,
+          "pass": true
+        },
+        "lod1_triangles": {
+          "value": 492,
+          "ceiling": 500,
+          "pass": true
+        },
+        "max_texture_px": {
+          "value": 64,
+          "ceiling": 1024,
+          "pass": true
+        },
+        "lod0_bytes": {
+          "value": 49284,
+          "ceiling": 1500000,
+          "pass": true
+        },
+        "collision_present": {
+          "value": "arrival-cup.collision.glb",
+          "pass": true
+        },
+        "anchors_present": {
+          "value": 3,
+          "pass": true
+        }
+      },
+      "pass": true
+    },
+    {
+      "asset": "arrival-lantern",
+      "budget_source": "lane: table light prop",
+      "budget_note": "",
+      "lod0": {
+        "file": "arrival-lantern.lod0.glb",
+        "triangles": 1712,
+        "primitives_draw_calls": 3,
+        "bytes": 72792,
+        "materials": [
+          "Glass \u2022 lantern",
+          "Lantern \u2022 warm emission",
+          "Trim \u2022 brass and bronze"
+        ],
+        "texture_decoded_bytes": 43690
+      },
+      "lod1": {
+        "file": "arrival-lantern.lod1.glb",
+        "triangles": 652,
+        "primitives_draw_calls": 3,
+        "bytes": 31144,
+        "materials": [
+          "Glass \u2022 lantern",
+          "Lantern \u2022 warm emission",
+          "Trim \u2022 brass and bronze"
+        ],
+        "texture_decoded_bytes": 43690
+      },
+      "textures_lod0": [
+        {
+          "name": "trim_brass_and_bronze_palette_basecolor",
+          "mime": "image/jpeg",
+          "width": 64,
+          "height": 64,
+          "colorspace": "sRGB",
+          "bytes": 893
+        },
+        {
+          "name": "trim_brass_and_bronze_palette_orm",
+          "mime": "image/jpeg",
+          "width": 64,
+          "height": 64,
+          "colorspace": "linear",
+          "bytes": 906
+        }
+      ],
+      "checks": {
+        "lod0_triangles": {
+          "value": 1712,
+          "with_wardrobe_allowance": 1712,
+          "ceiling": 3000,
+          "pass": true
+        },
+        "lod1_triangles": {
+          "value": 652,
+          "ceiling": 1000,
+          "pass": true
+        },
+        "max_texture_px": {
+          "value": 64,
+          "ceiling": 1024,
+          "pass": true
+        },
+        "lod0_bytes": {
+          "value": 72792,
+          "ceiling": 1500000,
+          "pass": true
+        },
+        "collision_present": {
+          "value": "arrival-lantern.collision.glb",
+          "pass": true
+        },
+        "anchors_present": {
+          "value": 3,
+          "pass": true
+        }
+      },
+      "pass": true
+    },
+    {
+      "asset": "arrival-instrument",
+      "budget_source": "ruling: hero instrument 12k/4k/1k; lane target",
+      "budget_note": "",
+      "lod0": {
+        "file": "arrival-instrument.lod0.glb",
+        "triangles": 2292,
+        "primitives_draw_calls": 2,
+        "bytes": 95836,
+        "materials": [
+          "Display \u2022 jade phosphor",
+          "Trim \u2022 brass and bronze"
+        ],
+        "texture_decoded_bytes": 43690
+      },
+      "lod1": {
+        "file": "arrival-instrument.lod1.glb",
+        "triangles": 592,
+        "primitives_draw_calls": 2,
+        "bytes": 28800,
+        "materials": [
+          "Display \u2022 jade phosphor",
+          "Trim \u2022 brass and bronze"
+        ],
+        "texture_decoded_bytes": 43690
+      },
+      "textures_lod0": [
+        {
+          "name": "trim_brass_and_bronze_palette_basecolor",
+          "mime": "image/jpeg",
+          "width": 64,
+          "height": 64,
+          "colorspace": "sRGB",
+          "bytes": 893
+        },
+        {
+          "name": "trim_brass_and_bronze_palette_orm",
+          "mime": "image/jpeg",
+          "width": 64,
+          "height": 64,
+          "colorspace": "linear",
+          "bytes": 906
+        }
+      ],
+      "checks": {
+        "lod0_triangles": {
+          "value": 2292,
+          "with_wardrobe_allowance": 2292,
+          "ceiling": 4000,
+          "pass": true
+        },
+        "lod1_triangles": {
+          "value": 592,
+          "ceiling": 1500,
+          "pass": true
+        },
+        "max_texture_px": {
+          "value": 64,
+          "ceiling": 1024,
+          "pass": true
+        },
+        "lod0_bytes": {
+          "value": 95836,
+          "ceiling": 1500000,
+          "pass": true
+        },
+        "collision_present": {
+          "value": "arrival-instrument.collision.glb",
+          "pass": true
+        },
+        "anchors_present": {
+          "value": 3,
+          "pass": true
+        }
+      },
+      "pass": true
+    }
+  ],
+  "totals": {
+    "lod0_bytes": 1875736,
+    "lod1_bytes": 996852,
+    "lod2_bytes": 634056,
+    "lod0_triangles_one_of_each": 37810,
+    "lod0_texture_decoded_bytes": 19879246,
+    "all_pass": true
+  }
+}

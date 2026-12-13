@@ -1,0 +1,218 @@
+{
+  "harness": "finance-market-reconciliation",
+  "verdict": "blocked_provider_refusal_or_outage",
+  "liveMarketVerified": false,
+  "scope": {
+    "testsBoardRoutes": true,
+    "testsModelRole": false,
+    "externalAccess": "read_only_public_yahoo_chart",
+    "privateDataOrCredentialsUsed": false,
+    "brokerageOrTradingTouched": false,
+    "pickerOrPolybotEnabled": false
+  },
+  "provenance": {
+    "candidateDaemon": "/private/tmp/permagent-verified-goal-target/debug/permagentd",
+    "candidateDaemonSha256": "50de62a89077a74be391408aacb2547021186a43829a89abe3dbf012a791371c",
+    "dylibs": "/private/tmp/permagent-agent-qa-libs",
+    "platform": "darwin",
+    "sandboxed": true,
+    "startedAtUtc": "2026-12-03T17:13:51.627342Z",
+    "finishedAtUtc": "2026-12-03T17:13:57.323529Z",
+    "provider": "yahoo_finance_chart",
+    "providerEndpoints": [
+      "https://query1.finance.yahoo.com/v8/finance/chart/AAPL?interval=1d&range=5d",
+      "https://query1.finance.yahoo.com/v8/finance/chart/CAD=X?interval=1d&range=5d"
+    ]
+  },
+  "isolation": {
+    "disposableProfile": true,
+    "installedDaemonAvoided": true,
+    "daemonBindHost": "127.0.0.1",
+    "daemonPort": 59996,
+    "pickerEnabled": false,
+    "polybotEnabled": false,
+    "holdingsSource": "ledger",
+    "fundamentalsConfigured": false
+  },
+  "household": {
+    "status": "pass",
+    "statementIngest": {
+      "parsed": 6,
+      "inserted": 6,
+      "duplicateInserted": 0,
+      "ocrUsed": false
+    },
+    "recategorizeVerified": true,
+    "expectedForecast": {
+      "daysUsed": 30,
+      "spend90d": 300.25,
+      "runRate30d": 300.25,
+      "runRate90d": 900.75,
+      "byCategory": [
+        {
+          "category": "dining",
+          "amount": 30.0
+        },
+        {
+          "category": "groceries",
+          "amount": 150.0
+        },
+        {
+          "category": "utilities",
+          "amount": 120.25
+        }
+      ],
+      "recurring": [
+        {
+          "payee": "Synthetic Corner Grocery",
+          "typicalAmount": 75.0,
+          "count": 2
+        }
+      ],
+      "method": "trailing run-rate, not a model"
+    },
+    "actualForecast": {
+      "daysUsed": 30,
+      "spend90d": 300.25,
+      "runRate30d": 300.25,
+      "runRate90d": 900.75,
+      "byCategory": [
+        {
+          "category": "dining",
+          "amount": 30.0
+        },
+        {
+          "category": "groceries",
+          "amount": 150.0
+        },
+        {
+          "category": "utilities",
+          "amount": 120.25
+        }
+      ],
+      "recurring": [
+        {
+          "payee": "Synthetic Corner Grocery",
+          "typicalAmount": 75.0,
+          "count": 2
+        }
+      ],
+      "method": "trailing run-rate, not a model"
+    },
+    "mismatches": []
+  },
+  "marketReconciliation": {
+    "symbol": "AAPL",
+    "status": "provider_refusal_or_outage",
+    "internalVerification": "pass",
+    "externalConfirmation": "unavailable",
+    "timestampAlignment": "unavailable",
+    "freshness": {
+      "status": "fresh_live",
+      "isFresh": true,
+      "marketState": null,
+      "marketClosed": false,
+      "quotedAt": "2026-12-03T17:13:52Z",
+      "quoteAgeSeconds": 2.637,
+      "maxAllowedAgeSeconds": 2700.0
+    },
+    "watchlistFreshness": {
+      "status": "fresh_live",
+      "isFresh": true,
+      "marketState": null,
+      "marketClosed": false,
+      "quotedAt": "2026-12-03T17:13:52Z",
+      "quoteAgeSeconds": 2.637,
+      "maxAllowedAgeSeconds": 2700.0
+    },
+    "independentBefore": {
+      "provider": "yahoo_finance_chart",
+      "fetchedAtUtc": "2026-12-03T17:13:54.439408Z",
+      "symbol": "AAPL",
+      "ok": false,
+      "httpStatus": 429,
+      "errorKind": "provider_refusal",
+      "error": "HTTP 429"
+    },
+    "independentAfter": {
+      "provider": "yahoo_finance_chart",
+      "fetchedAtUtc": "2026-12-03T17:13:55.534565Z",
+      "symbol": "AAPL",
+      "ok": false,
+      "httpStatus": 429,
+      "errorKind": "provider_refusal",
+      "error": "HTTP 429"
+    },
+    "daemonHoldingQuote": {
+      "present": true,
+      "symbol": "AAPL",
+      "currency": "USD",
+      "exchange": "NasdaqGS",
+      "price": 345.445,
+      "previousClose": 355.58,
+      "change": -10.134999999999991,
+      "changePercent": -2.8502727937454275,
+      "quotedAt": "2026-12-03T17:13:52+00:00",
+      "marketClosed": false,
+      "quoteError": null
+    },
+    "daemonWatchlistQuote": {
+      "present": true,
+      "symbol": "AAPL",
+      "currency": "USD",
+      "exchange": "NasdaqGS",
+      "price": 345.445,
+      "previousClose": 355.58,
+      "change": -10.134999999999991,
+      "changePercent": -2.8502727937454275,
+      "quotedAt": "2026-12-03T17:13:52+00:00",
+      "marketClosed": false,
+      "quoteError": null
+    },
+    "markToMarket": {
+      "entryPrice": 150.25,
+      "shares": 4,
+      "costBasis": 601.0,
+      "last": 345.445,
+      "expectedMarketValue": 1381.78,
+      "actualMarketValue": 1381.78,
+      "expectedUnrealized": 780.78,
+      "actualUnrealized": 780.78,
+      "expectedUnrealizedPct": 129.913478,
+      "actualUnrealizedPct": 129.913478,
+      "expectedNetPnl": 780.78,
+      "actualNetPnl": 780.78,
+      "matches": true
+    },
+    "mismatches": [
+      "external confirmation unavailable (independent Yahoo fetch failed): HTTP 429"
+    ]
+  },
+  "fxReconciliation": {
+    "identityUsdStatus": "pass",
+    "pair": "USD/CAD",
+    "status": "provider_refusal_or_outage",
+    "externalConfirmation": "unavailable",
+    "timestampAlignment": "unavailable",
+    "mismatches": [
+      "external FX confirmation unavailable (CAD=X): HTTP 429"
+    ],
+    "daemonRate": 1.4259,
+    "independentRate": null,
+    "asOf": "2026-12-03T17:13:54+00:00",
+    "source": "yahoo:CAD=X",
+    "freshness": {
+      "status": "fresh_live",
+      "isFresh": true,
+      "marketState": null,
+      "marketClosed": null,
+      "quotedAt": "2026-12-03T17:13:54Z",
+      "quoteAgeSeconds": 1.888,
+      "maxAllowedAgeSeconds": 2700.0
+    }
+  },
+  "failures": [
+    "market: external confirmation unavailable (independent Yahoo fetch failed): HTTP 429",
+    "FX: external FX confirmation unavailable (CAD=X): HTTP 429"
+  ]
+}

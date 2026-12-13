@@ -1,0 +1,60 @@
+{
+  "environment": "actual /ui/forum.html in isolated Playwright Chromium profile; loopback Vite and ephemeral local Anvil only",
+  "entry": "UI-created local owner group in IndexedDB; witness manifest built from public fields of that actual local record",
+  "checks": [
+    "Created a founder-owned group through the actual UI; confirmed one real local IndexedDB record at epoch 1. Only public membership fields were read into the harness.",
+    "The actual UI accepted four manually entered pins plus a witness derived from the browser-created roster after the local publisher root reached Anvil’s finalized block.",
+    "Actual UI rejected a witness with an incorrect membership epoch before reading the chain.",
+    "Actual UI rejected a witness revision that did not match the pinned publisher’s finalized revision."
+  ],
+  "excluded": [
+    "daemon/API proxy",
+    "owner browser profile",
+    "external RPC",
+    "public chain",
+    "real group identities",
+    "signing or deployment outside ephemeral Anvil"
+  ],
+  "chain": {
+    "chainId": 31337,
+    "contractAddress": "0x5fbdb2315678afecb367f032d93f642f64180aa3",
+    "publisherAddress": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+    "verifiedRevision": 1,
+    "groupEpoch": 1,
+    "groupId": "12d89999-e1a3-41f8-b283-5fa4ca5ef3e5",
+    "finalizedBlockNumber": "100",
+    "finality": "100 local blocks mined with --slots-in-an-epoch 1; product UI reader uses finalized tag and checks block hash again."
+  },
+  "browser": {
+    "entry": "/ui/forum.html",
+    "browser": "installed Google Chrome via Playwright",
+    "isolatedProfile": true,
+    "indexedDbGroupCreated": true,
+    "ownerPrivateKeyExported": false,
+    "externalRequestsAllowed": false,
+    "viteDaemonProxyPrefixesBlocked": [
+      "/api",
+      "/sessions",
+      "/reply",
+      "/agent",
+      "/permagent",
+      "/events",
+      "/config",
+      "/status",
+      "/integrations",
+      "/gateway",
+      "/tunnel",
+      "/schedule",
+      "/activity",
+      "/voice",
+      "/pair",
+      "/sse-token"
+    ],
+    "pageErrors": []
+  },
+  "artifacts": [
+    "success.png",
+    "wrong-epoch.png",
+    "wrong-revision.png"
+  ]
+}

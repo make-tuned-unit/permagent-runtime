@@ -1,8 +1,10 @@
 import { memo, useState, type CSSProperties } from 'react';
-import { duration, ease, radius, space, textSize } from '../../../styles/tokens';
+import { radius, space, textSize, transition } from '../../../styles/tokens';
 import { useTheme } from '../../../styles/useTheme';
 import { Button } from '../../common/Button';
-import { SectionTitle, EmptyNote } from '../atoms';
+import { IconButton } from '../../common/IconButton';
+import { TextField } from '../../common/Field';
+import { SectionTitle, EmptyNote, CardScrollBody } from '../atoms';
 import { useCommandCenter } from '../../../lib/store';
 import {
   relativeDueLabel,
@@ -13,6 +15,7 @@ import {
 } from '../../../lib/useDueTodos';
 
 import { Tooltip } from '../../common/Tooltip';
+import { cardSurface, cardAttrs } from '../../common/Card';
 /**
  * Every dated to-do from every kanban board, soonest first (#todo-dashboard).
  *
@@ -39,12 +42,9 @@ export const TodosCard = memo(function TodosCard({ todos }: Props) {
   const total = todos.todos.length;
 
   return (
-    <div style={{
+    <div {...cardAttrs} style={{
       height: '100%', boxSizing: 'border-box',
-      borderRadius: radius.lg,
-      background: colors.surface,
-      border: `1px solid ${colors.border}`,
-      boxShadow: [colors.elevationRaised, colors.cardHighlight].filter(Boolean).join(', '),
+      ...cardSurface(colors),
       padding: space.xxl,
       display: 'flex', flexDirection: 'column',
       overflow: 'hidden',
@@ -64,6 +64,7 @@ export const TodosCard = memo(function TodosCard({ todos }: Props) {
             colors={colors}
             type="button"
             onClick={refresh}
+            size="regular"
             style={{
               '--pa-btn-bg': 'transparent',
               '--pa-btn-fg': colors.textMuted,
@@ -72,10 +73,7 @@ export const TodosCard = memo(function TodosCard({ todos }: Props) {
               '--pa-btn-fg-hover': colors.text,
               '--pa-btn-border-hover': colors.borderHi,
               '--pa-btn-bg-active': colors.surface,
-              '--pa-btn-pad': '4px 10px',
-              '--pa-btn-radius': `${radius.sm}px`,
               '--pa-btn-weight': 400,
-              fontSize: textSize.micro,
             } as CSSProperties}
           >Try again</Button>
         </Centered>
@@ -86,11 +84,11 @@ export const TodosCard = memo(function TodosCard({ todos }: Props) {
           Nothing due
         </EmptyNote>
       ) : (
-        <div style={{ flex: 1, overflowY: 'auto', marginTop: space.xs, marginRight: -space.md, paddingRight: space.md }}>
+        <CardScrollBody testId="todos-body" style={{ marginTop: space.xs, marginRight: -space.md, paddingRight: space.md }}>
           {groups.map(group => (
             <Group key={group.bucket} group={group} today={today} todos={todos} />
           ))}
-        </div>
+        </CardScrollBody>
       )}
     </div>
   );
@@ -110,7 +108,7 @@ function Group({ group, today, todos }: { group: DueGroup; today: string; todos:
   return (
     <div style={{ marginBottom: 14 }}>
       <div style={{
-        fontSize: 10, textTransform: 'uppercase', letterSpacing: 0.6,
+        fontSize: textSize.micro,
         color: overdue ? colors.danger : colors.textDim,
         fontWeight: 600, marginBottom: space.sm, position: 'sticky', top: 0,
         background: colors.surface, paddingBottom: space.xs,
@@ -127,10 +125,10 @@ function Group({ group, today, todos }: { group: DueGroup; today: string; todos:
 function TodoRow({
   todo, bucket, today, todos,
 }: { todo: DueTodo; bucket: DueBucket; today: string; todos: UseDueTodos }) {
-  const { colors, reduceMotion } = useTheme();
-  const [hovered, setHovered] = useState(false);
+  const { colors } = useTheme();
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [rescheduleError, setRescheduleError] = useState(false);
   const openCardOnBoard = useCommandCenter(s => s.openCardOnBoard);
   const overdue = bucket === 'overdue';
 
@@ -138,120 +136,147 @@ function TodoRow({
 
   const reschedule = async (value: string) => {
     setBusy(true);
-    try { await todos.setDueDate(todo, value || null); }
-    finally { setBusy(false); setEditing(false); }
+    setRescheduleError(false);
+    try {
+      await todos.setDueDate(todo, value || null);
+      setEditing(false);
+    } catch {
+      setRescheduleError(true);
+      setEditing(false);
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
+    // C2: a hover group (index.css `.pa-hover-group`) — the row lights and
+    // shows its dismiss on hover AND while keyboard focus is inside it,
+    // instantly (spec §4.2). It was a JS hover flag: the dismiss was
+    // `visibility: hidden` and could not be reached by Tab at all. Neutral
+    // fillHover (D10/D8: no second accent tint beside the Decisions card's).
     <div
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
+      data-card-row=""
+      className="pa-hover-group"
       style={{
-        display: 'flex', alignItems: 'center', gap: space.lg,
+        '--pa-hover-fill': colors.fillHover,
+        display: 'flex', alignItems: 'flex-start', gap: space.lg,
         padding: `${space.md}px`, marginBottom: space.xxs,
         borderRadius: radius.sm,
-        // Was `colors.borderHi` — a cyan-tinted hairline reused as a hover
-        // fill. Neutral `fillHover` matches D10/D8: rows get a visible hover,
-        // not a second tinted accent competing with the Decisions card's.
-        background: hovered ? colors.fillHover : 'transparent',
         opacity: busy ? 0.5 : 1,
-        transition: reduceMotion ? 'none' : `background ${duration.fast}ms ${ease.out}, opacity ${duration.fast}ms ${ease.out}`,
-      }}
+        transition: transition('hover', 'opacity'),
+      } as CSSProperties}
     >
-      {/* Title + provenance. Clicking opens the card on its own board.
-          Not on the Button primitive: this is a two-line block whose title and
-          provenance lines truncate against the width the button's own `flex: 1`
-          gives them. The primitive wraps its children in one span, which has no
-          such width to truncate against — the row would overflow instead of
-          ellipsing. Left as a raw button. */}
-      <Tooltip content={`Open on the ${todo.projectName} board`}>
-        <button
-          onClick={open}
+      {/* Title, then provenance and due date on the second line.
+          The due label used to sit on the title's row, nowrap, beside the
+          dismiss button: at Home's real tile width (~245px) "16 days overdue"
+          took most of the row and the title was cut to "Set …" (QA, real-size
+          walk). It now shares the second line with the provenance, so the
+          title owns the row's whole width and may wrap to two lines. The
+          provenance truncates first; if even that leaves no room, the due
+          label wraps under it rather than squeezing either. */}
+      <div data-testid="todo-row-text" style={{ flex: 1, minWidth: 0 }}>
+        {/* Not on the Button primitive: the primitive wraps its children in
+            one span with no width to clamp against, so a long title would
+            overflow instead of wrapping and clamping. Left as a raw button. */}
+        <Tooltip content={`Open on the ${todo.projectName} board`}>
+          <button
+            data-testid="todo-row-title"
+            onClick={open}
+            style={{
+              display: 'block', width: '100%', minWidth: 0,
+              textAlign: 'left', cursor: 'pointer',
+              background: 'transparent', border: 'none', padding: 0, color: 'inherit', font: 'inherit',
+            }}
+          >
+            <span style={{
+              display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical',
+              overflow: 'hidden', overflowWrap: 'anywhere',
+              fontSize: 12.5, lineHeight: 1.35, color: colors.text,
+            }}>{todo.title}</span>
+          </button>
+        </Tooltip>
+        <div
+          data-testid="todo-row-meta"
           style={{
-            flex: 1, minWidth: 0, textAlign: 'left', cursor: 'pointer',
-            background: 'transparent', border: 'none', padding: 0, color: 'inherit', font: 'inherit',
+            display: 'flex', flexWrap: 'wrap', alignItems: 'center',
+            columnGap: space.sm, rowGap: space.xxs, marginTop: space.xxs, minWidth: 0,
           }}
         >
-          <div style={{
-            fontSize: 12.5, color: colors.text,
-            whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
-          }}>{todo.title}</div>
-          <div style={{
-            fontSize: 10.5, color: colors.textDim, marginTop: space.xxs,
+          <span style={{
+            flex: '0 1 auto', minWidth: 0,
+            fontSize: 10.5, color: colors.textDim,
             whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
           }}>
             {todo.projectName} · {todo.columnName}
-          </div>
-        </button>
-      </Tooltip>
+          </span>
+          {editing ? (
+            <TextField
+              size="small"
+              type="date"
+              autoFocus
+              aria-label="Due date"
+              defaultValue={todo.dueDate}
+              disabled={busy}
+              onBlur={e => void reschedule(e.target.value)}
+              onKeyDown={e => {
+                if (e.key === 'Enter') void reschedule((e.target as HTMLInputElement).value);
+                if (e.key === 'Escape') setEditing(false);
+              }}
+              style={{ colorScheme: 'inherit' }}
+            />
+          ) : (
+            <Tooltip content="Change the due date">
+              <Button size="legacy"
+                colors={colors}
+                variant="bare"
+                type="button"
+                data-testid="todo-row-due"
+                className="pa-hover-underline"
+                onClick={() => { setRescheduleError(false); setEditing(true); }}
+                style={{
+                  '--pa-btn-bg': 'transparent',
+                  '--pa-btn-fg': overdue ? colors.danger : colors.textMuted,
+                  '--pa-btn-border': 'transparent',
+                  '--pa-btn-bg-hover': colors.surfaceHi,
+                  '--pa-btn-fg-hover': overdue ? colors.danger : colors.text,
+                  '--pa-btn-bg-active': colors.surface,
+                  // No side padding: the label lines up with the provenance
+                  // text when it wraps under it.
+                  '--pa-btn-pad': '0',
+                  '--pa-btn-radius': `${radius.sm}px`,
+                  '--pa-btn-weight': overdue ? 600 : 400,
+                  // C3: a control's label is never under 11px (was 10.5).
+                  fontSize: textSize.micro, whiteSpace: 'nowrap', flexShrink: 0,
+                  // Underlined by the ROW's hover: `.pa-hover-underline`.
+                } as CSSProperties}
+              >{relativeDueLabel(todo.dueDate, today)}</Button>
+            </Tooltip>
+          )}
+          {rescheduleError && (
+            <span role="alert" style={{ fontSize: textSize.micro, color: colors.danger, whiteSpace: 'nowrap' }}>
+              Couldn't save date
+            </span>
+          )}
+        </div>
+      </div>
 
-      {editing ? (
-        <input
-          type="date"
-          autoFocus
-          defaultValue={todo.dueDate}
-          disabled={busy}
-          onBlur={e => void reschedule(e.target.value)}
-          onKeyDown={e => {
-            if (e.key === 'Enter') void reschedule((e.target as HTMLInputElement).value);
-            if (e.key === 'Escape') setEditing(false);
-          }}
-          style={{
-            fontSize: textSize.micro, padding: `${space.xs}px`, colorScheme: 'inherit',
-            borderRadius: radius.sm, border: `1px solid ${colors.border}`,
-            background: colors.surface, color: colors.text,
-          }}
-        />
-      ) : (
-        <Tooltip content="Change the due date">
-          <Button
-            colors={colors}
-            variant="bare"
-            type="button"
-            onClick={() => setEditing(true)}
-            style={{
-              '--pa-btn-bg': 'transparent',
-              '--pa-btn-fg': overdue ? colors.danger : colors.textMuted,
-              '--pa-btn-border': 'transparent',
-              '--pa-btn-bg-hover': colors.surfaceHi,
-              '--pa-btn-fg-hover': overdue ? colors.danger : colors.text,
-              '--pa-btn-bg-active': colors.surface,
-              '--pa-btn-pad': '2px 4px',
-              '--pa-btn-radius': `${radius.sm}px`,
-              '--pa-btn-weight': overdue ? 600 : 400,
-              fontSize: 10.5, whiteSpace: 'nowrap',
-              // Driven by the ROW's hover, not this button's — keep it inline.
-              textDecoration: hovered ? 'underline' : 'none',
-            } as CSSProperties}
-          >{relativeDueLabel(todo.dueDate, today)}</Button>
-        </Tooltip>
-      )}
-
+      {/* The span is the tab stop that keeps the tip reachable while the
+          button is disabled; it shows the global ring (its inline
+          outline:none is gone). R2-M7: only THEN — while the button is
+          enabled it is the tab stop itself, so the span leaves the tab order
+          (one stop per todo, not two). `.pa-reveal`: shown while the row is
+          hovered or holds focus. */}
       <Tooltip content="Hide from this list — the card stays on its board">
-        <span tabIndex={0} style={{ display: 'inline-flex', outline: 'none' }}>
-          <Button
+        <span tabIndex={busy ? 0 : -1} className="pa-reveal" style={{ display: 'inline-flex' }}>
+          <IconButton
             colors={colors}
-            variant="bare"
+            size="small"
             type="button"
             onClick={() => todos.dismiss(todo)}
             disabled={busy}
-            aria-label={`Dismiss ${todo.title}`}
-            style={{
-              '--pa-btn-bg': 'transparent',
-              '--pa-btn-fg': colors.textDim,
-              '--pa-btn-border': 'transparent',
-              '--pa-btn-bg-hover': colors.surfaceHi,
-              '--pa-btn-fg-hover': colors.text,
-              '--pa-btn-bg-active': colors.surface,
-              '--pa-btn-pad': '0',
-              '--pa-btn-radius': `${radius.sm}px`,
-              '--pa-btn-weight': 400,
-              width: 20, height: 20, flexShrink: 0, lineHeight: '18px',
-              fontSize: textSize.small,
-              // Revealed by the ROW's hover, not this button's — keep it inline.
-              visibility: hovered ? 'visible' : 'hidden',
-            } as CSSProperties}
-          >×</Button>
+            label={`Dismiss ${todo.title}`}
+            style={{ '--pa-btn-weight': 400, lineHeight: '18px', fontSize: textSize.small } as CSSProperties}
+          >×</IconButton>
         </span>
       </Tooltip>
     </div>

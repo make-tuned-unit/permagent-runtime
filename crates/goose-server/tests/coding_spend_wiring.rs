@@ -78,6 +78,7 @@ fn call(
         parent_session_id: None,
         task_id: None,
         goal_id: None,
+        goal_attempt_id: None,
         subagent_id: None,
         provider: Some("zai".to_string()),
         model: Some(model.to_string()),
@@ -94,6 +95,8 @@ fn call(
         cost_usd,
         cache_savings_usd: 0.0,
         is_estimated,
+        provenance: Default::default(),
+        outcome: Default::default(),
     }
 }
 

@@ -1,0 +1,9 @@
+{
+  "$schema": "https://raw.githubusercontent.com/tauri-apps/tauri/dev/crates/tauri-config-schema/schema.json",
+  "bundle": {
+    "resources": {
+      "audiocap/permagent-audiocap": "permagent-audiocap",
+      "audiocap/THIRD_PARTY_NOTICES.md": "licenses/permagent-audiocap-THIRD_PARTY_NOTICES.md"
+    }
+  }
+}

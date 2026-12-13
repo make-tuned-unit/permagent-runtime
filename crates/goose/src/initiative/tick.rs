@@ -117,6 +117,36 @@ mod tests {
             .unwrap()
     }
 
+    #[tokio::test]
+    async fn a_credential_in_an_exemplar_blocks_the_proposal() {
+        let pool = test_pool().await;
+        let mut inputs = passing_inputs();
+        inputs.pattern.as_mut().unwrap().exemplars = vec![
+            r#"curl -H "Authorization: Bearer AKIAIOSFODNN7EXAMPLE" https://example.invalid"#
+                .into(),
+        ];
+        let result = run_initiative_tick(
+            &pool,
+            PERSONAL_PROJECT_ID,
+            &inputs,
+            &GateConfig::default(),
+            None,
+            InitiativeSurface::Inbox,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            result,
+            TickOutcome::Skipped(SkipReason::CredentialBearingPattern)
+        );
+        let decisions: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM decisions")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(decisions, 0);
+        assert_eq!(card_count(&pool).await, 0);
+    }
+
     /// The cheap-by-default proof: a tick with no new activity exits at Tier 0
     /// and surfaces nothing — zero tokens, zero cards.
     #[tokio::test]

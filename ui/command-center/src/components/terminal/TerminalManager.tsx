@@ -4,8 +4,10 @@ import { Terminal } from './Terminal';
 import { useTheme } from '../../styles/useTheme';
 import { registerDropZone } from '../../lib/native-drag-drop';
 import { resolvePtyInjection } from './terminalDrop';
-import { duration, ease, font, textSize } from '../../styles/tokens';
+import { font, radius, textSize, alpha } from '../../styles/tokens';
 import { Button } from '../common/Button';
+import { GlassView } from '../common/GlassView';
+import { OnGlassContext } from '../../styles/onGlass';
 import { useGlass } from '../common/Glass';
 import { CycleTabsButton } from '../build/CycleTabsButton';
 import { nextPaneTabId, usePaneTabCycling } from '../build/paneTabCycling';
@@ -18,6 +20,9 @@ import {
   type PtySessionInfo,
 } from './terminalReattach';
 import { createClaimSet } from '../../lib/claimSet';
+import { useCommandCenter } from '../../lib/store';
+import { useWorkspaceVisible } from '../../lib/workspaceVisibility';
+import { ProviderModelPicker } from '../settings/ProviderModelPicker';
 import {
   CHROME_GEOM,
   CHROME_RADIUS,
@@ -61,6 +66,24 @@ export interface TerminalTab {
   supervisedSessionId?: string;
   followUpInput?: string;
   growthAction?: { projectId: string; actionId: string };
+  /** Bumped by reconciliation when this tab's PTY turned out to be dead. The
+   *  pane is keyed on it, because `Terminal` sets up (spawn or reattach) once
+   *  per mount: clearing `sessionId` under a mounted pane left it blank with
+   *  no shell behind it (QA 2026-09-19, the tab restored after an app restart). */
+  respawn?: number;
+}
+
+/** Only the Permagent interactive harness can accept a cross-provider model
+ * command. Other terminal tabs own provider-specific processes. */
+export function isPermagentInteractiveHarness(tab: TerminalTab | null | undefined): boolean {
+  if (!tab?.sessionId) return false;
+  const command = tab.initialCommand?.trim() ?? '';
+  // Launches may use the bundled absolute binary path or put harmless global
+  // flags before `run`; token presence is more durable than one exact string.
+  return /(?:^|\/)permagent(?:\s|$)/.test(command)
+    && /(?:^|\s)run(?:\s|$)/.test(command)
+    && /(?:^|\s)--recipe(?:=|\s+)permagent-coding(?:\s|$)/.test(command)
+    && /(?:^|\s)--interactive(?:\s|$)/.test(command);
 }
 
 let tabCounter = 0;
@@ -159,7 +182,8 @@ export const TerminalManager = forwardRef<TerminalManagerHandle, TerminalManager
   // One glass plane for the tab strip (D1/D3). Children use fillHover/fillActive,
   // never a second backdrop-filter (D2). Material via useGlass — never a
   // hand-rolled backdropFilter (D7).
-  const chromeGlass = useGlass('glass');
+  // R1-M8: the tab strip is a toolbar band — bar tier.
+  const chromeGlass = useGlass('bar');
   // Read the durable record ONCE, during the render phase, the same way the
   // module cache is read — a later effect would be too late, because `Terminal`
   // spawns on its own mount.
@@ -203,6 +227,15 @@ export const TerminalManager = forwardRef<TerminalManagerHandle, TerminalManager
   const [closingTabId, setClosingTabId] = useState<string | null>(null);
   // Drop-to-CC-terminal (#557): visual state while a file is dragged over the pane.
   const [dropActive, setDropActive] = useState(false);
+  // The model selection itself now lives in the store (the user 2026-09-18: put
+  // the picker "on the bottom bar with the costs"). What stays here is the
+  // part only the terminal can do: knowing WHICH tab is a switchable harness,
+  // and reading the CLI's confirmation out of the PTY stream.
+  const harnessModelRequest = useCommandCenter(s => s.harnessModelRequest);
+  const harnessModelSelections = useCommandCenter(s => s.harnessModelSelections);
+  const setHarnessModelSession = useCommandCenter(s => s.setHarnessModelSession);
+  const requestHarnessModel = useCommandCenter(s => s.requestHarnessModel);
+  const modelOutputTail = useRef<Record<string, string>>({});
   const rootRef = useRef<HTMLDivElement>(null);
   const killPtyRef = useRef<(sessionId: string) => Promise<void>>();
 
@@ -221,6 +254,48 @@ export const TerminalManager = forwardRef<TerminalManagerHandle, TerminalManager
   activeTabIdRef.current = activeTabId;
   const tabsRef = useRef(tabs);
   tabsRef.current = tabs;
+  const activeTab = tabs.find(tab => tab.id === activeTabId) ?? tabs[0] ?? null;
+  const canSwitchTerminalModel = isPermagentInteractiveHarness(activeTab);
+  const harnessModelSessionId = canSwitchTerminalModel ? activeTab?.sessionId ?? null : null;
+
+  // Publish the switchable session so a picker anywhere in this window — the
+  // Build statusline, or this strip when detached — can target it, and so it
+  // can honestly report that there is nothing to switch when it is null.
+  useEffect(() => {
+    setHarnessModelSession(harnessModelSessionId);
+    return () => {
+      // Clear only what THIS instance published. A pane toggle remounts the
+      // manager, and the new instance can register before the old one's
+      // cleanup runs (same commit-order hazard as the tab persistence below),
+      // so a blind clear would erase a live registration.
+      if (useCommandCenter.getState().harnessModelSessionId === harnessModelSessionId) {
+        setHarnessModelSession(null);
+      }
+    };
+  }, [harnessModelSessionId, setHarnessModelSession]);
+
+  // Each request opens a fresh listening window on the PTY. Without this the
+  // 800-char tail could still hold the PREVIOUS switch's confirmation and
+  // match it again, confirming a switch that never happened.
+  useEffect(() => {
+    if (harnessModelRequest) modelOutputTail.current[harnessModelRequest.sessionId] = '';
+  }, [harnessModelRequest]);
+
+  const handleTerminalModelOutput = useCallback((sessionId: string, data: string) => {
+    const request = useCommandCenter.getState().harnessModelRequest;
+    if (!request || request.sessionId !== sessionId) return;
+    const previous = modelOutputTail.current[sessionId] ?? '';
+    const plain = `${previous}${data}`
+      .replace(/\x1B(?:[@-_][0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1B\\))/g, '')
+      .slice(-800);
+    modelOutputTail.current[sessionId] = plain;
+    const confirmation = `Harness model switched for this session only: ${request.provider}/${request.model}.`;
+    if (!plain.includes(confirmation)) return;
+    useCommandCenter.getState().confirmHarnessModel(sessionId, {
+      provider: request.provider,
+      model: request.model,
+    });
+  }, []);
 
   const cycleTabs = useCallback((backwards = false) => {
     const nextId = nextPaneTabId(
@@ -267,7 +342,7 @@ export const TerminalManager = forwardRef<TerminalManagerHandle, TerminalManager
   // A FAILED listing changes nothing. Treating "I could not ask" as "nothing is
   // running" would clear every id and respawn every shell.
   useEffect(() => {
-    if (detached) return;
+    if (detached || !('__TAURI_INTERNALS__' in window)) return;
     let cancelled = false;
     (async () => {
       let live: PtySessionInfo[] = [];
@@ -347,9 +422,10 @@ export const TerminalManager = forwardRef<TerminalManagerHandle, TerminalManager
     setActiveTabId(tab.id);
   }, []);
 
-  const handleCloseTab = useCallback((tabId: string, e?: React.MouseEvent) => {
-    e?.stopPropagation();
-
+  // The close affordance is its own real, sibling `<button>` (not nested
+  // inside the tab's own control) — it stops its own propagation, so
+  // nothing here needs a mouse event to do it too.
+  const handleCloseTab = useCallback((tabId: string) => {
     setClosingTabId(prev => {
       if (prev === tabId) {
         setTabs(prevTabs => {
@@ -405,7 +481,7 @@ export const TerminalManager = forwardRef<TerminalManagerHandle, TerminalManager
   }, []);
 
   const handleCwdChange = useCallback((tabId: string, cwdPath: string) => {
-    // cwdPath is like "/Users/jesse/dev/Canon" — extract last segment
+    // cwdPath is like "/Users/you/dev/Canon" — extract last segment
     const segments = cwdPath.split('/').filter(Boolean);
     const folder = segments[segments.length - 1] || 'Terminal';
     setTabs(prev =>
@@ -473,8 +549,11 @@ export const TerminalManager = forwardRef<TerminalManagerHandle, TerminalManager
     } catch (err) { console.error('[terminal] pop-out failed:', err); return false; }
   }, [detached]);
 
+  const workspaceVisible = useWorkspaceVisible();
   useEffect(() => {
+    if (!workspaceVisible) return;
     const handler = (e: KeyboardEvent) => {
+      if (!detached && !rootRef.current?.contains(document.activeElement)) return;
       if (e.metaKey || e.ctrlKey) {
         if (e.key === 't') {
           e.preventDefault();
@@ -487,7 +566,7 @@ export const TerminalManager = forwardRef<TerminalManagerHandle, TerminalManager
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [handleNewTab, handleCloseTab]);
+  }, [workspaceVisible, detached, handleNewTab, handleCloseTab]);
 
   /** Trailing glyphs: ink only on the shared glass plane (D2/D3). */
   const railIcon = (hover: string, padX: number): CSSProperties => ({
@@ -502,7 +581,7 @@ export const TerminalManager = forwardRef<TerminalManagerHandle, TerminalManager
   } as CSSProperties);
 
   return (
-    <div ref={rootRef} onFocusCapture={selectPane} className="relative flex h-full flex-col" style={{ backgroundColor: colors.bg }}>
+    <GlassView ref={rootRef} onFocusCapture={selectPane} className="relative flex h-full flex-col">
       {/* Drop-to-CC-terminal overlay (#557): shown while a file is dragged over
           the pane. pointer-events-none so it never intercepts the native drop.
           Opaque elevated veil over content — not a second glass plane (D2). */}
@@ -514,11 +593,11 @@ export const TerminalManager = forwardRef<TerminalManagerHandle, TerminalManager
             borderRadius: DROP_RADIUS,
             backgroundColor: colors.bg,
             opacity: 0.93,
-            border: `2px dashed ${colors.cyan}80`,
+            border: `2px dashed ${alpha(colors.cyan, 0.502)}`,
           }}
         >
-          <FiFilePlus size={32} className="mb-2" style={{ color: `${colors.cyan}99` }} />
-          <span className="text-sm" style={{ fontFamily: font.mono, color: `${colors.cyan}CC` }}>
+          <FiFilePlus size={32} className="mb-2" style={{ color: alpha(colors.accentText, 0.6) }} />
+          <span className="text-sm" style={{ fontFamily: font.mono, color: alpha(colors.accentText, 0.8) }}>
             Drop to add file path to the terminal
           </span>
         </div>
@@ -538,13 +617,10 @@ export const TerminalManager = forwardRef<TerminalManagerHandle, TerminalManager
           {tabs.map(tab => {
             const isActive = tab.id === activeTabId;
             return (
-              <Button
+            // Selection and removal are separate sibling buttons.
+            <div
                 key={tab.id}
-                colors={colors}
-                variant="bare"
-                onClick={() => setActiveTabId(tab.id)}
-                // `group` stays: the close affordance reveals on group-hover.
-                className="group shrink-0"
+                className="pa-btn group shrink-0"
                 style={{
                   ...chromeBareVars(colors, {
                     bg: isActive ? colors.fillSubtle : 'transparent',
@@ -571,38 +647,60 @@ export const TerminalManager = forwardRef<TerminalManagerHandle, TerminalManager
                   gap: CHROME_GEOM.tabGap,
                 } as CSSProperties}
               >
+                <Button size="legacy" colors={colors} variant="bare" aria-label={`Switch to terminal tab: ${tab.label}`} onClick={() => setActiveTabId(tab.id)} style={{ ...chromeBareVars(colors, { pad: '0', radiusPx: 0 }), gap: CHROME_GEOM.tabGap, minWidth: 0 }}>
                 <FiTerminal size={11} />
                 <span className="truncate max-w-[140px]">{tab.label}</span>
-                <span
-                  onClick={(e) => handleCloseTab(tab.id, e)}
-                  className={`ml-1 rounded p-0.5 ${
-                    closingTabId === tab.id ? '' : 'opacity-0 group-hover:opacity-100'
-                  }`}
+                </Button>
+                <Button size="legacy"
+                  colors={colors}
+                  variant="bare"
+                  type="button"
+                  aria-label={`Close terminal tab: ${tab.label}`}
+                  onClick={(e) => { e.stopPropagation(); handleCloseTab(tab.id); }}
+                  className={`ml-1 ${closingTabId === tab.id ? '' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'}`}
                   style={{
-                    transition: `background-color ${duration.fast}ms ${ease.smooth}, color ${duration.fast}ms ${ease.smooth}`,
-                    ...(closingTabId === tab.id
-                      ? { background: dangerWash(colors), color: colors.danger }
-                      : { color: colors.textMuted }),
-                  }}
-                  onMouseEnter={(e) => {
-                    if (closingTabId === tab.id) return;
-                    e.currentTarget.style.background = colors.fillHover;
-                  }}
-                  onMouseLeave={(e) => {
-                    if (closingTabId === tab.id) return;
-                    e.currentTarget.style.background = 'transparent';
-                  }}
+                    '--pa-btn-pad': '2px',
+                    '--pa-btn-radius': `${radius.xs}px`,
+                    '--pa-btn-bg': closingTabId === tab.id ? dangerWash(colors) : 'transparent',
+                    '--pa-btn-fg': closingTabId === tab.id ? colors.danger : colors.textMuted,
+                    '--pa-btn-bg-hover': closingTabId === tab.id ? dangerWash(colors) : colors.fillHover,
+                  } as CSSProperties}
                 >
                   <FiX size={10} />
-                </span>
-              </Button>
+                </Button>
+              </div>
             );
           })}
         </div>
         <CycleTabsButton pane="terminal" onCycle={() => cycleTabs()} />
+        {/* The user 2026-09-18: "It would make sense for it to be on the bottom
+            bar with the costs." In the docked Build tab the picker now lives
+            on CostStatusline, beside the money it spends, so this strip does
+            not render a second one — one concept, one place. A DETACHED pane
+            window is its own realm with no statusline in it, so it keeps the
+            picker here rather than losing model switching entirely. The two
+            are never on screen at once, and both read and write the same
+            store selection, so they cannot disagree. */}
+        {detached && canSwitchTerminalModel && harnessModelSessionId && (
+          <div className="flex items-center gap-1 px-1" data-testid="terminal-model-control">
+            <div style={{ width: 220, maxWidth: '35vw' }}>
+              <ProviderModelPicker
+                value={harnessModelSelections[harnessModelSessionId] ?? { provider: null, model: null }}
+                onChange={(value) => { void requestHarnessModel(value); }}
+                compact
+                aria-label="Choose terminal provider and model"
+              />
+            </div>
+            {harnessModelRequest?.sessionId === harnessModelSessionId && (
+              <span aria-live="polite" style={{ color: colors.textDim, fontFamily: font.mono, fontSize: textSize.micro, whiteSpace: 'nowrap' }}>
+                requested {harnessModelRequest.provider}/{harnessModelRequest.model}
+              </span>
+            )}
+          </div>
+        )}
         {!detached && (
           <Tooltip content="Pop out active terminal">
-            <Button
+            <Button size="legacy"
               colors={colors}
               variant="bare"
               onClick={popOutActive}
@@ -614,7 +712,7 @@ export const TerminalManager = forwardRef<TerminalManagerHandle, TerminalManager
           </Tooltip>
         )}
         <Tooltip content="New terminal (Cmd+T)">
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="bare"
             onClick={handleNewTab}
@@ -629,10 +727,11 @@ export const TerminalManager = forwardRef<TerminalManagerHandle, TerminalManager
       {/* PTY content layer — opaque theme bg; never glass (D1). Absolute
           children + flex-1 leftover are the rect fitVisibleTerminal measures;
           do not pad this wrapper. */}
+      <OnGlassContext.Provider value={false}>
       <div className="flex-1 min-h-0 relative" style={{ backgroundColor: colors.bg }}>
         {tabs.map(tab => (
           <div
-            key={tab.id}
+            key={`${tab.id}:${tab.respawn ?? 0}`}
             className="absolute inset-0"
             style={{ display: tab.id === activeTabId ? 'block' : 'none' }}
           >
@@ -641,16 +740,21 @@ export const TerminalManager = forwardRef<TerminalManagerHandle, TerminalManager
               onSessionSpawned={(sid) => handleSessionSpawned(tab.id, sid)}
               onTitleChange={(title) => handleTitleChange(tab.id, title)}
               onCwdChange={(cwd) => handleCwdChange(tab.id, cwd)}
+              onPtyData={(data) => tab.sessionId && handleTerminalModelOutput(tab.sessionId, data)}
               cwd={tab.cwd}
               initialCommand={tab.initialCommand}
               supervisedSessionId={tab.supervisedSessionId}
               followUpInput={tab.followUpInput}
+              onFollowUpSettled={() => setTabs(prev => prev.map(t => (
+                t.id === tab.id ? { ...t, followUpInput: undefined } : t
+              )))}
               growthAction={tab.growthAction}
               isVisible={tab.id === activeTabId}
             />
           </div>
         ))}
       </div>
-    </div>
+      </OnGlassContext.Provider>
+    </GlassView>
   );
 });

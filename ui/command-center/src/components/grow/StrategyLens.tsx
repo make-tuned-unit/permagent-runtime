@@ -6,6 +6,7 @@
  * file; the view now names the lens and passes it a project.
  */
 
+import { cardAttrs } from '../common/Card';
 import { useState } from 'react';
 import type { CSSProperties } from 'react';
 import { font, space, textSize } from '../../styles/tokens';
@@ -13,10 +14,11 @@ import type { ThemeColors } from '../../styles/tokens';
 import type { IconType } from 'react-icons';
 import { FiCalendar, FiEdit3, FiShare2, FiTarget, FiUsers, FiZap } from 'react-icons/fi';
 import { Button } from '../common/Button';
+import { TextArea, TextField } from '../common/Field';
 import { Tooltip } from '../common/Tooltip';
 import type { Project } from '../projects/types';
 import { growAccent, growBare, growChip } from './growStyles';
-import { FIELD_CLASS, growCard, growField, growLabel } from './growChrome';
+import { growCard, growLabel } from './growChrome';
 import { CARD_INNER_R, CARD_PAD, CARD_R } from './growGeometry';
 import {
   PILLARS,
@@ -44,6 +46,7 @@ export function StrategyLens({
   send: (prompt: string) => void;
   agentName: string;
 }) {
+  const [selected, setSelected] = useState(PILLARS[0].key as string);
   return (
     <section>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', margin: `0 0 ${space.xl}px` }}>
@@ -52,12 +55,19 @@ export function StrategyLens({
           <Button
             colors={colors}
             onClick={() => send(runAllPrompt(active.name))}
-            style={{ ...growAccent(colors, `${space.sm}px ${space.xxl}px`), '--pa-btn-weight': 600, fontSize: textSize.caption } as CSSProperties}
+            size="regular"
+            style={{ ...growAccent(colors), '--pa-btn-weight': 600 } as CSSProperties}
           >✦ Generate</Button>
         </Tooltip>
       </div>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: space.xl }}>
+      <nav aria-label="Strategy sections" style={{ display: 'flex', flexWrap: 'wrap', gap: space.sm, marginBottom: space.xl }}>
+        {[...PILLARS, { key: 'brand', label: 'Brand' }].map(item => <Button key={item.key} colors={colors} size="regular"
+          variant={selected === item.key ? 'ghostOn' : 'ghost'} aria-pressed={selected === item.key}
+          aria-controls={`strategy-${item.key}`} onClick={() => setSelected(item.key)}>{item.label}</Button>)}
+      </nav>
+      <div>
         {PILLARS.map((pillar) => (
+          <div key={`${active.id}-${pillar.key}`} id={`strategy-${pillar.key}`} hidden={selected !== pillar.key}>
           <PillarCard
             key={pillar.key}
             pillarKey={pillar.key}
@@ -67,14 +77,17 @@ export function StrategyLens({
             saved={readStrategy(active, pillar.key)}
             onSave={(content) => saveStrategy(active.id, pillar.key, content)}
           />
+          </div>
         ))}
-        <BrandCard
+        <div id="strategy-brand" hidden={selected !== 'brand'}>
+        <BrandCard key={active.id}
           colors={colors}
           brand={readBrand(active)}
           onAsk={() => send(brandPrompt(active.name))}
           onSave={(next) => saveBrand(active.id, next)}
           agentName={agentName}
         />
+        </div>
       </div>
     </section>
   );
@@ -145,26 +158,28 @@ function PillarCard({
 
   if (editing) {
     return (
-      <div style={shell}>
+      <div {...cardAttrs} style={shell}>
         <div style={{ fontFamily: font.body, fontSize: textSize.body, fontWeight: 600, color: colors.text }}>{label}</div>
-        <textarea
+        {/* C6: the Field primitive's TextArea (rim, hover rim, the ring hard
+            on its edge — its own ring was suppressed inline); the corner stays
+            concentric with the card, the text size as it was. */}
+        <TextArea
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           autoFocus
           rows={6}
+          aria-label={label}
           style={{
-            width: '100%', resize: 'vertical', fontSize: textSize.caption, lineHeight: 1.5,
-            fontFamily: font.body, color: colors.text, background: 'transparent',
-            border: `1px solid ${colors.border}`, borderRadius: CARD_INNER_R, padding: space.md,
-            outline: 'none',
+            width: '100%', fontSize: textSize.caption, lineHeight: 1.5,
+            fontFamily: font.body, borderRadius: CARD_INNER_R, padding: space.md,
           }}
         />
         {saveError && <span style={{ fontSize: textSize.micro, color: colors.danger }}>Couldn't save — try again.</span>}
         <div style={{ display: 'flex', gap: space.md }}>
-          <Button colors={colors} onClick={() => commit()} disabled={saving} style={{ ...growAccent(colors), '--pa-btn-weight': 600 } as CSSProperties}>
+          <Button colors={colors} onClick={() => commit()} disabled={saving} size="regular" style={{ ...growAccent(colors), '--pa-btn-weight': 600 } as CSSProperties}>
             {saving ? 'Saving…' : 'Save'}
           </Button>
-          <Button colors={colors} variant="bare" onClick={() => setEditing(false)} style={growBare(colors)}>
+          <Button size="legacy" colors={colors} variant="bare" onClick={() => setEditing(false)} style={growBare(colors)}>
             Cancel
           </Button>
         </div>
@@ -175,13 +190,13 @@ function PillarCard({
   const PillarIcon = PILLAR_ICONS[pillarKey] ?? PILLAR_ICONS.value;
 
   return (
-    <div style={shell}>
+    <div {...cardAttrs} style={shell}>
       <div style={{ display: 'flex', alignItems: 'center', gap: space.md }}>
         <PillarIcon size={15} style={{ flexShrink: 0 }} color={saved ? colors.cyan : colors.textMuted} />
         <span style={{ fontFamily: font.body, fontSize: textSize.body, fontWeight: 600, color: colors.text, flex: 1 }}>{label}</span>
         {saved && (
           <Tooltip content={saved.updated_at ? `Saved ${new Date(saved.updated_at).toLocaleString()}` : 'Edit'}>
-            <Button
+            <Button size="legacy"
               colors={colors}
               variant="bare"
               onClick={() => { setDraft(saved.content); setSaveError(false); setEditing(true); }}
@@ -202,7 +217,7 @@ function PillarCard({
             <div style={{ display: 'flex', flexDirection: 'column', gap: space.xs }}>
               {saved.points.map((pt, i) => (
                 <div key={i} style={{ display: 'flex', gap: space.sm, fontSize: textSize.caption, lineHeight: 1.45 }}>
-                  <span style={{ color: colors.cyan, flexShrink: 0 }}>▸</span>
+                  <span style={{ color: colors.accentText, flexShrink: 0 }}>▸</span>
                   <span style={{ color: colors.textMuted, overflowWrap: 'break-word', minWidth: 0 }}>
                     <span style={{ color: colors.text, fontWeight: 600 }}>{pt.label}</span>
                     {' — '}{pt.detail}
@@ -215,14 +230,17 @@ function PillarCard({
           {saved.metrics && saved.metrics.length > 0 && (
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.sm, marginTop: 'auto' }}>
               {saved.metrics.map((m, i) => (
-                <Tooltip content={m.label}>
-                  <span tabIndex={0} style={{ outline: 'none' }}>
-                    <span key={i} style={{
+                <Tooltip key={i} content={m.label}>
+                  <span tabIndex={0} style={{ maxWidth: '100%' }}>
+                    <span style={{
+                      // inline-block: a chip that wraps must stay one padded box,
+                      // not split its border and fill across the line break.
+                      display: 'inline-block',
                       // Chips must never exceed the card: wrap long label·value
                       // pairs inside the pill instead of bleeding across the grid.
                       fontSize: textSize.micro, fontFamily: font.mono, lineHeight: 1.4,
                       maxWidth: '100%', overflowWrap: 'anywhere',
-                      color: colors.cyan, background: colors.cyanSoft,
+                      color: colors.accentText, background: colors.cyanSoft,
                       border: `1px solid ${colors.borderHi}`, borderRadius: CARD_INNER_R,
                       padding: `${space.xs}px ${space.md}px`,
                     }}>
@@ -263,17 +281,19 @@ function BrandCard({
     ...growCard(colors, { r: CARD_R, pad: CARD_PAD, accent: filled }),
     display: 'flex', flexDirection: 'column', gap: space.lg, minHeight: 120,
   };
-  const field: CSSProperties = { ...growField(colors), width: '100%', borderRadius: CARD_INNER_R };
+  // C6: the Field primitive (24px field, rim, hover rim, the ring hard on the
+  // edge); the corner stays concentric with the card.
+  const field: CSSProperties = { width: '100%', borderRadius: CARD_INNER_R };
   if (editing) {
     return (
-      <div style={shell}>
+      <div {...cardAttrs} style={shell}>
         <div style={{ fontFamily: font.body, fontSize: textSize.body, fontWeight: 600, color: colors.text }}>Brand</div>
-        <textarea value={draft.voice} onChange={(e) => setDraft({ ...draft, voice: e.target.value })} placeholder="Voice" rows={3} className={FIELD_CLASS} style={field} />
-        <textarea value={draft.origin} onChange={(e) => setDraft({ ...draft, origin: e.target.value })} placeholder="Why this was built" rows={3} className={FIELD_CLASS} style={field} />
+        <TextArea value={draft.voice} onChange={(e) => setDraft({ ...draft, voice: e.target.value })} placeholder="Voice" aria-label="Brand voice" rows={3} style={field} />
+        <TextArea value={draft.origin} onChange={(e) => setDraft({ ...draft, origin: e.target.value })} placeholder="Why this was built" aria-label="Why this was built" rows={3} style={field} />
         <div style={{ display: 'flex', gap: space.sm }}>
-          <input value={draft.bg} onChange={(e) => setDraft({ ...draft, bg: e.target.value })} placeholder="#bg" aria-label="Background hex" className={FIELD_CLASS} style={field} />
-          <input value={draft.fg} onChange={(e) => setDraft({ ...draft, fg: e.target.value })} placeholder="#fg" aria-label="Foreground hex" className={FIELD_CLASS} style={field} />
-          <input value={draft.accent} onChange={(e) => setDraft({ ...draft, accent: e.target.value })} placeholder="#accent" aria-label="Accent hex" className={FIELD_CLASS} style={field} />
+          <TextField value={draft.bg} onChange={(e) => setDraft({ ...draft, bg: e.target.value })} placeholder="#bg" aria-label="Background hex" style={field} />
+          <TextField value={draft.fg} onChange={(e) => setDraft({ ...draft, fg: e.target.value })} placeholder="#fg" aria-label="Foreground hex" style={field} />
+          <TextField value={draft.accent} onChange={(e) => setDraft({ ...draft, accent: e.target.value })} placeholder="#accent" aria-label="Accent hex" style={field} />
         </div>
         <div style={{ display: 'flex', gap: space.md }}>
           {/* Returning the save promise instead of dropping it on the floor is
@@ -289,9 +309,10 @@ function BrandCard({
                 .then(() => { setEditing(false); return true; })
                 .finally(() => setSaving(false));
             }}
+            size="regular"
             style={{ ...growAccent(colors), '--pa-btn-weight': 600 } as CSSProperties}
           >{saving ? 'Saving…' : 'Save'}</Button>
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="bare"
             type="button"
@@ -303,12 +324,12 @@ function BrandCard({
     );
   }
   return (
-    <div style={shell}>
+    <div {...cardAttrs} style={shell}>
       <div style={{ display: 'flex', alignItems: 'center', gap: space.md }}>
         <div style={{ fontFamily: font.body, fontSize: textSize.body, fontWeight: 600, color: colors.text }}>Brand</div>
         <div style={{ flex: 1 }} />
-        <Button colors={colors} type="button" onClick={onAsk} style={growChip()}>Ask {agentName}</Button>
-        <Button colors={colors} type="button" onClick={() => { setDraft(brand); setEditing(true); }} style={growChip()}>Edit</Button>
+        <Button colors={colors} type="button" size="regular" onClick={onAsk} style={growChip()}>Ask {agentName}</Button>
+        <Button colors={colors} type="button" size="regular" onClick={() => { setDraft(brand); setEditing(true); }} style={growChip()}>Edit</Button>
       </div>
       {filled ? (
         <>

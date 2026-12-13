@@ -27,15 +27,15 @@ use tauri::{
 // This is NOT the `on_new_window` story #1050 fixed. Traced through the pinned
 // dependencies:
 //
-//   * tauri 2.11.0 `WebviewBuilder::into_pending_webview` moves
+//   * tauri 2.12.7 `WebviewBuilder::into_pending_webview` moves
 //     `download_handler` onto the `PendingWebview` — the one function BOTH
 //     `Window::add_child` and window creation go through;
-//   * tauri-runtime-wry 2.11.0's `create_webview` installs
+//   * tauri-runtime-wry 2.12.5's `create_webview` installs
 //     `with_download_started_handler` / `with_download_completed_handler` on
 //     the same `WebViewBuilder` it later finishes with `build_as_child`.
 //
 // What never happens is WebKit minting a `WKDownload` at all. wry asks for one
-// in exactly two places (`wry-0.55.0/src/wkwebview/navigation.rs`):
+// in exactly two places (`wry-0.57.4/src/wkwebview/navigation.rs`):
 // `navigation_policy` returns `WKNavigationActionPolicy::Download` when
 // `WKNavigationAction.shouldPerformDownload` is set — that flag is the HTML
 // `download` attribute — and `navigation_policy_response` returns
@@ -106,16 +106,11 @@ struct BrowserDownloadFinishedPayload {
 }
 
 fn inbox_dir() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_default();
-    PathBuf::from(home).join(".permagent/inbox")
+    crate::runtime_target::target().root.join("inbox")
 }
 
 fn read_daemon_token() -> Option<String> {
-    let home = std::env::var("HOME").ok()?;
-    let path = PathBuf::from(home).join(".permagent/secrets/daemon_token.json");
-    let content = std::fs::read_to_string(path).ok()?;
-    let parsed: serde_json::Value = serde_json::from_str(&content).ok()?;
-    parsed.get("token")?.as_str().map(|s| s.to_string())
+    crate::daemon::read_daemon_token().ok()
 }
 
 /// Strip any path components and unsafe characters from a suggested filename.
@@ -231,9 +226,10 @@ async fn record_inbox_file(pending: PendingInboxDownload) -> Result<(), String> 
         "project_id": pending.project_id,
     });
 
-    let client = reqwest::Client::new();
+    // Loopback, with the daemon token: never through an environment proxy.
+    let client = crate::daemon::daemon_client(None)?;
     let resp = client
-        .post("http://127.0.0.1:3001/api/inbox")
+        .post(crate::runtime_target::target().url("/api/inbox"))
         .bearer_auth(&token)
         .json(&body)
         .send()
@@ -609,7 +605,7 @@ struct BrowserTitleChangedPayload {
 ///   * ONE COOKIE JAR, NOT ONE PER TAB. `WebviewBuilder` sets neither
 ///     `incognito` nor a data-store identifier, and wry only departs from the
 ///     process-wide store when one of those is asked for
-///     (`wry-0.55.0/src/wkwebview/mod.rs:235-243`: incognito ->
+///     (`wry-0.57.4/src/wkwebview/mod.rs:278-286`: incognito ->
 ///     `nonPersistentDataStore`, an identifier -> `dataStoreForIdentifier`,
 ///     otherwise `defaultDataStore`). Confirmed at runtime with two
 ///     independently configured WKWebViews in one process: the data store and
@@ -755,6 +751,8 @@ fn create_opener_preserving_popup(
     let id = WEBVIEW_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let label = format!("browser-popup-{id}");
     let blank: url::Url = "about:blank".parse().expect("about:blank is a valid URL");
+    let popup_dev_url =
+        crate::ipc_origin::dev_url_for(app.config().build.dev_url.as_ref()).cloned();
 
     let mut builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(blank))
         .window_features(features)
@@ -763,6 +761,9 @@ fn create_opener_preserving_popup(
         .focused(true)
         .visible(true)
         .resizable(true)
+        .on_navigation(crate::ipc_origin::popup_navigation_filter(
+            popup_dev_url.clone(),
+        ))
         .on_document_title_changed(|window, title| {
             if !title.trim().is_empty() {
                 let _ = window.set_title(&title);
@@ -812,7 +813,10 @@ pub async fn create_browser_webview(
 ) -> Result<String, String> {
     let id = WEBVIEW_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let label = format!("browser-{id}");
-    let parsed_url: url::Url = url.parse().map_err(|e| format!("Invalid URL: {e}"))?;
+    let parsed_url = guard_browser_url(
+        &url,
+        crate::ipc_origin::dev_url_for(app.config().build.dev_url.as_ref()),
+    )?;
     let webview_url = WebviewUrl::External(parsed_url);
 
     let owner = window_label.unwrap_or_else(|| "main".to_string());
@@ -826,6 +830,8 @@ pub async fn create_browser_webview(
     let title_app = app.clone();
     let popup_id = label.clone();
     let popup_app = app.clone();
+    let popup_nav_dev_url =
+        crate::ipc_origin::dev_url_for(app.config().build.dev_url.as_ref()).cloned();
     let download_id = label.clone();
     let download_app = app.clone();
     // Pending downloads keyed by source URL, carried Requested -> Finished.
@@ -837,6 +843,12 @@ pub async fn create_browser_webview(
         // is still a link; the script itself keeps its context menu to the top
         // frame, where an overlay is not clipped to an ad iframe's box.
         .initialization_script_for_all_frames(links_init_script())
+        // Remote pages may only navigate to http(s): a navigation to
+        // tauri://localhost would load the app's own bundle in this webview
+        // (an app-origin caller). A pure deny filter; never a tab-identity source.
+        .on_navigation(crate::ipc_origin::browser_navigation_filter(
+            crate::ipc_origin::dev_url_for(app.config().build.dev_url.as_ref()).cloned(),
+        ))
         .on_download(move |_webview, event| {
             match event {
                 tauri::webview::DownloadEvent::Requested { url, destination } => {
@@ -949,6 +961,13 @@ pub async fn create_browser_webview(
         // prevents Build + detached panes from each opening a tab. Matching
         // page_load's emit path keeps popup delivery on the channel that is
         // known to reach the shell.
+        // NEVER return the Allow response from this closure (or add an
+        // on_new_window to any app window): wry would build a bare WKWebView
+        // from the opener's configuration, sharing its scripts and `ipc`
+        // handler, so its messages would arrive under the opener's label and
+        // the IPC guard would judge them by the opener's URL. Only Deny and
+        // Create (a webview we built, with its own filters) are acceptable.
+        // Pinned by ipc_origin::tests::no_new_window_allow_and_no_app_window_on_new_window.
         .on_new_window(move |url, features| {
             // Say so, every time. The three prior regressions (#240, #709,
             // #973) all survived because a dropped popup left NO trace: the
@@ -960,6 +979,16 @@ pub async fn create_browser_webview(
             println!(
                 "[permagent-app] browser: new-window request from {popup_id} -> {target} (sized={has_size})"
             );
+
+            // A popup may not open onto the app's own origin or protocols
+            // (see ipc_origin::browser_may_navigate). Deny without emitting,
+            // so no tab is made for it either.
+            if !crate::ipc_origin::popup_may_navigate(&url, popup_nav_dev_url.as_ref()) {
+                eprintln!(
+                    "[permagent-app] browser: new-window request from {popup_id} refused (app origin or protocol target)"
+                );
+                return tauri::webview::NewWindowResponse::Deny;
+            }
 
             // Google / GitHub / Apple sign-in (and any `window.open` that
             // asked for a size) must keep `window.opener`. Re-opening as a
@@ -1007,6 +1036,11 @@ pub async fn create_browser_webview(
     let position = tauri::Position::Logical(tauri::LogicalPosition::new(x, y));
     let size = tauri::Size::Logical(tauri::LogicalSize::new(width, height));
 
+    // Wry activates a focused child when adding it. A daemon request can open
+    // a tab while the owner is working in a different application.
+    #[cfg(target_os = "macos")]
+    let builder = builder.focused(window.is_focused().unwrap_or(false));
+
     let child = window
         .add_child(builder, position, size)
         .map_err(|e| format!("Failed to create webview: {e}"))?;
@@ -1017,8 +1051,9 @@ pub async fn create_browser_webview(
     // WKWebView hides navigator.mediaDevices unless the private
     // `_mediaCaptureEnabled` preference is set. The main and chat WINDOWS get
     // it by invoking `enable_media_capture_cmd` from their own JS on mount —
-    // a route unavailable to this webview, whose JS belongs to the remote
-    // page and has no Tauri bridge. So it must be applied here, at creation,
+    // a route this webview must NOT have: its JS belongs to the remote page.
+    // Tauri gives it a command bridge anyway, but `ipc_origin::guard` refuses
+    // every app command from a non-app origin. So it must be applied here, at creation,
     // from the Rust side. Best-effort and non-fatal, exactly like the window
     // path: a failure means no camera/mic in the browser, not a dead tab.
     #[cfg(target_os = "macos")]
@@ -1094,7 +1129,10 @@ pub async fn navigate_browser(
     webview_id: String,
     url: String,
 ) -> Result<(), String> {
-    let parsed: url::Url = url.parse().map_err(|e| format!("Invalid URL: {e}"))?;
+    let parsed = guard_browser_url(
+        &url,
+        crate::ipc_origin::dev_url_for(app.config().build.dev_url.as_ref()),
+    )?;
     let webview = app
         .get_webview(&webview_id)
         .ok_or_else(|| "Webview not found".to_string())?;
@@ -1102,6 +1140,30 @@ pub async fn navigate_browser(
         .navigate(parsed)
         .map_err(|e| format!("Navigation failed: {e}"))?;
     Ok(())
+}
+
+/// The renderer can be driven by persisted state, deep links, or an agent,
+/// so the native command is the final URL trust boundary. Build browser tabs
+/// are web-only: never hand WebKit `javascript:`, `file:`, `data:`, or custom
+/// schemes even if a caller bypasses the normal address-bar normalization.
+fn guard_browser_url(raw: &str, dev_url: Option<&url::Url>) -> Result<url::Url, String> {
+    let parsed: url::Url = raw.parse().map_err(|e| format!("Invalid URL: {e}"))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(format!(
+            "Only http(s) browser URLs are allowed, got {}",
+            parsed.scheme()
+        ));
+    }
+    // Same rule as the navigation filter: a tab must never be pointed at the
+    // app's own origin (tauri.localhost on Windows, the dev server in debug),
+    // not even briefly: WebKit's live URL names a pending load's destination.
+    if !crate::ipc_origin::browser_may_navigate(&parsed, dev_url) {
+        return Err(
+            "That address belongs to the app itself and cannot be opened in a browser tab"
+                .to_string(),
+        );
+    }
+    Ok(parsed)
 }
 
 #[tauri::command]
@@ -1137,17 +1199,70 @@ pub async fn hide_browser(app: AppHandle, webview_id: String) -> Result<(), Stri
     Ok(())
 }
 
-#[tauri::command]
-pub async fn close_browser(app: AppHandle, webview_id: String) -> Result<(), String> {
-    app.state::<BrowserSessions>()
-        .0
-        .lock()
-        .unwrap()
-        .remove(&webview_id);
-    if let Some(webview) = app.get_webview(&webview_id) {
-        webview.close().map_err(|e| format!("Close failed: {e}"))?;
+/// Which reason a `close_browser` reports to call detection: `closed` only
+/// when the OWNER asked for it (`owner: true`), `gone` for every programmatic
+/// close (OAuth completion, a dead download tab, an expired navigation).
+fn close_reason(owner: Option<bool>) -> crate::call_detect::Reason {
+    if owner.unwrap_or(false) {
+        crate::call_detect::Reason::Closed
+    } else {
+        crate::call_detect::Reason::Gone
     }
-    Ok(())
+}
+
+/// Close a child browser webview. `owner` is true only when the person closed
+/// the tab themselves; it defaults to false, so a programmatic close can never
+/// start the call-end countdown.
+#[tauri::command]
+pub async fn close_browser(
+    app: AppHandle,
+    webview_id: String,
+    owner: Option<bool>,
+) -> Result<(), String> {
+    let reason = close_reason(owner);
+    let Some(webview) = app.get_webview(&webview_id) else {
+        // The native child is already gone; forgetting the stale registry
+        // entry is the only safe cleanup in this case.
+        app.state::<BrowserSessions>()
+            .0
+            .lock()
+            .unwrap()
+            .remove(&webview_id);
+        eprintln!("[permagent-app] browser close: {webview_id} already absent");
+        crate::call_detect::tab_closed(&app, &webview_id, reason);
+        return Ok(());
+    };
+
+    // Stop media before asking WebKit to tear down the child. This is
+    // intentionally best-effort: a page can be mid-navigation, but a close
+    // failure must never leave a playing YouTube document hidden behind the
+    // shell. Clearing the document also releases media/session resources that
+    // otherwise outlive the React tab.
+    let _ = webview.eval(
+        "try { window.stop(); document.querySelectorAll('video,audio').forEach(function(m){m.pause();m.removeAttribute('src');m.load();}); } catch (_) {}",
+    );
+    match webview.close() {
+        Ok(()) => {
+            app.state::<BrowserSessions>()
+                .0
+                .lock()
+                .unwrap()
+                .remove(&webview_id);
+            eprintln!("[permagent-app] browser close: {webview_id} media stop requested and webview closed");
+            // `Closed` only for the owner's own close (the only reason that may
+            // start the call-end countdown); a programmatic close is `Gone`.
+            crate::call_detect::tab_closed(&app, &webview_id, reason);
+            Ok(())
+        }
+        Err(e) => {
+            // Keep BrowserSessions authoritative on failure so the orphan
+            // reaper can retry it. Removing this entry first was the source of
+            // silent audio survivors: the UI forgot the child while WebKit did
+            // not actually close it.
+            eprintln!("[permagent-app] browser close FAILED: {webview_id}: {e}");
+            Err(format!("Close failed: {e}"))
+        }
+    }
 }
 
 /// Child browser webviews are `browser-0`, `browser-1`, … from
@@ -1243,6 +1358,9 @@ pub async fn reap_orphan_browsers(
             let _ = webview.set_position(tauri::Position::Logical(tauri::LogicalPosition::new(
                 -10000.0, -10000.0,
             )));
+            let _ = webview.eval(
+                "try { window.stop(); document.querySelectorAll('video,audio').forEach(function(m){m.pause();m.removeAttribute('src');m.load();}); } catch (_) {}",
+            );
             if let Err(e) = webview.close() {
                 eprintln!("[permagent-app] reap: close {label} failed: {e}");
                 continue;
@@ -1253,6 +1371,7 @@ pub async fn reap_orphan_browsers(
             .lock()
             .unwrap()
             .remove(label);
+        crate::call_detect::tab_closed(&app, label, crate::call_detect::Reason::Gone);
         reaped += 1;
     }
 
@@ -1301,6 +1420,7 @@ pub async fn destroy_pane_window(
                 eprintln!("[permagent-app] destroy_pane_window: close webview {id} failed: {e}");
             }
         }
+        crate::call_detect::tab_closed(&app, id, crate::call_detect::Reason::Gone);
     }
     if let Some(window) = app.get_window(&window_label) {
         window
@@ -1522,6 +1642,20 @@ const GROUNDING_JS: &str = include_str!("browser_grounding.js");
 const MAX_SNAPSHOT_ELEMENTS: usize = 150;
 
 #[derive(Clone, Serialize, Deserialize)]
+pub struct SnapshotOption {
+    pub label: String,
+    pub value: String,
+    #[serde(default)]
+    pub label_truncated: bool,
+    #[serde(default)]
+    pub value_truncated: bool,
+    #[serde(default)]
+    pub disabled: bool,
+    #[serde(default)]
+    pub selected: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 pub struct SnapshotElement {
     #[serde(rename = "ref")]
     pub ref_id: u32,
@@ -1530,6 +1664,15 @@ pub struct SnapshotElement {
     pub tag: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
+    /// Bounded native `<select>` choices, omitted for other controls.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<SnapshotOption>,
+    #[serde(default)]
+    pub options_truncated: bool,
+    /// Consequence class the page script gave this control (`desktop_purchase`,
+    /// `desktop_send`, ...), absent when it is not consequential.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consequence: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -1834,7 +1977,7 @@ mod tests {
     //
     // That holds only while nothing opts out. wry leaves the process-wide
     // store alone unless it is asked not to
-    // (`wry-0.55.0/src/wkwebview/mod.rs:235-243`), and tauri forwards exactly
+    // (`wry-0.57.4/src/wkwebview/mod.rs:278-286`), and tauri forwards exactly
     // two ways of asking: `incognito` and `data_store_identifier`. Either one
     // on this builder gives every browser tab a private jar, and the first
     // thing to break would be sign-in: a redirect flow that sets a cookie in
@@ -1855,15 +1998,26 @@ mod tests {
     }
 
     #[test]
-    fn the_all_frames_navigation_hook_is_not_wired() {
+    fn the_all_frames_navigation_hook_is_only_a_deny_filter() {
         let src = include_str!("browser.rs");
-        assert!(
-            !src.contains(concat!(".on_", "navigation(")),
-            "This hook fires for SUBFRAMES too, so anything derived from it can \
-             be an ad iframe's URL rather than the page's. It was removed on \
-             purpose. If you need to intercept or block navigations, do that \
-             here — but never emit tab identity from it, and update this test \
-             deliberately rather than deleting it."
+        let needle = concat!(".on_", "navigation(");
+        // The hook fires for SUBFRAMES too, so nothing derived from it may be
+        // tab identity. It is allowed ONLY as the pure app-origin deny filter in
+        // ipc_origin (one for the child webview, one for the popup window).
+        let mut count = 0;
+        for (idx, _) in src.match_indices(needle) {
+            let rest = &src[idx + needle.len()..];
+            assert!(
+                rest.starts_with("crate::ipc_origin::browser_navigation_filter(")
+                    || rest.starts_with("crate::ipc_origin::popup_navigation_filter("),
+                "on_navigation may only be wired to the ipc_origin deny filters; \
+                 never emit tab identity from it (it fires for ad iframes too)."
+            );
+            count += 1;
+        }
+        assert_eq!(
+            count, 2,
+            "child webview and sign-in popup must both be filtered"
         );
     }
 
@@ -1965,6 +2119,153 @@ mod tests {
 
     fn parse_url(s: &str) -> url::Url {
         s.parse().expect("test URL must parse")
+    }
+
+    #[test]
+    fn browser_navigation_accepts_only_http_schemes() {
+        assert!(guard_browser_url("https://example.com/thread", None).is_ok());
+        assert!(guard_browser_url("https://tauri.localhost/", None).is_err());
+        let dev: url::Url = "http://localhost:5273".parse().unwrap();
+        assert!(guard_browser_url("http://localhost:5273/x", Some(&dev)).is_err());
+        assert!(guard_browser_url("http://localhost:5273/x", None).is_ok());
+        for unsafe_url in [
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "data:text/html,hi",
+        ] {
+            assert!(
+                guard_browser_url(unsafe_url, None).is_err(),
+                "accepted {unsafe_url}"
+            );
+        }
+    }
+
+    fn close_browser_body() -> &'static str {
+        include_str!("browser.rs")
+            .split("pub async fn close_browser")
+            .nth(1)
+            .and_then(|tail| tail.split("/// Child browser webviews").next())
+            .expect("close_browser body")
+    }
+
+    #[test]
+    fn only_an_owner_close_reports_closed() {
+        use crate::call_detect::Reason;
+        assert_eq!(close_reason(Some(true)), Reason::Closed);
+        assert_eq!(close_reason(Some(false)), Reason::Gone);
+        assert_eq!(
+            close_reason(None),
+            Reason::Gone,
+            "omitted means programmatic"
+        );
+    }
+
+    #[test]
+    fn close_browser_hooks_call_detection_on_both_success_arms_and_never_on_failure() {
+        let close = close_browser_body();
+        // Already-absent arm and the Ok arm of webview.close() both report, with the computed reason.
+        assert_eq!(
+            close
+                .matches("crate::call_detect::tab_closed(&app, &webview_id, reason)")
+                .count(),
+            2
+        );
+        assert!(
+            !close.contains("Reason::Closed"),
+            "the reason comes from `owner`, never hard-coded"
+        );
+        // The Ok arm: hook after the registry removal, inside `Ok(()) =>`.
+        let ok_arm = close
+            .split("Ok(()) =>")
+            .nth(1)
+            .and_then(|t| t.split("Err(e) =>").next())
+            .expect("ok arm");
+        assert!(ok_arm.contains("tab_closed("));
+        // The Err arm has no hook: a failed close leaves the tab tracked.
+        let err_arm = close.split("Err(e) =>").nth(1).expect("err arm");
+        assert!(
+            !err_arm.contains("tab_closed("),
+            "no hook when the close fails"
+        );
+        // The hook runs after the native close.
+        assert!(close.find("match webview.close()").unwrap() < close.rfind("tab_closed(").unwrap());
+    }
+
+    #[test]
+    fn reaps_and_pane_teardown_report_gone() {
+        let src = include_str!("browser.rs");
+        let head = src
+            .split(concat!("#[cfg(test)]", "\nmod tests"))
+            .next()
+            .unwrap();
+        let reap = head
+            .split("pub async fn reap_orphan_browsers")
+            .nth(1)
+            .and_then(|t| t.split("/// Tear down a detached pane window").next())
+            .expect("reap body");
+        assert!(reap.contains("tab_closed(&app, label, crate::call_detect::Reason::Gone)"));
+        assert!(!reap.contains("Reason::Closed"));
+        // The hook sits after the failure `continue`, so a failed close is not tombstoned.
+        assert!(reap.find("close {label} failed").unwrap() < reap.find("tab_closed(").unwrap());
+        let pane = head
+            .split("pub async fn destroy_pane_window")
+            .nth(1)
+            .expect("pane body");
+        assert!(pane.contains("tab_closed(&app, id, crate::call_detect::Reason::Gone)"));
+        assert!(!pane.contains("Reason::Closed"));
+        // Every hook in the file is accounted for: close_browser (2), reap (1), pane (1).
+        assert_eq!(head.matches("call_detect::tab_closed(").count(), 4);
+    }
+
+    #[test]
+    fn close_path_stops_media_and_keeps_registry_on_failure() {
+        let src = include_str!("browser.rs");
+        let close = src
+            .split("pub async fn close_browser")
+            .nth(1)
+            .and_then(|tail| tail.split("/// Child browser webviews").next())
+            .expect("close_browser body");
+        assert!(close.contains("querySelectorAll('video,audio')"));
+        assert!(close.contains("browser close FAILED"));
+        assert!(close.contains("Err(format!(\"Close failed"));
+        // The registry removal must be in the success arm, after close().
+        let close_pos = close.find("match webview.close()").unwrap();
+        let remove_pos = close[close_pos..]
+            .find(".remove(&webview_id)")
+            .map(|p| p + close_pos)
+            .unwrap();
+        assert!(
+            remove_pos > close_pos,
+            "registry was forgotten before close"
+        );
+    }
+
+    #[test]
+    fn close_transition_requests_media_teardown_before_native_close() {
+        let src = include_str!("browser.rs");
+        let close = src
+            .split("pub async fn close_browser")
+            .nth(1)
+            .and_then(|tail| tail.split("/// Child browser webviews").next())
+            .expect("close_browser body");
+        let teardown_pos = close
+            .find("window.stop()")
+            .expect("close must stop the document before native teardown");
+        let close_pos = close
+            .find("match webview.close()")
+            .expect("close must report the native transition result");
+        assert!(
+            teardown_pos < close_pos,
+            "media teardown must be requested before native webview close"
+        );
+        assert!(
+            close.contains("querySelectorAll('video,audio')"),
+            "close must pause and unload media elements"
+        );
+        assert!(
+            close.contains("browser close FAILED"),
+            "failed native close must remain observable for retry/reaper handling"
+        );
     }
 
     #[test]
@@ -2079,7 +2380,7 @@ mod tests {
         assert!(
             js.contains("window.open("),
             "window.open is the ONLY channel out of a page webview — a remote \
-             page has no Tauri bridge — so the gesture must be re-expressed as \
+             page is refused every app command by ipc_origin::guard — so the gesture must be re-expressed as \
              one, which routes it back through on_new_window."
         );
     }

@@ -37,7 +37,7 @@ export function PolybotHUD({ visible, onClose }: PolybotHUDProps) {
     <HudShell
       visible={visible}
       onClose={onClose}
-      title="THE TRADER"
+      title="The Trader"
       statusPill={
         status.live
           ? <Chip kind="state" color={pillColor} asOf={reading.asOf} pulse={status.pulse}>{status.label}</Chip>
@@ -53,7 +53,7 @@ export function PolybotHUD({ visible, onClose }: PolybotHUDProps) {
       </div>
 
       {status.unreachable && (
-        <Section title="COULDN'T READ IT" trimColor={COLORS.neonAmber}>
+        <Section title="Couldn't Read It" trimColor={COLORS.neonAmber}>
           <div style={{ fontSize: textSize.micro, color: colors.text, lineHeight: 1.5 }}>
             {reading.error ?? 'The finance board did not answer.'} That is a
             failure to ask, not a report that Polybot is off.
@@ -62,7 +62,7 @@ export function PolybotHUD({ visible, onClose }: PolybotHUDProps) {
       )}
 
       {p && (
-        <Section title="STATE" trimColor={POLYBOT_TRIM}>
+        <Section title="State" trimColor={POLYBOT_TRIM}>
           <StatRow label="Installed" value={p.found ? 'yes' : 'no'} />
           <StatRow label="Process" value={p.running ? 'up' : 'down'} />
           <StatRow label="Paused" value={p.paused ? 'yes' : 'no'} />
@@ -83,7 +83,7 @@ export function PolybotHUD({ visible, onClose }: PolybotHUDProps) {
         </Section>
       )}
 
-      <Section title="AWAITING" trimColor={COLORS.neonAmber}>
+      <Section title="Awaiting" trimColor={COLORS.neonAmber}>
         <div style={{ fontSize: textSize.micro, color: colors.text, lineHeight: 1.5 }}>
           No `agent_state_changed` is emitted for Polybot anywhere in the
           daemon, so this seat cannot yet show it working. Until one is, the

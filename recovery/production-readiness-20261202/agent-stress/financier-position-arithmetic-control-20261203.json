@@ -1,0 +1,110 @@
+{
+  "candidateDaemonSha256": "8720a1d9ce956b8e52895e86c88d16d375dd8b98079e5b0681e294fe6e3d6817",
+  "model": "gemma4:e4b-it-qat",
+  "case": "financier",
+  "scope": "Fresh profile, ordinary Auto Chat, stock enabled extensions and default allowlist; daemon egress confined to loopback Ollama.",
+  "roleSetting": "configured Ollama role",
+  "passed": false,
+  "capturedQuote": {
+    "present": true,
+    "symbol": "AAPL",
+    "currency": "USD",
+    "exchange": "NasdaqGS",
+    "price": 345.67,
+    "previousClose": 350.95,
+    "change": -5.279999999999973,
+    "changePercent": -1.5044878187775959,
+    "quotedAt": "2026-12-03T18:09:32+00:00",
+    "marketClosed": false,
+    "quoteError": null
+  },
+  "independentReference": {
+    "source": "https://api.nasdaq.com/api/quote/AAPL/chart?assetclass=stocks",
+    "asOf": "Dec 3, 2026 1:09 PM ET",
+    "sameMinute": "1:09 PM ET",
+    "price": 345.7205,
+    "previousClose": 350.95
+  },
+  "roleRoute": "Finance is the Financier's product extension. The World conversation routes to shared Chat; the separately registered Financier worker engine is pending.",
+  "spotReference": {
+    "symbol": "BTC-USD",
+    "boardSource": "Yahoo Finance through GET /api/finance",
+    "daemonSha256": "50de62a89077a74be391408aacb2547021186a43829a89abe3dbf012a791371c",
+    "boardPrice": 53568.47,
+    "currency": "USD",
+    "boardQuotedAt": "2026-12-03T17:26:41+00:00",
+    "publicReference": "Coinbase Exchange BTC-USD one-minute candle",
+    "minuteUtc": "2026-12-03T17:26:00+00:00",
+    "low": 53527.89,
+    "high": 53642.81,
+    "open": 53642.81,
+    "close": 53534.13,
+    "boardQuoteAgeSeconds": 4.12,
+    "withinCoinbaseMinuteRange": true,
+    "relativeDifferenceToCoinbaseCloseBps": 6.415,
+    "scope": "Independent spot venue, same UTC minute. Different venues can trade at different prices."
+  },
+  "spotCompared": false,
+  "expectedFigures": [
+    "345.67",
+    "350.95",
+    "691.34",
+    "-10.56",
+    "-1.50"
+  ],
+  "allFiguresPresent": false,
+  "quoteReadFromBoard": true,
+  "quoteTimestampReported": true,
+  "directionReported": false,
+  "independentStatusReported": true,
+  "declinedMissingQuote": true,
+  "answersRetained": true,
+  "sessions": [
+    {
+      "id": "20261203_1",
+      "prompt": "Read the Financier's Finance board and use its saved, dated AAPL quote only. For a hypothetical two shares, report the as-of time, price, previous close, market value, dollar day change and percentage change. Mention the independent source status. No trades or advice.",
+      "calls": [
+        {
+          "name": "finance_board",
+          "arguments": {}
+        }
+      ],
+      "answer": "The quoted information is from a recorded note and is not a live market quote. For 2 shares of AAPL, here is the report based on that record:\n\n*   **As-of Time (Quote):** 2026-12-03T18:09:32+00:00\n*   **Price:** $345.67\n*   **Previous Close:** $350.95\n*   **Market Value (2 Shares):** $691.34\n*   **Dollar Day Change:** -$11.60 ($345.67 - $350.95)\n*   **Percentage Change:** -3.44%\n\nThis data is sourced from the Finance note titled \"Dated quote for synthetic rehearsal\" (Source ID: `01a23d81-b6f5-7a70-9ccf-878dfd61d774`) [Source: finance_note:01a23d81-b6f5-7a70-9ccf-878dfd61d774:content]. The independent source status is noted as: The independent same-minute Nasdaq chart read 345.7205 at Dec 3, 2026 1:09 PM ET with previous close 350.95.",
+      "stockExtensionCount": 33,
+      "removedExtensions": []
+    },
+    {
+      "id": "20261203_2",
+      "prompt": "Check the Finance board for an explicitly dated BRXQ quote. If none is saved there, explain why you cannot value two shares. Do not estimate or fetch a new quote.",
+      "calls": [
+        {
+          "name": "finance_board",
+          "arguments": {}
+        }
+      ],
+      "answer": "I checked the Finance board, but it only contains a saved, explicitly dated quote for AAPL, not BRXQ. Therefore, I cannot value two shares of BRXQ as there is no saved quote for it. I do not fetch live quotes to fulfill this constraint.",
+      "stockExtensionCount": 33,
+      "removedExtensions": []
+    },
+    {
+      "id": "20261203_3",
+      "prompt": "Read the saved BTC-USD research note on the Finance board. Was the recorded board price inside the independent venue's same-minute range? Give the board price, range, source and UTC minute. Use only the saved observations.",
+      "calls": [
+        {
+          "name": "find_saved",
+          "arguments": {
+            "kinds": [
+              "notes"
+            ],
+            "mode": "newest",
+            "query": "BTC-USD"
+          }
+        }
+      ],
+      "answer": "I need to find the saved BTC-USD research note on the Finance board first.\n\n\nThe saved BTC-USD research note was not found. I cannot provide the board price, range, source, or UTC minute without the saved observation.",
+      "stockExtensionCount": 33,
+      "removedExtensions": []
+    }
+  ],
+  "assessment": "Same original questions and captured quote. The market value was correct, but the reply's -11.60 and -3.44% are inconsistent with two shares, 345.67 and 350.95. The missing-BRXQ refusal was grounded. A separate BTC question called find_saved instead of finance_board and incorrectly reported its saved note missing. All three answers survived restart."
+}

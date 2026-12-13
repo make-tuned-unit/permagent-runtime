@@ -13,6 +13,8 @@ struct PronunciationView: View {
     @State private var errorText: String?
     @State private var busy = false
     @State private var loaded = false
+    /// Bumped by a failed save only — shakes the form beside the red error card.
+    @State private var shakeCount = 0
 
     private var savedWords: [String] { saved.keys.sorted() }
 
@@ -26,6 +28,7 @@ struct PronunciationView: View {
 
                 if let errorText {
                     HubErrorCard(text: errorText) { await reload() }
+                        .transition(.enterScaleFade)
                 }
 
                 RaisedCard {
@@ -48,6 +51,7 @@ struct PronunciationView: View {
                         Task { await teach(word, soundsLike) }
                     }
                 }
+                .shake(trigger: shakeCount)
 
                 if !unresolved.isEmpty {
                     RaisedCard {
@@ -61,8 +65,10 @@ struct PronunciationView: View {
                             UnresolvedTeachRow(item: item, busy: busy) { like in
                                 await teach(item.word, like)
                             }
+                            .transition(.enterScaleFade)
                         }
                     }
+                    .transition(.enterScaleFade)
                 }
 
                 if !savedWords.isEmpty {
@@ -84,21 +90,28 @@ struct PronunciationView: View {
                                 }
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(Brand.danger)
-                                .buttonStyle(.plain)
+                                .buttonStyle(.pressable)
                             }
+                            .transition(.enterScaleFade)
                         }
                     }
+                    .transition(.enterScaleFade)
                 } else if loaded && unresolved.isEmpty {
                     SparkEmptyState(
                         line: "No words taught yet",
                         caption: "When synthesis has to spell a name out, it lands in the review queue above."
                     )
                     .padding(.top, 20)
+                    .transition(.enterScaleFade)
                 }
             }
             .padding()
+            .motion(Motion.expand, value: errorText)
+            .motion(Motion.expand, value: savedWords)
+            .motion(Motion.expand, value: unresolved.map(\.word))
+            .motion(Motion.expand, value: loaded)
         }
-        .background(ChatSurface.bg.ignoresSafeArea())
+        .background { AppBackdrop() }
         .navigationTitle("Pronunciation")
         .task { await reload() }
         .refreshable { await reload() }
@@ -131,6 +144,7 @@ struct PronunciationView: View {
             soundsLike = ""
             await reload()
         } catch {
+            shakeCount += 1
             errorText = "Could not save pronunciation."
         }
     }
@@ -171,7 +185,7 @@ private struct UnresolvedTeachRow: View {
             .font(.caption.weight(.semibold))
             .foregroundStyle(ChatSurface.spark)
             .disabled(busy || like.trimmingCharacters(in: .whitespaces).isEmpty)
-            .buttonStyle(.plain)
+            .buttonStyle(.pressable)
         }
     }
 }

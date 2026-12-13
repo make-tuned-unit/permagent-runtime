@@ -346,7 +346,7 @@ pub async fn call(slug: &str, url: Option<&str>) -> Result<String, String> {
     let entry = find(slug).ok_or_else(|| format!("unknown data source `{slug}`"))?;
     if !enabled_slugs().iter().any(|s| s == slug) {
         return Err(format!(
-            "`{}` is off. Enable it under Settings → Data sources.",
+            "`{}` is off. Enable it under Settings → Services.",
             entry.name
         ));
     }
@@ -381,7 +381,7 @@ pub async fn call(slug: &str, url: Option<&str>) -> Result<String, String> {
             }
         } else {
             return Err(format!(
-                "{} needs an API key. Add it on Settings → Data sources.",
+                "{} needs an API key. Add it on Settings → Services.",
                 entry.name
             ));
         }
@@ -417,9 +417,9 @@ pub fn instructions_from_entries(enabled: &[CatalogEntry], agent_key: Option<&st
     let orchestrator = agent_is_orchestrator(agent_key);
     if visible.is_empty() {
         return if orchestrator {
-            "No public data sources are enabled. The user turns them on under Settings → Data sources. Once enabled they flow to you immediately — call them with public_api_call. Do not invent a call.".into()
+            "No public data sources are enabled. The user turns them on under Settings → Services. Once enabled they flow to you immediately — call them with public_api_call. Do not invent a call.".into()
         } else {
-            "No public data sources in your domain are enabled yet. When the user turns one on under Settings → Data sources it flows to you on the next turn. Call it with public_api_call. Do not invent a call.".into()
+            "No public data sources in your domain are enabled yet. When the user turns one on under Settings → Services it flows to you on the next turn. Call it with public_api_call. Do not invent a call.".into()
         };
     }
     let mut lines = if orchestrator {

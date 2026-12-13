@@ -13,6 +13,7 @@
 //! ever filing the same card twice.
 
 use crate::state::AppState;
+use permagent::agent_health::{ErrorClass, Outcome as HealthOutcome};
 use permagent::financier_close::{self, DailyPick};
 use permagent::overbought;
 use permagent::picker;
@@ -45,7 +46,64 @@ pub fn spawn(state: Arc<AppState>) {
     });
 }
 
+/// The close scan requires an enabled Picker and a configured finance scanner.
+/// Without both there is nothing to scan and nothing to judge,
+/// and saying so ("no pick tomorrow, set picker_root…") on a profile that never
+/// asked for Finance is noise: no desk announces, no none-pick row is written,
+/// no notification goes out. The check runs before anything else — including the
+/// database — so an unconfigured pass has no side effects at all.
+async fn run_when_ready<F, Fut>(enabled: bool, configured: bool, body: F) -> Result<(), String>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<(), String>>,
+{
+    if !enabled {
+        return Ok(());
+    }
+    if !configured {
+        tracing::debug!(
+            target: "permagentd::finance",
+            "close scan not run: the finance scanner is not configured"
+        );
+        return Ok(());
+    }
+    body().await
+}
+
+/// A scanner that did not finish is a failure with a stable class, never the
+/// scanner's own text.
+fn scan_failure(raw: &str) -> HealthOutcome {
+    match HealthOutcome::failed_from(raw) {
+        HealthOutcome::Failed {
+            class: ErrorClass::Other,
+        } => HealthOutcome::Failed {
+            class: ErrorClass::ScanFailed,
+        },
+        other => other,
+    }
+}
+
+/// The judge ran and answered: the day's verdict row is the artifact, whether
+/// it named a ticker or judged that none was good enough. (The judge failing
+/// is handled above; an unjudged day is never recorded as a success.)
+fn judged_outcome(pick: &financier_close::DailyPick) -> HealthOutcome {
+    HealthOutcome::Produced {
+        artifact: if pick.ticker.is_some() {
+            "pick"
+        } else {
+            "no-pick verdict"
+        },
+    }
+}
+
 async fn run_once(state: &Arc<AppState>) -> Result<(), String> {
+    run_when_ready(picker::is_enabled(), picker::is_configured(), || {
+        run_scan_pass(state)
+    })
+    .await
+}
+
+async fn run_scan_pass(state: &Arc<AppState>) -> Result<(), String> {
     let pool = state
         .session_manager()
         .pool_clone()
@@ -72,28 +130,68 @@ async fn run_once(state: &Arc<AppState>) -> Result<(), String> {
     // From here it IS the Financier: Opus reads the survivors, one pick or
     // none, then the exit check on open holdings.
     announce_judgement("working");
+    let health: HealthOutcome;
     let pick = match started {
-        Err(e) => financier_close::none_pick(&day, format!("{e} No pick invented."), 0),
+        Err(e) => {
+            health = scan_failure(&e.to_string());
+            financier_close::none_pick(&day, format!("{e} No pick invented."), 0)
+        }
         Ok(()) => {
-            let candidates = financier_close::surviving_candidates()
-                .await
-                .unwrap_or_default();
-            if candidates.is_empty() {
-                financier_close::none_pick(
-                    &day,
-                    "The scanner finished and no name cleared the loop gate. No pick for tomorrow.",
-                    0,
-                )
-            } else {
-                match financier_close::judge_with_opus(&day, &candidates).await {
-                    Ok(p) => p,
-                    Err(e) => financier_close::none_pick(&day, e, candidates.len()),
+            // A read error and a market-data outage are NOT "no name cleared
+            // the gate": both used to collapse into an empty list and a clean
+            // pass.
+            match financier_close::surviving_candidates_report().await {
+                Err(e) => {
+                    health = scan_failure(&e);
+                    financier_close::none_pick(&day, format!("{e} No pick invented."), 0)
+                }
+                Ok((_, stats)) if stats.market_down() => {
+                    health = HealthOutcome::Failed {
+                        class: ErrorClass::Unreachable,
+                    };
+                    financier_close::none_pick(
+                        &day,
+                        "Market data could not be read for any scanner name. No pick for tomorrow.",
+                        0,
+                    )
+                }
+                Ok((candidates, _)) if candidates.is_empty() => {
+                    // The scanner ran, prices were readable, and nothing cleared the gate.
+                    health = HealthOutcome::CleanPass;
+                    financier_close::none_pick(
+                        &day,
+                        "The scanner finished and no name cleared the loop gate. No pick for tomorrow.",
+                        0,
+                    )
+                }
+                Ok((candidates, _)) => {
+                    match financier_close::judge_with_opus(&day, &candidates).await {
+                        Ok(p) => {
+                            health = judged_outcome(&p);
+                            p
+                        }
+                        Err(e) => {
+                            health = HealthOutcome::failed_from(&e);
+                            financier_close::none_pick(&day, e, candidates.len())
+                        }
+                    }
                 }
             }
         }
     };
 
-    financier_close::save(&pool, &pick).await?;
+    // Recorded whether or not the save succeeds: a failed save is a failure
+    // too, and it used to return before anything was written.
+    let saved = financier_close::save(&pool, &pick).await;
+    let health = if saved.is_err() {
+        HealthOutcome::Failed {
+            class: ErrorClass::Storage,
+        }
+    } else {
+        health
+    };
+    permagent::agent_health::record(&pool, "financier", health).await;
+    saved?;
     emit_pick(&pick);
 
     // The sell side, on the same closing bars. A failure here must not lose
@@ -175,6 +273,110 @@ fn emit_pick(pick: &DailyPick) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `unwrap_or_default()` on a read error and `continue` on every failed
+    /// price request both used to end as an empty list, recorded as a clean
+    /// pass. A total outage is now distinguishable from "nothing cleared the gate".
+    #[test]
+    fn a_total_market_data_outage_is_not_a_clean_pass() {
+        use permagent::financier_close::SurvivorStats;
+        assert!(SurvivorStats {
+            asked: 5,
+            market_failed: 5
+        }
+        .market_down());
+        assert!(!SurvivorStats {
+            asked: 5,
+            market_failed: 4
+        }
+        .market_down());
+        assert!(!SurvivorStats {
+            asked: 0,
+            market_failed: 0
+        }
+        .market_down());
+        assert_eq!(
+            scan_failure("top_picks: connection refused"),
+            HealthOutcome::Failed {
+                class: ErrorClass::Unreachable
+            }
+        );
+    }
+
+    #[test]
+    fn a_judged_day_is_the_artifact_and_an_unfinished_scan_is_a_failure() {
+        let named = financier_close::none_pick("2026-11-24", "x", 3);
+        assert_eq!(
+            judged_outcome(&named),
+            HealthOutcome::Produced {
+                artifact: "no-pick verdict"
+            }
+        );
+        let picked = DailyPick {
+            ticker: Some("ABC".into()),
+            ..named
+        };
+        assert_eq!(
+            judged_outcome(&picked),
+            HealthOutcome::Produced { artifact: "pick" }
+        );
+        assert_eq!(
+            scan_failure("scanner output was not valid json"),
+            HealthOutcome::Failed {
+                class: ErrorClass::ScanFailed
+            }
+        );
+    }
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// F1 (native smoke 2026-10-12): a blank profile got a Financier
+    /// notification ("no pick tomorrow… set picker_root… No pick invented.").
+    /// Unconfigured means the pass never starts: the body (which announces,
+    /// writes the none-pick and notifies) is not even entered, and nothing
+    /// reaches the event bus.
+    #[tokio::test]
+    async fn an_unconfigured_scanner_skips_the_pass_without_announcing() {
+        let mut bus = permagent::events::subscribe();
+        let entered = AtomicBool::new(false);
+
+        let result = run_when_ready(true, false, || async {
+            entered.store(true, Ordering::SeqCst);
+            announce_scan("working");
+            Ok(())
+        })
+        .await;
+
+        assert_eq!(result, Ok(()));
+        assert!(!entered.load(Ordering::SeqCst), "the pass must not start");
+        assert!(
+            matches!(
+                bus.try_recv(),
+                Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+            ),
+            "an unconfigured scanner must emit nothing"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_disabled_picker_skips_the_pass_even_with_a_scanner() {
+        let result = run_when_ready(false, true, || async {
+            panic!("a disabled Picker must not start a scan");
+        })
+        .await;
+        assert_eq!(result, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn an_enabled_picker_with_a_configured_scanner_runs_the_pass() {
+        let entered = AtomicBool::new(false);
+        let result = run_when_ready(true, true, || async {
+            entered.store(true, Ordering::SeqCst);
+            Ok(())
+        })
+        .await;
+        assert_eq!(result, Ok(()));
+        assert!(entered.load(Ordering::SeqCst));
+    }
 
     /// D22: one pass, two desks. The scan belongs to the Picker and the
     /// judgement to the Financier, and before this every frame in the pass

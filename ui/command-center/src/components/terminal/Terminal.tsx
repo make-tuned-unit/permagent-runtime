@@ -27,7 +27,8 @@ import {
 import { api as daemonApi } from '../../lib/api';
 import { buildCodingSessionPayload, isHarnessCommand } from './codingSession';
 import { createFollowUpDelivery, type FollowUpDelivery } from './followUpDelivery';
-import { FiCopy, FiSend, FiX } from 'react-icons/fi';
+import { planReplay, writeReplay, type GridMark } from './replayGeometry';
+import { FiCopy, FiSend, FiTerminal, FiX } from 'react-icons/fi';
 
 // ── Tauri API loader (cached, no module-level mutation) ──
 
@@ -72,6 +73,8 @@ interface TerminalProps {
   onSessionSpawned?: (sessionId: string) => void;
   onTitleChange?: (title: string) => void;
   onCwdChange?: (cwd: string) => void;
+  /** Verbatim PTY output for small, session-scoped control acknowledgements. */
+  onPtyData?: (data: string) => void;
   cwd?: string;
   initialCommand?: string;
   /** S2 (#428): supervised loop session id (`sup-<uuid>`) — passed to
@@ -81,10 +84,33 @@ interface TerminalProps {
   followUpInput?: string;
   /** Growth action to mark implemented when this harness session ends. */
   growthAction?: { projectId: string; actionId: string };
+  /** Called once `followUpInput` has actually been written to the PTY, so the
+   *  owner can drop it and a later remount never pastes it twice. */
+  onFollowUpSettled?: () => void;
   isVisible: boolean;
 }
 
-export function Terminal({ sessionId, onSessionSpawned, onTitleChange, onCwdChange, cwd, initialCommand, supervisedSessionId, followUpInput, growthAction, isVisible }: TerminalProps) {
+/** Browser previews have no PTY bridge: do not mount native setup or consume
+ * a launch command just to discover that invoke cannot work. */
+export function Terminal(props: TerminalProps) {
+  const { colors } = useTheme();
+  if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) {
+    return (
+      <div role="status" className="flex items-center justify-center h-full" style={{ padding: space.xxl, textAlign: 'center' }}>
+        <div>
+          <FiTerminal size={40} aria-hidden="true" style={{ margin: '0 auto 12px', color: colors.textMuted }} />
+          <h3 style={{ fontFamily: font.display, fontSize: textSize.small, fontWeight: 600, color: colors.text }}>Desktop App Required</h3>
+          <p style={{ fontFamily: font.body, fontSize: textSize.caption, color: colors.textMuted, marginTop: space.sm }}>
+            The terminal requires the Permagent desktop app. Open Build in the desktop app to use a local shell.
+          </p>
+        </div>
+      </div>
+    );
+  }
+  return <NativeTerminal {...props} />;
+}
+
+function NativeTerminal({ sessionId, onSessionSpawned, onTitleChange, onCwdChange, onPtyData, cwd, initialCommand, supervisedSessionId, followUpInput, growthAction, onFollowUpSettled, isVisible }: TerminalProps) {
   const { theme, colors } = useTheme();
   const containerRef = useRef<HTMLDivElement>(null);
   const xtermRef = useRef<XTerm | null>(null);
@@ -95,11 +121,13 @@ export function Terminal({ sessionId, onSessionSpawned, onTitleChange, onCwdChan
   const onSessionSpawnedRef = useRef(onSessionSpawned);
   const onTitleChangeRef = useRef(onTitleChange);
   const onCwdChangeRef = useRef(onCwdChange);
+  const onPtyDataRef = useRef(onPtyData);
   const cwdRef = useRef(cwd);
   const initialCommandRef = useRef(initialCommand);
   const supervisedSessionIdRef = useRef(supervisedSessionId);
   const followUpInputRef = useRef(followUpInput);
   const growthActionRef = useRef(growthAction);
+  const onFollowUpSettledRef = useRef(onFollowUpSettled);
   // The readiness-gated follow-up delivery for this mount (see
   // followUpDelivery.ts) — `sendNow()` backs the pending chip's button.
   const followUpDeliveryRef = useRef<FollowUpDelivery | null>(null);
@@ -111,11 +139,13 @@ export function Terminal({ sessionId, onSessionSpawned, onTitleChange, onCwdChan
   onSessionSpawnedRef.current = onSessionSpawned;
   onTitleChangeRef.current = onTitleChange;
   onCwdChangeRef.current = onCwdChange;
+  onPtyDataRef.current = onPtyData;
   cwdRef.current = cwd;
   initialCommandRef.current = initialCommand;
   supervisedSessionIdRef.current = supervisedSessionId;
   followUpInputRef.current = followUpInput;
   growthActionRef.current = growthAction;
+  onFollowUpSettledRef.current = onFollowUpSettled;
 
   // ── Single setup effect — runs once on mount, cleans up on unmount ──
   useEffect(() => {
@@ -131,6 +161,28 @@ export function Terminal({ sessionId, onSessionSpawned, onTitleChange, onCwdChan
       const launchCommand = initialCommandRef.current ?? null;
 
       const api = await getTauriApi();
+      // Arm readiness-gated delivery of an undelivered follow-up prompt. Called
+      // on spawn AND on reattach: a remount between spawn and delivery (the
+      // Build pane toggling or re-fitting as it opens from Grow) cancels the
+      // previous mount's delivery, and the reattach branch used to arm nothing,
+      // so "Send to Permagent harness" started the harness and silently never
+      // pasted the prompt. The owner drops the prompt once it is written
+      // (`onFollowUpSettled`), which is what stops a later remount re-pasting.
+      const armFollowUp = (ptySessionId: string) => {
+        const follow = followUpInputRef.current;
+        followUpInputRef.current = undefined;
+        if (!follow || !api) return;
+        followUpDeliveryRef.current = createFollowUpDelivery({
+          text: follow,
+          write: (d) => api.invoke('write_to_pty', { sessionId: ptySessionId, data: d })
+            .then(() => undefined),
+          onPending: () => setPendingPrompt(follow),
+          onSent: () => {
+            setPendingPrompt(null);
+            onFollowUpSettledRef.current?.();
+          },
+        });
+      };
       if (cancelled) return;
 
       const term = new XTerm({
@@ -262,19 +314,7 @@ export function Terminal({ sessionId, onSessionSpawned, onTitleChange, onCwdChan
             const cmd = initialCommandRef.current;
             initialCommandRef.current = undefined; // fire once
             cancelInitialCommand = scheduleInitialCommand(api.invoke, result.session_id, cmd);
-            const follow = followUpInputRef.current;
-            followUpInputRef.current = undefined;
-            if (follow) {
-              const spawnedSessionId = result.session_id;
-              followUpDeliveryRef.current = createFollowUpDelivery({
-                text: follow,
-                write: (d) => {
-                  void api.invoke('write_to_pty', { sessionId: spawnedSessionId, data: d }).catch(() => {});
-                },
-                onPending: () => setPendingPrompt(follow),
-                onSent: () => setPendingPrompt(null),
-              });
-            }
+            armFollowUp(result.session_id);
           }
         } catch (err) {
           term.writeln('\r\n\x1b[31mFailed to spawn terminal: ' + err + '\x1b[0m\r\n');
@@ -329,6 +369,7 @@ export function Terminal({ sessionId, onSessionSpawned, onTitleChange, onCwdChan
         write: (data) => {
           if (replayUpTo === null) { held.push({ data, seq: pendingSeq }); return; }
           term.write(data);
+          onPtyDataRef.current?.(data);
           // Readiness for the follow-up paste (createFollowUpDelivery) is
           // read off these same bytes — feed the identical verbatim chunk.
           followUpDeliveryRef.current?.onData(data);
@@ -347,6 +388,7 @@ export function Terminal({ sessionId, onSessionSpawned, onTitleChange, onCwdChan
           // missing chunk is not.
           if (chunk.seq !== undefined && upTo !== null && chunk.seq <= upTo) continue;
           term.write(chunk.data);
+          onPtyDataRef.current?.(chunk.data);
           followUpDeliveryRef.current?.onData(chunk.data);
         }
         held.length = 0;
@@ -392,12 +434,26 @@ export function Terminal({ sessionId, onSessionSpawned, onTitleChange, onCwdChan
         // A detached window owns a fresh xterm renderer but reconnects to the
         // same live PTY. Rehydrate its scrollback from the bounded Rust buffer.
         if (sessionIdRef.current) {
+          armFollowUp(sessionIdRef.current);
           try {
             const replay = await api.invoke('get_pty_output', {
               sessionId: sessionIdRef.current,
-            }) as { data: string; seq: number };
+            }) as { data: string; seq: number; grid?: GridMark[] };
             if (!cancelled && replay?.data) {
-              term.write(replay.data);
+              // Parse every byte at the grid it was PAINTED for, then fit to
+              // this container. A harness frame is absolute rows under a
+              // DECSTBM region; parsed at this window's size instead, the
+              // tail's frames from every earlier pane size scattered through
+              // the screen and scrollback (2026-09-24 pop-out report). The
+              // fit below is then an ordinary resize — xterm reflows, and the
+              // TUI's SIGWINCH repaint (advertiseGrid) clears what it left.
+              // Live chunks stay held while the replay parses.
+              const regridded = await writeReplay(
+                term,
+                planReplay(replay.data, replay.seq, replay.grid),
+              );
+              if (regridded && !cancelled) fitVisibleTerminal(fitAddon, containerRef.current);
+              onPtyDataRef.current?.(replay.data);
               followUpDeliveryRef.current?.onData(replay.data);
             }
             if (!cancelled) releaseHeld(replay?.seq ?? null);
@@ -471,8 +527,14 @@ export function Terminal({ sessionId, onSessionSpawned, onTitleChange, onCwdChan
         if (!ga) return;
         growthActionRef.current = undefined;
         daemonApi.completeGrowthActionFromHarness(ga.projectId, ga.actionId)
+          .then((result) => {
+            if (!result.implemented) {
+              term.writeln('\r\n\x1b[33mGrow action: completion not verified. Review the work, then use Verify in Grow when ready.\x1b[0m');
+            }
+          })
           .catch((err: unknown) => {
             console.debug('[terminal] growth-action complete failed:', err);
+            term.writeln('\r\n\x1b[33mGrow action: completion not verified. Check Grow and retry Verify when ready.\x1b[0m');
           });
       };
 
@@ -735,14 +797,14 @@ export function Terminal({ sessionId, onSessionSpawned, onTitleChange, onCwdChan
             color: colors.text,
             fontFamily: font.body,
             fontSize: textSize.caption,
-            transition: `opacity ${duration.fast}ms ${ease.smooth}`,
+            transition: `opacity ${duration.fast}ms ${ease.out}`,
           }}
         >
           <div className="flex items-start justify-between" style={{ gap: space.md }}>
             <span style={{ color: colors.textMuted }}>
               Prompt not delivered — the agent didn&apos;t take the terminal in time.
             </span>
-            <Button
+            <Button size="legacy"
               colors={colors}
               variant="bare"
               type="button"
@@ -762,7 +824,7 @@ export function Terminal({ sessionId, onSessionSpawned, onTitleChange, onCwdChan
             </Button>
           </div>
           <div className="mt-2 flex items-center" style={{ gap: space.md }}>
-            <Button
+            <Button size="legacy"
               colors={colors}
               variant="primary"
               type="button"
@@ -777,7 +839,7 @@ export function Terminal({ sessionId, onSessionSpawned, onTitleChange, onCwdChan
             >
               <FiSend size={11} /> Send now
             </Button>
-            <Button
+            <Button size="legacy"
               colors={colors}
               type="button"
               onClick={copyPending}

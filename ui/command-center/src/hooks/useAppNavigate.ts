@@ -1,10 +1,11 @@
 import { useEffect, useRef } from 'react';
 import { eventsWsUrl } from '../lib/api';
-import { textSize } from '../styles/tokens';
+import { textSize, font, radius, z, duration, ease } from '../styles/tokens';
 import { copyText } from '../lib/clipboard';
 import { wireEventType } from '../lib/wireEvent';
 import { appendTraceRecord, claimTraceEventId, globalFrameToRecord } from '../lib/traceEvents';
 import { useCommandCenter, navigateToTool } from '../lib/store';
+import { requestProjectLens, requestProjectNotes, requestWorldPlace, requestRecordOpen, requestHomeFocus, isHomeSection, PROJECT_SECTIONS, WORLD_PLACE_IDS, requestFinanceArea, FINANCE_AREAS, useAppNavigationRequests } from '../lib/appNavigationRequests';
 import { panelForSection } from '../components/settings/sections';
 import type { ActivePanel } from '../lib/store';
 import { createChatWindow } from '../lib/chatWindow';
@@ -18,11 +19,13 @@ import { frameReplayed } from '../components/world/shared/worldEvents';
 // identity/session _changed) to the store refreshes that keep a second open
 // client's surfaces current. Does its own replay gating + per-kind debounce.
 import { applyLivenessFrame } from '../lib/livenessSync';
+import { BrowserNavigationDispatcher, type BrowserNavigationPayload } from '../lib/browserNavigationRequest';
+import { acknowledgeNavigation, isNavigationPending } from './useBrowserContentBridge';
 
 const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
 /** Payload of an `app_navigate` frame (daemon WS bus and cross-window Tauri event). */
-type NavigatePayload = {
+export type NavigatePayload = {
   tool_type?: string;
   panel_type?: string;
   section?: string;
@@ -57,7 +60,10 @@ function dispatchAppAction(
   if (!surface || !action) return;
   const s = useCommandCenter.getState();
 
-  if (surface === 'chat') {
+  if (surface === 'record') {
+    if (action !== 'open') return;
+    requestRecordOpen();
+  } else if (surface === 'chat') {
     if (action === 'open') s.openChatDock();
     else if (action === 'close') s.closeChatDock();
     else if (action === 'detach') {
@@ -104,6 +110,9 @@ export function dispatchOpenItem(payload: {
     // (the daemon rejects this too, but guard the direct/cross-window path).
     if (!card_id) return;
     s.openGoalDetail(project_id, card_id);
+  } else if (kind === 'card') {
+    if (!card_id) return;
+    s.openCardOnBoard(project_id, card_id);
   } else if (kind === 'grow') {
     s.growProject(project_id);
   } else {
@@ -142,6 +151,71 @@ const LEGACY_OVERLAY_SECTIONS: Record<string, string> = {
   governance: 'spend',
 };
 
+/** Route a live intent. Returning true means queued locally, not rendered/acknowledged. */
+export function dispatchNavigate(payload: NavigatePayload): boolean {
+  const { tool_type, panel_type, section, state, reason } = payload ?? {};
+  if (!tool_type) return false;
+  const s = useCommandCenter.getState();
+  if (panel_type === 'overlay') {
+    const legacySection = LEGACY_OVERLAY_SECTIONS[tool_type];
+    const target = section ?? legacySection;
+    const targetPanel = legacySection || (tool_type === 'settings' && target)
+      ? panelForSection(target) : tool_type as ActivePanel;
+    if (target) s.setPendingSettingsSection(target);
+    s.dismissInAppBrowser();
+    s.setActivePanel(targetPanel);
+    const observed = useCommandCenter.getState();
+    if (observed.activePanel !== targetPanel || (target && observed.pendingSettingsSection !== target)) return false;
+  } else if (VALID_TOOL_TYPES.has(tool_type)) {
+    // Reject unsupported sections before changing views. A navigation ACK is
+    // only valid when the requested target has a concrete state recipient.
+    if (section && tool_type === 'projects' &&
+      (!state?.project_id || !(PROJECT_SECTIONS as readonly string[]).includes(section))) return false;
+    if (section && tool_type === 'world' && !(WORLD_PLACE_IDS as readonly string[]).includes(section)) return false;
+    if (section && tool_type === 'dashboard' && !isHomeSection(section)) return false;
+    if (section && tool_type === 'finance' && !(FINANCE_AREAS as readonly string[]).includes(section)) return false;
+    if (section && !['projects', 'world', 'dashboard', 'finance'].includes(tool_type)) return false;
+    const ws = s.workspaces.find(w => hasToolType(w.layoutJson, tool_type));
+    if (!ws) return false;
+    if (tool_type !== 'build') s.dismissInAppBrowser();
+    s.setActivePanel('chat');
+    s.switchWorkspace(ws.id);
+    if (tool_type === 'projects' && state?.project_id) {
+      s.setPendingProjectNavigation(state.project_id);
+      if (section === 'notes') {
+        if (!requestProjectNotes(state.project_id)) return false;
+      } else if (section && !requestProjectLens(state.project_id, section)) return false;
+    }
+    if (tool_type === 'world' && section && !requestWorldPlace(section)) return false;
+    if (tool_type === 'dashboard' && section && !requestHomeFocus(section)) return false;
+    if (tool_type === 'finance' && section && !requestFinanceArea(section)) return false;
+    if (tool_type === 'people' && (state?.entity_uuid || state?.person)) {
+      s.setPendingPersonNavigation({ entity_uuid: state.entity_uuid, person: state.person });
+    }
+    const observed = useCommandCenter.getState();
+    if (observed.activePanel !== 'chat' || observed.activeWorkspaceId !== ws.id) return false;
+    if (tool_type === 'projects' && state?.project_id) {
+      if (observed.pendingProjectNavigation !== state.project_id) return false;
+      if (section) {
+        const req = useAppNavigationRequests.getState().projectLens;
+        if (section === 'notes') {
+          const notes = useAppNavigationRequests.getState().projectNotes;
+          if (req?.projectId !== state.project_id || req.lens !== 'details' || notes?.projectId !== state.project_id) return false;
+        } else if (req?.projectId !== state.project_id || req.lens !== section) return false;
+      }
+    }
+    if (tool_type === 'world' && section && useAppNavigationRequests.getState().worldPlace?.placeId !== section) return false;
+    if (tool_type === 'dashboard' && section && useAppNavigationRequests.getState().homeFocus?.section !== section) return false;
+    if (tool_type === 'finance' && section && useAppNavigationRequests.getState().financeArea?.area !== section) return false;
+    if (tool_type === 'people' && (state?.entity_uuid || state?.person)) {
+      const pending = observed.pendingPersonNavigation;
+      if (pending?.entity_uuid !== state.entity_uuid || pending?.person !== state.person) return false;
+    }
+  } else return false;
+  if (reason) showNavigationCue(reason);
+  return true;
+}
+
 /**
  * Record a global `/events` frame into the trace buffer (`store.events`) with
  * its real wire type — the ExecutionTrace's global-bus feed. Before this seam
@@ -163,7 +237,7 @@ export function recordGlobalTraceFrame(frame: unknown): void {
  * the replay gate below cannot drift out of sync with the routing.
  */
 const ACTION_FRAME_TYPES = new Set([
-  'app_navigate', 'app_action', 'app_open_item', 'project_launch', 'app_clipboard',
+  'app_navigate', 'app_action', 'app_open_item', 'project_launch', 'app_clipboard', 'browser_navigate_requested',
 ]);
 
 /**
@@ -214,8 +288,10 @@ export function routeGlobalFrame(
   event: unknown,
   connectionEpoch: number,
   handlers: {
-    navigate: (payload: NavigatePayload) => void;
+    navigate: (payload: NavigatePayload) => boolean | void;
+    acknowledgeNavigation?: (eventId: string, accepted: boolean) => void;
     launch: (payload: LaunchPayload) => void;
+    browserNavigate?: (payload: BrowserNavigationPayload) => void;
     theme: ReturnType<typeof useTheme>['theme'];
   },
 ): void {
@@ -240,13 +316,27 @@ export function routeGlobalFrame(
     case 'app_open_item':
       dispatchOpenItem(payload as Parameters<typeof dispatchOpenItem>[0]);
       break;
-    case 'app_navigate':
-      handlers.navigate(payload as NavigatePayload);
+    case 'app_navigate': {
+      const eventId = event && typeof event === 'object' && typeof (event as { id?: unknown }).id === 'string'
+        ? (event as { id: string }).id : undefined;
+      const accepted = handlers.navigate(payload as NavigatePayload) === true;
+      if (eventId) handlers.acknowledgeNavigation?.(eventId, accepted);
       break;
+    }
     case 'app_clipboard':
       dispatchClipboard(payload as { text?: string; reason?: string });
       break;
+    case 'browser_navigate_requested':
+      handlers.browserNavigate?.(payload as BrowserNavigationPayload);
+      break;
   }
+}
+
+/** One-shot Build recovery seam invoked by each global-events connection. Kept
+ * exported so reconnect wiring can be regression-tested without opening a
+ * real browser WebSocket in node. */
+export function hydrateHarnessOnGlobalConnection(): void {
+  void useCommandCenter.getState().hydrateCodingHarness();
 }
 
 /**
@@ -259,101 +349,28 @@ export function routeGlobalFrame(
  * but never acted on — see {@link shouldActOnFrame}.
  */
 export function useAppNavigate() {
-  const switchWorkspace = useCommandCenter(s => s.switchWorkspace);
-  const setActivePanel = useCommandCenter(s => s.setActivePanel);
-  const workspaces = useCommandCenter(s => s.workspaces);
-  const setPendingProjectNavigation = useCommandCenter(s => s.setPendingProjectNavigation);
-  const setPendingPersonNavigation = useCommandCenter(s => s.setPendingPersonNavigation);
-  const setPendingSettingsSection = useCommandCenter(s => s.setPendingSettingsSection);
   const setPendingTerminalLaunch = useCommandCenter(s => s.setPendingTerminalLaunch);
   const { theme } = useTheme();
 
   // Keep refs so the WebSocket callback always sees latest state
   const themeRef = useRef(theme);
   themeRef.current = theme;
-  const workspacesRef = useRef(workspaces);
-  workspacesRef.current = workspaces;
-  const switchWorkspaceRef = useRef(switchWorkspace);
-  switchWorkspaceRef.current = switchWorkspace;
-  const setActivePanelRef = useRef(setActivePanel);
-  setActivePanelRef.current = setActivePanel;
-  const setPendingProjectNavigationRef = useRef(setPendingProjectNavigation);
-  setPendingProjectNavigationRef.current = setPendingProjectNavigation;
-  const setPendingPersonNavigationRef = useRef(setPendingPersonNavigation);
-  setPendingPersonNavigationRef.current = setPendingPersonNavigation;
-  const setPendingSettingsSectionRef = useRef(setPendingSettingsSection);
-  setPendingSettingsSectionRef.current = setPendingSettingsSection;
   const setPendingTerminalLaunchRef = useRef(setPendingTerminalLaunch);
   setPendingTerminalLaunchRef.current = setPendingTerminalLaunch;
+  const browserNavigationDispatcherRef = useRef<BrowserNavigationDispatcher | null>(null);
+  if (!browserNavigationDispatcherRef.current) {
+    browserNavigationDispatcherRef.current = new BrowserNavigationDispatcher({
+      now: () => Date.now(),
+      isPending: isNavigationPending,
+      open: (url, requestId, deadlineUnixMs) =>
+        useCommandCenter.getState().openInBrowser(url, requestId, deadlineUnixMs),
+      reject: async (requestId, reason) => {
+        await acknowledgeNavigation(requestId, { ok: false, error: reason });
+      },
+    });
+  }
 
-  // Shared navigation logic — used by both the daemon WS bus and the
-  // cross-window Tauri event (the chat window's "Open Brain" button).
-  const navigate = (payload: NavigatePayload) => {
-    const { tool_type, panel_type, section, state, reason } = payload ?? {};
-    if (!tool_type) return;
-
-    if (tool_type !== 'build') {
-      useCommandCenter.getState().dismissInAppBrowser();
-    }
-
-    if (panel_type === 'overlay') {
-      // Console-consolidation compatibility (2026-08): the old standalone
-      // overlays are Settings sections now. A current daemon's catalog already
-      // sends tool_type:'settings' + the section, but an older daemon (or a
-      // stale replay) may still say 'sessions'/'inbox'/'trace'/'governance' —
-      // map those to their Settings home instead of setting a dead panel.
-      const legacySection = LEGACY_OVERLAY_SECTIONS[tool_type];
-      if (legacySection) {
-        // All four of these are History's segments now, so `panelForSection`
-        // sends them to the destination rather than through Settings — but
-        // the SECTION still rides along, because History reads it to pick the
-        // segment and "governance" landing on Sessions instead of Spend is
-        // the same dropped-deep-link bug in nicer clothes.
-        const target = section ?? legacySection;
-        setPendingSettingsSectionRef.current(target);
-        setActivePanelRef.current(panelForSection(target));
-      } else {
-        // Deep-link into a sub-section (e.g. Settings → Devices). The target
-        // overlay reads pendingSettingsSection on mount. Without this the
-        // daemon-forwarded `section` was dropped and every deep-link fell to
-        // the default.
-        if (section) setPendingSettingsSectionRef.current(section);
-        // A "Settings -> <pane>" deep link whose pane is one of History's
-        // records opens History. The daemon's catalog still says 'settings'
-        // for all of them and is not versioned, so the redirect has to happen
-        // on this side.
-        setActivePanelRef.current(
-          tool_type === 'settings' && section
-            ? panelForSection(section)
-            : (tool_type as ActivePanel),
-        );
-      }
-    } else if (VALID_TOOL_TYPES.has(tool_type)) {
-      // Find workspace containing this tool type
-      const ws = workspacesRef.current.find(w => hasToolType(w.layoutJson, tool_type));
-      if (ws) {
-        // Close any overlay first
-        setActivePanelRef.current('chat');
-        switchWorkspaceRef.current(ws.id);
-
-        // If navigating to projects with a specific project_id, queue drill-in
-        if (tool_type === 'projects' && state?.project_id) {
-          setPendingProjectNavigationRef.current(state.project_id);
-        }
-        if (tool_type === 'people' && (state?.entity_uuid || state?.person)) {
-          setPendingPersonNavigationRef.current({
-            entity_uuid: state.entity_uuid,
-            person: state.person,
-          });
-        }
-      }
-    }
-
-    // Show brief navigation cue
-    if (reason) {
-      showNavigationCue(reason);
-    }
-  };
+  const navigate = dispatchNavigate;
   const navigateRef = useRef(navigate);
   navigateRef.current = navigate;
 
@@ -394,12 +411,22 @@ export function useAppNavigate() {
       // but never acted on (see shouldActOnFrame).
       const connectionEpoch = Date.now();
       ws = new WebSocket(url);
+      // The global events socket is the reconnect boundary for Build too.
+      // Rehydrate the durable active harness projection once per connection;
+      // spend frames remain the live path and no polling is introduced.
+      hydrateHarnessOnGlobalConnection();
 
       ws.onmessage = (ev) => {
         try {
           routeGlobalFrame(JSON.parse(ev.data), connectionEpoch, {
             navigate: (p) => navigateRef.current(p),
+            acknowledgeNavigation: (eventId, accepted) => {
+              if (ws?.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({ navigation_ack: { event_id: eventId, accepted } }));
+              }
+            },
             launch: (p) => launchRef.current(p),
+            browserNavigate: (p) => { void browserNavigationDispatcherRef.current?.dispatch(p); },
             theme: themeRef.current,
           });
         } catch {
@@ -484,12 +511,12 @@ function showNavigationCue(reason: string) {
     background: 'rgba(0, 213, 255, 0.15)',
     color: '#00D5FF', // canonical neon accent (tokens NEON_ACCENT, issue #193)
     border: '1px solid #0891B2',
-    borderRadius: '8px',
+    borderRadius: `${radius.md}px`,
     padding: '8px 16px',
     fontSize: `${textSize.small}px`,
-    fontFamily: 'monospace',
-    zIndex: '99999',
-    transition: 'opacity 0.3s',
+    fontFamily: font.mono,
+    zIndex: String(z.highlight),
+    transition: `opacity ${duration.slow}ms ${ease.out}`,
     pointerEvents: 'none',
   });
   document.body.appendChild(el);

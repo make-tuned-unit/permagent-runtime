@@ -3,7 +3,9 @@
  *
  * Six workers are OFF by default; each is a plain boolean config key the daemon
  * re-reads on every tick of its loop, so a flip lands at the next tick with no
- * restart. The set mirrors the Rust gate table
+ * restart. Kept free of React so the copy and the key table are unit-testable.
+ *
+ * The set mirrors the Rust gate table
  * (`crates/goose/src/agents/self_knowledge/mod.rs::worker_gate`), which pins it
  * from the other side.
  *
@@ -16,9 +18,16 @@
  * the app's own record of which key gates which worker and two tests hold it
  * against the Rust side.
  *
- * What was NOT a duplicate moved with it: the Council's seat list and the
- * Concierge's Gmail precondition are on those agents' own pages
- * (`agents/agentSettings.tsx`).
+ * The Council's seat list moved with it to `agents/agentSettings.tsx`. The
+ * legacy Concierge mailbox worker is deliberately omitted from the user roster.
+ *
+ * The Guard went first, and for its own reason (J8/C7): `strix_enabled` arms
+ * live exploit tooling, so it must have exactly ONE writable switch. Its toggle
+ * left the board — and the Models pane, which used to write the key a third
+ * time — before the board itself went, and `SettingsView.models.test.tsx` still
+ * holds Models to neither reading nor writing it. What is true of the Guard by
+ * necessity is now true of all six by construction: one key, one switch, on the
+ * agent's own page.
  */
 
 export type FeatureKey =
@@ -55,7 +64,7 @@ export const FEATURE_ROWS: readonly FeatureRow[] = [
   {
     key: 'concierge_enabled',
     label: 'Concierge',
-    what: 'Reads your Gmail inbox read-only on the local model, flags what needs you, and proposes an editable reply draft as a Decision-Inbox card. It can never send or change mail.',
+    what: 'Legacy worker; not exposed as a user-configurable background agent.',
     effect: 'Off by default. Takes effect at the next tick (up to a few hours), no restart.',
   },
   {
@@ -79,33 +88,3 @@ export const FEATURE_ROWS: readonly FeatureRow[] = [
 ];
 
 export const FEATURE_KEYS: readonly FeatureKey[] = FEATURE_ROWS.map(r => r.key);
-
-/** The exact CLI the Concierge precondition points at. */
-export const GMAIL_CONNECT_COMMAND = 'permagent integrations connect gmail';
-
-export type IntegrationStatus = { provider: string; connected: boolean; token_present: boolean };
-
-/** True only when the daemon reports a stored Gmail token. `null` = unknown. */
-export function gmailTokenPresent(list: IntegrationStatus[] | null): boolean | null {
-  if (list === null) return null;
-  const gmail = list.find(i => i.provider === 'gmail');
-  return gmail ? gmail.token_present : false;
-}
-
-/**
- * The Concierge precondition line. The toggle stays live in every state — the
- * loop is inert without a token, so enabling early is harmless — but the copy
- * says plainly what is missing.
- */
-export function conciergePreconditionCopy(
-  tokenPresent: boolean | null,
-  /** The integrations read failed. Distinct from "no token": the old catch set
-   *  the list to `[]`, which `gmailTokenPresent` reads as `false`, so a dead
-   *  daemon told the user to go and run a command they may not need. */
-  unreadable = false,
-): string {
-  if (unreadable) return "Couldn't check for a Gmail token — the daemon didn't answer.";
-  if (tokenPresent === true) return 'Gmail token present.';
-  if (tokenPresent === false) return `Needs a Gmail token: run \`${GMAIL_CONNECT_COMMAND}\`. Until then the loop stays idle.`;
-  return 'Checking for a Gmail token…';
-}

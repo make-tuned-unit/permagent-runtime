@@ -1,0 +1,30 @@
+{
+  "probe": "Production source WhisperTranscriber and recommend_model. The no-GPU macOS policy from the original HTTP failure was reused with a fresh writable lab for its normal tokenizer cache. Two sequential calls on the same transcriber used a synthetic 16k far_open cue. No audio capture, model service or network.",
+  "sourceCommit": "450817869",
+  "ggufSha256": "7073e51db7ab02b38cc4fceeac39adc2d7a19beb98badf66aa708f4f0ac71aa9",
+  "wavSha256": "fc8bdcf81772f168171ec224eba6425b3b184a17b1f9dd94f56523380d2e95a1",
+  "previousSandboxSha256": "4cce0a0d604e288396ce2248b0f7e4bd986bf634d3a60ac6d8956cce7619a03b",
+  "helperSha256": "abd197f53a57078cf37e21e19944826c94d1ca56d66826bf73d0c8b783550add",
+  "exit": 0,
+  "seconds": 104.618,
+  "rayonThreads": 2,
+  "metalDevices": 0,
+  "recommendedModel": "tiny",
+  "transcripts": [
+    "synthetic remote participant, cobalt 9, I will review the accessibility checklist. The old idea to buy equipment is cancelled, do not create a purchase task.",
+    "synthetic remote participant, cobalt 9, I will review the accessibility checklist. The old idea to buy equipment is cancelled, do not create a purchase task."
+  ],
+  "semanticChecks": [
+    {
+      "commitment": true,
+      "cancelled_purchase": true,
+      "no_purchase_task": true
+    },
+    {
+      "commitment": true,
+      "cancelled_purchase": true,
+      "no_purchase_task": true
+    }
+  ],
+  "passed": true
+}

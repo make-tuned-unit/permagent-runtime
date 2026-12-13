@@ -13,7 +13,7 @@
 //! and the ruling on #640):
 //!
 //! 1. **Flag-gated, default OFF** ([`is_enabled`], the `concierge_enabled` config
-//!    key that Settings → Features flips; the legacy `PERMAGENT_CONCIERGE_ENABLED`
+//!    key that Settings → Agents flips; the legacy `PERMAGENT_CONCIERGE_ENABLED`
 //!    env still overrides). When off, the daemon loop stays inert every tick AND
 //!    [`SELF_KNOWLEDGE_FEATURE`] is
 //!    hidden from the `permagent_self` brief (the Playbook render-gate pattern in
@@ -35,13 +35,13 @@
 use crate::agents::self_knowledge::{FeatureCategory, FeatureDescriptor, StateSource};
 use crate::config::Config;
 use crate::decision_inbox::escalate::{
-    DecisionDraft, DecisionKind, DecisionSink, RecordedDecision, ResumeMode,
+    DecisionDraft, DecisionKind, DecisionSink, EscalationKind, RecordedDecision, ResumeMode,
 };
 
 // ── Flag gate (default OFF) ───────────────────────────────────────────────────
 
 /// Config key in `~/.permagent/config.yaml` gating the entire Concierge — the
-/// switch Settings → Features flips. Default OFF: the character is an early
+/// switch Settings → Agents flips. Default OFF: the character is an early
 /// daily-life-roster slice reading the user's most sensitive data, so it must
 /// be turned on deliberately (mirrors the Strix / Playbook rollout discipline).
 pub const CONCIERGE_ENABLED_KEY: &str = "concierge_enabled";
@@ -73,7 +73,7 @@ fn is_truthy(raw: Option<&str>) -> bool {
 ///    (`1`/`true`/`yes`/`on`) the Concierge is on regardless of config;
 /// 2. `Config::get_param(CONCIERGE_ENABLED_KEY)` — which itself honours the
 ///    `CONCIERGE_ENABLED` env before falling back to `config.yaml`, where the
-///    Settings → Features toggle writes it;
+///    Settings → Agents toggle writes it;
 /// 3. absent everywhere → OFF.
 ///
 /// Not cached: a Settings flip is visible on the next read.
@@ -472,6 +472,14 @@ pub fn draft_decision_from_proposal(proposal: &TriageProposal) -> DecisionDraft 
         requested_by_display: CONCIERGE_NAME.to_string(),
         raw_payload: None,
         validation_errors: Vec::new(),
+        // Concierge builds a typed `ApproveReview` draft directly — never
+        // through the `escalate` tool's freeform `kind` field, so there is
+        // nothing to have coerced.
+        requested_kind: None,
+        // ApproveReview is the decisions-table kind `escalate.kind =
+        // approval` maps to (see `map_kind`) — the reverse mapping for a
+        // draft built outside the `escalate` tool's own payload.
+        escalate_kind: EscalationKind::Approval,
     }
 }
 

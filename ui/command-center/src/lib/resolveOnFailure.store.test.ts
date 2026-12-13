@@ -45,7 +45,7 @@ beforeEach(() => {
   getProviders.mockResolvedValue([]);
   getSkills.mockResolvedValue([]);
   getSkillProposals.mockResolvedValue([]);
-  useCommandCenter.setState({ currentModel: null, providers: [], proposals: [], pendingSkillProposal: null });
+  useCommandCenter.setState({ currentModel: null, providers: [], proposals: [], pendingSkillProposal: null, chatSessionId: null });
 });
 
 describe('setDefaultProvider', () => {
@@ -83,5 +83,77 @@ describe('saveProposal', () => {
     createSkill.mockRejectedValue(new Error('daemon unreachable'));
     await useCommandCenter.getState().saveProposal(proposal);
     expect(useCommandCenter.getState().pendingSkillProposal).toEqual(proposal);
+  });
+});
+
+describe('chat skill proposal scope', () => {
+  const apiProposal = {
+    toolUsed: 'developer__shell',
+    argumentShapeHash: 'shape-old',
+    occurrenceCount: 3,
+    description: 'Resolve the same project issue',
+    sourceTaskIds: ['task-old'],
+    sourceSessionIds: ['session-old'],
+  };
+
+  it('keeps a global library proposal out of a new session banner', async () => {
+    useCommandCenter.setState({ chatSessionId: 'session-new', pendingSkillProposal: proposal });
+    getSkillProposals.mockResolvedValue([apiProposal]);
+
+    await useCommandCenter.getState().loadProposals();
+
+    expect(useCommandCenter.getState().proposals).toHaveLength(1);
+    expect(useCommandCenter.getState().pendingSkillProposal).toBeNull();
+  });
+
+  it('shows a proposal in a session that contributed a source task', async () => {
+    useCommandCenter.setState({ chatSessionId: 'session-old' });
+    getSkillProposals.mockResolvedValue([apiProposal]);
+
+    await useCommandCenter.getState().loadProposals();
+
+    expect(useCommandCenter.getState().pendingSkillProposal?.argument_shape_hash).toBe('shape-old');
+    expect(useCommandCenter.getState().pendingSkillProposal?.source_session_ids).toEqual(['session-old']);
+  });
+
+  it('does not let an old session fetch repaint the banner after switching', async () => {
+    useCommandCenter.setState({ chatSessionId: 'session-old' });
+    let resolve!: (value: typeof apiProposal[]) => void;
+    getSkillProposals.mockReturnValue(new Promise<typeof apiProposal[]>(r => { resolve = r; }));
+    const loading = useCommandCenter.getState().loadProposals();
+    useCommandCenter.setState({ chatSessionId: 'session-new' });
+    resolve([apiProposal]);
+
+    await loading;
+
+    expect(useCommandCenter.getState().pendingSkillProposal).toBeNull();
+    expect(useCommandCenter.getState().proposals).toHaveLength(0);
+  });
+
+  it('keeps the newest response when navigation returns to the same session', async () => {
+    useCommandCenter.setState({ chatSessionId: 'session-a' });
+    let resolveOld!: (value: typeof apiProposal[]) => void;
+    let resolveB!: (value: typeof apiProposal[]) => void;
+    let resolveNewA!: (value: typeof apiProposal[]) => void;
+    getSkillProposals
+      .mockReturnValueOnce(new Promise<typeof apiProposal[]>(resolve => { resolveOld = resolve; }))
+      .mockReturnValueOnce(new Promise<typeof apiProposal[]>(resolve => { resolveB = resolve; }))
+      .mockReturnValueOnce(new Promise<typeof apiProposal[]>(resolve => { resolveNewA = resolve; }));
+
+    const oldLoad = useCommandCenter.getState().loadProposals();
+    useCommandCenter.setState({ chatSessionId: 'session-b' });
+    const bLoad = useCommandCenter.getState().loadProposals();
+    resolveB([{ ...apiProposal, argumentShapeHash: 'session-b-response', sourceSessionIds: ['session-b'] }]);
+    await bLoad;
+
+    useCommandCenter.setState({ chatSessionId: 'session-a' });
+    const newALoad = useCommandCenter.getState().loadProposals();
+    resolveNewA([{ ...apiProposal, argumentShapeHash: 'new-response', sourceSessionIds: ['session-a'] }]);
+    await newALoad;
+    resolveOld([{ ...apiProposal, argumentShapeHash: 'stale-response', sourceSessionIds: ['session-a'] }]);
+    await oldLoad;
+
+    expect(useCommandCenter.getState().proposals[0]?.argument_shape_hash).toBe('new-response');
+    expect(useCommandCenter.getState().pendingSkillProposal?.argument_shape_hash).toBe('new-response');
   });
 });

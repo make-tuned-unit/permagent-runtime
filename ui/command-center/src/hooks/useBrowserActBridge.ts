@@ -81,7 +81,7 @@ export function useBrowserActBridge(
 interface SnapshotResult {
   url: string;
   webview_id?: string;
-  elements: Array<{ ref: number; role: string; name: string; tag: string; value?: string }>;
+  elements: Array<{ ref: number; role: string; name: string; tag: string; value?: string; consequence?: string }>;
   truncated: boolean;
   status: string;
   /** Generation these refs were stamped in — presented back on act (#939). */

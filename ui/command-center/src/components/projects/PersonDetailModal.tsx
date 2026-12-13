@@ -1,3 +1,4 @@
+import { RelationshipBreakdown } from '../people/RelationshipSignal';
 /**
  * PersonDetailModal (CRM epic slice 2a read view + slice 2b manual edit) — the
  * detail view for one person, opened from a project's Overview People panel or
@@ -42,15 +43,16 @@
  */
 
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { FiBookOpen, FiCalendar, FiCheck, FiCheckSquare, FiExternalLink, FiFileText, FiPlus, FiTrash2 } from 'react-icons/fi';
-import { apiFetch } from '../../lib/api';
+import { FiBookOpen, FiCalendar, FiCheckSquare, FiExternalLink, FiFileText, FiPlus, FiTrash2 } from 'react-icons/fi';
+import { api, apiFetch, type OwedCard } from '../../lib/api';
 import { hapticSuccess } from '../../lib/haptic';
 import { navigateToTool, useCommandCenter } from '../../lib/store';
-import { useBrowserNavigate } from '../../hooks/useBrowserNavigate';
-import { duration, ease, font, radius, space, textSize } from '../../styles/tokens';
+import { font, radius, space, textSize, alpha, z } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { TITLEBAR_HEIGHT } from '../../lib/windowChrome';
 import { Button } from '../common/Button';
+import { IconButton } from '../common/IconButton';
+import { Select, TextArea, TextField } from '../common/Field';
 import { Chip } from '../common/Chip';
 import { DetailModal } from '../common/DetailModal';
 import type { DeleteReport, MergeReport, Person, PersonActivity, PersonAssociation, PersonMeeting, PersonProject, PersonRelationship, UndoReport } from './types';
@@ -58,6 +60,11 @@ import { PersonFace } from '../people/PersonFace';
 import { MergePersonPanel } from '../people/MergePersonPanel';
 
 import { Tooltip } from '../common/Tooltip';
+import { ShakeAlert } from '../common/ShakeAlert';
+import { Toggle } from '../common/Toggle';
+import { SkeletonText } from '../common/Skeleton';
+import { PersonMeetingsList } from '../meetings/PersonMeetings';
+import { TickBox } from '../meetings/TickBox';
 /**
  * The relationships people actually record, offered by name. The graph stores
  * a free-form predicate and will take anything, so this is a set of
@@ -219,6 +226,14 @@ export function PersonDetailModal({
   const [removing, setRemoving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [enriching, setEnriching] = useState(false);
+  const openProfileLink = useCallback((url: string) => {
+    if (useCommandCenter.getState().openInBrowser(url)) {
+      setError(null);
+      return true;
+    }
+    setError('Add a Build tab to a workspace before opening profile links.');
+    return false;
+  }, []);
 
   // Merge (duplicate-cleanup epic): `merging` swaps the modal body for
   // MergePersonPanel; on success the panel hands back a MergeReport, which
@@ -247,9 +262,11 @@ export function PersonDetailModal({
   const [view, setView] = useState<Person>(person);
   const [draft, setDraft] = useState<Draft>(() => draftFrom(person));
   const [saving, setSaving] = useState(false);
+  const [editing, setEditing] = useState(false);
   const [relationships, setRelationships] = useState<PersonRelationship[]>([]);
   const [activity, setActivity] = useState<PersonActivity[]>([]);
   const [meetings, setMeetings] = useState<PersonMeeting[]>([]);
+  const [owed, setOwed] = useState<OwedCard[]>([]);
   const [allPeople, setAllPeople] = useState<Person[]>([]);
   const [relatedStatus, setRelatedStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [activityStatus, setActivityStatus] = useState<'loading' | 'ready' | 'error'>('loading');
@@ -261,7 +278,8 @@ export function PersonDetailModal({
   const [meetingStarts, setMeetingStarts] = useState(localDateTimeValue);
   const [meetingNotes, setMeetingNotes] = useState('');
   const [meetingProjectId, setMeetingProjectId] = useState(projectId ?? '');
-  const [followUp, setFollowUp] = useState(true);
+  const [syncCalendar, setSyncCalendar] = useState(false);
+  const [followUp, setFollowUp] = useState(false);
   const [followUpAt, setFollowUpAt] = useState(() => plusDaysLocal(localDateTimeValue(), 7));
   const [followUpNote, setFollowUpNote] = useState('');
   const [personProjects, setPersonProjects] = useState<PersonProject[]>([]);
@@ -314,6 +332,14 @@ export function PersonDetailModal({
       if (!Array.isArray(next)) throw new Error('Invalid meetings response');
       setMeetings(next);
       setMeetingsStatus('ready');
+      // What they owe you: best-effort; the section simply has no such rows without it.
+      // The optional-route form, so an older service cannot touch the credential state.
+      void (async () => {
+        try {
+          const r = await api.getPersonOwed(view.entity_uuid);
+          if (generation === meetingsGeneration.current) setOwed(Array.isArray(r?.cards) ? r.cards : []);
+        } catch { if (generation === meetingsGeneration.current) setOwed([]); }
+      })();
     } catch {
       if (generation === meetingsGeneration.current) setMeetingsStatus('error');
     }
@@ -391,36 +417,39 @@ export function PersonDetailModal({
           project_id: meetingProjectId || undefined,
           follow_up_at: followUp ? localToRfc3339(followUpAt) : undefined,
           follow_up_note: followUp && followUpNote.trim() ? followUpNote.trim() : undefined,
+          sync_calendar: syncCalendar,
         }),
       });
       setAddingMeeting(false);
       setMeetingTitle('');
       setMeetingNotes('');
       setMeetingProjectId('');
-      setFollowUp(true);
+      setSyncCalendar(false);
+      setFollowUp(false);
       setFollowUpNote('');
       setMeetingStarts(localDateTimeValue());
       setFollowUpAt(plusDaysLocal(localDateTimeValue(), 7));
       bumpPeople();
       await Promise.all([loadMeetings(), loadActivity()]);
     } catch (e) {
-      setError(`Couldn't log meeting: ${(e as Error).message}`);
+      setError("Couldn't log the meeting. Try again.");
     } finally {
       setSavingMeeting(false);
     }
   };
 
-  const markFollowUpDone = async (meeting: PersonMeeting) => {
+  const markFollowUpDone = async (meeting: PersonMeeting, done = true) => {
     setError(null);
     try {
       await apiFetch(`/api/people/${encodeURIComponent(view.entity_uuid)}/meetings/${encodeURIComponent(meeting.id)}`, {
         method: 'PATCH',
-        body: JSON.stringify({ follow_up_done: true }),
+        body: JSON.stringify({ follow_up_done: done }),
       });
+      // The ticked row stays where it is until the modal closes (the list is not reloaded here).
       bumpPeople();
-      await loadMeetings();
     } catch (e) {
-      setError(`Couldn't close follow-up: ${(e as Error).message}`);
+      // The row shows why (one message); the panel's own error line stays out of it.
+      throw e;
     }
   };
 
@@ -434,7 +463,7 @@ export function PersonDetailModal({
     setError(null);
     try {
       openChatDock();
-      await sendMessage(buildEnrichmentMessage(view));
+      await sendMessage(buildEnrichmentMessage(view), undefined, { origin: 'composed' });
     } catch (e) {
       setError(`Couldn't start enrichment: ${(e as Error).message}`);
     } finally {
@@ -540,7 +569,7 @@ export function PersonDetailModal({
     // Unreachable from the directory — the control that sets `confirming` is
     // only rendered when a project scope exists. Belt-and-braces so a future
     // caller cannot turn a null scope into a request to `/api/projects/null/...`.
-    if (!projectId) return;
+    if (!projectId) return false;
     setRemoving(true);
     setError(null);
     try {
@@ -550,9 +579,11 @@ export function PersonDetailModal({
       );
       bumpPeople();
       onClose();
+      return true;
     } catch {
       setError("Couldn't remove this person from the project. Please try again.");
       setRemoving(false);
+      return false;
     }
   };
 
@@ -565,7 +596,7 @@ export function PersonDetailModal({
   };
 
   const undoMerge = async () => {
-    if (!mergeReport) return;
+    if (!mergeReport) return false;
     setUndoing(true);
     setUndoError(null);
     try {
@@ -575,9 +606,11 @@ export function PersonDetailModal({
       );
       setUndoReport(report);
       bumpPeople();
+      return true;
     } catch (e) {
       const err = e as Error & { status?: number };
       setUndoError(`Couldn't undo: ${err.status ? `${err.status} ` : ''}${err.message || 'request failed'}`);
+      return false;
     } finally {
       setUndoing(false);
     }
@@ -593,15 +626,17 @@ export function PersonDetailModal({
       );
       bumpPeople();
       setDeletedReport(report);
+      return true;
     } catch (e) {
       const err = e as Error & { status?: number };
       setDeleteError(`Couldn't delete ${view.display_name}: ${err.status ? `${err.status} ` : ''}${err.message || 'request failed'}`);
       setDeleting(false);
+      return false;
     }
   };
 
   const badge = association?.project_role
-    ? { label: association.project_role, color: colors.cyan, bg: colors.cyanSoft }
+    ? { label: association.project_role, color: colors.accentText, bg: colors.cyanSoft }
     : null;
 
   // Terminal states (merging the panel, or the person just got deleted) take
@@ -613,10 +648,10 @@ export function PersonDetailModal({
       <span style={{ flex: 1, fontSize: textSize.caption, color: colors.textMuted }}>
         Remove {view.display_name} from this project?
       </span>
-      <Button colors={colors} onClick={() => setConfirming(false)} disabled={removing} style={ghostVars(colors)}>
+      <Button size="regular" colors={colors} onClick={() => setConfirming(false)} disabled={removing} style={ghostVars(colors)}>
         Keep
       </Button>
-      <Button colors={colors} onClick={doDisassociate} pending={removing} disabled={removing} style={dangerVars(colors)}>
+      <Button size="regular" colors={colors} onClick={doDisassociate} pending={removing} disabled={removing} style={dangerVars(colors)}>
         {removing ? 'Removing…' : 'Confirm remove'}
       </Button>
     </>
@@ -626,25 +661,25 @@ export function PersonDetailModal({
     </span>
   ) : (
     <>
-      <Button colors={colors} onClick={requestEnrichment} pending={enriching} disabled={enriching} style={ghostVars(colors)}>
+      <Button size="regular" colors={colors} onClick={requestEnrichment} pending={enriching} disabled={enriching} style={ghostVars(colors)}>
         {enriching ? 'Running enrichment…' : 'Run enrichment'}
       </Button>
-      <Button colors={colors} onClick={() => void saveEdit()} pending={saving} disabled={saving || !dirty} style={primaryVars(colors)}>
+      {editing && <Button size="regular" colors={colors} onClick={() => void saveEdit()} pending={saving} disabled={saving || !dirty} style={primaryVars(colors)}>
         {saving ? 'Saving…' : 'Save'}
-      </Button>
+      </Button>}
       <span style={{ flex: 1 }} />
       {view.entity_uuid && (
-        <Button colors={colors} onClick={() => setMerging(true)} style={ghostVars(colors)}>
+        <Button size="regular" colors={colors} onClick={() => setMerging(true)} style={ghostVars(colors)}>
           Merge into…
         </Button>
       )}
       {projectId && (
-        <Button colors={colors} onClick={() => setConfirming(true)} style={dangerVars(colors)}>
+        <Button size="regular" colors={colors} onClick={() => setConfirming(true)} style={dangerVars(colors)}>
           Remove from project
         </Button>
       )}
       {view.entity_uuid && (
-        <Button colors={colors} onClick={() => { setDeleteStep(1); setDeleteError(null); }} style={dangerVars(colors)}>
+        <Button size="regular" colors={colors} onClick={() => { setDeleteStep(1); setDeleteError(null); }} style={dangerVars(colors)}>
           Delete person
         </Button>
       )}
@@ -666,6 +701,7 @@ export function PersonDetailModal({
         footerStyle={{ flexWrap: 'wrap', justifyContent: 'flex-start', gap: space.md }}
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: space.xxl }}>
+          {!deletedReport && <RelationshipBreakdown signal={view.relationship_signal} />}
           {deletedReport ? (
             <DeletedCard colors={colors} report={deletedReport} onClose={onClose} />
           ) : merging ? (
@@ -694,12 +730,25 @@ export function PersonDetailModal({
                   onConfirm={doDelete}
                 />
               )}
-              <EditForm
-                colors={colors}
-                personName={view.display_name}
-                draft={draft}
-                onChange={(k, v) => setDraft(d => ({ ...d, [k]: v }))}
-              />
+              <section aria-label="Person context" style={{ display: 'grid', gap: space.md }}>
+                <div style={{ fontSize: textSize.small, color: colors.textMuted }}>
+                  {[view.role, view.company].filter(Boolean).join(' · ') || 'No role or organization recorded'}
+                </div>
+                {[view.email, view.phone].filter(Boolean).map(value => <div key={value} style={{ overflowWrap: 'anywhere' }}>{value}</div>)}
+                {view.last_contact_at && <div>Last recorded contact: {fmtTime(view.last_contact_at)}</div>}
+                {!editing && safeLink(view.linkedin) && <Button colors={colors} size="regular" variant="ghost"
+                  onClick={() => openProfileLink(safeLink(view.linkedin)!)}>Open profile</Button>}
+                {view.how_met && <div>{view.how_met}</div>}
+                {view.notes && <p style={{ margin: 0, whiteSpace: 'pre-wrap' }}>{view.notes}</p>}
+                <Button colors={colors} size="regular" variant="ghost" aria-expanded={editing} aria-controls="person-contact-fields"
+                  onClick={() => setEditing(value => !value)}>
+                  {editing ? 'Hide contact fields' : 'Edit contact fields'}{dirty ? ' · Unsaved changes' : ''}
+                </Button>
+                <div id="person-contact-fields" hidden={!editing}>
+                  {editing && <EditForm colors={colors} personName={view.display_name} draft={draft}
+                    onChange={(k, v) => setDraft(d => ({ ...d, [k]: v }))} onOpenUrl={openProfileLink} />}
+                </div>
+              </section>
               {association && (
                 <div style={{ fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono }}>
                   {association.project_role ? `${association.project_role} · ` : ''}Associated {fmtTime(association.associated_at)}
@@ -720,6 +769,7 @@ export function PersonDetailModal({
                     colors={colors}
                     personName={view.display_name}
                     rows={meetings}
+                    owed={owed}
                     projects={personProjects}
                     status={meetingsStatus}
                     adding={addingMeeting}
@@ -727,15 +777,17 @@ export function PersonDetailModal({
                     starts={meetingStarts}
                     notes={meetingNotes}
                     projectId={meetingProjectId}
+                    syncCalendar={syncCalendar}
                     followUp={followUp}
                     followUpAt={followUpAt}
                     followUpNote={followUpNote}
                     saving={savingMeeting}
                     onStart={() => {
                       setAddingMeeting(true);
+                      setSyncCalendar(false);
                       setFollowUpAt(plusDaysLocal(meetingStarts || localDateTimeValue(), 7));
                     }}
-                    onCancel={() => setAddingMeeting(false)}
+                    onCancel={() => { setAddingMeeting(false); setSyncCalendar(false); }}
                     onTitle={setMeetingTitle}
                     onStarts={v => {
                       setMeetingStarts(v);
@@ -743,6 +795,7 @@ export function PersonDetailModal({
                     }}
                     onNotes={setMeetingNotes}
                     onProject={setMeetingProjectId}
+                    onSyncCalendar={setSyncCalendar}
                     onFollowUp={setFollowUp}
                     onFollowUpAt={setFollowUpAt}
                     onFollowUpNote={setFollowUpNote}
@@ -753,13 +806,13 @@ export function PersonDetailModal({
               <PersonActivityTimeline colors={colors} rows={activity} status={activityStatus} onRetry={loadActivity} />
 
               {error && (
-                <div style={{
+                <ShakeAlert signal={error} style={{
                   fontSize: textSize.caption, color: colors.danger,
                   borderRadius: radius.md, border: `1px solid ${colors.danger}`,
-                  background: colors.danger + '14', padding: `${space.md}px ${space.xl}px`,
+                  background: alpha(colors.danger, 0.078), padding: `${space.md}px ${space.xl}px`,
                 }}>
                   {error}
-                </div>
+                </ShakeAlert>
               )}
             </>
           )}
@@ -799,10 +852,10 @@ function MergeResultCard({ colors, report, undoing, undoReport, undoError, onUnd
         </div>
       ) : (
         <div style={{ display: 'flex', alignItems: 'center', gap: space.md }}>
-          <Button colors={colors} onClick={onUndo} pending={undoing} disabled={undoing} style={miniVars(colors)}>
+          <Button size="regular" colors={colors} onClick={onUndo} pending={undoing} disabled={undoing} style={miniVars(colors)}>
             {undoing ? 'Undoing…' : 'Undo merge'}
           </Button>
-          {undoError && <span style={{ fontSize: textSize.micro, color: colors.danger }}>{undoError}</span>}
+          {undoError && <ShakeAlert as="span" signal={undoError} style={{ fontSize: textSize.micro, color: colors.danger }}>{undoError}</ShakeAlert>}
         </div>
       )}
     </div>
@@ -828,7 +881,7 @@ function DeleteWarningCard({ colors, name, meetingsCount, projectsCount, deletin
     <div style={{
       display: 'flex', flexDirection: 'column', gap: space.md,
       borderRadius: radius.md, border: `1px solid ${colors.danger}`,
-      background: colors.danger + '14', padding: `${space.lg}px ${space.xl}px`,
+      background: alpha(colors.danger, 0.078), padding: `${space.lg}px ${space.xl}px`,
     }}>
       <div style={{ fontSize: textSize.caption, color: colors.text, fontWeight: 600 }}>
         Delete {name}? This can't be undone.
@@ -840,10 +893,10 @@ function DeleteWarningCard({ colors, name, meetingsCount, projectsCount, deletin
           : `${projectsCount} project link${projectsCount === 1 ? '' : 's'}`}
         {' '}for {name}.
       </div>
-      {error && <div style={{ fontSize: textSize.micro, color: colors.danger }}>{error}</div>}
+      {error && <ShakeAlert signal={error} style={{ fontSize: textSize.micro, color: colors.danger }}>{error}</ShakeAlert>}
       <div style={{ display: 'flex', gap: space.md }}>
-        <Button colors={colors} onClick={onCancel} disabled={deleting} style={ghostVars(colors)}>Keep</Button>
-        <Button colors={colors} onClick={onConfirm} pending={deleting} disabled={deleting} style={dangerVars(colors)}>
+        <Button size="regular" colors={colors} onClick={onCancel} disabled={deleting} style={ghostVars(colors)}>Keep</Button>
+        <Button size="regular" colors={colors} onClick={onConfirm} pending={deleting} disabled={deleting} style={dangerVars(colors)}>
           {deleting ? 'Deleting…' : `Confirm delete ${name}`}
         </Button>
       </div>
@@ -872,14 +925,14 @@ function DeletedCard({ colors, report, onClose }: {
           fontSize: textSize.micro, color: colors.textMuted, borderRadius: radius.md,
           border: `1px solid ${colors.border}`, padding: `${space.md}px ${space.lg}px`,
         }}>
-          <div style={{ fontFamily: font.mono, fontSize: 10, color: colors.textDim, textTransform: 'uppercase', letterSpacing: '.04em', marginBottom: space.xs }}>
-            What stays put
+          <div style={{ fontFamily: font.mono, fontSize: textSize.micro, color: colors.textDim, marginBottom: space.xs }}>
+            What Stays Put
           </div>
           {report.retained.map((line, i) => <div key={i}>{line}</div>)}
         </div>
       )}
       <div>
-        <Button colors={colors} onClick={onClose} style={primaryVars(colors)}>Close</Button>
+        <Button size="regular" colors={colors} onClick={onClose} style={primaryVars(colors)}>Close</Button>
       </div>
     </div>
   );
@@ -915,7 +968,7 @@ function PersonProjects({ colors, rows, status, onRetry, onOpen }: {
       {status === 'error' && (
         <div style={{ display: 'flex', alignItems: 'center', gap: space.md }}>
           <Small colors={colors}>Couldn't load this person's projects.</Small>
-          <Button colors={colors} onClick={onRetry} style={miniVars(colors)}>Try again</Button>
+          <Button size="regular" colors={colors} onClick={onRetry} style={miniVars(colors)}>Try again</Button>
         </div>
       )}
       {status === 'ready' && rows.length === 0 && (
@@ -964,8 +1017,8 @@ function RelatedPeople({ colors, rows, people, status, adding, targetId, predica
 }) {
   return <section>
     <div style={{ display: 'flex', alignItems: 'center', marginBottom: space.sm }}>
-      <SectionLabel colors={colors}>Related people</SectionLabel><span style={{ flex: 1 }} />
-      {!adding && <Button colors={colors} aria-label="Add related person" onClick={onStart} style={miniVars(colors)}><FiPlus size={12} />Add</Button>}
+      <SectionLabel colors={colors}>Related People</SectionLabel><span style={{ flex: 1 }} />
+      {!adding && <Button size="regular" colors={colors} aria-label="Add related person" onClick={onStart} style={miniVars(colors)}><FiPlus size={12} />Add</Button>}
     </div>
     {status === 'loading' && <Small colors={colors}>Loading relationships…</Small>}
     {status === 'error' && <Small colors={colors}>Couldn't load relationships.</Small>}
@@ -973,86 +1026,79 @@ function RelatedPeople({ colors, rows, people, status, adding, targetId, predica
     {rows.map(row => <div key={`${row.from_entity_uuid}-${row.to_entity_uuid}-${row.predicate}`} style={{ display: 'flex', gap: space.md, alignItems: 'center', padding: '6px 0', borderBottom: `1px solid ${colors.border}` }}>
       <span style={{ color: colors.text, fontSize: textSize.caption, fontWeight: 600 }}>{row.other_person.display_name}</span>
       <span style={{ color: colors.textDim, fontSize: textSize.micro }}>{row.predicate.replace(/_/g, ' ')}</span><span style={{ flex: 1 }} />
-      <Button colors={colors} variant="bare" aria-label={`Remove ${row.other_person.display_name} relationship`} onClick={() => onRemove(row)} style={iconVars(colors)}><FiTrash2 size={12} /></Button>
+      <IconButton colors={colors} size="small" label={`Remove ${row.other_person.display_name} relationship`} onClick={() => onRemove(row)}><FiTrash2 size={12} /></IconButton>
     </div>)}
     {adding && <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto', gap: space.sm, marginTop: space.md }}>
-      <select aria-label="Related person" value={targetId} onChange={e => onTarget(e.target.value)} style={control(colors)}><option value="">Choose person…</option>{people.map(p => <option key={p.entity_uuid} value={p.entity_uuid}>{p.display_name}</option>)}</select>
+      <Select aria-label="Related person" value={targetId} onChange={e => onTarget(e.target.value)} style={fieldFill}><option value="">Choose person…</option>{people.map(p => <option key={p.entity_uuid} value={p.entity_uuid}>{p.display_name}</option>)}</Select>
       {/* The field used to be an empty box whose only hint was the raw graph
           predicate, `related_to` — a schema token asked of the user as though
           it were English. The common relationships are offered by name; the
           box stays for anything else, because the graph accepts any predicate
           and a fixed list would quietly stop being true. */}
-      <input
+      <TextField
         aria-label="Relationship type"
         list="person-relationship-predicates"
         value={predicate}
         onChange={e => onPredicate(e.target.value)}
         placeholder="How are they connected?"
-        style={control(colors)}
+        style={fieldFill}
       />
       <datalist id="person-relationship-predicates">
         {RELATIONSHIP_PREDICATES.map(p => <option key={p.value} value={p.value} label={p.label} />)}
       </datalist>
-      <div style={{ display: 'flex', gap: space.xs }}><Button colors={colors} onClick={onCancel} style={miniVars(colors)}>Cancel</Button><Button colors={colors} onClick={onAdd} disabled={!targetId || !predicate.trim()} style={miniVars(colors)}>Add</Button></div>
+      <div style={{ display: 'flex', gap: space.xs }}><Button size="regular" colors={colors} onClick={onCancel} style={miniVars(colors)}>Cancel</Button><Button size="regular" colors={colors} onClick={onAdd} disabled={!targetId || !predicate.trim()} style={miniVars(colors)}>Add</Button></div>
     </div>}
   </section>;
 }
 
-function MeetingsSection({ colors, personName, rows, projects, status, adding, title, starts, notes, projectId, followUp, followUpAt, followUpNote, saving, onStart, onCancel, onTitle, onStarts, onNotes, onProject, onFollowUp, onFollowUpAt, onFollowUpNote, onAdd, onRetry, onFollowUpDone }: {
-  colors: ReturnType<typeof useTheme>['colors']; personName: string; rows: PersonMeeting[];
+function MeetingsSection({ colors, personName, rows, owed, projects, status, adding, title, starts, notes, projectId, syncCalendar, followUp, followUpAt, followUpNote, saving, onStart, onCancel, onTitle, onStarts, onNotes, onProject, onSyncCalendar, onFollowUp, onFollowUpAt, onFollowUpNote, onAdd, onRetry, onFollowUpDone }: {
+  colors: ReturnType<typeof useTheme>['colors']; personName: string; rows: PersonMeeting[]; owed: OwedCard[];
   projects: PersonProject[];
   status: 'loading' | 'ready' | 'error'; adding: boolean; title: string; starts: string; notes: string;
-  projectId: string; followUp: boolean; followUpAt: string; followUpNote: string; saving: boolean;
+  projectId: string; syncCalendar: boolean;
+  followUp: boolean; followUpAt: string; followUpNote: string; saving: boolean;
   onStart: () => void; onCancel: () => void; onTitle: (v: string) => void; onStarts: (v: string) => void;
-  onNotes: (v: string) => void; onProject: (v: string) => void; onFollowUp: (v: boolean) => void;
+  onNotes: (v: string) => void; onProject: (v: string) => void; onSyncCalendar: (v: boolean) => void; onFollowUp: (v: boolean) => void;
   onFollowUpAt: (v: string) => void; onFollowUpNote: (v: string) => void;
-  onAdd: () => void; onRetry: () => void; onFollowUpDone: (m: PersonMeeting) => void;
+  onAdd: () => void; onRetry: () => void; onFollowUpDone: (m: PersonMeeting, done: boolean) => void | Promise<unknown>;
 }) {
+  const first = personName.trim().split(/\s+/)[0] || personName;
   return <section>
     <div style={{ display: 'flex', alignItems: 'center', marginBottom: space.sm }}>
       <SectionLabel colors={colors}>Meetings</SectionLabel><span style={{ flex: 1 }} />
-      {!adding && <Button colors={colors} aria-label="Log a meeting" onClick={onStart} style={miniVars(colors)}><FiPlus size={12} />Add</Button>}
+      {!adding && <Button size="regular" colors={colors} variant="ghost" aria-label="Log a meeting" onClick={onStart}>Log a meeting</Button>}
     </div>
-    {status === 'loading' && <Small colors={colors}>Loading meetings…</Small>}
-    {status === 'error' && <Small colors={colors}>Couldn't load meetings. <Button colors={colors} variant="bare" className="hover:underline" onClick={onRetry} style={linkVars(colors)}>Retry</Button></Small>}
-    {status === 'ready' && rows.length === 0 && !adding && <Small colors={colors}>No meetings logged yet. Add one to put it on their profile and Apple Calendar.</Small>}
-    {rows.map(row => <div key={row.id} style={{ display: 'flex', gap: space.md, padding: '7px 0', borderBottom: `1px solid ${colors.border}` }}>
-      <span style={{ color: colors.cyan, marginTop: space.xxs }}><FiCalendar size={12} /></span>
-      <div style={{ minWidth: 0, flex: 1 }}>
-        <div style={{ fontSize: textSize.caption, color: colors.text, fontWeight: 600 }}>{row.title}</div>
-        <div style={{ fontSize: textSize.micro, color: colors.textMuted }}>{fmtTime(row.starts_at)}{row.calendar_synced ? ' · Calendar' : ''}{row.calendar_uid ? ' · from iCal' : ''}</div>
-        {row.notes ? <div style={{ fontSize: textSize.micro, color: colors.textDim, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{row.notes}</div> : null}
-        {row.follow_up_at && !row.follow_up_done && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: space.md, marginTop: space.xs }}>
-            <span style={{ fontSize: textSize.micro, color: colors.cyan }}>Follow up {fmtTime(row.follow_up_at)}{row.follow_up_note ? ` · ${row.follow_up_note}` : ''}</span>
-            <Button colors={colors} aria-label="Mark follow-up done" onClick={() => onFollowUpDone(row)} style={miniVars(colors)}><FiCheck size={12} />Done</Button>
-          </div>
-        )}
-      </div>
-    </div>)}
+    {status === 'loading' && <SkeletonText lines={3} />}
+    {status === 'error' && <Small colors={colors}>{`Could not load meetings with ${first}.`} <Button size="regular" colors={colors} variant="bare" onClick={onRetry} style={linkVars(colors)}>Try again</Button></Small>}
+    {status === 'ready' && rows.length === 0 && !adding && <Small colors={colors}>{`No meetings with ${first} yet. When ${first} is in a meeting you record, what was said and what you owe each other shows up here.`}</Small>}
+    {status === 'ready' && rows.length > 0 && <PersonMeetingsList rows={rows} owed={owed} firstName={first} onFollowUpDone={onFollowUpDone} />}
     {adding && <div style={{ display: 'flex', flexDirection: 'column', gap: space.sm, marginTop: space.md }}>
-      <input aria-label="Meeting title" value={title} onChange={e => onTitle(e.target.value)} placeholder={`Meeting with ${personName}`} style={control(colors)} />
-      <input aria-label="Meeting time" type="datetime-local" value={starts} onChange={e => onStarts(e.target.value)} style={control(colors)} />
+      <TextField aria-label="Meeting title" value={title} onChange={e => onTitle(e.target.value)} placeholder={`Meeting with ${personName}`} style={fieldFill} />
+      <TextField aria-label="Meeting time" type="datetime-local" value={starts} onChange={e => onStarts(e.target.value)} style={fieldFill} />
       {projects.length > 0 && (
-        <select aria-label="Meeting project" value={projectId} onChange={e => onProject(e.target.value)} style={control(colors)}>
+        <Select aria-label="Meeting project" value={projectId} onChange={e => onProject(e.target.value)} style={fieldFill}>
           <option value="">No project</option>
           {projects.map(p => <option key={p.project_id} value={p.project_id}>{p.project_name}</option>)}
-        </select>
+        </Select>
       )}
-      <textarea aria-label="Meeting notes" value={notes} onChange={e => onNotes(e.target.value)} placeholder="What you covered" rows={3} style={{ ...control(colors), resize: 'vertical' }} />
-      <label style={{ display: 'flex', alignItems: 'center', gap: space.md, fontSize: textSize.caption, color: colors.text }}>
-        <input aria-label="Schedule a follow-up" type="checkbox" checked={followUp} onChange={e => onFollowUp(e.target.checked)} />
-        Follow up in a week
-      </label>
+      <TextArea aria-label="Meeting notes" value={notes} onChange={e => onNotes(e.target.value)} placeholder="What you covered" rows={3} style={fieldFill} />
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: textSize.caption, color: colors.text }}>
+        <span>Add to Calendar</span>
+        <Toggle on={syncCalendar} onChange={onSyncCalendar} label="Add to Calendar" />
+      </div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: space.md, fontSize: textSize.caption, color: colors.text }}>
+        <TickBox checked={followUp} onChange={onFollowUp} label="Schedule a follow-up" />
+        <span>Follow up in a week</span>
+      </div>
       {followUp && (
         <>
-          <input aria-label="Follow-up time" type="datetime-local" value={followUpAt} onChange={e => onFollowUpAt(e.target.value)} style={control(colors)} />
-          <input aria-label="Follow-up note" value={followUpNote} onChange={e => onFollowUpNote(e.target.value)} placeholder="Send recap, check in…" style={control(colors)} />
+          <TextField aria-label="Follow-up time" type="datetime-local" value={followUpAt} onChange={e => onFollowUpAt(e.target.value)} style={fieldFill} />
+          <TextField aria-label="Follow-up note" value={followUpNote} onChange={e => onFollowUpNote(e.target.value)} placeholder="Send recap, check in…" style={fieldFill} />
         </>
       )}
       <div style={{ display: 'flex', gap: space.xs }}>
-        <Button colors={colors} onClick={onCancel} style={miniVars(colors)}>Cancel</Button>
-        <Button colors={colors} onClick={onAdd} pending={saving} disabled={saving || !starts} style={miniVars(colors)}>{saving ? 'Saving…' : 'Log meeting'}</Button>
+        <Button size="regular" colors={colors} onClick={onCancel} style={miniVars(colors)}>Cancel</Button>
+        <Button size="regular" colors={colors} onClick={onAdd} pending={saving} disabled={saving || !starts} style={miniVars(colors)}>{saving ? 'Saving…' : 'Log meeting'}</Button>
       </div>
     </div>}
   </section>;
@@ -1060,15 +1106,15 @@ function MeetingsSection({ colors, personName, rows, projects, status, adding, t
 
 function PersonActivityTimeline({ colors, rows, status, onRetry }: { colors: ReturnType<typeof useTheme>['colors']; rows: PersonActivity[]; status: 'loading'|'ready'|'error'; onRetry: () => void }) {
   const icon = (kind: PersonActivity['kind']) => kind === 'memory' ? <FiBookOpen size={12} /> : kind === 'note' ? <FiFileText size={12} /> : kind === 'meeting' ? <FiCalendar size={12} /> : <FiCheckSquare size={12} />;
-  return <section><SectionLabel colors={colors}>Recent activity</SectionLabel>
+  return <section><SectionLabel colors={colors}>Recent Activity</SectionLabel>
     {status === 'loading' && <Small colors={colors}>Loading activity…</Small>}
-    {status === 'error' && <Small colors={colors}>Couldn't load activity. <Button colors={colors} variant="bare" className="hover:underline" onClick={onRetry} style={linkVars(colors)}>Retry</Button></Small>}
+    {status === 'error' && <Small colors={colors}>Couldn't load activity. <Button size="legacy" colors={colors} variant="bare" className="hover:underline" onClick={onRetry} style={linkVars(colors)}>Retry</Button></Small>}
     {status === 'ready' && rows.length === 0 && <Small colors={colors}>No activity referencing this person yet.</Small>}
-    {rows.map(row => <div key={row.id} style={{ display: 'flex', gap: space.md, padding: '7px 0', borderBottom: `1px solid ${colors.border}` }}><span style={{ color: colors.cyan, marginTop: space.xxs }}>{icon(row.kind)}</span><div style={{ minWidth: 0 }}><div style={{ fontSize: textSize.caption, color: colors.text, fontWeight: 600 }}>{row.title}</div><div style={{ fontSize: textSize.micro, color: colors.textMuted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{row.detail}</div><div style={{ fontSize: 10, color: colors.textDim }}>{fmtTime(row.timestamp)}</div></div></div>)}
+    {rows.map(row => <div key={row.id} style={{ display: 'flex', gap: space.md, padding: '7px 0', borderBottom: `1px solid ${colors.border}` }}><span style={{ color: colors.accentText, marginTop: space.xxs }}>{icon(row.kind)}</span><div style={{ minWidth: 0 }}><div style={{ fontSize: textSize.caption, color: colors.text, fontWeight: 600 }}>{row.title}</div><div style={{ fontSize: textSize.micro, color: colors.textMuted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{row.detail}</div><div style={{ fontSize: textSize.caption1, color: colors.textMuted }}>{fmtTime(row.timestamp)}</div></div></div>)}
   </section>;
 }
 
-function SectionLabel({ colors, children }: { colors: ReturnType<typeof useTheme>['colors']; children: ReactNode }) { return <div style={{ fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono, textTransform: 'uppercase', letterSpacing: '.04em' }}>{children}</div>; }
+function SectionLabel({ colors, children }: { colors: ReturnType<typeof useTheme>['colors']; children: ReactNode }) { return <div style={{ fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono }}>{children}</div>; }
 function Small({ colors, children }: { colors: ReturnType<typeof useTheme>['colors']; children: ReactNode }) { return <div style={{ fontSize: textSize.micro, color: colors.textDim, marginTop: space.sm }}>{children}</div>; }
 
 /** A profile link rendered as a button: clicking navigates the in-app browser
@@ -1082,14 +1128,14 @@ function LinkButton({ colors, label, title, onClick }: {
 }) {
   return (
     <Tooltip content={title}>
-      <Button
+      <Button size="legacy"
         colors={colors}
         variant="bare"
         className="hover:underline"
         type="button"
         onClick={e => { e.preventDefault(); e.stopPropagation(); onClick(); }}
         style={{
-          '--pa-btn-fg': colors.cyan,
+          '--pa-btn-fg': colors.accentText,
           '--pa-btn-bg-hover': 'transparent',
           '--pa-btn-bg-active': 'transparent',
           '--pa-btn-pad': '0',
@@ -1104,13 +1150,13 @@ function LinkButton({ colors, label, title, onClick }: {
   );
 }
 
-function EditForm({ colors, personName, draft, onChange }: {
+function EditForm({ colors, personName, draft, onChange, onOpenUrl }: {
   colors: ReturnType<typeof useTheme>['colors'];
   personName: string;
   draft: Draft;
   onChange: (key: EditableKey, value: string) => void;
+  onOpenUrl: (url: string) => boolean;
 }) {
-  const openInBrowser = useBrowserNavigate();
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: space.xl }}>
       {EDITABLE_FIELDS.map(({ key, label, multiline, placeholder, link }) => {
@@ -1120,7 +1166,6 @@ function EditForm({ colors, personName, draft, onChange }: {
             <span style={{
               display: 'flex', alignItems: 'center', gap: space.md,
               fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono,
-              textTransform: 'uppercase', letterSpacing: '0.04em',
             }}>
               {label}
               {href && (
@@ -1128,7 +1173,7 @@ function EditForm({ colors, personName, draft, onChange }: {
                     colors={colors}
                     label={key === 'personal_site' ? 'Open site' : key === 'photo_url' ? 'Open image' : 'Open profile'}
                     title={href}
-                    onClick={() => openInBrowser(href)}
+                    onClick={() => onOpenUrl(href)}
                 />
               )}
             </span>
@@ -1136,19 +1181,19 @@ function EditForm({ colors, personName, draft, onChange }: {
               <PersonFace name={personName} photoUrl={draft.photo_url || null} size={56} accent={colors.cyan} />
             )}
             {multiline ? (
-              <textarea
+              <TextArea
                 value={draft[key]}
                 onChange={e => onChange(key, e.target.value)}
                 rows={3}
                 placeholder={placeholder}
-                style={{ ...inputStyle(colors), resize: 'vertical', lineHeight: 1.5 }}
+                style={{ ...fieldFill, lineHeight: 1.5 }}
               />
             ) : (
-              <input
+              <TextField
                 value={draft[key]}
                 onChange={e => onChange(key, e.target.value)}
                 placeholder={placeholder}
-                style={inputStyle(colors)}
+                style={fieldFill}
               />
             )}
           </label>
@@ -1181,15 +1226,14 @@ function PersonDetailDock({ variant, children }: {
   variant: 'inline' | 'overlay';
   children: ReactNode;
 }) {
-  const { reduceMotion } = useTheme();
-
   if (variant === 'inline') {
     return (
       <div
         data-testid="person-detail-panel"
         style={{
+          // Rule 6: the width is constant, so the width transition that used
+          // to be here animated nothing; removed rather than kept as layout motion.
           width: DOCK_WIDTH, flexShrink: 0, height: '100%', minHeight: 0,
-          transition: reduceMotion ? 'none' : `width ${duration.smooth}ms ${ease.smooth}`,
         }}
       >
         {children}
@@ -1205,7 +1249,7 @@ function PersonDetailDock({ variant, children }: {
         // it. `TITLEBAR_HEIGHT` (lib/windowChrome.ts) IS `shell.titlebar`
         // (#1173) — the one source for that geometry, not a re-guessed local.
         position: 'fixed', top: TITLEBAR_HEIGHT, right: 0, bottom: 0,
-        width: DOCK_WIDTH, zIndex: 80,
+        width: DOCK_WIDTH, zIndex: z.dock,
       }}
     >
       {children}
@@ -1213,25 +1257,18 @@ function PersonDetailDock({ variant, children }: {
   );
 }
 
-function inputStyle(colors: ReturnType<typeof useTheme>['colors']): React.CSSProperties {
-  return {
-    fontSize: textSize.caption, padding: `${space.sm}px ${space.md}px`, borderRadius: radius.md,
-    background: colors.fillSubtle, border: `1px solid ${colors.border}`,
-    color: colors.text, fontFamily: font.body, outline: 'none', width: '100%',
-    boxSizing: 'border-box',
-  };
-}
-
-function control(colors: ReturnType<typeof useTheme>['colors']): React.CSSProperties {
-  return { ...inputStyle(colors), padding: `${space.xs}px ${space.sm}px` };
-}
+/** The panel's fields are the Field primitive (C4) at full width — the
+ *  hand-rolled inputStyle/control boxes suppressed their rings inline. */
+const fieldFill: React.CSSProperties = { width: '100%', fontFamily: font.body };
 
 /**
- * The panel's five button shapes, as `Button` custom properties rather than as
+ * The panel's button looks, as `Button` custom properties rather than as
  * inline `color`/`background`/`border`. An inline declaration outranks
  * `.pa-btn:hover` in the cascade, so writing the look directly on the element
  * is exactly what leaves a button with no hover, no press and no focus ring —
- * which is what these five used to do.
+ * which is what these five used to do. Colours only (C4): the box is the
+ * callers' size="regular" — the helpers wrote '4px 7px' / '6px 14px' pads,
+ * an 8px corner and 11/12px labels.
  */
 type Vars = ReturnType<typeof useTheme>['colors'];
 
@@ -1245,25 +1282,13 @@ function miniVars(colors: Vars): CSSProperties {
     '--pa-btn-border': colors.border,
     '--pa-btn-border-hover': colors.borderHi,
     '--pa-btn-bg-hover': 'transparent',
-    '--pa-btn-pad': '4px 7px',
-    '--pa-btn-radius': `${radius.md}px`,
-    fontFamily: font.body, fontSize: textSize.micro,
-  } as CSSProperties;
-}
-
-function iconVars(colors: Vars): CSSProperties {
-  return {
-    '--pa-btn-fg': colors.textDim,
-    '--pa-btn-fg-hover': colors.text,
-    '--pa-btn-bg-hover': 'transparent',
-    '--pa-btn-bg-active': 'transparent',
-    '--pa-btn-pad': '2px',
+    fontFamily: font.body,
   } as CSSProperties;
 }
 
 function linkVars(colors: Vars): CSSProperties {
   return {
-    '--pa-btn-fg': colors.cyan,
+    '--pa-btn-fg': colors.accentText,
     '--pa-btn-bg-hover': 'transparent',
     '--pa-btn-bg-active': 'transparent',
     '--pa-btn-pad': '0',
@@ -1278,24 +1303,20 @@ function ghostVars(colors: Vars): CSSProperties {
     '--pa-btn-border': colors.border,
     '--pa-btn-border-hover': colors.borderHi,
     '--pa-btn-bg-hover': 'transparent',
-    '--pa-btn-pad': '6px 14px',
-    '--pa-btn-radius': `${radius.md}px`,
-    fontFamily: font.body, fontSize: textSize.caption,
+    fontFamily: font.body,
   } as CSSProperties;
 }
 
 function primaryVars(colors: Vars): CSSProperties {
   return {
-    '--pa-btn-fg': colors.cyan,
-    '--pa-btn-fg-hover': colors.cyan,
+    '--pa-btn-fg': colors.accentText,
+    '--pa-btn-fg-hover': colors.accentText,
     '--pa-btn-bg': colors.cyanSoft,
     '--pa-btn-bg-hover': colors.cyanSoft,
     '--pa-btn-bg-active': colors.cyanGlow,
     '--pa-btn-border': colors.cyan,
     '--pa-btn-border-hover': colors.cyan,
-    '--pa-btn-pad': '6px 14px',
-    '--pa-btn-radius': `${radius.md}px`,
-    fontFamily: font.body, fontSize: textSize.caption,
+    fontFamily: font.body,
   } as CSSProperties;
 }
 
@@ -1303,14 +1324,12 @@ function dangerVars(colors: Vars): CSSProperties {
   return {
     '--pa-btn-fg': colors.danger,
     '--pa-btn-fg-hover': colors.danger,
-    '--pa-btn-bg': colors.danger + '14',
-    '--pa-btn-bg-hover': colors.danger + '26',
-    '--pa-btn-bg-active': colors.danger + '33',
+    '--pa-btn-bg': alpha(colors.danger, 0.078),
+    '--pa-btn-bg-hover': alpha(colors.danger, 0.149),
+    '--pa-btn-bg-active': alpha(colors.danger, 0.2),
     '--pa-btn-border': colors.danger,
     '--pa-btn-border-hover': colors.danger,
-    '--pa-btn-pad': '6px 14px',
-    '--pa-btn-radius': `${radius.md}px`,
-    fontFamily: font.body, fontSize: textSize.caption,
+    fontFamily: font.body,
   } as CSSProperties;
 }
 

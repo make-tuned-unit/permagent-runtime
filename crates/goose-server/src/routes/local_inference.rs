@@ -55,7 +55,26 @@ pub struct LocalModelResponse {
     pub mmproj_status: Option<ModelDownloadStatus>,
 }
 
-async fn ensure_featured_models_in_registry() -> Result<(), ErrorResponse> {
+/// Where featured-model metadata is looked up; the egress audit's destination.
+const HF_MODELS_DESTINATION: &str = "https://huggingface.co/api/models";
+
+/// Add every MISSING featured model to the registry (metadata only: id, repo,
+/// file, size), so Settings → Models → Local models can offer it for
+/// download. It only adds: nothing already listed is removed or replaced.
+///
+/// Looking a file up on Hugging Face is an outbound connection, so it goes
+/// through the egress guard (audited; refused in sovereign mode) and runs only
+/// when a featured model is actually missing. When refused or offline the row
+/// is seeded as a placeholder (guessed file name, size 0); the download route
+/// re-resolves the real file.
+///
+/// `download_companions` keeps the original side effect opt-in: when true, a
+/// model that is already on disk but missing its vision encoder (mmproj) gets
+/// that file downloaded. Daemon start and the Settings section both pass
+/// false: seeding the list must never start a download on its own.
+async fn ensure_featured_models_in_registry(
+    download_companions: bool,
+) -> Result<(), ErrorResponse> {
     let mut mmproj_downloads_needed: Vec<(String, String, PathBuf)> = Vec::new();
 
     struct PendingResolve {
@@ -79,7 +98,6 @@ async fn ensure_featured_models_in_registry() -> Result<(), ErrorResponse> {
                 .lock()
                 .map_err(|_| ErrorResponse::internal("Failed to acquire registry lock"))?;
             if let Some(existing) = registry.get_model(&model_id) {
-                let needs_backfill = existing.mmproj_path.is_none() && featured.mmproj.is_some();
                 let needs_download = existing.is_downloaded()
                     && featured.mmproj.is_some()
                     && !existing.mmproj_path.as_ref().is_some_and(|p| p.exists());
@@ -95,10 +113,10 @@ async fn ensure_featured_models_in_registry() -> Result<(), ErrorResponse> {
                     }
                 }
 
-                if !needs_backfill {
-                    continue;
-                }
-                // Fall through to resolve for backfill
+                // Listed already. Its mmproj metadata is backfilled from the
+                // featured table below (`enrich_with_featured_mmproj`), which
+                // needs no lookup — re-resolving it was a wasted HF call.
+                continue;
             }
         }
 
@@ -110,11 +128,24 @@ async fn ensure_featured_models_in_registry() -> Result<(), ErrorResponse> {
         });
     }
 
+    let lookups_allowed = to_resolve.is_empty()
+        || permagent::sovereignty::guard_outbound_egress(
+            permagent::sovereignty::EgressKind::ModelDiscovery,
+            HF_MODELS_DESTINATION,
+            "local-inference featured models",
+        )
+        .await;
+
     let resolved: Vec<(PendingResolve, HfGgufFile)> =
         join_all(to_resolve.into_iter().map(|pending| async move {
-            let hf_file = match resolve_model_spec(pending.spec).await {
-                Ok((_repo, file)) => file,
-                Err(_) => {
+            let looked_up = if lookups_allowed {
+                resolve_model_spec(pending.spec).await.ok()
+            } else {
+                None
+            };
+            let hf_file = match looked_up {
+                Some((_repo, file)) => file,
+                None => {
                     let filename = format!(
                         "{}-{}.gguf",
                         pending.repo_id.split('/').next_back().unwrap_or("model"),
@@ -163,9 +194,10 @@ async fn ensure_featured_models_in_registry() -> Result<(), ErrorResponse> {
             .lock()
             .map_err(|_| ErrorResponse::internal("Failed to acquire registry lock"))?;
 
-        if !entries_to_add.is_empty() {
-            registry.sync_with_featured(entries_to_add);
-        }
+        // Add only. `sync_with_featured` would also prune every entry that is
+        // not downloaded, downloading or featured — wrong for a list seeded
+        // automatically at daemon start and every time Settings opens.
+        registry.add_missing_featured(entries_to_add);
 
         // Backfill mmproj data for all registry models and collect any
         // needed mmproj downloads for models already on disk.
@@ -185,6 +217,10 @@ async fn ensure_featured_models_in_registry() -> Result<(), ErrorResponse> {
             }
         }
         let _ = registry.save();
+    }
+
+    if !download_companions {
+        return Ok(());
     }
 
     // Auto-download mmproj files for models that are already downloaded.
@@ -221,16 +257,81 @@ async fn mmproj_expected_sha256(model_id: &str) -> Option<String> {
     hf_models::fetch_expected_sha256(spec.repo, spec.filename).await
 }
 
+#[derive(Debug, Default, Deserialize)]
+pub struct SyncFeaturedQuery {
+    /// Also download missing vision encoders for models already on disk.
+    /// Default false: listing models never starts a download.
+    #[serde(default)]
+    pub download_companions: Option<bool>,
+}
+
 #[utoipa::path(
     post,
     path = "/local-inference/sync-featured",
+    params(
+        ("download_companions" = Option<bool>, Query,
+         description = "Also download missing vision encoders (default false)")
+    ),
     responses(
         (status = 200, description = "Featured models synced to registry")
     )
 )]
-pub async fn sync_featured_models() -> Result<StatusCode, ErrorResponse> {
-    ensure_featured_models_in_registry().await?;
+pub async fn sync_featured_models(
+    Query(query): Query<SyncFeaturedQuery>,
+) -> Result<StatusCode, ErrorResponse> {
+    let download_companions = query.download_companions.unwrap_or(false);
+    ensure_featured_models_in_registry(download_companions).await?;
     Ok(StatusCode::OK)
+}
+
+/// Featured model ids the registry does not list yet. Pure, so the startup
+/// decision is testable without the process-global registry.
+fn missing_featured_ids(registered: &std::collections::HashSet<String>) -> Vec<String> {
+    FEATURED_MODELS
+        .iter()
+        .filter_map(|featured| {
+            let (repo_id, quantization) = hf_models::parse_model_spec(featured.spec).ok()?;
+            let id = model_id_from_repo(&repo_id, &quantization);
+            (!registered.contains(&id)).then_some(id)
+        })
+        .collect()
+}
+
+/// Ids currently in the registry. A plain fn so no lock guard can be alive
+/// across an await in the spawned task below.
+fn registered_model_ids() -> Option<std::collections::HashSet<String>> {
+    let registry = get_registry().lock().ok()?;
+    Some(
+        registry
+            .list_models()
+            .iter()
+            .map(|m| m.id.clone())
+            .collect(),
+    )
+}
+
+/// Seed the featured local models once at daemon start, so a fresh install
+/// (no `models/registry.json`) lists them in Settings → Models → Local models
+/// instead of "No local models in the registry". Metadata only: nothing is
+/// downloaded, nothing is removed. A no-op when every featured model is
+/// listed; otherwise the Hugging Face lookup is egress-guarded inside
+/// [`ensure_featured_models_in_registry`] (placeholders when refused).
+pub fn spawn_featured_seed() {
+    tokio::spawn(async move {
+        let Some(registered) = registered_model_ids() else {
+            return;
+        };
+        if missing_featured_ids(&registered).is_empty() {
+            return;
+        }
+        if let Err(e) = ensure_featured_models_in_registry(false).await {
+            tracing::warn!(
+                target: "local_inference",
+                "featured local-model seeding failed: {}",
+                e.message
+            );
+        }
+    });
 }
 
 #[utoipa::path(
@@ -719,4 +820,42 @@ pub fn routes(state: Arc<AppState>) -> Router {
             axum::routing::put(update_model_settings),
         )
         .with_state(state)
+}
+
+#[cfg(test)]
+mod featured_seed_tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    fn featured_ids() -> Vec<String> {
+        FEATURED_MODELS
+            .iter()
+            .filter_map(|f| hf_models::parse_model_spec(f.spec).ok())
+            .map(|(repo, quant)| model_id_from_repo(&repo, &quant))
+            .collect()
+    }
+
+    /// A fresh install has no registry.json: every featured model is missing,
+    /// so the startup seed runs.
+    #[test]
+    fn an_empty_registry_is_missing_every_featured_model() {
+        let missing = missing_featured_ids(&HashSet::new());
+        assert!(!missing.is_empty(), "FEATURED_MODELS must not be empty");
+        assert_eq!(missing, featured_ids());
+    }
+
+    /// Once seeded, later daemon starts make no Hugging Face call at all.
+    #[test]
+    fn a_seeded_registry_needs_no_startup_lookup() {
+        let registered: HashSet<String> = featured_ids().into_iter().collect();
+        assert!(missing_featured_ids(&registered).is_empty());
+    }
+
+    /// One missing featured model (the list grew in an update) is enough.
+    #[test]
+    fn a_partly_seeded_registry_reports_only_the_gap() {
+        let all = featured_ids();
+        let registered: HashSet<String> = all.iter().skip(1).cloned().collect();
+        assert_eq!(missing_featured_ids(&registered), vec![all[0].clone()]);
+    }
 }

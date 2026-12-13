@@ -1,14 +1,49 @@
 import { create } from 'zustand';
-import { api, apiFetch, extractText, extractThinking, fileToBase64, hasToolActivity, readerIngest } from './api';
+import { chatModelSupportsVision, prepareImageForVision, IMAGE_UNTRUSTED_NOTE } from './imageIngest';
+import { INITIAL_PRESENCE, presenceReducer, type PresenceEvent, type PresenceState } from './voicePresence';
+import { resolveCurrentChatSession, setCachedCurrentChatSession } from './voiceHomeSession';
+import { api, apiFetch, extractSystemNotice, extractText, extractThinking, hasToolActivity, readerIngest } from './api';
+import { getDaemonTokenError, onDaemonTokenError } from './daemonAuth';
 import { emitActivity, type ActivityEventName, type ActivitySourceSurface } from './emitActivity';
-import type { SessionSummary, DaemonMessage, SSEEvent, AppContextPayload, TokenState } from './api';
-import { costFromFrame, type CodingSpend } from './costMeter';
+import type { SessionSummary, SendOptions, MessageOrigin, DaemonMessage, SSEEvent, AppContextPayload, TokenState, HarnessRunView, SystemNotice, ResolvedModelRoute } from './api';
+import { costFromFrame, parseBudgetProjection, type CodingSpend } from './costMeter';
 import { maybeSpeakReply, replyDedupeKey } from './speakReplies';
 import { readLiveConversation } from './voiceHandoff';
 import { appendTraceRecord, sessionFrameToRecord } from './traceEvents';
 import { startEventPruning } from './eventBus';
+import { runViewTransition } from './viewTransition';
+import { mergeModelLists } from '../components/settings/modelCatalog';
 import type { Person, PersonAssociation } from '../components/projects/types';
 import type { BrainMemoryTarget } from '../components/brain/brainMemoryFocus';
+
+let sessionsLoadGeneration = 0;
+let proposalsLoadGeneration = 0;
+let _chatRouteWriteEpoch = 0;
+let _chatRouteWriteTail: Promise<boolean> = Promise.resolve(true);
+let _chatRoutePendingCount = 0;
+let _chatRouteConfirmed: ResolvedModelRoute | null = null;
+let _chatRouteLastRefusedEpoch = 0;
+let _activeWorkspaceSaveGeneration = 0;
+let _activeWorkspaceSaveTail: Promise<void> = Promise.resolve();
+
+function enqueueActiveWorkspaceSave(workspaceId: string) {
+  const generation = ++_activeWorkspaceSaveGeneration;
+  const request = _activeWorkspaceSaveTail
+    .catch(() => undefined)
+    .then(() => api.setActiveWorkspace(workspaceId));
+  _activeWorkspaceSaveTail = request.then(() => undefined, () => undefined);
+  return { generation, request };
+}
+
+function waitForPendingChatRoute(): Promise<boolean> {
+  if (_chatRoutePendingCount === 0) return Promise.resolve(true);
+  const tail = _chatRouteWriteTail;
+  return tail.then(result => {
+    if (!result) return false;
+    return _chatRoutePendingCount === 0 ? true : waitForPendingChatRoute();
+  });
+}
+let _sendMessageInFlight: symbol | null = null;
 
 // --- Types ---
 
@@ -25,6 +60,9 @@ export interface EventRecord {
   payload: Record<string, unknown>;
 }
 
+/** Returned when ChatInput must keep the submitted draft available for retry. */
+export interface SendMessageResult { restoreDraft: true; sessionId?: string | null }
+
 export interface ToolCall {
   /** Tool-request block id, used to join the tool's response back to its call. */
   id?: string;
@@ -32,6 +70,34 @@ export interface ToolCall {
   arguments: Record<string, unknown>;
   result?: string;
   success?: boolean;
+  /** Images the tool returned for the user (MCP `image` parts). */
+  images?: ToolResultImage[];
+  /** Set only on a call that arrived on the live stream of the turn now in
+   *  flight. A call loaded from history never has it, so it can never read as
+   *  "running" however many later turns stream. */
+  live?: boolean;
+  /** The agent has asked the owner to approve this call and it has not been
+   *  answered: it is parked, not running. */
+  awaitingApproval?: boolean;
+  /** What the approval gate said about the parked call: the reason it asks
+   *  (`prompt`) as the daemon wrote it. Display text, untrusted. */
+  approvalPrompt?: string;
+  /** The owner answered Approve for this parked call. The turn is no longer
+   *  waiting on them; the call has not finished yet (a desktop action may still
+   *  be waiting for its target app to come back to the front). */
+  approvalAnswered?: boolean;
+}
+
+/** One image from a tool result. Either the bytes (`data`, base64) or, when
+ *  the daemon also saved it as a session attachment, a reference the card
+ *  fetches through the authed attachment route — so a multi-megabyte base64
+ *  string is not held in the store next to the file it duplicates. */
+export interface ToolResultImage {
+  mimeType: string;
+  data?: string;
+  attachment?: { sessionId: string; attachmentId: string };
+  /** Inline bytes over MAX_INLINE_TOOL_IMAGE_CHARS, dropped on purpose. */
+  tooLarge?: boolean;
 }
 
 export interface ChatMessageImage {
@@ -63,10 +129,18 @@ export interface ChatMessage {
   images?: ChatMessageImage[];
   /** The model's reasoning, if it thought before answering (disclosure UI). */
   thinking?: string;
+  /** Something the daemon said about itself — out of credit, provider down. */
+  notice?: SystemNotice;
   context_attached?: {
     probed_memories: ProbedMemoryRef[];
     recalled_memories: RecalledMemoryRef[];
   };
+  /** UTF-16 offset of the final answer in a live aggregate, after its most
+   *  recent tool request and the paragraph break before the next segment. */
+  liveAnswerStart?: number;
+  /** Transient UI hint: characters already shown in the live aggregate before
+   *  Finish split it into authoritative assistant segments. Never persisted. */
+  paceInitialVisibleChars?: number;
 }
 
 export interface SessionState {
@@ -75,6 +149,19 @@ export interface SessionState {
   created_at?: string;
   updated_at?: string;
   message_count: number;
+  /** Everything below feeds lib/sessionLabel.ts — the one label and the one
+   *  conversation / agent run / system split every session surface uses. */
+  user_set_name?: boolean;
+  session_type?: string;
+  working_dir?: string | null;
+  schedule_id?: string | null;
+  recipe_title?: string | null;
+  first_user_text?: string | null;
+  goal_id?: string | null;
+  goal_title?: string | null;
+  goal_project_id?: string | null;
+  project_id?: string | null;
+  project_name?: string | null;
 }
 
 export interface SkillState {
@@ -84,6 +171,8 @@ export interface SkillState {
   trigger_type?: string;
   trigger_config?: Record<string, unknown>;
   steps?: Array<{ action: string; tool?: string; description?: string }>;
+  /** The tool this skill was learned from (`toolUsed` on GET /permagent/skills). */
+  toolUsed?: string | null;
   usageCount?: number;
   last_run?: string;
   status?: string;
@@ -104,6 +193,7 @@ export type PermagentEventType =
   | 'skill_proposed' | 'skill_saved' | 'skill_triggered'
   | 'message_received' | 'stream_chunk'
   | 'integration_connected' | 'integration_error'
+  | 'voice_confirm_requested' | 'voice_confirm_resolved' | 'current_chat_session_changed'
   | 'librarian_describe_started' | 'librarian_describe_token' | 'librarian_describe_retry' | 'librarian_describe_completed';
 
 export type ConnectionStatus = 'connecting' | 'connected' | 'disconnected' | 'error';
@@ -112,7 +202,7 @@ export type ConnectionStatus = 'connecting' | 'connected' | 'disconnected' | 'er
 // overlay values ('sessions' | 'inbox' | 'trace' | 'governance') and the
 // never-used 'events' are gone (2026-08 ruling): those pages live inside
 // Settings and deep-link via pendingSettingsSection.
-export type ActivePanel = 'chat' | 'skills' | 'settings' | 'history' | 'terminal' | 'browser';
+export type ActivePanel = 'chat' | 'skills' | 'settings' | 'history' | 'meetings' | 'terminal' | 'browser';
 
 // ── Workspace types ──
 
@@ -139,6 +229,12 @@ export interface PendingTerminalLaunch {
 export type PendingTerminalLaunchInput = Omit<PendingTerminalLaunch, 'id'> & { id?: string };
 
 let launchSeq = 0;
+
+/** How long a `/model` request stays on screen unconfirmed. The CLI prints the
+ *  authoritative result; silence past this is not a success, so the request is
+ *  dropped rather than promoted to a selection. */
+const HARNESS_MODEL_REQUEST_TIMEOUT_MS = 3000;
+let harnessModelTimer: ReturnType<typeof setTimeout> | null = null;
 
 export interface LayoutSplit {
   type: 'split';
@@ -171,6 +267,7 @@ export interface SkillProposal {
   argument_shape_hash: string;
   occurrence_count: number;
   source_task_ids: string[];
+  source_session_ids?: string[];
   timestamp: string;
 }
 
@@ -179,7 +276,14 @@ export interface ProviderInfo {
   displayName: string;
   description: string;
   defaultModel: string;
+  /** Models to offer: what the provider's API reported (newest refresh first),
+   *  then the built-in known list, de-duplicated. */
   knownModels: string[];
+  /** Models from the provider's last successful refresh, with price status.
+   *  Absent from a daemon without model discovery. */
+  discoveredModels?: Array<{ id: string; contextLimit: number | null; recommended: boolean; priced: boolean }>;
+  /** ISO time of that refresh, or null/absent when none has been stored. */
+  discoveredAt?: string | null;
   configKeys: Array<{ name: string; required: boolean; secret: boolean; description?: string }>;
   isConfigured: boolean;
   isDefault: boolean;
@@ -187,6 +291,22 @@ export interface ProviderInfo {
    *  "Custom" marks a user-defined provider (added via the custom-provider flow),
    *  which is the only type that can be removed from the UI. */
   providerType: string;
+  /** Who makes the models (`anthropic`, `openai`...). Pickers group on it so a
+   *  custom entry sits under its vendor. Absent from a daemon without the field. */
+  vendor?: string;
+  /** The wire engine: `anthropic`, `openai`, `ollama`. */
+  engine?: string;
+  /** A user-defined provider (`custom_*`). */
+  isCustom?: boolean;
+  /** Published USD per million tokens by model id (display only). */
+  modelPrices?: Record<string, {
+    input: number; output: number; upperBound: boolean;
+    longContext?: { input: number; output: number };
+    contextThreshold?: number;
+  }>;
+  modelContextLimits?: Record<string, number>;
+  /** Runs on this machine or the local network ("Local & private"). */
+  local?: boolean;
 }
 
 interface CommandCenterStore {
@@ -198,6 +318,9 @@ interface CommandCenterStore {
   workspaces: WorkspaceState[];
   activeWorkspaceId: string | null;
   workspacesLoaded: boolean;
+  /** True when the latest workspace load failed. A failed fetch must not be
+   *  rendered as a successful empty workspace list. */
+  workspacesError: boolean;
   loadWorkspaces: () => Promise<void>;
   /**
    * #629 multi-client liveness: refetch the workspace LIST (layouts, names)
@@ -229,9 +352,16 @@ interface CommandCenterStore {
       state instead of an indistinguishable, permanent "Loading…". */
   providersError: boolean;
   currentModel: string | null;
-  loadProviders: () => Promise<void>;
+  /** Daemon-resolved Chat route, including role and session overrides. Null on
+      older daemons that do not expose the projection. */
+  chatResolvedRoute: ResolvedModelRoute | null;
+  loadProviders: (routeWriteEpoch?: number) => Promise<void>;
   /** Resolves `false` when the provider was not switched — see `deleteSkill`. */
   setDefaultProvider: (name: string, model: string) => Promise<boolean>;
+  /** Point chat (desktop and phone) at this model. Writes the chat role route,
+   *  the same `/config/model-route` the phone uses, and the next message uses it.
+   *  Resolves `false` when the daemon refused; nothing changes then. */
+  setChatRoute: (provider: string, model: string) => Promise<boolean>;
 
   // --- Operational state ---
   events: EventRecord[];
@@ -242,17 +372,67 @@ interface CommandCenterStore {
 
   // --- Chat state ---
   chatMessages: ChatMessage[];
+  /** Unsent composer content survives dock unmounts in this window. */
+  chatDraft: { text: string; files: File[] };
+  chatDraftSessionKey: string;
+  chatDraftsBySession: Record<string, { text: string; files: File[] }>;
+  pendingChatDraftsBySession: Record<string, Array<{ id: string; draft: { text: string; files: File[] } }>>;
+  hasPendingChatDraftSubmission: (sessionId: string | null) => boolean;
+  getChatSessionSelectionEpoch: () => number;
+  setChatDraft: (patch: Partial<{ text: string; files: File[] }>) => void;
+  getChatDraftForSession: (sessionId: string | null) => { text: string; files: File[] };
+  saveChatDraftForSession: (sessionId: string | null, draft: { text: string; files: File[] }) => void;
+  activateChatDraftForSession: (sessionId: string | null) => { text: string; files: File[] };
+  moveChatDraftToSession: (fromSessionId: string | null, toSessionId: string | null) => void;
+  clearChatDraftForSession: (sessionId: string | null) => void;
+  beginChatDraftSubmission: (sessionId: string | null, id: string, draft: { text: string; files: File[] }) => void;
+  settleChatDraftSubmission: (id: string, failedDraft?: { text: string; files: File[] }) => { sessionId: string | null; draft: { text: string; files: File[] } | null } | null;
+  /** An outside write to the composer ("Ask about this"). The composer reads
+   *  `chatDraft` only when it mounts, so a dock that is already open needs to
+   *  be told: it applies `text` whenever `nonce` changes. */
+  chatDraftInsert: { text: string; nonce: number } | null;
+  insertChatDraft: (text: string) => void;
+  /** Main-window signal: open the dock once the detached window is gone. */
+  chatReturnPending: boolean;
   chatSessionId: string | null;
+  /** The suite-wide CURRENT chat session (daemon-owned; every chat surface
+   *  follows it). `null` until first learned. Browsing History does not move
+   *  it; sending a message in a non-current chat does. */
+  currentChatSessionId: string | null;
+  /** A current-session change the dock has not yet followed (deferred while a
+   *  reply or voice turn is in flight). VoiceHost flushes it when idle. */
+  pendingFollowSessionId: string | null;
+  /** Mark a parked tool call as answered by the owner (Approve). */
+  markApprovalAnswered: (callId: string) => void;
+  /** Apply a `current_chat_session_changed` frame (or a fetched value). */
+  applyCurrentChatSession: (sessionId: string) => void;
+  /** Dock "new chat": create a plain chat, make it current suite-wide, show it. */
+  startNewCurrentChat: () => Promise<string | null>;
+  /** A saved session names both a provider and model. Restoration can still
+      fail, so this is evidence to allow a retry, not proof of readiness. */
+  chatSessionRouteEvidence: boolean;
   /** Non-null when the last loadSessionMessages failed transiently (daemon
    *  hiccup, network) — the #568-lesson surface: MessageList renders it inline
    *  with a Retry instead of the old silent catch that disowned the session.
    *  Null while loading and after a successful load. */
   sessionLoadError: string | null;
+  /** Non-null when the client has no working daemon credential: the token read
+   *  failed, or the daemon answered 401. Every request — including the `/events`
+   *  stream the agent's replies ride — is then rejected, so the agent goes
+   *  silent. Mirrored from `onDaemonTokenError` and rendered by MessageList:
+   *  a dead agent must not look like a quiet one. */
+  daemonAuthError: string | null;
   /** False while loadSessionMessages is in flight. The greeting (bubble +
    *  auto-speak) must not render off a momentarily-empty list: on pop-out the
    *  history fetch races the identity fetch and the greeting fired over an
    *  existing conversation every time. */
   chatHistoryLoaded: boolean;
+  /** Bumped each time the user sends a message. The message list observes it to
+   *  re-pin to the live end (a reader who scrolled up earlier has just spoken,
+   *  so they want the reply), identically in the dock and the pop-out. */
+  chatSendNonce: number;
+  /** Honest progress line while attachments upload / are prepared; null when idle. */
+  attachmentStatus: string | null;
   /** Files dropped on the app shell, awaiting the dock chat's composer. The
    *  shell drop handler queues here when the DOCK is the open chat surface —
    *  popping a whole window out over the app was the old (wrong) behavior. */
@@ -272,6 +452,11 @@ interface CommandCenterStore {
    *  re-adopted from the daemon's ActiveRequests SSE event on reconnect). The
    *  Stop button's cancel target; null when idle. */
   _activeRequestId: string | null;
+  /** Explicit Stop intent, correlated to the session/request/placeholder that
+   *  was active when the user clicked Stop. A Finish reason of `stop` also
+   *  occurs on ordinary successful replies, so it is only treated as a user
+   *  stop after the matching cancel POST is confirmed. */
+  _explicitStopAttempt: ExplicitStopAttempt | null;
   _pendingContext: { probed_memories: ProbedMemoryRef[]; recalled_memories: RecalledMemoryRef[] } | null;
 
   // --- SSE streaming ---
@@ -298,8 +483,19 @@ interface CommandCenterStore {
    * momentarily idle.
    */
   codingSpend: CodingSpend | null;
+  codingSpendLastKnown: CodingSpend | null;
+  codingHarnessHydration: 'initial' | 'active' | 'none' | 'unavailable';
   setCodingSpend: (spend: CodingSpend) => void;
-  sendMessage: (text: string, files?: File[]) => Promise<void>;
+  /** Active harness identity used to prevent chat-account substitution. Null
+   * means the one-shot active-run read found no live harness. */
+  codingHarnessRunId: string | null;
+  codingHarnessRevision: number;
+  hydrateCodingHarness: () => Promise<void>;
+  /** `origin` says who wrote `text`. Only the chat composer passes 'typed'; a
+   *  prompt the app builds (Grow, Echo, enrichment...) is 'composed', and so is
+   *  any caller that says nothing (the safe default: it can embed CRM or RSS
+   *  text, so the daemon must not count it as the owner's own instruction). */
+  sendMessage: (text: string, files?: File[], opts?: SendOptions) => Promise<SendMessageResult | boolean | void>;
   /** Interrupt the in-flight turn: POST /sessions/{id}/cancel with the active
    *  request_id. Returns true when the daemon confirmed a live request was
    *  cancelled (a terminal Finish follows on SSE and settles the UI); false
@@ -317,6 +513,10 @@ interface CommandCenterStore {
   discussSeedDecisionId: string | null;
   /** Resolves `false` when no conversation was started, so nothing ticks. */
   discussDecision: (decisionId: string, headline: string) => Promise<boolean>;
+  /** Start a fresh chat session and make it the current one (no message is sent).
+   *  Returns the new session id, or null when it could not be created or the
+   *  user chose another session while it was being created. */
+  startFreshChatSession: (notice: string) => Promise<string | null>;
 
   /**
    * What "Discuss with {agent}" just did, said out loud on the surface it
@@ -414,7 +614,7 @@ interface CommandCenterStore {
   refreshIdentity: () => Promise<void>;
   switchToSession: (sessionId: string) => Promise<void>;
   deleteSession: (sessionId: string) => Promise<void>;
-  renameSession: (sessionId: string, name: string) => Promise<void>;
+  renameSession: (sessionId: string, name: string) => Promise<boolean>;
 
   // --- Skills state ---
   skills: SkillState[];
@@ -440,11 +640,11 @@ interface CommandCenterStore {
   proposals: SkillProposal[];
   /** Resolves `false` when the skill was not created — see `deleteSkill`. */
   saveSkillProposal: () => Promise<boolean>;
-  dismissSkillProposal: () => void;
+  dismissSkillProposal: () => Promise<void>;
   loadProposals: () => Promise<void>;
   /** Resolves `false` when the skill was not created — see `deleteSkill`. */
   saveProposal: (proposal: SkillProposal) => Promise<boolean>;
-  dismissProposal: (argumentShapeHash: string) => void;
+  dismissProposal: (argumentShapeHash: string) => Promise<void>;
 
   // --- Sessions state ---
   sessions: SessionState[];
@@ -452,6 +652,7 @@ interface CommandCenterStore {
       inline error + retry instead of the lying "No sessions yet" empty state
       (#568 empty-body lesson; mirrors providersError). */
   sessionsError: boolean;
+  sessionsLoading: boolean;
   loadSessions: () => Promise<void>;
 
   // --- Event filters ---
@@ -460,7 +661,11 @@ interface CommandCenterStore {
 
   // --- Actions ---
   loadEvents: (params?: { type?: string; limit?: number }) => Promise<void>;
-  loadSessionMessages: (sessionId: string) => Promise<void>;
+  loadSessionMessages: (sessionId: string, opts?: {
+    quiet?: boolean;
+    retainMessageId?: string | null;
+    paceSegments?: boolean;
+  }) => Promise<void>;
   handleSessionEvent: (data: SSEEvent) => void;
   clearEvents: () => void;
 
@@ -476,6 +681,12 @@ interface CommandCenterStore {
   // project hop; this adds only what it doesn't cover — force the Details
   // lens and expand/scroll the note row in NotesPanel.
   pendingNoteNavigation: { projectId: string; noteId: string } | null;
+  /** The meeting whose page the Meetings view shows; null shows the library. */
+  activeMeeting: { meetingId: string; noteId: string | null; title: string | null } | null;
+  /** Open a meeting's page (the one way every surface reaches it). `title` lets the page show the real title while it loads. */
+  openMeeting: (meetingId: string, noteId?: string | null, title?: string | null) => void;
+  /** Back to the library (keeps the Meetings view open). */
+  closeMeeting: () => void;
   focusProjectNote: (projectId: string, noteId: string) => void;
   clearPendingNoteNavigation: () => void;
 
@@ -517,12 +728,47 @@ interface CommandCenterStore {
   // --- Project terminal launch (from agent: project_launch event) ---
   pendingTerminalLaunch: PendingTerminalLaunch | null;
   setPendingTerminalLaunch: (launch: PendingTerminalLaunchInput | null) => void;
+
+  // --- Harness model switching (the user 2026-09-18: "The model picker dropdown
+  // disappeared. It would make sense for it to be on the bottom bar with the
+  // costs and I could switch between models.") ---
+  //
+  // It had not been removed: it lived in TerminalManager's tab strip and only
+  // rendered for a `permagent run --interactive` tab, so two plain shell tabs
+  // made it vanish. The control belongs next to the money it spends, and the
+  // money is rendered by CostStatusline — a SIBLING of the terminal under
+  // BuildView, not a child. So the state moved up here rather than being
+  // copied sideways: one selection, read and written by whichever surface is
+  // on screen, which is what makes it impossible for two pickers to disagree.
+  // It sits beside `codingSpend`/`codingHarnessRunId` because "which harness
+  // is live, and what is it costing" is already a store-level concept.
+  /** PTY session id of the active Permagent interactive harness — the only
+   *  terminal that accepts `/model`. Null when there is nothing to switch, and
+   *  the statusline says so rather than offering a control that does nothing. */
+  harnessModelSessionId: string | null;
+  /** Confirmed selection per harness session. Written only when the CLI has
+   *  printed its own confirmation — never optimistically on the PTY write. */
+  harnessModelSelections: Record<string, { provider: string; model: string }>;
+  /** The in-flight switch, so the surface can say "requested x/y" without
+   *  claiming it happened. Cleared on confirmation, on a failed write, or when
+   *  the CLI stays silent past the timeout. */
+  harnessModelRequest: { sessionId: string; provider: string; model: string } | null;
+  /** TerminalManager publishes the switchable session (null when the active
+   *  tab is a plain shell, or when there is no terminal at all). */
+  setHarnessModelSession: (sessionId: string | null) => void;
+  requestHarnessModel: (value: { provider: string; model: string }) => Promise<void>;
+  /** Called with the CLI's own confirmation line as evidence. */
+  confirmHarnessModel: (sessionId: string, value: { provider: string; model: string }) => void;
   /** One-shot Grow lens (Home growth card → Results). Consumed then cleared. */
   openGrowLens: 'results' | null;
   setOpenGrowLens: (lens: 'results' | null) => void;
 
   // --- In-app browser navigation (chat links, agent tour #353) ---
   pendingBrowserUrl: string | null;
+  /** Optional daemon request awaiting the new webview becoming the active tab. */
+  pendingBrowserNavigationRequestId: string | null;
+  /** Shared daemon deadline for an agent-requested navigation. */
+  pendingBrowserNavigationDeadlineUnixMs: number | null;
   // Grow deep-link (2026-07-11): Projects → 'Grow this project' sets this, the
   // Grow tab reads it to preselect the project. GrowView consumes-then-clears
   // via setOpenGrowForProject(null) (the pendingProjectNavigation pattern) so
@@ -539,8 +785,8 @@ interface CommandCenterStore {
   pendingCardNavigation: { projectId: string; cardId: string } | null;
   openCardOnBoard: (projectId: string, cardId: string) => void;
   clearPendingCardNavigation: () => void;
-  openInBrowser: (url: string) => void;
-  clearPendingBrowserUrl: () => void;
+  openInBrowser: (url: string, requestId?: string, deadlineUnixMs?: number) => boolean;
+  clearPendingBrowserUrl: (requestId?: string) => void;
 
   // --- Build tab pane visibility (#567-adjacent UX): hide either pane so
   // the other gets the full canvas. Persisted in-session only.
@@ -561,8 +807,8 @@ interface CommandCenterStore {
   // Measured size of the collapsed ChatLauncher pill (null when absent, i.e.
   // the chat window is open). The Browser subtracts this corner from the
   // native webview bounds — CSS z-index cannot cover a native child surface.
-  chatLauncherSize: { width: number; height: number } | null;
-  setChatLauncherSize: (size: { width: number; height: number } | null) => void;
+  chatLauncherSize: { width: number; height: number; bottomInset?: number } | null;
+  setChatLauncherSize: (size: { width: number; height: number; bottomInset?: number } | null) => void;
 
   // --- Browser pane rect, published for the sidebar tooltip (2026-09-01) ---
   //
@@ -611,10 +857,13 @@ interface CommandCenterStore {
     exit: () => void;
     /** When the wake gate is armed: the phrase to say (e.g. `Say "Hey Henry"`). */
     wakeHint: string | null;
-    /** Word placed on the Orb for a listen-once pronunciation. */
-    teachWord: string | null;
   } | null;
   setVoiceConversation: (conv: CommandCenterStore['voiceConversation']) => void;
+  /** The World table supplies voice controls instead of the chat orb. */
+  worldConversationActive: boolean;
+  setWorldConversationActive: (active: boolean) => void;
+  voicePresence: PresenceState;
+  dispatchVoicePresence: (event: PresenceEvent) => void;
 
   // --- Voice engine (per-window singleton) ---
   // Hosted by VoiceHost at the WINDOW root, not inside ChatView: closing the
@@ -658,17 +907,29 @@ interface CommandCenterStore {
   /** Async: awaits the daemon token before opening the SSE (C1/C2 auth). */
   connectSession: (sessionId: string) => Promise<void>;
   disconnectSession: () => void;
-  ensureSession: () => Promise<string | null>;
+  ensureSession: (selectionEpoch?: number) => Promise<string | null>;
 }
 
 const MAX_EVENTS_BUFFER = 1000;
 const RECONNECT_BASE_MS = 1000;
 const RECONNECT_MAX_MS = 30000;
 
+type ExplicitStopAttempt = {
+  id: number;
+  sessionId: string;
+  requestId: string;
+  streamMessageId: string | null;
+  turnEpoch: number;
+  cancelConfirmed: boolean | null;
+  finishObserved: boolean;
+};
+let _explicitStopAttemptId = 0;
+
 /** Guards the async gap in connectSession (awaiting the daemon token before
  *  constructing the EventSource): a newer connect/disconnect bumps the epoch,
  *  and a stale in-flight connect aborts instead of opening a duplicate SSE. */
 let _sseConnectEpoch = 0;
+let _codingHydrationGeneration = 0;
 
 /** Pull a toolRequest's name/args, tolerating the daemon's tool_result_serde
  *  wrapper `{ status, value:{ name, arguments } }` as well as a flat shape.
@@ -681,11 +942,61 @@ function readToolCallInner(toolCall: unknown): { name: string; arguments: Record
   return { name: inner?.name || 'unknown', arguments: inner?.arguments || {} };
 }
 
-/** Turn a toolResponse's `toolResult` into a display string + status.
+/** `_meta` key a tool sets on an image part it ALSO saved as a session
+ *  attachment (`{ session_id, attachment_id }`, see the daemon's `media`
+ *  extension). The card then loads the served file instead of the base64. */
+export const TOOL_IMAGE_ATTACHMENT_META = 'permagent/attachment';
+
+/** Inline base64 above this (~12 MB of image) is not kept in the store. */
+export const MAX_INLINE_TOOL_IMAGE_CHARS = 16 * 1024 * 1024;
+
+/** Raster image types only: never a `text/html` a tool labelled an image, and
+ *  not `image/svg+xml` (a document that can carry script, not a picture). */
+const DISPLAYABLE_IMAGE_MIME = /^image\/(png|jpeg|gif|webp|avif|bmp)$/i;
+
+export function isDisplayableImageMime(mime: string): boolean {
+  return DISPLAYABLE_IMAGE_MIME.test(mime.trim());
+}
+
+type ToolResultView = { result: string; success: boolean; images?: ToolResultImage[] };
+
+/** One MCP `image` part as the user should see it, or null. A part whose
+ *  `annotations.audience` excludes `user` was meant for the model only. */
+function readToolImage(part: unknown): ToolResultImage | null {
+  const img = part as {
+    type?: unknown; data?: unknown; mimeType?: unknown;
+    annotations?: { audience?: unknown } | null;
+    _meta?: Record<string, unknown> | null;
+    meta?: Record<string, unknown> | null;
+  } | null;
+  if (!img || img.type !== 'image' || typeof img.mimeType !== 'string') return null;
+  if (!isDisplayableImageMime(img.mimeType)) return null;
+  const audience = img.annotations?.audience;
+  if (Array.isArray(audience) && audience.length > 0 && !audience.includes('user')) return null;
+  const ref = (img._meta ?? img.meta)?.[TOOL_IMAGE_ATTACHMENT_META] as
+    { session_id?: unknown; attachment_id?: unknown } | undefined;
+  if (ref && typeof ref.session_id === 'string' && ref.session_id
+    && typeof ref.attachment_id === 'string' && ref.attachment_id) {
+    return { mimeType: img.mimeType, attachment: { sessionId: ref.session_id, attachmentId: ref.attachment_id } };
+  }
+  if (typeof img.data !== 'string' || !img.data) return null;
+  if (img.data.length > MAX_INLINE_TOOL_IMAGE_CHARS) return { mimeType: img.mimeType, tooLarge: true };
+  return { mimeType: img.mimeType, data: img.data };
+}
+
+/** JSON for the raw-result fallback with any long base64 `data` elided, so an
+ *  image-only result is not copied into `result` a second time. */
+function stringifyWithoutBytes(value: unknown): string {
+  return JSON.stringify(value ?? '', (key, v) =>
+    key === 'data' && typeof v === 'string' && v.length > 256 ? `[${v.length} base64 chars omitted]` : v);
+}
+
+/** Turn a toolResponse's `toolResult` into a display string + status, plus any
+ *  images meant for the user.
  *  Shape (tool_result_serde::call_tool_result):
- *    { status:'success', value:{ content:[{type:'text',text}] } | Content[] }
+ *    { status:'success', value:{ content:[{type:'text',text} | {type:'image',data,mimeType}] } | Content[] }
  *    { status:'error',   error: string } */
-function readToolResult(toolResult: unknown): { result: string; success: boolean } {
+function readToolResult(toolResult: unknown): ToolResultView {
   const tr = toolResult as { status?: string; error?: unknown; value?: unknown } | undefined;
   if (!tr || typeof tr !== 'object') return { result: '', success: true };
   if (tr.status === 'error') {
@@ -699,16 +1010,24 @@ function readToolResult(toolResult: unknown): { result: string; success: boolean
         !!x && (x as { type?: string }).type === 'text' && typeof (x as { text?: unknown }).text === 'string')
       .map(x => x.text)
       .join('\n');
-    return { result: text || JSON.stringify(value), success: true };
+    const images = content.map(readToolImage).filter((x): x is ToolResultImage => x !== null);
+    // A tool that failed reports it with `isError: true` inside a success
+    // envelope (CallToolResult::error); the card must not show it as a pass.
+    const isError = (value as { isError?: unknown } | undefined)?.isError === true;
+    return {
+      result: text || stringifyWithoutBytes(value),
+      success: !isError,
+      ...(images.length > 0 ? { images } : {}),
+    };
   }
-  return { result: typeof value === 'string' ? value : JSON.stringify(value ?? ''), success: true };
+  return { result: typeof value === 'string' ? value : stringifyWithoutBytes(value), success: true };
 }
 
 /** Index every toolResponse block in a conversation by its request id, so each
  *  toolRequest can be joined to the result it produced (they arrive in
  *  different messages). */
-function indexToolResponses(messages: DaemonMessage[]): Map<string, { result: string; success: boolean }> {
-  const map = new Map<string, { result: string; success: boolean }>();
+function indexToolResponses(messages: DaemonMessage[]): Map<string, ToolResultView> {
+  const map = new Map<string, ToolResultView>();
   for (const m of messages) {
     for (const c of m.content) {
       if (c.type === 'toolResponse') {
@@ -720,6 +1039,32 @@ function indexToolResponses(messages: DaemonMessage[]): Map<string, { result: st
   return map;
 }
 
+/** True for a user-role message that exists only to carry tool results back to
+ *  the model. The daemon stores every toolResponse on a user-role message
+ *  (that is the provider wire shape), so converting history one message per
+ *  bubble turned each one into an empty "You" bubble wedged between two
+ *  assistant turns. Its results are not lost: indexToolResponses joins them
+ *  onto the assistant's tool_calls, which already render as tool cards. Any
+ *  real user content (text, an image, an attachment) keeps the message. */
+export function isToolResultCarrier(msg: DaemonMessage): boolean {
+  if (msg.role !== 'user') return false;
+  let carriesResult = false;
+  for (const c of msg.content) {
+    if (c.type === 'toolResponse') { carriesResult = true; continue; }
+    if (c.type === 'text' && !String((c as { text?: unknown }).text ?? '').trim()) continue;
+    return false;
+  }
+  return carriesResult;
+}
+
+/** A turn that ends (Finish, Error, the daemon dropping the request) leaves no call "live":
+ *  a result-less call from it must never read as running in a later turn. */
+function endLiveCalls(messages: ChatMessage[]): ChatMessage[] {
+  return messages.map(m => (m.tool_calls?.some(c => c.live || c.awaitingApproval)
+    ? { ...m, tool_calls: m.tool_calls.map(({ live: _l, awaitingApproval: _a, approvalAnswered: _b, ...c }) => c) }
+    : m));
+}
+
 /** Convert a DaemonMessage to a ChatMessage for display. `responses` (built via
  *  indexToolResponses over the whole conversation) lights up each tool card
  *  with its result + success. */
@@ -727,7 +1072,7 @@ function daemonMsgToChat(
   msg: DaemonMessage,
   index: number,
   sessionId: string,
-  responses?: Map<string, { result: string; success: boolean }>,
+  responses?: Map<string, ToolResultView>,
 ): ChatMessage {
   const toolCalls: ToolCall[] = [];
   const images: ChatMessageImage[] = [];
@@ -736,7 +1081,10 @@ function daemonMsgToChat(
       const tr = c as { type: string; id: string; toolCall?: unknown };
       const { name, arguments: args } = readToolCallInner(tr.toolCall);
       const resp = tr.id ? responses?.get(tr.id) : undefined;
-      toolCalls.push({ id: tr.id, name, arguments: args, result: resp?.result, success: resp?.success });
+      toolCalls.push({
+        id: tr.id, name, arguments: args, result: resp?.result, success: resp?.success,
+        ...(resp?.images ? { images: resp.images } : {}),
+      });
     } else if (c.type === 'image') {
       const img = c as { type: string; data: string; mimeType: string };
       if (img.data && img.mimeType) {
@@ -754,6 +1102,7 @@ function daemonMsgToChat(
     tool_calls: toolCalls.length > 0 ? toolCalls : undefined,
     images: images.length > 0 ? images : undefined,
     thinking: thinking || undefined,
+    notice: extractSystemNotice(msg) ?? undefined,
   };
 }
 
@@ -800,13 +1149,23 @@ export function layoutHasTool(node: LayoutNode, tool: ToolType): boolean {
  * Switch the main window to the workspace hosting `tool`, closing any overlay.
  * Shared by in-window callers (Settings) and the chat window's cross-window
  * app_navigate handler. Returns false if no workspace hosts the tool.
+ *
+ * R8 item 5 (coordinator ruling 2026-09-25): the switch itself runs inside
+ * `runViewTransition`, which no-ops under Reduce Motion or on a WKWebView/
+ * browser without `startViewTransition` — every other caller of this
+ * function keeps working unmodified either way. This is the one place every
+ * main-view switch passes through (sidebar rows, Settings, the cross-window
+ * `app_navigate` handler), so wiring it here reaches all of them at once
+ * rather than each call site separately.
  */
 export function navigateToTool(tool: ToolType): boolean {
   const { workspaces, switchWorkspace, setActivePanel } = useCommandCenter.getState();
   const ws = workspaces.find(w => layoutHasTool(w.layoutJson, tool));
   if (!ws) return false;
-  setActivePanel('chat');
-  switchWorkspace(ws.id);
+  runViewTransition(() => {
+    setActivePanel('chat');
+    switchWorkspace(ws.id);
+  });
   return true;
 }
 
@@ -828,6 +1187,33 @@ function buildAppContext(state: CommandCenterStore): AppContextPayload | undefin
   return ctx;
 }
 
+/** What the pane last painted from the hub: session id + a cheap digest of the
+ *  daemon-derived messages. The live-sync poll compares against it so an
+ *  unchanged conversation costs one GET and zero re-renders. */
+let _lastSyncedSig = '';
+// Track user-visible history reads separately from quiet live-sync polls.
+// A quiet poll must never supersede a Finish load and strand chatHistoryLoaded.
+let _sessionMessagesLoadEpoch = 0;
+let _quietSessionMessagesLoadEpoch = 0;
+let _sessionMessagesTurnEpoch = 0;
+let _chatSessionSelectionEpoch = 0;
+let _nonQuietSessionLoadInFlight = false;
+const _visibleStreamText = new Map<string, string>();
+const NEW_CHAT_DRAFT_KEY = '__new_chat__';
+const chatDraftKey = (sessionId: string | null) => sessionId ?? NEW_CHAT_DRAFT_KEY;
+/** Record the live prefix actually painted so Finish can reconcile only text
+ *  already seen, while never hiding a corrected authoritative segment. */
+export function recordStreamVisibleContent(messageId: string, content: string): void {
+  _visibleStreamText.set(messageId, content);
+  if (_visibleStreamText.size > 32) {
+    const oldest = _visibleStreamText.keys().next().value;
+    if (oldest) _visibleStreamText.delete(oldest);
+  }
+}
+function syncSignature(sessionId: string, msgs: ChatMessage[]): string {
+  return `${sessionId}|${msgs.length}|${msgs.map(m => `${m.role}${m.content.length}`).join(',')}`;
+}
+
 export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
   // Panel routing
   activePanel: 'chat',
@@ -841,14 +1227,16 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
   workspaces: [],
   activeWorkspaceId: null,
   workspacesLoaded: false,
+  workspacesError: false,
 
   loadWorkspaces: async () => {
+    const selectionAtStart = _activeWorkspaceSaveGeneration;
     try {
       const [workspaces, active] = await Promise.all([
         api.getWorkspaces(),
         api.getActiveWorkspace(),
       ]);
-      set({
+      set(s => ({
         workspaces: workspaces.map(w => ({
           id: w.id,
           name: w.name,
@@ -857,11 +1245,18 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
           layoutJson: w.layoutJson as LayoutNode,
           isDefault: w.isDefault,
         })),
-        activeWorkspaceId: active.workspaceId || (workspaces.length > 0 ? workspaces[0].id : null),
+        activeWorkspaceId: selectionAtStart !== _activeWorkspaceSaveGeneration
+          && workspaces.some(w => w.id === s.activeWorkspaceId)
+          ? s.activeWorkspaceId
+          : workspaces.find(w => w.id === active.workspaceId)?.id ?? workspaces[0]?.id ?? null,
         workspacesLoaded: true,
-      });
+        workspacesError: false,
+      }));
     } catch {
-      set({ workspacesLoaded: true });
+      // Keep any last-known list and active workspace. A transient daemon
+      // failure is not evidence that the user has no workspaces; the shell
+      // renders an explicit retry state when there is no list to preserve.
+      set({ workspacesLoaded: true, workspacesError: true });
     }
   },
 
@@ -883,11 +1278,13 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
           activeWorkspaceId: activeStillExists
             ? s.activeWorkspaceId
             : (mapped.length > 0 ? mapped[0].id : null),
+          workspacesError: false,
         };
       });
     } catch {
       // Transient refetch failure: keep the current (possibly stale) layouts —
       // never blank a working screen over a liveness refresh.
+      set({ workspacesError: true });
     }
   },
 
@@ -899,14 +1296,16 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     set({ activeWorkspaceId: workspaceId });
     // The switch is applied optimistically (the tab must feel instant); the
     // persistence result is surfaced honestly instead of the old silent catch.
-    api.setActiveWorkspace(workspaceId)
+    const save = enqueueActiveWorkspaceSave(workspaceId);
+    save.request
       .then(() => {
-        // A later success supersedes a stale unsaved-active failure.
-        if (get().workspaceSaveFailure?.kind === 'active') {
-          set({ workspaceSaveFailure: null });
-        }
+        // Older saves may finish after the user has switched again. Their
+        // response cannot clear the newer selection's failure state.
+        if (save.generation !== _activeWorkspaceSaveGeneration || get().activeWorkspaceId !== workspaceId) return;
+        if (get().workspaceSaveFailure?.kind === 'active') set({ workspaceSaveFailure: null });
       })
       .catch((err: unknown) => {
+        if (save.generation !== _activeWorkspaceSaveGeneration || get().activeWorkspaceId !== workspaceId) return;
         console.error('Failed to persist active workspace:', err);
         set({
           workspaceSaveFailure: {
@@ -958,24 +1357,40 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
   retryWorkspaceSave: async () => {
     const failure = get().workspaceSaveFailure;
     if (!failure) return;
-    try {
-      if (failure.kind === 'layout') {
-        const ws = get().workspaces.find(w => w.id === failure.workspaceId);
-        if (ws) await api.updateWorkspaceLayout(failure.workspaceId, ws.layoutJson);
-      } else {
-        // Persist whichever workspace is active NOW — the user may have
-        // switched again since the failed save; current truth wins.
-        const active = get().activeWorkspaceId;
-        if (active) await api.setActiveWorkspace(active);
+    if (failure.kind === 'active') {
+      const active = get().activeWorkspaceId;
+      if (!active) return;
+      const save = enqueueActiveWorkspaceSave(active);
+      try {
+        await save.request;
+        if (save.generation === _activeWorkspaceSaveGeneration
+          && get().activeWorkspaceId === active
+          && get().workspaceSaveFailure === failure) {
+          set({ workspaceSaveFailure: null });
+        }
+      } catch (err) {
+        if (save.generation === _activeWorkspaceSaveGeneration
+          && get().activeWorkspaceId === active
+          && get().workspaceSaveFailure === failure) {
+          set({ workspaceSaveFailure: {
+            kind: 'active', workspaceId: active,
+            message: err instanceof Error ? err.message : String(err),
+          } });
+        }
       }
-      set({ workspaceSaveFailure: null });
+      return;
+    }
+    try {
+      const ws = get().workspaces.find(w => w.id === failure.workspaceId);
+      if (ws) await api.updateWorkspaceLayout(failure.workspaceId, ws.layoutJson);
+      if (get().workspaceSaveFailure === failure) set({ workspaceSaveFailure: null });
     } catch (err) {
-      set({
-        workspaceSaveFailure: {
+      if (get().workspaceSaveFailure === failure) {
+        set({ workspaceSaveFailure: {
           ...failure,
           message: err instanceof Error ? err.message : String(err),
-        },
-      });
+        } });
+      }
     }
   },
 
@@ -988,7 +1403,14 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
   providers: [],
   providersError: false,
   currentModel: null,
-  loadProviders: async () => {
+  chatResolvedRoute: null,
+  loadProviders: async (routeWriteEpoch?: number) => {
+    const routeEpoch = _chatRouteWriteEpoch;
+    const startedDuringPendingWrite = _chatRoutePendingCount > 0 && routeWriteEpoch === undefined;
+    const isWriteRefresh = routeWriteEpoch !== undefined && routeWriteEpoch === routeEpoch;
+    const mayAdoptRoute = () => routeEpoch === _chatRouteWriteEpoch
+      && !startedDuringPendingWrite
+      && (_chatRoutePendingCount === 0 || isWriteRefresh);
     try {
       const configResp = await api.getConfig();
       const cfgMap = ((configResp as Record<string, unknown>)['config'] ?? configResp) as Record<string, unknown>;
@@ -998,20 +1420,49 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       set({
         providersError: false,
         currentModel: currentModel || null,
+        chatResolvedRoute: mayAdoptRoute()
+          ? configResp.resolved_routes?.chat ?? null
+          : get().chatResolvedRoute,
         providers: raw.map(p => ({
           name: p.name,
           displayName: p.metadata.display_name,
           description: p.metadata.description,
           defaultModel: p.metadata.default_model,
-          knownModels: p.metadata.known_models.map(m => m.name),
+          knownModels: mergeModelLists(
+            (p.discovered_models ?? []).map(m => m.id),
+            p.metadata.known_models.map(m => m.name),
+          ),
+          discoveredModels: (p.discovered_models ?? []).map(m => ({
+            id: m.id,
+            contextLimit: m.context_limit ?? null,
+            recommended: m.recommended ?? false,
+            priced: m.priced ?? true,
+          })),
+          discoveredAt: p.discovered_at ?? null,
           configKeys: p.metadata.config_keys,
           isConfigured: p.is_configured,
           isDefault: p.is_default ?? false,
           providerType: p.provider_type,
+          vendor: p.vendor,
+          engine: p.engine,
+          isCustom: p.is_custom,
+          modelPrices: p.model_prices
+            ? Object.fromEntries(Object.entries(p.model_prices).map(([id, v]) => [id, {
+              input: v.input, output: v.output, upperBound: v.upper_bound,
+              longContext: v.long_context, contextThreshold: v.context_threshold,
+            }]))
+            : undefined,
+          modelContextLimits: p.model_context_limits,
+          local: p.local,
         })),
       });
+      if (mayAdoptRoute()) {
+        _chatRouteConfirmed = configResp.resolved_routes?.chat ?? null;
+      }
     } catch {
-      set({ providers: [], providersError: true });
+      set({ providers: [], providersError: true,
+        ...(mayAdoptRoute() && _chatRoutePendingCount === 0 ? { chatResolvedRoute: null } : {}) });
+      if (mayAdoptRoute() && _chatRoutePendingCount === 0) _chatRouteConfirmed = null;
     }
   },
 
@@ -1030,16 +1481,202 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     }
   },
 
+  setChatRoute: (provider: string, model: string) => {
+    if (_chatRoutePendingCount === 0) _chatRouteConfirmed = get().chatResolvedRoute;
+    _chatRoutePendingCount += 1;
+    const request = ++_chatRouteWriteEpoch;
+    // Serialize picker writes so a slower refusal cannot roll back a newer
+    // selection. The optimistic row remains visible while this request waits.
+    set({ chatResolvedRoute: { provider, model, source: 'configured', notice: null } });
+    const write = _chatRouteWriteTail.then(async () => {
+      try {
+        await api.setModelRoute('chat', provider, model);
+        _chatRouteConfirmed = { provider, model, source: 'configured', notice: null };
+        if (request === _chatRouteWriteEpoch) await get().loadProviders(request);
+        return true;
+      } catch (e) {
+        console.error('Failed to set chat route:', e);
+        _chatRouteLastRefusedEpoch = request;
+        if (request === _chatRouteWriteEpoch) set({ chatResolvedRoute: _chatRouteConfirmed });
+        return false;
+      }
+    }).finally(() => { _chatRoutePendingCount = Math.max(0, _chatRoutePendingCount - 1); });
+    _chatRouteWriteTail = write;
+    return write;
+  },
+
   // State
   events: [],
 
   // Chat
   chatMessages: [],
+  chatDraft: { text: '', files: [] },
+  chatDraftSessionKey: (() => {
+    try { return chatDraftKey(localStorage.getItem('permagent-chat-session-id')); } catch { return NEW_CHAT_DRAFT_KEY; }
+  })(),
+  chatDraftsBySession: {},
+  pendingChatDraftsBySession: {},
+  hasPendingChatDraftSubmission: (sessionId) => Boolean(get().pendingChatDraftsBySession[chatDraftKey(sessionId)]?.length),
+  getChatSessionSelectionEpoch: () => _chatSessionSelectionEpoch,
+  setChatDraft: (patch) => set(s => {
+    const key = chatDraftKey(s.chatSessionId);
+    const base = s.chatDraftSessionKey === key
+      ? s.chatDraft
+      : s.chatDraftsBySession[key] ?? { text: '', files: [] };
+    const chatDraft = { ...base, ...patch };
+    return { chatDraft, chatDraftSessionKey: key, chatDraftsBySession: { ...s.chatDraftsBySession, [key]: chatDraft } };
+  }),
+  getChatDraftForSession: (sessionId) => {
+    const s = get();
+    const key = chatDraftKey(sessionId);
+    const draft = s.chatDraftsBySession[key]
+      ?? (s.chatDraftSessionKey === key ? s.chatDraft : { text: '', files: [] });
+    return { text: draft.text, files: [...draft.files] };
+  },
+  saveChatDraftForSession: (sessionId, draft) => set(s => {
+    const key = chatDraftKey(sessionId);
+    const saved = { text: draft.text, files: [...draft.files] };
+    return {
+      chatDraftsBySession: { ...s.chatDraftsBySession, [key]: saved },
+      ...(s.chatSessionId === sessionId ? { chatDraft: saved, chatDraftSessionKey: key } : {}),
+    };
+  }),
+  activateChatDraftForSession: (sessionId) => {
+    const s = get();
+    const key = chatDraftKey(sessionId);
+    const draft = s.chatDraftsBySession[key]
+      ?? (s.chatDraftSessionKey === key ? s.chatDraft : { text: '', files: [] });
+    const active = { text: draft.text, files: [...draft.files] };
+    set({ chatDraft: active, chatDraftSessionKey: key });
+    return active;
+  },
+  moveChatDraftToSession: (fromSessionId, toSessionId) => set(s => {
+    const fromKey = chatDraftKey(fromSessionId);
+    const toKey = chatDraftKey(toSessionId);
+    const from = s.chatDraftsBySession[fromKey]
+      ?? (s.chatDraftSessionKey === fromKey ? s.chatDraft : { text: '', files: [] });
+    const to = s.chatDraftsBySession[toKey] ?? { text: '', files: [] };
+    const text = !to.text ? from.text : !from.text || to.text === from.text ? to.text : `${from.text}\n\n${to.text}`;
+    const files = [...from.files];
+    for (const file of to.files) if (!files.includes(file)) files.push(file);
+    const next = { ...s.chatDraftsBySession, [toKey]: { text, files } };
+    if (fromKey !== toKey) delete next[fromKey];
+    const pending = { ...s.pendingChatDraftsBySession };
+    if (fromKey !== toKey && pending[fromKey]?.length) {
+      pending[toKey] = [...(pending[toKey] ?? []), ...pending[fromKey]];
+      delete pending[fromKey];
+    }
+    return {
+      chatDraftsBySession: next,
+      pendingChatDraftsBySession: pending,
+      ...(s.chatSessionId === toSessionId ? { chatDraft: { text, files }, chatDraftSessionKey: toKey } : {}),
+    };
+  }),
+  clearChatDraftForSession: (sessionId) => set(s => {
+    const key = chatDraftKey(sessionId);
+    const next = { ...s.chatDraftsBySession };
+    delete next[key];
+    return {
+      chatDraftsBySession: next,
+      ...(s.chatSessionId === sessionId && s.chatDraftSessionKey === key
+        ? { chatDraft: { text: '', files: [] } }
+        : {}),
+    };
+  }),
+  beginChatDraftSubmission: (sessionId, id, draft) => set(s => ({
+    pendingChatDraftsBySession: {
+      ...s.pendingChatDraftsBySession,
+      [chatDraftKey(sessionId)]: [...(s.pendingChatDraftsBySession[chatDraftKey(sessionId)] ?? []), { id, draft: { text: draft.text, files: [...draft.files] } }],
+    },
+  })),
+  settleChatDraftSubmission: (id, failedDraft) => {
+    let settled: { sessionId: string | null; draft: { text: string; files: File[] } | null } | null = null;
+    set(s => {
+      const ownerEntry = Object.entries(s.pendingChatDraftsBySession)
+        .flatMap(([key, entries]) => entries.filter(entry => entry.id === id).map(entry => ({ key, entry })))[0];
+      if (!ownerEntry) return {};
+      const sessionId = ownerEntry.key === NEW_CHAT_DRAFT_KEY ? null : ownerEntry.key;
+      let chatDraftsBySession = s.chatDraftsBySession;
+      let chatDraft: { text: string; files: File[] } | undefined;
+      if (failedDraft) {
+        const current = s.chatDraftsBySession[ownerEntry.key]
+          ?? (s.chatDraftSessionKey === ownerEntry.key ? s.chatDraft : { text: '', files: [] });
+        const text = !current.text ? failedDraft.text
+          : !failedDraft.text || current.text === failedDraft.text ? current.text
+            : `${failedDraft.text}\n\n${current.text}`;
+        const files = [...failedDraft.files];
+        for (const file of current.files) if (!files.includes(file)) files.push(file);
+        chatDraft = { text, files };
+        chatDraftsBySession = { ...s.chatDraftsBySession, [ownerEntry.key]: chatDraft };
+      }
+      const pendingChatDraftsBySession = { ...s.pendingChatDraftsBySession };
+      for (const [key, entries] of Object.entries(pendingChatDraftsBySession)) {
+        const remaining = entries.filter(entry => entry.id !== id);
+        if (remaining.length === entries.length) continue;
+        if (remaining.length) pendingChatDraftsBySession[key] = remaining;
+        else delete pendingChatDraftsBySession[key];
+      }
+      settled = { sessionId, draft: chatDraft ?? null };
+      return {
+        pendingChatDraftsBySession,
+        chatDraftsBySession,
+        ...(chatDraft && s.chatSessionId === sessionId ? { chatDraft, chatDraftSessionKey: ownerEntry.key } : {}),
+      };
+    });
+    return settled;
+  },
+  chatDraftInsert: null,
+  insertChatDraft: (text) => set(s => {
+    const key = chatDraftKey(s.chatSessionId);
+    const base = s.chatDraftSessionKey === key
+      ? s.chatDraft
+      : s.chatDraftsBySession[key] ?? { text: '', files: [] };
+    const chatDraft = { ...base, text };
+    return {
+      chatDraft,
+      chatDraftSessionKey: key,
+      chatDraftsBySession: { ...s.chatDraftsBySession, [key]: chatDraft },
+      chatDraftInsert: { text, nonce: (s.chatDraftInsert?.nonce ?? 0) + 1 },
+    };
+  }),
+  chatReturnPending: false,
   chatSessionId: (() => {
     try { return localStorage.getItem('permagent-chat-session-id'); } catch { return null; }
   })(),
+  chatSessionRouteEvidence: false,
+  currentChatSessionId: null,
+  pendingFollowSessionId: null,
+  markApprovalAnswered: (callId) => {
+    set(st => ({
+      chatMessages: st.chatMessages.map(m => (m.tool_calls?.some(c => c.id === callId)
+        ? { ...m, tool_calls: m.tool_calls.map(c => (c.id === callId ? { ...c, approvalAnswered: true } : c)) }
+        : m)),
+    }));
+  },
+  applyCurrentChatSession: (sessionId) => {
+    set({ currentChatSessionId: sessionId });
+    setCachedCurrentChatSession(sessionId);
+    // The surface that made the change already shows it; everyone else follows.
+    // Following is deferred (pending) while a reply is streaming; VoiceHost
+    // flushes it once the reply and any voice turn have ended.
+    if (get().chatSessionId !== sessionId) set({ pendingFollowSessionId: sessionId });
+  },
+  startNewCurrentChat: async () => {
+    try {
+      const created = await api.newCurrentChatSession('desktop');
+      set({ currentChatSessionId: created.session_id, pendingFollowSessionId: null });
+      setCachedCurrentChatSession(created.session_id);
+      await get().switchToSession(created.session_id);
+      return created.session_id;
+    } catch {
+      return null;
+    }
+  },
   sessionLoadError: null,
+  daemonAuthError: getDaemonTokenError(),
   chatHistoryLoaded: true,
+  chatSendNonce: 0,
+  attachmentStatus: null,
   pendingChatFiles: null,
   queueChatFiles: (files) => set({ pendingChatFiles: files }),
   takeChatFiles: () => {
@@ -1099,21 +1736,177 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
   isStreaming: false,
   liveTokens: null,
   codingSpend: null,
-  setCodingSpend: (spend) => set({ codingSpend: spend }),
+  codingSpendLastKnown: null,
+  codingHarnessHydration: 'initial',
+  codingHarnessRunId: null,
+  // Monotonic local revision lets a one-shot hydration result avoid erasing a
+  // live spend frame that landed while the HTTP request was in flight.
+  codingHarnessRevision: 0,
+  setCodingSpend: (spend) => set(s => {
+    const previous = s.codingSpend;
+    const previousAsOf = previous?.budget?.provenance.asOf;
+    const nextAsOf = spend.budget?.provenance.asOf;
+    // Provenance timestamps order retries within one durable session. They do
+    // not order independent harness sessions: a new session may legitimately
+    // start with an older provider timestamp.
+    if (previous?.sessionId === spend.sessionId
+      && previousAsOf && nextAsOf && Date.parse(nextAsOf) < Date.parse(previousAsOf)) return s;
+    // A malformed canonical frame after a valid one is not permission to
+    // replace the amount with an old scalar. Keep the last-known projection
+    // separately and mark the visible state stale/unavailable.
+    if (spend.budgetStatus === 'unavailable' && !spend.budget
+      && previous?.budget && previous.sessionId === spend.sessionId) {
+      return {
+        codingSpend: { ...previous, budgetStatus: 'unavailable' },
+        codingSpendLastKnown: previous,
+        codingHarnessHydration: 'unavailable',
+        codingHarnessRevision: s.codingHarnessRevision + 1,
+      };
+    }
+    if (previous && previous.sessionId === spend.sessionId) {
+      // A terminal announcement is authoritative; late non-terminal frames
+      // (including replayed frames from an older daemon) cannot reopen it.
+      if (previous.finalTurn && !spend.finalTurn) return s;
+      // A legacy frame with no canonical projection must not erase a validated
+      // projection by turning it back into scalar-only spend.
+      if (previous.budget && !spend.budget) return s;
+    } else if (previous?.budget && !spend.budget && spend.budgetStatus !== 'unavailable') {
+      // Canonical harness state cannot be replaced by a legacy scalar frame,
+      // even if an old session id is replayed after a newer run is active.
+      return s;
+    }
+    return {
+      codingSpend: spend,
+      codingSpendLastKnown: spend.budget ? spend : s.codingSpendLastKnown,
+      codingHarnessHydration: spend.budgetStatus === 'unavailable' ? 'unavailable' : 'active',
+      // Keep the durable run id learned during hydration when a live spend
+      // frame for that same session arrives; events intentionally carry only
+      // the ledger session id.
+      codingHarnessRunId: previous?.sessionId === spend.sessionId && s.codingHarnessRunId
+        ? s.codingHarnessRunId : spend.sessionId,
+      codingHarnessRevision: s.codingHarnessRevision + 1,
+    };
+  }),
+  hydrateCodingHarness: async () => {
+    const generation = ++_codingHydrationGeneration;
+    const requestRevision = get().codingHarnessRevision;
+    try {
+      const runs = await api.getActiveHarnessRuns();
+      // Never allow an older reconnect response to replace a newer request or
+      // frame. Active runs are a bounded list; choose the newest valid identity.
+      if (generation !== _codingHydrationGeneration || requestRevision !== get().codingHarnessRevision) return;
+      const candidates = runs
+        .filter((run): run is HarnessRunView => Boolean(
+          run && typeof run.runId === 'string' && run.runId.trim()
+            && typeof run.sessionId === 'string' && run.sessionId.trim()
+            && Number.isFinite(Date.parse(run.updatedAt)),
+        ))
+        .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+      const run = candidates[0];
+      if (!run) {
+        const current = get().codingSpend;
+        set({
+          // A terminal announcement remains visible as terminal evidence after
+          // the active-TTL endpoint naturally stops returning it. An empty
+          // active list is never a zero-spend run.
+          codingSpend: current?.finalTurn ? current : null,
+          codingHarnessRunId: current?.finalTurn ? get().codingHarnessRunId : null,
+          codingHarnessHydration: 'none',
+          codingHarnessRevision: get().codingHarnessRevision + 1,
+        });
+        return;
+      }
+
+      const budget = parseBudgetProjection((run as unknown as { budget?: unknown }).budget);
+      const finalTurn = run.status === 'succeeded' || run.status === 'failed' || run.status === 'cancelled';
+      const base: CodingSpend = {
+        sessionId: run.sessionId,
+        turnUsd: null,
+        sessionUsd: null,
+        todayUsd: null,
+        totalTokens: typeof run.tokens === 'number' && Number.isFinite(run.tokens) && run.tokens >= 0
+          ? run.tokens : null,
+        provider: typeof run.provider === 'string' ? run.provider : null,
+        model: typeof run.model === 'string' ? run.model : null,
+        workingDir: run.project || null,
+        estimated: false,
+        finalTurn,
+        budgetStatus: budget ? 'available' : 'unavailable',
+      };
+      if (budget) {
+        if (budget.rootSessionId !== run.sessionId) {
+          base.budgetStatus = 'unavailable';
+        } else {
+          base.budget = budget;
+          base.sessionUsd = budget.session.effectiveUsedUsd;
+          base.estimated = budget.sessionBilling.isEstimated === true;
+          base.provider = budget.sessionBilling.provider ?? base.provider;
+          base.model = budget.sessionBilling.model ?? base.model;
+          if (budget.provenance.completeness === 'unknown'
+            || budget.session.completeness === 'unknown'
+            || budget.session.band === 'unknown') {
+            base.budgetStatus = 'unknown';
+          }
+        }
+      }
+      const current = get().codingSpend;
+      if (base.budgetStatus === 'unavailable' && current?.budget && current.sessionId === run.sessionId) {
+        set({
+          codingSpend: { ...current, budgetStatus: 'unavailable' },
+          codingSpendLastKnown: current,
+          codingHarnessHydration: 'unavailable',
+          codingHarnessRunId: run.runId,
+          codingHarnessRevision: get().codingHarnessRevision + 1,
+        });
+        return;
+      }
+      set({
+        codingSpend: base,
+        codingSpendLastKnown: budget ? base : get().codingSpendLastKnown,
+        codingHarnessHydration: base.budgetStatus === 'unavailable' ? 'unavailable' : 'active',
+        codingHarnessRunId: run.runId,
+        codingHarnessRevision: get().codingHarnessRevision + 1,
+      });
+    } catch {
+      if (generation !== _codingHydrationGeneration || requestRevision !== get().codingHarnessRevision) return;
+      // Initial 503 is an explicit unavailable harness state, not permission
+      // to fall through to browser chat spend. A known projection remains as
+      // last-known evidence and is rendered stale by the statusline.
+      const current = get().codingSpend;
+      const lastKnown = get().codingSpendLastKnown;
+      set({
+        codingHarnessHydration: 'unavailable',
+        codingSpend: current
+          ? { ...current, budgetStatus: 'unavailable' }
+          : null,
+        codingSpendLastKnown: lastKnown ?? current,
+        codingHarnessRevision: get().codingHarnessRevision + 1,
+      });
+    }
+  },
   _activeRequestId: null,
+  _explicitStopAttempt: null,
 
   /**
    * Ensure a session exists. Creates one via POST /api/sessions if needed.
    * Returns the session ID or null on failure.
    */
-  ensureSession: async () => {
+  ensureSession: async (selectionEpoch?: number) => {
     let sessionId = get().chatSessionId;
     if (sessionId) return sessionId;
+    const startingEpoch = selectionEpoch ?? _chatSessionSelectionEpoch;
 
     try {
-      const session = await api.createSession();
-      sessionId = session.id;
-      set({ chatSessionId: sessionId });
+      // Adopt the suite's current chat rather than minting an orphan; the
+      // resolver itself falls back to a fresh plain chat if the daemon is old.
+      sessionId = await resolveCurrentChatSession();
+      // A user selection always wins over this mount-time resolver. If another
+      // concurrent resolver already selected a session, reuse that same choice.
+      if (startingEpoch !== _chatSessionSelectionEpoch || get().chatSessionId !== null) {
+        return get().chatSessionId;
+      }
+      if (get().chatSessionId === null) get().moveChatDraftToSession(null, sessionId);
+      set({ chatSessionId: sessionId, currentChatSessionId: sessionId, chatSessionRouteEvidence: false, pendingSkillProposal: null, attachmentStatus: null });
       try { localStorage.setItem('permagent-chat-session-id', sessionId); } catch { /* */ }
       get().connectSession(sessionId);
       return sessionId;
@@ -1127,12 +1920,63 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
    * Send a message via POST /sessions/{id}/reply (fire-and-forget).
    * Events arrive on the per-session SSE channel and update chat state.
    */
-  sendMessage: async (text: string, files?: File[]) => {
-    console.log('[send] entry — files:', files?.length ?? 0, 'text length:', text.length);
+  sendMessage: async (text: string, files?: File[], opts?: SendOptions) => {
     const state = get();
-    if (state.isStreaming) return;
+    const originatingSessionId = state.chatSessionId;
+    const selectionEpoch = _chatSessionSelectionEpoch;
+    const sendRouteEpoch = _chatRouteWriteEpoch;
+    const capturedAppContext = buildAppContext(state);
+    const restoreForSession = (sessionId?: string | null): SendMessageResult => ({
+      restoreDraft: true,
+      ...(sessionId !== originatingSessionId ? { sessionId } : {}),
+    });
+    const origin: MessageOrigin = opts?.origin === 'typed' ? 'typed' : 'composed';
+    console.log('[send] entry — files:', files?.length ?? 0, 'text length:', text.length);
+    if (state.isStreaming || _sendMessageInFlight !== null) return restoreForSession(originatingSessionId);
+    const reservation = Symbol('chat-send');
+    _sendMessageInFlight = reservation;
+    const releaseSendSlot = () => { if (_sendMessageInFlight === reservation) _sendMessageInFlight = null; };
+    try {
+    if (_chatRoutePendingCount > 0 && !(await waitForPendingChatRoute())) {
+      return restoreForSession(originatingSessionId);
+    }
+    if (_chatSessionSelectionEpoch !== selectionEpoch || get().chatSessionId !== originatingSessionId) {
+      return restoreForSession(originatingSessionId);
+    }
+    // A history request must not overwrite this new turn while ensureSession,
+    // attachment ingestion, or reply setup are still awaiting work.
+    ++_sessionMessagesTurnEpoch;
+    ++_quietSessionMessagesLoadEpoch;
+    _nonQuietSessionLoadInFlight = false;
+    // A Stop response from the previous completed turn must not affect this
+    // new turn if its POST reply arrives late.
+    set({ _explicitStopAttempt: null });
 
-    const sessionId = await get().ensureSession();
+    let sessionId: string | null;
+    try {
+      sessionId = await get().ensureSession(selectionEpoch);
+    } catch (err) {
+      releaseSendSlot();
+      throw err;
+    }
+    if (_chatSessionSelectionEpoch !== selectionEpoch
+      || (originatingSessionId !== null && get().chatSessionId !== originatingSessionId)
+      || (originatingSessionId === null && get().chatSessionId !== sessionId)) {
+      return restoreForSession(originatingSessionId);
+    }
+    // Sending is what commits to a conversation: opening an old chat from
+    // History leaves the suite's current chat alone, but the first message
+    // sent in a non-current chat makes it current (phone, voice and watch
+    // then continue THIS thread). The daemon refuses coding/recipe sessions
+    // (422); that is fine, they just never become current.
+    if (sessionId && get().currentChatSessionId !== sessionId) {
+      set({ currentChatSessionId: sessionId });
+      void Promise.resolve().then(() => api.setCurrentChatSession(sessionId, 'desktop')).catch(() => {
+        if (_chatSessionSelectionEpoch === selectionEpoch) {
+          set(s => (s.currentChatSessionId === sessionId ? { currentChatSessionId: null } : s));
+        }
+      });
+    }
     if (!sessionId) {
       set(s => ({
         chatMessages: [...s.chatMessages, {
@@ -1142,7 +1986,8 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
           timestamp: new Date().toISOString(),
         }],
       }));
-      return;
+      releaseSendSlot();
+      return restoreForSession(sessionId);
     }
 
     // Route EVERY dropped file through the local Reader (#296) BEFORE it enters
@@ -1152,12 +1997,106 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     // Only "visual" images (little/no text, e.g. a photo) also send pixels so
     // the agent can still SEE them. Documents previously died silently on drop.
     let images: Array<{ data: string; mime_type: string }> | undefined;
+    let expectedChatRoute: { provider: string; model: string } | undefined;
     const digests: Array<{ name: string; summary: string; recall_query: string; ocr: boolean }> = [];
+    // Keep a durable server-side identity for every dropped file. References
+    // remain visible in text, while attachment_ids binds them atomically to
+    // the persisted request/message for later turns and OCR retries.
+    const attachmentRefs: Array<{ id: string; filename: string }> = [];
+    const attachmentWarnings: string[] = [];
+    const selectionIsCurrent = () => _chatSessionSelectionEpoch === selectionEpoch
+      && get().chatSessionId === sessionId;
+    const setAttachmentStatus = (attachmentStatus: string | null) => {
+      if (selectionIsCurrent()) set({ attachmentStatus });
+    };
+    const retainDraft = (): SendMessageResult => {
+      setAttachmentStatus(null);
+      return restoreForSession(sessionId);
+    };
+    const retainDraftWithError = (content: string): SendMessageResult => {
+      releaseSendSlot();
+      if (selectionIsCurrent()) set(s => ({ attachmentStatus: null, chatMessages: [...s.chatMessages, {
+        id: `msg-${Date.now()}-err`, role: 'system' as const, content, timestamp: new Date().toISOString(),
+      }] }));
+      return restoreForSession(sessionId);
+    };
     if (files && files.length > 0) {
+      const imageFiles = files.filter(f => f.type.startsWith('image/'));
+      let selectedRoute: ResolvedModelRoute | null = null;
+      let modelName: string | null = null;
+      const routeKey = (route: ResolvedModelRoute | null, model: string | null) => route
+        ? `route:${route.provider}\u0000${route.model}`
+        : `model:${model ?? ''}`;
+      const refreshChatRoute = async () => {
+        const routeEpoch = _chatRouteWriteEpoch;
+        const freshRoute = await api.getSessionChatRoute(sessionId);
+        const freshModel = freshRoute.model;
+        // A session read can complete after a newer picker write. Keep its
+        // result for this send's validation, but do not roll the picker back.
+        if (routeEpoch === _chatRouteWriteEpoch && _chatRoutePendingCount === 0
+          && selectionEpoch === _chatSessionSelectionEpoch && get().chatSessionId === sessionId) {
+          set({ currentModel: freshModel, chatResolvedRoute: freshRoute });
+        }
+        return { route: freshRoute, model: freshRoute?.model ?? freshModel };
+      };
+
+      // Resolve the actual server route at send time. The route can change
+      // between provider-picker state and this send (or while files upload).
+      if (imageFiles.length > 0) {
+        setAttachmentStatus('Checking image support…');
+        try {
+          const fresh = await refreshChatRoute();
+          selectedRoute = fresh.route;
+          modelName = fresh.model;
+          if (selectedRoute) expectedChatRoute = { provider: selectedRoute.provider, model: selectedRoute.model };
+        } catch (err) {
+          console.error('[send] could not resolve the current image route:', err);
+          return retainDraftWithError('Could not verify the current model before sending this image. Your text and attachments are still in the composer; check the connection and try again.');
+        }
+      }
       console.log('[send] total files:', files.length,
         'types:', files.map(f => `${f.name}(type="${f.type}")`));
+      try {
+        setAttachmentStatus(files.length === 1 ? 'Uploading attachment…' : `Uploading ${files.length} attachments…`);
+        const uploaded = await api.uploadAttachments(sessionId, files);
+        attachmentRefs.push(...uploaded.attachments.map(a => ({ id: a.id, filename: a.filename })));
+      } catch (err) {
+        // Upload is additive: retain the existing Reader/inline-image
+        // fail-open behavior when an older daemon has no upload route, but do
+        // not make the durability loss invisible to either user or agent.
+        console.error('[attachments] upload failed; continuing without durable refs:', err);
+        attachmentWarnings.push(
+          '⚠️ Durable attachment upload failed; attached content is available for this turn only.',
+        );
+      }
       const visualImages: File[] = [];
-      for (const f of files) {
+      // Fast path: a vision-capable chat model gets images as native image
+      // blocks in this same turn. No OCR pre-pass, no Reader round trip.
+      const nativeVision = chatModelSupportsVision(modelName,
+        selectedRoute?.model === modelName ? selectedRoute : null);
+      let explicitTextOnly = selectedRoute?.supports_image_input === false;
+      const nativeImages: File[] = nativeVision ? files.filter(f => f.type.startsWith('image/')) : [];
+      const readerFiles = files.filter(f => !nativeImages.includes(f));
+      if (nativeImages.length > 0) {
+        if (!expectedChatRoute) {
+          return retainDraftWithError('Could not verify the selected model route for this image. Your full draft and attachments are still in the composer; retry when the model route is available.');
+        }
+        setAttachmentStatus(nativeImages.length === 1 ? 'Preparing image for Henry…' : `Preparing ${nativeImages.length} images for Henry…`);
+        try {
+          const prepared = await Promise.all(nativeImages.map(f => prepareImageForVision(f)));
+          images = prepared.map(p => ({ data: p.data, mime_type: p.mime_type }));
+          attachmentWarnings.push(IMAGE_UNTRUSTED_NOTE);
+        } catch (err) {
+          console.error('[send] native image prepare failed:', err);
+          return retainDraftWithError('Could not prepare this image within the vision size limit. Your full draft and attachments are still in the composer; resize the image or try again.');
+        }
+      }
+      if (readerFiles.some(f => f.type.startsWith('image/'))) {
+        setAttachmentStatus('This model cannot see images, so the text in the image is read first (OCR)…');
+      } else if (readerFiles.length > 0) {
+        setAttachmentStatus('Reading the attached file…');
+      }
+      for (const f of readerFiles) {
         const isImage = f.type.startsWith('image/');
         try {
           const d = await readerIngest(f);
@@ -1175,6 +2114,16 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
               summary: d.summary,
               recall_query: d.recall_query,
               ocr: isImage,
+            });
+          } else if (isImage && d.is_visual) {
+            // Keep the fallback explicit when Vision found no usable text;
+            // otherwise Henry receives only pixels with no indication that OCR
+            // was attempted or why the image is being passed through.
+            digests.push({
+              name: f.name,
+              summary: '(no readable text detected; inspect the attached image visually)',
+              recall_query: '',
+              ocr: true,
             });
           }
         } catch (err) {
@@ -1203,28 +2152,38 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
           }
         }
       }
-      if (visualImages.length > 0) {
+      if (imageFiles.length > 0) {
+        let fresh: { route: ResolvedModelRoute | null; model: string | null };
+        try { fresh = await refreshChatRoute(); }
+        catch (err) {
+          console.error('[send] could not recheck the image route:', err);
+          return retainDraftWithError('The selected model could not be rechecked after image preparation. Your full draft and attachments are still in the composer; retry when the model route is available.');
+        }
+        const routeChanged = routeKey(fresh.route, fresh.model) !== routeKey(selectedRoute, modelName);
+        const refreshedTextOnly = fresh.route?.supports_image_input === false;
+        if (routeChanged || refreshedTextOnly && nativeImages.length > 0) {
+          return retainDraftWithError('The selected model changed while this image was being prepared. Your full draft and attachments are still in the composer; review the model and send again.');
+        }
+        explicitTextOnly ||= refreshedTextOnly;
+        selectedRoute = fresh.route;
+        modelName = fresh.model;
+        expectedChatRoute = selectedRoute ? { provider: selectedRoute.provider, model: selectedRoute.model } : undefined;
+      }
+
+      if (visualImages.length > 0 && explicitTextOnly) {
+        return retainDraftWithError('This model is text-only and OCR could not read enough to continue safely. No image pixels were sent. Your full draft and image are still in the composer; switch to an image-capable model and resend.');
+      }
+
+      if (visualImages.length > 0 && !explicitTextOnly) {
+        if (!expectedChatRoute) {
+          return retainDraftWithError('Could not verify the selected model route for this image. Your full draft and attachments are still in the composer; retry when the model route is available.');
+        }
         try {
-          images = await Promise.all(
-            visualImages.map(async f => ({
-              data: await fileToBase64(f),
-              mime_type: f.type || 'image/png',
-            })),
-          );
+          const prepared = await Promise.all(visualImages.map(f => prepareImageForVision(f)));
+          images = [...(images ?? []), ...prepared.map(p => ({ data: p.data, mime_type: p.mime_type }))];
         } catch (err) {
-          console.error('[send] fileToBase64 FAILED:', err);
-          // The message still sends, but WITHOUT these images — say so in the
-          // transcript instead of silently dropping files the user watched
-          // themselves attach.
-          const n = visualImages.length;
-          set(s => ({
-            chatMessages: [...s.chatMessages, {
-              id: `msg-${Date.now()}-imgerr`,
-              role: 'system' as const,
-              content: `Couldn't read ${n} attached image${n === 1 ? '' : 's'} — sending the message without ${n === 1 ? 'it' : 'them'}.`,
-              timestamp: new Date().toISOString(),
-            }],
-          }));
+          console.error('[send] reader-fallback image prepare failed:', err);
+          return retainDraftWithError('Could not prepare this image within the vision size limit. Your full draft and attachments are still in the composer; resize the image or try again.');
         }
       }
     }
@@ -1232,7 +2191,12 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     // Fold any Reader digests into the outgoing text. Screenshots send the
     // full OCR; documents send a gist + recall handle.
     let outgoingText = text;
-    if (digests.length > 0) {
+    let attachedText: string | undefined;
+    const attachmentBlock = attachmentRefs.length > 0
+      ? attachmentRefs.map(a => `📎 ${a.filename} [attachment:${a.id}]`).join('\n')
+      : '';
+    const attachmentWarningBlock = attachmentWarnings.join('\n');
+    if (digests.length > 0 || attachmentBlock || attachmentWarningBlock) {
       const block = digests
         .map(d => {
           const body = d.ocr ? `OCR:\n${d.summary}` : d.summary;
@@ -1241,10 +2205,65 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
             : `📎 ${d.name} — ${body}`;
         })
         .join('\n');
+      const combinedBlock = [attachmentBlock, attachmentWarningBlock, block].filter(Boolean).join('\n');
       // Replace the bare "(file upload)" placeholder ChatInput sends for
       // file-only messages; otherwise append.
-      outgoingText = !text || text === '(file upload)' ? block : `${text}\n\n${block}`;
+      outgoingText = !text || text === '(file upload)' ? combinedBlock : `${text}\n\n${combinedBlock}`;
+      // What the app fetched for the person (OCR, document text) is NOT their
+      // words: it travels as a second text block, after the typed text.
+      attachedText = combinedBlock;
     }
+
+    // A route may have changed while attachment extraction was in flight.
+    // Abort before adding a user bubble or dispatching on a route that was
+    // just refused; the composer restores the submission scoped to its session.
+    if (_chatSessionSelectionEpoch !== selectionEpoch || get().chatSessionId !== sessionId) {
+      return restoreForSession(sessionId);
+    }
+    // A picker write may have settled while Reader/OCR or image preparation
+    // was running. Recheck this session's effective route before dispatch.
+    if (files?.some(file => file.type.startsWith('image/'))) {
+      try {
+        let finalRoute: ResolvedModelRoute;
+        while (true) {
+          if (_chatRoutePendingCount > 0) {
+            if (!(await waitForPendingChatRoute())) return retainDraft();
+          }
+          if (_chatRouteLastRefusedEpoch > sendRouteEpoch) return retainDraft();
+          const routeEpoch = _chatRouteWriteEpoch;
+          finalRoute = await api.getSessionChatRoute(sessionId);
+          if (_chatSessionSelectionEpoch !== selectionEpoch || get().chatSessionId !== sessionId) {
+            return restoreForSession(sessionId);
+          }
+          if (routeEpoch !== _chatRouteWriteEpoch || _chatRoutePendingCount > 0) continue;
+          if (_chatRouteLastRefusedEpoch > sendRouteEpoch) return retainDraft();
+          set({ currentModel: finalRoute.model, chatResolvedRoute: finalRoute });
+          break;
+        }
+        if ((expectedChatRoute && (expectedChatRoute.provider !== finalRoute.provider
+          || expectedChatRoute.model !== finalRoute.model))
+          || finalRoute.supports_image_input === false && images?.length) {
+          return retainDraftWithError('The selected model changed while this image was being prepared. Your full draft and attachments are still in the composer; review the model and send again.');
+        }
+        expectedChatRoute = { provider: finalRoute.provider, model: finalRoute.model };
+      } catch (err) {
+        console.error('[send] could not verify the final session route:', err);
+        return retainDraftWithError('The selected model could not be rechecked after image preparation. Your full draft and attachments are still in the composer; retry when the model route is available.');
+      }
+    }
+    // Text-only sends also wait for picker operations started during session
+    // creation or attachment work. Refusals must restore the draft before any
+    // user bubble is committed.
+    while (true) {
+      if (_chatRoutePendingCount > 0 && !(await waitForPendingChatRoute())) return retainDraft();
+      if (_chatRouteLastRefusedEpoch > sendRouteEpoch) return retainDraft();
+      const stableEpoch = _chatRouteWriteEpoch;
+      if (stableEpoch === _chatRouteWriteEpoch && _chatRoutePendingCount === 0) break;
+    }
+    if (_chatSessionSelectionEpoch !== selectionEpoch || get().chatSessionId !== sessionId) {
+      return restoreForSession(sessionId);
+    }
+    setAttachmentStatus(null);
 
     // Add user message to chat — includes inline images for rendering in the bubble
     const userMsg: ChatMessage = {
@@ -1254,7 +2273,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       timestamp: new Date().toISOString(),
       images: images?.map(img => ({ data: img.data, mimeType: img.mime_type })),
     };
-    set(s => ({ chatMessages: [...s.chatMessages, userMsg] }));
+    set(s => ({ chatMessages: [...s.chatMessages, userMsg], chatSendNonce: s.chatSendNonce + 1 }));
 
     console.log('[send] before api.sendReply — text length:', outgoingText.length, 'images count:', images?.length ?? 0, 'digests:', digests.length);
 
@@ -1262,6 +2281,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     const streamMsgId = `msg-${Date.now()}-stream`;
     set(s => ({
       isStreaming: true,
+      chatHistoryLoaded: true,
       _textBreakPending: false,
       _thinkingBreakPending: false,
       _streamingMessageId: streamMsgId,
@@ -1272,30 +2292,47 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         timestamp: new Date().toISOString(),
       }],
     }));
-
-    // Build app_context from current UI state
-    const appContext = buildAppContext(get());
-
+    // Keep this reservation until the reply POST hands off its request id;
+    // ownership prevents an older turn's finally block from releasing a newer send.
     try {
       // Fire-and-forget: the turn streams on the SSE channel. Capture the
       // request_id it returns so the Stop button can cancel THIS turn.
-      const { request_id } = await api.sendReply(sessionId, outgoingText, images, appContext);
-      set({ _activeRequestId: request_id });
+      const { request_id } = await api.sendReply(
+        sessionId,
+        // Typed text goes alone in the first text block; the attachment digest
+        // rides in a second one. A composed send is just its text.
+        origin === 'typed' && attachedText ? (!text || text === '(file upload)' ? '(file upload)' : text) : outgoingText,
+        images,
+        capturedAppContext,
+        attachmentRefs.map(attachment => attachment.id),
+        origin,
+        origin === 'typed' ? attachedText : undefined,
+        expectedChatRoute,
+      );
+      if (_chatSessionSelectionEpoch === selectionEpoch && get().chatSessionId === sessionId
+        && get()._streamingMessageId === streamMsgId) set({ _activeRequestId: request_id });
+      return true;
     } catch (err) {
       console.error('[send] api.sendReply FAILED:', err);
-      set(s => ({
-        isStreaming: false,
-        _streamingMessageId: null,
-        _activeRequestId: null,
-        // Drop the empty assistant placeholder — nothing will ever stream into
-        // it, and leaving it renders a blank agent bubble above the failure.
-        chatMessages: [...s.chatMessages.filter(m => m.id !== streamMsgId), {
-          id: `msg-${Date.now()}-err`,
-          role: 'system' as const,
-          content: `Failed: ${err instanceof Error ? err.message : 'Unknown error'}`,
-          timestamp: new Date().toISOString(),
-        }],
-      }));
+      if (_chatSessionSelectionEpoch === selectionEpoch && get().chatSessionId === sessionId
+        && get()._streamingMessageId === streamMsgId) {
+        set(s => ({
+          isStreaming: false,
+          _streamingMessageId: null,
+          _activeRequestId: null,
+          chatMessages: [...s.chatMessages.filter(m => m.id !== streamMsgId && !(expectedChatRoute && m.id === userMsg.id)), {
+            id: `msg-${Date.now()}-err`, role: 'system' as const,
+            content: `Failed: ${err instanceof Error ? err.message : 'Unknown error'}`,
+            timestamp: new Date().toISOString(),
+          }],
+        }));
+      }
+      return restoreForSession(sessionId);
+    }
+    } finally {
+      // Idempotent: the reservation is normally released when the streaming
+      // placeholder takes ownership, and every early exit releases it here.
+      releaseSendSlot();
     }
   },
 
@@ -1323,13 +2360,86 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
    * come back yet — so the caller can drop its "stopping" affordance.
    */
   stopStreaming: async () => {
-    const { chatSessionId, _activeRequestId, isStreaming } = get();
+    const state = get();
+    const { chatSessionId, _activeRequestId, isStreaming } = state;
     if (!isStreaming || !chatSessionId || !_activeRequestId) return false;
-    const { cancelled } = await api.cancelReply(chatSessionId, _activeRequestId);
+    const attempt: ExplicitStopAttempt = {
+      id: ++_explicitStopAttemptId,
+      sessionId: chatSessionId,
+      requestId: _activeRequestId,
+      streamMessageId: state._streamingMessageId,
+      turnEpoch: _sessionMessagesTurnEpoch,
+      cancelConfirmed: null,
+      finishObserved: false,
+    };
+    set({ _explicitStopAttempt: attempt });
+
+    let cancelled: boolean;
+    try {
+      ({ cancelled } = await api.cancelReply(chatSessionId, _activeRequestId));
+    } catch (error) {
+      if (get()._explicitStopAttempt?.id === attempt.id) set({ _explicitStopAttempt: null });
+      throw error;
+    }
+
+    const current = get();
+    const currentAttempt = current._explicitStopAttempt;
+    if (currentAttempt?.id !== attempt.id) return cancelled;
+
     if (!cancelled) {
-      set({ isStreaming: false, _streamingMessageId: null, _activeRequestId: null });
+      // The daemon says this request is already gone. Preserve the existing
+      // recovery for the same still-current turn, but a delayed response must
+      // never clear or reveal a newer session/turn.
+      const stillCurrent = current.chatSessionId === attempt.sessionId
+        && current._activeRequestId === attempt.requestId
+        && current.isStreaming
+        && current._streamingMessageId === attempt.streamMessageId
+        && _sessionMessagesTurnEpoch === attempt.turnEpoch;
+      if (stillCurrent) {
+        set(s => ({
+          isStreaming: false,
+          _streamingMessageId: null,
+          _activeRequestId: null,
+          _explicitStopAttempt: null,
+          ...(attempt.streamMessageId ? {
+            chatMessages: s.chatMessages.map(m => m.id === attempt.streamMessageId
+              ? { ...m, paceInitialVisibleChars: Array.from(m.content).length }
+              : m),
+          } : {}),
+        }));
+      } else {
+        set({ _explicitStopAttempt: null });
+      }
       return false;
     }
+
+    const confirmed = { ...currentAttempt, cancelConfirmed: true };
+    if (confirmed.finishObserved) {
+      const stillCurrentTurn = current.chatSessionId === attempt.sessionId
+        && !current.isStreaming
+        && current._activeRequestId === null
+        && current._streamingMessageId === null
+        && _sessionMessagesTurnEpoch === attempt.turnEpoch;
+      set({ _explicitStopAttempt: null });
+      if (stillCurrentTurn) {
+        if (attempt.streamMessageId) {
+          set(s => ({
+            chatMessages: s.chatMessages.map(m => m.id === attempt.streamMessageId
+              ? { ...m, paceInitialVisibleChars: Array.from(m.content).length }
+              : m),
+          }));
+        }
+        // Finish may beat the cancel response. Reconcile again only after the
+        // daemon confirms cancellation and only while this turn still owns the
+        // view; this cannot overwrite a later send/session switch.
+        void get().loadSessionMessages(attempt.sessionId, {
+          retainMessageId: attempt.streamMessageId ?? undefined,
+          paceSegments: false,
+        });
+      }
+      return true;
+    }
+    set({ _explicitStopAttempt: confirmed });
     return true;
   },
 
@@ -1349,6 +2459,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     // Sessions), but nothing said that either, so the visible effect was a chat
     // that vanished when you pressed a button about something else.
     const previousSessionId = get().chatSessionId;
+    const selectionEpoch = _chatSessionSelectionEpoch;
     let sessionId: string;
     try {
       const session = await api.createSession();
@@ -1363,6 +2474,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       });
       return false;
     }
+    if (selectionEpoch !== _chatSessionSelectionEpoch || get().chatSessionId !== previousSessionId) return false;
     if (previousSessionId && previousSessionId !== sessionId) {
       set({
         discussNotice: {
@@ -1371,8 +2483,9 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         },
       });
     }
+    ++_chatSessionSelectionEpoch;
     get().disconnectSession();
-    set({ chatSessionId: sessionId, chatMessages: [], isStreaming: false, _streamingMessageId: null, _activeRequestId: null });
+    set({ chatSessionId: sessionId, chatSessionRouteEvidence: false, chatMessages: [], pendingSkillProposal: null, isStreaming: false, _streamingMessageId: null, _activeRequestId: null, _explicitStopAttempt: null, attachmentStatus: null });
     try { localStorage.setItem('permagent-chat-session-id', sessionId); } catch { /* */ }
     get().connectSession(sessionId);
     get().setActivePanel('chat');
@@ -1381,19 +2494,47 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     // (the daemon's injected context persists for the session after the first turn).
     set({ discussSeedDecisionId: decisionId });
     try {
-      await get().sendMessage(`I'd like to talk through this decision: "${headline}".`);
+      await get().sendMessage(`I'd like to talk through this decision: "${headline}".`, undefined, { origin: 'composed' });
     } finally {
       set({ discussSeedDecisionId: null });
     }
     return true;
   },
 
+  startFreshChatSession: async (notice: string) => {
+    const previousSessionId = get().chatSessionId;
+    const selectionEpoch = _chatSessionSelectionEpoch;
+    let sessionId: string;
+    try {
+      sessionId = (await api.createSession()).id;
+    } catch (err) {
+      set({
+        discussNotice: {
+          tone: 'error',
+          text: `Couldn't start a new conversation — ${err instanceof Error ? err.message : 'the daemon did not answer'}.`,
+        },
+      });
+      return null;
+    }
+    if (selectionEpoch !== _chatSessionSelectionEpoch || get().chatSessionId !== previousSessionId) return null;
+    if (previousSessionId && previousSessionId !== sessionId) {
+      set({ discussNotice: { tone: 'info', text: notice } });
+    }
+    ++_chatSessionSelectionEpoch;
+    get().disconnectSession();
+    set({ chatSessionId: sessionId, chatSessionRouteEvidence: false, chatMessages: [], pendingSkillProposal: null, isStreaming: false, _streamingMessageId: null, _activeRequestId: null, _explicitStopAttempt: null, attachmentStatus: null });
+    try { localStorage.setItem('permagent-chat-session-id', sessionId); } catch { /* */ }
+    await get().connectSession(sessionId);
+    return sessionId;
+  },
+
   discussNotice: null,
   clearDiscussNotice: () => set({ discussNotice: null }),
 
   switchToSession: async (sessionId: string) => {
+    ++_chatSessionSelectionEpoch;
     get().disconnectSession();
-    set({ chatSessionId: sessionId, chatMessages: [], isStreaming: false, _streamingMessageId: null, _activeRequestId: null });
+    set({ chatSessionId: sessionId, chatSessionRouteEvidence: false, chatMessages: [], pendingSkillProposal: null, isStreaming: false, _streamingMessageId: null, _activeRequestId: null, _explicitStopAttempt: null, attachmentStatus: null });
     try { localStorage.setItem('permagent-chat-session-id', sessionId); } catch { /* */ }
     await get().loadSessionMessages(sessionId);
     // A 404 inside loadSessionMessages disowns the id (the session is gone);
@@ -1420,7 +2561,8 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       throw e;
     }
     if (get().chatSessionId === sessionId) {
-      set({ chatSessionId: null, chatMessages: [] });
+      ++_chatSessionSelectionEpoch;
+      set({ chatSessionId: null, chatSessionRouteEvidence: false, chatMessages: [], attachmentStatus: null });
       try { localStorage.removeItem('permagent-chat-session-id'); } catch { /* */ }
     }
     // loadSessions never throws (it latches sessionsError internally), so a
@@ -1435,8 +2577,10 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         { method: 'PUT', body: JSON.stringify({ name }) },
       );
       await get().loadSessions();
+      return true;
     } catch (e) {
       console.error('Failed to rename session:', e);
+      return false;
     }
   },
 
@@ -1449,7 +2593,11 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
   loadSkills: async () => {
     set({ skillsLoading: true, skillsError: null });
     try {
-      const skills = await api.getSkills();
+      // A read that never answers must not pin the Learned list on "Loading…".
+      const skills = await Promise.race([
+        api.getSkills(),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('the daemon did not answer in time')), 20_000)),
+      ]);
       set({ skills: skills as SkillState[], skillsLoading: false, skillsError: null });
     } catch (e) {
       // The old line was `set({ skills: [] })` — a failed fetch rendered as the
@@ -1517,14 +2665,21 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       return false;
     }
   },
-  dismissSkillProposal: () => {
+  dismissSkillProposal: async () => {
     const proposal = get().pendingSkillProposal;
-    if (proposal) {
-      api.dismissSkillProposal(proposal.argument_shape_hash).catch(() => {});
-    }
+    if (!proposal) return;
     set({ pendingSkillProposal: null });
+    try {
+      await api.dismissSkillProposal(proposal.argument_shape_hash);
+    } catch (e) {
+      // Restore the banner if persistence failed so it doesn't vanish and resurrect.
+      set({ pendingSkillProposal: proposal });
+      throw e;
+    }
   },
   loadProposals: async () => {
+    const requestGeneration = ++proposalsLoadGeneration;
+    const sessionAtStart = get().chatSessionId;
     try {
       const data = await api.getSkillProposals();
       const proposals: SkillProposal[] = data.map(p => ({
@@ -1533,13 +2688,19 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         argument_shape_hash: p.argumentShapeHash,
         occurrence_count: p.occurrenceCount,
         source_task_ids: p.sourceTaskIds,
+        source_session_ids: p.sourceSessionIds,
         timestamp: new Date().toISOString(),
       }));
+      // A proposal list is user-global for the Automate library, but the chat
+      // banner belongs only to a session that contributed a source task. Drop
+      // stale in-flight responses after navigation so an old session's fetch
+      // cannot repaint its banner over a newly opened chat.
+      if (requestGeneration !== proposalsLoadGeneration || get().chatSessionId !== sessionAtStart) return;
       set({ proposals });
-      // Set the first proposal as the banner if none is currently shown
-      if (!get().pendingSkillProposal && proposals.length > 0) {
-        set({ pendingSkillProposal: proposals[0] });
-      }
+      const currentProposal = sessionAtStart
+        ? proposals.find(p => p.source_session_ids?.includes(sessionAtStart)) ?? null
+        : null;
+      set({ pendingSkillProposal: currentProposal });
     } catch (e) {
       // NOT `set({ proposals: [] })`. `loadSkills` above already learned this:
       // a failed refresh must not blank a list that loaded fine a minute ago,
@@ -1575,19 +2736,30 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       return false;
     }
   },
-  dismissProposal: (argumentShapeHash: string) => {
-    api.dismissSkillProposal(argumentShapeHash).catch(() => {});
+  dismissProposal: async (argumentShapeHash: string) => {
+    const prevProposals = get().proposals;
+    const prevPending = get().pendingSkillProposal;
     set(s => ({
       proposals: s.proposals.filter(p => p.argument_shape_hash !== argumentShapeHash),
       pendingSkillProposal: s.pendingSkillProposal?.argument_shape_hash === argumentShapeHash
         ? null : s.pendingSkillProposal,
     }));
+    try {
+      await api.dismissSkillProposal(argumentShapeHash);
+    } catch (e) {
+      // Roll back on failure and propagate so Button's shake + toast alerts the user.
+      set({ proposals: prevProposals, pendingSkillProposal: prevPending });
+      throw e;
+    }
   },
 
   // Sessions
   sessions: [],
   sessionsError: false,
+  sessionsLoading: false,
   loadSessions: async () => {
+    const generation = ++sessionsLoadGeneration;
+    set({ sessionsLoading: true, sessionsError: false });
     // #341 instrumentation: time fetch+parse vs the map+store-commit (which
     // triggers the React re-render of the session list). The map projects away
     // the heavy JSON columns (extension_data/recipe_json/model_config_json) the
@@ -1595,6 +2767,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     const t0 = performance.now();
     try {
       const sessions = await api.getSessions();
+      if (generation !== sessionsLoadGeneration) return;
       const tFetched = performance.now();
       set({
         sessions: sessions.map((s: SessionSummary) => ({
@@ -1603,8 +2776,20 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
           created_at: s.created_at,
           updated_at: s.updated_at,
           message_count: s.message_count,
+          user_set_name: s.user_set_name,
+          session_type: s.session_type,
+          working_dir: s.working_dir ?? null,
+          schedule_id: s.schedule_id ?? null,
+          recipe_title: s.recipe_title ?? null,
+          first_user_text: s.first_user_text ?? null,
+          goal_id: s.goal_id ?? null,
+          goal_title: s.goal_title ?? null,
+          goal_project_id: s.goal_project_id ?? null,
+          project_id: s.project_id ?? null,
+          project_name: s.project_name ?? null,
         })),
         sessionsError: false,
+        sessionsLoading: false,
       });
       console.info(
         `[session-perf] loadSessions fetch+parse=${(tFetched - t0).toFixed(1)}ms ` +
@@ -1613,7 +2798,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     } catch {
       // Daemon unreachable ≠ "no sessions yet" — flag the failure so the list
       // renders an inline error + retry instead of the empty state (#568).
-      set({ sessions: [], sessionsError: true });
+      if (generation === sessionsLoadGeneration) set({ sessionsError: true, sessionsLoading: false });
     }
   },
 
@@ -1625,25 +2810,126 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
    *  inline via sessionLoadError (MessageList renders it with a Retry —
    *  the #568 lesson), instead of silently discarding a working session and
    *  leaving connectSession running against a disowned id. */
-  loadSessionMessages: async (sessionId: string) => {
-    set({ sessionLoadError: null, chatHistoryLoaded: false });
+  loadSessionMessages: async (sessionId: string, opts?: { quiet?: boolean; retainMessageId?: string | null; paceSegments?: boolean }) => {
+    // quiet = the live-sync poll (liveSessionSync.ts): a background re-read of
+    // the open session that must not flash the loading state, surface a
+    // transient failure, or touch anything when nothing changed on the hub.
+    const quiet = opts?.quiet === true;
+    // A local live placeholder is newer than every persisted snapshot. Finish
+    // clears this id before asking for the authoritative settled history.
+    if (get()._streamingMessageId) return;
+    if (quiet && _nonQuietSessionLoadInFlight) return;
+    const epoch = quiet ? ++_quietSessionMessagesLoadEpoch : ++_sessionMessagesLoadEpoch;
+    const turnEpoch = _sessionMessagesTurnEpoch;
+    const selectionEpoch = _chatSessionSelectionEpoch;
+    if (!quiet) {
+      _nonQuietSessionLoadInFlight = true;
+      ++_quietSessionMessagesLoadEpoch;
+    }
+    const isCurrent = () => get().chatSessionId === sessionId
+      && selectionEpoch === _chatSessionSelectionEpoch
+      && turnEpoch === _sessionMessagesTurnEpoch
+      && (quiet
+        ? epoch === _quietSessionMessagesLoadEpoch && !_nonQuietSessionLoadInFlight
+        : epoch === _sessionMessagesLoadEpoch);
+    if (!quiet) set({ sessionLoadError: null, chatHistoryLoaded: false });
     try {
       const session = await api.getSession(sessionId);
+      // A reply for a session that is no longer the open one (rapid switch
+      // from History), or a quiet read that raced a live turn, is stale: drop
+      // it instead of painting another conversation over the open one.
+      if (!isCurrent()) return;
+      if (quiet && get().isStreaming) return;
+      if (get().chatSessionId === sessionId) {
+        set({ chatSessionRouteEvidence: !!session.provider_name?.trim() && !!session.model_config?.model_name?.trim() });
+      }
       if (session.conversation && session.conversation.length > 0) {
         const responses = indexToolResponses(session.conversation);
-        const msgs = session.conversation.map((m, i) => daemonMsgToChat(m, i, sessionId, responses));
+        // Map before filtering so each fallback id keeps its conversation index.
+        let msgs = session.conversation
+          .map((m, i) => (isToolResultCarrier(m) ? null : daemonMsgToChat(m, i, sessionId, responses)))
+          .filter((m): m is ChatMessage => m !== null);
+        if (opts?.paceSegments === false) {
+          // An explicit Stop can be confirmed after the first Finish rehydrate
+          // has already replaced the live aggregate with authoritative rows.
+          // In that case retainMessageId no longer resolves to a live row; use
+          // the conversation's current user-turn boundary to reveal its
+          // assistant segments without changing older history.
+          const lastUser = msgs.reduce((last, m, i) => m.role === 'user' ? i : last, -1);
+          msgs = msgs.map((m, i) => i > lastUser && m.role === 'assistant'
+            ? { ...m, paceInitialVisibleChars: Array.from(m.content).length }
+            : m);
+        }
+        // A completed stream uses a client-local row id. Keep that React
+        // identity only when the daemon has an authoritative row with exactly
+        // the same prose; multi-segment turns remain separate authoritative
+        // rows, including their tool calls and reasoning.
+        const retainedId = opts?.retainMessageId;
+        if (retainedId) {
+          const live = get().chatMessages.find(m => m.id === retainedId && m.role === 'assistant');
+          if (live) {
+            if (opts?.paceSegments !== false) {
+              const visible = _visibleStreamText.get(retainedId) ?? '';
+              // The Working disclosure owns the pre-tool prose. The live
+              // answer bubble reports its own visible prefix from this offset.
+              const visibleLength = Array.from(live.content.slice(0, live.liveAnswerStart ?? 0)).length
+                + Array.from(visible).length;
+              const livePoints = Array.from(live.content);
+              let searchFrom = 0;
+              const lastUser = msgs.reduce((last, m, i) => m.role === 'user' ? i : last, -1);
+              msgs = msgs.map((m, i) => {
+                if (m.role !== 'assistant' || !m.content || i <= lastUser) return m;
+                const segment = Array.from(m.content);
+                let at = -1;
+                for (let j = searchFrom; j <= livePoints.length - segment.length; j++) {
+                  if (segment.every((char, k) => livePoints[j + k] === char)) { at = j; break; }
+                }
+                if (at < 0) {
+                  // Changed authoritative text is a correction; show it in full
+                  // rather than replaying or concealing it as if already seen.
+                  return { ...m, paceInitialVisibleChars: segment.length };
+                }
+                searchFrom = at + segment.length;
+                const shown = Math.max(0, Math.min(segment.length, visibleLength - at));
+                return { ...m, paceInitialVisibleChars: shown };
+              });
+            }
+            let match = -1;
+            const liveAnswer = live.content.slice(live.liveAnswerStart ?? 0);
+            const lastUser = msgs.reduce((last, m, i) => m.role === 'user' ? i : last, -1);
+            for (let i = msgs.length - 1; i >= 0; i--) {
+              if (i > lastUser && msgs[i].role === 'assistant' && (msgs[i].content === live.content || (liveAnswer && msgs[i].content === liveAnswer))) {
+                match = i;
+                break;
+              }
+            }
+            if (match >= 0) {
+              msgs = msgs.map((m, i) => i === match
+                ? { ...m, id: retainedId, context_attached: live.context_attached ?? m.context_attached }
+                : m);
+            }
+            _visibleStreamText.delete(retainedId);
+          }
+        }
+        const sig = syncSignature(sessionId, msgs);
+        if (quiet && sig === _lastSyncedSig) return;
+        _lastSyncedSig = sig;
         set({ chatMessages: msgs });
       } else {
+        if (quiet && _lastSyncedSig === syncSignature(sessionId, [])) return;
+        _lastSyncedSig = syncSignature(sessionId, []);
         // An empty conversation is a LOADED fact, not an un-set state: leaving
         // chatMessages untouched kept a stale greeting on screen forever for
         // sessions whose turns went down the /voice socket.
         set({ chatMessages: [] });
       }
     } catch (err) {
+      if (quiet || !isCurrent()) return; // stale/background failures are not errors to show
       if ((err as { status?: number }).status === 404) {
         // Session no longer exists — clear the stale ID and start fresh.
         console.warn('Session not found, will create new on next message');
-        set({ chatMessages: [], chatSessionId: null });
+        ++_chatSessionSelectionEpoch;
+        set({ chatMessages: [], chatSessionId: null, chatSessionRouteEvidence: false });
         try { localStorage.removeItem('permagent-chat-session-id'); } catch { /* */ }
       } else {
         console.error('Failed to load session messages:', err);
@@ -1654,7 +2940,11 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         });
       }
     } finally {
-      set({ chatHistoryLoaded: true });
+      if (!quiet && epoch === _sessionMessagesLoadEpoch && turnEpoch === _sessionMessagesTurnEpoch
+        && selectionEpoch === _chatSessionSelectionEpoch) {
+        _nonQuietSessionLoadInFlight = false;
+        set({ chatHistoryLoaded: true });
+      }
     }
   },
 
@@ -1701,12 +2991,17 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         // racing reconnect kill a turn that is being born.
         const ids = (data as { type: string; request_ids?: string[] }).request_ids;
         if (ids && ids.length > 0) {
-          set({ _activeRequestId: ids[0], isStreaming: true });
+          const currentStop = get()._explicitStopAttempt;
+          set({
+            _activeRequestId: ids[0],
+            isStreaming: true,
+            ...(currentStop && currentStop.requestId !== ids[0] ? { _explicitStopAttempt: null } : {}),
+          });
         } else {
           const { isStreaming, _activeRequestId } = get();
           const replyPostInFlight = isStreaming && !_activeRequestId;
           if (!replyPostInFlight) {
-            set({ isStreaming: false, _streamingMessageId: null, _activeRequestId: null });
+            set(st => ({ isStreaming: false, _streamingMessageId: null, _activeRequestId: null, _explicitStopAttempt: null, chatMessages: endLiveCalls(st.chatMessages) }));
           }
         }
         break;
@@ -1722,6 +3017,36 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
           const delta = extractText(msg);
           const thinkingDelta = extractThinking(msg);
           const streamMsgId = get()._streamingMessageId;
+          // A notice-only frame carries no text and no thinking, so the append
+          // below never ran and the daemon's explanation ("out of credit")
+          // vanished — the turn just ended in silence. Surface it on the
+          // message being streamed, or as a standalone notice when the frame
+          // arrives with no placeholder to hang it on (reconnect mid-turn).
+          const notice = extractSystemNotice(msg);
+          if (notice) {
+            set(s => {
+              const onStream = streamMsgId && s.chatMessages.some(m => m.id === streamMsgId);
+              if (onStream) {
+                return {
+                  chatMessages: s.chatMessages.map(m =>
+                    m.id === streamMsgId ? { ...m, notice } : m),
+                };
+              }
+              // Replay sends the whole session again; a notice already shown
+              // must not stack up one copy per reconnect.
+              const last = s.chatMessages[s.chatMessages.length - 1];
+              if (last?.notice?.text === notice.text) return {};
+              return {
+                chatMessages: [...s.chatMessages, {
+                  id: `msg-${Date.now()}-notice`,
+                  role: 'system' as const,
+                  content: '',
+                  timestamp: new Date().toISOString(),
+                  notice,
+                }],
+              };
+            });
+          }
           if (streamMsgId && (delta || thinkingDelta)) {
             const pending = get()._pendingContext;
             const textBrk = get()._textBreakPending && !!delta;
@@ -1747,6 +3072,65 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
           }
         }
         if (toolActivity) set({ _textBreakPending: true, _thinkingBreakPending: true });
+        // A tool call is shown the moment it starts and gets its result when the
+        // response frame lands (the Finish rehydrate below replaces both with the
+        // authoritative copy). Requests ride the streaming assistant message;
+        // responses ride user-role frames and are joined by tool-request id.
+        if (toolActivity) {
+          const requests = msg.content.filter(c => c.type === 'toolRequest') as Array<{ type: string; id?: string; toolCall?: unknown }>;
+          const responses = msg.content.filter(c => c.type === 'toolResponse') as Array<{ type: string; id?: string; toolResult?: unknown }>;
+          // A call parked for the owner's approval: the stream says so with a
+          // confirmation request (or its action-required form) naming the call.
+          const confirmations = new Set<string>();
+          const prompts = new Map<string, string>();
+          for (const c of msg.content) {
+            const x = c as { type: string; id?: string; prompt?: unknown; data?: { actionType?: string; id?: string; prompt?: unknown } };
+            if (x.type === 'toolConfirmationRequest' && x.id) {
+              confirmations.add(x.id);
+              if (typeof x.prompt === 'string' && x.prompt) prompts.set(x.id, x.prompt);
+            } else if (x.type === 'actionRequired' && x.data?.actionType === 'toolConfirmation' && x.data.id) {
+              confirmations.add(x.data.id);
+              if (typeof x.data.prompt === 'string' && x.data.prompt) prompts.set(x.data.id, x.data.prompt);
+            }
+          }
+          if (requests.length > 0 || responses.length > 0 || confirmations.size > 0) {
+            const liveId = get()._streamingMessageId;
+            set(st => ({
+              chatMessages: st.chatMessages.map(m => {
+                let calls = m.tool_calls;
+                const onLive = !!liveId && m.id === liveId;
+                if (msg.role === 'assistant' && onLive) {
+                  for (const r of requests) {
+                    // A request without an id cannot be joined to its result, and a
+                    // repeated frame would add it again: the rehydrate carries it.
+                    if (!r.id || (calls ?? []).some(c => c.id === r.id)) continue;
+                    const { name, arguments: args } = readToolCallInner(r.toolCall);
+                    calls = [...(calls ?? []), { id: r.id, name, arguments: args, live: true }];
+                  }
+                }
+                const addedRequest = calls !== m.tool_calls;
+                if (calls && onLive && confirmations.size > 0) {
+                  calls = calls.map(c => (c.id && confirmations.has(c.id) && c.live && c.result === undefined && !c.awaitingApproval
+                    ? { ...c, awaitingApproval: true, ...(prompts.has(c.id) ? { approvalPrompt: prompts.get(c.id) } : {}) } : c));
+                }
+                if (calls && responses.length > 0) {
+                  calls = calls.map(c => {
+                    const resp = responses.find(r => r.id && r.id === c.id);
+                    if (!resp || c.result !== undefined) return c;
+                    const view = readToolResult(resp.toolResult);
+                    return { ...c, result: view.result, success: view.success, ...(view.images ? { images: view.images } : {}), ...(c.awaitingApproval ? { awaitingApproval: false } : {}) };
+                  });
+                }
+                if (calls === m.tool_calls) return m;
+                if (addedRequest) {
+                  _visibleStreamText.delete(m.id);
+                  return { ...m, tool_calls: calls, liveAnswerStart: m.content ? m.content.length + 2 : 0 };
+                }
+                return { ...m, tool_calls: calls };
+              }),
+            }));
+          }
+        }
 
         // Trace recording moved to the connectSession funnel (es.onmessage →
         // sessionFrameToRecord): every frame type is recorded there with its
@@ -1759,7 +3143,8 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
           isStreaming: false,
           _streamingMessageId: null,
           _activeRequestId: null,
-          chatMessages: [...s.chatMessages, {
+          _explicitStopAttempt: null,
+          chatMessages: [...endLiveCalls(s.chatMessages), {
             id: `msg-${Date.now()}-err`,
             role: 'system' as const,
             content: `Error: ${errMsg}`,
@@ -1769,6 +3154,27 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         break;
       }
       case 'Finish': {
+        const finishedMessageId = get()._streamingMessageId;
+        const currentSessionId = get().chatSessionId;
+        const stopAttempt = get()._explicitStopAttempt;
+        const stopMatchesCurrentTurn = !!stopAttempt
+          && stopAttempt.sessionId === currentSessionId
+          && stopAttempt.requestId === get()._activeRequestId
+          && stopAttempt.streamMessageId === finishedMessageId
+          && stopAttempt.turnEpoch === _sessionMessagesTurnEpoch;
+        const stopWasConfirmed = stopMatchesCurrentTurn && stopAttempt.cancelConfirmed === true;
+        const finishReasonIsStop = (data as { reason?: string }).reason === 'stop';
+        // `stop` is also the normal successful SSE finish reason. A user stop
+        // requires a matching explicit cancel request confirmed by the daemon.
+        const stoppedByUser = finishReasonIsStop && stopWasConfirmed;
+        if (stopMatchesCurrentTurn && stopAttempt && !stopWasConfirmed) {
+          // Finish and the cancel response can cross in flight. Keep the intent
+          // until the POST answers, but handle this Finish as ordinary unless
+          // cancellation has already been confirmed.
+          set({ _explicitStopAttempt: { ...stopAttempt, finishObserved: true } });
+        } else if (stopMatchesCurrentTurn) {
+          set({ _explicitStopAttempt: null });
+        }
         // Speak-replies (#18): voice the completed reply when enabled — after
         // the state settles, never blocking the text path.
         {
@@ -1806,15 +3212,27 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
           // pipeline, so synthesizing here would double-speak.
           const voiceConversationLive =
             get().voiceEngine?.handsFree || readLiveConversation() !== null;
-          if (lastAssistant?.content && isLiveTurn && !voiceConversationLive) {
+          const answer = lastAssistant?.content.slice(lastAssistant.liveAnswerStart ?? 0);
+          if (answer && isLiveTurn && !voiceConversationLive) {
             void maybeSpeakReply(
-              lastAssistant.content,
+              answer,
               undefined,
-              replyDedupeKey(get().chatSessionId, lastAssistant.content),
+              replyDedupeKey(get().chatSessionId, answer),
             );
           }
         }
-        set({ isStreaming: false, _streamingMessageId: null, _activeRequestId: null });
+        set(s => ({
+          isStreaming: false,
+          _streamingMessageId: null,
+          _activeRequestId: null,
+          ...(!stopMatchesCurrentTurn || stoppedByUser ? { _explicitStopAttempt: null } : {}),
+          // No call stays live once the turn is over, even if the rehydrate below fails.
+          chatMessages: endLiveCalls(stoppedByUser && finishedMessageId
+            ? s.chatMessages.map(m => m.id === finishedMessageId
+              ? { ...m, paceInitialVisibleChars: Array.from(m.content).length }
+              : m)
+            : s.chatMessages),
+        }));
         // Reload proposals + skills after each reply completes — the agent may
         // have created a skill (save_skill) or a new proposal may have fired.
         get().loadProposals();
@@ -1829,7 +3247,10 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         // streaming message — a separate, behaviorally-verified follow-on.)
         {
           const sid = get().chatSessionId;
-          if (sid) void get().loadSessionMessages(sid);
+          if (sid) void get().loadSessionMessages(sid, {
+            retainMessageId: finishedMessageId,
+            paceSegments: !stoppedByUser,
+          });
         }
         break;
       }
@@ -1910,14 +3331,59 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       ? { ...launch, id: launch.id ?? `launch-${Date.now()}-${++launchSeq}` }
       : null,
   }),
+
+  // Harness model switching, moved out of TerminalManager so the statusline
+  // picker and the (detached-only) terminal picker share one selection.
+  harnessModelSessionId: null,
+  harnessModelSelections: {},
+  harnessModelRequest: null,
+  setHarnessModelSession: (sessionId) => {
+    if (get().harnessModelSessionId === sessionId) return;
+    // A request belongs to the session it was written to. Switching tabs must
+    // not leave "requested x/y" hanging over a terminal that never got it.
+    set({ harnessModelSessionId: sessionId, harnessModelRequest: null });
+  },
+  requestHarnessModel: async ({ provider, model }) => {
+    const sessionId = get().harnessModelSessionId;
+    // No live harness means no PTY to write to. The surfaces already refuse to
+    // offer the control in that state; this is the second lock on the door.
+    if (!sessionId) return;
+    if (harnessModelTimer) { clearTimeout(harnessModelTimer); harnessModelTimer = null; }
+    set({ harnessModelRequest: { sessionId, provider, model } });
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('write_to_pty', { sessionId, data: `/model ${provider}/${model}\r` });
+      // Writing to the PTY only proves delivery. The CLI validates the route
+      // and prints the authoritative result, so this stays a request and the
+      // picker does not falsely mark the model active.
+      harnessModelTimer = setTimeout(() => {
+        harnessModelTimer = null;
+        if (get().harnessModelRequest?.sessionId === sessionId) set({ harnessModelRequest: null });
+      }, HARNESS_MODEL_REQUEST_TIMEOUT_MS);
+    } catch (err) {
+      // The CLI owns success/error rendering. A failed write is intentionally
+      // quiet here so the UI never claims that the model changed.
+      if (get().harnessModelRequest?.sessionId === sessionId) set({ harnessModelRequest: null });
+      console.error('[terminal] model switch injection failed:', err);
+    }
+  },
+  confirmHarnessModel: (sessionId, value) => {
+    if (harnessModelTimer) { clearTimeout(harnessModelTimer); harnessModelTimer = null; }
+    set(s => ({
+      harnessModelSelections: { ...s.harnessModelSelections, [sessionId]: value },
+      harnessModelRequest: s.harnessModelRequest?.sessionId === sessionId
+        ? null : s.harnessModelRequest,
+    }));
+  },
   openGrowLens: null,
   setOpenGrowLens: (lens) => set({ openGrowLens: lens }),
 
-  // In-app browser navigation: post a URL + focus the Build workspace (which
-  // hosts the browser). The Browser consumes pendingBrowserUrl on mount, so the
-  // URL still resolves if the workspace was not yet open. Shared by chat-link
-  // clicks and the self-knowledge tour (#353).
+  // In-app browser navigation: focus Build and ensure its Browser pane is
+  // visible before queuing the URL. Agent requests also carry their server
+  // deadline/request id so a delayed mount cannot replay an expired tab.
   pendingBrowserUrl: null,
+  pendingBrowserNavigationRequestId: null,
+  pendingBrowserNavigationDeadlineUnixMs: null,
   openGrowForProject: null,
   growProject: (projectId) => { set({ openGrowForProject: projectId }); navigateToTool('grow'); },
   setOpenGrowForProject: (id) => set({ openGrowForProject: id }),
@@ -1935,6 +3401,9 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
   },
   clearPendingCardNavigation: () => set({ pendingCardNavigation: null }),
   pendingNoteNavigation: null,
+  activeMeeting: null,
+  openMeeting: (meetingId, noteId, title) => set({ activeMeeting: { meetingId, noteId: noteId ?? null, title: title ?? null }, activePanel: 'meetings' }),
+  closeMeeting: () => set({ activeMeeting: null }),
   focusProjectNote: (projectId, noteId) => {
     set({
       pendingProjectNavigation: projectId,
@@ -1956,11 +3425,26 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       buildBrowserHidden: !s.buildBrowserHidden,
       buildTerminalHidden: s.buildBrowserHidden ? s.buildTerminalHidden : false,
     })),
-  openInBrowser: (url) => {
-    set({ pendingBrowserUrl: url });
-    navigateToTool('build');
+  openInBrowser: (url, requestId, deadlineUnixMs) => {
+    // Do not leave a queued URL behind when this layout cannot open Build —
+    // a later, unrelated Build visit must not inherit a stale deep link.
+    if (!navigateToTool('build')) return false;
+    set({
+      buildBrowserHidden: false,
+      pendingBrowserUrl: url,
+      pendingBrowserNavigationRequestId: requestId ?? null,
+      pendingBrowserNavigationDeadlineUnixMs: requestId ? (deadlineUnixMs ?? null) : null,
+    });
+    return true;
   },
-  clearPendingBrowserUrl: () => set({ pendingBrowserUrl: null }),
+  clearPendingBrowserUrl: (requestId) => set((s) => {
+    if ((requestId ?? null) !== s.pendingBrowserNavigationRequestId) return {};
+    return {
+      pendingBrowserUrl: null,
+      pendingBrowserNavigationRequestId: null,
+      pendingBrowserNavigationDeadlineUnixMs: null,
+    };
+  }),
 
   // Browser overlay z-order
   overlayBlockingBrowser: 0,
@@ -1970,6 +3454,8 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     set(s => ({
       overlayBlockingBrowser: 0,
       pendingBrowserUrl: null,
+      pendingBrowserNavigationRequestId: null,
+      pendingBrowserNavigationDeadlineUnixMs: null,
       buildBrowserHidden: true,
       buildTerminalHidden: s.buildTerminalHidden && !s.buildBrowserHidden ? false : s.buildTerminalHidden,
     })),
@@ -2014,12 +3500,19 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
   setChatWindowOpen: (open) => set({ chatWindowOpen: open }),
   voiceConversation: null,
   setVoiceConversation: (conv) => set({ voiceConversation: conv }),
+  worldConversationActive: false,
+  setWorldConversationActive: (active) => set({ worldConversationActive: active }),
+  voicePresence: INITIAL_PRESENCE,
+  dispatchVoicePresence: (event) => set(st => {
+    const next = presenceReducer(st.voicePresence, event);
+    return next === st.voicePresence ? st : { voicePresence: next };
+  }),
   voiceEngine: null,
   setVoiceEngine: (engine) => set({ voiceEngine: engine }),
   setChatLauncherSize: (size) => set(s => {
     const prev = s.chatLauncherSize;
     if (prev === size) return s;
-    if (prev && size && prev.width === size.width && prev.height === size.height) return s;
+    if (prev && size && prev.width === size.width && prev.height === size.height && prev.bottomInset === size.bottomInset) return s;
     return { chatLauncherSize: size };
   }),
 
@@ -2061,13 +3554,19 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     const es = new EventSource(url);
 
     es.onopen = () => {
+      if (epoch !== _sseConnectEpoch || get().chatSessionId !== sessionId) return;
       set({ connectionStatus: 'connected', _reconnectAttempts: 0 });
       get().loadSkills();
       get().loadProposals();
-      get().loadWorkspaces();
+      if (get().workspacesLoaded && !get().workspacesError) {
+        void get().refreshWorkspaces();
+      } else {
+        void get().loadWorkspaces();
+      }
     };
 
     es.onmessage = (ev) => {
+      if (epoch !== _sseConnectEpoch || get().chatSessionId !== sessionId) return;
       // Store Last-Event-ID for reconnection
       if (ev.lastEventId) {
         set({ _lastEventId: ev.lastEventId });
@@ -2088,6 +3587,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     };
 
     es.onerror = () => {
+      if (epoch !== _sseConnectEpoch || get().chatSessionId !== sessionId) return;
       es.close();
       set({ connectionStatus: 'disconnected', _eventSource: null });
       const attempts = get()._reconnectAttempts;
@@ -2114,3 +3614,10 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     });
   },
 }));
+
+// Mirror the api layer's auth state into the store so the UI can show it. The
+// token load starts at api-module import, which is before this store exists,
+// so the initial value is read above and only changes arrive here.
+onDaemonTokenError(message => {
+  useCommandCenter.setState({ daemonAuthError: message });
+});

@@ -105,7 +105,15 @@ export interface ProjectPerson {
 }
 
 /** A bare CRM person (#530 `GET /api/people`), used by the associate picker. */
-export type Person = Omit<ProjectPerson, 'project_role' | 'associated_at'>;
+export interface RelationshipSignal {
+  score: number;
+  bucket: 'strong' | 'steady' | 'fading' | 'dormant' | 'no_signal';
+  last_interaction_at: string | null;
+  signals: Record<'meetings' | 'decisions' | 'memories' | 'last_contact', { count: number; most_recent: string | null }>;
+}
+export type Person = Omit<ProjectPerson, 'project_role' | 'associated_at'> & {
+  relationship_signal?: RelationshipSignal | null;
+};
 
 /** The project-association fields, carried separately now that a person can be
  *  viewed outside any project (the directory). Null there, set by PeoplePanel. */
@@ -137,6 +145,15 @@ export interface ProjectRef {
 export type DirectoryPerson = Person & {
   projects: ProjectRef[];
   next_follow_up_at?: string | null;
+  /**
+   * What the record is. Being added by the backend (dagK memory-feed lane):
+   * the directory was minting rows from project/organisation entities, so
+   * "Harbourview Residents' Association" read as a person. Absent on older
+   * daemons — treat absent as 'person'. 'self' marks the user's own record.
+   */
+  kind?: 'person' | 'organisation' | 'organization' | 'self' | null;
+  /** Alternative self marker, if the backend flags the user's record this way. */
+  is_self?: boolean | null;
 };
 
 export interface PersonRelationship {
@@ -167,6 +184,9 @@ export interface PersonMeeting {
   follow_up_note: string;
   follow_up_done: boolean;
   calendar_uid: string | null;
+  /** Set when the row came from a recorded meeting (contract: person_meetings.meeting_id). */
+  meeting_id?: string | null;
+  note_id?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -307,6 +327,14 @@ export interface ProjectNote {
   export_path?: string | null;
   created_at: string;
   updated_at: string;
+  /** The opaque version token (`<updated_at>#<version>`): what an edit sends back as `expectedUpdatedAt`. */
+  versionToken?: string;
+  /** Optional, newer daemons only: `"meeting"` for a recorded-meeting note. */
+  kind?: string | null;
+  /** Optional, newer daemons only: the recording id, which is also the meeting id. */
+  recording_id?: string | null;
+  /** Optional, newer daemons only: true once the summary was edited by hand. */
+  summary_edited?: boolean;
 }
 
 /**

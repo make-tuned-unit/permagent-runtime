@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <!-- Mirrors ui/command-center/index.html's theme bootstrap, driven by the
+         query string: ?state=<id>&theme=dark|silver&rt=1 (reduce transparency). -->
+    <script>
+      (function () {
+        var q = new URLSearchParams(location.search);
+        var theme = q.get('theme') === 'silver' ? 'silver' : 'dark';
+        try {
+          localStorage.setItem('permagent-theme', theme);
+          localStorage.setItem('permagent-reduce-transparency', q.get('rt') === '1' ? 'true' : 'false');
+          // Mockups are stills: no sweeps or pulses in a screenshot.
+          localStorage.setItem('permagent-reduce-motion', 'true');
+        } catch (_) {}
+        var light = theme === 'silver';
+        document.documentElement.style.colorScheme = light ? 'light' : 'dark';
+        document.documentElement.style.background = light ? '#F8FAFC' : '#0B1220';
+        if (!light) document.documentElement.classList.add('dark');
+      })();
+    </script>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Meetings design harness</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/design-harness/main.tsx"></script>
+  </body>
+</html>

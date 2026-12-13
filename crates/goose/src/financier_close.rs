@@ -40,6 +40,7 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use sqlx::{Pool, Row, Sqlite};
 
+use crate::agents::reply_parts::AccountedFastCompletion;
 use crate::conversation::message::Message;
 use crate::cost_router::{role_map, WorkflowRole};
 use crate::finance_indicators as ind;
@@ -140,6 +141,24 @@ pub struct CandidateEvidence {
     pub relaxed_price_gate: bool,
     /// Within-tier ordering score, cross-sectional across THIS pack only.
     pub rank_score: Option<f64>,
+    /// Structural / corporate-action warnings (e.g. abnormal split/gap jumps)
+    /// that did not hard-veto the name but warrant caution.
+    #[serde(default)]
+    pub structural_flags: Vec<String>,
+    /// Concrete technical invalidation level (`close - 2 * ATR20`), when ATR
+    /// is available. Never an arbitrary target.
+    #[serde(default)]
+    pub invalidation_price: Option<f64>,
+    /// 20-session excess return over SPY (`stock_20d - spy_20d`).
+    #[serde(default)]
+    pub rel_strength_spy_20d: Option<f64>,
+    /// 60-session excess return over SPY (`stock_60d - spy_60d`).
+    #[serde(default)]
+    pub rel_strength_spy_60d: Option<f64>,
+    /// Optional concise fundamentals summary when `FINANCIAL_DATASETS_API_KEY`
+    /// is configured, or an explicit "unavailable" note when absent.
+    #[serde(default)]
+    pub fundamentals_summary: Option<String>,
 }
 
 impl CandidateEvidence {
@@ -201,7 +220,144 @@ pub async fn ensure_schema(pool: &Pool<Sqlite>) -> Result<(), String> {
     .execute(pool)
     .await
     .map_err(|e| e.to_string())?;
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS finance_pick_outcomes (
+            day          TEXT PRIMARY KEY,
+            ticker       TEXT NOT NULL,
+            entry_close  REAL,
+            ret_5d       REAL,
+            ret_10d      REAL,
+            ret_20d      REAL,
+            ret_60d      REAL,
+            updated_at   TEXT NOT NULL
+        )",
+    )
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// Forward realized returns for a past `DailyPick`, computed strictly from
+/// bars on/after `day` (zero look-ahead).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PickOutcome {
+    pub day: String,
+    pub ticker: String,
+    pub entry_close: Option<f64>,
+    pub ret_5d: Option<f64>,
+    pub ret_10d: Option<f64>,
+    pub ret_20d: Option<f64>,
+    pub ret_60d: Option<f64>,
+    pub updated_at: String,
+}
+
+/// Entry close and optional returns at 5, 10, 20, and 60 trading sessions.
+pub type ForwardReturns = (f64, Option<f64>, Option<f64>, Option<f64>, Option<f64>);
+
+/// Compute forward returns from daily bars
+/// starting at the first bar whose UTC date is `>= entry_day` (`YYYY-MM-DD`).
+pub fn compute_forward_returns(bars: &[DailyBar], entry_day: &str) -> Option<ForwardReturns> {
+    let entry_day = chrono::NaiveDate::parse_from_str(entry_day, "%Y-%m-%d").ok()?;
+    let entry_idx = bars.iter().position(|b| {
+        chrono::DateTime::from_timestamp(b.epoch_seconds, 0)
+            .is_some_and(|dt| dt.date_naive() >= entry_day)
+    })?;
+    let entry_close = bars[entry_idx].close;
+    if !(entry_close.is_finite() && entry_close > 0.0) {
+        return None;
+    }
+    let forward = |offset: usize| -> Option<f64> {
+        bars.get(entry_idx + offset)
+            .map(|b| b.close)
+            .filter(|c| c.is_finite() && *c > 0.0)
+            .map(|c| c / entry_close - 1.0)
+    };
+    Some((
+        entry_close,
+        forward(5),
+        forward(10),
+        forward(20),
+        forward(60),
+    ))
+}
+
+/// Refresh forward-return ledger rows for recent picks that have not yet
+/// completed their 60-trading-day observation window.
+pub async fn refresh_pick_outcomes(pool: &Pool<Sqlite>) -> Result<usize, String> {
+    ensure_schema(pool).await?;
+    let rows = sqlx::query(
+        "SELECT p.day, p.ticker
+         FROM finance_daily_picks p
+         LEFT JOIN finance_pick_outcomes o ON o.day = p.day
+         WHERE p.ticker IS NOT NULL AND p.ticker != ''
+           AND (o.day IS NULL OR o.ret_60d IS NULL)
+         ORDER BY p.day DESC
+         LIMIT 20",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let mut updated = 0usize;
+    let now = Utc::now().to_rfc3339();
+    for row in rows {
+        let day: String = row.get("day");
+        let ticker: String = row.get("ticker");
+        let Ok(bars) = market_data::daily_bars(&ticker, "6mo").await else {
+            continue;
+        };
+        let Some((entry_close, r5, r10, r20, r60)) = compute_forward_returns(&bars, &day) else {
+            continue;
+        };
+        sqlx::query(
+            "INSERT OR REPLACE INTO finance_pick_outcomes
+                (day, ticker, entry_close, ret_5d, ret_10d, ret_20d, ret_60d, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&day)
+        .bind(&ticker)
+        .bind(entry_close)
+        .bind(r5)
+        .bind(r10)
+        .bind(r20)
+        .bind(r60)
+        .bind(&now)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+        updated += 1;
+    }
+    Ok(updated)
+}
+
+/// Recent forward-return ledger entries, newest first.
+pub async fn recent_outcomes(pool: &Pool<Sqlite>, limit: i64) -> Result<Vec<PickOutcome>, String> {
+    ensure_schema(pool).await?;
+    let rows = sqlx::query(
+        "SELECT day, ticker, entry_close, ret_5d, ret_10d, ret_20d, ret_60d, updated_at
+         FROM finance_pick_outcomes
+         ORDER BY day DESC
+         LIMIT ?",
+    )
+    .bind(limit.clamp(1, 100))
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(rows
+        .into_iter()
+        .map(|r| PickOutcome {
+            day: r.get("day"),
+            ticker: r.get("ticker"),
+            entry_close: r.get("entry_close"),
+            ret_5d: r.get("ret_5d"),
+            ret_10d: r.get("ret_10d"),
+            ret_20d: r.get("ret_20d"),
+            ret_60d: r.get("ret_60d"),
+            updated_at: r.get("updated_at"),
+        })
+        .collect())
 }
 
 pub async fn load_for_day(pool: &Pool<Sqlite>, day: &str) -> Result<Option<DailyPick>, String> {
@@ -440,6 +596,10 @@ pub fn evidence_from_bars(
             .to_string()
     };
 
+    let invalidation_price = atr_pct
+        .filter(|a| a.is_finite() && *a > 0.0)
+        .map(|a| (close * (1.0 - 2.0 * a)).max(0.01));
+
     CandidateEvidence {
         status,
         tier,
@@ -458,7 +618,138 @@ pub fn evidence_from_bars(
         reversal_risk,
         relaxed_price_gate: close < LITERATURE_PRICE_FLOOR,
         rank_score: None,
+        structural_flags: Vec::new(),
+        invalidation_price,
+        rel_strength_spy_20d: None,
+        rel_strength_spy_60d: None,
+        fundamentals_summary: None,
     }
+}
+
+/// Detect warrants, rights, units, and preferred shares by ticker convention.
+pub fn is_non_common_security(ticker: &str) -> bool {
+    let t = ticker.trim().to_uppercase();
+    if t.is_empty() {
+        return false;
+    }
+    if t.ends_with("-W")
+        || t.ends_with(".WS")
+        || t.ends_with("-WS")
+        || t.ends_with("-WT")
+        || t.ends_with("-R")
+        || t.ends_with("-U")
+        || t.ends_with("-P")
+        || t.contains("-P")
+    {
+        return true;
+    }
+    // Nasdaq 5-letter suffix conventions for warrants (W), rights (R), units (U).
+    if t.len() == 5 && t.bytes().all(|b| b.is_ascii_alphabetic()) {
+        if let Some(last) = t.bytes().last() {
+            if matches!(last, b'W' | b'R' | b'U') {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Layer 1: structural & corporate-action trap screening.
+///
+/// One-way only: can veto (`eligible = false`) or attach a warning flag,
+/// never promote a candidate.
+pub fn apply_structural_screen(ticker: &str, bars: &[DailyBar], evidence: &mut CandidateEvidence) {
+    if is_non_common_security(ticker) {
+        evidence.vetoes.push(format!(
+            "non-common instrument ({ticker}: warrant/unit/right/preferred)"
+        ));
+        evidence.eligible = false;
+        evidence.tier = None;
+    }
+
+    // Buyout-pin flatline trap: pending fixed-price acquisitions compress into
+    // a razor-thin range (<1.5% over 10 sessions and ATR < 0.4% of price) that
+    // fools pure volatility-contraction / 52w-high scanners.
+    if bars.len() >= 10 {
+        let recent = &bars[bars.len() - 10..];
+        let hi = recent
+            .iter()
+            .map(|b| b.high)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let lo = recent.iter().map(|b| b.low).fold(f64::INFINITY, f64::min);
+        let last_close = recent.last().map(|b| b.close).unwrap_or(0.0);
+        if last_close > 0.0 && hi.is_finite() && lo.is_finite() {
+            let span_pct = (hi - lo) / last_close;
+            let tiny_atr = evidence.atr_pct.is_some_and(|a| a < 0.004);
+            if span_pct < 0.015 && tiny_atr {
+                evidence.vetoes.push(format!(
+                    "buyout-pin / flatline range ({:.2}% over 10d, ATR {:.2}%)",
+                    span_pct * 100.0,
+                    evidence.atr_pct.unwrap_or(0.0) * 100.0
+                ));
+                evidence.eligible = false;
+                evidence.tier = None;
+            }
+        }
+    }
+
+    // Abnormal single-session jump/drop in last 60 sessions (possible unadjusted
+    // reverse split or distressed corporate action).
+    if bars.len() >= 2 {
+        let start = bars.len().saturating_sub(60);
+        let window = &bars[start..];
+        let mut max_jump = 0.0_f64;
+        let mut min_drop = 0.0_f64;
+        for pair in window.windows(2) {
+            let prev = pair[0].close;
+            let curr = pair[1].close;
+            if prev > 0.0 && curr > 0.0 {
+                let ret = curr / prev - 1.0;
+                if ret > max_jump {
+                    max_jump = ret;
+                }
+                if ret < min_drop {
+                    min_drop = ret;
+                }
+            }
+        }
+        if max_jump >= 3.0 {
+            evidence.structural_flags.push(format!(
+                "extreme single-day jump (+{:.0}%) in last 60d — check for reverse split or halt",
+                max_jump * 100.0
+            ));
+        }
+        if min_drop <= -0.75 {
+            evidence.structural_flags.push(format!(
+                "extreme single-day drop ({:.0}%) in last 60d — check for distressed event",
+                min_drop * 100.0
+            ));
+        }
+    }
+
+    if !evidence.eligible {
+        evidence.status = format!("ineligible — {}", evidence.vetoes.join("; "));
+    }
+}
+
+/// Layer 2: excess return vs benchmark over `lookback` trading sessions.
+pub fn relative_strength_excess(
+    bars: &[DailyBar],
+    benchmark: &[DailyBar],
+    lookback: usize,
+) -> Option<f64> {
+    if lookback == 0 || bars.len() <= lookback || benchmark.len() <= lookback {
+        return None;
+    }
+    let s0 = bars[bars.len() - 1 - lookback].close;
+    let s1 = bars[bars.len() - 1].close;
+    let b0 = benchmark[benchmark.len() - 1 - lookback].close;
+    let b1 = benchmark[benchmark.len() - 1].close;
+    if !(s0 > 0.0 && s1 > 0.0 && b0 > 0.0 && b1 > 0.0) {
+        return None;
+    }
+    let excess = (s1 / s0 - 1.0) - (b1 / b0 - 1.0);
+    excess.is_finite().then_some(excess)
 }
 
 /// Cross-sectional z-score. A single point, or a pack with no spread, scores
@@ -553,9 +844,33 @@ pub fn rank_candidates(candidates: Vec<CloseCandidate>) -> Vec<CloseCandidate> {
 /// series is not a silent pass. A name whose *indicators* cannot be computed
 /// does NOT drop out: it reaches the judge with an evidence block that says so.
 pub async fn surviving_candidates() -> Result<Vec<CloseCandidate>, String> {
+    surviving_candidates_report().await.map(|(out, _)| out)
+}
+
+/// What the survivor pass saw besides the survivors: how many tickers it asked
+/// market data about and how many of those requests FAILED. "Nothing survived"
+/// because the loop gate said no is a working scanner; "nothing survived"
+/// because every price request failed is an outage, and the two must not look
+/// alike to the agent-health record.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SurvivorStats {
+    pub asked: usize,
+    pub market_failed: usize,
+}
+
+impl SurvivorStats {
+    /// Every price request failed.
+    pub fn market_down(&self) -> bool {
+        self.asked > 0 && self.market_failed == self.asked
+    }
+}
+
+/// [`surviving_candidates`] plus the [`SurvivorStats`].
+pub async fn surviving_candidates_report() -> Result<(Vec<CloseCandidate>, SurvivorStats), String> {
+    let mut stats = SurvivorStats::default();
     let raw = picker::top_picks().await?;
     if raw.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), stats));
     }
     // The liquidity floor is a multiple of the size this book actually takes,
     // read from the trade journal rather than chosen (F0 §5.1 G2). A journal
@@ -569,6 +884,10 @@ pub async fn surviving_candidates() -> Result<Vec<CloseCandidate>, String> {
         Err(_) => None,
     };
     let batch = raw.len().min(MAX_CANDIDATES);
+    // Fetch SPY daily bars once per pass for 20d/60d market relative strength.
+    let spy_bars = market_data::daily_bars("SPY", market_data::DEFAULT_BARS_RANGE)
+        .await
+        .ok();
     let mut out = Vec::new();
     for v in raw.into_iter().take(MAX_CANDIDATES) {
         let Some(ticker) = v
@@ -580,9 +899,13 @@ pub async fn surviving_candidates() -> Result<Vec<CloseCandidate>, String> {
         else {
             continue;
         };
+        stats.asked += 1;
         let closes = match market_data::daily_closes(&ticker, "1y").await {
             Ok(c) => c,
-            Err(_) => continue,
+            Err(_) => {
+                stats.market_failed += 1;
+                continue;
+            }
         };
         let gate = pick_loop::validate_closes(&closes, batch);
         if !gate.passed {
@@ -595,11 +918,33 @@ pub async fn surviving_candidates() -> Result<Vec<CloseCandidate>, String> {
         // change which names pass it, which is not a change this layer is
         // allowed to make. 300 because chan_pos_252 needs 252 bars BEFORE
         // today and "1y" would fall short on the first holiday (F0 §6).
-        let evidence = match market_data::daily_bars(&ticker, market_data::DEFAULT_BARS_RANGE).await
-        {
-            Ok(bars) => evidence_from_bars(&bars, position_size),
-            Err(e) => CandidateEvidence::feed_failed(e),
-        };
+        let mut evidence =
+            match market_data::daily_bars(&ticker, market_data::DEFAULT_BARS_RANGE).await {
+                Ok(bars) => {
+                    let mut ev = evidence_from_bars(&bars, position_size);
+                    apply_structural_screen(&ticker, &bars, &mut ev);
+                    if let Some(spy) = spy_bars.as_deref() {
+                        ev.rel_strength_spy_20d = relative_strength_excess(&bars, spy, 20);
+                        ev.rel_strength_spy_60d = relative_strength_excess(&bars, spy, 60);
+                    }
+                    ev
+                }
+                Err(e) => CandidateEvidence::feed_failed(e),
+            };
+        if evidence.eligible {
+            evidence.fundamentals_summary = Some(
+                match market_data::fundamentals(&ticker, "annual", 2).await {
+                    Ok(f) => market_data::describe_fundamentals(&f),
+                    Err(market_data::FundamentalsError::NotConfigured) => {
+                        "fundamentals unavailable — FINANCIAL_DATASETS_API_KEY not configured"
+                            .into()
+                    }
+                    Err(market_data::FundamentalsError::Failed(_)) => {
+                        "fundamentals unavailable — fetch failed".into()
+                    }
+                },
+            );
+        }
         out.push(CloseCandidate {
             ticker,
             company_name: v
@@ -631,7 +976,7 @@ pub async fn surviving_candidates() -> Result<Vec<CloseCandidate>, String> {
             evidence,
         });
     }
-    Ok(rank_candidates(out))
+    Ok((rank_candidates(out), stats))
 }
 
 pub fn none_pick(day: &str, why: impl Into<String>, candidates: usize) -> DailyPick {
@@ -681,6 +1026,12 @@ pub const EVIDENCE_SEMANTICS: &str = "Each candidate carries an `evidence` block
      unconfirmed. High volume on its own is not a reason to buy.\n\
      5. `reversalRisk: true` IS A WARNING, not enthusiasm: sustained elevated turnover predicts \
      LOWER forward returns in exactly this kind of name.\n\
+     6. `structuralFlags`, `relStrengthSpy20d`/`relStrengthSpy60d`, `invalidationPrice`, and \
+     `fundamentalsSummary` are supplementary risk/context signals: positive relative strength \
+     means the name outperformed SPY over that window; `structuralFlags` warns of extreme \
+     single-day jumps/drops (possible reverse splits or distressed events); `invalidationPrice` \
+     is `close - 2*ATR20` (a technical stop reference, not a target); if `fundamentalsSummary` \
+     says unavailable, do NOT invent fundamental claims.\n\
      `tier` is A (best) to D, already computed; the list arrives in rank order. `tier: null` \
      with a `status` saying indicators are unavailable means the history was too short to \
      compute them — judge that name on the scanner's own case, and do NOT assume the missing \
@@ -710,22 +1061,66 @@ pub async fn judge_with_opus(
         "Session day {day}. CANDIDATES:\n{}",
         serde_json::to_string_pretty(candidates).unwrap_or_default()
     ));
-    let (response, _usage) = provider
-        .complete(
-            &crate::model::ModelConfig::new(&model_name).map_err(|e| e.to_string())?,
-            "financier-close",
-            &system,
-            std::slice::from_ref(&user),
-            &[],
-        )
-        .await
-        .map_err(|e| format!("Opus did not answer ({e}). No pick invented."))?;
+    let manager = std::sync::Arc::new(crate::session::SessionManager::instance());
+    let session = AccountedFastCompletion::ensure_background_session(
+        std::sync::Arc::clone(&manager),
+        "financier-close",
+    )
+    .await
+    .map_err(|e| format!("Financier session unavailable ({e}). No pick invented."))?;
+    let (response, _usage) = AccountedFastCompletion::complete_accounted(
+        manager,
+        session,
+        provider,
+        &system,
+        std::slice::from_ref(&user),
+        &[],
+        false,
+    )
+    .await
+    .map_err(|e| format!("Opus did not answer ({e}). No pick invented."))?;
     Ok(parse_judgment(
         day,
         &response.as_concat_text(),
         candidates,
         &format!("{provider_name}/{model_name}"),
     ))
+}
+
+/// Run the Financier's close-of-day Opus judgement on demand against the
+/// scanner's latest completed results, persisting the result (replacing any
+/// earlier row for the same session day).
+pub async fn run_judgement_now(pool: &Pool<Sqlite>) -> Result<DailyPick, String> {
+    let s = picker::status().await;
+    if !s.reachable {
+        return Err(format!(
+            "the scanner is not running at {} — start it before running the judgement",
+            s.base_url
+        ));
+    }
+    if s.scan_in_progress {
+        return Err(
+            "a scan is currently in progress — wait for it to finish before running the judgement"
+                .into(),
+        );
+    }
+    let day = crate::trading_calendar::session_day(Utc::now());
+    let candidates = surviving_candidates().await?;
+    let pick = if candidates.is_empty() {
+        none_pick(
+            &day,
+            "The scanner finished and no name cleared the loop gate. No pick for tomorrow.",
+            0,
+        )
+    } else {
+        match judge_with_opus(&day, &candidates).await {
+            Ok(p) => p,
+            Err(e) => none_pick(&day, e, candidates.len()),
+        }
+    };
+    save(pool, &pick).await?;
+    let _ = refresh_pick_outcomes(pool).await;
+    Ok(pick)
 }
 
 fn opus_model() -> Result<(String, String), String> {
@@ -852,6 +1247,14 @@ pub fn notify_copy(pick: &DailyPick) -> (String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn financier_judge_cannot_bypass_shared_paid_dispatch_boundary() {
+        let source = include_str!("financier_close.rs");
+        let direct_call = [".", "complete("].concat();
+        assert!(source.contains("complete_accounted"));
+        assert!(!source.contains(&direct_call));
+    }
 
     fn cand(ticker: &str) -> CloseCandidate {
         CloseCandidate {
@@ -1358,5 +1761,96 @@ mod tests {
         let got = parse_judgment("2026-08-24", "sure, buy everything", &[cand("SHOP")], "x");
         assert!(got.ticker.is_none());
         assert!(got.why.contains("No pick invented"));
+    }
+
+    #[test]
+    fn structural_screen_vetoes_warrants_and_buyout_pins_and_flags_split_jumps() {
+        assert!(is_non_common_security("ACMEW"));
+        assert!(is_non_common_security("SPAC-U"));
+        assert!(is_non_common_security("XYZ.WS"));
+        assert!(!is_non_common_security("AAPL"));
+        assert!(!is_non_common_security("NVDA"));
+
+        // Buyout-pin flatline: 10 bars stuck at $10.00 +/- $0.02 with tiny ATR.
+        let flat_bars: Vec<DailyBar> = (0..12)
+            .map(|i| DailyBar {
+                epoch_seconds: 1_700_000_000 + i * 86_400,
+                open: 10.0,
+                high: 10.02,
+                low: 9.99,
+                close: 10.01,
+                volume: 500_000,
+            })
+            .collect();
+        let mut ev = CandidateEvidence {
+            eligible: true,
+            tier: Some("A".into()),
+            atr_pct: Some(0.002),
+            ..Default::default()
+        };
+        apply_structural_screen("ACME", &flat_bars, &mut ev);
+        assert!(!ev.eligible, "buyout pin must be vetoed");
+        assert!(ev.tier.is_none());
+        assert!(ev.vetoes.iter().any(|v| v.contains("buyout-pin")));
+
+        // Reverse-split jump warning (does not hard-veto a common stock, flags it).
+        let mut split_bars = flat_bars.clone();
+        split_bars[11].close = 50.0;
+        let mut ev_split = CandidateEvidence {
+            eligible: true,
+            tier: Some("B".into()),
+            atr_pct: Some(0.03),
+            ..Default::default()
+        };
+        apply_structural_screen("NVDA", &split_bars, &mut ev_split);
+        assert!(ev_split.eligible);
+        assert!(ev_split
+            .structural_flags
+            .iter()
+            .any(|f| f.contains("reverse split")));
+    }
+
+    #[test]
+    fn relative_strength_excess_measures_outperformance_vs_benchmark() {
+        let mk = |start: f64, step: f64| -> Vec<DailyBar> {
+            (0..30)
+                .map(|i| DailyBar {
+                    epoch_seconds: 1_700_000_000 + i * 86_400,
+                    open: start + i as f64 * step,
+                    high: start + i as f64 * step + 0.5,
+                    low: start + i as f64 * step - 0.5,
+                    close: start + i as f64 * step,
+                    volume: 1_000_000,
+                })
+                .collect()
+        };
+        // Stock rises from 10 to 12 (+20%) over 20d; SPY rises from 100 to 105 (+5%).
+        let stock = mk(9.1, 0.1);
+        let spy = mk(97.75, 0.25);
+        let rs = relative_strength_excess(&stock, &spy, 20).expect("enough bars");
+        assert!(rs > 0.10, "expected positive excess return, got {rs}");
+    }
+
+    #[test]
+    fn compute_forward_returns_tracks_5_10_20_60_day_horizons() {
+        // 2026-01-01T00:00:00Z = 1767225600
+        let base = 1_767_225_600_i64;
+        let bars: Vec<DailyBar> = (0..65)
+            .map(|i| DailyBar {
+                epoch_seconds: base + i * 86_400,
+                open: 100.0 + i as f64,
+                high: 101.0 + i as f64,
+                low: 99.0 + i as f64,
+                close: 100.0 + i as f64,
+                volume: 100_000,
+            })
+            .collect();
+        let (entry, r5, r10, r20, r60) =
+            compute_forward_returns(&bars, "2026-01-01").expect("entry found");
+        assert!((entry - 100.0).abs() < 1e-9);
+        assert!((r5.unwrap() - 0.05).abs() < 1e-9);
+        assert!((r10.unwrap() - 0.10).abs() < 1e-9);
+        assert!((r20.unwrap() - 0.20).abs() < 1e-9);
+        assert!((r60.unwrap() - 0.60).abs() < 1e-9);
     }
 }

@@ -1,10 +1,15 @@
-import { useState, useCallback, useRef, useEffect, useImperativeHandle, forwardRef, type CSSProperties } from 'react';
+import { useState, useCallback, useRef, useEffect, useId, useImperativeHandle, forwardRef, type CSSProperties } from 'react';
 import { useCommandCenter } from '../../lib/store';
-import { concentric, duration, ease, font, radius, textSize } from '../../styles/tokens';
+import { useWorkspaceVisible } from '../../lib/workspaceVisibility';
+import { QuickStartHint } from './QuickStartHint';
+import { SEARCH_TEMPLATE_KEY, DUCKDUCKGO_SEARCH, GOOGLE_SEARCH, getSearchTemplate, resolveAddress } from './addressInput';
+import { concentric, duration, ease, font, radius, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
+import { GlassView } from '../common/GlassView';
+import { OnGlassContext } from '../../styles/onGlass';
 import { useGlass } from '../common/Glass';
-import { useBrowserContentBridge } from '../../hooks/useBrowserContentBridge';
+import { acknowledgeNavigation, isNavigationPending, useBrowserContentBridge } from '../../hooks/useBrowserContentBridge';
 import { useBrowserActBridge } from '../../hooks/useBrowserActBridge';
 import {
   FiRefreshCw,
@@ -18,6 +23,8 @@ import {
 } from 'react-icons/fi';
 import { BrowserTabs, type BrowserTab } from './BrowserTabs';
 import { BookmarksBar } from './BookmarksBar';
+import { BookmarksSlot } from '../voice/CallOfferSurfaces';
+import { useCallDecision, useCallOfferStore } from '../../lib/callOfferStore';
 import {
   ADDRESS_RADIUS,
   CHROME_GEOM,
@@ -26,16 +33,22 @@ import {
 import {
   applyEvent,
   bufferEvent,
+  browserNavigationReady,
   downloadCapturedDecision,
   extractTitle,
   isPlaceholderUrl,
   popupTabDecision,
   replayEvents,
+  updateBrowserPageLoadState,
+  type BrowserPageLoadState,
   type PendingEvent,
 } from './tabIdentity';
-import { CHAT_LAUNCHER_MARGIN } from '../chat/ChatLauncher';
+import { CHAT_LAUNCHER_MARGIN, LAUNCHER_FOOTER_ATTR } from '../chat/ChatLauncher';
 import { nextPaneTabId, usePaneTabCycling } from '../build/paneTabCycling';
 import { createBoundsPump } from './boundsPump';
+import { api as browserApi, type BrowserHistoryEntry } from '../../lib/api';
+import { historySuggestions, recordHistory } from './historyLogic';
+import { canStartBrowserNavigation, isCurrentBrowserNavigation } from '../../lib/browserNavigationRequest';
 
 import { Tooltip } from '../common/Tooltip';
 // ── Tauri API loader (cached, no module-level mutation) ──
@@ -50,6 +63,10 @@ let apiPromise: Promise<TauriApi | null> | null = null;
 
 function getTauriApi(): Promise<TauriApi | null> {
   if (cachedApi) return Promise.resolve(cachedApi);
+  // No IPC bridge (a plain browser tab, e.g. the dev server): the Tauri module
+  // imports fine but every `listen` throws `transformCallback` of undefined.
+  // Behave as "not under Tauri" instead (QA 2026-10-07 Q6).
+  if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return Promise.resolve(null);
   if (!apiPromise) {
     apiPromise = (async () => {
       try {
@@ -97,14 +114,6 @@ function getUrlProtocol(url: string): 'https' | 'http' | 'other' {
   return 'other';
 }
 
-function normalizeUrl(input: string): string {
-  const trimmed = input.trim();
-  if (!trimmed) return '';
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  if (/^[a-zA-Z0-9-]+\.[a-zA-Z]{2,}/.test(trimmed)) return `https://${trimmed}`;
-  return `https://www.google.com/search?q=${encodeURIComponent(trimmed)}`;
-}
-
 // ── Module-level state persists across workspace switches (mount/unmount) ──
 let persistedTabs: BrowserTab[] | null = null;
 let persistedActiveTabId: string | null = null;
@@ -116,13 +125,29 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
   // One glass plane for the top chrome stack + one for the status bar (D1/D3).
   // Content between them stays opaque. Material comes from the shared token
   // via useGlass — never a hand-rolled backdropFilter (D7).
-  const chromeGlass = useGlass('glass');
+  // R1-M8: the tab/address strip is a toolbar band — bar tier. (Outside
+  // the byte-hashed syncBounds region.)
+  const chromeGlass = useGlass('bar');
   const overlayBlocking = useCommandCenter(s => s.overlayBlockingBrowser);
   const chatLauncherSize = useCommandCenter(s => s.chatLauncherSize);
   const chatDockOpen = useCommandCenter(s => s.chatDockOpen);
   const pendingBrowserUrl = useCommandCenter(s => s.pendingBrowserUrl);
+  const pendingBrowserNavigationRequestId = useCommandCenter(s => s.pendingBrowserNavigationRequestId);
+  const pendingBrowserNavigationDeadlineUnixMs = useCommandCenter(s => s.pendingBrowserNavigationDeadlineUnixMs);
   const clearPendingBrowserUrl = useCommandCenter(s => s.clearPendingBrowserUrl);
 
+  const [searchTemplate, setSearchTemplate] = useState(getSearchTemplate);
+  useEffect(() => {
+    const syncSearchEngine = (event: StorageEvent) => {
+      if (event.key === SEARCH_TEMPLATE_KEY || event.key === null) setSearchTemplate(getSearchTemplate());
+    };
+    window.addEventListener('storage', syncSearchEngine);
+    return () => window.removeEventListener('storage', syncSearchEngine);
+  }, []);
+  const changeSearchEngine = (template: string) => {
+    setSearchTemplate(template);
+    try { localStorage.setItem(SEARCH_TEMPLATE_KEY, template); } catch { /* Keep this window's choice. */ }
+  };
   const [tabs, setTabs] = useState<BrowserTab[]>(() => {
     if (initialTab) return [initialTab];
     if (!detached && persistedTabs) return persistedTabs;
@@ -135,6 +160,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
   const [urlInput, setUrlInput] = useState('');
   const [api, setApi] = useState<TauriApi | null>(null);
   const [zoomLevel, setZoomLevel] = useState(1.0);
+  const [history, setHistory] = useState<BrowserHistoryEntry[]>([]);
   const urlInputRef = useRef<HTMLInputElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -167,6 +193,9 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
   // The tab then sits on "New Tab" forever, which also blinds the agent: it
   // picks tabs by label (reported 2026-08-04). See tabIdentity.ts.
   const pendingEventsRef = useRef<Map<string, PendingEvent[]>>(new Map());
+  const pageLoadStatesRef = useRef<Map<string, BrowserPageLoadState>>(new Map());
+  const pageLoadListenerReadyRef = useRef<Promise<boolean> | null>(null);
+  const processingNavigationRequestsRef = useRef<Set<string>>(new Set());
 
   /** Apply an event to the tab owning `webviewId`, or buffer it if no tab has
    *  claimed that id yet. The single entry point for every identity update. */
@@ -232,6 +261,36 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
 
   const activeTab = tabs.find((t) => t.id === activeTabId);
 
+  // Call detection: which tabs exist and which one is in front (the main window's Browser only; a pop-out
+  // window has no detector of its own). The tab glyph and the offer row read the one shared decision.
+  const callGlyphs = useCallDecision().glyphs;
+  const callViewId = useId();
+  useEffect(() => {
+    if (detached) return;
+    useCallOfferStore.getState().publishBrowser(
+      callViewId,
+      tabs.flatMap((t) => (t.webviewId ? [{ webviewId: t.webviewId, url: t.url, title: t.label }] : [])),
+      activeTab?.webviewId ?? null,
+    );
+  }, [tabs, activeTab?.webviewId, detached, callViewId]);
+  useEffect(() => () => { if (!detached) useCallOfferStore.getState().clearBrowser(callViewId); }, [detached, callViewId]);
+  // Is this Browser on screen? A workspace that is not current stays mounted with display:none, so its content area has no
+  // size. Its own observer, apart from the frozen `syncBounds` (gate 6): a popover over the pane does not hide the pane.
+  useEffect(() => {
+    if (detached) return;
+    const el = containerRef.current;
+    if (!el) return;
+    const report = () => {
+      const r = el.getBoundingClientRect();
+      useCallOfferStore.getState().setBrowserVisible(callViewId, r.width > 0 && r.height > 0);
+    };
+    report();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(report);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [detached, callViewId]);
+
   // ── The address bar mirrors the ACTIVE TAB'S URL. One source of truth ──
   //
   // It used to be independent state written from a dozen call sites, one of
@@ -287,7 +346,10 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
   }, [ingest]);
 
   // Bridge: daemon MCP tool → Tauri webview content extraction → daemon fulfillment
-  useBrowserContentBridge(activeTab?.webviewId ?? null);
+  const contentBridgeHasActiveWebview = useBrowserContentBridge(
+    activeTab?.webviewId ?? null,
+    pageLoadStatesRef,
+  );
   // Bridge: daemon MCP tool → Tauri webview snapshot/act (#649) → daemon fulfillment
   // Owned webviews (all tabs), not just the active one: the act event fans out
   // to every client, so ownership decides who performs it (#939).
@@ -301,6 +363,17 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
     getTauriApi().then((resolved) => {
       setApi(resolved);
     });
+  }, []);
+
+  // Address suggestions use the same daemon-persisted browser state as
+  // bookmarks and tab sets. Loading is best-effort: a down daemon must not
+  // make the browser address field unusable.
+  useEffect(() => {
+    let cancelled = false;
+    browserApi.getBrowserHistory()
+      .then((response) => { if (!cancelled) setHistory(response.entries); })
+      .catch(() => {});
+    return () => { cancelled = true; };
   }, []);
 
   // ── Persist CONTINUOUSLY, not on unmount ──
@@ -416,7 +489,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
     // still overlays, and it covers the pane entirely, so reserve nothing here.
     const launcher = chatLauncherSizeRef.current;
     if (launcher) {
-      const reservedTop = window.innerHeight - launcher.height - 2 * CHAT_LAUNCHER_MARGIN;
+      const reservedTop = window.innerHeight - launcher.height - 2 * CHAT_LAUNCHER_MARGIN - (launcher.bottomInset ?? 0);
       const reservedLeft = window.innerWidth - launcher.width - 2 * CHAT_LAUNCHER_MARGIN;
       const intersectsCorner =
         rect.y + rect.height > reservedTop && rect.x + rect.width > reservedLeft;
@@ -533,6 +606,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
     const windowUnlisteners: Array<() => void> = [];
     (async () => {
       try {
+        if (!('__TAURI_INTERNALS__' in window)) return;
         const { getCurrentWindow } = await import('@tauri-apps/api/window');
         const win = getCurrentWindow();
         const onWindowSignal = async () => {
@@ -636,6 +710,11 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
     if (!api) return;
 
     let unlisten: (() => void) | null = null;
+    let resolvePageLoadListenerReady: (ready: boolean) => void = () => {};
+    const pageLoadListenerReady = new Promise<boolean>((resolve) => {
+      resolvePageLoadListenerReady = resolve;
+    });
+    pageLoadListenerReadyRef.current = pageLoadListenerReady;
 
     // MAIN-FRAME page loads. Emitted from Rust's `on_page_load`, which wraps
     // WebKit's didCommit/didFinish — main-frame-only callbacks carrying the
@@ -643,6 +722,14 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
     // frame, so an ad iframe could rename the tab and rewrite the address bar.
     api.listen('browser_page_load', (e) => {
       const payload = e.payload as { webview_id: string; url: string; loading: boolean };
+      pageLoadStatesRef.current.set(
+        payload.webview_id,
+        updateBrowserPageLoadState(
+          pageLoadStatesRef.current.get(payload.webview_id),
+          payload.url,
+          payload.loading,
+        ),
+      );
       if (payload.loading) {
         // A commit: this webview's main frame now has real content behind
         // it. Recorded so `browser_download_captured` (below) can tell a
@@ -659,7 +746,8 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
       ingest(payload.webview_id, { kind: 'load', url: payload.url, loading: payload.loading });
     }).then((fn) => {
       unlisten = fn;
-    });
+      resolvePageLoadListenerReady(true);
+    }).catch(() => resolvePageLoadListenerReady(false));
 
     // Listen for page title changes from the native webview.
     let unlistenTitle: (() => void) | null = null;
@@ -732,24 +820,32 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
     // Listen for OAuth completion to close the OAuth tab
     let unlistenOAuthComplete: (() => void) | null = null;
     api.listen('browser_oauth_complete', () => {
-      // Find and close any tab with an OAuth URL
-      setTabs((prev) => {
-        const oauthTab = prev.find(
+      // Close the native child before removing the OAuth tab, using the same
+      // authoritative ordering as a user-confirmed tab close.
+      void (async () => {
+        const oauthTab = tabsRef.current.find(
           (t) => t.url.includes('accounts.google.com') || t.label.startsWith('OAuth:'),
         );
         if (oauthTab?.webviewId && apiRef.current) {
-          apiRef.current.invoke('close_browser', { webviewId: oauthTab.webviewId }).catch(() => {});
+          try {
+            await apiRef.current.invoke('close_browser', { webviewId: oauthTab.webviewId });
+          } catch (error) {
+            console.error('[browser] OAuth close failed; retaining tab:', error);
+            return;
+          }
         }
-        const remaining = prev.filter(
-          (t) => !t.url.includes('accounts.google.com') && !t.label.startsWith('OAuth:'),
-        );
-        if (remaining.length === 0) {
-          const newTab = createTab();
-          setActiveTabId(newTab.id);
-          return [newTab];
-        }
-        return remaining;
-      });
+        setTabs((prev) => {
+          const remaining = prev.filter(
+            (t) => !t.url.includes('accounts.google.com') && !t.label.startsWith('OAuth:'),
+          );
+          if (remaining.length === 0) {
+            const newTab = createTab();
+            setActiveTabId(newTab.id);
+            return [newTab];
+          }
+          return remaining;
+        });
+      })();
     }).then((fn) => {
       unlistenOAuthComplete = fn;
     });
@@ -805,6 +901,10 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
     });
 
     return () => {
+      resolvePageLoadListenerReady(false);
+      if (pageLoadListenerReadyRef.current === pageLoadListenerReady) {
+        pageLoadListenerReadyRef.current = null;
+      }
       unlisten?.();
       unlistenTitle?.();
       unlistenNewWindow?.();
@@ -815,17 +915,72 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
   }, [api, ingest, resyncUrl]);
 
   const handleOpenUrl = useCallback(
-    async (url: string, label?: string) => {
-      if (!apiRef.current) return;
-      if (isPlaceholderUrl(url)) return;
+    async (url: string, label?: string, navigationRequestId?: string, navigationDeadlineUnixMs?: number) => {
+      const navigationIsCurrent = () => {
+        if (!navigationRequestId || navigationDeadlineUnixMs === undefined) return false;
+        const state = useCommandCenter.getState();
+        return isCurrentBrowserNavigation(
+          navigationRequestId,
+          navigationDeadlineUnixMs,
+          state.pendingBrowserNavigationRequestId,
+          state.pendingBrowserNavigationDeadlineUnixMs,
+          Date.now(),
+        ) && !state.buildBrowserHidden;
+      };
+
+      if (!apiRef.current) {
+        if (navigationRequestId) await acknowledgeNavigation(navigationRequestId, { ok: false, error: 'Browser API unavailable.' });
+        return;
+      }
+      if (isPlaceholderUrl(url) || !/^https?:\/\//i.test(url)) {
+        if (navigationRequestId) await acknowledgeNavigation(navigationRequestId, { ok: false, error: 'Invalid browser URL.' });
+        return;
+      }
+
+      if (navigationRequestId) {
+        if (!(await canStartBrowserNavigation(
+          navigationRequestId,
+          navigationDeadlineUnixMs ?? 0,
+          () => Date.now(),
+          navigationIsCurrent,
+          isNavigationPending,
+        ))) {
+          return;
+        }
+        const listenerReady = pageLoadListenerReadyRef.current;
+        if (!listenerReady || !(await listenerReady)) {
+          await acknowledgeNavigation(navigationRequestId, {
+            ok: false,
+            requested_url: url,
+            error: 'The browser page-load listener is not ready.',
+          });
+          return;
+        }
+      }
 
       const rect = containerRef.current?.getBoundingClientRect();
       const tab = createTab();
+      const previousActiveTabId = activeTabIdRef.current;
       tab.url = url;
       tab.label = label || extractTitle(url);
       tab.loading = true;
+      // Snapshot before creating the native view. Page-load events can arrive
+      // before create_browser_webview returns its identifier, and native view
+      // IDs may be reused; both cases are handled by comparing the resulting
+      // generation against this pre-request baseline.
+      const pageLoadGenerationsBeforeOpen = new Map<string, number>();
+      pageLoadStatesRef.current.forEach((state, id) => {
+        pageLoadGenerationsBeforeOpen.set(id, state.generation);
+      });
 
       try {
+        if (navigationRequestId && !(await canStartBrowserNavigation(
+          navigationRequestId,
+          navigationDeadlineUnixMs ?? 0,
+          () => Date.now(),
+          navigationIsCurrent,
+          isNavigationPending,
+        ))) return;
         const webviewId = (await apiRef.current.invoke('create_browser_webview', {
           url,
           windowLabel: ownerWindowLabel,
@@ -837,14 +992,97 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
         tab.webviewId = webviewId;
         tab.loading = false;
       } catch (err) {
+        if (navigationRequestId) {
+          await acknowledgeNavigation(navigationRequestId, {
+            ok: false,
+            requested_url: url,
+            error: `Could not create browser tab: ${err}`,
+          });
+          return;
+        }
         tab.label = `Error: ${err}`;
         tab.loading = false;
       }
 
+      if (navigationRequestId) {
+        const pending = await isNavigationPending(navigationRequestId);
+        if (!pending || !navigationIsCurrent()) {
+          if (tab.webviewId) {
+            await apiRef.current.invoke('close_browser', { webviewId: tab.webviewId }).catch(() => {});
+          }
+          return;
+        }
+      }
+
+      if (tab.webviewId) {
+        const nextHistory = recordHistory(history, url, tab.label);
+        setHistory(nextHistory);
+        browserApi.recordBrowserHistory(nextHistory.find((entry) => entry.url === url)!).catch(() => {});
+      }
+
       setTabs((prev) => [...prev, tab]);
       setActiveTabId(tab.id);
+
+      if (navigationRequestId) {
+        const deadline = navigationDeadlineUnixMs ?? 0;
+        let selected = false;
+        let loaded: BrowserPageLoadState | undefined;
+        while (Date.now() < deadline && navigationIsCurrent()) {
+          await new Promise<void>((resolve) => setTimeout(resolve, 25));
+          const active = tabsRef.current.find((candidate) => candidate.id === tab.id);
+          loaded = tab.webviewId ? pageLoadStatesRef.current.get(tab.webviewId) : undefined;
+          if (browserNavigationReady({
+            tabId: tab.id,
+            webviewId: tab.webviewId ?? undefined,
+            minimumGeneration: tab.webviewId
+              ? (pageLoadGenerationsBeforeOpen.get(tab.webviewId) ?? 0)
+              : 0,
+            activeTabId: activeTabIdRef.current,
+            activeTabWebviewId: active?.webviewId ?? undefined,
+            readBridgeWebviewId: tab.webviewId && contentBridgeHasActiveWebview(tab.webviewId)
+              ? tab.webviewId
+              : undefined,
+            page: loaded,
+          })) {
+            selected = true;
+            break;
+          }
+        }
+        if (selected && !navigationIsCurrent()) selected = false;
+        const acknowledged = await acknowledgeNavigation(navigationRequestId, selected
+          ? {
+              ok: true,
+              requested_url: url,
+              navigation_started: true,
+              webview_id: tab.webviewId ?? undefined,
+              url: loaded?.url,
+              navigation_generation: loaded?.generation,
+            }
+          : { ok: false, requested_url: url, error: 'The requested page did not finish loading in the active browser tab.' });
+        if (!selected || !acknowledged) {
+          if (tab.webviewId) {
+            await apiRef.current.invoke('close_browser', { webviewId: tab.webviewId }).catch(() => {});
+          }
+          setTabs((prev) => {
+            const next = prev.filter((candidate) => candidate.id !== tab.id);
+            if (activeTabIdRef.current === tab.id) {
+              const fallback = next.some((candidate) => candidate.id === previousActiveTabId)
+                ? previousActiveTabId
+                : next[0]?.id;
+              if (fallback) {
+                setActiveTabId(fallback);
+              } else {
+                const replacement = createTab();
+                next.push(replacement);
+                setActiveTabId(replacement.id);
+              }
+            }
+            return next;
+          });
+        }
+      }
     },
-    [ownerWindowLabel],
+    [history, ownerWindowLabel, contentBridgeHasActiveWebview],
   );
   openUrlRef.current = handleOpenUrl;
 
@@ -854,21 +1092,42 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
   useEffect(() => {
     if (!pendingBrowserUrl || !api) return;
     let cancelled = false;
+    const requestId = pendingBrowserNavigationRequestId ?? undefined;
+    if (requestId && processingNavigationRequestsRef.current.has(requestId)) return;
+    if (requestId && (pendingBrowserNavigationDeadlineUnixMs === null || Date.now() >= pendingBrowserNavigationDeadlineUnixMs)) {
+      clearPendingBrowserUrl(requestId);
+      return;
+    }
+    if (requestId) processingNavigationRequestsRef.current.add(requestId);
     (async () => {
-      await handleOpenUrl(pendingBrowserUrl);
-      if (!cancelled) clearPendingBrowserUrl();
+      try {
+        await handleOpenUrl(
+          pendingBrowserUrl,
+          undefined,
+          requestId,
+          pendingBrowserNavigationDeadlineUnixMs ?? undefined,
+        );
+      } finally {
+        if (requestId) {
+          processingNavigationRequestsRef.current.delete(requestId);
+          clearPendingBrowserUrl(requestId);
+        } else if (!cancelled) {
+          clearPendingBrowserUrl();
+        }
+      }
     })();
     return () => {
       cancelled = true;
     };
-  }, [pendingBrowserUrl, api, handleOpenUrl, clearPendingBrowserUrl]);
+  }, [pendingBrowserUrl, pendingBrowserNavigationRequestId, pendingBrowserNavigationDeadlineUnixMs, api, handleOpenUrl, clearPendingBrowserUrl]);
 
   // Resolves whether the navigation actually happened. Both failure paths below
   // swallow into `console.error`, so a caller that awaits this (the quick-link
   // buttons) would otherwise report a dead click as a success.
   const handleNavigate = useCallback(
     async (url: string): Promise<boolean> => {
-      const normalized = normalizeUrl(url);
+      const resolved = resolveAddress(url, searchTemplate);
+      const normalized = resolved.kind === 'url' ? resolved.url : '';
       if (!normalized || !apiRef.current) return false;
 
       const tab = tabs.find((t) => t.id === activeTabId);
@@ -893,6 +1152,9 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
                 : t,
             ),
           );
+          const nextHistory = recordHistory(history, normalized, extractTitle(normalized));
+          setHistory(nextHistory);
+          browserApi.recordBrowserHistory(nextHistory.find((entry) => entry.url === normalized)!).catch(() => {});
           return true;
         } catch (err) {
           console.error('Navigate failed:', err);
@@ -925,6 +1187,9 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
                 : t,
             ),
           );
+          const nextHistory = recordHistory(history, normalized, extractTitle(normalized));
+          setHistory(nextHistory);
+          browserApi.recordBrowserHistory(nextHistory.find((entry) => entry.url === normalized)!).catch(() => {});
           return true;
         } catch (err) {
           console.error('Create webview failed:', err);
@@ -932,7 +1197,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
         }
       }
     },
-    [tabs, activeTabId, ownerWindowLabel],
+    [tabs, activeTabId, history, ownerWindowLabel, searchTemplate],
   );
 
   const handleNewTab = useCallback(() => {
@@ -942,38 +1207,55 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
     setTimeout(() => urlInputRef.current?.focus(), 50);
   }, []);
 
-  const handleCloseTab = useCallback((tabId: string, e?: React.MouseEvent) => {
-    e?.stopPropagation();
-
-    setClosingTabId((prev) => {
-      if (prev === tabId) {
-        // Double-click to confirm close
-        setTabs((prevTabs) => {
-          const tab = prevTabs.find((t) => t.id === tabId);
-          if (tab?.webviewId && apiRef.current) {
-            // Activity: browser session ended
-            emitActivity(apiRef.current, 'browser_session_ended', { tab_id: tab.id });
-            apiRef.current.invoke('close_browser', { webviewId: tab.webviewId }).catch(() => {});
-          }
-          const next = prevTabs.filter((t) => t.id !== tabId);
-          if (next.length === 0) {
-            const newTab = createTab();
-            setActiveTabId(newTab.id);
-            return [newTab];
-          }
-          if (tabId === activeTabIdRef.current) {
-            const idx = prevTabs.findIndex((t) => t.id === tabId);
-            const nextActive = next[Math.min(idx, next.length - 1)];
-            setActiveTabId(nextActive.id);
-          }
-          return next;
-        });
-        return null;
-      }
+  // The close affordance is its own real, sibling `<button>` in BrowserTabs
+  // (not nested inside the tab's own control) — it stops its own
+  // propagation, so nothing here needs a mouse event to do it too.
+  const handleCloseTab = useCallback(async (tabId: string) => {
+    if (closingTabId !== tabId) {
+      setClosingTabId(tabId);
       setTimeout(() => setClosingTabId((p) => (p === tabId ? null : p)), 2000);
-      return tabId;
+      return;
+    }
+
+    // Close the native child first. Removing the React tab before this await
+    // used to hide a failed close, leaving media playing in a webview the UI
+    // no longer knew how to address.
+    const tab = tabsRef.current.find((candidate) => candidate.id === tabId);
+    if (tab?.webviewId && apiRef.current) {
+      try {
+        await apiRef.current.invoke('close_browser', { webviewId: tab.webviewId, owner: true });
+        // The owner confirmed this close (not a reap, a pop-out or an OAuth tab): the one thing that may
+        // start the call-ended countdown, together with the shell's own `closed` event.
+        useCallOfferStore.getState().noteOwnerClosed(tab.webviewId);
+        emitActivity(apiRef.current, 'browser_session_ended', { tab_id: tab.id });
+      } catch (error) {
+        console.error('[browser] close failed; tab retained for retry:', error);
+        emitActivity(apiRef.current, 'browser_session_close_failed', {
+          tab_id: tab.id,
+          webview_id: tab.webviewId,
+          error: String(error),
+        });
+        setClosingTabId(null);
+        return;
+      }
+    }
+
+    setTabs((prevTabs) => {
+      const next = prevTabs.filter((candidate) => candidate.id !== tabId);
+      if (next.length === 0) {
+        const newTab = createTab();
+        setActiveTabId(newTab.id);
+        return [newTab];
+      }
+      if (tabId === activeTabIdRef.current) {
+        const idx = prevTabs.findIndex((candidate) => candidate.id === tabId);
+        const nextActive = next[Math.min(idx, next.length - 1)];
+        setActiveTabId(nextActive.id);
+      }
+      return next;
     });
-  }, []);
+    setClosingTabId(null);
+  }, [closingTabId]);
 
   const handleSelectTab = useCallback(
     (tabId: string) => {
@@ -1086,38 +1368,55 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
     }
   };
 
-  // Keyboard shortcuts
+  // Keyboard shortcuts — scoped to the visible workspace and focused browser
+  // pane (or a detached browser window) so Cmd+T/W/L/R never collide with the
+  // adjacent Terminal pane or fire from a hidden workspace.
+  const workspaceVisible = useWorkspaceVisible();
   useEffect(() => {
+    if (!workspaceVisible) return;
     const handler = (e: KeyboardEvent) => {
+      const inPane = detached || Boolean(rootRef.current?.contains(document.activeElement));
       if (e.metaKey || e.ctrlKey) {
         switch (e.key) {
           case 't':
+            if (!inPane) break;
             e.preventDefault();
             handleNewTab();
             break;
           case 'w':
+            if (!inPane) break;
             e.preventDefault();
             handleCloseTab(activeTabIdRef.current);
             break;
           case 'l':
+            if (!inPane) break;
             e.preventDefault();
             urlInputRef.current?.focus();
             urlInputRef.current?.select();
             break;
           case 'r':
+            if (!inPane) break;
             e.preventDefault();
             handleReload();
             break;
+          // M2 (review): the page-zoom keys are the browser's only while
+          // focus is IN the browser pane (its toolbar, address bar); anywhere
+          // else they are the app's text size (hooks/useTextSizeShortcuts
+          // yields on the same signal). When the page itself has focus, the
+          // native webview gets the keys and this handler never sees them.
           case '=':
           case '+':
+            if (!rootRef.current?.contains(document.activeElement)) break;
             e.preventDefault();
             handleZoom(0.1);
             break;
           case '-':
+            if (!rootRef.current?.contains(document.activeElement)) break;
             e.preventDefault();
             handleZoom(-0.1);
             break;
           case '0':
+            if (!rootRef.current?.contains(document.activeElement)) break;
             e.preventDefault();
             setZoomLevel(1.0);
             if (activeTabIdRef.current) {
@@ -1132,7 +1431,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [handleNewTab, handleCloseTab, handleReload, handleZoom]);
+  }, [workspaceVisible, detached, handleNewTab, handleCloseTab, handleReload, handleZoom]);
 
   const protocol = activeTab?.url ? getUrlProtocol(activeTab.url) : 'other';
 
@@ -1153,16 +1452,16 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
     }),
     '--pa-btn-bg-hover': 'transparent',
     '--pa-btn-bg-active': 'transparent',
-    fontSize: 10,
+    fontSize: textSize.micro,
   } as CSSProperties;
 
   const addressTransition = reduceMotion
     ? 'none'
-    : `border-color ${duration.fast}ms ${ease.smooth}`;
+    : `border-color ${duration.fast}ms ${ease.out}`;
 
   const popOutActive = useCallback(async () => {
     const tab = tabsRef.current.find(t => t.id === activeTabIdRef.current);
-    if (!tab || detached) return;
+    if (!tab || detached) return false;
     try {
       const { createPaneWindow } = await import('../../lib/paneWindows');
       const label = await createPaneWindow('browser', tab);
@@ -1176,11 +1475,12 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
         setActiveTabId(replacement.id);
         return [replacement];
       });
-    } catch (err) { console.error('[browser] pop-out failed:', err); }
+      return true;
+    } catch (err) { console.error('[browser] pop-out failed:', err); return false; }
   }, [detached]);
 
   return (
-    <div ref={rootRef} onFocusCapture={selectPane} className="flex h-full flex-col" style={{ backgroundColor: colors.bg }}>
+    <GlassView ref={rootRef} data-browser-pane onFocusCapture={selectPane} className="flex h-full flex-col">
       {/* Top chrome — ONE glass plane (D1/D3). Tabs + URL + bookmarks share it;
           children use fillHover/fillActive, never a second backdrop-filter (D2).
           Geometry is frozen in CHROME_GEOM so containerRef's leftover (the
@@ -1195,12 +1495,17 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
           onNewTab={handleNewTab}
           onCycleTab={() => cycleTabs()}
           onPopOut={detached ? undefined : popOutActive}
+          callGlyphs={callGlyphs}
         />
 
         {/* URL bar */}
         <div
           className="flex items-center"
           style={{
+            // The browser can live in a narrow dock beside chat and the
+            // expanded workspace rail. Let the address field move to its own
+            // row before the engine picker or navigation controls get clipped.
+            flexWrap: 'wrap',
             gap: CHROME_GEOM.toolbarGap,
             padding: `${CHROME_GEOM.toolbarPadY}px ${CHROME_GEOM.toolbarPadX}px`,
             borderBottom: `1px solid ${colors.border}`,
@@ -1211,9 +1516,12 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
               URL list we keep ourselves — that is the "real history" the 2026-07
               audit was waiting for before restoring these. */}
           <div className="flex items-center" style={{ gap: CHROME_GEOM.bookmarksGap }}>
+            {/* C7: each tooltip span shows the ring (no inline suppression)
+                and is a tab stop only while its button is disabled — to keep
+                the tip reachable — never a second stop in front of it (R2). */}
             <Tooltip content="Back">
-              <span tabIndex={0} style={{ display: 'inline-flex', outline: 'none' }}>
-                <Button
+              <span tabIndex={navState.canGoBack ? -1 : 0} style={{ display: 'inline-flex' }}>
+                <Button size="legacy"
                   colors={colors}
                   variant="bare"
                   onClick={() => goHistory(false)}
@@ -1226,8 +1534,8 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
               </span>
             </Tooltip>
             <Tooltip content="Forward">
-              <span tabIndex={0} style={{ display: 'inline-flex', outline: 'none' }}>
-                <Button
+              <span tabIndex={navState.canGoForward ? -1 : 0} style={{ display: 'inline-flex' }}>
+                <Button size="legacy"
                   colors={colors}
                   variant="bare"
                   onClick={() => goHistory(true)}
@@ -1240,8 +1548,8 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
               </span>
             </Tooltip>
             <Tooltip content="Reload (Cmd+R)">
-              <span tabIndex={0} style={{ display: 'inline-flex', outline: 'none' }}>
-                <Button
+              <span tabIndex={activeTab?.webviewId ? -1 : 0} style={{ display: 'inline-flex' }}>
+                <Button size="legacy"
                   colors={colors}
                   variant="bare"
                   onClick={handleReload}
@@ -1260,8 +1568,8 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
                   : savingToInbox === 'failed'
                     ? 'Could not save this tab — see the console for why'
                     : 'Save this page or document to your Downloads inbox'}>
-              <span tabIndex={0} style={{ display: 'inline-flex', outline: 'none' }}>
-                <Button
+              <span tabIndex={!activeTab?.webviewId || savingToInbox === 'busy' ? 0 : -1} style={{ display: 'inline-flex' }}>
+                <Button size="legacy"
                   colors={colors}
                   variant="bare"
                   onClick={saveToInbox}
@@ -1287,6 +1595,8 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
           <div
             className="flex-1 flex items-center"
             style={{
+              flex: '1 1 260px',
+              minWidth: 0,
               backgroundColor: colors.inputBg,
               border: `1px solid ${colors.border}`,
               borderRadius: ADDRESS_RADIUS,
@@ -1311,29 +1621,61 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
               onChange={(e) => { urlDirtyRef.current = true; setUrlInput(e.target.value); }}
               onKeyDown={handleUrlKeyDown}
               onFocus={(e) => e.target.select()}
+              autoComplete="off"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              list={`browser-history-${ownerWindowLabel}`}
               placeholder="Search or enter URL..."
               // text-xs / py-1.5 / pr-3 kept as classes so the URL row's box
               // (and the flex-1 webview leftover) stays pixel-identical.
               className="browser-url-input flex-1 bg-transparent text-xs py-1.5 pr-3 outline-none"
-              style={{ fontFamily: font.mono, color: colors.text }}
+              // The containing address bar already supplies a visible focus border.
+              style={{ fontFamily: font.mono, color: colors.text, outline: 'none', minWidth: 0 }}
+              aria-label="Search or enter URL"
             />
+            <select
+              aria-label="Search engine"
+              title="Search engine"
+              value={searchTemplate}
+              onChange={(event) => changeSearchEngine(event.target.value)}
+              className="text-xs py-1 mr-2"
+              style={{ color: colors.textMuted, backgroundColor: colors.inputBg, border: 0, maxWidth: 112 }}
+            >
+              <option value={DUCKDUCKGO_SEARCH}>DuckDuckGo</option>
+              <option value={GOOGLE_SEARCH}>Google</option>
+              {searchTemplate !== DUCKDUCKGO_SEARCH && searchTemplate !== GOOGLE_SEARCH && (
+                <option value={searchTemplate}>Custom engine</option>
+              )}
+            </select>
+            {/* Daemon-persisted history, offered as native suggestions. The id
+                is per-window so a popped-out browser does not share the list
+                with the docked one. */}
+            <datalist id={`browser-history-${ownerWindowLabel}`}>
+              {historySuggestions(history, urlInput).map((entry) => (
+                <option key={entry.url} value={entry.url}>{entry.title}</option>
+              ))}
+            </datalist>
             <style>{`.browser-url-input::placeholder { color: ${colors.textMuted}; opacity: 0.6; }`}</style>
           </div>
         </div>
 
         {/* Bookmarks + saved tab sets row (#790) — daemon-persisted state */}
-        <BookmarksBar
-          currentUrl={activeTab?.url ?? ''}
-          currentTitle={activeTab?.label ?? ''}
-          openTabs={tabs}
-          onNavigate={handleNavigate}
-          onOpenInNewTab={handleOpenUrl}
-        />
+        <BookmarksSlot>
+          <BookmarksBar
+            currentUrl={activeTab?.url ?? ''}
+            currentTitle={activeTab?.label ?? ''}
+            openTabs={tabs}
+            onNavigate={handleNavigate}
+            onOpenInNewTab={handleOpenUrl}
+          />
+        </BookmarksSlot>
       </div>
 
       {/* Content area — opaque (D1). The child webview overlays this div;
           its getBoundingClientRect is what syncBounds hands to native — do
           not insert chrome or padding here. */}
+      <OnGlassContext.Provider value={false}>
       <div ref={containerRef} className="flex-1 min-h-0 relative" style={{ backgroundColor: colors.bg }}>
         {!api ? (
           <div className="flex items-center justify-center h-full">
@@ -1341,55 +1683,36 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
               <FiShield size={48} className="mx-auto mb-4" style={{ color: colors.textMuted }} />
               <h3 className="text-lg mb-2" style={{ fontFamily: font.display, fontWeight: 600, color: colors.text }}>Desktop App Required</h3>
               <p className="text-xs max-w-md" style={{ fontFamily: font.body, color: colors.textMuted }}>
-                The embedded browser requires the Permagent desktop app. Run{' '}
-                <code className="px-1.5 py-0.5 rounded" style={{ fontFamily: font.mono, backgroundColor: colors.codeBg, color: colors.codeText }}>
-                  npm run tauri:dev
-                </code>{' '}
-                to use this feature.
+                The embedded browser requires the Permagent desktop app. Open Build in the desktop app to use it.
               </p>
             </div>
           </div>
         ) : !activeTab?.webviewId ? (
-          <div className="flex items-center justify-center h-full">
-            <div className="text-center p-8">
-              <FiGlobe size={48} className="mx-auto mb-4" style={{ color: colors.cyan, opacity: 0.3 }} />
-              <h3 className="text-sm mb-2" style={{ fontFamily: font.display, fontWeight: 600, color: colors.text }}>Ready to Browse</h3>
-              <p className="text-xs" style={{ fontFamily: font.body, color: colors.textMuted }}>
-                Enter a URL above or press{' '}
-                <kbd className="px-1.5 py-0.5 rounded text-[10px]" style={{ fontFamily: font.mono, backgroundColor: colors.fillSubtle }}>Cmd+L</kbd> to
+          // Scrolls instead of overlapping when the pane is short (1024x640
+          // leaves ~170px): the content stacks, wraps, and the globe is small.
+          <div data-testid="browser-empty-state" className="h-full overflow-y-auto">
+            <div className="min-h-full flex flex-col items-center justify-center text-center" style={{ padding: space.xxl, gap: space.md }}>
+              <FiGlobe size={28} className="shrink-0" style={{ color: colors.cyan, opacity: 0.3 }} />
+              <h3 className="text-sm" style={{ fontFamily: font.display, fontWeight: 600, color: colors.text }}>Ready to Browse</h3>
+              <p className="text-xs" style={{ fontFamily: font.body, color: colors.textMuted, maxWidth: '100%', overflowWrap: 'anywhere' }}>
+                Search or enter a URL above, or press{' '}
+                <kbd className="px-1.5 py-0.5 rounded text-pa-micro" style={{ fontFamily: font.mono, backgroundColor: colors.fillSubtle }}>Cmd+L</kbd> to
                 focus the address bar
               </p>
-              <div className="mt-6 flex flex-wrap gap-2 justify-center">
-                {['google.com', 'github.com', 'accounts.google.com'].map((site) => (
-                  <Button
-                    key={site}
-                    colors={colors}
-                    variant="bare"
-                    onClick={() => handleNavigate(`https://${site}`)}
-                    style={{
-                      ...chromeBareVars(colors, {
-                        bg: colors.fillSubtle,
-                        pad: `${CHROME_GEOM.tabPadY}px ${CHROME_GEOM.tabPadX}px`,
-                        radiusPx: radius.sm,
-                      }),
-                      '--pa-btn-bg-hover': colors.cyanSoft,
-                      '--pa-btn-fg-hover': colors.cyan,
-                      '--pa-btn-bg-active': colors.cyanGlow,
-                      fontFamily: font.body,
-                      fontSize: textSize.caption,
-                    } as CSSProperties}
-                  >
-                    {site}
-                  </Button>
-                ))}
-              </div>
+              <QuickStartHint
+                template={searchTemplate}
+                colors={colors}
+                onFocusAddress={() => document.querySelector<HTMLInputElement>('.browser-url-input')?.focus()}
+              />
             </div>
           </div>
         ) : null /* Child webview renders natively over this area */}
       </div>
+      </OnGlassContext.Provider>
 
       {/* Status bar — separate glass plane below the opaque content (D1). */}
       <div
+        {...{ [LAUNCHER_FOOTER_ATTR]: '' }}
         className="flex items-center"
         style={{
           ...chromeGlass,
@@ -1399,7 +1722,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
           borderTop: `1px solid ${colors.border}`,
         }}
       >
-        <span className="text-[10px] flex-1 truncate" style={{ fontFamily: font.mono, color: colors.textMuted }}>
+        <span className="text-pa-micro flex-1 truncate" style={{ fontFamily: font.mono, color: colors.textMuted }}>
           {activeTab?.loading
             ? 'Loading...'
             : activeTab?.webviewId
@@ -1407,8 +1730,8 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
               : 'Ready'}
         </span>
         {activeTab?.webviewId && (
-          <span className="flex items-center gap-1 text-[10px]" style={{ fontFamily: font.mono, color: colors.textMuted }}>
-            <Button
+          <span className="flex items-center gap-1 text-pa-micro" style={{ fontFamily: font.mono, color: colors.textMuted }}>
+            <Button size="legacy"
               colors={colors}
               variant="bare"
               onClick={() => handleZoom(-0.1)}
@@ -1416,7 +1739,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
               style={zoomStepVars}
             >−</Button>
             <span className="w-8 text-center">{Math.round(zoomLevel * 100)}%</span>
-            <Button
+            <Button size="legacy"
               colors={colors}
               variant="bare"
               onClick={() => handleZoom(0.1)}
@@ -1425,10 +1748,10 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
             >+</Button>
           </span>
         )}
-        <span className="text-[10px]" style={{ fontFamily: font.mono, color: colors.textMuted }}>
+        <span className="text-pa-micro" style={{ fontFamily: font.mono, color: colors.textMuted }}>
           {tabs.length} tab{tabs.length !== 1 ? 's' : ''}
         </span>
       </div>
-    </div>
+    </GlassView>
   );
 });

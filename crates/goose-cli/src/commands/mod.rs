@@ -7,6 +7,7 @@ pub mod gateway;
 pub mod import_agent;
 pub mod info;
 pub mod integrations;
+pub mod models;
 pub mod packs;
 pub mod project;
 pub mod recipe;

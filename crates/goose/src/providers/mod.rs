@@ -10,6 +10,7 @@ pub mod base;
 #[cfg(feature = "aws-providers")]
 pub mod bedrock;
 pub mod canonical;
+pub mod cassette;
 pub mod catalog;
 pub mod chatgpt_codex;
 pub mod claude_acp;
@@ -44,15 +45,19 @@ pub mod oauth_device_flow;
 pub mod ollama;
 pub mod openai;
 pub mod openai_compatible;
+mod openai_pacing;
 pub mod openrouter;
 pub mod pi_acp;
 pub mod provider_registry;
 pub mod provider_test;
+pub mod refusal;
 mod retry;
 #[cfg(feature = "aws-providers")]
 pub mod sagemaker_tgi;
+pub mod shared_pacer;
 pub mod snowflake;
 pub mod sovereign_guard;
+pub mod stream_budget;
 pub mod testprovider;
 pub mod tetrate;
 pub mod toolshim;
@@ -66,5 +71,11 @@ pub mod zai;
 pub use init::{
     cleanup_provider, create, create_with_default_model, create_with_named_model,
     get_from_registry, inventory_identity, providers, refresh_custom_providers,
+    registered_adapters, RegisteredAdapter,
 };
+#[cfg(test)]
+pub(crate) use retry::ProviderRetry;
 pub use retry::{retry_operation, RetryConfig};
+
+#[cfg(test)]
+mod provenance_tests;

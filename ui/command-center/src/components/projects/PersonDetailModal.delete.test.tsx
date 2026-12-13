@@ -71,10 +71,10 @@ const deleteReport: DeleteReport = {
 
 let container: HTMLDivElement;
 let root: Root;
-let onCloseSpy: ReturnType<typeof vi.fn>;
+const onCloseSpy = vi.fn<() => void>();
 
 beforeEach(() => {
-  onCloseSpy = vi.fn();
+  onCloseSpy.mockReset();
   apiFetch.mockReset().mockImplementation((url: string) => {
     if (url.endsWith('/meetings')) return Promise.resolve(meetings);
     if (url.endsWith('/relationships') || url.endsWith('/activity') || url === '/api/people') return Promise.resolve([]);

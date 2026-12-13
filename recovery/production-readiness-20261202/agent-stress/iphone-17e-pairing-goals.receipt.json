@@ -1,0 +1,309 @@
+{
+  "status": "passed",
+  "device": "disposable iPhone 17e simulator",
+  "daemon_isolated": true,
+  "network_scope": "loopback:56108",
+  "project": {
+    "id": "01a23912-1da7-7c71-8b12-5bb898d60ee9",
+    "name": "Synthetic iPhone acceptance fixture",
+    "goal_seeded": true
+  },
+  "goal_visible": true,
+  "pairing_ui": true,
+  "goal_state_visible": true,
+  "paired_screen": true,
+  "secrets_recorded": false,
+  "first_run_labels": [
+    "Captures on this iPhone",
+    "Connect to Mac",
+    "In Permagent on your Mac, open Settings \u2192 Devices \u2192 Pair a device, then copy the pairing link.",
+    "Network setup",
+    "PERMAGENT",
+    "Pair with your Mac",
+    "Pairing link",
+    "Paste pairing link",
+    "Permagent"
+  ],
+  "first_run_screenshot": "/Users/j/Developer/permagent-runtime/.codex-worktrees/dogfood-20261201/recovery/production-readiness-20261202/agent-stress/iphone-17e-first-run.png",
+  "pairing_method": "ui",
+  "claim_input_shape_valid": true,
+  "claim_input_method": "native paste menu",
+  "pairing_ui_input_proved": true,
+  "navigation_before": [
+    {
+      "label": "Permagent",
+      "frame": {
+        "width": 390,
+        "x": 0,
+        "height": 844,
+        "y": 0
+      },
+      "role": "AXApplication"
+    },
+    {
+      "label": "Permagent",
+      "frame": {
+        "x": 18,
+        "width": 105.66666666666666,
+        "height": 27.33333333333333,
+        "y": 53
+      },
+      "role": "AXStaticText"
+    },
+    {
+      "label": "Hub online",
+      "frame": {
+        "y": 120.33333333333329,
+        "width": 81.66666666666666,
+        "height": 22,
+        "x": 51
+      },
+      "role": "AXStaticText"
+    },
+    {
+      "label": "In flight: 1, ready or in progress. Opens In flight.",
+      "frame": {
+        "x": 202,
+        "y": 203.6666717529297,
+        "width": 172,
+        "height": 110.66667175292969
+      },
+      "role": "AXButton"
+    },
+    {
+      "label": "Synthetic native Goals acceptance, goal state changed",
+      "frame": {
+        "height": 30.33333333333337,
+        "x": 32,
+        "width": 326,
+        "y": 550.3333333333333
+      },
+      "role": "AXButton"
+    },
+    {
+      "label": "Disposable lifecycle seed, goal state changed",
+      "frame": {
+        "height": 30.33333333333337,
+        "x": 32,
+        "width": 326,
+        "y": 590.6666666666666
+      },
+      "role": "AXButton"
+    },
+    {
+      "label": "Tab Bar",
+      "frame": {
+        "x": 0,
+        "width": 390,
+        "height": 83,
+        "y": 761
+      },
+      "role": "AXGroup"
+    }
+  ],
+  "navigation_tap_center": [
+    288,
+    259
+  ],
+  "navigation_after": [
+    {
+      "label": "Permagent",
+      "frame": {
+        "x": 0,
+        "y": 0,
+        "width": 390,
+        "height": 844
+      },
+      "role": "AXApplication"
+    },
+    {
+      "label": "More",
+      "frame": {
+        "height": 44,
+        "x": 16,
+        "width": 44,
+        "y": 47
+      },
+      "role": "AXButton"
+    },
+    {
+      "label": "In Flight",
+      "frame": {
+        "height": 27.333333333333343,
+        "x": 18,
+        "width": 75.66666666666666,
+        "y": 107
+      },
+      "role": "AXStaticText"
+    },
+    {
+      "label": "Synthetic native Goals acceptance",
+      "frame": {
+        "x": 50.992606620387875,
+        "y": 174.63358912544652,
+        "height": 43.39948841577353,
+        "width": 134.47265728826792
+      },
+      "role": "AXStaticText"
+    },
+    {
+      "label": "Tab Bar",
+      "frame": {
+        "x": 0,
+        "width": 390,
+        "height": 83,
+        "y": 761
+      },
+      "role": "AXGroup"
+    }
+  ],
+  "pairing_screen_observed": true,
+  "goal_state_ui": "READY",
+  "paired_labels": [
+    "In Flight",
+    "More",
+    "Permagent",
+    "READY",
+    "Synthetic native Goals acceptance",
+    "Tab Bar"
+  ],
+  "persisted_navigation_before": [
+    {
+      "label": "Permagent",
+      "frame": {
+        "x": 0,
+        "y": 0,
+        "width": 390,
+        "height": 844
+      },
+      "role": "AXApplication"
+    },
+    {
+      "label": "Permagent",
+      "frame": {
+        "x": 18,
+        "width": 105.66666666666666,
+        "height": 27.33333333333333,
+        "y": 53
+      },
+      "role": "AXStaticText"
+    },
+    {
+      "label": "Hub online",
+      "frame": {
+        "x": 51,
+        "width": 81.66666666666666,
+        "height": 22,
+        "y": 120.33333333333329
+      },
+      "role": "AXStaticText"
+    },
+    {
+      "label": "In flight: 1, ready or in progress. Opens In flight.",
+      "frame": {
+        "x": 202,
+        "y": 203.6666717529297,
+        "height": 110.66667175292969,
+        "width": 172
+      },
+      "role": "AXButton"
+    },
+    {
+      "label": "Synthetic native Goals acceptance, goal state changed",
+      "frame": {
+        "width": 326,
+        "height": 30.33333333333337,
+        "x": 32,
+        "y": 550.3333333333333
+      },
+      "role": "AXButton"
+    },
+    {
+      "label": "Disposable lifecycle seed, goal state changed",
+      "frame": {
+        "y": 590.6666666666666,
+        "x": 32,
+        "height": 30.33333333333337,
+        "width": 326
+      },
+      "role": "AXButton"
+    },
+    {
+      "label": "Tab Bar",
+      "frame": {
+        "y": 761,
+        "width": 390,
+        "height": 83,
+        "x": 0
+      },
+      "role": "AXGroup"
+    }
+  ],
+  "persisted_navigation_tap_center": [
+    288,
+    259
+  ],
+  "persisted_navigation_after": [
+    {
+      "label": "Permagent",
+      "frame": {
+        "y": 0,
+        "x": 0,
+        "width": 390,
+        "height": 844
+      },
+      "role": "AXApplication"
+    },
+    {
+      "label": "More",
+      "frame": {
+        "y": 47,
+        "x": 16,
+        "height": 44,
+        "width": 44
+      },
+      "role": "AXButton"
+    },
+    {
+      "label": "In Flight",
+      "frame": {
+        "width": 75.66666666666666,
+        "height": 27.333333333333343,
+        "x": 18,
+        "y": 107
+      },
+      "role": "AXStaticText"
+    },
+    {
+      "label": "Synthetic native Goals acceptance",
+      "frame": {
+        "width": 132.3408841080661,
+        "x": 53.275532422168794,
+        "height": 42.71148337962035,
+        "y": 174.9775916435231
+      },
+      "role": "AXStaticText"
+    },
+    {
+      "label": "Tab Bar",
+      "frame": {
+        "y": 761,
+        "width": 390,
+        "height": 83,
+        "x": 0
+      },
+      "role": "AXGroup"
+    }
+  ],
+  "keychain_persistence_after_restart": true,
+  "persisted_goal_state_ui": "READY",
+  "paired_screenshot": "/Users/j/Developer/permagent-runtime/.codex-worktrees/dogfood-20261201/recovery/production-readiness-20261202/agent-stress/iphone-17e-paired-goal.png",
+  "daemon_log_sha256": "45c51b5055f437fae1990631af37b877242c434a0a5b887e86213a0719a51d7e",
+  "device_model": "iPhone 17e simulator (iOS 27.2), newly created disposable instance",
+  "candidate_daemon_sha256": "41de1a4c7f273d14032fd332e1cf5cc2b91acadca6c21659e1e08f7347053a15",
+  "app_bundle_id": "ai.permagent.ios",
+  "app_version": "1.31.0",
+  "app_build": "Xcode-built Debug simulator app; simulated entitlements linked by Xcode",
+  "hub_alive_through_restart_readback": true,
+  "simulator_cleanup": "this disposable simulator was shut down and deleted after evidence capture"
+}

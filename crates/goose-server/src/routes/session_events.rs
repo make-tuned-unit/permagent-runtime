@@ -1,6 +1,6 @@
 use crate::routes::errors::ErrorResponse;
 use crate::routes::reply::{get_token_state, track_tool_telemetry, MessageEvent};
-use crate::session_event_bus::RequestGuard;
+use crate::session_event_bus::{RequestGuard, SessionEventBus, SESSION_CLOSING};
 use crate::state::AppState;
 use axum::{
     extract::{DefaultBodyLimit, Path, Query, State},
@@ -12,7 +12,7 @@ use axum::{
 use bytes::Bytes;
 use futures::{stream::StreamExt, Stream};
 use permagent::agents::{AgentEvent, SessionConfig};
-use permagent::conversation::message::Message;
+use permagent::conversation::message::{Message, TokenState};
 use permagent::conversation::Conversation;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -33,11 +33,28 @@ pub struct SessionReplyRequest {
     /// Client-generated UUIDv7 identifying this request.
     pub request_id: String,
     pub user_message: Message,
+    /// Who wrote `user_message`; absent means composed (see `MessageOrigin`).
+    #[serde(default)]
+    pub origin: super::reply::MessageOrigin,
     #[serde(default)]
     pub override_conversation: Option<Vec<Message>>,
     /// Current UI state sent by the frontend (tab, selection, etc.).
     #[serde(default)]
     pub app_context: Option<AppContext>,
+    /// Durable uploads included in this turn. Each ID is validated against the
+    /// current session and linked to the persisted user message/request ID.
+    #[serde(default)]
+    pub attachment_ids: Vec<String>,
+    /// Concrete chat route used to prepare inline image blocks. When present,
+    /// the daemon must apply this exact route or reject the turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_chat_route: Option<ExpectedChatRoute>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, utoipa::ToSchema)]
+pub struct ExpectedChatRoute {
+    pub provider: String,
+    pub model: String,
 }
 
 /// Snapshot of the frontend's current UI state, sent with each chat message.
@@ -118,6 +135,13 @@ fn format_sse_event(seq: u64, json: &str) -> String {
     format!("id: {}\ndata: {}\n\n", seq, json)
 }
 
+fn prepared_route_matches(
+    expected: &permagent::config::RoleModel,
+    actual: Option<&permagent::config::RoleModel>,
+) -> bool {
+    actual == Some(expected)
+}
+
 /// Build the system-prompt-extra block for a "Discuss with {persona}" deep-link
 /// (#303). Renders the decision's substance and instructs the agent to open the
 /// conversation already knowing it — no persona name is hardcoded here; the
@@ -125,8 +149,12 @@ fn format_sse_event(seq: u64, json: &str) -> String {
 /// in character automatically. `detail` already carries attribution, evidence
 /// refs, and (for choices) option consequences (decision sink), so it is the
 /// richest single field to seed.
+///
+/// `goal_title` is the decision's goal card title: goal park and review
+/// headlines are title-free (D1), so the summary line names the goal itself.
 fn format_decision_discussion_block(
     d: &permagent::decisions::Decision,
+    goal_title: Option<&str>,
     evidence_block: Option<&str>,
 ) -> String {
     let mut b = String::from(
@@ -136,7 +164,10 @@ it. Open the conversation in character: briefly recap what the decision is about
 proposed and why, then ask what their question or concern is. Do not give a generic \
 \"what would you like to discuss?\" opener.\n\nDecision under discussion:\n",
     );
-    b.push_str(&format!("- Summary: {}\n", d.headline));
+    b.push_str(&format!(
+        "- Summary: {}\n",
+        permagent::decisions::headline_with_goal(&d.headline, goal_title)
+    ));
     b.push_str(&format!("- Type: {}\n", d.kind));
     b.push_str(&format!("- Status: {}\n", d.status));
     if let Some(ref goal) = d.goal_id {
@@ -406,6 +437,44 @@ pub async fn session_reply(
         .await
         .map_err(|_| ErrorResponse::not_found(format!("Session {} not found", session_id)))?;
 
+    // An owner hand-off's session only carries its goal's contract.
+    if let Some(reason) =
+        permagent::owner_handoff::session_turn_refusal(&session_data.extension_data)
+    {
+        return Err(ErrorResponse::conflict(reason));
+    }
+
+    let expected_chat_route = if let Some(expected) = request.expected_chat_route.as_ref() {
+        let expected_role =
+            permagent::config::RoleModel::new(expected.provider.clone(), expected.model.clone());
+        let session_fallback = session_data
+            .provider_name
+            .clone()
+            .filter(|provider| !provider.trim().is_empty())
+            .zip(
+                session_data
+                    .model_config
+                    .as_ref()
+                    .map(|m| m.model_name.clone())
+                    .filter(|model| !model.trim().is_empty()),
+            )
+            .map(|(provider, model)| permagent::config::RoleModel::new(provider, model));
+        let actual = crate::routes::config_management::effective_session_chat_route(
+            permagent::config::role_model_from_config(permagent::config::ModelRole::Chat),
+            session_fallback,
+        )
+        .map(|(route, _)| route)
+        .filter(|route| !route.provider.trim().is_empty() && !route.model.trim().is_empty());
+        if !prepared_route_matches(&expected_role, actual.as_ref()) {
+            return Err(ErrorResponse::conflict(
+                "The selected chat model changed while preparing the image. Keep the draft and resend.",
+            ));
+        }
+        Some(expected_role)
+    } else {
+        None
+    };
+
     let session_start = std::time::Instant::now();
 
     // Activity: chat turn started
@@ -438,8 +507,14 @@ pub async fn session_reply(
     let cancel_token = bus
         .try_register_request(request_id.clone())
         .await
-        .map_err(|_| {
-            ErrorResponse::bad_request("Session already has an active request. Cancel it first.")
+        .map_err(|reason| {
+            if reason == SESSION_CLOSING {
+                ErrorResponse::conflict(reason)
+            } else {
+                ErrorResponse::bad_request(
+                    "Session already has an active request. Cancel it first.",
+                )
+            }
         })?;
 
     // Sync session provider/model with current global config so stale
@@ -466,6 +541,12 @@ pub async fn session_reply(
     // prints its own one-line confirmation (4ef36237). Neither goes through
     // here, so removing the notice costs no user-initiated feedback — it only
     // silences the ambient case, which was the whole of the spam.
+    // An explicit Chat role is applied by `apply_chat_model` below. Replacing
+    // its already prepared session with the ambient provider here loses the
+    // session's context and request parameters on every ordinary text turn.
+    if expected_chat_route.is_none()
+        && permagent::config::role_model_from_config(permagent::config::ModelRole::Chat).source
+            != permagent::config::RoleModelSource::Configured
     {
         let config = permagent::config::Config::global();
         let current_provider = config.get_goose_provider().ok();
@@ -526,7 +607,77 @@ pub async fn session_reply(
         }
     }
 
-    let user_message = request.user_message;
+    // Image turns bind their prepared pixels to the route the UI verified.
+    // Resolve the agent and switch it before spawning the turn so load/switch
+    // failures are visible as an HTTP conflict and the composer can retain its
+    // full draft. Normal replies keep the historical best-effort path below.
+    let prepared_agent = if let Some(route) = expected_chat_route.as_ref() {
+        let agent = match state.get_agent(session_id.clone()).await {
+            Ok(agent) => agent,
+            Err(e) => {
+                bus.cleanup_request(&request_id).await;
+                return Err(ErrorResponse::conflict(format!(
+                    "Could not load the selected image model: {e}"
+                )));
+            }
+        };
+        if let Err(e) =
+            crate::chat_model::apply_chat_model_expected(&agent, &session_id, route).await
+        {
+            bus.cleanup_request(&request_id).await;
+            return Err(ErrorResponse::conflict(format!(
+                "Could not apply the selected image model: {e}"
+            )));
+        }
+        Some(agent)
+    } else {
+        None
+    };
+
+    // Link only after strict route loading/application has succeeded. Any
+    // failure after request registration explicitly releases the single-turn
+    // slot before returning the HTTP error.
+    if !request.attachment_ids.is_empty() {
+        let pool = match state.session_manager().pool_clone().await {
+            Ok(pool) => pool,
+            Err(e) => {
+                bus.cleanup_request(&request_id).await;
+                return Err(ErrorResponse::internal(format!(
+                    "Failed to open session store: {e}"
+                )));
+            }
+        };
+        let linked = match permagent::attachments::link_many_to_message_for_session(
+            &pool,
+            &session_id,
+            &request.attachment_ids,
+            &request_id,
+        )
+        .await
+        {
+            Ok(linked) => linked,
+            Err(e) => {
+                bus.cleanup_request(&request_id).await;
+                return Err(ErrorResponse::internal(format!(
+                    "Failed to link attachments: {e}"
+                )));
+            }
+        };
+        if !linked {
+            bus.cleanup_request(&request_id).await;
+            return Err(ErrorResponse::bad_request(format!(
+                "One or more attachments do not belong to session {}",
+                session_id
+            )));
+        }
+    }
+
+    let mut user_message = super::reply::strip_wire_marker(request.user_message);
+    // Uploaded attachment messages may not carry their own id. Reuse the
+    // request id as a stable target for the persisted message row.
+    if user_message.id.is_none() {
+        user_message.id = Some(request_id.clone());
+    }
 
     // Diagnostic: log incoming content block types
     {
@@ -549,7 +700,10 @@ pub async fn session_reply(
         );
     }
 
-    let override_conversation = request.override_conversation;
+    let human_origin = request.origin.is_human();
+    let override_conversation = request
+        .override_conversation
+        .map(super::reply::sanitize_client_history);
     let app_context = request.app_context;
 
     let task_state = state.clone();
@@ -557,6 +711,7 @@ pub async fn session_reply(
     let task_request_id = request_id.clone();
     let task_cancel = cancel_token.clone();
     let task_bus = bus.clone();
+    let task_prepared_agent = prepared_agent;
 
     drop(tokio::spawn(async move {
         let mut _guard = RequestGuard::new(task_bus.clone(), task_request_id.clone());
@@ -568,7 +723,11 @@ pub async fn session_reply(
             }
         };
 
-        let agent = match task_state.get_agent(task_session_id.clone()).await {
+        let agent = match if let Some(agent) = task_prepared_agent {
+            Ok(agent)
+        } else {
+            task_state.get_agent(task_session_id.clone()).await
+        } {
             Ok(agent) => agent,
             Err(e) => {
                 tracing::error!("Failed to get session agent: {}", e);
@@ -586,6 +745,15 @@ pub async fn session_reply(
                 return;
             }
         };
+
+        // Apply the configured CHAT provider/model to this turn after the
+        // request has claimed the event-bus slot. `apply_chat_model` is
+        // deliberately best-effort: an invalid or unreachable configured
+        // route leaves the session provider in place, so a settings mistake
+        // cannot take down the user's next reply.
+        if expected_chat_route.is_none() {
+            crate::chat_model::apply_chat_model(&agent, &task_session_id).await;
+        }
 
         let session = match task_state
             .session_manager()
@@ -739,23 +907,26 @@ pub async fn session_reply(
                                 // Load the goal's deterministic completion evidence
                                 // (if any) so Henry reviews ground truth, not a
                                 // stale local checkout.
-                                let evidence_block = match decision.goal_id.as_deref() {
+                                let goal_card = match decision.goal_id.as_deref() {
                                     Some(goal_id) => permagent::cards::get_card(&pool, goal_id)
                                         .await
                                         .ok()
-                                        .flatten()
-                                        .and_then(|c| {
-                                            c.metadata_json.get("dispatch_evidence").cloned()
-                                        })
-                                        .as_ref()
-                                        .and_then(permagent::agents::platform_extensions::orchestrator::format_dispatch_evidence_full),
+                                        .flatten(),
                                     None => None,
                                 };
+                                let evidence_block = goal_card
+                                    .as_ref()
+                                    .and_then(|c| {
+                                        c.metadata_json.get("dispatch_evidence").cloned()
+                                    })
+                                    .as_ref()
+                                    .and_then(permagent::agents::platform_extensions::orchestrator::format_dispatch_evidence_full);
                                 agent
                                     .extend_system_prompt(
                                         "discuss_decision".to_string(),
                                         format_decision_discussion_block(
                                             &decision,
+                                            goal_card.as_ref().map(|c| c.title.as_str()),
                                             evidence_block.as_deref(),
                                         ),
                                     )
@@ -776,10 +947,12 @@ pub async fn session_reply(
         }
 
         let mut stream = match agent
-            .reply(
+            .reply_with_origin(
                 user_message.clone(),
                 session_config,
                 Some(task_cancel.clone()),
+                None,
+                human_origin,
             )
             .await
         {
@@ -800,10 +973,18 @@ pub async fn session_reply(
             }
         };
 
+        let mut cancelled = false;
+        // 2026-11-06 (QA Area 2 B5/B6): memory capture reads only what THIS
+        // turn streamed, plus how the stream ended — `all_messages` holds one
+        // message per delta and the previous turns' answers.
+        let mut turn_messages: Vec<permagent::conversation::message::Message> = Vec::new();
+        let mut turn_outcome = crate::brain_ops::TurnOutcome::Completed;
         loop {
             tokio::select! {
                 _ = task_cancel.cancelled() => {
                     tracing::info!("Agent task cancelled for request {}", task_request_id);
+                    cancelled = true;
+                    turn_outcome = crate::brain_ops::TurnOutcome::Cancelled;
                     break;
                 }
                 response = timeout(Duration::from_millis(500), stream.next()) => {
@@ -828,6 +1009,7 @@ pub async fn session_reply(
                                 }
                             }
                             all_messages.push(message.clone());
+                            turn_messages.push(message.clone());
                             let token_state = get_token_state(
                                 task_state.session_manager(),
                                 &task_session_id,
@@ -862,8 +1044,10 @@ pub async fn session_reply(
                             )
                             .await;
                         }
+                        Ok(Some(Ok(AgentEvent::RuntimeOutcome(_)))) => {}
                         Ok(Some(Err(e))) => {
                             tracing::error!("Error processing message: {}", e);
+                            turn_outcome = crate::brain_ops::TurnOutcome::Errored;
                             publish(
                                 Some(task_request_id.clone()),
                                 MessageEvent::Error {
@@ -885,30 +1069,29 @@ pub async fn session_reply(
             }
         }
 
-        let traced_assistant_reply = all_messages
-            .messages()
-            .iter()
-            .rev()
-            .take_while(|message| message.role != rmcp::model::Role::User)
-            .filter(|message| message.role == rmcp::model::Role::Assistant)
-            .map(|message| message.as_concat_text())
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect::<Vec<_>>()
-            .join("\n");
+        let reply_end = end_reply_stream(
+            &task_bus,
+            &task_request_id,
+            cancelled,
+            stream,
+            get_token_state(task_state.session_manager(), &task_session_id),
+            |event| publish(Some(task_request_id.clone()), event),
+        )
+        .await;
+
+        let traced_assistant_reply = crate::brain_ops::assemble_turn_assistant_text(&turn_messages);
         recall_trace.finish(traced_assistant_reply);
 
         // ── Phase 4: Remember turn after response completes ──
-        if let Some(brain) = task_state.brain.as_ref() {
+        // Not for a turn stopped because its session is being deleted.
+        let skip_capture = reply_end.skip_brain_capture;
+        if let Some(brain) = task_state.brain.as_ref().filter(|_| !skip_capture) {
             let user_text = user_message.as_concat_text();
-            let assistant_text = all_messages
-                .messages()
-                .iter()
-                .rev()
-                .find(|m| m.role == rmcp::model::Role::Assistant)
-                .map(|m| m.as_concat_text())
-                .unwrap_or_default();
+            // This turn's chunks only; nothing when it produced no answer, and
+            // a cut-off answer is marked incomplete (QA 2026-11-06 B5/B6).
+            let assistant_text =
+                crate::brain_ops::chat_turn_memory_text(&turn_messages, turn_outcome)
+                    .unwrap_or_default();
             let turn_idx = all_messages.len();
 
             if !user_text.is_empty() && !assistant_text.is_empty() {
@@ -916,15 +1099,21 @@ pub async fn session_reply(
                 // that only exists at write time.
                 let tool_text = crate::brain_ops::turn_tool_call_text(all_messages.messages());
                 let pool = task_state.session_manager().pool_clone().await.ok();
-                crate::brain_ops::spawn_persist_chat_turn(
+                if let Err(error) = crate::brain_ops::persist_chat_turn(
                     brain.clone(),
                     pool,
                     task_session_id.clone(),
                     turn_idx,
+                    user_message.created,
                     user_text,
                     assistant_text,
                     tool_text,
-                );
+                    true,
+                )
+                .await
+                {
+                    tracing::warn!(target: "permagentd::brain", "chat memory enqueue failed: {error}");
+                }
             }
         }
 
@@ -996,20 +1185,65 @@ pub async fn session_reply(
             ),
         );
 
-        publish(
-            Some(task_request_id.clone()),
-            MessageEvent::Finish {
-                reason: "stop".to_string(),
-                token_state: final_token_state,
-            },
-        )
-        .await;
+        if !reply_end.finish_published {
+            publish(
+                Some(task_request_id.clone()),
+                MessageEvent::Finish {
+                    reason: "stop".to_string(),
+                    token_state: final_token_state,
+                },
+            )
+            .await;
+        }
 
         _guard.disarm();
         task_bus.cleanup_request(&task_request_id).await;
     }));
 
     Ok(Json(SessionReplyResponse { request_id }))
+}
+
+/// What the end of a reply's stream decided for the rest of its task.
+struct ReplyEnd {
+    /// The Finish frame is already out; the task must not publish another.
+    finish_published: bool,
+    /// The turn was cancelled by a delete of its session: skip its Brain
+    /// capture.
+    skip_brain_capture: bool,
+}
+
+/// End a reply's agent stream once its loop has stopped. The stream is
+/// dropped here, never polled again, so nothing from it is published after
+/// this point; a paid call it still held is concluded by its reservation
+/// guard. A cancelled turn is acknowledged at once: its Finish frame is
+/// published now, before the rest of the task, and `token_state` is only
+/// awaited for it.
+async fn end_reply_stream<S, T, P, F>(
+    bus: &SessionEventBus,
+    request_id: &str,
+    cancelled: bool,
+    stream: S,
+    token_state: T,
+    publish: P,
+) -> ReplyEnd
+where
+    T: std::future::Future<Output = TokenState>,
+    P: FnOnce(MessageEvent) -> F,
+    F: std::future::Future<Output = ()>,
+{
+    drop(stream);
+    if cancelled {
+        let token_state = token_state.await;
+        publish(MessageEvent::Finish {
+            reason: "stop".to_string(),
+            token_state,
+        })
+        .await;
+    }
+    ReplyEnd {
+        finish_published: cancelled,
+        skip_brain_capture: bus.is_cancelled_for_delete(request_id).await,
+    }
 }
 
 // ── POST /sessions/{id}/cancel ──────────────────────────────────────────
@@ -1059,4 +1293,537 @@ pub fn control_routes(state: Arc<AppState>) -> Router {
         )
         .route("/sessions/{id}/cancel", post(session_cancel))
         .with_state(state)
+}
+
+#[cfg(test)]
+mod reply_end_tests {
+    use super::*;
+    use std::sync::Mutex as StdMutex;
+
+    /// An agent stream that must never be polled again once its reply ends.
+    fn unpollable() -> impl Stream<Item = ()> {
+        futures::stream::poll_fn(|_| -> std::task::Poll<Option<()>> {
+            panic!("a reply's stream must not be polled after its loop has ended")
+        })
+    }
+
+    fn recorder() -> (
+        Arc<StdMutex<Vec<MessageEvent>>>,
+        impl FnOnce(MessageEvent) -> std::future::Ready<()>,
+    ) {
+        let published = Arc::new(StdMutex::new(Vec::new()));
+        let sink = Arc::clone(&published);
+        let publish = move |event| {
+            sink.lock().unwrap().push(event);
+            std::future::ready(())
+        };
+        (published, publish)
+    }
+
+    /// A cancelled reply publishes its Finish at once and exactly once, never
+    /// polls the stream again, and leaves the active request list at once.
+    #[tokio::test]
+    async fn a_cancelled_reply_finishes_at_once() {
+        let bus = SessionEventBus::new();
+        let token = bus.register_request("r1".to_string()).await;
+        bus.cancel_request("r1").await;
+        assert!(token.is_cancelled());
+        assert!(bus.active_request_ids().await.is_empty());
+        let (published, publish) = recorder();
+
+        let token_state = std::future::ready(TokenState::default());
+        let end = end_reply_stream(&bus, "r1", true, unpollable(), token_state, publish).await;
+
+        {
+            let published = published.lock().unwrap();
+            assert_eq!(published.len(), 1, "exactly one frame");
+            assert!(matches!(published[0], MessageEvent::Finish { .. }));
+        }
+        assert!(
+            end.finish_published,
+            "the task must not publish a second Finish"
+        );
+        assert!(
+            !end.skip_brain_capture,
+            "a plain cancel keeps the Brain capture"
+        );
+        assert!(bus.active_request_ids().await.is_empty());
+    }
+
+    /// A turn cancelled by its session's delete also skips its Brain capture.
+    #[tokio::test]
+    async fn a_reply_cancelled_by_a_delete_skips_its_brain_capture() {
+        let bus = SessionEventBus::new();
+        bus.register_request("r1".to_string()).await;
+        bus.cancel_all_requests_for_delete().await;
+        let (published, publish) = recorder();
+
+        let token_state = std::future::ready(TokenState::default());
+        let end = end_reply_stream(&bus, "r1", true, unpollable(), token_state, publish).await;
+
+        assert_eq!(published.lock().unwrap().len(), 1);
+        assert!(end.skip_brain_capture);
+    }
+
+    /// A reply that was not cancelled publishes nothing here; its task
+    /// publishes the Finish after the Brain capture.
+    #[tokio::test]
+    async fn an_uncancelled_reply_leaves_its_finish_to_the_task() {
+        let bus = SessionEventBus::new();
+        bus.register_request("r1".to_string()).await;
+        let (published, publish) = recorder();
+
+        let token_state = std::future::ready(TokenState::default());
+        let end = end_reply_stream(&bus, "r1", false, unpollable(), token_state, publish).await;
+
+        assert!(published.lock().unwrap().is_empty());
+        assert!(!end.finish_published);
+        assert!(!end.skip_brain_capture);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use permagent::config::GooseMode;
+    use permagent::session::session_manager::SessionType;
+    use serial_test::serial;
+
+    #[test]
+    fn prepared_image_route_must_match_the_current_effective_route() {
+        let expected = permagent::config::RoleModel::new("openai", "gpt-6-sol");
+        assert!(prepared_route_matches(&expected, Some(&expected)));
+        assert!(!prepared_route_matches(
+            &expected,
+            Some(&permagent::config::RoleModel::new("openai", "o3-mini"))
+        ));
+        assert!(!prepared_route_matches(&expected, None));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn rejected_prepared_provider_leaves_attachments_unlinked_and_releases_slot() {
+        crate::test_support::test_root();
+        let state = AppState::new(true).await.unwrap();
+        let session = state
+            .session_manager()
+            .create_session(
+                std::path::PathBuf::from("/tmp"),
+                "prepared image route failure".to_string(),
+                SessionType::User,
+                GooseMode::default(),
+            )
+            .await
+            .unwrap();
+        let config = permagent::config::Config::global();
+        let previous_provider = config.get_param::<String>("chat_provider").ok();
+        let previous_model = config.get_param::<String>("chat_model").ok();
+        config
+            .set_param("chat_provider", "missing-test-provider")
+            .unwrap();
+        config.set_param("chat_model", "test-image-model").unwrap();
+
+        let request_id = uuid::Uuid::new_v4().to_string();
+        let result = session_reply(
+            State(state.clone()),
+            Path(session.id.clone()),
+            Json(SessionReplyRequest {
+                request_id: request_id.clone(),
+                user_message: Message::user().with_text("inspect image"),
+                origin: Default::default(),
+                override_conversation: None,
+                app_context: None,
+                attachment_ids: vec!["attachment-that-must-not-link".to_string()],
+                expected_chat_route: Some(ExpectedChatRoute {
+                    provider: "missing-test-provider".to_string(),
+                    model: "test-image-model".to_string(),
+                }),
+            }),
+        )
+        .await;
+
+        match previous_provider {
+            Some(value) => config.set_param("chat_provider", value).unwrap(),
+            None => config.delete("chat_provider").unwrap(),
+        }
+        match previous_model {
+            Some(value) => config.set_param("chat_model", value).unwrap(),
+            None => config.delete("chat_model").unwrap(),
+        }
+
+        let error = result.expect_err("the unknown provider must fail before linking");
+        assert_eq!(error.status, axum::http::StatusCode::CONFLICT);
+        assert!(error
+            .message
+            .contains("Could not apply the selected image model"));
+        let bus = state.get_or_create_event_bus(&session.id).await;
+        assert!(bus.active_request_ids().await.is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn attachment_link_failure_releases_the_registered_slot() {
+        crate::test_support::test_root();
+        let state = AppState::new(true).await.unwrap();
+        let session = state
+            .session_manager()
+            .create_session(
+                std::path::PathBuf::from("/tmp"),
+                "attachment link failure".to_string(),
+                SessionType::User,
+                GooseMode::default(),
+            )
+            .await
+            .unwrap();
+        let request_id = uuid::Uuid::new_v4().to_string();
+        let result = session_reply(
+            State(state.clone()),
+            Path(session.id.clone()),
+            Json(SessionReplyRequest {
+                request_id: request_id.clone(),
+                user_message: Message::user().with_text("inspect image"),
+                origin: Default::default(),
+                override_conversation: None,
+                app_context: None,
+                attachment_ids: vec!["attachment-does-not-exist".to_string()],
+                expected_chat_route: None,
+            }),
+        )
+        .await;
+        let error = result.expect_err("invalid attachment identity must be rejected");
+        assert_eq!(error.status, axum::http::StatusCode::BAD_REQUEST);
+        let bus = state.get_or_create_event_bus(&session.id).await;
+        assert!(bus.active_request_ids().await.is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn saved_session_only_model_is_a_valid_image_route_without_global_defaults() {
+        crate::test_support::test_root();
+        let state = AppState::new(true).await.unwrap();
+        let session = state
+            .session_manager()
+            .create_session(
+                std::path::PathBuf::from("/tmp"),
+                "session-only image route".to_string(),
+                SessionType::User,
+                GooseMode::default(),
+            )
+            .await
+            .unwrap();
+        let config = permagent::config::Config::global();
+        let keys = [
+            "chat_provider",
+            "chat_model",
+            "GOOSE_PROVIDER",
+            "GOOSE_MODEL",
+        ];
+        let old: Vec<_> = keys
+            .iter()
+            .map(|key| (*key, config.get_param::<String>(key).ok()))
+            .collect();
+        let old_env = [
+            ("GOOSE_PROVIDER", std::env::var_os("GOOSE_PROVIDER")),
+            ("GOOSE_MODEL", std::env::var_os("GOOSE_MODEL")),
+        ];
+        std::env::remove_var("GOOSE_PROVIDER");
+        std::env::remove_var("GOOSE_MODEL");
+        config.set_param("chat_provider", "session").unwrap();
+        config.set_param("chat_model", "session").unwrap();
+        config.delete("GOOSE_PROVIDER").unwrap();
+        config.delete("GOOSE_MODEL").unwrap();
+        state
+            .session_manager()
+            .update(&session.id)
+            .provider_name("ollama")
+            .model_config(permagent::model::ModelConfig::new("llama3.2").unwrap())
+            .apply()
+            .await
+            .unwrap();
+
+        let request_id = uuid::Uuid::new_v4().to_string();
+        let result = session_reply(
+            State(state.clone()),
+            Path(session.id.clone()),
+            Json(SessionReplyRequest {
+                request_id: request_id.clone(),
+                user_message: Message::user().with_text("inspect image"),
+                origin: Default::default(),
+                override_conversation: None,
+                app_context: None,
+                attachment_ids: Vec::new(),
+                expected_chat_route: Some(ExpectedChatRoute {
+                    provider: "ollama".to_string(),
+                    model: "llama3.2".to_string(),
+                }),
+            }),
+        )
+        .await;
+
+        for (key, value) in old {
+            match value {
+                Some(value) => config.set_param(key, value).unwrap(),
+                None => config.delete(key).unwrap(),
+            }
+        }
+        for (key, value) in old_env {
+            match value {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
+        }
+
+        let response = result.expect("stored session-only provider/model should be accepted");
+        assert_eq!(response.0.request_id, request_id);
+        let bus = state.get_or_create_event_bus(&session.id).await;
+        bus.cancel_request(&request_id).await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !bus.active_request_ids().await.is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("cancelled accepted turn should release its slot");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn session_route_projection_uses_registry_capability_and_ignores_incomplete_globals() {
+        crate::test_support::test_root();
+        let state = AppState::new(true).await.unwrap();
+        let session = state
+            .session_manager()
+            .create_session(
+                std::path::PathBuf::from("/tmp"),
+                "session route projection".to_string(),
+                SessionType::User,
+                GooseMode::default(),
+            )
+            .await
+            .unwrap();
+        let config = permagent::config::Config::global();
+        let keys = [
+            "chat_provider",
+            "chat_model",
+            "GOOSE_PROVIDER",
+            "GOOSE_MODEL",
+        ];
+        let old: Vec<_> = keys
+            .iter()
+            .map(|key| (*key, config.get_param::<String>(key).ok()))
+            .collect();
+        let old_env = [
+            ("GOOSE_PROVIDER", std::env::var_os("GOOSE_PROVIDER")),
+            ("GOOSE_MODEL", std::env::var_os("GOOSE_MODEL")),
+        ];
+        std::env::remove_var("GOOSE_PROVIDER");
+        std::env::remove_var("GOOSE_MODEL");
+        config.set_param("chat_provider", "session").unwrap();
+        config.set_param("chat_model", "session").unwrap();
+        config.delete("GOOSE_PROVIDER").unwrap();
+        config.delete("GOOSE_MODEL").unwrap();
+
+        let set_saved_route = |model: &str| {
+            state
+                .session_manager()
+                .update(&session.id)
+                .provider_name("openai")
+                .model_config(permagent::model::ModelConfig::new(model).unwrap())
+        };
+        set_saved_route("gpt-6-sol").apply().await.unwrap();
+        let native = crate::routes::config_management::read_session_chat_route(
+            State(state.clone()),
+            Path(session.id.clone()),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(
+            (native.provider.as_str(), native.model.as_str()),
+            ("openai", "gpt-6-sol")
+        );
+        assert_eq!(native.supports_image_input, Some(true));
+
+        set_saved_route("o3-mini").apply().await.unwrap();
+        let text_only = crate::routes::config_management::read_session_chat_route(
+            State(state.clone()),
+            Path(session.id.clone()),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(text_only.supports_image_input, Some(false));
+
+        // An incomplete global provider preference cannot displace the saved
+        // route or produce an empty/partial provider+model pair.
+        set_saved_route("gpt-6-sol").apply().await.unwrap();
+        config.set_param("GOOSE_PROVIDER", "anthropic").unwrap();
+        let with_partial_global = crate::routes::config_management::read_session_chat_route(
+            State(state.clone()),
+            Path(session.id.clone()),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(
+            (
+                with_partial_global.provider.as_str(),
+                with_partial_global.model.as_str()
+            ),
+            ("openai", "gpt-6-sol")
+        );
+
+        for (key, value) in old {
+            match value {
+                Some(value) => config.set_param(key, value).unwrap(),
+                None => config.delete(key).unwrap(),
+            }
+        }
+        for (key, value) in old_env {
+            match value {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
+        }
+    }
+
+    /// Read frames until one carries `data: {json}` and return the JSON.
+    async fn next_data_frame(stream: &mut SseEventStream) -> serde_json::Value {
+        loop {
+            let chunk = tokio::time::timeout(Duration::from_secs(5), stream.next())
+                .await
+                .expect("frame within 5s")
+                .expect("stream still open")
+                .unwrap();
+            let text = String::from_utf8(chunk.to_vec()).unwrap();
+            if let Some(json) = text.lines().find_map(|l| l.strip_prefix("data: ")) {
+                return serde_json::from_str(json).unwrap();
+            }
+        }
+    }
+
+    async fn open_events(state: &Arc<AppState>, sid: &str) -> SseEventStream {
+        match session_events(
+            State(state.clone()),
+            Path(sid.to_string()),
+            Query(SessionEventsQuery {
+                last_event_id: None,
+            }),
+            HeaderMap::new(),
+        )
+        .await
+        {
+            Ok(stream) => stream,
+            Err(status) => panic!("session events should open, got {status}"),
+        }
+    }
+
+    /// Inbox fix group: goal headlines are title-free (D1), so the
+    /// discuss-decision block must name the goal, or the agent opens the
+    /// conversation not knowing which goal the user is asking about.
+    #[test]
+    fn the_discussion_block_names_the_goal() {
+        let d = permagent::decisions::Decision {
+            id: "d-1".to_string(),
+            kind: "unblock".to_string(),
+            goal_id: Some("g-1".to_string()),
+            project_id: None,
+            tier: 1,
+            headline: "Goal ran out of time and needs your direction".to_string(),
+            detail: "Goal g-1 parked: wallclock cap exhausted".to_string(),
+            payload: serde_json::json!({"reason": "wallclock_cap"}),
+            rank: None,
+            status: "open".to_string(),
+            answer: None,
+            answer_note: None,
+            answer_choice_id: None,
+            answer_input: None,
+            acted_by: None,
+            created_at: "2026-09-26T00:00:00.000Z".to_string(),
+            resolved_at: None,
+            staged_answer: None,
+        };
+        let block = format_decision_discussion_block(&d, Some("Add CSV export"), None);
+        assert!(
+            block.contains(
+                "- Summary: Goal ran out of time and needs your direction (goal: Add CSV export)"
+            ),
+            "{block}"
+        );
+        let block = format_decision_discussion_block(&d, None, None);
+        assert!(block.contains("- Summary: Goal ran out of time and needs your direction\n"));
+    }
+
+    /// 2026-11-06 QA flow-tests Area 6 Flow 3 (F7): the phone moved off legacy
+    /// `POST /reply` — which cancels the agent the moment its SSE client hangs
+    /// up — onto `POST /sessions/{id}/reply` + `GET /sessions/{id}/events`.
+    /// That is only durable if dropping the events stream (phone locked,
+    /// signal lost) leaves the turn running, and a reconnecting client is told
+    /// the turn is still active and gets the frames it missed. Pin both.
+    ///
+    /// The live turn is modelled exactly as `session_reply` registers it: a
+    /// cancel token in the session bus's request slot (driving a real agent
+    /// turn would need a model provider, which unit tests must not call).
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn dropping_the_events_stream_leaves_the_turn_running_and_visible_on_reconnect() {
+        crate::test_support::test_root();
+        let state = AppState::new(true).await.unwrap();
+        let session = state
+            .session_manager()
+            .create_session(
+                std::path::PathBuf::from("/tmp"),
+                "F7 phone durability".to_string(),
+                SessionType::User,
+                GooseMode::default(),
+            )
+            .await
+            .unwrap();
+        let sid = session.id.clone();
+        let rid = uuid::Uuid::new_v4().to_string();
+
+        let bus = state.get_or_create_event_bus(&sid).await;
+        let turn = bus.try_register_request(rid.clone()).await.unwrap();
+
+        // The phone opens the session stream and sees its own turn listed.
+        let mut stream = open_events(&state, &sid).await;
+        let first = next_data_frame(&mut stream).await;
+        assert_eq!(first["type"], "ActiveRequests");
+        assert_eq!(first["request_ids"], serde_json::json!([rid.clone()]));
+
+        // The phone locks: the client goes away. Give the forwarding task a
+        // few heartbeat ticks (500 ms) to notice the closed channel and exit.
+        drop(stream);
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+
+        assert!(
+            !turn.is_cancelled(),
+            "a dropped session-events client must not cancel the running turn"
+        );
+        assert_eq!(bus.active_request_ids().await, vec![rid.clone()]);
+
+        // The turn finishes while nobody is watching.
+        bus.publish(
+            Some(rid.clone()),
+            MessageEvent::Finish {
+                reason: "stop".to_string(),
+                token_state: get_token_state(state.session_manager(), &sid).await,
+            },
+        )
+        .await;
+
+        // Reconnect: the turn is still reported active (cleanup has not run
+        // yet), and the missed terminal frame is replayed, tagged with the
+        // request id the phone filters on.
+        let mut again = open_events(&state, &sid).await;
+        let reopened = next_data_frame(&mut again).await;
+        assert_eq!(reopened["type"], "ActiveRequests");
+        assert_eq!(reopened["request_ids"], serde_json::json!([rid.clone()]));
+        let replayed = next_data_frame(&mut again).await;
+        assert_eq!(replayed["type"], "Finish");
+        assert_eq!(replayed["chat_request_id"], serde_json::json!(rid.clone()));
+
+        bus.cleanup_request(&rid).await;
+        assert!(bus.active_request_ids().await.is_empty());
+    }
 }

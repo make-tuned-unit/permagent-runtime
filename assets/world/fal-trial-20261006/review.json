@@ -1,0 +1,62 @@
+{
+  "estimated_generation_cost_usd": 2.625,
+  "budget_usd": 10,
+  "jobs_completed": 5,
+  "local_files": [
+    "raw/planter-trellis.glb",
+    "raw/instrument-trellis.glb",
+    "raw/planter-hunyuan.glb",
+    "raw/instrument-hunyuan.glb",
+    "raw/bench-hunyuan.glb"
+  ],
+  "pending_local_acquisition": [],
+  "review": {
+    "planter_trellis": "Repaired r13 version retained for comparison; superseded in r14 by Hunyuan after front/reverse and native review.",
+    "instrument_trellis": "Front/reverse inspected: useful silhouette but wavy brass edges, soft dial, rear panel holes. Hold from integration.",
+    "hunyuan": "Acquired and inspected actual optimized GLBs front/reverse. Planter has clearer continuous botanical relief; instrument has intact rear; bench has coherent front/back construction. Standard PBR response replaces provider specularColorFactor=2."
+  },
+  "validation": {
+    "targeted_tests": 10,
+    "navigation_routes": 26,
+    "front_reverse_export_review": "All three final Hunyuan GLBs rendered front/reverse; planter relief and bench construction accepted, instrument rear intact with some soft/wavy panel detail retained.",
+    "native_review": "r14 staged, launched and visually inspected at commons and Reader through CUA. Voice off.",
+    "native_build": "Full TypeScript/Vite/native r14 build passed; 628 exact dist assets embedded, plus both CSP-transformed HTML entries.",
+    "native_render_samples": "reports/world-production/native-r14-render-samples.json"
+  },
+  "blocked_downloads": null,
+  "download_resolution": "System DNS fails for public hostnames. Verified-HTTPS public DNS plus request-local curl --resolve successfully downloaded all completed exports without changing DNS/security settings. Repeatable helper validates size, GLB header and SHA256; never regenerates.",
+  "runtime_assets": [
+    {
+      "name": "planter",
+      "file": "ui/command-center/public/world/garden-crafted/planter-v2.glb",
+      "bytes": 792940,
+      "triangles": 12000,
+      "sha256": "b7f512af50cee55ed2a51a7a2c8a662f8809974dd07cc8b1edc96d8abe4d0760",
+      "placements": 11,
+      "primitive_batches": 1,
+      "fallback": "original hero-kit asset during loading and on failure"
+    },
+    {
+      "name": "instrument",
+      "file": "ui/command-center/public/world/garden-crafted/instrument-v1.glb",
+      "bytes": 886884,
+      "triangles": 17998,
+      "sha256": "db902c9726a8dba8c754b1e7ee5af21ab0dce640b7d3e26d73de56b36a4e0708",
+      "placements": 1,
+      "primitive_batches": 1,
+      "fallback": "original hero-kit asset during loading and on failure"
+    },
+    {
+      "name": "bench",
+      "file": "ui/command-center/public/world/garden-crafted/bench-v1.glb",
+      "bytes": 821192,
+      "triangles": 18000,
+      "sha256": "9fc2dbcc56f594b3e6ecd109e86345a276a4aea5751ac53d150f8aef9f3f4294",
+      "placements": 5,
+      "primitive_batches": 1,
+      "fallback": "original hero-kit asset during loading and on failure"
+    }
+  ],
+  "last_verified_native_signed_sha256": "e1adf3f6f866acdb39f0cfc614700a415e1f5ec74b1a9ff22aa338d4b77c1bb1",
+  "changes": "Five benches, eleven planters and one tabletop instrument; bench collider/navigation rotation corrected; instrument lowered 3 cm to meet measured tabletop."
+}

@@ -11,19 +11,23 @@
 // (the orb takeover contract), and the localStorage live feed (state + audio
 // level at ~150ms) that mirror orbs dance to.
 
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useVoice } from '../../hooks/useVoice';
 import { useCommandCenter } from '../../lib/store';
+import { resolveVoiceHomeSession } from '../../lib/voiceHomeSession';
 import {
   clearLiveConversation,
-  consumeVoiceEnd,
   consumeVoiceInterrupt,
   consumeVoiceStart,
+  handleVoiceEndCommand,
   publishLiveConversation,
+  voiceFeedIsActive,
 } from '../../lib/voiceHandoff';
 
 export function VoiceHost() {
-  const chatSessionId = useCommandCenter(s => s.chatSessionId);
+  // Voice speaks into ONE dedicated, persistent, non-coding conversation
+  // (decision D1) — never into whatever chat session the dock happens to be on.
+  const [voiceSessionId, setVoiceSessionId] = useState<string | null>(null);
   const setVoiceEngine = useCommandCenter(s => s.setVoiceEngine);
   const setVoiceConversation = useCommandCenter(s => s.setVoiceConversation);
   const chatWindowOpen = useCommandCenter(s => s.chatWindowOpen);
@@ -41,10 +45,59 @@ export function VoiceHost() {
     handsFree,
     setHandsFree,
     wakeWord,
-    teachWord,
-  } = useVoice({ sessionId: chatSessionId ?? undefined });
+  } = useVoice({ sessionId: voiceSessionId ?? undefined });
+
+  // Resolve the current chat session at mount, retrying until it lands. Until
+  // it does the engine is NOT published: a WebSocket opened without a session
+  // id would let the daemon pick one, which is the bug this binding removes.
+  useEffect(() => {
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const startingSelectionEpoch = useCommandCenter.getState().getChatSessionSelectionEpoch();
+    const attempt = () => {
+      resolveVoiceHomeSession().then(
+        id => {
+          if (cancelled) return;
+          setVoiceSessionId(id);
+          // First sight of the current chat this launch: the dock adopts it too.
+          const store = useCommandCenter.getState();
+          if (!store.currentChatSessionId
+            && store.getChatSessionSelectionEpoch() === startingSelectionEpoch) {
+            store.applyCurrentChatSession(id);
+          }
+        },
+        () => { if (!cancelled) timer = setTimeout(attempt, 5000); },
+      );
+    };
+    attempt();
+    return () => { cancelled = true; if (timer) clearTimeout(timer); };
+  }, []);
+
+  // Follow the suite's current chat live. A voice turn in flight is never
+  // re-bound mid-sentence (useVoice reconnects on a session change): the new
+  // id is applied once the engine is between turns, and the dock follows after
+  // any streaming reply ends too.
+  const currentChatSessionId = useCommandCenter(s => s.currentChatSessionId);
+  const pendingFollow = useCommandCenter(s => s.pendingFollowSessionId);
+  const isStreaming = useCommandCenter(s => s.isStreaming);
+  const voiceTurnBusy = state === 'recording' || state === 'processing' || state === 'playing';
+  useEffect(() => {
+    if (!currentChatSessionId || currentChatSessionId === voiceSessionId) return;
+    if (voiceSessionId && voiceTurnBusy) return;
+    setVoiceSessionId(currentChatSessionId);
+  }, [currentChatSessionId, voiceSessionId, voiceTurnBusy]);
+  useEffect(() => {
+    if (!pendingFollow || voiceTurnBusy || isStreaming) return;
+    const { chatSessionId, switchToSession } = useCommandCenter.getState();
+    useCommandCenter.setState({ pendingFollowSessionId: null });
+    if (chatSessionId !== pendingFollow) void switchToSession(pendingFollow);
+  }, [pendingFollow, voiceTurnBusy, isStreaming]);
 
   useEffect(() => {
+    if (!voiceSessionId) {
+      setVoiceEngine(null);
+      return;
+    }
     setVoiceEngine({
       state,
       error,
@@ -61,7 +114,7 @@ export function VoiceHost() {
     });
     return () => setVoiceEngine(null);
   }, [
-    state, error, handsFree, wakeWord,
+    voiceSessionId, state, error, handsFree, wakeWord,
     activate, deactivate, startRecording, stopRecording, interrupt,
     getAnalyser, getMicAnalyser, setHandsFree, setVoiceEngine,
   ]);
@@ -70,12 +123,49 @@ export function VoiceHost() {
   handsFreeRef.current = handsFree;
   const stateRef = useRef(state);
   stateRef.current = state;
-  const teachWordRef = useRef(teachWord);
-  teachWordRef.current = teachWord;
-
-  // ── Live feed for mirror orbs (~150ms heartbeat while hands-free) ──
+  const voiceSessionRef = useRef(voiceSessionId);
+  voiceSessionRef.current = voiceSessionId;
+  // A start click can arrive before the dedicated conversation id resolves.
+  // Keep the explicit request until the engine has a real session to bind to.
+  const pendingStart = useRef(false);
+  const startInProgress = useRef(false);
+  const voiceIntentGeneration = useRef(0);
+  const desiredHandsFree = useRef(false);
+  const startExplicitly = useCallback(() => {
+    if (!voiceSessionRef.current || handsFreeRef.current || startInProgress.current) return;
+    pendingStart.current = false;
+    startInProgress.current = true;
+    desiredHandsFree.current = true;
+    const generation = ++voiceIntentGeneration.current;
+    const settle = () => {
+      if (generation === voiceIntentGeneration.current) {
+        startInProgress.current = false;
+        return;
+      }
+      // setHandsFree(true) may still be awaiting socket/mic activation when End
+      // arrives. If no later Start superseded that End, reassert it after the
+      // awaited activation. A newer Start owns the state and guard; stale A
+      // must never stop B or clear B's in-progress flag.
+      if (!desiredHandsFree.current) {
+        void setHandsFree(false);
+        // Late cleanup of a cancelled start: release the mic, but keep any error
+        // a NEWER activation (e.g. a failed push-to-talk) has since raised.
+        deactivate({ keepError: true });
+      }
+    };
+    void setHandsFree(true).then(settle, settle);
+  }, [setHandsFree, deactivate]);
   useEffect(() => {
-    if (!handsFree) {
+    if (!voiceSessionId || !pendingStart.current || handsFreeRef.current) return;
+    startExplicitly();
+  }, [voiceSessionId, startExplicitly]);
+
+  // ── Live feed for mirror surfaces (~150ms while an active session exists) ──
+  // Push-to-talk is also a live session: the float can appear while its capture
+  // is in progress, and its End button must have a fresh feed and command path.
+  const voiceFeedActive = voiceFeedIsActive(voiceSessionId, state, handsFree);
+  useEffect(() => {
+    if (!voiceFeedActive) {
       clearLiveConversation();
       return;
     }
@@ -93,30 +183,31 @@ export function VoiceHost() {
         level = (sum / n / 255) * 1.2;
       }
       smoothed = smoothed + (level - smoothed) * (level > smoothed ? 0.6 : 0.25);
-      publishLiveConversation(s, smoothed, teachWordRef.current);
+      publishLiveConversation(s, smoothed, handsFreeRef.current ? 'handsfree' : 'tap');
     }, 150);
     return () => {
       clearInterval(id);
       clearLiveConversation();
     };
-  }, [handsFree, getAnalyser, getMicAnalyser]);
+  }, [voiceFeedActive, handsFree, getAnalyser, getMicAnalyser]);
 
   // ── Polled commands from mirror surfaces ──
   // (Polling, not `storage` events — WKWebView doesn't reliably deliver those
   // across webviews, which is what broke the old handoff design.)
   useEffect(() => {
     const id = setInterval(() => {
-      if (consumeVoiceEnd() && handsFreeRef.current) {
-        void setHandsFree(false);
-        deactivate();
-      }
-      if (consumeVoiceStart() && !handsFreeRef.current) {
-        void setHandsFree(true);
-      }
+      handleVoiceEndCommand(voiceSessionRef.current, stateRef.current, handsFreeRef.current, {
+        setHandsFree: on => { desiredHandsFree.current = on; void setHandsFree(on); },
+        deactivate,
+        startPending: () => pendingStart.current || startInProgress.current,
+        cancelPendingStart: () => { pendingStart.current = false; startInProgress.current = false; desiredHandsFree.current = false; voiceIntentGeneration.current++; },
+      });
+      if (consumeVoiceStart() && !handsFreeRef.current && !startInProgress.current) { pendingStart.current = true; desiredHandsFree.current = true; }
+      if (voiceSessionRef.current && pendingStart.current && !handsFreeRef.current) startExplicitly();
       if (consumeVoiceInterrupt()) interrupt();
     }, 400);
     return () => clearInterval(id);
-  }, [setHandsFree, deactivate, interrupt]);
+  }, [setHandsFree, deactivate, interrupt, startExplicitly]);
 
   // ── Closing the chat window brings the conversation home to the sidebar ──
   const prevChatWindowOpen = useRef(chatWindowOpen);
@@ -157,6 +248,12 @@ export function VoiceHost() {
       getPlaybackAnalyser: getAnalyser,
       getMicAnalyser,
       exit: () => {
+        // Same cleanup as cancelPendingStart: an exit during a pending start
+        // must not let the settle callback or a queued start resurrect it.
+        pendingStart.current = false;
+        startInProgress.current = false;
+        desiredHandsFree.current = false;
+        voiceIntentGeneration.current++;
         void setHandsFree(false);
         deactivate();
       },
@@ -164,10 +261,9 @@ export function VoiceHost() {
         wakeWord.active && wakeWord.gated && wakeWord.phrase
           ? `Say "${wakeWord.phrase}"`
           : null,
-      teachWord,
     });
     return () => setVoiceConversation(null);
-  }, [handsFree, state, getAnalyser, getMicAnalyser, setHandsFree, deactivate, setVoiceConversation, wakeWord, teachWord]);
+  }, [handsFree, state, getAnalyser, getMicAnalyser, setHandsFree, deactivate, setVoiceConversation, wakeWord]);
 
   return null;
 }

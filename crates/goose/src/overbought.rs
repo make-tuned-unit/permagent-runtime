@@ -67,7 +67,6 @@ pub const BB_N: usize = 20;
 pub const BB_K: f64 = 2.0;
 /// Within this percent of the 52-week high.
 pub const NEAR_HIGH_PCT: f64 = 2.0;
-const MAX_SYMBOLS: usize = 10;
 
 /// F0 §5.3 escalation: a quarter of the entry price gone.
 pub const DRAWDOWN_URGENT: f64 = 0.25;
@@ -453,32 +452,37 @@ pub fn overbought_exit(reading: &OverboughtReading, closes: &[f64]) -> Option<Ex
 /// Open lots the user already holds. Union of Picker's journal and the Finance
 /// tab ledger, deduped by symbol. Never a pick list, never a watchlist.
 pub async fn open_lots(pool: &sqlx::Pool<sqlx::Sqlite>) -> Result<Vec<OpenLot>, String> {
-    let mut out: Vec<OpenLot> = Vec::new();
-    if let Ok(raw) = picker::trades().await {
-        for t in raw.iter().filter_map(picker::parse_trade_row) {
-            if t.exit_date.is_none() && !out.iter().any(|l| l.symbol == t.ticker) {
-                out.push(OpenLot {
-                    symbol: t.ticker,
-                    entry_date: t.entry_date,
-                    entry_price: t.entry_price,
-                    shares: t.shares,
-                });
-            }
-        }
-    }
-    for p in finance_ledger::list_positions(pool).await? {
-        if p.exit_date.is_none() && !out.iter().any(|l| l.symbol == p.symbol) {
-            out.push(OpenLot {
-                symbol: p.symbol,
-                entry_date: p.entry_date,
-                entry_price: p.entry_price,
-                shares: p.shares,
+    let trades = picker::trades().await.unwrap_or_default();
+    let positions = finance_ledger::list_positions(pool).await?;
+    Ok(merge_open_lots(&trades, positions))
+}
+
+fn merge_open_lots(
+    trades: &[serde_json::Value],
+    positions: Vec<finance_ledger::Position>,
+) -> Vec<OpenLot> {
+    let mut lots = std::collections::BTreeMap::new();
+    for trade in trades.iter().filter_map(picker::parse_trade_row) {
+        if trade.exit_date.is_none() {
+            lots.entry(trade.ticker.clone()).or_insert(OpenLot {
+                symbol: trade.ticker,
+                entry_date: trade.entry_date,
+                entry_price: trade.entry_price,
+                shares: trade.shares,
             });
         }
     }
-    out.sort_by(|a, b| a.symbol.cmp(&b.symbol));
-    out.truncate(MAX_SYMBOLS);
-    Ok(out)
+    for position in positions {
+        if position.exit_date.is_none() {
+            lots.entry(position.symbol.clone()).or_insert(OpenLot {
+                symbol: position.symbol,
+                entry_date: position.entry_date,
+                entry_price: position.entry_price,
+                shares: position.shares,
+            });
+        }
+    }
+    lots.into_values().collect()
 }
 
 #[derive(Debug, Clone)]
@@ -500,7 +504,7 @@ impl OpenLotReading {
     }
 }
 
-/// Adjusted daily OHLCV + the quote's 52-week high for each open lot, capped.
+/// Adjusted daily OHLCV + the quote's 52-week high for each open lot.
 /// Failures stay failures — a missing series is not a silent "no signal".
 ///
 /// The window widened from `6mo` to 300 bars when the breakdown rules arrived:
@@ -514,12 +518,8 @@ pub async fn assess_open_lots(
     let lots = open_lots(pool).await?;
     let mut out = Vec::with_capacity(lots.len());
     for lot in lots {
-        let high_52w = match market_data::quote(&lot.symbol).await {
-            Ok(q) => q.fifty_two_week_high,
-            Err(_) => None,
-        };
-        match market_data::daily_bars(&lot.symbol, market_data::DEFAULT_BARS_RANGE).await {
-            Ok(bars) => {
+        match market_data::holding_bars(&lot.symbol).await {
+            Ok((bars, high_52w)) => {
                 let closes: Vec<f64> = bars.iter().map(|b| b.close).collect();
                 let reading = assess(&closes, high_52w, rsi_threshold);
                 let mut exits = assess_exits(&bars, Some(&lot));
@@ -950,6 +950,35 @@ mod tests {
             .await
             .unwrap();
         pool
+    }
+
+    #[tokio::test]
+    async fn the_finance_ledger_keeps_every_open_symbol_past_ten() {
+        let pool = test_pool().await;
+        for symbol in [
+            "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "L",
+        ] {
+            let closed = symbol == "M";
+            finance_ledger::add_position(
+                &pool,
+                finance_ledger::NewPosition {
+                    symbol: symbol.into(),
+                    company_name: String::new(),
+                    entry_date: "2026-01-01".into(),
+                    entry_price: 100.0,
+                    shares: 1,
+                    exit_date: closed.then(|| "2026-02-01".into()),
+                    exit_price: closed.then_some(101.0),
+                    notes: None,
+                },
+            )
+            .await
+            .unwrap();
+        }
+        let positions = finance_ledger::list_positions(&pool).await.unwrap();
+        let lots = merge_open_lots(&[], positions);
+        assert_eq!(lots.len(), 12);
+        assert_eq!(lots.last().unwrap().symbol, "L");
     }
 
     /// Bar `i` of a series starting 2026-01-01, timestamped at the exchange

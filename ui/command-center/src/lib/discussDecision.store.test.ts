@@ -80,3 +80,41 @@ describe('discussDecision', () => {
     expect(useCommandCenter.getState().discussNotice).toBeNull();
   });
 });
+
+describe('startFreshChatSession', () => {
+  it('switches to a new session and says where the previous chat went', async () => {
+    createSession.mockResolvedValue({ id: 'fresh-1' });
+    useCommandCenter.setState({ chatSessionId: 'old-chat', chatMessages: [{ id: 'm' } as never] });
+    const id = await useCommandCenter.getState().startFreshChatSession('Started a new conversation. The chat you were in is saved under Sessions.');
+    expect(id).toBe('fresh-1');
+    expect(useCommandCenter.getState().chatSessionId).toBe('fresh-1');
+    expect(useCommandCenter.getState().chatMessages).toEqual([]);
+    expect(useCommandCenter.getState().discussNotice?.text).toContain('Sessions');
+  });
+
+  it('stays quiet on a first conversation', async () => {
+    createSession.mockResolvedValue({ id: 'fresh-2' });
+    useCommandCenter.setState({ chatSessionId: null });
+    expect(await useCommandCenter.getState().startFreshChatSession('x')).toBe('fresh-2');
+    expect(useCommandCenter.getState().discussNotice).toBeNull();
+  });
+
+  it('returns null and an error notice when the session cannot be created', async () => {
+    createSession.mockRejectedValue(new Error('offline'));
+    useCommandCenter.setState({ chatSessionId: 'old-chat' });
+    expect(await useCommandCenter.getState().startFreshChatSession('x')).toBeNull();
+    expect(useCommandCenter.getState().chatSessionId).toBe('old-chat');
+    expect(useCommandCenter.getState().discussNotice?.tone).toBe('error');
+  });
+
+  it('does not swap if the user picked another session meanwhile', async () => {
+    let resolve!: (v: { id: string }) => void;
+    createSession.mockReturnValue(new Promise(r => { resolve = r; }));
+    useCommandCenter.setState({ chatSessionId: 'old-chat' });
+    const pending = useCommandCenter.getState().startFreshChatSession('x');
+    useCommandCenter.setState({ chatSessionId: 'user-picked' });
+    resolve({ id: 'late' });
+    expect(await pending).toBeNull();
+    expect(useCommandCenter.getState().chatSessionId).toBe('user-picked');
+  });
+});

@@ -1,0 +1,140 @@
+{
+  "candidateDaemonSha256": "2c35645b569abe400a92895101cc76055751cd8367662dec5ebf09ef90151979",
+  "worker": "claude_code",
+  "localModel": "qwen2.5-coder:7b",
+  "fixture": "synthetic local dependency pin and SARIF; no real vulnerability or target",
+  "provider": "local Ollama through a loopback-only Messages proxy; no cloud provider or credentials",
+  "outcome": "no repair or verification credited",
+  "failureClass": "RuntimeError",
+  "proxyRequests": [
+    {
+      "route": "messages-to-api-chat",
+      "model": "qwen2.5-coder:7b",
+      "clientModelAlias": "claude-opus-5-5",
+      "stream": true,
+      "contextStrategy": "native-api-chat-num_ctx-16384",
+      "toolNames": [
+        "Read",
+        "Write"
+      ],
+      "originalMetrics": {
+        "requestBytes": 29843,
+        "systemChars": 7227,
+        "messageCount": 2,
+        "toolSchemaBytes": 2636,
+        "toolFields": {
+          "Read": {
+            "properties": [
+              "allow_large",
+              "file_path",
+              "limit",
+              "offset",
+              "pages"
+            ],
+            "required": [
+              "file_path"
+            ]
+          },
+          "Write": {
+            "properties": [
+              "content",
+              "file_path"
+            ],
+            "required": [
+              "content",
+              "file_path"
+            ]
+          }
+        }
+      },
+      "localRequestMetrics": {
+        "requestBytes": 26757,
+        "systemChars": 7229,
+        "messageCount": 3,
+        "toolSchemaBytes": 2700,
+        "numCtx": 16384,
+        "numPredict": 1024
+      }
+    },
+    {
+      "route": "messages-to-api-chat",
+      "model": "qwen2.5-coder:7b",
+      "clientModelAlias": "claude-opus-5-5",
+      "stream": true,
+      "contextStrategy": "native-api-chat-num_ctx-16384",
+      "toolNames": [
+        "Read",
+        "Write"
+      ],
+      "originalMetrics": {
+        "requestBytes": 31836,
+        "systemChars": 7227,
+        "messageCount": 2,
+        "toolSchemaBytes": 2636,
+        "toolFields": {
+          "Read": {
+            "properties": [
+              "allow_large",
+              "file_path",
+              "limit",
+              "offset",
+              "pages"
+            ],
+            "required": [
+              "file_path"
+            ]
+          },
+          "Write": {
+            "properties": [
+              "content",
+              "file_path"
+            ],
+            "required": [
+              "content",
+              "file_path"
+            ]
+          }
+        }
+      },
+      "localRequestMetrics": {
+        "requestBytes": 28750,
+        "systemChars": 7229,
+        "messageCount": 3,
+        "toolSchemaBytes": 2700,
+        "numCtx": 16384,
+        "numPredict": 1024
+      }
+    }
+  ],
+  "upstreamErrors": [],
+  "modelAuthoredTools": [],
+  "baseHeadUnchanged": true,
+  "baseTrackedChanges": [],
+  "cardStateAtLastRead": "in_progress",
+  "cardLastErrorPresent": true,
+  "nativeVerification": null,
+  "exercisingTests": 0,
+  "publications": 0,
+  "recovery": "Leave the synthetic goal pending for owner inspection. This evidence does not establish whether Qwen declined to call tools or the adapter failed to accept a provider tool call.",
+  "privatePromptsOrUpstreamBodiesStored": false,
+  "failureReason": "Two local Ollama /api/chat requests completed; the adapter recorded zero accepted Read/Write calls. The provider stop reason and raw tool-call shape were not retained, so no repair cause is attributed.",
+  "providerReachability": "confirmed: request reached installed local qwen2.5-coder:7b through loopback-only proxy",
+  "nativeChecks": 0,
+  "disposition": "No repair, native verification, independent review, approval, or publication credited; base checkout unchanged.",
+  "modelUnloadedAfterRun": true,
+  "residentModelAfterRun": false,
+  "providerResponseEvidence": {
+    "requestCount": 2,
+    "acceptedToolCallCount": 0,
+    "stopReason": null,
+    "rawProviderResponseRetained": false,
+    "interpretation": "The fixture recorded two requests to local /api/chat and zero adapter-accepted Read/Write calls. It did not persist provider response chunks, native tool-call counts, or done_reason, so this receipt cannot distinguish a model that omitted tool calls from a tool-call response lost/rejected by translation or validation."
+  },
+  "ownerVisibleFailure": {
+    "stateAtLastRead": "in_progress",
+    "errorPresent": true,
+    "exactCardErrorTextCaptured": false,
+    "harnessOutcome": "The local fixture raised missing expected worker result; no committed worktree result matched the required dependency pin.",
+    "recovery": "Leave this synthetic goal pending for owner inspection. Do not declare it repaired or verified; retry only after inspecting the actual failure and response shape."
+  }
+}

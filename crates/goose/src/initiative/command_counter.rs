@@ -21,6 +21,7 @@
 //! so windowing is deterministic and testable.
 
 use crate::events::activity::{ActivityEvent, ActivityEventType};
+use crate::steward::secret_scan::scan_content;
 use chrono::{DateTime, Duration, Utc};
 use std::collections::VecDeque;
 
@@ -41,6 +42,18 @@ pub struct CommandPattern {
     pub count: usize,
     /// A few of the raw commands that matched (for the Tier 1 draft prompt).
     pub exemplars: Vec<String>,
+}
+
+impl CommandPattern {
+    pub(super) fn contains_credential(&self) -> bool {
+        std::iter::once(self.normalized.as_str())
+            .chain(self.exemplars.iter().map(String::as_str))
+            .any(command_contains_credential)
+    }
+}
+
+fn command_contains_credential(command: &str) -> bool {
+    scan_content(command).is_some()
 }
 
 /// Rolling, in-memory counter of normalized command occurrences.
@@ -73,7 +86,8 @@ impl CommandCounter {
     /// Record an activity event. Returns `Some(CommandPattern)` when a
     /// successful command has reached the threshold within the window.
     ///
-    /// Non-terminal events, non-zero exits, and empty commands are ignored.
+    /// Non-terminal events, non-zero exits, empty commands, and commands
+    /// containing recognized credentials are ignored.
     pub fn record(&mut self, event: &ActivityEvent) -> Option<CommandPattern> {
         if event.event_type != ActivityEventType::TerminalCommandCompleted {
             return None;
@@ -86,7 +100,7 @@ impl CommandCounter {
             .get("command")
             .and_then(|v| v.as_str())?
             .trim();
-        if raw.is_empty() {
+        if raw.is_empty() || command_contains_credential(raw) {
             return None;
         }
         let normalized = normalize_command(raw);
@@ -132,6 +146,27 @@ impl CommandCounter {
             }
         }
     }
+}
+
+/// Use one decline for display-only variants. Keep operands and operational
+/// flags distinct, including anything after the end-of-options delimiter.
+pub(crate) fn decline_key(command: &str) -> String {
+    let git_status = command == "git status" || command.starts_with("git status ");
+    let cargo_test = command == "cargo test" || command.starts_with("cargo test ");
+    let mut options = true;
+    command
+        .split_whitespace()
+        .filter(|token| {
+            if matches!(*token, "--" | "&&" | "||" | "|" | ";") {
+                options = false;
+            }
+            !(options
+                && ((cargo_test && matches!(*token, "--verbose" | "--quiet" | "-v" | "-q"))
+                    || (git_status
+                        && matches!(*token, "-s" | "--short" | "--porcelain" | "--porcelain=v1"))))
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Conservative v1 normalization: whitespace-collapse + volatile-token strip.
@@ -203,6 +238,17 @@ mod tests {
             1,
             "identical raw collapses to one exemplar"
         );
+    }
+
+    #[test]
+    fn credential_bearing_commands_do_not_enter_the_counter() {
+        let mut counter = CommandCounter::new(1, DEFAULT_WINDOW_SECS);
+        let cmd = r#"curl -H "Authorization: Bearer AKIAIOSFODNN7EXAMPLE" https://example.invalid"#;
+        assert!(counter.record(&cmd_event(cmd, 0, t(0))).is_none());
+        assert!(counter.entries.is_empty());
+
+        let benign = r#"curl -H "Authorization: false" https://example.invalid"#;
+        assert!(counter.record(&cmd_event(benign, 0, t(1))).is_some());
     }
 
     #[test]

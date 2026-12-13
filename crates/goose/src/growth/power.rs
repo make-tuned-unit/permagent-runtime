@@ -191,6 +191,11 @@ pub enum Verdict {
     NoEffect,
     Inconclusive,
     Confounded,
+    /// The metric could not be read at all — the events it needs never
+    /// arrived, or it needs identity the site does not send. Written by the
+    /// sweep, never by [`judge`]: it is the honest end of a measurement that
+    /// never had data, instead of a verdict computed from zeros.
+    NotMeasurable,
 }
 
 impl Verdict {
@@ -201,6 +206,7 @@ impl Verdict {
             Self::NoEffect => "no_effect",
             Self::Inconclusive => "inconclusive",
             Self::Confounded => "confounded",
+            Self::NotMeasurable => "not_measurable",
         }
     }
 
@@ -242,11 +248,128 @@ pub struct Judgement {
     pub rationale: String,
     pub confounders: Vec<Confounder>,
     pub power: PowerCheck,
+    /// The relative change ± the band normal variation explains (the same
+    /// threshold the verdict was held to), as `[low, high]`. `None` when no
+    /// relative change is defined.
+    pub interval_pct: Option<[f64; 2]>,
+    /// What the primary metric alone said, before any guardrail. Differs
+    /// from `verdict` only when a breached guardrail turned it to hindered.
+    pub primary_verdict: Verdict,
+    /// Every guardrail read, breached or not.
+    pub guardrails: Vec<GuardrailResult>,
 }
 
-fn fmt_value(metric: TargetMetric, v: f64) -> String {
+/// Which move in a guardrail means the change hurt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MustNot {
+    Fall,
+    Rise,
+}
+
+impl MustNot {
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "rise" | "up" | "increase" => Self::Rise,
+            _ => Self::Fall,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Fall => "fall",
+            Self::Rise => "rise",
+        }
+    }
+
+    fn breached_by(self, delta: f64) -> bool {
+        match self {
+            Self::Fall => delta < 0.0,
+            Self::Rise => delta > 0.0,
+        }
+    }
+}
+
+/// A metric that must not get worse while the primary one is judged (playbook
+/// B: "the engine always pairs a local metric with a downstream guardrail").
+#[derive(Debug, Clone)]
+pub struct GuardrailInput<'a> {
+    pub must_not: MustNot,
+    pub before: &'a MetricWindow,
+    pub after: &'a MetricWindow,
+    pub weekly: &'a [f64],
+}
+
+/// One guardrail, as read.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuardrailResult {
+    /// Canonical metric text.
+    pub metric: String,
+    pub label: String,
+    /// fall | rise.
+    pub must_not: String,
+    pub before: f64,
+    pub after: f64,
+    #[serde(default)]
+    pub before_n: f64,
+    #[serde(default)]
+    pub after_n: f64,
+    pub delta_pct: Option<f64>,
+    /// The relative move it had to clear to count.
+    pub threshold_pct: Option<f64>,
+    /// Moved the forbidden way, past what normal variation explains, on a
+    /// window that could have seen it.
+    pub breached: bool,
+    /// The window could detect a move worth acting on (same bar as a verdict).
+    pub informative: bool,
+}
+
+fn read_guardrail(g: &GuardrailInput<'_>) -> GuardrailResult {
+    let metric = &g.before.metric;
+    let window_weeks = (f64::from(g.after.days) / 7.0).max(1.0);
+    let power = if metric.is_ratio() {
+        ratio_power(
+            g.before.value,
+            g.before.denominator,
+            g.after.value,
+            g.after.denominator,
+            g.weekly,
+            window_weeks,
+        )
+    } else {
+        count_power(g.before.value, g.after.value, g.weekly, window_weeks)
+    };
+    let delta = g.after.value - g.before.value;
+    let has_baseline = g.before.denominator > 0.0 && g.after.denominator > 0.0;
+    let breached = has_baseline
+        && g.must_not.breached_by(delta)
+        && delta.abs() >= power.threshold_abs
+        && power.is_informative();
+    GuardrailResult {
+        metric: metric.canonical(),
+        label: metric.label(),
+        must_not: g.must_not.as_str().to_string(),
+        before: g.before.value,
+        after: g.after.value,
+        before_n: g.before.denominator,
+        after_n: g.after.denominator,
+        delta_pct: (g.before.value > 0.0).then(|| delta / g.before.value),
+        threshold_pct: power.threshold_pct,
+        breached,
+        informative: power.is_informative(),
+    }
+}
+
+fn fmt_value(metric: &TargetMetric, v: f64) -> String {
     if metric.is_ratio() {
-        format!("{:.0}%", v * 100.0)
+        // Conversion rates live in single digits; "2% to 3%" would hide a
+        // half-point move that "2.4% to 2.9%" shows.
+        if v > 0.0 && v < 0.1 {
+            format!("{:.1}%", v * 100.0)
+        } else {
+            format!("{:.0}%", v * 100.0)
+        }
     } else {
         format!("{v:.0}")
     }
@@ -274,6 +397,67 @@ fn fmt_threshold_pct(p: f64) -> String {
 /// The word "caused" never appears in a rationale. This is a before/after with
 /// an honesty gate, not an experiment (proposal, "Non-goals").
 pub fn judge(input: JudgeInput<'_>) -> Judgement {
+    judge_with_guardrails(input, &[])
+}
+
+/// [`judge`], then the guardrails.
+///
+/// A guardrail that moved the forbidden way — past what this project's own
+/// variation explains, on a window that could have seen a move worth acting
+/// on — makes the result `hindered` whatever the primary metric did, and the
+/// rationale names it. The bar is exactly the one a primary verdict must
+/// clear: a guardrail is not allowed to shout on noise either.
+///
+/// Confounding and a coverage gap still come first and end the reading: when
+/// the change cannot be attributed, neither can a guardrail's move.
+pub fn judge_with_guardrails(
+    input: JudgeInput<'_>,
+    guardrails: &[GuardrailInput<'_>],
+) -> Judgement {
+    let (mut j, attributable) = judge_primary(input);
+    if !attributable {
+        return j;
+    }
+    j.guardrails = guardrails.iter().map(read_guardrail).collect();
+    let breached: Vec<&GuardrailResult> = j.guardrails.iter().filter(|g| g.breached).collect();
+    if !breached.is_empty() {
+        let parts = breached
+            .iter()
+            .map(|g| {
+                format!(
+                    "the guardrail {} {} {} to {}{}",
+                    g.label,
+                    if g.must_not == "rise" { "rose" } else { "fell" },
+                    fmt_guard_value(g, g.before),
+                    fmt_guard_value(g, g.after),
+                    g.delta_pct
+                        .map(|p| format!(" ({})", fmt_pct(p)))
+                        .unwrap_or_default(),
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", and ");
+        let base = j.rationale.trim_end_matches('.').to_string();
+        j.rationale = format!(
+            "{base}. But {parts}, past what normal variation explains, so this counts as \
+             hindered."
+        );
+        j.verdict = Verdict::Hindered;
+    }
+    j
+}
+
+fn fmt_guard_value(g: &GuardrailResult, v: f64) -> String {
+    match TargetMetric::parse(&g.metric) {
+        Ok(m) => fmt_value(&m, v),
+        Err(_) => format!("{v:.2}"),
+    }
+}
+
+/// The primary metric's verdict, and whether the window is attributable at
+/// all — `false` for confounding and a coverage gap, where a guardrail's move
+/// cannot be pinned on this change either.
+fn judge_primary(input: JudgeInput<'_>) -> (Judgement, bool) {
     let JudgeInput {
         dir,
         before,
@@ -283,8 +467,8 @@ pub fn judge(input: JudgeInput<'_>) -> Judgement {
         coverage_gap,
     } = input;
 
-    let metric = before.metric;
-    let name = metric.as_str();
+    let metric = &before.metric;
+    let name = metric.label();
     let days = after.days;
     let window_weeks = (f64::from(days) / 7.0).max(1.0);
 
@@ -303,6 +487,28 @@ pub fn judge(input: JudgeInput<'_>) -> Judgement {
 
     let delta = after.value - before.value;
     let delta_pct = (before.value > 0.0).then(|| delta / before.value);
+    // The change ± the band this window's noise explains — the same
+    // threshold every verdict below is held to.
+    let interval_pct = (before.value > 0.0 && power.threshold_abs.is_finite()).then(|| {
+        [
+            (delta - power.threshold_abs) / before.value,
+            (delta + power.threshold_abs) / before.value,
+        ]
+    });
+    let verdict_of = |verdict: Verdict,
+                      delta_pct: Option<f64>,
+                      rationale: String,
+                      confounders: Vec<Confounder>,
+                      power: PowerCheck| Judgement {
+        verdict,
+        delta_pct,
+        rationale,
+        confounders,
+        power,
+        interval_pct: delta_pct.and(interval_pct),
+        primary_verdict: verdict,
+        guardrails: Vec::new(),
+    };
 
     // 1. Overlapping work. Attribution across simultaneous changes is not
     //    solvable at this traffic, and the proposal's position is that saying so
@@ -313,34 +519,35 @@ pub fn judge(input: JudgeInput<'_>) -> Judgement {
             .map(|c| format!("\"{}\"", c.title))
             .collect::<Vec<_>>()
             .join(", ");
-        return Judgement {
-            verdict: Verdict::Confounded,
-            delta_pct,
-            rationale: format!(
-                "{name} went {} to {} over {days} days, but {} ({names}) was also verified inside \
-                 this window, so the change cannot be attributed to either one.",
-                fmt_value(metric, before.value),
-                fmt_value(metric, after.value),
-                if confounders.len() == 1 {
-                    "another action"
-                } else {
-                    "other actions"
-                },
+        return (
+            verdict_of(
+                Verdict::Confounded,
+                delta_pct,
+                format!(
+                    "{name} went {} to {} over {days} days, but {} ({names}) was also verified \
+                     inside this window on the same pages, so the change cannot be attributed to \
+                     either one.",
+                    fmt_value(metric, before.value),
+                    fmt_value(metric, after.value),
+                    if confounders.len() == 1 {
+                        "another action"
+                    } else {
+                        "other actions"
+                    },
+                ),
+                confounders.to_vec(),
+                power,
             ),
-            confounders: confounders.to_vec(),
-            power,
-        };
+            false,
+        );
     }
 
     // 2. The before window is partly outside what the database ever recorded.
     if let Some(gap) = coverage_gap {
-        return Judgement {
-            verdict: Verdict::Inconclusive,
-            delta_pct,
-            rationale: gap,
-            confounders: Vec::new(),
-            power,
-        };
+        return (
+            verdict_of(Verdict::Inconclusive, delta_pct, gap, Vec::new(), power),
+            false,
+        );
     }
 
     // 3. Nothing to compare against. A percentage change from zero is not a
@@ -351,37 +558,33 @@ pub fn judge(input: JudgeInput<'_>) -> Judgement {
         } else {
             "nothing was recorded"
         };
-        return Judgement {
-            verdict: Verdict::Inconclusive,
-            delta_pct: None,
-            rationale: format!(
-                "{what} for {name} in the {days} days before this action ({} to {}), so there is \
-                 no baseline to compare the {} that followed against.",
-                before.start,
-                before.end,
-                fmt_value(metric, after.value),
-            ),
-            confounders: Vec::new(),
-            power,
-        };
+        let rationale = format!(
+            "{what} for {name} in the {days} days before this action ({} to {}), so there is \
+             no baseline to compare the {} that followed against.",
+            before.start,
+            before.end,
+            fmt_value(metric, after.value),
+        );
+        return (
+            verdict_of(Verdict::Inconclusive, None, rationale, Vec::new(), power),
+            true,
+        );
     }
 
     // 3b. A rate can be exactly zero while its denominator is healthy (0% bounce
     //     over 400 sessions). There is a baseline, but no percentage change
     //     against it, and every rationale below quotes one.
     let (Some(delta_pct_value), Some(threshold_pct)) = (delta_pct, power.threshold_pct) else {
-        return Judgement {
-            verdict: Verdict::Inconclusive,
-            delta_pct: None,
-            rationale: format!(
-                "{name} was {} across the {days} days before this action, so a relative change \
-                 against it is undefined and the {} that followed cannot be scored.",
-                fmt_value(metric, before.value),
-                fmt_value(metric, after.value),
-            ),
-            confounders: Vec::new(),
-            power,
-        };
+        let rationale = format!(
+            "{name} was {} across the {days} days before this action, so a relative change \
+             against it is undefined and the {} that followed cannot be scored.",
+            fmt_value(metric, before.value),
+            fmt_value(metric, after.value),
+        );
+        return (
+            verdict_of(Verdict::Inconclusive, None, rationale, Vec::new(), power),
+            true,
+        );
     };
 
     let moved = format!(
@@ -427,40 +630,40 @@ pub fn judge(input: JudgeInput<'_>) -> Judgement {
                 format!("against the pre-registered direction ({})", dir.as_str()),
             )
         };
-        return Judgement {
-            verdict,
-            delta_pct,
-            rationale: format!("{moved}, past the {bar} that {basis} explains, and {tail}."),
-            confounders: Vec::new(),
-            power,
-        };
+        let rationale = format!("{moved}, past the {bar} that {basis} explains, and {tail}.");
+        return (
+            verdict_of(verdict, delta_pct, rationale, Vec::new(), power),
+            true,
+        );
     }
 
     // 5. Too small to stand out — but only a real null when the window had the
     //    power to have seen something worth acting on.
     if power.is_informative() {
-        return Judgement {
-            verdict: Verdict::NoEffect,
-            delta_pct,
-            rationale: format!(
-                "{moved}, within the {bar} that {basis} explains; this project's traffic was high \
-                 enough to have shown a larger change, so there is no detectable effect."
-            ),
-            confounders: Vec::new(),
-            power,
-        };
+        let rationale = format!(
+            "{moved}, within the {bar} that {basis} explains; this project's traffic was high \
+             enough to have shown a larger change, so there is no detectable effect."
+        );
+        return (
+            verdict_of(Verdict::NoEffect, delta_pct, rationale, Vec::new(), power),
+            true,
+        );
     }
 
-    Judgement {
-        verdict: Verdict::Inconclusive,
-        delta_pct,
-        rationale: format!(
-            "{moved}; at this traffic only a change past {bar} stands out from {basis}, so this \
-             result is indistinguishable from normal variation."
+    let rationale = format!(
+        "{moved}; at this traffic only a change past {bar} stands out from {basis}, so this \
+         result is indistinguishable from normal variation."
+    );
+    (
+        verdict_of(
+            Verdict::Inconclusive,
+            delta_pct,
+            rationale,
+            Vec::new(),
+            power,
         ),
-        confounders: Vec::new(),
-        power,
-    }
+        true,
+    )
 }
 
 #[cfg(test)]
@@ -896,5 +1099,171 @@ mod tests {
         assert!(Verdict::NoEffect.feeds_learning());
         assert!(!Verdict::Inconclusive.feeds_learning());
         assert!(!Verdict::Confounded.feeds_learning());
+    }
+
+    // ── Phase 4: guardrails ─────────────────────────────────────────────────
+
+    fn guard<'a>(
+        must_not: MustNot,
+        before: &'a MetricWindow,
+        after: &'a MetricWindow,
+        weekly: &'a [f64],
+    ) -> GuardrailInput<'a> {
+        GuardrailInput {
+            must_not,
+            before,
+            after,
+            weekly,
+        }
+    }
+
+    /// The owner's rule: a change that "helps" its own number while breaking
+    /// something downstream did not help. The primary reading is kept on the
+    /// judgement so the card can still say what moved.
+    #[test]
+    fn a_breached_guardrail_makes_the_result_hindered_even_when_the_primary_improved() {
+        let weekly = vec![1000.0; 12];
+        let before = window(TargetMetric::Pageviews, 7, 1000.0, 1000.0);
+        let after = window(TargetMetric::Pageviews, 7, 1400.0, 1400.0);
+        let bounce_weekly = vec![0.50; 12];
+        let bounce_before = window(TargetMetric::BounceRate, 7, 0.50, 3000.0);
+        let bounce_after = window(TargetMetric::BounceRate, 7, 0.62, 3100.0);
+        let j = judge_with_guardrails(
+            JudgeInput {
+                dir: TargetDir::Up,
+                before: &before,
+                after: &after,
+                weekly: &weekly,
+                confounders: &[],
+                coverage_gap: None,
+            },
+            &[guard(
+                MustNot::Rise,
+                &bounce_before,
+                &bounce_after,
+                &bounce_weekly,
+            )],
+        );
+        assert_eq!(j.primary_verdict, Verdict::Helped);
+        assert_eq!(j.verdict, Verdict::Hindered, "{}", j.rationale);
+        assert!(
+            j.rationale
+                .contains("guardrail bounce_rate rose 50% to 62%"),
+            "{}",
+            j.rationale
+        );
+        assert!(j.guardrails[0].breached);
+        assert!(!j.rationale.to_ascii_lowercase().contains("caus"));
+    }
+
+    /// A guardrail is held to the same bar as a verdict: a wobble on thin
+    /// traffic, or a move the permitted way, is not a breach.
+    #[test]
+    fn a_guardrail_does_not_breach_on_noise_or_on_a_permitted_move() {
+        let weekly = vec![1000.0; 12];
+        let before = window(TargetMetric::Pageviews, 7, 1000.0, 1000.0);
+        let after = window(TargetMetric::Pageviews, 7, 1400.0, 1400.0);
+        let thin_before = window(TargetMetric::BounceRate, 7, 0.50, 30.0);
+        let thin_after = window(TargetMetric::BounceRate, 7, 0.62, 31.0);
+        let good_before = window(TargetMetric::BounceRate, 7, 0.62, 3000.0);
+        let good_after = window(TargetMetric::BounceRate, 7, 0.50, 3100.0);
+        let rates = vec![0.5; 12];
+        let j = judge_with_guardrails(
+            JudgeInput {
+                dir: TargetDir::Up,
+                before: &before,
+                after: &after,
+                weekly: &weekly,
+                confounders: &[],
+                coverage_gap: None,
+            },
+            &[
+                guard(MustNot::Rise, &thin_before, &thin_after, &rates),
+                guard(MustNot::Rise, &good_before, &good_after, &rates),
+            ],
+        );
+        assert_eq!(j.verdict, Verdict::Helped, "{}", j.rationale);
+        assert!(
+            j.guardrails.iter().all(|g| !g.breached),
+            "{:?}",
+            j.guardrails
+        );
+        assert_eq!(j.guardrails.len(), 2);
+    }
+
+    /// When the change cannot be attributed, neither can a guardrail's move.
+    #[test]
+    fn confounding_still_outranks_a_guardrail() {
+        let weekly = vec![1000.0; 12];
+        let before = window(TargetMetric::Pageviews, 7, 1000.0, 1000.0);
+        let after = window(TargetMetric::Pageviews, 7, 1400.0, 1400.0);
+        let bounce_before = window(TargetMetric::BounceRate, 7, 0.50, 3000.0);
+        let bounce_after = window(TargetMetric::BounceRate, 7, 0.70, 3100.0);
+        let rates = vec![0.5; 12];
+        let j = judge_with_guardrails(
+            JudgeInput {
+                dir: TargetDir::Up,
+                before: &before,
+                after: &after,
+                weekly: &weekly,
+                confounders: &[Confounder {
+                    id: "a2".into(),
+                    title: "Other".into(),
+                }],
+                coverage_gap: None,
+            },
+            &[guard(MustNot::Rise, &bounce_before, &bounce_after, &rates)],
+        );
+        assert_eq!(j.verdict, Verdict::Confounded);
+        assert!(j.guardrails.is_empty());
+    }
+
+    /// The card shows the change ± the band the verdict was held to.
+    #[test]
+    fn the_interval_brackets_the_change_by_the_verdicts_own_threshold() {
+        let weekly = vec![1000.0; 12];
+        let before = window(TargetMetric::Pageviews, 7, 1000.0, 1000.0);
+        let after = window(TargetMetric::Pageviews, 7, 1400.0, 1400.0);
+        let j = judged(TargetDir::Up, &before, &after, &weekly);
+        let [low, high] = j.interval_pct.unwrap();
+        let t = j.power.threshold_pct.unwrap();
+        assert!((low - (0.4 - t)).abs() < 1e-9 && (high - (0.4 + t)).abs() < 1e-9);
+        assert!(low > 0.0, "a helped verdict's band sits clear of zero");
+        // No relative change, no interval.
+        let none = judged(
+            TargetDir::Up,
+            &window(TargetMetric::Pageviews, 7, 0.0, 0.0),
+            &after,
+            &weekly,
+        );
+        assert!(none.interval_pct.is_none());
+    }
+
+    #[test]
+    fn a_conversion_rate_is_judged_as_a_rate_and_shows_its_decimals() {
+        let metric = TargetMetric::ConversionRate {
+            event: "signup_complete".into(),
+        };
+        let weekly = vec![0.020; 12];
+        let before = window(metric.clone(), 28, 0.020, 40000.0);
+        let after = window(metric.clone(), 28, 0.026, 41000.0);
+        let j = judged(TargetDir::Up, &before, &after, &weekly);
+        assert_eq!(j.verdict, Verdict::Helped, "{}", j.rationale);
+        assert!(
+            j.rationale
+                .contains("conversion to signup_complete went 2.0% to 2.6%"),
+            "{}",
+            j.rationale
+        );
+        // The same move on 2,000 sessions is noise.
+        let thin = judged(
+            TargetDir::Up,
+            &window(metric.clone(), 28, 0.020, 2000.0),
+            &window(metric, 28, 0.026, 2100.0),
+            &weekly,
+        );
+        assert_eq!(thin.verdict, Verdict::Inconclusive, "{}", thin.rationale);
+        assert!(!Verdict::NotMeasurable.feeds_learning());
+        assert_eq!(Verdict::NotMeasurable.as_str(), "not_measurable");
     }
 }

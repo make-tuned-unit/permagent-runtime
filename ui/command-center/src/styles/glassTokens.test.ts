@@ -15,36 +15,43 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  THEME_GLASS, THEME_GRADIENTS, space, radius, concentric, ease, duration, SPRING_LINEAR,
+  THEME_GLASS, THEME_GRADIENTS, GLASS_TIERS, space, radius, concentric, ease, duration, SPRING_LINEAR, transition,
   getThemedColors, setTheme, getTheme, type ThemeId,
 } from './tokens';
 
-const THEMES: ThemeId[] = ['dark', 'aurora', 'silver'];
+const THEMES: ThemeId[] = ['graphite', 'dark', 'aurora', 'silver'];
 
 describe('glass tokens', () => {
   it('is the dark theme, verbatim', () => {
+    // A5 (Liquid Glass spec §2.5, "medium" column; §2.4 rim and shadows).
+    // Was: glass rgba(30,36,51,0.82) blur(20px) saturate(180%), 1px rim,
+    // 0 8px 32px ambient; glassHi 0.9 / blur(24px) saturate(170%).
+    const rim = [
+      'inset 0 0.5px 0 rgba(255,255,255,0.28)',
+      'inset 0 -0.5px 0 rgba(0,0,0,0.30)',
+      'inset 0 0 0 0.5px rgba(255,255,255,0.14)',
+    ];
+    const panelDepth = ['0 0 0 0.5px rgba(0,0,0,0.40)', '0 10px 30px rgba(0,0,0,0.40)'];
+    const panel = {
+      background: 'rgba(30,36,51,0.86)',
+      backdropFilter: 'blur(24px) saturate(150%)',
+      boxShadow: [...rim, ...panelDepth].join(', '),
+      opaque: '#1E2433',
+    };
     expect(THEME_GLASS.dark).toEqual({
-      glass: {
-        background: 'rgba(30,36,51,0.82)',
-        backdropFilter: 'blur(20px) saturate(180%)',
-        boxShadow: [
-          'inset 0 1px 0 rgba(255,255,255,0.14)',
-          'inset 0 -1px 0 rgba(0,0,0,0.22)',
-          'inset 0 0 0 1px rgba(255,255,255,0.07)',
-          '0 8px 32px rgba(0,0,0,0.28)',
-        ].join(', '),
+      glass: panel,
+      panel,
+      glassHi: { ...panel, background: 'rgba(30,36,51,0.94)' },
+      control: {
+        background: 'rgba(30,36,51,0.76)',
+        backdropFilter: 'blur(12px) saturate(180%)',
+        boxShadow: [...rim, '0 1px 2px rgba(0,0,0,0.20)', '0 4px 12px rgba(0,0,0,0.28)'].join(', '),
         opaque: '#1E2433',
       },
-      glassHi: {
-        // 0.9, not 0.90 — the alpha is computed, and JS does not keep the zero.
-        background: 'rgba(30,36,51,0.9)',
-        backdropFilter: 'blur(24px) saturate(170%)',
-        boxShadow: [
-          'inset 0 1px 0 rgba(255,255,255,0.14)',
-          'inset 0 -1px 0 rgba(0,0,0,0.22)',
-          'inset 0 0 0 1px rgba(255,255,255,0.07)',
-          '0 16px 48px rgba(0,0,0,0.28)',
-        ].join(', '),
+      bar: {
+        background: 'rgba(30,36,51,0.84)',
+        backdropFilter: 'blur(20px) saturate(160%)',
+        boxShadow: rim.join(', '),
         opaque: '#1E2433',
       },
     });
@@ -61,13 +68,19 @@ describe('glass tokens', () => {
     }
   });
 
-  it('sits at Tinted opacity, not at the June-2025 launch transparency', () => {
-    // Apple spent 26.1, 26.2 and 26.4 making its own material less transparent
-    // and shipped a switch to turn the effect down. Designing to the launch
-    // beta would be designing to a look its author already retreated from.
+  it('orders the tiers by how much text they carry', () => {
+    // A5 replaced the blanket ">= 0.8" floor (which predates the tiers) with
+    // the spec's tiers. A control carries no body copy and is the thinnest; a
+    // bar, then a panel, then a large panel get progressively more opaque.
+    // Whether each tier is LEGIBLE is a contrast question, and it is answered
+    // against this app's own text colours in semanticContrast.test.ts.
     for (const theme of THEMES) {
-      const alpha = (bg: string) => Number(/,\s*([\d.]+)\)$/.exec(bg)?.[1]);
-      expect(alpha(THEME_GLASS[theme].glass.background), theme).toBeGreaterThanOrEqual(0.8);
+      const a = (bg: string) => Number(/,\s*([\d.]+)\)$/.exec(bg)?.[1]);
+      const g = THEME_GLASS[theme];
+      expect(a(g.control.background), theme).toBeLessThan(a(g.bar.background));
+      expect(a(g.bar.background), theme).toBeLessThan(a(g.panel.background));
+      expect(a(g.panel.background), theme).toBeLessThan(a(g.glassHi.background));
+      expect(g.glass, theme).toEqual(g.panel);
     }
   });
 
@@ -127,7 +140,8 @@ describe('glass tokens', () => {
         setTheme(theme);
         const surface = getThemedColors().surface.replace('#', '');
         const rgb = [0, 2, 4].map(i => parseInt(surface.substring(i, i + 2), 16)).join(',');
-        expect(THEME_GLASS[theme].glass.background, theme).toBe(`rgba(${rgb},0.82)`);
+        const alpha = theme === 'silver' ? GLASS_TIERS.panel.light : GLASS_TIERS.panel.dark;
+        expect(THEME_GLASS[theme].glass.background, theme).toBe(`rgba(${rgb},${alpha})`);
       }
     } finally {
       setTheme(before);
@@ -138,7 +152,7 @@ describe('glass tokens', () => {
     // A white-alpha specular edge is invisible on a white surface, and a black
     // ambient shadow is invisible on a pearl ground. This is the same class of
     // bug as the fill tokens below, in the material rather than in the fill.
-    expect(THEME_GLASS.silver.glass.boxShadow).toContain('inset 0 1px 0 rgba(255,255,255,0.90)');
+    expect(THEME_GLASS.silver.glass.boxShadow).toContain('inset 0 0.5px 0 rgba(255,255,255,0.80)');
     expect(THEME_GLASS.silver.glass.boxShadow).toContain('rgba(30,37,48,0.12)');
     expect(THEME_GLASS.silver.glass.boxShadow).not.toContain('rgba(0,0,0');
   });
@@ -212,11 +226,13 @@ describe('space scale', () => {
 
 describe('radius', () => {
   it('carries the measured glass step', () => {
-    // See the derivation in tokens.ts: a screencapture of the live window at
-    // 2x, fitted, gives a superellipse R = 18.07pt (n = 2.42) and a best
-    // circular arc of 15.63pt. concentric() of those at our 8px inset gives 10
-    // and 8; 9 is between them and inside the error of both.
-    expect(radius.glass).toBe(9);
+    // A4 (Liquid Glass spec §2.1): AppKit's own corner for a titled window
+    // without NSToolbar — our Overlay window — measured on macOS 26.2 is 16pt,
+    // which matches the 15.63pt arc fitted from our screencapture (tokens.ts).
+    // concentric(16, 8) = 8, retiring the 9 that split the arc (8) and the
+    // superellipse (10) derivations.
+    expect(radius.glass).toBe(8);
+    expect(radius.glass).toBe(concentric(16, 8));
   });
 
   it('subtracts padding from the parent, and squares off rather than going negative', () => {
@@ -224,7 +240,10 @@ describe('radius', () => {
     // the container shape's corner radius minus the distance between corners";
     // if the result would be negative, "the corner is square".
     expect(concentric(16, 12)).toBe(4);
-    expect(concentric(radius.glass, 8)).toBe(1);
+    expect(concentric(radius.glass, 8)).toBe(0);
+    // The spec's floor (AppKit .containerConcentric(minimum)) is opt-in.
+    expect(concentric(12, 12, 4)).toBe(4);
+    expect(concentric(16, 8, 4)).toBe(8);
     expect(concentric(16, 20)).toBe(0);
     expect(concentric(8, 8)).toBe(0);
     // A square corner is the right answer here, not a bug to clamp away from.
@@ -248,11 +267,13 @@ describe('motion tokens', () => {
   });
 
   it('starts at 0 and ends at 1', () => {
+    // A6: SwiftUI's own presets as sampled in the spec (§4.2, (M)), 17 stops
+    // each (were 25-stop hand-solved approximations).
     for (const [name, curve] of Object.entries(SPRING_LINEAR)) {
       const stops = curve.slice('linear('.length, -1).split(',').map(Number);
       expect(stops[0], name).toBe(0);
       expect(stops[stops.length - 1], name).toBe(1);
-      expect(stops.length, name).toBe(25);
+      expect(stops.length, name).toBe(17);
     }
   });
 
@@ -268,16 +289,26 @@ describe('motion tokens', () => {
     expect(peak(SPRING_LINEAR.bouncy)).toBeLessThan(1.06);
   });
 
-  it('stays under Apple half-second ceiling', () => {
-    // HIG: "keep animation duration under 0.5s to avoid feeling delayed", and
-    // "prefer quick, precise animations". These are SETTLE times, not
-    // perceptual ones — a spring feels finished before it stops moving.
-    for (const [name, ms] of Object.entries(duration)) {
-      expect(ms, name).toBeLessThan(500);
-    }
-    expect(duration.smooth).toBe(320);
-    expect(duration.snappy).toBe(240);
-    expect(duration.bouncy).toBe(440);
+  it('keeps every non-spring duration under Apple half-second ceiling', () => {
+    // HIG: "keep animation duration under 0.5s", "prefer quick, precise
+    // animations". A6 (spec §4.2): the spring durations are SETTLE times of
+    // SwiftUI's .smooth(0.30)/.snappy(0.30)/.bouncy(0.45) — perceptually
+    // 0.30–0.45s — so the ceiling applies to their nominal duration, and
+    // bouncy's 785ms settle (a 0.45s spring) is allowed past 500.
+    // Was: smooth 320, snappy 240, bouncy 440, fast 160.
+    const { smooth, snappy, bouncy, ...plain } = duration;
+    for (const [name, ms] of Object.entries(plain)) expect(ms, name).toBeLessThan(500);
+    expect(smooth).toBe(400);
+    expect(snappy).toBe(462);
+    expect(bouncy).toBe(785);
+    // Hover 120ms; press feedback ~100ms (C6, T9: NN/g); menus, popovers
+    // and sheets enter in 200-300ms and leave faster.
+    expect(duration.fast).toBe(120);
+    expect(duration.press).toBe(100);
+    expect(duration.enter).toBeGreaterThanOrEqual(200);
+    expect(duration.enter).toBeLessThanOrEqual(300);
+    expect(duration.exit).toBeLessThan(duration.enter);
+    expect(duration.exit).toBeLessThan(duration.snappy);
   });
 
   it('reaches the springs through a var() with a bezier fallback', () => {
@@ -291,5 +322,19 @@ describe('motion tokens', () => {
     expect(ease.out).toBe('cubic-bezier(0.22, 1, 0.36, 1)');
     expect(ease.inOut).toBe('cubic-bezier(0.65, 0, 0.35, 1)');
     expect(ease.spring).toBe('cubic-bezier(0.34, 1.56, 0.64, 1)');
+    // A6 additions from spec §4.2 / §6.1.
+    expect(ease.in).toBe('cubic-bezier(0.4, 0, 1, 1)');
+    expect(ease.press).toBe('cubic-bezier(0.3, 0, 0.5, 1)');
+  });
+
+  it('pairs each interaction with its curve and duration', () => {
+    expect(transition('hover', 'background-color', 'color'))
+      .toBe(`background-color 120ms ${ease.out}, color 120ms ${ease.out}`);
+    // M3: the release is the owner's snappy spring at its settle time; C6:
+    // entrances arrive in 250ms.
+    expect(transition('release', 'transform')).toBe(`transform 462ms ${ease.snappy}`);
+    expect(transition('enter', 'opacity')).toBe(`opacity 250ms ${ease.out}`);
+    expect(transition('selection', 'transform')).toBe(`transform 400ms ${ease.smooth}`);
+    expect(transition('exit', 'opacity')).toBe(`opacity 150ms ${ease.in}`);
   });
 });

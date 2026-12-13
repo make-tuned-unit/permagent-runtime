@@ -340,7 +340,8 @@ impl LocalInferenceProvider {
 
         if !model_path.exists() {
             return Err(ProviderError::ExecutionError(format!(
-                "Model not downloaded: {}. Please download it from Settings > Local Inference.",
+                "Model not downloaded: {}. Download it in Settings → Models → Local models \
+                 (GGUF).",
                 model_id
             )));
         }
@@ -421,6 +422,17 @@ impl LocalInferenceProvider {
 impl ProviderDef for LocalInferenceProvider {
     type Provider = Self;
 
+    /// Adapter contract: declared here, never inferred from the provider name.
+    fn adapter_contract() -> crate::providers::base::AdapterContract {
+        crate::providers::base::AdapterContract {
+            billing: crate::providers::base::BillingClass::SelfHosted,
+            locality: crate::providers::base::AdapterLocality::Local,
+            auth: crate::providers::base::AdapterAuth::Keyless,
+            is_cli: false,
+            endpoint: None,
+        }
+    }
+
     fn metadata() -> ProviderMetadata
     where
         Self: Sized,
@@ -469,6 +481,10 @@ impl ProviderDef for LocalInferenceProvider {
 impl Provider for LocalInferenceProvider {
     fn get_name(&self) -> &str {
         &self.name
+    }
+
+    fn cost_tier(&self) -> crate::session::CostTier {
+        crate::session::CostTier::LocalFree
     }
 
     fn get_model_config(&self) -> ModelConfig {

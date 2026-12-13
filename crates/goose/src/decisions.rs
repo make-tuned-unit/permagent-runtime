@@ -23,6 +23,57 @@ pub const ACTOR_JESSE: &str = "jesse";
 pub const ACTOR_HENRY: &str = "henry-policy";
 pub const ACTOR_SYSTEM: &str = "system";
 
+/// Attribution for a `roadmap_create` choice decision that was answered
+/// automatically because the calling session is an unattended
+/// `GooseMode::Auto` launch, not a human (harness R1 repair,
+/// HARNESS_LOOP_LOG.md "Lane M2 report" Defect 1). The coding-harness
+/// recipe's own contract says "in unattended/auto mode, the operator's
+/// launch is approval to call `create_roadmap` immediately" — but no human
+/// exists in a headless session to answer the Decision Inbox item the
+/// approval gate requires, so `create_roadmap` could never succeed there.
+///
+/// This actor is deliberately NOT in [`VALID_ACTORS`]: it must never be
+/// usable through the general [`answer_decision`]/[`answer_decision_as_session`]
+/// family (the chat `answer_decisions` tool, an HTTP principal, etc), only
+/// through the single-purpose [`auto_approve_roadmap_launch`] below, which is
+/// itself scoped to `roadmap_create` choice decisions only. The consumer of
+/// this attribution (`materialize_roadmap_transaction_with_budget` in
+/// `orchestrator.rs`) accepts it only when the session calling
+/// `create_roadmap` is *itself* running `GooseMode::Auto` at that moment —
+/// so a decision auto-answered inside one Auto session can never be replayed
+/// or presented for consumption by an interactive Approve/Chat session.
+pub const ACTOR_AUTO_LAUNCH: &str = "auto-mode-launch";
+
+/// Attribution for a reservation/spend-authorization `choice` gate answered
+/// automatically by an unattended headless `HeadlessDispatchPolicy` run
+/// (harness R2 repair, Lane D1, from Lane F8 forensics 2026-09-10: fx01
+/// stalled behind exactly this gate with no auto-answer path). Distinct from
+/// [`ACTOR_AUTO_LAUNCH`] on purpose — a spend authorization is a materially
+/// different kind of unattended decision than "launch the roadmap I already
+/// approved by starting this session" (it moves real dollars, is answered
+/// only after a fresh, self-contained budget check inside
+/// [`auto_approve_reservation_gate`], and needs its own line in an audit
+/// trail rather than being folded into the launch actor's).
+///
+/// Deliberately NOT in [`VALID_ACTORS`], same reasoning as
+/// [`ACTOR_AUTO_LAUNCH`]: usable only through
+/// [`auto_approve_reservation_gate`] or the bounded orchestrator escalation
+/// policy, never through the general
+/// [`answer_decision`]/[`answer_decision_as_session`] family.
+pub const ACTOR_HEADLESS_POLICY: &str = "headless_policy";
+
+/// Attribution for the audit-only `decision_audit` rows `orchestrator.rs`'s
+/// `maybe_salvage_committed_work` writes for every outcome (attempted,
+/// landed, or any skipped/refused/failed reason) — Lane R22c: an
+/// offline analysis could not tell a salvage attempt happened at all when it
+/// correctly declined (the breadcrumb was card metadata only, never the
+/// audit log). Same shape as [`ACTOR_HEADLESS_POLICY`]: no real
+/// `decisions.id` exists at most of these call sites, so a synthetic,
+/// goal-scoped decision id stands in; this actor never answers a decision
+/// through [`answer_decision`]/[`answer_decision_as_session`], only writes
+/// audit rows directly, so it is deliberately NOT in [`VALID_ACTORS`].
+pub const ACTOR_SALVAGE_POLICY: &str = "salvage_policy";
+
 const VALID_ACTORS: &[&str] = &[ACTOR_JESSE, ACTOR_HENRY, ACTOR_SYSTEM];
 // `edit` = approve-with-edits: an acceptance that ALSO carries a revised draft
 // in `answer_input` (the original lives in `payload.draft`). The delta is
@@ -42,6 +93,10 @@ const OUTBOX_ELIGIBLE_KINDS: &[&str] = &[
     "person_merge_proposal",
     "person_delete_proposal",
     "council_action",
+    // D5: an approved regression writes a permagent-eval task, and that arm
+    // lives in `decisions_effects::apply_decision_effect` — the route only
+    // reaches it for outbox-eligible kinds.
+    "regression_proposal",
 ];
 
 /// Payload marker for the review-fail → debugger-dispatch proposal (a `choice`
@@ -53,6 +108,10 @@ pub const PROPOSAL_DEBUG_DISPATCH: &str = "debug_dispatch";
 /// run unattended. Filed as a `choice` so the three answers the user actually
 /// has — approve once, approve and allowlist, deny — are the three options.
 pub const PROPOSAL_CHECK_APPROVAL: &str = "check_approval";
+
+/// Payload marker for a roadmap proposal. Unlike a model-supplied hash,
+/// creation also requires this choice decision to be answered by the user.
+pub const PROPOSAL_ROADMAP_CREATE: &str = "roadmap_create";
 
 /// Option ids on a [`PROPOSAL_CHECK_APPROVAL`] choice. The effect arm keys on
 /// these exact strings, so they are constants rather than literals scattered
@@ -175,21 +234,90 @@ pub struct ApproveReviewPayload {
     /// Result of the completion check, if one ran.
     #[serde(default)]
     pub completion_check: Option<String>,
+    /// The coordinator session dispatching this goal under a headless Auto
+    /// policy with landing switched on (harness loop, Lane V2 — the user's
+    /// ruling, HARNESS_LOOP_LOG.md "JESSE RULING (2026-09-08 23:55): Tier-1
+    /// landing → option 3"). Stamped only by `orchestrator::handle_goal_completion`
+    /// when it files this decision under a headless auto-land policy; binds
+    /// an eventual `ACTOR_AUTO_LAUNCH` answer to the exact session it was
+    /// minted for, reusing R2's `RoadmapApprovalPayload::minting_session_id`
+    /// binding rather than forking it. `#[serde(default)]` keeps every
+    /// pre-existing `approve_review` payload (minted before this field
+    /// existed) parseable; a human's `ACTOR_JESSE`/`ACTOR_HENRY` answer never
+    /// reads this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minting_session_id: Option<String>,
 }
 
 /// Why a goal is blocked (`kind='unblock'`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UnblockReason {
     TokenBudget,
     AttemptCap,
     WallclockCap,
+    #[default]
     Stuck,
     RefinementBudget,
 }
 
+/// The specific cause behind an [`UnblockReason`], recorded by the producer
+/// that parked the goal (Decision Inbox redesign D2). `reason` says which
+/// budget or guard tripped; `cause` says what actually happened, so the inbox
+/// can explain it in plain language without parsing the technical `detail`.
+/// Optional on the wire: every row minted before this field existed still
+/// parses, and the read-time classifier falls back to `detail` for those.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnblockCause {
+    /// One attempt hit the worker's own per-attempt time bound.
+    AttemptTimeout,
+    /// The goal's total wall-clock budget (anchored at `first_dispatched_at`)
+    /// is spent, or too little of it is left for another attempt.
+    WallBudget,
+    /// A human rejected the work in review until the attempts ran out.
+    ReviewRejected,
+    /// The finished work was not allowed to land automatically.
+    AutoLandRefused,
+    /// The worker tried to commit something that looks like a secret.
+    CredentialBlocked,
+    /// The runaway-loop guard stopped a worker repeating itself.
+    RunawayLoop,
+    /// Review was held repeatedly because the work could not be verified.
+    HeldRepeatedly,
+    /// An independent reviewer did not confirm the work.
+    ReviewerNotConfirmed,
+    /// Finished work could not be merged onto the trunk automatically.
+    MergeConflict,
+    /// A spending limit or spend authorization stopped the goal.
+    SpendBlocked,
+    /// The goal stalled with no further progress after a gate.
+    Stalled,
+    /// The zero-progress circuit breaker stopped the goal: consecutive
+    /// attempts changed nothing, and no stronger worker tier was left to try.
+    NoProgress,
+}
+
+/// What the salvage-before-park pass found (D2), copied from the goal's
+/// `salvage_receipt` when the park it explains carries that receipt's note.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SalvageFacts {
+    /// The receipt's stable outcome slug (e.g. `salvage_skipped_no_commits`).
+    pub outcome: String,
+    /// Commits past the dispatch baseline that have not landed, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commits_past_baseline: Option<u64>,
+    /// The worker's uncommitted changes were NOT checkpointed because the
+    /// credential guard flagged them: they are still sitting in the kept
+    /// worktree for a human. A park with this set never made "no changes",
+    /// whatever `commits_past_baseline` says.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub uncommitted_work_quarantined: bool,
+}
+
 /// Payload for `kind='unblock'` — a goal exhausted its budget and is parked.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UnblockPayload {
     pub reason: UnblockReason,
@@ -197,6 +325,70 @@ pub struct UnblockPayload {
     pub spent: Option<u64>,
     #[serde(default)]
     pub cap: Option<u64>,
+    /// D2: the specific cause, when the producer knows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<UnblockCause>,
+    /// D2: structured salvage outcome, when a salvage pass ran before the park.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub salvage: Option<SalvageFacts>,
+}
+
+/// The unblock wire contract accepts either the unchanged goal payload or the
+/// scheduler payload. Keeping goal constructors intact avoids changing callers
+/// that are unrelated to scheduler intervention.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum UnblockContract {
+    ScheduledJob(Box<ScheduledJobUnblockPayload>),
+    Goal(UnblockPayload),
+}
+
+pub const AUTOMATION_RESUME_SCHEDULE: &str = "automation_resume_schedule";
+pub const CONSECUTIVE_FAILURE_LIMIT: &str = "consecutive_failure_limit";
+pub const AUTO_PAUSE_BODY: &str = "Scheduled runs are paused. Review the last error and failed runs, then resume when the cause is fixed. Resuming waits for the next scheduled run.";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum UnblockTarget {
+    ScheduledJob { job_id: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScheduledJobUnblockPayload {
+    pub target: UnblockTarget,
+    pub reason: String,
+    pub pause_episode_id: String,
+    pub failure_count: u32,
+    pub threshold: u32,
+    pub last_error: String,
+    pub failed_runs: Vec<crate::scheduler::FailedScheduleRun>,
+    pub action_class: String,
+    pub answers: Vec<ChoiceOption>,
+    pub automation_label: String,
+}
+
+impl ScheduledJobUnblockPayload {
+    pub fn validate(&self) -> Result<(), String> {
+        let UnblockTarget::ScheduledJob { job_id } = &self.target;
+        if job_id.is_empty()
+            || self.pause_episode_id.is_empty()
+            || self.reason != CONSECUTIVE_FAILURE_LIMIT
+            || self.threshold != 3
+            || self.failure_count < self.threshold
+            || self.failed_runs.len() != 3
+            || self.action_class != AUTOMATION_RESUME_SCHEDULE
+            || self.answers.len() != 2
+            || self.answers[0].id != "approve"
+            || self.answers[0].label != "Resume schedule"
+            || self.answers[1].id != "reject"
+            || self.answers[1].label != "Keep paused"
+            || self.automation_label != "Open automation"
+        {
+            return Err("invalid scheduled-job unblock contract".to_string());
+        }
+        Ok(())
+    }
 }
 
 /// One selectable option in a `choice` decision.
@@ -228,6 +420,49 @@ pub struct ChoicePayload {
     /// byte-identical on the wire.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check_approval: Option<CheckApprovalPayload>,
+    /// The exact roadmap content a human is approving, when this choice is a
+    /// roadmap creation gate. Kept optional so existing choice decisions stay
+    /// wire-compatible.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roadmap_approval: Option<RoadmapApprovalPayload>,
+    /// R2 (harness loop, Lane D1): set only by
+    /// `cost_router::budget::reservation_gate_decision_request`. Typed
+    /// rather than smuggled through `detail`'s prose (same reasoning as
+    /// [`CheckApprovalPayload`]'s own doc comment) — the headless
+    /// auto-answer path (`auto_approve_reservation_gate`) needs the real
+    /// settlement numbers to decide whether the request is still within
+    /// budget, not a sentence written for a human to read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reservation_gate: Option<ReservationGatePayload>,
+}
+
+/// The settlement evidence behind one reservation/spend-authorization gate:
+/// what was already settled, what is currently held by in-flight calls, what
+/// this specific call is asking to reserve, and the GATE-band ceiling that
+/// firing this decision crossed. `scope` is kept as a plain string
+/// (`"task"`/`"session"`, [`crate::cost_router::budget::BudgetScope::word`]'s
+/// output) rather than that enum type directly, so this module never has to
+/// import a type from `cost_router` just to describe one field — `decisions`
+/// stays the lower layer `cost_router::budget` already depends on.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReservationGatePayload {
+    pub scope: String,
+    pub settled_usd: f64,
+    pub held_usd: f64,
+    pub requested_usd: f64,
+    pub ceiling_usd: f64,
+    /// I1 (harness loop, 2026-09-10, from M10's forensics): the session that
+    /// hit this gate directly, WITHOUT going through a goal card — set only
+    /// for the coordinator's own provider calls (`goal_id(&session.
+    /// extension_data)` is `None` for those; a dispatched worker's gate
+    /// always carries a `goal_id` instead and leaves this `None`). Lets
+    /// [`find_open_reservation_gate_decision_for_session`] dedupe a
+    /// goal-less gate decision the same way [`find_open_decision_for_goal`]
+    /// dedupes a goal-scoped one. `#[serde(default)]` + skip-when-absent
+    /// keeps every pre-existing reservation-gate payload wire-compatible.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requesting_session_id: Option<String>,
 }
 
 /// The Tier-2 card's subject: one command the approval ladder refused to run.
@@ -260,6 +495,82 @@ pub struct CheckApprovalPayload {
     pub tier: String,
     /// Which project's ladder this decision updates.
     pub project_id: String,
+    /// The `skills.id` this card is about, when it was filed by `skill_run`
+    /// rather than a goal's completion check. Together with [`inputs_hash`]
+    /// this is the exact (skill, inputs) pair the card names — the X-skill
+    /// DAG's "bound to the exact (skill id, inputs hash)" requirement.
+    /// `#[serde(default)]` + skip-when-absent keeps every pre-existing
+    /// check_approval payload (filed by a goal's completion-check gate)
+    /// parsing and byte-identical on the wire.
+    ///
+    /// [`inputs_hash`]: CheckApprovalPayload::inputs_hash
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill_id: Option<String>,
+    /// sha256 of the canonical `inputs` JSON `skill_run` was called with.
+    /// Present iff `skill_id` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inputs_hash: Option<String>,
+    /// The session that minted this card, when it was filed by `skill_run`.
+    /// Only [`auto_approve_skill_run`] reads it, and only to refuse consuming
+    /// a card some other session opened — the same binding
+    /// [`RoadmapApprovalPayload::minting_session_id`] uses for the same
+    /// reason. A human answering through the ordinary Decision Inbox ignores
+    /// this field entirely.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minting_session_id: Option<String>,
+}
+
+/// The exact roadmap content a human is being asked to approve. The hash is
+/// compared with both the project proposal record and `create_roadmap`'s
+/// parsed goals before any cards are created.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoadmapApprovalPayload {
+    pub proposal_hash: String,
+    /// The id of the session that minted this proposal (the session
+    /// `decompose_roadmap` was called from). R2 repair (harness loop, Lane
+    /// G3 finding 3): recorded unconditionally so an `ACTOR_AUTO_LAUNCH`
+    /// answer can be bound to the exact session that minted it, not merely
+    /// to "some session in `GooseMode::Auto`" — a second, unrelated Auto
+    /// session in the same project must not be able to consume a proof it
+    /// never asked for. `ACTOR_JESSE` answers ignore this field entirely: a
+    /// human approval is not scoped to the decomposing session. `#[serde(default)]`
+    /// keeps every pre-existing payload (minted before this field existed)
+    /// parseable, with the effect that an old auto-launch proof is treated
+    /// as unbound to any session and can never satisfy the new check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minting_session_id: Option<String>,
+    /// The planner + worker routing receipt (D2, 2026-09-09 ruling): who
+    /// planned this roadmap, why, and which model each other role currently
+    /// routes to. Purely informational — no code path reads it back to
+    /// authorise anything, so it rides on the same `#[serde(default)]` +
+    /// skip-when-absent discipline as `minting_session_id` above. Harness
+    /// loop Lane Z6 repair (M7 P0): `orchestrator.rs`'s roadmap-creation
+    /// receipt (Lane Z3, D2) has embedded `planner`/`workers` in this exact
+    /// object since `e88d23fd`, but this struct never declared them —
+    /// `deny_unknown_fields` rejected every such payload as `kind='malformed'`
+    /// before any goal card could be created, on 10/10 M7 fixtures. Adding
+    /// them here (rather than dropping them from the call site) keeps the
+    /// receipt on the record a human approver actually reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planner: Option<PlannerReceipt>,
+    /// Comma-separated `role=provider/model` routing for the non-planner
+    /// workflow roles, same receipt and same reasoning as `planner` above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workers: Option<String>,
+}
+
+/// Who planned a roadmap and why — the `planner` field of
+/// [`RoadmapApprovalPayload`]. Mirrors the shape `orchestrator.rs`'s
+/// roadmap-creation receipt builds; kept a plain `{model, reason}` struct
+/// (not a reuse of `cost_router::PlannerReason`) so this wire type has no
+/// dependency on `cost_router`'s internals and stays stable if that enum's
+/// variants change.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlannerReceipt {
+    pub model: String,
+    pub reason: String,
 }
 
 /// The concrete repo object a Steward git-health `risk_gate` targets
@@ -408,6 +719,11 @@ pub struct RiskGatePayload {
     pub sell_notice: Option<SellNoticePayload>,
 }
 
+/// Where the owner finishes a proposal after approval. Both inbox answer
+/// paths expose the same durable handoff.
+pub const AUTOMATION_DRAFT_APPROVED: &str =
+    "Draft ready in Automate. Review the task and choose a schedule to create the automation.";
+
 /// Payload for `kind='automation_proposal'` — the Initiative layer (#360) noticed
 /// a repeated command and proposes saving it as an automation. Answered
 /// approve/reject; a reject records a recognition bounce so it is never
@@ -426,6 +742,84 @@ pub struct AutomationProposalPayload {
     /// anti-nag flywheel and plain approve/reject never read it.
     #[serde(default)]
     pub draft: Option<String>,
+}
+
+/// Returns editable setup text for a safe, owner-approved proposal. Check the
+/// entire original draft as well as edits so historical credential-bearing
+/// observations cannot enter a new surface.
+pub fn automation_setup_task(
+    payload: &AutomationProposalPayload,
+    title: &str,
+    detail: &str,
+    answer: &str,
+    revision: Option<&str>,
+) -> Option<String> {
+    let sources = [
+        Some(title),
+        Some(detail),
+        Some(payload.normalized_command.as_str()),
+        payload.draft.as_deref(),
+        revision,
+    ];
+    if sources
+        .into_iter()
+        .flatten()
+        .chain(payload.exemplars.iter().map(String::as_str))
+        .any(|value| crate::steward::secret_scan::scan_content(value).is_some())
+    {
+        return None;
+    }
+    match answer {
+        "edit" => revision
+            .filter(|task| is_actionable_setup_task(task))
+            .map(str::trim)
+            .map(str::to_string),
+        // The original producer stored its model explanation in both fields.
+        "approve" => payload
+            .draft
+            .as_deref()
+            .filter(|task| task.trim() != detail.trim() && is_actionable_setup_task(task))
+            .map(str::trim)
+            .map(str::to_string)
+            .or_else(|| crate::initiative::emit::setup_task_from_exemplars(&payload.exemplars)),
+        _ => None,
+    }
+}
+
+fn is_actionable_setup_task(task: &str) -> bool {
+    let task = task.trim().to_ascii_lowercase();
+    !task.is_empty()
+        && !task.contains("<arg>")
+        && ![
+            "i noticed",
+            "you've run",
+            "would you like",
+            "want me to",
+            "approve this",
+            "save it as a recipe",
+        ]
+        .iter()
+        .any(|phrase| task.contains(phrase))
+}
+
+pub fn automation_approval_effect(decision: &Decision) -> &'static str {
+    let safe = serde_json::from_value::<AutomationProposalPayload>(decision.payload.clone())
+        .ok()
+        .is_some_and(|payload| {
+            automation_setup_task(
+                &payload,
+                &decision.headline,
+                &decision.detail,
+                decision.answer.as_deref().unwrap_or_default(),
+                decision.answer_input.as_deref(),
+            )
+            .is_some()
+        });
+    if safe {
+        AUTOMATION_DRAFT_APPROVED
+    } else {
+        "Approval recorded. The proposal could not be prepared as an automation draft."
+    }
 }
 
 /// Payload for `kind='person_merge_proposal'` — the agent's `merge_people`
@@ -527,6 +921,10 @@ pub struct CouncilActionPayload {
     pub title: String,
     #[serde(default)]
     pub description: String,
+    /// Present when the Council proposed one approved-as-a-unit execution DAG.
+    /// Legacy weekly recommendations omit it and keep filing one standard card.
+    #[serde(default)]
+    pub plan: Option<crate::council::plan::CouncilProposal>,
 }
 
 /// One cited ecosystem or competitive-intelligence finding proposed for a
@@ -1368,6 +1766,9 @@ fn resolve_action_class(req: &NewDecision) -> String {
     }
     match req.kind.as_str() {
         "approve_review" => "goal_approve_standard".to_string(),
+        "unblock" if req.payload["reason"] == CONSECUTIVE_FAILURE_LIMIT => {
+            AUTOMATION_RESUME_SCHEDULE.to_string()
+        }
         "unblock" => "goal_retry_within_budget".to_string(),
         "risk_gate" => req
             .payload
@@ -1436,9 +1837,12 @@ fn validate_new_decision(req: &NewDecision) -> Result<(), String> {
         "approve_review" => serde_json::from_value::<ApproveReviewPayload>(req.payload.clone())
             .map(|_| ())
             .map_err(|e| e.to_string()),
-        "unblock" => serde_json::from_value::<UnblockPayload>(req.payload.clone())
-            .map(|_| ())
-            .map_err(|e| e.to_string()),
+        "unblock" => serde_json::from_value::<UnblockContract>(req.payload.clone())
+            .map_err(|e| e.to_string())
+            .and_then(|p| match p {
+                UnblockContract::ScheduledJob(p) => p.validate(),
+                UnblockContract::Goal(_) => Ok(()),
+            }),
         "choice" => match serde_json::from_value::<ChoicePayload>(req.payload.clone()) {
             Ok(p) if (2..=8).contains(&p.options.len()) => Ok(()),
             Ok(p) => Err(format!(
@@ -1475,7 +1879,18 @@ fn validate_new_decision(req: &NewDecision) -> Result<(), String> {
         }
         "council_action" => {
             match serde_json::from_value::<CouncilActionPayload>(req.payload.clone()) {
-                Ok(p) if !p.title.trim().is_empty() && !p.session_id.trim().is_empty() => Ok(()),
+                Ok(p) if !p.title.trim().is_empty() && !p.session_id.trim().is_empty() => {
+                    if let Some(plan) = &p.plan {
+                        let report = crate::council::plan::validate(
+                            plan,
+                            &crate::council::plan::configured_worker_capabilities(),
+                        );
+                        if !report.is_valid() {
+                            return Err(format!("council DAG is invalid: {:?}", report.errors));
+                        }
+                    }
+                    Ok(())
+                }
                 Ok(_) => Err("council_action requires title and session_id".to_string()),
                 Err(e) => Err(e.to_string()),
             }
@@ -1643,9 +2058,294 @@ pub async fn create_decision(pool: &Pool<Sqlite>, req: NewDecision) -> Result<De
     // Live event for the Decision Inbox consumer (event-driven, not 15s poll).
     crate::events::emit(crate::events::decision_created(&id, &kind, tier));
 
+    // Feed the Brain: a decision was asked. Malformed requests are the
+    // system's own validation noise, not a fact worth recalling. Goal
+    // headlines are title-free (D1), so the memory names the goal itself.
+    if kind != "malformed" {
+        let content = if headline.is_empty() {
+            format!("A '{}' decision was asked.", kind)
+        } else {
+            let goal_title = goal_title_of(pool, goal_id.as_deref()).await;
+            format!(
+                "Decision asked ({}): {}",
+                kind,
+                headline_with_goal(&headline, goal_title.as_deref())
+            )
+        };
+        crate::brain_feed::feed(
+            pool,
+            crate::brain_feed::FeedSource::DecisionAsked,
+            crate::brain_feed::feed_key("decision", &id, "asked"),
+            None,
+            content,
+        )
+        .await;
+    }
+
     get_decision(pool, &id)
         .await?
         .ok_or_else(|| "Failed to read created decision".to_string())
+}
+
+/// Native state transitions can create a validated decision under their own
+/// exact-attempt transaction. Validation, policy tier and audit remain native;
+/// the caller emits the event only after committing the combined mutation.
+pub(crate) async fn create_validated_decision_tx(
+    tx: &mut sqlx::Transaction<'_, Sqlite>,
+    req: NewDecision,
+) -> Result<(String, i64), String> {
+    validate_new_decision(&req)?;
+    let tier = sqlx::query_scalar::<_, i64>("SELECT tier FROM risk_policy WHERE action_class=?")
+        .bind(resolve_action_class(&req))
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|e| e.to_string())?
+        .unwrap_or(2);
+    let id = Uuid::now_v7().to_string();
+    sqlx::query("INSERT INTO decisions (id,kind,goal_id,project_id,tier,headline,detail,payload_json,rank,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)")
+        .bind(&id).bind(&req.kind).bind(&req.goal_id).bind(&req.project_id).bind(tier)
+        .bind(req.headline.as_deref().unwrap_or("").trim()).bind(req.detail.as_deref().unwrap_or("").trim())
+        .bind(serde_json::to_string(&req.payload).map_err(|e|e.to_string())?).bind(req.rank).bind(now_timestamp())
+        .execute(&mut **tx).await.map_err(|e|e.to_string())?;
+    append_audit_tx(
+        tx,
+        &id,
+        req.goal_id.as_deref(),
+        ACTOR_SYSTEM,
+        tier,
+        "created",
+        None,
+    )
+    .await?;
+    Ok((id, tier))
+}
+
+fn schedule_pause_payload(
+    job: &crate::scheduler::ScheduledJob,
+    episode: &crate::scheduler::SchedulePauseEpisode,
+) -> Result<String, String> {
+    let payload = ScheduledJobUnblockPayload {
+        target: UnblockTarget::ScheduledJob {
+            job_id: job.id.clone(),
+        },
+        reason: CONSECUTIVE_FAILURE_LIMIT.to_string(),
+        pause_episode_id: episode.id.clone(),
+        failure_count: episode.failure_count,
+        threshold: 3,
+        last_error: episode.last_error.clone(),
+        failed_runs: episode.failed_runs.clone(),
+        action_class: AUTOMATION_RESUME_SCHEDULE.to_string(),
+        answers: vec![
+            ChoiceOption {
+                id: "approve".to_string(),
+                label: "Resume schedule".to_string(),
+            },
+            ChoiceOption {
+                id: "reject".to_string(),
+                label: "Keep paused".to_string(),
+            },
+        ],
+        automation_label: "Open automation".to_string(),
+    };
+    payload.validate()?;
+    serde_json::to_string(&payload).map_err(|e| e.to_string())
+}
+
+/// A row without a matching decision is PENDING: recoverable pause intent,
+/// never permission to deliver an inbox item before the schedule file commits.
+pub(crate) async fn stage_schedule_pause(
+    pool: &Pool<Sqlite>,
+    job: &crate::scheduler::ScheduledJob,
+) -> Result<(), String> {
+    let Some(episode) = &job.pause_episode else {
+        return Ok(());
+    };
+    let payload_json = schedule_pause_payload(job, episode)?;
+    sqlx::query("INSERT OR IGNORE INTO schedule_pause_episodes
+        (job_id, pause_episode_id, decision_id, payload_json, headline, job_json) VALUES (?, ?, ?, ?, ?, ?)")
+        .bind(&job.id).bind(&episode.id).bind(&episode.decision_id).bind(payload_json).bind(&episode.headline)
+        .bind(serde_json::to_string(job).map_err(|e| e.to_string())?)
+        .execute(pool).await.map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Materialize delivery only from a successfully persisted schedule snapshot.
+pub async fn reconcile_schedule_pause(
+    pool: &Pool<Sqlite>,
+    job: &crate::scheduler::ScheduledJob,
+) -> Result<(), String> {
+    let Some(episode) = &job.pause_episode else {
+        return Ok(());
+    };
+    let payload_json = schedule_pause_payload(job, episode)?;
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| e.to_string())?;
+    let existing: Option<String> = sqlx::query_scalar(
+        "SELECT decision_id FROM schedule_pause_episodes WHERE job_id = ? AND pause_episode_id = ?
+         AND EXISTS (SELECT 1 FROM decisions WHERE id = decision_id)",
+    )
+    .bind(&job.id)
+    .bind(&episode.id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    if existing.is_some() {
+        tx.commit().await.map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    // Legacy escalation has no typed job target. Match its exact producer
+    // prefix and only its open, goal-less AttemptCap rows; never a goal retry.
+    let prefix = format!("Scheduled job '{}' failed after exhausting ", job.id);
+    let prior: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM decisions WHERE kind = 'unblock' AND status = 'open'
+         AND goal_id IS NULL AND json_extract(payload_json, '$.reason') = 'attempt_cap'
+         AND instr(detail, ?) = 1 ORDER BY created_at, id",
+    )
+    .bind(prefix)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    let id = prior
+        .first()
+        .cloned()
+        .unwrap_or_else(|| episode.decision_id.clone());
+    if !prior.is_empty() {
+        sqlx::query("UPDATE decisions SET headline = ?, detail = ?, payload_json = ?, tier = 2 WHERE id = ?")
+            .bind(&episode.headline).bind(AUTO_PAUSE_BODY).bind(&payload_json).bind(&id)
+            .execute(&mut *tx).await.map_err(|e| e.to_string())?;
+    } else {
+        sqlx::query("INSERT INTO decisions (id, kind, project_id, tier, headline, detail, payload_json, created_at)
+                     VALUES (?, 'unblock', ?, 2, ?, ?, ?, ?)")
+            .bind(&id).bind(crate::projects::PERSONAL_PROJECT_ID).bind(&episode.headline)
+            .bind(AUTO_PAUSE_BODY).bind(&payload_json).bind(now_timestamp())
+            .execute(&mut *tx).await.map_err(|e| e.to_string())?;
+    }
+    for duplicate in prior.iter().skip(1) {
+        sqlx::query("UPDATE decisions SET status = 'superseded', resolved_at = ?, staged_answer_json = NULL WHERE id = ? AND status = 'open'")
+            .bind(now_timestamp()).bind(duplicate).execute(&mut *tx).await.map_err(|e| e.to_string())?;
+        append_audit_tx(
+            &mut tx,
+            duplicate,
+            None,
+            ACTOR_SYSTEM,
+            2,
+            "superseded",
+            None,
+        )
+        .await?;
+    }
+    append_audit_tx(&mut tx, &id, None, ACTOR_SYSTEM, 2, "auto_paused", None).await?;
+    sqlx::query("INSERT INTO schedule_pause_episodes
+        (job_id, pause_episode_id, decision_id, payload_json, headline, job_json) VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(job_id, pause_episode_id) DO UPDATE SET decision_id = excluded.decision_id,
+        payload_json = excluded.payload_json, headline = excluded.headline, job_json = excluded.job_json")
+        .bind(&job.id).bind(&episode.id).bind(&id).bind(&payload_json).bind(&episode.headline)
+        .bind(serde_json::to_string(job).map_err(|e| e.to_string())?)
+        .execute(&mut *tx).await.map_err(|e| e.to_string())?;
+    // The journal indexes evidence instead of duplicating its body. Commit
+    // this history pointer with the decision so an event-bus crash cannot lose it.
+    sqlx::query(
+        "INSERT OR IGNORE INTO activity_journal
+        (id, ts, kind, actor, title, detail, ref_kind, ref_id)
+        VALUES (?, ?, 'automation_job_auto_paused', 'system', ?, ?, 'decision', ?)",
+    )
+    .bind(format!("schedule-pause-activity:{}:{}", job.id, episode.id))
+    .bind(now_timestamp())
+    .bind(&episode.headline)
+    .bind(
+        serde_json::json!({"job_id": job.id, "pause_episode_id": episode.id, "decision_id": id})
+            .to_string(),
+    )
+    .bind(&id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    tx.commit().await.map_err(|e| e.to_string())?;
+    crate::events::activity::automation_job_auto_paused(&job.id, &episode.id, &id);
+    crate::events::emit(schedule_pause_event(&job.id, &episode.id, &id));
+    Ok(())
+}
+
+pub fn schedule_pause_event(
+    job: &str,
+    episode: &str,
+    decision: &str,
+) -> crate::events::PermagentEvent {
+    let mut event = crate::events::decision_created(decision, "unblock", 2);
+    // Stable identity is shared by live delivery and restart reconciliation.
+    event.id = format!("schedule-pause:{job}:{episode}");
+    event.payload["reason"] = serde_json::json!(CONSECUTIVE_FAILURE_LIMIT);
+    event.payload["job_id"] = serde_json::json!(job);
+    event.payload["pause_episode_id"] = serde_json::json!(episode);
+    event
+}
+
+/// Only called after the scheduler has durably written the answer effect (or
+/// for a keep-paused acknowledgement). Audit and resolution commit together.
+pub async fn resolve_schedule_pause(
+    pool: &Pool<Sqlite>,
+    job: &str,
+    episode: &str,
+    effect: &serde_json::Value,
+) -> Result<(), String> {
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| e.to_string())?;
+    let row: (String, String, String, String) = sqlx::query_as(
+        "SELECT decision_id, answer, actor, principal FROM schedule_pause_episodes
+         WHERE job_id = ? AND pause_episode_id = ? AND answer IS NOT NULL",
+    )
+    .bind(job)
+    .bind(episode)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    let changed = sqlx::query(
+        "UPDATE schedule_pause_episodes SET effect_json = ?, resolved_at = ?
+        WHERE job_id = ? AND pause_episode_id = ? AND resolved_at IS NULL",
+    )
+    .bind(effect.to_string())
+    .bind(now_timestamp())
+    .bind(job)
+    .bind(episode)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?
+    .rows_affected();
+    if changed > 0 {
+        sqlx::query(
+            "UPDATE decisions SET status = 'answered', answer = ?, acted_by = ?, resolved_at = ?,
+            staged_answer_json = NULL WHERE id = ?",
+        )
+        .bind(&row.1)
+        .bind(&row.2)
+        .bind(now_timestamp())
+        .bind(&row.0)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+        append_audit_tx_with_principal(
+            &mut tx,
+            &row.0,
+            None,
+            &row.2,
+            2,
+            &row.1,
+            None,
+            Some(&row.3),
+        )
+        .await?;
+    }
+    tx.commit().await.map_err(|e| e.to_string())?;
+    if changed > 0 {
+        crate::events::emit(crate::events::decision_resolved(
+            &row.0, "unblock", &row.1, &row.2, 2,
+        ));
+    }
+    Ok(())
 }
 
 pub async fn get_decision(pool: &Pool<Sqlite>, id: &str) -> Result<Option<Decision>, String> {
@@ -1673,6 +2373,62 @@ pub async fn find_open_decision_for_goal(
     )))
     .bind(goal_id)
     .bind(kind)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(row.as_ref().map(row_to_decision))
+}
+
+/// Find an open [`PROPOSAL_CHECK_APPROVAL`] decision filed by `skill_run` for
+/// the exact (skill, inputs) pair, to avoid filing a duplicate card every time
+/// a caller retries a still-parked skill. Skill-run decisions carry no
+/// `goal_id` (unlike a goal's completion-check gate), so the dedupe key lives
+/// in the payload instead of the `goal_id` column [`find_open_decision_for_goal`]
+/// uses.
+pub async fn find_open_decision_for_skill(
+    pool: &Pool<Sqlite>,
+    skill_id: &str,
+    inputs_hash: &str,
+) -> Result<Option<Decision>, String> {
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {} FROM decisions \
+         WHERE kind = 'choice' AND status = 'open' \
+           AND json_extract(payload_json, '$.proposal') = ? \
+           AND json_extract(payload_json, '$.check_approval.skill_id') = ? \
+           AND json_extract(payload_json, '$.check_approval.inputs_hash') = ? \
+         ORDER BY created_at DESC LIMIT 1",
+        DECISION_COLUMNS
+    )))
+    .bind(PROPOSAL_CHECK_APPROVAL)
+    .bind(skill_id)
+    .bind(inputs_hash)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(row.as_ref().map(row_to_decision))
+}
+
+/// I1 (harness loop, 2026-09-10, from M10's forensics): find an open
+/// reservation-gate `choice` decision for a session that has no `goal_id` —
+/// the coordinator's own provider calls, never a dispatched worker's (those
+/// always carry a real `goal_id` and dedupe through
+/// [`find_open_decision_for_goal`] instead). Same "avoid filing a duplicate
+/// card every time a caller retries" purpose as
+/// [`find_open_decision_for_skill`], keyed on
+/// [`ReservationGatePayload::requesting_session_id`] since a goal-less
+/// decision has no `goal_id` column value to match on.
+pub async fn find_open_reservation_gate_decision_for_session(
+    pool: &Pool<Sqlite>,
+    session_id: &str,
+) -> Result<Option<Decision>, String> {
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {} FROM decisions \
+         WHERE kind = 'choice' AND status = 'open' AND goal_id IS NULL \
+           AND json_extract(payload_json, '$.reservation_gate.requesting_session_id') = ? \
+         ORDER BY created_at DESC LIMIT 1",
+        DECISION_COLUMNS
+    )))
+    .bind(session_id)
     .fetch_optional(pool)
     .await
     .map_err(|e| e.to_string())?;
@@ -1858,13 +2614,68 @@ pub async fn find_open_sell_notice(
 #[derive(Debug, Clone, Serialize)]
 pub struct InboxSummary {
     pub total_pending: i64,
+    /// Legacy: every resolved decision, all time, any actor. Kept for older
+    /// UIs; the modal reads [`Self::handled`] instead (D3).
     pub handled_count: i64,
+    /// D3: decisions the agent (not the user) resolved inside a stated window.
+    pub handled: HandledWindow,
     pub goals_in_flight: i64,
     /// Goals flagged `needs_human_attention` — parked FOR the user. Until
     /// wave 1 this flag only ever HID a goal from the active lists (the
     /// inverted-flag bug): raised to get attention, rendered nowhere.
     pub goals_needing_attention: i64,
     pub oldest_pending_at: Option<String>,
+}
+
+/// D3: how many decisions the agent resolved on its own since `since`.
+///
+/// "The agent" is every answering actor except the user (`jesse`): Henry's
+/// policy, the system, and the unattended launch/headless policies. Only
+/// `answered` rows count — a superseded or expired card was not handled by
+/// anyone. Any tier. `since` is an RFC 3339 UTC timestamp, the same format
+/// as `resolved_at`.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct HandledWindow {
+    pub count: i64,
+    pub since: String,
+}
+
+/// How far back the inbox's "handled" count looks when nothing narrower is
+/// known. The daemon does not record when the user last opened the inbox:
+/// `GET /api/decisions` is polled every 15 s by several surfaces, so it cannot
+/// stand in for "the user looked", and the modal has no open-specific call.
+pub const HANDLED_WINDOW_HOURS: i64 = 24;
+
+/// The start of the handled window: the later of the user's last inbox view
+/// (when one is known) and `now - HANDLED_WINDOW_HOURS`.
+pub fn handled_window_start(
+    now: chrono::DateTime<chrono::Utc>,
+    last_view: Option<chrono::DateTime<chrono::Utc>>,
+) -> chrono::DateTime<chrono::Utc> {
+    let floor = now - chrono::Duration::hours(HANDLED_WINDOW_HOURS);
+    match last_view {
+        Some(v) if v > floor && v <= now => v,
+        _ => floor,
+    }
+}
+
+/// Count agent-resolved decisions since `since` (see [`HandledWindow`]).
+pub async fn handled_since(
+    pool: &Pool<Sqlite>,
+    since: chrono::DateTime<chrono::Utc>,
+) -> Result<HandledWindow, String> {
+    let since = since.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM decisions \
+         WHERE status = 'answered' AND acted_by IS NOT NULL AND acted_by != ? \
+           AND resolved_at >= ?",
+    )
+    .bind(ACTOR_JESSE)
+    .bind(&since)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(HandledWindow { count, since })
 }
 
 /// A goal parked with `needs_human_attention` — surfaced as its own Inbox
@@ -1917,7 +2728,11 @@ pub async fn list_attention_goals(pool: &Pool<Sqlite>) -> Result<Vec<AttentionGo
 pub struct OpenDecisionItem {
     #[serde(flatten)]
     pub decision: Decision,
+    /// The goal's full, untruncated title (the headline never carries it).
     pub goal_title: Option<String>,
+    /// `summary`, `effects`, `technical` for the inbox modal.
+    #[serde(flatten)]
+    pub presentation: DecisionPresentation,
 }
 
 pub async fn list_open_decisions(pool: &Pool<Sqlite>) -> Result<Vec<OpenDecisionItem>, String> {
@@ -1925,8 +2740,10 @@ pub async fn list_open_decisions(pool: &Pool<Sqlite>) -> Result<Vec<OpenDecision
         "SELECT d.id, d.kind, d.goal_id, d.project_id, d.tier, d.headline, d.detail, \
                 d.payload_json, d.rank, d.status, d.answer, d.answer_note, \
                 d.answer_choice_id, d.answer_input, d.acted_by, d.created_at, d.resolved_at, \
-                d.staged_answer_json, c.title AS goal_title \
+                d.staged_answer_json, c.title AS goal_title, \
+                gc.state_binding AS goal_state_binding \
          FROM decisions d LEFT JOIN cards c ON d.goal_id = c.id \
+         LEFT JOIN board_columns gc ON c.column_id = gc.id \
          WHERE d.status = 'open' \
          ORDER BY d.rank DESC NULLS LAST, d.created_at ASC",
     )
@@ -1936,9 +2753,23 @@ pub async fn list_open_decisions(pool: &Pool<Sqlite>) -> Result<Vec<OpenDecision
 
     Ok(rows
         .iter()
-        .map(|r| OpenDecisionItem {
-            decision: row_to_decision(r),
-            goal_title: r.get("goal_title"),
+        .map(|r| {
+            let decision = row_to_decision(r);
+            // An open decision's goal is paused on it when the goal sits in a
+            // parked state: the one-open-unblock-per-goal dedupe leaves no
+            // other decision it could be waiting on.
+            let goal_parked = decision.goal_id.as_ref().map(|_| {
+                let state = r
+                    .try_get::<Option<String>, _>("goal_state_binding")
+                    .ok()
+                    .flatten();
+                crate::decisions_effects::goal_state_is_parked(state.as_deref())
+            });
+            OpenDecisionItem {
+                presentation: present_decision_for_goal(&decision, goal_parked),
+                goal_title: r.get("goal_title"),
+                decision,
+            }
         })
         .collect())
 }
@@ -1989,9 +2820,12 @@ pub async fn inbox_summary(pool: &Pool<Sqlite>) -> Result<InboxSummary, String> 
             .await
             .map_err(|e| e.to_string())?;
 
+    let handled = handled_since(pool, handled_window_start(chrono::Utc::now(), None)).await?;
+
     Ok(InboxSummary {
         total_pending,
         handled_count,
+        handled,
         goals_in_flight,
         goals_needing_attention,
         oldest_pending_at,
@@ -2007,6 +2841,10 @@ pub struct HistoryItem {
     pub audit_created_at: String,
     #[serde(flatten)]
     pub decision: Decision,
+    /// The goal's full title, when the decision is about a goal.
+    pub goal_title: Option<String>,
+    #[serde(flatten)]
+    pub presentation: DecisionPresentation,
 }
 
 /// Resolved decisions joined with audit rows, cursor-paginated on audit.seq
@@ -2023,8 +2861,10 @@ pub async fn decision_history(
                 a.created_at AS audit_created_at, \
                 d.id, d.kind, d.goal_id, d.project_id, d.tier, d.headline, d.detail, \
                 d.payload_json, d.rank, d.status, d.answer, d.answer_note, \
-                d.answer_choice_id, d.answer_input, d.acted_by, d.created_at, d.resolved_at \
+                d.answer_choice_id, d.answer_input, d.acted_by, d.created_at, d.resolved_at, \
+                c.title AS goal_title \
          FROM decision_audit a JOIN decisions d ON a.decision_id = d.id \
+         LEFT JOIN cards c ON d.goal_id = c.id \
          WHERE d.status != 'open' AND a.seq < ? \
          ORDER BY a.seq DESC LIMIT ?",
     )
@@ -2036,14 +2876,587 @@ pub async fn decision_history(
 
     Ok(rows
         .iter()
-        .map(|r| HistoryItem {
-            seq: r.get("seq"),
-            outcome: r.get("outcome"),
-            audit_acted_by: r.get("audit_acted_by"),
-            audit_created_at: r.get("audit_created_at"),
-            decision: row_to_decision(r),
+        .map(|r| {
+            let decision = row_to_decision(r);
+            HistoryItem {
+                seq: r.get("seq"),
+                outcome: r.get("outcome"),
+                audit_acted_by: r.get("audit_acted_by"),
+                audit_created_at: r.get("audit_created_at"),
+                goal_title: r.get("goal_title"),
+                presentation: present_decision(&decision),
+                decision,
+            }
         })
         .collect())
+}
+
+// ── Inbox presentation: summary, effects, technical (modal redesign) ────────
+
+/// The raw, technical side of a decision, for the modal's collapsed
+/// "Technical details". Never rendered as the body.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct DecisionTechnical {
+    /// The daemon's verbatim `detail`.
+    pub detail: String,
+    pub decision_id: String,
+    pub kind: String,
+    pub tier: i64,
+    pub goal_id: Option<String>,
+    pub project_id: Option<String>,
+    /// The last error the producer recorded, when one can be found.
+    pub last_error: Option<String>,
+}
+
+/// Additive, read-only fields the inbox modal renders. Flattened into every
+/// list and history item, so older UIs simply ignore them.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct DecisionPresentation {
+    /// Plain-language cause, at most two sentences, no IDs. `None` when the
+    /// kind has nothing clearer to say than its headline.
+    pub summary: Option<String>,
+    /// Allowed answer id → one sentence saying what that answer does. Built
+    /// by `decisions_effects::answer_effects`, next to the effect arms.
+    pub effects: std::collections::BTreeMap<String, String>,
+    pub technical: DecisionTechnical,
+}
+
+/// Build the modal's presentation fields for one decision row, without
+/// reading its goal's state (see [`present_decision_for_goal`]).
+pub fn present_decision(decision: &Decision) -> DecisionPresentation {
+    present_decision_for_goal(decision, None)
+}
+
+/// [`present_decision`] for a caller that read the goal's current state:
+/// `goal_parked` says whether the decision's goal is paused on it right now.
+/// What an unblock's answers do depends on that — rejecting one cancels only a
+/// goal that is paused on it (D8) — so the effect sentences follow it. `None`
+/// keeps [`crate::decisions_effects::answer_effects`]'s default reading.
+pub fn present_decision_for_goal(
+    decision: &Decision,
+    goal_parked: Option<bool>,
+) -> DecisionPresentation {
+    let effects = match (decision.goal_id.is_some(), goal_parked) {
+        (true, Some(parked)) => crate::decisions_effects::answer_effects_for_goal(
+            &decision.kind,
+            &decision.payload,
+            Some(parked),
+        ),
+        (has_goal, _) => {
+            crate::decisions_effects::answer_effects(&decision.kind, &decision.payload, has_goal)
+        }
+    };
+    DecisionPresentation {
+        summary: summarize_decision(
+            &decision.kind,
+            &decision.payload,
+            decision.goal_id.is_some(),
+            &decision.headline,
+            &decision.detail,
+        ),
+        effects,
+        technical: DecisionTechnical {
+            detail: decision.detail.clone(),
+            decision_id: decision.id.clone(),
+            kind: decision.kind.clone(),
+            tier: decision.tier,
+            goal_id: decision.goal_id.clone(),
+            project_id: decision.project_id.clone(),
+            last_error: last_error_of(&decision.payload, &decision.detail),
+        },
+    }
+}
+
+/// A decision's headline with the goal it is about, for every consumer that
+/// carries the headline ALONE — a Brain memory, a spoken read-back, a chat
+/// summary line, a digest. D1 made goal park and review headlines title-free
+/// ("Goal ran out of time and needs your direction") because the inbox joins
+/// the full title in as `goal_title`; anything without that join must add it
+/// back, or every park of one kind reads identically and no memory of the
+/// user's answer can be tied to the goal it was about. Unchanged when there is
+/// no title or the headline already names it (legacy headlines quoted it).
+pub fn headline_with_goal(headline: &str, goal_title: Option<&str>) -> String {
+    match goal_title.map(str::trim).filter(|t| !t.is_empty()) {
+        Some(title) if !headline.contains(title) => format!("{headline} (goal: {title})"),
+        _ => headline.to_string(),
+    }
+}
+
+/// The title of the goal card a decision is about. Best-effort: a missing
+/// card or a failed read is `None`, and the caller keeps the bare headline.
+pub async fn goal_title_of(pool: &Pool<Sqlite>, goal_id: Option<&str>) -> Option<String> {
+    let goal_id = goal_id?;
+    crate::cards::get_card(pool, goal_id)
+        .await
+        .ok()
+        .flatten()
+        .map(|card| card.title)
+}
+
+/// [`headline_with_goal`] for a decision row, reading its goal's title.
+pub async fn decision_subject(pool: &Pool<Sqlite>, decision: &Decision) -> String {
+    let title = goal_title_of(pool, decision.goal_id.as_deref()).await;
+    headline_with_goal(&decision.headline, title.as_deref())
+}
+
+/// The recorded last error: a scheduled job's `payload.last_error`, else the
+/// text after the `Last error: ` marker `exhaust_and_park` writes into
+/// `detail`.
+fn last_error_of(payload: &serde_json::Value, detail: &str) -> Option<String> {
+    if let Some(e) = payload.get("last_error").and_then(|v| v.as_str()) {
+        let e = e.trim();
+        if !e.is_empty() {
+            return Some(e.to_string());
+        }
+    }
+    detail
+        .split_once("Last error: ")
+        .map(|(_, rest)| rest.trim().to_string())
+        .filter(|e| !e.is_empty() && e != "(none recorded)")
+}
+
+/// "4 min", "45 seconds", "1 h 5 min".
+fn plain_duration(secs: u64) -> String {
+    if secs < 60 {
+        return format!("{secs} seconds");
+    }
+    let mins = (secs + 30) / 60;
+    if mins < 60 {
+        return format!("{mins} min");
+    }
+    let (h, m) = (mins / 60, mins % 60);
+    if m == 0 {
+        format!("{h} h")
+    } else {
+        format!("{h} h {m} min")
+    }
+}
+
+/// "950", "120k", "1.5M".
+fn plain_count(n: u64) -> String {
+    if n >= 1_000_000 {
+        let tenths = (n + 50_000) / 100_000;
+        if tenths.is_multiple_of(10) {
+            format!("{}M", tenths / 10)
+        } else {
+            format!("{}.{}M", tenths / 10, tenths % 10)
+        }
+    } else if n >= 1_000 {
+        format!("{}k", (n + 500) / 1_000)
+    } else {
+        n.to_string()
+    }
+}
+
+fn plural(n: u64, one: &str, many: &str) -> String {
+    if n == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{n} {many}")
+    }
+}
+
+/// The leading `N` of an `N commit(s) …` salvage note.
+fn leading_commit_count(text: &str) -> Option<u64> {
+    let idx = text.find(" commit(s)")?;
+    let digits: String = text
+        .get(..idx)?
+        .chars()
+        .rev()
+        .take_while(char::is_ascii_digit)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    digits.parse().ok()
+}
+
+/// The salvage receipt outcome for a branch whose commits are already on the
+/// project's trunk (`orchestrator::maybe_salvage_committed_work`).
+const SALVAGE_ALREADY_LANDED: &str = "salvage_skipped_already_landed";
+/// The salvage receipt outcome for a goal with no recorded dispatch baseline:
+/// salvage could not measure anything, so nothing may be claimed about it.
+const SALVAGE_NO_BASELINE: &str = "salvage_skipped_no_baseline";
+
+/// One sentence on what salvage found, from the structured payload (D2) or,
+/// for rows minted before it existed, the salvage note inside `detail`.
+///
+/// "It made no changes worth keeping" is said only when salvage actually
+/// measured zero commits and nothing was held back: a branch already on the
+/// trunk DID land its work, a missing baseline means nothing was measured, and
+/// uncommitted changes the credential guard quarantined are real work still
+/// sitting in the kept worktree.
+fn salvage_sentence(payload: &serde_json::Value, detail: &str) -> Option<String> {
+    let (outcome, commits, quarantined) = match payload.get("salvage") {
+        Some(s) => (
+            s.get("outcome")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string(),
+            s.get("commits_past_baseline").and_then(|v| v.as_u64()),
+            s.get("uncommitted_work_quarantined")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+        ),
+        None => {
+            let lower = detail.to_ascii_lowercase();
+            if !lower.contains("salvage") {
+                return None;
+            }
+            let outcome = if lower.contains("salvage verify failed")
+                || lower.contains("did not report a genuine")
+            {
+                "salvage_verify_failed"
+            } else if lower.contains("nothing left to land") {
+                SALVAGE_ALREADY_LANDED
+            } else if lower.contains("no dispatch baseline recorded") {
+                SALVAGE_NO_BASELINE
+            } else {
+                ""
+            };
+            let commits = if lower.contains("no commits past the dispatch baseline") {
+                Some(0)
+            } else {
+                lower
+                    .split("salvage:")
+                    .nth(1)
+                    .and_then(leading_commit_count)
+            };
+            let quarantined = lower
+                .contains(&crate::goal_transition::QUARANTINED_WORK_MARKER.to_ascii_lowercase());
+            (outcome.to_string(), commits, quarantined)
+        }
+    };
+    if outcome.contains("verify_failed") || outcome.contains("verify_timed_out") {
+        return Some("Its changes did not pass their checks.".to_string());
+    }
+    if quarantined {
+        return Some(
+            "It left unsaved changes that looked like they held a password or key; they are \
+             kept for you to check."
+                .to_string(),
+        );
+    }
+    if outcome == SALVAGE_ALREADY_LANDED {
+        return Some("Its changes have already landed.".to_string());
+    }
+    if outcome == SALVAGE_NO_BASELINE {
+        return None;
+    }
+    match commits {
+        Some(0) => Some("It made no changes worth keeping.".to_string()),
+        Some(n) => Some(format!(
+            "It left {} that {} not landed yet.",
+            plural(n, "saved change", "saved changes"),
+            if n == 1 { "has" } else { "have" }
+        )),
+        None => None,
+    }
+}
+
+/// Resolve an unblock's specific cause: the structured `payload.cause` when
+/// the producer recorded one, else a keyword read of the legacy headline and
+/// detail. `None` = a plain stuck goal with no more specific story.
+fn unblock_cause(
+    payload: &serde_json::Value,
+    reason: &str,
+    headline: &str,
+    detail: &str,
+) -> Option<UnblockCause> {
+    if let Some(cause) = payload
+        .get("cause")
+        .and_then(|c| serde_json::from_value::<UnblockCause>(c.clone()).ok())
+    {
+        return Some(cause);
+    }
+    let text = format!("{headline}\n{detail}").to_ascii_lowercase();
+    if reason == "wallclock_cap" {
+        // A park the run imposed from outside (a shutdown, a stall, the run's
+        // own time limit) is not the goal running out of time at all. No
+        // `UnblockCause` describes it; `summarize_decision` explains it from
+        // the same last-error prefix.
+        return match crate::goal_transition::TimeoutPark::in_text(&text) {
+            Some(crate::goal_transition::TimeoutPark::AttemptBound) => {
+                Some(UnblockCause::AttemptTimeout)
+            }
+            Some(_) => None,
+            None => Some(UnblockCause::WallBudget),
+        };
+    }
+    if reason != "stuck" {
+        return None;
+    }
+    let cause = if text.contains("runaway-loop guard") || text.contains("stuck in a loop") {
+        UnblockCause::RunawayLoop
+    } else if text.contains("blocked from committing a credential")
+        || text.contains("credential guard")
+    {
+        UnblockCause::CredentialBlocked
+    } else if text.contains("held repeatedly") || text.contains("held twice") {
+        UnblockCause::HeldRepeatedly
+    } else if text.contains("not confirmed by its reviewer") {
+        UnblockCause::ReviewerNotConfirmed
+    } else if text.contains("could not be fast-forwarded") || text.contains("could not land") {
+        UnblockCause::MergeConflict
+    } else if text.contains("spend authorization") {
+        UnblockCause::SpendBlocked
+    } else if text.contains("stalled after a headless gate") {
+        UnblockCause::Stalled
+    } else if text.contains("auto-land") || text.contains("auto land") {
+        UnblockCause::AutoLandRefused
+    } else {
+        return None;
+    };
+    Some(cause)
+}
+
+/// `orchestrator::headless_escalate_policy`'s park reason: a headless worker
+/// escalated a question no policy may answer for the user.
+const HEADLESS_ESCALATION_PARK_NOTE: &str = "escalated without a headless-resolvable option";
+/// The hold path's park reason when the goal's worktree could not be inspected
+/// twice running (`orchestrator`'s done-hold; its caller says "The goal is not
+/// done").
+const UNINSPECTABLE_WORKTREE_PARK_NOTE: &str = "could not inspect the goal worktree";
+
+/// The first sentence for a wall-clock park the run imposed from outside (a
+/// shutdown, a stall, the run's own time limit). The goal never ran out of its
+/// own time, so no "Ran out of time" sentence may describe it — least of all
+/// "each attempt gets 0 seconds", which is what the shutdown sweep's `secs = 0`
+/// used to read as.
+fn stopped_by_run_sentence(headline: &str, detail: &str) -> String {
+    use crate::goal_transition::TimeoutPark;
+    let text = format!("{headline}\n{detail}").to_ascii_lowercase();
+    match TimeoutPark::in_text(&text) {
+        Some(TimeoutPark::Shutdown) => {
+            "Paused because the run shut down while it was still working."
+        }
+        Some(TimeoutPark::Stalled) => "Paused because the run found its worker stalled.",
+        Some(TimeoutPark::RunTimeLimit) => {
+            "Paused because the run reached its own time limit while it was still working."
+        }
+        Some(TimeoutPark::AttemptBound) | None => "Paused before it could finish.",
+    }
+    .to_string()
+}
+
+/// How an `approve_review` headline begins when the attempt under review did
+/// not end with its worker declaring it done
+/// (`dispatch_brief::unfinished_review_wording`).
+pub const UNFINISHED_REVIEW_HEADLINE_PREFIX: &str = "Review unfinished work:";
+
+/// The plain-language cause for a decision (the modal's ④). A small
+/// classifier over `kind` + `payload`, falling back to the legacy `detail`
+/// text for rows minted before the structured fields existed. At most two
+/// sentences, no IDs, no jargon. `None` when there is nothing clearer to say
+/// than the headline.
+pub fn summarize_decision(
+    kind: &str,
+    payload: &serde_json::Value,
+    has_goal: bool,
+    headline: &str,
+    detail: &str,
+) -> Option<String> {
+    let join = |first: String, second: Option<String>| match second {
+        Some(s) => format!("{first} {s}"),
+        None => first,
+    };
+    match kind {
+        "unblock" => {
+            if payload["reason"] == CONSECUTIVE_FAILURE_LIMIT {
+                let n = payload["failure_count"].as_u64().unwrap_or(3);
+                return Some(format!(
+                    "This scheduled job failed {n} times in a row, so its runs are paused."
+                ));
+            }
+            // Worker escalations (`decision_inbox::sink`) stamp their kind.
+            if detail.contains("escalate_kind: credential") {
+                return Some(
+                    "The worker needs a password, key or sign-in it doesn't have, so it \
+                     stopped to ask you."
+                        .to_string(),
+                );
+            }
+            if detail.contains("escalate_kind: information") {
+                return Some(
+                    "The worker stopped to ask you a question before going further.".to_string(),
+                );
+            }
+            let reason = payload["reason"].as_str().unwrap_or("stuck");
+            let spent = payload["spent"].as_u64();
+            let cap = payload["cap"].as_u64();
+            if !has_goal {
+                if reason == "attempt_cap" && detail.starts_with("Scheduled job") {
+                    return Some(match spent {
+                        Some(n) => format!(
+                            "A scheduled job kept failing and used all {} of its retries.",
+                            n
+                        ),
+                        None => {
+                            "A scheduled job kept failing and used all its retries.".to_string()
+                        }
+                    });
+                }
+                return None;
+            }
+            let salvage = salvage_sentence(payload, detail);
+            let cause = unblock_cause(payload, reason, headline, detail);
+            let lower_detail = detail.to_ascii_lowercase();
+            let first = match (reason, cause) {
+                // `park_refused_goal`'s non-landing parks carry no cause: the
+                // work is not finished, so never say it is. Rows the shared
+                // rail minted before it took a cause were all stamped
+                // `auto_land_refused`, so the park's own reason wins over that
+                // stamp.
+                ("stuck", None | Some(UnblockCause::AutoLandRefused))
+                    if lower_detail.contains(HEADLESS_ESCALATION_PARK_NOTE) =>
+                {
+                    "The worker asked something only you can answer, so the goal is paused."
+                        .to_string()
+                }
+                ("stuck", None | Some(UnblockCause::AutoLandRefused))
+                    if lower_detail.contains(UNINSPECTABLE_WORKTREE_PARK_NOTE) =>
+                {
+                    "Its work couldn't be checked, so the goal was paused before it was done."
+                        .to_string()
+                }
+                // `handle_goal_timeout`'s SIGTERM sweep used to record its
+                // `secs = 0` as a per-attempt cap: never "each attempt
+                // gets 0 seconds".
+                (_, Some(UnblockCause::AttemptTimeout)) if cap == Some(0) => {
+                    "Paused because the run stopped this attempt before it finished.".to_string()
+                }
+                (_, Some(UnblockCause::AttemptTimeout)) => match cap {
+                    Some(c) => format!(
+                        "Ran out of time: each attempt gets {}, and this one used all of it.",
+                        plain_duration(c)
+                    ),
+                    None => "Ran out of time: this attempt used all the time it had.".to_string(),
+                },
+                (_, Some(UnblockCause::WallBudget)) => match (spent, cap) {
+                    (Some(s), Some(c)) if s < c => format!(
+                        "Ran out of time: this goal has {} in total, and too little is left \
+                         for another attempt.",
+                        plain_duration(c)
+                    ),
+                    (_, Some(c)) => format!(
+                        "Ran out of time: this goal has {} in total, and it has used all of it.",
+                        plain_duration(c)
+                    ),
+                    _ => "Ran out of time: this goal has used its whole time budget.".to_string(),
+                },
+                (_, Some(UnblockCause::ReviewRejected)) => match cap {
+                    Some(c) => format!(
+                        "The work was sent back in review until it used all {}.",
+                        plural(c, "attempt", "attempts")
+                    ),
+                    None => {
+                        "The work was sent back in review until it ran out of attempts.".to_string()
+                    }
+                },
+                (_, Some(UnblockCause::AutoLandRefused)) => {
+                    "The work is finished, but it wasn't allowed to land on its own.".to_string()
+                }
+                (_, Some(UnblockCause::CredentialBlocked)) => {
+                    "The worker tried to commit something that looks like a password or key, \
+                     so it was stopped."
+                        .to_string()
+                }
+                (_, Some(UnblockCause::RunawayLoop)) => {
+                    return Some(
+                        "The worker kept repeating the same steps, so it was stopped. Its work \
+                         so far is kept."
+                            .to_string(),
+                    )
+                }
+                (_, Some(UnblockCause::HeldRepeatedly)) => {
+                    "The work was held back more than once because it couldn't be verified."
+                        .to_string()
+                }
+                (_, Some(UnblockCause::ReviewerNotConfirmed)) => {
+                    "An independent reviewer didn't confirm the work, so it was not landed."
+                        .to_string()
+                }
+                (_, Some(UnblockCause::MergeConflict)) => {
+                    return Some(
+                        "The finished work couldn't be merged automatically. It needs a manual \
+                         merge or rebase."
+                            .to_string(),
+                    )
+                }
+                (_, Some(UnblockCause::SpendBlocked)) => {
+                    "A spending limit stopped this goal before it could continue.".to_string()
+                }
+                (_, Some(UnblockCause::Stalled)) => {
+                    "The goal stopped making progress after a spending check.".to_string()
+                }
+                (_, Some(UnblockCause::NoProgress)) => {
+                    "Two attempts in a row changed nothing, so it was stopped before spending more."
+                        .to_string()
+                }
+                ("attempt_cap", None) => match cap {
+                    Some(c) => format!(
+                        "Used all {} without finishing.",
+                        plural(c, "attempt", "attempts")
+                    ),
+                    None => "Used all its attempts without finishing.".to_string(),
+                },
+                ("token_budget", None) => match cap {
+                    Some(c) => format!(
+                        "Ran out of budget: it used its whole allowance of {} tokens.",
+                        plain_count(c)
+                    ),
+                    None => "Ran out of its token budget.".to_string(),
+                },
+                ("refinement_budget", None) => match cap {
+                    Some(c) => format!(
+                        "Its checks kept failing: it was sent back to fix them {}, which is \
+                         the limit.",
+                        plural(c, "time", "times")
+                    ),
+                    None => {
+                        "Its checks kept failing, and it reached the limit on retries.".to_string()
+                    }
+                },
+                // `unblock_cause` leaves a wall-clock park uncaused only when
+                // the run stopped the goal from outside.
+                ("wallclock_cap", None) => stopped_by_run_sentence(headline, detail),
+                _ => {
+                    "The goal got stuck and paused so you can decide what happens next.".to_string()
+                }
+            };
+            Some(join(first, salvage))
+        }
+        // A review of an attempt that stopped before its worker declared it
+        // done (`dispatch_brief::unfinished_review_wording`) must not be
+        // summarised as finished.
+        "approve_review" if headline.starts_with(UNFINISHED_REVIEW_HEADLINE_PREFIX) => Some(
+            "The worker stopped before saying this was done, so it is waiting for review as \
+             unfinished work."
+                .to_string(),
+        ),
+        "approve_review" if headline == crate::security_autopatch::SHIP_HEADLINE => {
+            Some("Security fix ready — tests pass, independent review approved. Ship?".to_string())
+        }
+        "approve_review" => Some("The work is finished and waiting for your review.".to_string()),
+        // No persona name in these: the agent's name is per-user
+        // (`PrimaryPersona::display_name()`), and the sentences read fine
+        // without one.
+        "malformed" => {
+            Some("This request was filed incorrectly, so it can't be acted on.".to_string())
+        }
+        "capability_gap" => Some(
+            "There was no tool for this, so this asks whether one should be added.".to_string(),
+        ),
+        "regression_proposal" => Some(
+            "This would turn a past failure into a test, so it gets caught if it happens again."
+                .to_string(),
+        ),
+        "tool_approval" => Some("A tool call is waiting for your permission to run.".to_string()),
+        "session_gate" => {
+            Some("A terminal session paused at a step that needs your permission.".to_string())
+        }
+        _ => None,
+    }
 }
 
 // ── Answering ───────────────────────────────────────────────────────────────
@@ -2062,6 +3475,14 @@ pub struct DecisionProof {
     tier: i64,
     answer: String,
     acted_by: String,
+    /// Harness loop, Lane V2: `approve_review`'s `minting_session_id`
+    /// (`ApproveReviewPayload`), read straight off the raw payload rather
+    /// than a full typed deserialize — mirrors how the roadmap-approval
+    /// binding (Lane R2) reads its own `minting_session_id` from
+    /// `payload_json` rather than trusting a second strict parse. `None` for
+    /// every decision kind that doesn't carry this field, and for every
+    /// `approve_review` payload minted before this field existed.
+    minting_session_id: Option<String>,
 }
 
 impl DecisionProof {
@@ -2080,6 +3501,11 @@ impl DecisionProof {
             tier: decision.tier,
             answer: decision.answer.clone()?,
             acted_by: decision.acted_by.clone()?,
+            minting_session_id: decision
+                .payload
+                .get("minting_session_id")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string),
         })
     }
 
@@ -2100,6 +3526,9 @@ impl DecisionProof {
     }
     pub fn acted_by(&self) -> &str {
         &self.acted_by
+    }
+    pub fn minting_session_id(&self) -> Option<&str> {
+        self.minting_session_id.as_deref()
     }
 }
 
@@ -2152,8 +3581,29 @@ fn answer_allowed_for_kind(kind: &str, answer: &str) -> bool {
         "unblock" => matches!(answer, "approve" | "reject" | "input"),
         "choice" => matches!(answer, "choice" | "reject"),
         "automation_proposal" => matches!(answer, "approve" | "reject" | "edit"),
+        // D5: `regression_proposal` approve writes the eval task and reject is
+        // an explicit no-write arm (decisions_effects). `capability_gap` has no
+        // effect arm at all: both answers are records the user can use to
+        // close the card, and `decisions_effects::answer_effects` says so.
+        "regression_proposal" | "capability_gap" => matches!(answer, "approve" | "reject"),
         _ => false,
     }
+}
+
+/// The answers the HTTP answer route accepts for this decision. Mirrors
+/// [`answer_allowed_for_kind`] plus the scheduled-job carve-out: a
+/// scheduled-job `unblock` is routed to `scheduler::scheduled_job_resume`,
+/// which takes only approve/reject. The inbox's `effects` map is keyed on
+/// exactly this list.
+pub fn allowed_answers(kind: &str, payload: &serde_json::Value) -> Vec<&'static str> {
+    if kind == "unblock" && payload["reason"] == CONSECUTIVE_FAILURE_LIMIT {
+        return vec!["approve", "reject"];
+    }
+    VALID_ANSWERS
+        .iter()
+        .copied()
+        .filter(|a| answer_allowed_for_kind(kind, a))
+        .collect()
 }
 
 impl std::fmt::Display for AnswerError {
@@ -2222,6 +3672,617 @@ pub async fn answer_decision_as_session(
         Some(answering_session_id),
     )
     .await
+}
+
+/// Auto-answer a JUST-CREATED `roadmap_create` choice decision on behalf of
+/// an unattended `GooseMode::Auto` launch (harness R1 repair). Deliberately a
+/// separate, narrower code path from [`answer_decision_as_session`] and the
+/// rest of the `answer_decision*` family — it does not touch [`VALID_ACTORS`]
+/// or the tier gate those share, so [`ACTOR_AUTO_LAUNCH`] remains permanently
+/// unusable through the general answer path (the chat `answer_decisions`
+/// tool, any HTTP principal). This function:
+///   - only accepts a `choice` decision whose payload names
+///     [`PROPOSAL_ROADMAP_CREATE`] and offers an `approve-roadmap` option;
+///   - only accepts a decision that is still `open` (no re-answering);
+///   - always answers `choice` / `approve-roadmap`, always attributes to
+///     [`ACTOR_AUTO_LAUNCH`] — there is no caller-supplied answer or actor to
+///     forge.
+///
+/// The caller (`handle_decompose_roadmap` in `orchestrator.rs`) must check
+/// the calling session's `GooseMode` is `Auto` before calling this at all;
+/// `create_roadmap`'s consumer independently re-checks that the session
+/// *presenting* an `ACTOR_AUTO_LAUNCH`-answered decision for consumption is
+/// itself running `GooseMode::Auto` at that moment, so an auto-launch answer
+/// minted in one Auto session can never be replayed by, or handed to, an
+/// interactive Approve/Chat session.
+pub async fn auto_approve_roadmap_launch(
+    pool: &Pool<Sqlite>,
+    decision_id: &str,
+) -> Result<(Decision, DecisionProof), AnswerError> {
+    let decision = get_decision(pool, decision_id)
+        .await
+        .map_err(AnswerError::Db)?
+        .ok_or(AnswerError::NotFound)?;
+    if decision.status != "open" {
+        return Err(AnswerError::AlreadyResolved(decision.status));
+    }
+    if decision.kind != "choice" {
+        return Err(AnswerError::Invalid(
+            "auto-launch approval only applies to 'choice' decisions".to_string(),
+        ));
+    }
+    let payload: ChoicePayload = serde_json::from_value(decision.payload.clone())
+        .map_err(|e| AnswerError::Db(format!("stored choice payload unreadable: {}", e)))?;
+    if payload.proposal.as_deref() != Some(PROPOSAL_ROADMAP_CREATE) {
+        return Err(AnswerError::Invalid(
+            "auto-launch approval only applies to roadmap_create proposals".to_string(),
+        ));
+    }
+    if !payload.options.iter().any(|o| o.id == "approve-roadmap") {
+        return Err(AnswerError::Invalid(
+            "decision does not offer an 'approve-roadmap' option".to_string(),
+        ));
+    }
+
+    let resolved_at = now_timestamp();
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| AnswerError::Db(e.to_string()))?;
+
+    // Atomic open -> answered, same shape as answer_decision_inner's update:
+    // zero rows affected means we lost a race (e.g. a human answered first).
+    let result = sqlx::query(
+        "UPDATE decisions SET status = 'answered', answer = 'choice', answer_note = ?, \
+         answer_choice_id = 'approve-roadmap', answer_input = NULL, acted_by = ?, resolved_at = ?, \
+         staged_answer_json = NULL \
+         WHERE id = ? AND status = 'open'",
+    )
+    .bind("Pre-approved: unattended auto-mode launch")
+    .bind(ACTOR_AUTO_LAUNCH)
+    .bind(&resolved_at)
+    .bind(decision_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| AnswerError::Db(e.to_string()))?;
+    if result.rows_affected() == 0 {
+        return Err(AnswerError::AlreadyResolved("answered".to_string()));
+    }
+
+    append_audit_tx_with_principal(
+        &mut tx,
+        decision_id,
+        decision.goal_id.as_deref(),
+        ACTOR_AUTO_LAUNCH,
+        decision.tier,
+        "choice",
+        decision
+            .payload
+            .get("evidence_digest")
+            .and_then(|v| v.as_str()),
+        None,
+    )
+    .await
+    .map_err(AnswerError::Db)?;
+
+    if let Some(claim_key) = effect_outbox_claim_key(decision_id, &decision.kind) {
+        sqlx::query(
+            "INSERT OR IGNORE INTO effect_outbox
+             (id, claim_key, kind, decision_id, payload_json, status)
+             VALUES (?, ?, ?, ?, '{}', 'pending')",
+        )
+        .bind(Uuid::now_v7().to_string())
+        .bind(claim_key)
+        .bind(&decision.kind)
+        .bind(decision_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| AnswerError::Db(e.to_string()))?;
+    }
+
+    tx.commit()
+        .await
+        .map_err(|e| AnswerError::Db(e.to_string()))?;
+
+    crate::events::emit(crate::events::decision_resolved(
+        decision_id,
+        &decision.kind,
+        "choice",
+        ACTOR_AUTO_LAUNCH,
+        decision.tier,
+    ));
+
+    let updated = get_decision(pool, decision_id)
+        .await
+        .map_err(AnswerError::Db)?
+        .ok_or(AnswerError::NotFound)?;
+
+    let proof = DecisionProof {
+        decision_id: decision_id.to_string(),
+        kind: decision.kind.clone(),
+        goal_id: decision.goal_id.clone(),
+        tier: decision.tier,
+        answer: "choice".to_string(),
+        acted_by: ACTOR_AUTO_LAUNCH.to_string(),
+        // Not carried at this level for the roadmap-approval proof: R2's
+        // minting-session binding is enforced separately, from the raw
+        // `roadmap_approval.minting_session_id` payload field
+        // (`orchestrator::materialize_roadmap_transaction_with_budget`), not
+        // through `DecisionProof`. Lane V2 reuses that binding for landing
+        // via this field instead, so it stays `None` here.
+        minting_session_id: None,
+    };
+
+    Ok((updated, proof))
+}
+
+/// Auto-answer a JUST-CREATED reservation/spend-authorization `choice` gate
+/// on behalf of an unattended headless `HeadlessDispatchPolicy` run (harness
+/// R2 repair, Lane D1, from Lane F8 forensics 2026-09-10 — fx01 stalled
+/// behind exactly this decision, `cost_router::budget::reservation_gate_decision_request`,
+/// with no auto-answer path at all: only `roadmap_create` and
+/// `approve_review` had one). Same single-use, session-attributed shape as
+/// [`auto_approve_roadmap_launch`]/[`auto_approve_headless_goal_review`], but
+/// narrower still — this is the one `choice` shape allowed to auto-answer
+/// with anything other than a hardcoded literal, because the correct answer
+/// depends on real dollar arithmetic, not merely on the decision's kind.
+///
+/// Scope, in order (never a generic "answer everything"):
+///   - only a `choice` decision that is still `open`;
+///   - only when its payload carries [`ReservationGatePayload`] — set
+///     EXCLUSIVELY by `reservation_gate_decision_request`, so an unrelated
+///     `choice` decision that happens to reuse the same three option ids can
+///     never match this path;
+///   - only when the payload offers a `to_completion` option;
+///   - only when the SAME settled + held + requested total the gate itself
+///     was built from is still under the run's own HARD ceiling for that
+///     scope, read fresh from [`crate::cost_router::budget::load_budget_config`]
+///     — never a caller-supplied number, so nothing upstream of this
+///     function can talk it into answering past budget. `NeedsGate` (the
+///     origin of every decision this function will ever see) only ever
+///     fires strictly BETWEEN the softer GATE threshold and the HARD one —
+///     a total at or past HARD is `Refused`, a different, non-`choice`
+///     failure this function never sees — so this really is "still within
+///     the run's remaining authorized budget", not a rubber stamp.
+///
+/// Always answers `choice` / [`crate::cost_router::budget::GATE_OPTION_TO_COMPLETION`]
+/// ("lift the gate for this run") — never `increment` (raises a ceiling) or
+/// `stop` (halts work): both are decisions only a human should make.
+/// Attributes to [`ACTOR_HEADLESS_POLICY`] — a distinct actor from
+/// [`ACTOR_AUTO_LAUNCH`], also excluded from [`VALID_ACTORS`] — so a spend
+/// authorization auto-answer is never confused with, or reachable through
+/// the same forgery-proof path as, a launch/review auto-answer in the audit
+/// trail.
+pub async fn auto_approve_reservation_gate(
+    pool: &Pool<Sqlite>,
+    decision_id: &str,
+) -> Result<(Decision, DecisionProof), AnswerError> {
+    let decision = get_decision(pool, decision_id)
+        .await
+        .map_err(AnswerError::Db)?
+        .ok_or(AnswerError::NotFound)?;
+    if decision.status != "open" {
+        return Err(AnswerError::AlreadyResolved(decision.status));
+    }
+    if decision.kind != "choice" {
+        return Err(AnswerError::Invalid(
+            "reservation-gate auto-answer only applies to 'choice' decisions".to_string(),
+        ));
+    }
+    let payload: ChoicePayload = serde_json::from_value(decision.payload.clone())
+        .map_err(|e| AnswerError::Db(format!("stored choice payload unreadable: {}", e)))?;
+    let Some(gate) = payload.reservation_gate.as_ref() else {
+        return Err(AnswerError::Invalid(
+            "reservation-gate auto-answer only applies to decisions carrying a \
+             reservation_gate payload"
+                .to_string(),
+        ));
+    };
+    if !payload
+        .options
+        .iter()
+        .any(|o| o.id == crate::cost_router::budget::GATE_OPTION_TO_COMPLETION)
+    {
+        return Err(AnswerError::Invalid(
+            "decision does not offer a 'to_completion' option".to_string(),
+        ));
+    }
+
+    let cfg = crate::cost_router::budget::load_budget_config();
+    let hard = match gate.scope.as_str() {
+        "task" => cfg.task.hard,
+        "session" => cfg.session.hard,
+        other => {
+            return Err(AnswerError::Invalid(format!(
+                "reservation-gate payload has an unrecognised scope '{other}'"
+            )));
+        }
+    };
+    let projected_total = gate.settled_usd + gate.held_usd + gate.requested_usd;
+    if !(projected_total.is_finite() && projected_total < hard) {
+        return Err(AnswerError::Invalid(format!(
+            "reservation-gate auto-answer refused: settled ${:.2} + held ${:.2} + requested \
+             ${:.2} = ${:.2} would reach or exceed the ${:.2} {} hard ceiling",
+            gate.settled_usd, gate.held_usd, gate.requested_usd, projected_total, hard, gate.scope
+        )));
+    }
+
+    let resolved_at = now_timestamp();
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| AnswerError::Db(e.to_string()))?;
+
+    // Atomic open -> answered, same shape as `auto_approve_roadmap_launch`'s
+    // update: zero rows affected means we lost a race (e.g. a human answered
+    // first).
+    let result = sqlx::query(
+        "UPDATE decisions SET status = 'answered', answer = 'choice', answer_note = ?, \
+         answer_choice_id = ?, answer_input = NULL, acted_by = ?, resolved_at = ?, \
+         staged_answer_json = NULL \
+         WHERE id = ? AND status = 'open'",
+    )
+    .bind(format!(
+        "Auto-answered by headless policy: settled ${:.2} + held ${:.2} + requested ${:.2} \
+         is within the ${:.2} {} hard ceiling",
+        gate.settled_usd, gate.held_usd, gate.requested_usd, hard, gate.scope
+    ))
+    .bind(crate::cost_router::budget::GATE_OPTION_TO_COMPLETION)
+    .bind(ACTOR_HEADLESS_POLICY)
+    .bind(&resolved_at)
+    .bind(decision_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| AnswerError::Db(e.to_string()))?;
+    if result.rows_affected() == 0 {
+        return Err(AnswerError::AlreadyResolved("answered".to_string()));
+    }
+
+    append_audit_tx_with_principal(
+        &mut tx,
+        decision_id,
+        decision.goal_id.as_deref(),
+        ACTOR_HEADLESS_POLICY,
+        decision.tier,
+        "choice",
+        None,
+        None,
+    )
+    .await
+    .map_err(AnswerError::Db)?;
+
+    if let Some(claim_key) = effect_outbox_claim_key(decision_id, &decision.kind) {
+        sqlx::query(
+            "INSERT OR IGNORE INTO effect_outbox
+             (id, claim_key, kind, decision_id, payload_json, status)
+             VALUES (?, ?, ?, ?, '{}', 'pending')",
+        )
+        .bind(Uuid::now_v7().to_string())
+        .bind(claim_key)
+        .bind(&decision.kind)
+        .bind(decision_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| AnswerError::Db(e.to_string()))?;
+    }
+
+    tx.commit()
+        .await
+        .map_err(|e| AnswerError::Db(e.to_string()))?;
+
+    crate::events::emit(crate::events::decision_resolved(
+        decision_id,
+        &decision.kind,
+        "choice",
+        ACTOR_HEADLESS_POLICY,
+        decision.tier,
+    ));
+
+    let updated = get_decision(pool, decision_id)
+        .await
+        .map_err(AnswerError::Db)?
+        .ok_or(AnswerError::NotFound)?;
+
+    let proof = DecisionProof {
+        decision_id: decision_id.to_string(),
+        kind: decision.kind.clone(),
+        goal_id: decision.goal_id.clone(),
+        tier: decision.tier,
+        answer: "choice".to_string(),
+        acted_by: ACTOR_HEADLESS_POLICY.to_string(),
+        minting_session_id: None,
+    };
+
+    Ok((updated, proof))
+}
+
+/// Auto-answer a JUST-CREATED `approve_review` decision on behalf of an
+/// unattended headless Auto goal completion (harness loop, Lane V / V1) —
+/// the landing counterpart to [`auto_approve_roadmap_launch`] above, same
+/// [`ACTOR_AUTO_LAUNCH`] pattern and the same reasons for being a separate,
+/// narrower path rather than a fork of [`answer_decision_inner`]: it does not
+/// touch [`VALID_ACTORS`] or the tier gate, so `ACTOR_AUTO_LAUNCH` stays
+/// permanently unusable through the general answer path (the chat
+/// `answer_decisions` tool, any HTTP principal).
+///
+/// This function only answers the decision — it does NOT decide whether the
+/// goal deserves to land. That judgement belongs entirely to the caller
+/// (`orchestrator.rs`'s `auto_land_headless_goal`, which records the basis
+/// accepted by its landing policy on the card), and it is re-checked
+/// independently once the caller applies the effect this decision authorises:
+/// `decisions_effects::apply_decision_effect`'s `approve_review` arm reads
+/// `approve_review_verification_status` itself (G4) before it will call
+/// `goal_landing::land`. A bug in the caller's judgement can make this
+/// function answer a decision it should not have; it can never, by itself,
+/// make anything land.
+///
+/// Accepts only a still-`open` `approve_review` decision belonging to the
+/// exact `goal_id` given — a decision for a different goal, a decision of
+/// any other kind, or one already resolved (by a human, or a prior call), is
+/// rejected rather than answered.
+pub async fn auto_approve_headless_goal_review(
+    pool: &Pool<Sqlite>,
+    decision_id: &str,
+    goal_id: &str,
+) -> Result<(Decision, DecisionProof), AnswerError> {
+    let decision = get_decision(pool, decision_id)
+        .await
+        .map_err(AnswerError::Db)?
+        .ok_or(AnswerError::NotFound)?;
+    if decision.status != "open" {
+        return Err(AnswerError::AlreadyResolved(decision.status));
+    }
+    if decision.kind != "approve_review" {
+        return Err(AnswerError::Invalid(
+            "headless auto-land only applies to approve_review decisions".to_string(),
+        ));
+    }
+    if decision.goal_id.as_deref() != Some(goal_id) {
+        return Err(AnswerError::Invalid(
+            "decision does not belong to the given goal".to_string(),
+        ));
+    }
+
+    let resolved_at = now_timestamp();
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| AnswerError::Db(e.to_string()))?;
+
+    // Atomic open -> answered, same shape as answer_decision_inner's update:
+    // zero rows affected means we lost a race (e.g. a human answered first).
+    let result = sqlx::query(
+        "UPDATE decisions SET status = 'answered', answer = 'approve', answer_note = ?, \
+         answer_choice_id = NULL, answer_input = NULL, acted_by = ?, resolved_at = ?, \
+         staged_answer_json = NULL \
+         WHERE id = ? AND status = 'open'",
+    )
+    .bind("Auto-approved by unattended headless landing policy")
+    .bind(ACTOR_AUTO_LAUNCH)
+    .bind(&resolved_at)
+    .bind(decision_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| AnswerError::Db(e.to_string()))?;
+    if result.rows_affected() == 0 {
+        return Err(AnswerError::AlreadyResolved("answered".to_string()));
+    }
+
+    append_audit_tx_with_principal(
+        &mut tx,
+        decision_id,
+        decision.goal_id.as_deref(),
+        ACTOR_AUTO_LAUNCH,
+        decision.tier,
+        "approve",
+        decision
+            .payload
+            .get("evidence_digest")
+            .and_then(|v| v.as_str()),
+        None,
+    )
+    .await
+    .map_err(AnswerError::Db)?;
+
+    if let Some(claim_key) = effect_outbox_claim_key(decision_id, &decision.kind) {
+        sqlx::query(
+            "INSERT OR IGNORE INTO effect_outbox
+             (id, claim_key, kind, decision_id, payload_json, status)
+             VALUES (?, ?, ?, ?, '{}', 'pending')",
+        )
+        .bind(Uuid::now_v7().to_string())
+        .bind(claim_key)
+        .bind(&decision.kind)
+        .bind(decision_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| AnswerError::Db(e.to_string()))?;
+    }
+
+    tx.commit()
+        .await
+        .map_err(|e| AnswerError::Db(e.to_string()))?;
+
+    crate::events::emit(crate::events::decision_resolved(
+        decision_id,
+        &decision.kind,
+        "approve",
+        ACTOR_AUTO_LAUNCH,
+        decision.tier,
+    ));
+
+    let updated = get_decision(pool, decision_id)
+        .await
+        .map_err(AnswerError::Db)?
+        .ok_or(AnswerError::NotFound)?;
+
+    let proof = DecisionProof {
+        decision_id: decision_id.to_string(),
+        kind: decision.kind.clone(),
+        goal_id: decision.goal_id.clone(),
+        tier: decision.tier,
+        answer: "approve".to_string(),
+        acted_by: ACTOR_AUTO_LAUNCH.to_string(),
+        // Lane V2: carry whatever `orchestrator::handle_goal_completion`
+        // stamped into this decision's payload at creation time (the
+        // coordinator session dispatching under a headless auto-land
+        // policy), the same way `DecisionProof::from_answered_row` reads it
+        // — `goal_transition::check_proof`'s Tier-1 arm compares this against
+        // the caller's own `calling_session_id` before ever accepting
+        // `ACTOR_AUTO_LAUNCH`.
+        minting_session_id: updated
+            .payload
+            .get("minting_session_id")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string),
+    };
+
+    Ok((updated, proof))
+}
+
+/// Auto-answer a JUST-CREATED [`PROPOSAL_CHECK_APPROVAL`] card on behalf of an
+/// unattended `GooseMode::Auto` `skill_run` call (X-skill DAG, S3), gated by
+/// the caller behind an explicit policy switch that defaults OFF
+/// (`skill_run::HEADLESS_SKILL_RUN_ENV`) — same `ACTOR_AUTO_LAUNCH` pattern as
+/// [`auto_approve_roadmap_launch`] and [`auto_approve_headless_goal_review`]
+/// above, and the same reasons for being a separate, narrower path rather than
+/// a fork of [`answer_decision_inner`]: it does not touch [`VALID_ACTORS`] or
+/// the tier gate those share, so `ACTOR_AUTO_LAUNCH` remains permanently
+/// unusable through the general answer path.
+///
+/// Three checks beyond "still open": the decision must be a `choice` naming
+/// [`PROPOSAL_CHECK_APPROVAL`], its `check_approval.minting_session_id` must
+/// equal `session_id` — a decision `skill_run` opened in one session can never
+/// be auto-consumed by another, whether that is a forged call, a replay, or
+/// simply a second unattended session in the same project (the same binding
+/// [`RoadmapApprovalPayload::minting_session_id`] enforces) — and the card
+/// must actually offer [`CHECK_APPROVAL_ONCE`]. The answer is always
+/// "approve once": an unattended session can spend a single-use grant on the
+/// exact command it already showed the card, never widen the project
+/// allowlist — that stays a human-only act, same as everywhere else in this
+/// ladder.
+///
+/// Deliberately does **not** enqueue the generic `check_approval` effect
+/// (unlike the two functions above): `skill_run` consumes the returned
+/// [`DecisionProof`] by executing the command directly in the same call, so
+/// there is nothing left for the async effect drain to apply — enqueuing it
+/// anyway would only leave a redundant, never-spent `grant_once` sitting in
+/// the project's ladder state.
+pub async fn auto_approve_skill_run(
+    pool: &Pool<Sqlite>,
+    decision_id: &str,
+    session_id: &str,
+) -> Result<(Decision, DecisionProof), AnswerError> {
+    let decision = get_decision(pool, decision_id)
+        .await
+        .map_err(AnswerError::Db)?
+        .ok_or(AnswerError::NotFound)?;
+    if decision.status != "open" {
+        return Err(AnswerError::AlreadyResolved(decision.status));
+    }
+    if decision.kind != "choice" {
+        return Err(AnswerError::Invalid(
+            "auto-launch approval only applies to 'choice' decisions".to_string(),
+        ));
+    }
+    let payload: ChoicePayload = serde_json::from_value(decision.payload.clone())
+        .map_err(|e| AnswerError::Db(format!("stored choice payload unreadable: {}", e)))?;
+    if payload.proposal.as_deref() != Some(PROPOSAL_CHECK_APPROVAL) {
+        return Err(AnswerError::Invalid(
+            "auto-launch skill approval only applies to check_approval proposals".to_string(),
+        ));
+    }
+    let Some(subject) = payload.check_approval.as_ref() else {
+        return Err(AnswerError::Invalid(
+            "check_approval decision carries no subject to approve".to_string(),
+        ));
+    };
+    if subject.minting_session_id.as_deref() != Some(session_id) {
+        return Err(AnswerError::Forbidden(
+            "this card was opened by a different session — an unattended approval cannot cross \
+             sessions"
+                .to_string(),
+        ));
+    }
+    if !payload.options.iter().any(|o| o.id == CHECK_APPROVAL_ONCE) {
+        return Err(AnswerError::Invalid(
+            "decision does not offer an approve-once option".to_string(),
+        ));
+    }
+
+    let resolved_at = now_timestamp();
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| AnswerError::Db(e.to_string()))?;
+
+    // Atomic open -> answered, same shape as the other auto-launch answers:
+    // zero rows affected means we lost a race (e.g. a human answered first),
+    // or this exact proof is being replayed against an already-resolved card.
+    let result = sqlx::query(
+        "UPDATE decisions SET status = 'answered', answer = 'choice', answer_note = ?, \
+         answer_choice_id = ?, answer_input = NULL, acted_by = ?, resolved_at = ?, \
+         staged_answer_json = NULL \
+         WHERE id = ? AND status = 'open'",
+    )
+    .bind("Pre-approved: unattended auto-mode skill_run")
+    .bind(CHECK_APPROVAL_ONCE)
+    .bind(ACTOR_AUTO_LAUNCH)
+    .bind(&resolved_at)
+    .bind(decision_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| AnswerError::Db(e.to_string()))?;
+    if result.rows_affected() == 0 {
+        return Err(AnswerError::AlreadyResolved("answered".to_string()));
+    }
+
+    append_audit_tx_with_principal(
+        &mut tx,
+        decision_id,
+        decision.goal_id.as_deref(),
+        ACTOR_AUTO_LAUNCH,
+        decision.tier,
+        "choice",
+        None,
+        None,
+    )
+    .await
+    .map_err(AnswerError::Db)?;
+
+    tx.commit()
+        .await
+        .map_err(|e| AnswerError::Db(e.to_string()))?;
+
+    crate::events::emit(crate::events::decision_resolved(
+        decision_id,
+        &decision.kind,
+        "choice",
+        ACTOR_AUTO_LAUNCH,
+        decision.tier,
+    ));
+
+    let updated = get_decision(pool, decision_id)
+        .await
+        .map_err(AnswerError::Db)?
+        .ok_or(AnswerError::NotFound)?;
+
+    let proof = DecisionProof {
+        decision_id: decision_id.to_string(),
+        kind: decision.kind.clone(),
+        goal_id: decision.goal_id.clone(),
+        tier: decision.tier,
+        answer: "choice".to_string(),
+        acted_by: ACTOR_AUTO_LAUNCH.to_string(),
+        // The exact session this proof was already checked against above
+        // (`subject.minting_session_id == Some(session_id)`) — `skill_run`
+        // consumes this proof directly in the same call, so there is no
+        // second call site that needs to re-derive it from the raw payload
+        // the way `from_answered_row` does.
+        minting_session_id: Some(session_id.to_string()),
+    };
+
+    Ok((updated, proof))
 }
 
 /// Does `haystack` mention `needle` anywhere as a string, key, or substring of
@@ -2315,6 +4376,80 @@ pub async fn self_reference_conflict(
     None
 }
 
+/// Shared answer authority gate. Scheduler effects use this before recording
+/// intent, while ordinary answers use it before resolving the decision.
+pub(crate) async fn check_answer_authority(
+    pool: &Pool<Sqlite>,
+    decision: &Decision,
+    acted_by: &str,
+    principal: Option<&str>,
+) -> Result<(), AnswerError> {
+    if !VALID_ACTORS.contains(&acted_by) {
+        return Err(AnswerError::Invalid(format!(
+            "unknown actor '{}'",
+            acted_by
+        )));
+    }
+    let scheduled =
+        decision.kind == "unblock" && decision.payload["reason"] == CONSECUTIVE_FAILURE_LIMIT;
+    let tier = if scheduled {
+        decision
+            .tier
+            .max(tier_for_action_class(pool, AUTOMATION_RESUME_SCHEDULE).await)
+            .max(2)
+    } else {
+        decision.tier
+    };
+    match tier {
+        tier if tier >= 2 && acted_by != ACTOR_JESSE => {
+            return Err(AnswerError::Forbidden(format!(
+                "Tier-2 decisions require acted_by='jesse' (got '{}')",
+                acted_by
+            )));
+        }
+        1 if acted_by != ACTOR_JESSE && acted_by != ACTOR_HENRY => {
+            return Err(AnswerError::Forbidden(format!(
+                "Tier-1 decisions require acted_by 'jesse' or 'henry-policy' (got '{}')",
+                acted_by
+            )));
+        }
+        _ => {}
+    }
+
+    if scheduled && principal.is_none_or(str::is_empty) {
+        return Err(AnswerError::Forbidden(
+            "authenticated scheduler answer required".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Record refused scheduler authority or target binding without consuming the
+/// decision or touching another episode's answer.
+pub(crate) async fn audit_schedule_refusal(
+    pool: &Pool<Sqlite>,
+    decision: &Decision,
+    acted_by: &str,
+    principal: &str,
+) -> Result<(), String> {
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| e.to_string())?;
+    append_audit_tx_with_principal(
+        &mut tx,
+        &decision.id,
+        decision.goal_id.as_deref(),
+        acted_by,
+        decision.tier,
+        "refused",
+        None,
+        Some(principal),
+    )
+    .await?;
+    tx.commit().await.map_err(|e| e.to_string())
+}
+
 async fn answer_decision_inner(
     pool: &Pool<Sqlite>,
     decision_id: &str,
@@ -2323,12 +4458,6 @@ async fn answer_decision_inner(
     principal: Option<&str>,
     answering_session_id: Option<&str>,
 ) -> Result<(Decision, DecisionProof), AnswerError> {
-    if !VALID_ACTORS.contains(&acted_by) {
-        return Err(AnswerError::Invalid(format!(
-            "unknown actor '{}'",
-            acted_by
-        )));
-    }
     if !VALID_ANSWERS.contains(&answer.answer.as_str()) {
         return Err(AnswerError::Invalid(format!(
             "answer must be one of approve|reject|choice|input|edit, got '{}'",
@@ -2345,21 +4474,12 @@ async fn answer_decision_inner(
         return Err(AnswerError::AlreadyResolved(decision.status));
     }
 
-    // Tier gate (S5).
-    match decision.tier {
-        2 if acted_by != ACTOR_JESSE => {
-            return Err(AnswerError::Forbidden(format!(
-                "Tier-2 decisions require acted_by='jesse' (got '{}')",
-                acted_by
-            )));
-        }
-        1 if acted_by != ACTOR_JESSE && acted_by != ACTOR_HENRY => {
-            return Err(AnswerError::Forbidden(format!(
-                "Tier-1 decisions require acted_by 'jesse' or 'henry-policy' (got '{}')",
-                acted_by
-            )));
-        }
-        _ => {}
+    check_answer_authority(pool, &decision, acted_by, principal).await?;
+
+    if decision.kind == "unblock" && decision.payload["reason"] == CONSECUTIVE_FAILURE_LIMIT {
+        return Err(AnswerError::Forbidden(
+            "scheduled-job answers require scheduled_job_resume".to_string(),
+        ));
     }
 
     // Separation of duties (D30). Runs for every declared answering session,
@@ -2502,9 +4622,125 @@ async fn answer_decision_inner(
         tier: decision.tier,
         answer: answer.answer.clone(),
         acted_by: acted_by.to_string(),
+        // The general answer path can never produce `ACTOR_AUTO_LAUNCH`
+        // (`VALID_ACTORS` excludes it), so `check_proof`'s minting-session
+        // binding never consults this for a proof minted here — populated
+        // for consistency with `from_answered_row` regardless.
+        minting_session_id: updated
+            .payload
+            .get("minting_session_id")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string),
     };
 
     Ok((updated, proof))
+}
+
+/// Option A: answer the owner's OPEN native `approve_review` as `jesse`,
+/// inside the transaction that lands the reviewed candidate
+/// (`decisions_effects::land_owner_reviewed_candidate`). The owner tapped
+/// Approve earlier (`principal` is that request's credential, kept on the
+/// review job); the decision stayed open while the independent review ran,
+/// and is consumed only if the landing commits. A rolled-back landing leaves
+/// it open.
+///
+/// The audit row is appended in the same transaction. The effect outbox row
+/// is inserted already `applied`: the landing in this transaction IS the
+/// effect, so the drain never replays it. Only the native owner review job
+/// calls this, after claiming its still-running job row.
+pub(crate) async fn answer_open_decision_for_owner_review_tx(
+    tx: &mut sqlx::Transaction<'_, Sqlite>,
+    decision_id: &str,
+    goal_id: &str,
+    note: Option<&str>,
+    principal: &str,
+) -> Result<(Decision, DecisionProof), String> {
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {} FROM decisions WHERE id = ?",
+        DECISION_COLUMNS
+    )))
+    .bind(decision_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|e| e.to_string())?
+    .ok_or_else(|| format!("decision '{decision_id}' no longer exists"))?;
+    let mut decision = row_to_decision(&row);
+    if decision.status != "open" {
+        return Err(format!(
+            "the approval is no longer open (it is {})",
+            decision.status
+        ));
+    }
+    if decision.kind != "approve_review" || decision.goal_id.as_deref() != Some(goal_id) {
+        return Err("the review job does not belong to this goal's approval".to_string());
+    }
+    let resolved_at = now_timestamp();
+    let answered = sqlx::query(
+        "UPDATE decisions SET status = 'answered', answer = 'approve', answer_note = ?, \
+         answer_choice_id = NULL, answer_input = NULL, acted_by = ?, resolved_at = ?, \
+         staged_answer_json = NULL \
+         WHERE id = ? AND status = 'open'",
+    )
+    .bind(note)
+    .bind(ACTOR_JESSE)
+    .bind(&resolved_at)
+    .bind(decision_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    if answered.rows_affected() != 1 {
+        return Err("the approval was answered by someone else first".to_string());
+    }
+    append_audit_tx_with_principal(
+        tx,
+        decision_id,
+        decision.goal_id.as_deref(),
+        ACTOR_JESSE,
+        decision.tier,
+        "approve",
+        decision
+            .payload
+            .get("evidence_digest")
+            .and_then(|v| v.as_str()),
+        Some(principal),
+    )
+    .await?;
+    if let Some(claim_key) = effect_outbox_claim_key(decision_id, &decision.kind) {
+        sqlx::query(
+            "INSERT OR IGNORE INTO effect_outbox
+             (id, claim_key, kind, decision_id, payload_json, status, attempts)
+             VALUES (?, ?, ?, ?, '{}', 'applied', 1)",
+        )
+        .bind(Uuid::now_v7().to_string())
+        .bind(claim_key)
+        .bind(&decision.kind)
+        .bind(decision_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    decision.status = "answered".to_string();
+    decision.answer = Some("approve".to_string());
+    decision.answer_note = note.map(str::to_string);
+    decision.answer_choice_id = None;
+    decision.answer_input = None;
+    decision.acted_by = Some(ACTOR_JESSE.to_string());
+    decision.resolved_at = Some(resolved_at);
+    decision.staged_answer = None;
+    let proof = DecisionProof {
+        decision_id: decision_id.to_string(),
+        kind: decision.kind.clone(),
+        goal_id: decision.goal_id.clone(),
+        tier: decision.tier,
+        answer: "approve".to_string(),
+        acted_by: ACTOR_JESSE.to_string(),
+        minting_session_id: decision
+            .payload
+            .get("minting_session_id")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string),
+    };
+    Ok((decision, proof))
 }
 
 // ── Audit hash chain (S3) ───────────────────────────────────────────────────
@@ -2655,7 +4891,7 @@ pub(crate) async fn append_audit_tx(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn append_audit_tx_with_principal(
+pub(crate) async fn append_audit_tx_with_principal(
     tx: &mut sqlx::Transaction<'_, Sqlite>,
     decision_id: &str,
     goal_id: Option<&str>,
@@ -2862,6 +5098,49 @@ mod tests {
         );
         assert!(d.payload.get("error").is_some());
         assert!(d.payload.get("raw").is_some());
+    }
+
+    // ── Z6 (harness loop M7 P0): RoadmapApprovalPayload back-compat ──
+    //
+    // Direct struct-level pins, independent of the orchestrator's own
+    // builder-function test (`orchestrator::tests::
+    // roadmap_approval_payload_from_the_real_builder_is_not_malformed`,
+    // which exercises the exact call site through `create_decision`). These
+    // two confirm the schema itself, at both ends: an old payload minted
+    // before `planner`/`workers` existed must still parse, and it must not
+    // silently gain the new fields as `Some(..)` out of nowhere.
+
+    #[test]
+    fn roadmap_approval_payload_without_receipt_still_parses() {
+        // The exact shape every payload had before Z3's D2 receipt landed —
+        // and the exact shape this file's own `roadmap_choice_decision` test
+        // helper (below) has hand-written since before this bug existed,
+        // which is *why* that helper never caught it.
+        let v = serde_json::json!({"proposal_hash": "deadbeef"});
+        let payload: RoadmapApprovalPayload = serde_json::from_value(v)
+            .expect("a pre-Z3 roadmap_approval payload must still deserialize");
+        assert_eq!(payload.proposal_hash, "deadbeef");
+        assert!(payload.minting_session_id.is_none());
+        assert!(payload.planner.is_none());
+        assert!(payload.workers.is_none());
+    }
+
+    #[test]
+    fn roadmap_approval_payload_with_receipt_round_trips() {
+        let v = serde_json::json!({
+            "proposal_hash": "deadbeef",
+            "minting_session_id": "sess-1",
+            "planner": {"model": "zai/glm-4.7", "reason": "only candidate"},
+            "workers": "code_edit=zai/glm-4.7"
+        });
+        let payload: RoadmapApprovalPayload =
+            serde_json::from_value(v).expect("the current call site's shape must deserialize");
+        assert_eq!(payload.proposal_hash, "deadbeef");
+        assert_eq!(payload.minting_session_id.as_deref(), Some("sess-1"));
+        let planner = payload.planner.expect("planner must be present");
+        assert_eq!(planner.model, "zai/glm-4.7");
+        assert_eq!(planner.reason, "only candidate");
+        assert_eq!(payload.workers.as_deref(), Some("code_edit=zai/glm-4.7"));
     }
 
     fn valid_file_to_project() -> NewDecision {
@@ -3558,6 +5837,439 @@ mod tests {
         assert_eq!(answered.status, "answered");
         assert_eq!(proof.acted_by(), ACTOR_JESSE);
         assert_eq!(proof.tier(), 2);
+    }
+
+    // ── R1: auto-mode launch roadmap approval (harness loop) ──
+
+    fn roadmap_choice_decision(project_id: &str, hash: &str) -> NewDecision {
+        NewDecision {
+            kind: "choice".to_string(),
+            project_id: Some(project_id.to_string()),
+            headline: Some("Approve this roadmap?".to_string()),
+            detail: Some("Approve exact roadmap".to_string()),
+            payload: serde_json::json!({
+                "question": "Create this exact roadmap?",
+                "options": [
+                    {"id": "approve-roadmap", "label": "Approve and begin"},
+                    {"id": "reject-roadmap", "label": "Reject"}
+                ],
+                "proposal": PROPOSAL_ROADMAP_CREATE,
+                "roadmap_approval": {"proposal_hash": hash}
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn auto_approve_roadmap_launch_answers_a_pending_proposal_unattended() {
+        let pool = test_pool().await;
+        let d = create_decision(
+            &pool,
+            roadmap_choice_decision(PERSONAL_PROJECT_ID, "deadbeef"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(d.status, "open");
+        assert!(
+            d.acted_by.is_none(),
+            "no one has answered this decision yet"
+        );
+
+        let (answered, proof) = auto_approve_roadmap_launch(&pool, &d.id).await.unwrap();
+        assert_eq!(answered.status, "answered");
+        assert_eq!(answered.answer.as_deref(), Some("choice"));
+        assert_eq!(
+            answered.answer_choice_id.as_deref(),
+            Some("approve-roadmap")
+        );
+        assert_eq!(
+            answered.acted_by.as_deref(),
+            Some(ACTOR_AUTO_LAUNCH),
+            "auto-launch approval must attribute to the auto-launch actor, never a human"
+        );
+        assert_eq!(proof.acted_by(), ACTOR_AUTO_LAUNCH);
+        assert_eq!(proof.answer(), "choice");
+    }
+
+    #[tokio::test]
+    async fn auto_approve_roadmap_launch_is_scoped_to_roadmap_create_choices_only() {
+        let pool = test_pool().await;
+        // Not a 'choice' decision at all.
+        let d = create_decision(&pool, valid_unblock()).await.unwrap();
+        let err = auto_approve_roadmap_launch(&pool, &d.id).await.unwrap_err();
+        assert!(matches!(err, AnswerError::Invalid(_)));
+
+        // A 'choice' decision that isn't a roadmap_create proposal.
+        let other_choice = NewDecision {
+            kind: "choice".to_string(),
+            project_id: Some(PERSONAL_PROJECT_ID.to_string()),
+            headline: Some("Pick a color".to_string()),
+            detail: Some("Just a plain choice".to_string()),
+            payload: serde_json::json!({
+                "question": "Which color?",
+                "options": [
+                    {"id": "red", "label": "Red"},
+                    {"id": "blue", "label": "Blue"}
+                ]
+            }),
+            ..Default::default()
+        };
+        let d = create_decision(&pool, other_choice).await.unwrap();
+        let err = auto_approve_roadmap_launch(&pool, &d.id).await.unwrap_err();
+        assert!(matches!(err, AnswerError::Invalid(_)));
+    }
+
+    #[tokio::test]
+    async fn auto_approve_roadmap_launch_cannot_answer_an_already_resolved_decision() {
+        let pool = test_pool().await;
+        let d = create_decision(
+            &pool,
+            roadmap_choice_decision(PERSONAL_PROJECT_ID, "deadbeef"),
+        )
+        .await
+        .unwrap();
+        auto_approve_roadmap_launch(&pool, &d.id).await.unwrap();
+        let err = auto_approve_roadmap_launch(&pool, &d.id).await.unwrap_err();
+        assert!(matches!(err, AnswerError::AlreadyResolved(_)));
+    }
+
+    /// Defense in depth: ACTOR_AUTO_LAUNCH must remain permanently unusable
+    /// through the general answer path (the chat `answer_decisions` tool, any
+    /// HTTP principal) -- only `auto_approve_roadmap_launch` may mint it.
+    #[tokio::test]
+    async fn actor_auto_launch_is_rejected_by_the_general_answer_path() {
+        let pool = test_pool().await;
+        let d = create_decision(
+            &pool,
+            roadmap_choice_decision(PERSONAL_PROJECT_ID, "deadbeef"),
+        )
+        .await
+        .unwrap();
+        let ans = DecisionAnswer {
+            answer: "choice".to_string(),
+            choice_id: Some("approve-roadmap".to_string()),
+            ..Default::default()
+        };
+        let err = answer_decision(&pool, &d.id, &ans, ACTOR_AUTO_LAUNCH)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, AnswerError::Invalid(_)),
+            "ACTOR_AUTO_LAUNCH must not be a valid actor for the general answer path: {:?}",
+            err
+        );
+    }
+
+    // ── R2: headless auto-answer for the reservation/spend-authorization
+    // gate (harness loop, Lane D1, from Lane F8 forensics) ──
+
+    fn reservation_gate_choice_decision(
+        scope: &str,
+        settled_usd: f64,
+        held_usd: f64,
+        requested_usd: f64,
+        ceiling_usd: f64,
+    ) -> NewDecision {
+        NewDecision {
+            kind: "choice".to_string(),
+            project_id: Some(PERSONAL_PROJECT_ID.to_string()),
+            headline: Some(format!("{scope} budget authorization needs approval")),
+            detail: Some("Provider authorization is paused".to_string()),
+            payload: serde_json::json!({
+                "question": "Approve this provider authorization?",
+                "options": [
+                    {"id": "increment", "label": "Add to the budget and continue"},
+                    {"id": "to_completion", "label": "Continue to completion"},
+                    {"id": "stop", "label": "Stop now and keep all changes"}
+                ],
+                "default": "stop",
+                "reservation_gate": {
+                    "scope": scope,
+                    "settled_usd": settled_usd,
+                    "held_usd": held_usd,
+                    "requested_usd": requested_usd,
+                    "ceiling_usd": ceiling_usd,
+                }
+            }),
+            ..Default::default()
+        }
+    }
+
+    /// R2 (harness loop, Lane D1, from Lane F8 forensics 2026-09-10): fx01
+    /// stalled behind exactly this decision shape forever — no auto-answer
+    /// path existed at all before this fix. Settled $0.09 + held $0.29 +
+    /// requested $0.29 = $0.67, well under the default $10 task hard
+    /// ceiling ([`crate::cost_router::budget::BudgetConfig::default`]) — a
+    /// genuinely affordable request must be answered `to_completion`
+    /// headlessly, never left open. Pre-fix, `auto_approve_reservation_gate`
+    /// does not exist and this test fails to compile.
+    #[tokio::test]
+    async fn auto_approve_reservation_gate_answers_to_completion_within_budget() {
+        let pool = test_pool().await;
+        let d = create_decision(
+            &pool,
+            reservation_gate_choice_decision("task", 0.09, 0.29, 0.29, 5.0),
+        )
+        .await
+        .unwrap();
+        assert_eq!(d.status, "open");
+        assert!(
+            d.acted_by.is_none(),
+            "no one has answered this decision yet"
+        );
+
+        let (answered, proof) = auto_approve_reservation_gate(&pool, &d.id).await.unwrap();
+        assert_eq!(answered.status, "answered");
+        assert_eq!(answered.answer.as_deref(), Some("choice"));
+        assert_eq!(
+            answered.answer_choice_id.as_deref(),
+            Some(crate::cost_router::budget::GATE_OPTION_TO_COMPLETION),
+            "an affordable request must lift the gate, never 'stop' or 'increment'"
+        );
+        assert_eq!(
+            answered.acted_by.as_deref(),
+            Some(ACTOR_HEADLESS_POLICY),
+            "must attribute to the headless-policy actor, never a human or the launch actor"
+        );
+        assert_eq!(proof.acted_by(), ACTOR_HEADLESS_POLICY);
+        assert_eq!(proof.answer(), "choice");
+    }
+
+    /// The other half of R2's pinning test: a request that would reach or
+    /// exceed the run's own hard ceiling must NOT be auto-answered — the
+    /// decision stays open for a human, exactly as before this fix. Settled
+    /// $9.50 + held $0.30 + requested $0.30 = $10.10, at/over the default
+    /// $10 task hard ceiling.
+    #[tokio::test]
+    async fn auto_approve_reservation_gate_refuses_when_it_would_exceed_budget() {
+        let pool = test_pool().await;
+        let d = create_decision(
+            &pool,
+            reservation_gate_choice_decision("task", 9.50, 0.30, 0.30, 5.0),
+        )
+        .await
+        .unwrap();
+
+        let err = auto_approve_reservation_gate(&pool, &d.id)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, AnswerError::Invalid(_)),
+            "must refuse rather than auto-answer past the hard ceiling: {:?}",
+            err
+        );
+
+        let still_open = get_decision(&pool, &d.id).await.unwrap().unwrap();
+        assert_eq!(
+            still_open.status, "open",
+            "a refused auto-answer must never mutate the decision"
+        );
+    }
+
+    /// Shape-scoping (never a generic "answer everything"): a `choice`
+    /// decision that reuses the exact same three option ids but carries no
+    /// `reservation_gate` payload — e.g. the historical settled-spend gate
+    /// ([`crate::cost_router::budget::gate_choice_payload`]), or an
+    /// unrelated hand-authored choice — must be rejected, not answered.
+    #[tokio::test]
+    async fn auto_approve_reservation_gate_is_scoped_to_the_reservation_gate_payload_only() {
+        let pool = test_pool().await;
+        let other_choice = NewDecision {
+            kind: "choice".to_string(),
+            project_id: Some(PERSONAL_PROJECT_ID.to_string()),
+            headline: Some("session budget authorization needs approval".to_string()),
+            detail: Some("looks the part, but carries no reservation_gate payload".to_string()),
+            payload: serde_json::json!({
+                "question": "Approve?",
+                "options": [
+                    {"id": "increment", "label": "Add to the budget and continue"},
+                    {"id": "to_completion", "label": "Continue to completion"},
+                    {"id": "stop", "label": "Stop now and keep all changes"}
+                ],
+                "default": "stop"
+            }),
+            ..Default::default()
+        };
+        let d = create_decision(&pool, other_choice).await.unwrap();
+        let err = auto_approve_reservation_gate(&pool, &d.id)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AnswerError::Invalid(_)));
+
+        // Not a 'choice' decision at all.
+        let d2 = create_decision(&pool, valid_unblock()).await.unwrap();
+        let err2 = auto_approve_reservation_gate(&pool, &d2.id)
+            .await
+            .unwrap_err();
+        assert!(matches!(err2, AnswerError::Invalid(_)));
+    }
+
+    /// Defense in depth, same as `actor_auto_launch_is_rejected_by_the_general_answer_path`:
+    /// [`ACTOR_HEADLESS_POLICY`] must remain permanently unusable through the
+    /// general answer path.
+    #[tokio::test]
+    async fn actor_headless_policy_is_rejected_by_the_general_answer_path() {
+        let pool = test_pool().await;
+        let d = create_decision(
+            &pool,
+            reservation_gate_choice_decision("task", 0.09, 0.29, 0.29, 5.0),
+        )
+        .await
+        .unwrap();
+        let ans = DecisionAnswer {
+            answer: "choice".to_string(),
+            choice_id: Some(crate::cost_router::budget::GATE_OPTION_TO_COMPLETION.to_string()),
+            ..Default::default()
+        };
+        let err = answer_decision(&pool, &d.id, &ans, ACTOR_HEADLESS_POLICY)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, AnswerError::Invalid(_)),
+            "ACTOR_HEADLESS_POLICY must not be a valid actor for the general answer path: {:?}",
+            err
+        );
+    }
+
+    /// A real goal card in Review (`create_decision`'s `goal_id` FK is
+    /// best-effort — it silently drops any `goal_id` that names no existing
+    /// card, per its own doc comment — so a fabricated id would never
+    /// actually round-trip onto the decision) plus the matching
+    /// `approve_review` decision request. Returns (`request`, `goal_id`).
+    async fn approve_review_decision_for_real_goal(pool: &Pool<Sqlite>) -> (NewDecision, String) {
+        crate::cards::seed_goal_columns(pool, PERSONAL_PROJECT_ID)
+            .await
+            .unwrap();
+        let col = crate::cards::get_goal_column(pool, PERSONAL_PROJECT_ID, "review")
+            .await
+            .unwrap()
+            .unwrap();
+        let card = crate::cards::create_card(
+            pool,
+            crate::cards::CreateCard {
+                project_id: PERSONAL_PROJECT_ID.to_string(),
+                title: "V1 auto-land test goal".to_string(),
+                description: Some("test".to_string()),
+                card_type: Some("goal".to_string()),
+                column_id: Some(col.id.clone()),
+                created_by: None,
+                metadata_json: Some(serde_json::json!({})),
+            },
+        )
+        .await
+        .unwrap();
+        let goal_id = card.id.clone();
+        (
+            NewDecision {
+                kind: "approve_review".to_string(),
+                goal_id: Some(goal_id.clone()),
+                project_id: Some(PERSONAL_PROJECT_ID.to_string()),
+                headline: Some("Review the finished work on the test goal".to_string()),
+                detail: Some("evidence: the worker's own verify tool call passed".to_string()),
+                payload: serde_json::json!({}),
+                ..Default::default()
+            },
+            goal_id,
+        )
+    }
+
+    /// Harness loop, Lane V (V1) — the landing counterpart to
+    /// `auto_approve_roadmap_launch_answers_a_pending_proposal_unattended`
+    /// above: a freshly-filed `approve_review` decision can be answered with
+    /// no human ever touching the Decision Inbox.
+    #[tokio::test]
+    async fn auto_approve_headless_goal_review_answers_a_pending_review_unattended() {
+        let pool = test_pool().await;
+        let (req, goal_id) = approve_review_decision_for_real_goal(&pool).await;
+        let d = create_decision(&pool, req).await.unwrap();
+        assert_eq!(d.status, "open");
+        assert!(
+            d.acted_by.is_none(),
+            "no one has answered this decision yet"
+        );
+
+        let (answered, proof) = auto_approve_headless_goal_review(&pool, &d.id, &goal_id)
+            .await
+            .unwrap();
+        assert_eq!(answered.status, "answered");
+        assert_eq!(answered.answer.as_deref(), Some("approve"));
+        assert_eq!(
+            answered.acted_by.as_deref(),
+            Some(ACTOR_AUTO_LAUNCH),
+            "auto-land approval must attribute to the auto-launch actor, never a human"
+        );
+        assert_eq!(proof.acted_by(), ACTOR_AUTO_LAUNCH);
+        assert_eq!(proof.answer(), "approve");
+    }
+
+    #[tokio::test]
+    async fn auto_approve_headless_goal_review_is_scoped_to_approve_review_decisions_for_the_given_goal(
+    ) {
+        let pool = test_pool().await;
+        // Not an 'approve_review' decision at all.
+        let d = create_decision(&pool, valid_unblock()).await.unwrap();
+        let err = auto_approve_headless_goal_review(&pool, &d.id, "goal-1")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AnswerError::Invalid(_)));
+
+        // An 'approve_review' decision, but for a DIFFERENT goal than the one
+        // the caller claims to be landing — must never be answerable by
+        // naming the wrong goal.
+        let (req, goal_id) = approve_review_decision_for_real_goal(&pool).await;
+        let d = create_decision(&pool, req).await.unwrap();
+        let err = auto_approve_headless_goal_review(&pool, &d.id, "some-other-goal-id")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AnswerError::Invalid(_)));
+        let unchanged = get_decision(&pool, &d.id).await.unwrap().unwrap();
+        assert_eq!(
+            unchanged.status, "open",
+            "a mismatched goal_id must never answer the decision"
+        );
+        // The genuinely matching goal_id still works — proves the rejection
+        // above was the mismatch, not something else about the fixture.
+        auto_approve_headless_goal_review(&pool, &d.id, &goal_id)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn auto_approve_headless_goal_review_cannot_answer_an_already_resolved_decision() {
+        let pool = test_pool().await;
+        let (req, goal_id) = approve_review_decision_for_real_goal(&pool).await;
+        let d = create_decision(&pool, req).await.unwrap();
+        auto_approve_headless_goal_review(&pool, &d.id, &goal_id)
+            .await
+            .unwrap();
+        let err = auto_approve_headless_goal_review(&pool, &d.id, &goal_id)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AnswerError::AlreadyResolved(_)));
+    }
+
+    /// Defense in depth, mirroring
+    /// `actor_auto_launch_is_rejected_by_the_general_answer_path` for the
+    /// `approve_review` kind specifically: `ACTOR_AUTO_LAUNCH` stays
+    /// permanently unusable through the general answer path regardless of
+    /// which decision kind is targeted.
+    #[tokio::test]
+    async fn actor_auto_launch_is_rejected_by_the_general_answer_path_for_approve_review() {
+        let pool = test_pool().await;
+        let (req, _goal_id) = approve_review_decision_for_real_goal(&pool).await;
+        let d = create_decision(&pool, req).await.unwrap();
+        let ans = DecisionAnswer {
+            answer: "approve".to_string(),
+            ..Default::default()
+        };
+        let err = answer_decision(&pool, &d.id, &ans, ACTOR_AUTO_LAUNCH)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, AnswerError::Invalid(_)),
+            "ACTOR_AUTO_LAUNCH must not be a valid actor for the general answer path: {:?}",
+            err
+        );
     }
 
     #[tokio::test]
@@ -4640,5 +7352,767 @@ mod tests {
                 .expect_err("an answered decision takes no proposals"),
             AnswerError::AlreadyResolved(_)
         ));
+    }
+
+    // ── Decision Inbox modal redesign: summary / effects / handled / D5 / D6 ──
+
+    fn summary(payload: serde_json::Value, headline: &str, detail: &str) -> String {
+        summarize_decision("unblock", &payload, true, headline, detail)
+            .expect("a goal unblock always has a summary")
+    }
+
+    fn assert_plain(s: &str) {
+        assert!(s.ends_with('.'), "{s}");
+        let sentences = s.matches(". ").count() + 1;
+        assert!(sentences <= 2, "at most two sentences: {s}");
+        assert!(!s.contains("goal-"), "no ids: {s}");
+        assert!(!s.contains('"'), "no quoted titles: {s}");
+    }
+
+    #[test]
+    fn summary_classifier_covers_every_park_reason() {
+        let cases: Vec<(serde_json::Value, &str, &str, &str)> = vec![
+            // Per-attempt wallclock, legacy row (no cause): read from detail.
+            (
+                serde_json::json!({"reason": "wallclock_cap", "spent": 240, "cap": 240}),
+                "\"Instrument event detail pages\" is out of budget and needs your direction",
+                "Goal goal-1 parked: wallclock cap exhausted (240s elapsed of 240s). Last \
+                 error: worker exceeded its time bound; salvage: no commits past the dispatch \
+                 baseline — nothing to salvage",
+                "Ran out of time: each attempt gets 4 min, and this one used all of it. It \
+                 made no changes worth keeping.",
+            ),
+            // Whole-goal wall budget.
+            (
+                serde_json::json!({"reason": "wallclock_cap", "spent": 7200, "cap": 3600,
+                                   "cause": "wall_budget"}),
+                "Goal ran out of time and needs your direction",
+                "Goal goal-1 parked: wallclock cap exhausted. Last error: worker crashed",
+                "Ran out of time: this goal has 1 h in total, and it has used all of it.",
+            ),
+            // Wall budget too small for another attempt.
+            (
+                serde_json::json!({"reason": "wallclock_cap", "spent": 3000, "cap": 3600,
+                                   "cause": "wall_budget"}),
+                "Goal ran out of time and needs your direction",
+                "x",
+                "Ran out of time: this goal has 1 h in total, and too little is left for \
+                 another attempt.",
+            ),
+            (
+                serde_json::json!({"reason": "attempt_cap", "spent": 3, "cap": 3}),
+                "h",
+                "Goal goal-1 parked: attempt cap exhausted (3/3 attempts). Last error: boom",
+                "Used all 3 attempts without finishing.",
+            ),
+            (
+                serde_json::json!({"reason": "attempt_cap", "spent": 3, "cap": 3,
+                                   "cause": "review_rejected"}),
+                "h",
+                "d",
+                "The work was sent back in review until it used all 3 attempts.",
+            ),
+            (
+                serde_json::json!({"reason": "token_budget", "spent": 120000, "cap": 100000}),
+                "h",
+                "d",
+                "Ran out of budget: it used its whole allowance of 100k tokens.",
+            ),
+            (
+                serde_json::json!({"reason": "refinement_budget", "spent": 3, "cap": 3}),
+                "h",
+                "d",
+                "Its checks kept failing: it was sent back to fix them 3 times, which is the \
+                 limit.",
+            ),
+            // Verify failure found by salvage (structured).
+            (
+                serde_json::json!({"reason": "attempt_cap", "spent": 3, "cap": 3,
+                    "salvage": {"outcome": "salvage_verify_failed", "commits_past_baseline": 2}}),
+                "h",
+                "d",
+                "Used all 3 attempts without finishing. Its changes did not pass their checks.",
+            ),
+            // Unlanded commits (legacy detail).
+            (
+                serde_json::json!({"reason": "attempt_cap", "spent": 3, "cap": 3}),
+                "h",
+                "Last error: x; salvage: 2 commit(s) past baseline, but no wall budget remains",
+                "Used all 3 attempts without finishing. It left 2 saved changes that have not \
+                 landed yet.",
+            ),
+            // Escalations (worker asked).
+            (
+                serde_json::json!({"reason": "stuck"}),
+                "Which database should I use?",
+                "Which database should I use?\nescalate_kind: information",
+                "The worker stopped to ask you a question before going further.",
+            ),
+            (
+                serde_json::json!({"reason": "stuck"}),
+                "Needs an API key",
+                "Needs a key\nescalate_kind: credential",
+                "The worker needs a password, key or sign-in it doesn't have, so it stopped to \
+                 ask you.",
+            ),
+            // Legacy stuck rows, classified from their headline/detail.
+            (
+                serde_json::json!({"reason": "stuck"}),
+                "\"Build it\" looks stuck in a loop and needs your direction",
+                "The runaway-loop guard stopped this goal's worker: repeated edits.",
+                "The worker kept repeating the same steps, so it was stopped. Its work so far \
+                 is kept.",
+            ),
+            (
+                serde_json::json!({"reason": "stuck"}),
+                "\"Build it\" was held repeatedly and needs your direction",
+                "held repeatedly with no verify",
+                "The work was held back more than once because it couldn't be verified.",
+            ),
+            (
+                serde_json::json!({"reason": "stuck", "cause": "credential_blocked"}),
+                "h",
+                "d",
+                "The worker tried to commit something that looks like a password or key, so it \
+                 was stopped.",
+            ),
+            (
+                serde_json::json!({"reason": "stuck"}),
+                "Goal work could not land and needs a manual merge or rebase",
+                "finished on branch, but it could not be fast-forwarded onto trunk",
+                "The finished work couldn't be merged automatically. It needs a manual merge or \
+                 rebase.",
+            ),
+            (
+                serde_json::json!({"reason": "stuck"}),
+                "Something odd",
+                "no recognisable marker",
+                "The goal got stuck and paused so you can decide what happens next.",
+            ),
+        ];
+        for (payload, headline, detail, expected) in cases {
+            let got = summary(payload.clone(), headline, detail);
+            assert_eq!(got, expected, "payload {payload}");
+            assert_plain(&got);
+        }
+
+        // A scheduled job pause, and a goal-less scheduler escalation.
+        assert_eq!(
+            summarize_decision(
+                "unblock",
+                &serde_json::json!({"reason": CONSECUTIVE_FAILURE_LIMIT, "failure_count": 3}),
+                false,
+                "h",
+                "d",
+            )
+            .as_deref(),
+            Some("This scheduled job failed 3 times in a row, so its runs are paused.")
+        );
+        assert_eq!(
+            summarize_decision(
+                "unblock",
+                &serde_json::json!({"reason": "attempt_cap", "spent": 5, "cap": 5}),
+                false,
+                "h",
+                "Scheduled job 'x' failed after exhausting 5 of 5 retries.",
+            )
+            .as_deref(),
+            Some("A scheduled job kept failing and used all 5 of its retries.")
+        );
+        // Kinds with nothing clearer than their headline say nothing.
+        assert_eq!(
+            summarize_decision("choice", &serde_json::json!({}), true, "h", "d"),
+            None
+        );
+    }
+
+    /// D4: every kind's `effects` map is keyed on exactly the answers the
+    /// answer route accepts for it — no button without a sentence, no sentence
+    /// for an answer the route refuses.
+    #[test]
+    fn effects_map_matches_allowed_answers_for_every_kind() {
+        let variants: Vec<(&str, serde_json::Value, bool)> = vec![
+            ("approve_review", serde_json::json!({}), true),
+            (
+                "unblock",
+                serde_json::json!({"reason": "attempt_cap"}),
+                true,
+            ),
+            (
+                "unblock",
+                serde_json::json!({"reason": "wallclock_cap"}),
+                true,
+            ),
+            (
+                "unblock",
+                serde_json::json!({"reason": "attempt_cap"}),
+                false,
+            ),
+            (
+                "unblock",
+                serde_json::json!({"reason": CONSECUTIVE_FAILURE_LIMIT}),
+                false,
+            ),
+            (
+                "choice",
+                serde_json::json!({"proposal": PROPOSAL_CHECK_APPROVAL}),
+                false,
+            ),
+            (
+                "choice",
+                serde_json::json!({"proposal": PROPOSAL_DEBUG_DISPATCH}),
+                true,
+            ),
+            (
+                "choice",
+                serde_json::json!({"proposal": PROPOSAL_ROADMAP_CREATE}),
+                false,
+            ),
+            ("choice", serde_json::json!({}), true),
+            ("choice", serde_json::json!({}), false),
+            (
+                "risk_gate",
+                serde_json::json!({"action_class": "user_data_deletion"}),
+                true,
+            ),
+            (
+                "risk_gate",
+                serde_json::json!({"action_class": "other"}),
+                false,
+            ),
+            (
+                "automation_proposal",
+                serde_json::json!({"normalized_command": "ls"}),
+                false,
+            ),
+            ("enrichment_proposal", serde_json::json!({}), false),
+            ("project_intel_proposal", serde_json::json!({}), false),
+            ("file_to_project", serde_json::json!({}), false),
+            ("model_upgrade", serde_json::json!({}), false),
+            ("config_change_proposal", serde_json::json!({}), false),
+            ("tool_approval", serde_json::json!({}), false),
+            ("session_gate", serde_json::json!({}), false),
+            ("capability_gap", serde_json::json!({}), false),
+            ("regression_proposal", serde_json::json!({}), false),
+            ("person_merge_proposal", serde_json::json!({}), false),
+            ("person_delete_proposal", serde_json::json!({}), false),
+            ("council_action", serde_json::json!({}), false),
+            ("malformed", serde_json::json!({}), false),
+        ];
+        for (kind, payload, has_goal) in variants {
+            let effects = crate::decisions_effects::answer_effects(kind, &payload, has_goal);
+            let mut keys: Vec<&str> = effects.keys().map(String::as_str).collect();
+            let mut allowed = allowed_answers(kind, &payload);
+            keys.sort_unstable();
+            allowed.sort_unstable();
+            assert_eq!(keys, allowed, "kind {kind} payload {payload}");
+            for (answer, sentence) in &effects {
+                assert!(
+                    !sentence.is_empty() && sentence.ends_with('.'),
+                    "{kind}/{answer}: {sentence}"
+                );
+            }
+        }
+        let goal_unblock = crate::decisions_effects::answer_effects(
+            "unblock",
+            &serde_json::json!({"reason": "wallclock_cap"}),
+            true,
+        );
+        assert_eq!(
+            goal_unblock["approve"],
+            "Wakes the goal with a fresh time budget and more attempts."
+        );
+        assert!(goal_unblock["reject"].starts_with("Cancels this goal"));
+        let automation = crate::decisions_effects::answer_effects(
+            "automation_proposal",
+            &serde_json::json!({}),
+            false,
+        );
+        assert_eq!(automation["approve"], "Records your approval.");
+    }
+
+    /// D6: a scheduled-job unblock offers only what `scheduled_job_resume`
+    /// takes; the general (non-HTTP) answer path still refuses it outright.
+    #[test]
+    fn scheduled_job_unblock_answers_are_resume_or_keep_paused() {
+        let payload = serde_json::json!({"reason": CONSECUTIVE_FAILURE_LIMIT});
+        assert_eq!(
+            allowed_answers("unblock", &payload),
+            vec!["approve", "reject"]
+        );
+        assert_eq!(
+            allowed_answers("unblock", &serde_json::json!({"reason": "stuck"})),
+            vec!["approve", "reject", "input"]
+        );
+    }
+
+    // ── Inbox fix group: summaries, effects and headlines that told the
+    // user something false ──
+
+    /// Salvage outcomes that are not "no changes": a branch already on the
+    /// trunk DID land, a missing baseline measured nothing, and quarantined
+    /// uncommitted work is real work kept for the user — structured payloads
+    /// and legacy detail alike.
+    #[test]
+    fn salvage_never_calls_landed_unmeasured_or_held_back_work_no_changes() {
+        let timeout = "Ran out of time: each attempt gets 4 min, and this one used all of it.";
+        let base = |salvage: serde_json::Value| {
+            serde_json::json!({"reason": "wallclock_cap", "spent": 240, "cap": 240,
+                               "cause": "attempt_timeout", "salvage": salvage})
+        };
+        let legacy = serde_json::json!({"reason": "wallclock_cap", "spent": 240, "cap": 240});
+        let legacy_detail = |salvage: &str| {
+            format!(
+                "Goal goal-1 parked: wallclock cap exhausted (240s elapsed of 240s). Last \
+                 error: worker exceeded its time bound; salvage: {salvage}"
+            )
+        };
+        let landed = "3 commit(s) past the rolling redispatch baseline, but the branch tip is \
+                      already an ancestor of the project's trunk — nothing left to land";
+        let quarantined = "no commits past the dispatch baseline — nothing to salvage; \
+                           uncommitted changes NOT checkpointed — the credential guard flagged \
+                           them (.env); left uncommitted in /tmp/wt, worktree kept for a human";
+        let kept = "It left unsaved changes that looked like they held a password or key; they \
+                    are kept for you to check.";
+        let cases: Vec<(serde_json::Value, String, String)> = vec![
+            (
+                base(
+                    serde_json::json!({"outcome": "salvage_skipped_already_landed",
+                                        "commits_past_baseline": 0}),
+                ),
+                "d".to_string(),
+                format!("{timeout} Its changes have already landed."),
+            ),
+            (
+                legacy.clone(),
+                legacy_detail(landed),
+                format!("{timeout} Its changes have already landed."),
+            ),
+            (
+                base(serde_json::json!({"outcome": "salvage_skipped_no_baseline"})),
+                "d".to_string(),
+                timeout.to_string(),
+            ),
+            (
+                legacy.clone(),
+                legacy_detail("no dispatch baseline recorded — nothing to salvage"),
+                timeout.to_string(),
+            ),
+            (
+                base(serde_json::json!({"outcome": "salvage_skipped_no_commits",
+                                        "commits_past_baseline": 0,
+                                        "uncommitted_work_quarantined": true})),
+                "d".to_string(),
+                format!("{timeout} {kept}"),
+            ),
+            (
+                legacy,
+                legacy_detail(quarantined),
+                format!("{timeout} {kept}"),
+            ),
+        ];
+        for (payload, detail, expected) in cases {
+            let got = summary(payload.clone(), "h", &detail);
+            assert_eq!(got, expected, "payload {payload} detail {detail}");
+            assert_plain(&got);
+        }
+        // A genuine zero-commit park still says so.
+        assert!(summary(
+            base(serde_json::json!({"outcome": "salvage_skipped_no_commits",
+                                    "commits_past_baseline": 0})),
+            "h",
+            "d"
+        )
+        .ends_with("It made no changes worth keeping."));
+    }
+
+    /// A wall-clock park the run imposed from outside (shutdown, stall, the
+    /// run's own limit) is never "each attempt gets 0 seconds". Legacy rows
+    /// the shutdown sweep stamped `attempt_timeout` with a 0 cap included.
+    #[test]
+    fn run_imposed_parks_are_never_explained_as_a_per_attempt_timeout() {
+        let wall = serde_json::json!({"reason": "wallclock_cap", "spent": 0, "cap": 0});
+        let detail = |prefix: &str| {
+            format!(
+                "Goal goal-1 parked: wallclock cap exhausted (0s elapsed of 0s). Last error: \
+                 {prefix}; salvage: no dispatch baseline recorded — nothing to salvage"
+            )
+        };
+        for (park, expected) in [
+            (
+                crate::goal_transition::TimeoutPark::Shutdown,
+                "Paused because the run shut down while it was still working.",
+            ),
+            (
+                crate::goal_transition::TimeoutPark::Stalled,
+                "Paused because the run found its worker stalled.",
+            ),
+            (
+                crate::goal_transition::TimeoutPark::RunTimeLimit,
+                "Paused because the run reached its own time limit while it was still working.",
+            ),
+        ] {
+            let got = summary(wall.clone(), "h", &detail(park.error_prefix()));
+            assert_eq!(got, expected, "{park:?}");
+            assert_plain(&got);
+        }
+        let legacy_shutdown = serde_json::json!({"reason": "wallclock_cap", "spent": 0, "cap": 0,
+                                                 "cause": "attempt_timeout"});
+        let got = summary(legacy_shutdown, "h", "d");
+        assert!(!got.contains("each attempt gets"), "{got}");
+    }
+
+    /// `park_refused_goal` rows minted before it took a cause were all stamped
+    /// `auto_land_refused`; an escalation or uninspectable-worktree park must
+    /// still never read "The work is finished".
+    #[test]
+    fn a_non_landing_park_never_reads_as_finished_work() {
+        let stamped = serde_json::json!({"reason": "stuck", "cause": "auto_land_refused"});
+        assert_eq!(
+            summary(
+                stamped.clone(),
+                "Goal is blocked and needs your direction",
+                "Goal goal-1 parked: escalated without a headless-resolvable option \
+                 (human-only choice, retry cap, or open unblock)",
+            ),
+            "The worker asked something only you can answer, so the goal is paused."
+        );
+        assert_eq!(
+            summary(
+                stamped.clone(),
+                "Goal is blocked and needs your direction",
+                "Goal goal-1 parked: could not inspect the goal worktree: gone; commit and \
+                 declare done again",
+            ),
+            "Its work couldn't be checked, so the goal was paused before it was done."
+        );
+        assert_eq!(
+            summary(
+                stamped,
+                "Goal is blocked",
+                "Goal goal-1 parked: rebase re-verify failed"
+            ),
+            "The work is finished, but it wasn't allowed to land on its own."
+        );
+    }
+
+    /// The agent's name is per-user: these summaries name no persona (the
+    /// repo-wide `identity_name_guard` scan failed on the old literals).
+    #[test]
+    fn summaries_name_no_persona() {
+        let cases = [
+            (
+                "malformed",
+                "This request was filed incorrectly, so it can't be acted on.",
+            ),
+            (
+                "capability_gap",
+                "There was no tool for this, so this asks whether one should be added.",
+            ),
+            (
+                "regression_proposal",
+                "This would turn a past failure into a test, so it gets caught if it happens \
+                 again.",
+            ),
+        ];
+        for (kind, expected) in cases {
+            assert_eq!(
+                summarize_decision(kind, &serde_json::json!({}), false, "h", "d").as_deref(),
+                Some(expected),
+                "{kind}"
+            );
+        }
+    }
+
+    /// An unblock's answers only move a goal paused on it. For a running
+    /// goal's unblock (a worker's question) the copy is record-only; for a
+    /// merge-conflict unblock (filed after the goal completed) it promises no
+    /// wake and no cancel; a token-budget park's approve says it grants tokens.
+    #[test]
+    fn unblock_effects_follow_what_the_arms_do() {
+        let stuck = serde_json::json!({"reason": "stuck"});
+        let running =
+            crate::decisions_effects::answer_effects_for_goal("unblock", &stuck, Some(false));
+        let parked =
+            crate::decisions_effects::answer_effects_for_goal("unblock", &stuck, Some(true));
+        assert!(
+            running["reject"].contains("not cancelled"),
+            "{}",
+            running["reject"]
+        );
+        assert!(
+            !running["approve"].contains("Wakes"),
+            "{}",
+            running["approve"]
+        );
+        assert!(parked["reject"].starts_with("Cancels this goal"));
+        assert!(parked["approve"].starts_with("Wakes the goal"));
+
+        let merge = serde_json::json!({"reason": "stuck", "cause": "merge_conflict"});
+        let effects = crate::decisions_effects::answer_effects("unblock", &merge, true);
+        assert!(
+            effects["approve"].contains("Nothing is merged"),
+            "{}",
+            effects["approve"]
+        );
+        assert!(
+            !effects["reject"].contains("Cancels"),
+            "{}",
+            effects["reject"]
+        );
+
+        let tokens = serde_json::json!({"reason": "token_budget"});
+        let effects = crate::decisions_effects::answer_effects("unblock", &tokens, true);
+        assert_eq!(
+            effects["approve"],
+            "Wakes the goal with a fresh token allowance and more attempts."
+        );
+
+        // Every variant is keyed on exactly the answers the route accepts.
+        for (payload, parked) in [
+            (&stuck, Some(false)),
+            (&stuck, Some(true)),
+            (&merge, Some(false)),
+            (&tokens, Some(true)),
+        ] {
+            let effects =
+                crate::decisions_effects::answer_effects_for_goal("unblock", payload, parked);
+            let mut keys: Vec<&str> = effects.keys().map(String::as_str).collect();
+            let mut allowed = allowed_answers("unblock", payload);
+            keys.sort_unstable();
+            allowed.sort_unstable();
+            assert_eq!(keys, allowed, "payload {payload} parked {parked:?}");
+        }
+    }
+
+    async fn goal_card_in(pool: &Pool<Sqlite>, state: &str, title: &str) -> crate::cards::Card {
+        crate::cards::seed_goal_columns(pool, PERSONAL_PROJECT_ID)
+            .await
+            .unwrap();
+        let col = crate::cards::get_goal_column(pool, PERSONAL_PROJECT_ID, state)
+            .await
+            .unwrap()
+            .unwrap();
+        crate::cards::create_card(
+            pool,
+            crate::cards::CreateCard {
+                project_id: PERSONAL_PROJECT_ID.to_string(),
+                title: title.to_string(),
+                description: None,
+                card_type: Some("goal".to_string()),
+                column_id: Some(col.id.clone()),
+                created_by: None,
+                metadata_json: Some(serde_json::json!({"goal_state": state})),
+            },
+        )
+        .await
+        .unwrap()
+    }
+
+    /// The inbox reads each goal's state, so a running goal's unblock is
+    /// shown with record-only copy while a parked goal's says Reject cancels.
+    #[tokio::test]
+    async fn open_unblocks_are_presented_for_their_goals_current_state() {
+        let pool = test_pool().await;
+        let running = goal_card_in(&pool, "in_progress", "Fix login retry").await;
+        let parked = goal_card_in(&pool, "failed", "Add CSV export").await;
+        for goal in [&running, &parked] {
+            create_decision(
+                &pool,
+                NewDecision {
+                    goal_id: Some(goal.id.clone()),
+                    ..valid_unblock()
+                },
+            )
+            .await
+            .unwrap();
+        }
+        let items = list_open_decisions(&pool).await.unwrap();
+        let reject_for = |goal_id: &str| {
+            items
+                .iter()
+                .find(|i| i.decision.goal_id.as_deref() == Some(goal_id))
+                .map(|i| i.presentation.effects["reject"].clone())
+                .unwrap()
+        };
+        assert!(reject_for(running.id.as_str()).contains("not cancelled"));
+        assert!(reject_for(parked.id.as_str()).starts_with("Cancels this goal"));
+    }
+
+    /// Goal headlines are title-free (D1); every consumer that carries the
+    /// headline alone — here the Brain's "a decision was asked" memory — must
+    /// name the goal, or every park of one kind reads identically.
+    #[tokio::test]
+    async fn a_goal_decision_memory_names_its_goal() {
+        let pool = test_pool().await;
+        let goal = goal_card_in(&pool, "failed", "Rotate the staging key").await;
+        let d = create_decision(
+            &pool,
+            NewDecision {
+                goal_id: Some(goal.id.clone()),
+                headline: Some("Goal ran out of time and needs your direction".to_string()),
+                ..valid_unblock()
+            },
+        )
+        .await
+        .unwrap();
+        let content: String =
+            sqlx::query_scalar("SELECT content FROM brain_feed_outbox WHERE memory_key = ?")
+                .bind(crate::brain_feed::feed_key("decision", &d.id, "asked"))
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(content.contains("Rotate the staging key"), "{content}");
+        assert_eq!(
+            decision_subject(&pool, &d).await,
+            "Goal ran out of time and needs your direction (goal: Rotate the staging key)"
+        );
+        assert_eq!(
+            headline_with_goal(
+                "Approve \"Rotate the staging key\"",
+                Some("Rotate the staging key")
+            ),
+            "Approve \"Rotate the staging key\"",
+            "a headline that already names the goal is left alone"
+        );
+    }
+
+    #[test]
+    fn handled_window_is_the_later_of_last_view_and_a_day_ago() {
+        let now = chrono::Utc::now();
+        let day_ago = now - chrono::Duration::hours(HANDLED_WINDOW_HOURS);
+        assert_eq!(handled_window_start(now, None), day_ago);
+        let recent = now - chrono::Duration::hours(2);
+        assert_eq!(handled_window_start(now, Some(recent)), recent);
+        let old = now - chrono::Duration::hours(72);
+        assert_eq!(handled_window_start(now, Some(old)), day_ago);
+        // A view "in the future" (clock skew) never empties the window.
+        let future = now + chrono::Duration::hours(1);
+        assert_eq!(handled_window_start(now, Some(future)), day_ago);
+    }
+
+    /// D3: `handled.count` is agent-resolved only, answered only, windowed.
+    #[tokio::test]
+    async fn handled_counts_only_agent_answers_inside_the_window() {
+        let pool = test_pool().await;
+        let approve = DecisionAnswer {
+            answer: "approve".to_string(),
+            ..Default::default()
+        };
+        let by_henry = create_decision(&pool, valid_unblock()).await.unwrap();
+        answer_decision(&pool, &by_henry.id, &approve, ACTOR_HENRY)
+            .await
+            .unwrap();
+        let by_jesse = create_decision(&pool, valid_unblock()).await.unwrap();
+        answer_decision(&pool, &by_jesse.id, &approve, ACTOR_JESSE)
+            .await
+            .unwrap();
+        let old_henry = create_decision(&pool, valid_unblock()).await.unwrap();
+        answer_decision(&pool, &old_henry.id, &approve, ACTOR_HENRY)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE decisions SET resolved_at = '2020-01-01T00:00:00.000Z' WHERE id = ?")
+            .bind(&old_henry.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let superseded = create_decision(&pool, valid_unblock()).await.unwrap();
+        supersede_decision(&pool, &superseded.id, "moot")
+            .await
+            .unwrap();
+        let _open = create_decision(&pool, valid_unblock()).await.unwrap();
+
+        let summary = inbox_summary(&pool).await.unwrap();
+        assert_eq!(summary.handled.count, 1, "only Henry's in-window answer");
+        assert_eq!(
+            summary.handled_count, 4,
+            "legacy all-time count is unchanged"
+        );
+        let since = chrono::DateTime::parse_from_rfc3339(&summary.handled.since).unwrap();
+        let age = chrono::Utc::now() - since.with_timezone(&chrono::Utc);
+        assert!((age - chrono::Duration::hours(24)).num_seconds().abs() < 60);
+
+        let later = handled_since(&pool, chrono::Utc::now() + chrono::Duration::minutes(1))
+            .await
+            .unwrap();
+        assert_eq!(later.count, 0);
+    }
+
+    /// D5: `regression_proposal` and `capability_gap` are answerable with the
+    /// answers their effect arms handle; anything else still leaves them open.
+    #[tokio::test]
+    async fn regression_and_capability_proposals_are_answerable() {
+        let pool = test_pool().await;
+        let gap = create_decision(
+            &pool,
+            NewDecision {
+                kind: "capability_gap".to_string(),
+                headline: Some("I had no tool to read the weather card".to_string()),
+                detail: Some("tried search, curl".to_string()),
+                payload: serde_json::json!({
+                    "user_goal": "Know the weather",
+                    "missing_capability": "read the dashboard weather card",
+                    "attempts": ["web search failed"]
+                }),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(gap.kind, "capability_gap");
+        let input = DecisionAnswer {
+            answer: "input".to_string(),
+            input_text: Some("x".to_string()),
+            ..Default::default()
+        };
+        assert!(matches!(
+            answer_decision(&pool, &gap.id, &input, ACTOR_JESSE).await,
+            Err(AnswerError::Invalid(_))
+        ));
+        let reject = DecisionAnswer {
+            answer: "reject".to_string(),
+            ..Default::default()
+        };
+        answer_decision(&pool, &gap.id, &reject, ACTOR_JESSE)
+            .await
+            .expect("capability_gap reject is a record the user can close the card with");
+
+        let regression = create_decision(
+            &pool,
+            NewDecision {
+                kind: "regression_proposal".to_string(),
+                headline: Some("Pin the weather-card failure as a test".to_string()),
+                detail: Some("incident inc-123".to_string()),
+                payload: serde_json::json!({
+                    "task_id": "weather-card-read",
+                    "title": "Reads the dashboard weather card",
+                    "prompt": "Tell me the weather.",
+                    "test": ["python3", "check.py"],
+                    "oracle_filename": "check.py",
+                    "oracle_source": "import sys\nsys.exit(0)\n",
+                    "incident_id": "inc-123"
+                }),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(regression.kind, "regression_proposal");
+        assert!(effect_outbox_claim_key(&regression.id, "regression_proposal").is_some());
+        let (answered, proof) = answer_decision(&pool, &regression.id, &reject, ACTOR_JESSE)
+            .await
+            .unwrap();
+        let (effect, _) = crate::decisions_effects::apply_decision_effect(
+            &pool,
+            &answered,
+            proof,
+            "regression_proposal",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            effect.as_deref(),
+            Some("regression proposal declined; nothing was written")
+        );
     }
 }

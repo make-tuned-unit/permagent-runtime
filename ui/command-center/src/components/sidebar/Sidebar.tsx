@@ -1,18 +1,24 @@
-import { useState, useEffect, useCallback, type CSSProperties } from 'react';
+import { useState, useEffect, useCallback, useRef, type CSSProperties } from 'react';
 import { useCommandCenter } from '../../lib/store';
 import type { LayoutNode } from '../../lib/store';
-import { ease, font, radius, space, shell, textSize } from '../../styles/tokens';
+import { RailActivePill } from './RailActivePill';
+import { RailStatus, type RailStatusProps } from './RailStatus';
+import { RAIL_FILL_OVER_VIBRANCY, font, glassSeamShadow, radius, space, shell, textSize, shape, z, metrics, transition } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { FiBell, FiChevronLeft, FiChevronRight, FiClock, FiSettings } from 'react-icons/fi';
 import type { IconType } from 'react-icons';
 import { Button } from '../common/Button';
+import { useGlass } from '../common/Glass';
+import { NATIVE_WINDOW_IS_OPAQUE } from '../../lib/windowChrome';
 import { Tooltip } from '../common/Tooltip';
 import { Mobius } from '../mobius/Mobius';
-import { markAllRead, toggleTray, useNotifications, useTrayOpen } from '../../lib/notifications';
+import { toggleTray, useNotifications, useTrayOpen } from '../../lib/notifications';
 import { resolveIconPath } from '../common/icons';
 import { SidebarTooltip, useSidebarTooltip } from './SidebarTooltip';
 import { MeetingRecorder } from '../voice/MeetingRecorder';
-import { NavStatusBadge, NavStatusLine, useNavAgentStatus } from './NavAgentStatus';
+import { CallDetectHost } from '../voice/CallDetectHost';
+import { RAIL_BLOCK_MIN_SPACE, RailOfferBlock } from '../voice/CallOfferSurfaces';
+import { useCallOfferStore } from '../../lib/callOfferStore';
 
 /** The workspace whose layout is a single `dashboard` panel — "Home". Walks
  *  split layouts too, though Home in practice is never split. Identifying it
@@ -89,11 +95,13 @@ function NotificationBellRow({ open, onHover, onLeave }: {
         label={unread > 0 ? `Notifications (${unread > 9 ? '9+' : unread})` : 'Notifications'}
         active={trayOpen}
         open={open}
-        onHover={onHover}
+        // The tray opens beside this row; its own tooltip would sit on top of
+        // the tray's first lines ("Notifications" covered "Open Decisions on
+        // Home"). No label while the tray is open.
+        onHover={trayOpen ? undefined : onHover}
         onLeave={onLeave}
         onClick={() => {
           // Mark read on CLOSE so the unread highlight is visible while open.
-          if (trayOpen) markAllRead();
           toggleTray();
         }}
       />
@@ -140,10 +148,12 @@ interface SidebarRowProps {
   shortcut?: string;
   onHover?: (el: HTMLElement | null, label: string, shortcut?: string) => void;
   onLeave?: () => void;
+  /** A quiet count pill (decisions waiting, unread). Omit or 0 for none. */
+  count?: number;
 }
 
 function SidebarRow({
-  icon, label, active, open, onClick, shortcut, onHover, onLeave,
+  icon, label, active, open, onClick, shortcut, onHover, onLeave, count,
 }: SidebarRowProps) {
   const { colors, reduceMotion } = useTheme();
   // Still local state, but only for what CSS cannot do from here: the icon's
@@ -151,22 +161,24 @@ function SidebarRow({
   // to `--pa-btn-bg-hover` / `--pa-btn-fg-hover`, where a stylesheet can
   // express them. The tooltip anchors on the event's own element, which is
   // the same node the ref used to hold.
-  const [hovered, setHovered] = useState(false);
-  const iconStyle: CSSProperties = {
-    flexShrink: 0,
-    transform: hovered && !reduceMotion ? 'scale(1.09)' : 'scale(1)',
-    transition: reduceMotion ? 'none' : `transform 160ms ${ease.out}`,
-  };
+  // C1: the icon's hover nudge is CSS now (.pa-rail-row / .pa-rail-glyph in
+  // index.css), so it also answers keyboard focus and Reduce Motion; the
+  // handlers below only drive the portalled tooltip.
+  const iconStyle: CSSProperties = { flexShrink: 0 };
 
   return (
-    <Button
+    <Button size="legacy"
       colors={colors}
       variant="bare"
-      onClick={onClick}
-      onMouseEnter={e => { setHovered(true); onHover?.(e.currentTarget, label, shortcut); }}
-      onMouseLeave={() => { setHovered(false); onLeave?.(); }}
-      onFocus={e => { setHovered(true); onHover?.(e.currentTarget, label, shortcut); }}
-      onBlur={() => { setHovered(false); onLeave?.(); }}
+      // Activating the row closes its tooltip. Focus survives the click
+      // (keyboard, VoiceOver, a synthetic press), and a focus-opened tooltip
+      // otherwise stayed on screen over the view it had just switched to.
+      className="pa-rail-row"
+      onClick={() => { onLeave?.(); onClick(); }}
+      onMouseEnter={e => { onHover?.(e.currentTarget, label, shortcut); }}
+      onMouseLeave={() => { onLeave?.(); }}
+      onFocus={e => { onHover?.(e.currentTarget, label, shortcut); }}
+      onBlur={() => { onLeave?.(); }}
       // The accessible name must survive the collapsed rail, where the text
       // label is not rendered at all. The visual tooltip is decoration; this
       // is what a screen reader announces.
@@ -177,18 +189,19 @@ function SidebarRow({
         // colour: the row you are pointing at should look like a preview of
         // what selecting it gives you.
         '--pa-btn-bg': active ? colors.cyanSoft : 'transparent',
-        '--pa-btn-fg': active ? colors.cyan : colors.textMuted,
+        '--pa-btn-fg': active ? colors.accentText : colors.textMuted,
         '--pa-btn-border': active ? colors.borderHi : 'transparent',
-        '--pa-btn-bg-hover': active ? colors.cyanSoft : colors.borderHi,
-        '--pa-btn-fg-hover': colors.cyan,
+        // C1: the neutral fill ladder, not a border token used as a fill.
+        '--pa-btn-bg-hover': active ? colors.cyanSoft : colors.fillHover,
+        '--pa-btn-fg-hover': colors.accentText,
         '--pa-btn-border-hover': active ? colors.borderHi : 'transparent',
-        '--pa-btn-bg-active': active ? colors.cyanSoft : colors.borderHi,
+        '--pa-btn-bg-active': active ? colors.cyanSoft : colors.fillActive,
         '--pa-btn-pad': open ? '0 12px' : '0',
-        '--pa-btn-radius': '10px',
+        '--pa-btn-radius': `${shape.selection}px`,
         '--pa-btn-weight': active ? 600 : 500,
         position: 'relative',
         width: open ? 'calc(100% - 16px)' : 40,
-        height: 40,
+        height: metrics.row.sidebarLarge,
         display: 'flex', gap: space.xl,
         justifyContent: open ? 'flex-start' : 'center',
         margin: open ? '0 8px' : '0 auto',
@@ -201,25 +214,80 @@ function SidebarRow({
       <span
         aria-hidden
         style={{
+          // C1: a fixed 18px bar that grows from its centre with scaleY —
+          // was height + margin-top animated (layout, every frame).
           position: 'absolute', left: -8, top: '50%',
-          width: 3, height: active ? 18 : 0,
-          marginTop: active ? -9 : 0,
-          borderRadius: 2, background: colors.cyan,
+          width: 3, height: 18, marginTop: -9,
+          borderRadius: shape.mark, background: colors.cyan,
           opacity: active ? 1 : 0,
-          transition: reduceMotion ? 'none' : `height 180ms ${ease.out}, opacity 180ms ${ease.out}, margin-top 180ms ${ease.out}`,
+          transform: active ? 'scaleY(1)' : 'scaleY(0)',
+          transition: reduceMotion ? 'none' : `${transition('selection', 'transform')}, ${transition('hover', 'opacity')}`,
         }}
       />
-      <RowGlyph icon={icon} style={iconStyle} />
-      {open && <span style={{
-        opacity: 1, transition: 'opacity 160ms', whiteSpace: 'nowrap',
-      }}>{label}</span>}
+      <span className="pa-rail-glyph" style={{ display: 'inline-flex', flexShrink: 0 }}>
+        <RowGlyph icon={icon} style={iconStyle} />
+      </span>
+      {open && <span className="pa-fade-in" style={{ whiteSpace: 'nowrap' }}>{label}</span>}
+      {count !== undefined && count > 0 && (
+        // A quiet pill, not an alarm: neutral fill and muted ink (accent discipline).
+        <span
+          data-testid="rail-count"
+          style={{
+            position: 'absolute', right: open ? space.lg : -2, top: open ? '50%' : -2,
+            transform: open ? 'translateY(-50%)' : undefined,
+            minWidth: 18, height: 18, padding: '0 6px', boxSizing: 'border-box',
+            borderRadius: radius.pill, background: colors.fillActive, color: colors.textMuted,
+            fontSize: textSize.micro, fontWeight: 600, lineHeight: '18px', textAlign: 'center',
+          }}
+        >{count > 99 ? '99+' : count}</span>
+      )}
     </Button>
   );
 }
 
-export function Sidebar() {
-  const { gradient, colors } = useTheme();
-  const [open, setOpen] = useState(true);
+export interface SidebarProps {
+  expandedNavigation?: boolean;
+  onNavigate?: () => void;
+  /** Count pills by row label ("Home", "Settings", ...). TODO(wire): feed real
+   *  counts (decisions waiting, unread); nothing is passed in the shipped app yet. */
+  counts?: Record<string, number>;
+  /** The quiet status widget at the rail's bottom. TODO(wire): today's model
+   *  spend vs budget, or the running-agent count. Omitted: nothing renders. */
+  status?: Omit<RailStatusProps, 'open'>;
+}
+
+export function Sidebar({ counts, status, expandedNavigation = false, onNavigate }: SidebarProps = {}) {
+  // THE RAIL'S MATERIAL. "There is no liquid glass anywhere" was the report:
+  // the rail painted `gradient.sidebar`, a hand-picked tint that no other
+  // surface shared, ignored Reduce Transparency, and had nothing to be
+  // translucent OVER — the shell behind it is an opaque fill. It now wears
+  // `glassHi`, the token the design system already names for sidebars (large
+  // glass is the MORE opaque one, which is what keeps the labels legible over
+  // whatever the window lets through), and `useGlass` collapses it to the flat
+  // surface under Reduce Transparency.
+  //
+  // Only the fill and the rim are taken, never the blur. The rail is flush to
+  // the window's edge, so nothing in the WEB layer can ever sit behind it: a
+  // `backdrop-filter` here would sample the shell's flat colour and blur it
+  // into itself — the inert, full-price compositing pass Glass.tsx was written
+  // to stamp out. The blur behind a sidebar is the window's job (macOS's
+  // NSVisualEffectView via Tauri `windowEffects`). Since 2026-09-19 the main
+  // window IS transparent (lib/windowChrome.ts), at the measured cost recorded
+  // there and in chrome.rs (idle whole-GPU 0.12% -> 6.1% on the M4), so the
+  // native material is what shows through this rail.
+  //
+  // With the window transparent, glassHi's fill would bury the native
+  // material the GPU is paying for, so the fill thins to
+  // `RAIL_FILL_OVER_VIBRANCY` — keyed off the same `NATIVE_WINDOW_IS_OPAQUE`
+  // flag App.tsx reads, so the rail and the window cannot disagree. Reduce
+  // Transparency still wins: flat surface.
+  const { colors, theme, reduceTransparency } = useTheme();
+  const railGlass = useGlass('glassHi');
+  const railFill = NATIVE_WINDOW_IS_OPAQUE || reduceTransparency
+    ? railGlass.background
+    : RAIL_FILL_OVER_VIBRANCY[theme];
+  const [desktopOpen, setOpen] = useState(true);
+  const open = expandedNavigation || desktopOpen;
   const workspaces = useCommandCenter(s => s.workspaces);
   const activeWorkspaceId = useCommandCenter(s => s.activeWorkspaceId);
   const activePanel = useCommandCenter(s => s.activePanel);
@@ -227,10 +295,27 @@ export function Sidebar() {
   const setActivePanel = useCommandCenter(s => s.setActivePanel);
 
   const { target: tooltipTarget, show: showTooltip, hide: hideTooltip } = useSidebarTooltip();
-  const navStatus = useNavAgentStatus();
 
   const isSettingsOpen = activePanel === 'settings';
   const isHistoryOpen = activePanel === 'history';
+  // Call detection needs two facts about the rail: whether it is expanded, and whether the free space above Meetings
+  // (the flex spacer) can hold the offer's block; if not, the dot is used (design 4b).
+  const railSpacerRef = useRef<HTMLDivElement>(null);
+  const railRootRef = useRef<HTMLDivElement>(null);
+  useEffect(() => { useCallOfferStore.getState().patchEnv({ railOpen: open }); }, [open]);
+  useEffect(() => {
+    const el = railSpacerRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const measure = () => {
+      const block = el.parentElement?.querySelector<HTMLElement>('[data-surface-kind="rail-block"]');
+      const free = el.clientHeight + (block ? block.offsetHeight + 8 : 0);
+      useCallOfferStore.getState().patchEnv({ railFits: free >= RAIL_BLOCK_MIN_SPACE });
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
   // Any non-chat panel (settings, skills) is a full-screen overlay. It
   // must be dismissed when the user picks a workspace, or the overlay stays
   // stuck over the tab they just selected.
@@ -238,7 +323,7 @@ export function Sidebar() {
   // The rail's silhouette now runs the full height of the window, so its
   // collapsed width is no longer a free choice: the native traffic lights sit
   // INSIDE it and span 72px (`trafficLightSpan()`), which is why
-  // `shell.rail.collapsed` is 76 and not the 64 it was while a title strip sat
+  // `shell.rail.collapsed` is 84 and not the 64 it was while a title strip sat
   // above the rail. `styles/shell.test.ts` fails if the two ever cross.
   const W = open ? shell.rail.open : shell.rail.collapsed;
 
@@ -247,7 +332,8 @@ export function Sidebar() {
     if (overlayOpen) {
       setActivePanel('chat');
     }
-  }, [switchWorkspace, setActivePanel, overlayOpen]);
+    onNavigate?.();
+  }, [switchWorkspace, setActivePanel, overlayOpen, onNavigate]);
 
   // Keyboard shortcuts: Cmd+1..5
   useEffect(() => {
@@ -265,15 +351,29 @@ export function Sidebar() {
   }, [workspaces, goToWorkspace]);
 
   return (
-    <div style={{
+    <div ref={railRootRef} data-pa-rail style={{
       width: W, height: '100%', flexShrink: 0,
-      borderRight: `1px solid ${colors.border}`,
-      background: gradient.sidebar,
+      // No `borderRight`: the rim draws the seam's hairline, and a border
+      // beside it doubled it. The rim is the SEAMED one, hairline on the right
+      // only — glassHi's own ring also drew lines down the window frame on the
+      // left, top and bottom, and its right half sat beside the header's left
+      // ring, a 2px seam in the header band (see `glassSeamShadow`).
+      background: railFill,
+      boxShadow: glassSeamShadow(theme, 'glassHi', 'right'),
+      // Above the content column, so the rim's ambient shadow falls on the
+      // content instead of being painted over by it — the depth cue that says
+      // the rail floats over the page rather than being a strip of it.
+      position: 'relative', zIndex: z.rail,
       display: 'flex', flexDirection: 'column',
       padding: '0 0 14px', gap: space.xs,
-      transition: `width 220ms ${ease.out}`,
+      // C1: the rail's width SNAPS between open and collapsed — animating
+      // `width` relaid out the whole content column on every frame. The
+      // labels fade in instead (opacity, .pa-fade-in).
       overflow: 'hidden',
     }}>
+      {/* The sliding active pill: behind every row, one element (RailActivePill). */}
+      <RailActivePill railRef={railRootRef} />
+
       {/* The titlebar band, which belongs to the rail. The window runs
           `titleBarStyle: Overlay` + `hiddenTitle`, so this area is ours to draw
           and the native traffic lights composite over it — they are a native
@@ -286,7 +386,7 @@ export function Sidebar() {
       <div data-tauri-drag-region style={{ height: shell.titlebar, flexShrink: 0 }} />
 
       {/* Brand row */}
-      <div style={{
+      <div className="pa-rail-brand" style={{
         display: 'flex', alignItems: 'center',
         padding: open ? '0 14px 14px' : '0 0 14px',
         justifyContent: open ? 'flex-start' : 'center',
@@ -320,6 +420,7 @@ export function Sidebar() {
               key={ws.id}
               icon={iconPath}
               label={ws.name}
+              count={counts?.[ws.name]}
               active={isActive}
               open={open}
               onClick={() => goToWorkspace(ws.id)}
@@ -329,34 +430,29 @@ export function Sidebar() {
             />
           );
         }
+        // The agent's status used to hang off this row — a second line under
+        // Home when expanded, a loose green dot beside the icon when
+        // collapsed. The user asked for it on the Home heading instead, where it
+        // sits beside the name of the thing it is the status of. It lives on
+        // that H1 now (Dashboard's `afterTitle`), so Home is an ordinary row
+        // like every other one.
         return (
-          <div key={ws.id} style={{ position: 'relative' }}>
-            <SidebarRow
-              icon={iconPath}
-              label={ws.name}
-              active={isActive}
-              open={open}
-              onClick={() => goToWorkspace(ws.id)}
-              shortcut={shortcut}
-              onHover={showTooltip}
-              onLeave={hideTooltip}
-            />
-            {open ? (
-              <NavStatusLine name={navStatus.name} state={navStatus.state} word={navStatus.word} />
-            ) : (
-              <NavStatusBadge
-                name={navStatus.name}
-                state={navStatus.state}
-                word={navStatus.word}
-                onHover={showTooltip}
-                onLeave={hideTooltip}
-              />
-            )}
-          </div>
+          <SidebarRow
+            key={ws.id}
+            icon={iconPath}
+            label={ws.name}
+            count={counts?.[ws.name]}
+            active={isActive}
+            open={open}
+            onClick={() => goToWorkspace(ws.id)}
+            shortcut={shortcut}
+            onHover={showTooltip}
+            onLeave={hideTooltip}
+          />
         );
       })}
 
-      <div style={{ flex: 1 }} />
+      <div ref={railSpacerRef} style={{ flex: 1 }} />
 
       {/* Meeting dictation (call-notes MVP 1A) — click-to-toggle Record button
           (NOT push-to-talk: PTT dies when the embedded webview holds focus).
@@ -368,6 +464,13 @@ export function Sidebar() {
           project note, and the self-knowledge descriptor never stopped telling
           Henry it existed — so for a week he pointed users at a button that
           was not there. */}
+      {/* Call detection: the offer's block grows upward out of the spacer above, and the host feeds the Decider. */}
+      {/* One Meetings control: Start / live panel on the mic row; library via the
+          row's list affordance (expanded), Start's "All meetings", or right-click.
+          A second FiList "Meetings" row used to sit under Record and read as a
+          duplicate in the collapsed rail after the library landed beside UP-A. */}
+      <CallDetectHost />
+      <RailOfferBlock open={open} />
       <MeetingRecorder open={open} />
 
       {/* History — Sessions, Downloads, Activity, Spend. This row is what the
@@ -377,7 +480,7 @@ export function Sidebar() {
       <HistoryRow
         open={open}
         active={isHistoryOpen}
-        onOpen={() => setActivePanel(isHistoryOpen ? 'chat' : 'history')}
+        onOpen={() => { setActivePanel(isHistoryOpen ? 'chat' : 'history'); onNavigate?.(); }}
         onHover={showTooltip}
         onLeave={hideTooltip}
       />
@@ -391,20 +494,26 @@ export function Sidebar() {
         label="Settings"
         active={isSettingsOpen}
         open={open}
-        onClick={() => setActivePanel(isSettingsOpen ? 'chat' : 'settings')}
+        onClick={() => { setActivePanel(isSettingsOpen ? 'chat' : 'settings'); onNavigate?.(); }}
         onHover={showTooltip}
         onLeave={hideTooltip}
       />
 
+      {/* The quiet status slot (nothing renders until a caller passes data). */}
+      {status && <RailStatus open={open} {...status} />}
+
       {/* Collapse / Expand toggle */}
       {open ? (
         <Tooltip content="Collapse" placement="right">
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="bare"
+            data-rail-size-control
             onClick={() => setOpen(false)}
             style={{
-              '--pa-btn-fg': colors.textDim,
+              // M4: textMuted, not textDim — the rail is translucent over the
+              // native sidebar material (semanticContrast pins it).
+              '--pa-btn-fg': colors.textMuted,
               '--pa-btn-fg-hover': colors.text,
               '--pa-btn-bg-hover': colors.surfaceHi,
               '--pa-btn-pad': '0',
@@ -421,13 +530,16 @@ export function Sidebar() {
         </Tooltip>
       ) : (
         <Tooltip content="Expand" placement="right">
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="bare"
+            data-rail-size-control
             onClick={() => setOpen(true)}
             aria-label="Expand"
             style={{
-              '--pa-btn-fg': colors.textDim,
+              // M4: textMuted, not textDim — the rail is translucent over the
+              // native sidebar material (semanticContrast pins it).
+              '--pa-btn-fg': colors.textMuted,
               '--pa-btn-fg-hover': colors.text,
               '--pa-btn-bg-hover': colors.surfaceHi,
               '--pa-btn-pad': '0',

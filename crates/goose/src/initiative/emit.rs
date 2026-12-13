@@ -53,6 +53,21 @@ pub enum InitiativeOutcome {
     CardCreated { card_id: String },
 }
 
+/// Use an observed command as reference for the editable setup task. The
+/// normalized observation key can contain `<arg>` and is never a command.
+pub(crate) fn setup_task_from_exemplars(exemplars: &[String]) -> Option<String> {
+    let command = exemplars.iter().map(|value| value.trim()).find(|value| {
+        !value.is_empty()
+            && !value.contains("<arg>")
+            && crate::steward::secret_scan::scan_content(value).is_none()
+    })?;
+    Some(format!(
+        "Perform the recurring task represented by this observed command: {command:?}. \
+         Verify the working directory, arguments, and scope before acting. \
+         If any are unclear, report what needs clarification. Summarize the result."
+    ))
+}
+
 /// Surface a repeated-command pattern as an automation proposal on `surface`.
 ///
 /// `draft_*` are the Tier 1 model's rendered proposal (title + body); the
@@ -82,13 +97,9 @@ pub async fn surface_initiative_proposal(
                         "normalized_command": pattern.normalized,
                         "occurrence_count": pattern.count,
                         "exemplars": pattern.exemplars,
-                        // The editable draft surfaced to the user (mirrors
-                        // `detail`). Approve-with-edits diffs the user's
-                        // revision against this to learn a correction
-                        // (edit-as-training, decision_inbox::learn). This is the
-                        // one producer wired to exercise the edit path
-                        // end-to-end; other decision kinds carry no draft yet.
-                        "draft": draft_description,
+                        // The explanation stays in detail. Both the Inbox editor
+                        // and the Automate handoff use the same observed task.
+                        "draft": setup_task_from_exemplars(&pattern.exemplars),
                     }),
                     ..Default::default()
                 },
@@ -223,7 +234,11 @@ mod tests {
         // revision against it (edit-as-training).
         assert_eq!(
             decision.payload["draft"],
-            serde_json::json!("You've run `git status && git pull` 3 times this week.")
+            serde_json::json!(setup_task_from_exemplars(&pattern().exemplars).unwrap())
+        );
+        assert_eq!(
+            decision.detail,
+            "You've run `git status && git pull` 3 times this week."
         );
         // No card was created on the inbox surface.
         let card_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cards")

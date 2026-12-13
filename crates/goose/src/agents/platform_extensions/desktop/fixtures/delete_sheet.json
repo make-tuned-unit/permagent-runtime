@@ -1,0 +1,8 @@
+{"_note":"SYNTHETIC. Modelled on a Finder confirmation sheet (AXSheet) with a bare 'OK' whose meaning lives in the sheet title, a disabled duplicate, and a toolbar Share button.",
+ "windows":[{"role":"AXWindow","title":"cu-temp","frame":[50,50,700,500],"children":[
+  {"role":"AXButton","title":"Share","frame":[600,60,60,24],"actions":["AXPress"]},
+  {"role":"AXSheet","title":"Delete 3 files?","frame":[150,150,400,160],"children":[
+    {"role":"AXStaticText","value":"This cannot be undone."},
+    {"role":"AXButton","title":"Cancel","frame":[200,260,80,28],"actions":["AXPress"]},
+    {"role":"AXButton","title":"OK","frame":[300,260,80,28],"actions":["AXPress"]},
+    {"role":"AXButton","title":"OK","enabled":false,"frame":[400,260,80,28],"actions":["AXPress"]}]}]}]}

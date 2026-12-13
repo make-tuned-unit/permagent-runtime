@@ -1,5 +1,7 @@
 use crate::conversation::message::{Message, MessageContent};
-use crate::cost_router::cache::{CacheTtl, SystemPromptParts};
+use crate::cost_router::cache::{
+    is_turn_context_text, wrap_turn_context, CacheTtl, SystemPromptParts,
+};
 use crate::mcp_utils::extract_text_from_resource;
 use crate::model::ModelConfig;
 use crate::providers::base::Usage;
@@ -40,9 +42,25 @@ macro_rules! string_enum {
 string_enum!(ThinkingType { Adaptive => "adaptive", Enabled => "enabled", Disabled => "disabled" });
 string_enum!(ThinkingEffort { Low => "low", Medium => "medium", High => "high", Max => "max" });
 
+// Haiku 5.5 is a fixed model ID; vendor prefixes are supported without
+// accidentally treating a future version or an invented date alias as equivalent.
+fn is_haiku_55(model_name: &str) -> bool {
+    is_haiku_5_5(model_name)
+}
+
+/// Exact API or internal canonical Haiku 5.5 identity, with known prefixes.
+pub fn is_haiku_5_5(model_name: &str) -> bool {
+    let lower = model_name.to_ascii_lowercase();
+    let bare = lower.rsplit('/').next().unwrap_or(&lower);
+    let bare = bare.strip_prefix("anthropic.").unwrap_or(bare);
+    matches!(bare, "claude-haiku-5-5" | "claude-haiku-5.5")
+}
+
 pub fn supports_adaptive_thinking(model_name: &str) -> bool {
     let lower = model_name.to_lowercase();
-    lower.contains("claude-opus-4-6") || lower.contains("claude-sonnet-4-6")
+    lower.contains("claude-opus-4-6")
+        || lower.contains("claude-sonnet-4-6")
+        || is_haiku_55(model_name)
 }
 
 pub fn thinking_type(model_config: &ModelConfig) -> ThinkingType {
@@ -60,6 +78,15 @@ pub fn thinking_type(model_config: &ModelConfig) -> ThinkingType {
             tracing::warn!("{e}");
             ThinkingType::Disabled
         });
+        if tt == ThinkingType::Enabled && is_haiku_5_5(&model_config.model_name) {
+            // `budget_tokens` is a 400 on this model; adaptive is the only
+            // thinking it accepts.
+            tracing::warn!(
+                "Extended thinking (budget_tokens) is rejected by {}, using adaptive thinking",
+                model_config.model_name
+            );
+            return ThinkingType::Adaptive;
+        }
         if tt == ThinkingType::Adaptive && !is_adaptive_model {
             tracing::warn!(
                 "Adaptive thinking not supported for {}, disabling thinking",
@@ -67,10 +94,18 @@ pub fn thinking_type(model_config: &ModelConfig) -> ThinkingType {
             );
             return ThinkingType::Disabled;
         }
+        // Haiku 5.5 rejects manual budget_tokens, including inherited legacy
+        // preferences. Preserve the request for thinking using adaptive mode.
+        if tt == ThinkingType::Enabled && is_haiku_55(&model_config.model_name) {
+            return ThinkingType::Adaptive;
+        }
         return tt;
     }
 
-    if is_adaptive_model {
+    if is_haiku_5_5(&model_config.model_name) {
+        // Thinking is opt-in here; send explicit disabled because API omission enables it.
+        ThinkingType::Disabled
+    } else if is_adaptive_model {
         ThinkingType::Adaptive
     } else if std::env::var("CLAUDE_THINKING_ENABLED").is_ok() {
         tracing::warn!(
@@ -93,6 +128,11 @@ const TOOL_USE_TYPE: &str = "tool_use";
 const TOOL_RESULT_TYPE: &str = "tool_result";
 const THINKING_TYPE: &str = "thinking";
 const REDACTED_THINKING_TYPE: &str = "redacted_thinking";
+/// Private local request policy, set only by the opt-in reviewer constructor.
+/// Read directly from ModelConfig (no global config fallback), never copied
+/// into the wire payload. System/tool cache markers are not affected.
+pub(crate) const REVIEWER_SYSTEM_CACHE_ONLY_PARAM: &str = "_permagent_reviewer_system_cache_only";
+
 const CACHE_CONTROL_FIELD: &str = "cache_control";
 const ID_FIELD: &str = "id";
 const NAME_FIELD: &str = "name";
@@ -150,7 +190,7 @@ pub fn format_messages(messages: &[Message]) -> Vec<Value> {
                                 TYPE_FIELD: TOOL_USE_TYPE,
                                 ID_FIELD: sanitize_tool_use_id(&tool_request.id),
                                 NAME_FIELD: tool_call.name,
-                                INPUT_FIELD: tool_call.arguments
+                                INPUT_FIELD: tool_input(&tool_call.arguments)
                             }));
                         }
                         Err(_tool_error) => {
@@ -239,7 +279,7 @@ pub fn format_messages(messages: &[Message]) -> Vec<Value> {
                             TYPE_FIELD: TOOL_USE_TYPE,
                             ID_FIELD: sanitize_tool_use_id(&tool_request.id),
                             NAME_FIELD: tool_call.name,
-                            INPUT_FIELD: tool_call.arguments
+                            INPUT_FIELD: tool_input(&tool_call.arguments)
                         }));
                     }
                 }
@@ -270,18 +310,39 @@ pub fn format_messages(messages: &[Message]) -> Vec<Value> {
     // During each turn, we mark the final message with cache_control so the conversation can be
     // incrementally cached. The second-to-last user message is also marked for caching with the
     // cache_control parameter, so that this checkpoint can read from the previous cache.
+    //
+    // The marker goes on the last block that is NOT per-turn host context (MOIM,
+    // a relocated volatile suffix). Those blocks ride only on the newest user
+    // message and are gone when the next turn replays it as history, so a
+    // breakpoint on one would cache a prefix no later request can ever repeat.
+    //
+    // A user message that is ONLY such context (MOIM riding as its own message
+    // after the tool results) has no anchor and does not use up a breakpoint,
+    // so both still land on the last two user messages that the next turn
+    // replays.
     let mut user_count = 0;
     for message in anthropic_messages.iter_mut().rev() {
         if message.get(ROLE_FIELD) == Some(&json!(USER_ROLE)) {
+            let mut anchored = false;
             if let Some(content) = message.get_mut(CONTENT_FIELD) {
                 if let Some(content_array) = content.as_array_mut() {
-                    if let Some(last_content) = content_array.last_mut() {
-                        last_content.as_object_mut().unwrap().insert(
-                            CACHE_CONTROL_FIELD.to_string(),
-                            json!({ TYPE_FIELD: "ephemeral" }),
-                        );
+                    if let Some(anchor) = content_array
+                        .iter_mut()
+                        .rev()
+                        .find(|block| !is_turn_context_block(block))
+                    {
+                        if let Some(obj) = anchor.as_object_mut() {
+                            obj.insert(
+                                CACHE_CONTROL_FIELD.to_string(),
+                                json!({ TYPE_FIELD: "ephemeral" }),
+                            );
+                            anchored = true;
+                        }
                     }
                 }
+            }
+            if !anchored {
+                continue;
             }
             user_count += 1;
             if user_count >= 2 {
@@ -291,6 +352,50 @@ pub fn format_messages(messages: &[Message]) -> Vec<Value> {
     }
 
     anthropic_messages
+}
+
+/// A formatted text block whose text is per-turn host context (see
+/// [`is_turn_context_text`]).
+fn is_turn_context_block(block: &Value) -> bool {
+    block.get(TYPE_FIELD).and_then(Value::as_str) == Some(TEXT_TYPE)
+        && block
+            .get(TEXT_TYPE)
+            .and_then(Value::as_str)
+            .is_some_and(is_turn_context_text)
+}
+
+/// Append the system prompt's volatile suffix as a trailing text block of the
+/// LAST message, when that message is a user message. Returns whether it did.
+///
+/// Anthropic orders a request tools → system → messages, so a volatile block in
+/// `system` sits upstream of the entire history: any change to it (a worker
+/// flipping state, a briefing read) misses every message-level breakpoint and
+/// re-writes the whole history at the 1.25x write rate. At the tail it sits
+/// after both rolling breakpoints and costs only its own tokens. Must run AFTER
+/// [`format_messages`] placed the breakpoints (it also skips turn-context
+/// blocks, so the order is belt and braces).
+fn append_turn_context_to_last_user(messages: &mut [Value], volatile_suffix: &str) -> bool {
+    let Some(last) = messages.last_mut() else {
+        return false;
+    };
+    if last.get(ROLE_FIELD).and_then(Value::as_str) != Some(USER_ROLE) {
+        return false;
+    }
+    let Some(content) = last.get_mut(CONTENT_FIELD).and_then(Value::as_array_mut) else {
+        return false;
+    };
+    content.push(json!({
+        TYPE_FIELD: TEXT_TYPE,
+        TEXT_TYPE: wrap_turn_context(volatile_suffix),
+    }));
+    true
+}
+
+/// Anthropic rejects `tool_use.input: null` (400). A call with no arguments
+/// is stored without them; always send an object, which also heals histories
+/// already holding such calls.
+fn tool_input(arguments: &Option<JsonObject>) -> Value {
+    Value::Object(arguments.clone().unwrap_or_default())
 }
 
 fn anthropic_flavored_input_schema(input_schema: Arc<JsonObject>) -> Arc<JsonObject> {
@@ -307,6 +412,7 @@ pub fn format_tools(tools: &[Tool]) -> Vec<Value> {
     let mut unique_tools = HashSet::new();
     let mut tool_specs = Vec::new();
 
+    let mut flagged = None;
     for tool in tools {
         if unique_tools.insert(tool.name.clone()) {
             tool_specs.push(json!({
@@ -314,19 +420,37 @@ pub fn format_tools(tools: &[Tool]) -> Vec<Value> {
                 "description": tool.description,
                 "input_schema": anthropic_flavored_input_schema(tool.input_schema.clone())
             }));
+            if is_core_tools_breakpoint(tool) {
+                flagged = Some(tool_specs.len() - 1);
+            }
         }
     }
 
     // Add "cache_control" to the last tool spec, if any. This means that all tool definitions,
-    // will be cached as a single prefix.
-    if let Some(last_tool) = tool_specs.last_mut() {
-        last_tool.as_object_mut().unwrap().insert(
+    // will be cached as a single prefix. When a tiered chat has enabled tools after its core
+    // set, the last CORE tool is flagged and carries it instead: the same breakpoint, over the
+    // same bytes, as before the first enable, so the core schemas are still read; the enabled
+    // ones are cached by the system block's breakpoint. Still one tools breakpoint.
+    let breakpoint = flagged.or(tool_specs.len().checked_sub(1));
+    if let Some(spec) = breakpoint.and_then(|index| tool_specs.get_mut(index)) {
+        spec.as_object_mut().unwrap().insert(
             CACHE_CONTROL_FIELD.to_string(),
             json!({ TYPE_FIELD: "ephemeral" }),
         );
     }
 
     tool_specs
+}
+
+/// Whether `tool` is flagged as the last of a tiered chat's core set
+/// (`cost_router::cache::TOOLS_CACHE_BREAKPOINT_META_KEY`).
+fn is_core_tools_breakpoint(tool: &Tool) -> bool {
+    let key = crate::cost_router::cache::TOOLS_CACHE_BREAKPOINT_META_KEY;
+    tool.meta
+        .as_ref()
+        .and_then(|meta| meta.0.get(key))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
 }
 
 const EPHEMERAL: &str = "ephemeral";
@@ -660,12 +784,17 @@ pub fn get_usage(data: &Value) -> Result<Usage> {
 }
 
 pub fn thinking_effort(model_config: &ModelConfig) -> ThinkingEffort {
+    let default = if is_haiku_55(&model_config.model_name) {
+        ThinkingEffort::Medium
+    } else {
+        ThinkingEffort::High
+    };
     match model_config.get_config_param::<String>("effort", "CLAUDE_THINKING_EFFORT") {
         Some(s) => s.parse().unwrap_or_else(|e| {
-            tracing::warn!("{e}, defaulting to 'high'");
-            ThinkingEffort::High
+            tracing::warn!("{e}, defaulting to '{default}'");
+            default
         }),
-        None => ThinkingEffort::High,
+        None => default,
     }
 }
 
@@ -688,6 +817,39 @@ pub fn cache_ttl(model_config: &ModelConfig) -> CacheTtl {
     }
 }
 
+/// Anthropic's floor for an extended-thinking budget; a smaller one is rejected.
+const MIN_THINKING_BUDGET_TOKENS: i32 = 1_024;
+/// Output kept for the visible answer when a thinking budget is fitted inside
+/// the authorised ceiling. Without it a tight ceiling would buy thinking and
+/// leave no room to say anything.
+const MIN_VISIBLE_OUTPUT_TOKENS: i32 = 512;
+
+/// Fit an extended-thinking budget INSIDE an authorised output ceiling.
+///
+/// Anthropic counts thinking tokens against `max_tokens`, so both this format
+/// and the Databricks one used to buy room by sending `max_tokens + budget` —
+/// which walks past the ceiling the cost router priced. `max_tokens` is
+/// `model_config.max_output_tokens()`, and on a reserved call that IS the
+/// reservation's cap, so a call authorised for 4,096 output tokens asked the
+/// API for 20,096 at the default budget: the reservation under-priced it 5x and
+/// the task/session ceilings could be passed without tripping.
+///
+/// `None` means the ceiling cannot hold the minimum budget plus a visible
+/// answer, and the caller must send NO thinking block rather than raise the
+/// ceiling — a turn that thinks less is recoverable, one that silently
+/// overspends is not. Shared so the two Claude-speaking formats cannot drift.
+pub(crate) fn fit_thinking_budget_within_ceiling(
+    max_tokens: i32,
+    requested_budget: i32,
+) -> Option<i32> {
+    let requested = requested_budget.max(MIN_THINKING_BUDGET_TOKENS);
+    let affordable = max_tokens.saturating_sub(MIN_VISIBLE_OUTPUT_TOKENS);
+    if affordable < MIN_THINKING_BUDGET_TOKENS {
+        return None;
+    }
+    Some(requested.min(affordable))
+}
+
 fn apply_thinking_config(payload: &mut Value, model_config: &ModelConfig, max_tokens: i32) {
     let obj = payload.as_object_mut().unwrap();
     match thinking_type(model_config) {
@@ -697,12 +859,38 @@ fn apply_thinking_config(payload: &mut Value, model_config: &ModelConfig, max_to
             obj.insert("output_config".to_string(), json!({"effort": effort}));
         }
         ThinkingType::Enabled => {
-            let budget_tokens = model_config
+            // Anthropic counts thinking tokens against `max_tokens`, so extended
+            // thinking needs room for the budget PLUS the visible answer. This
+            // used to buy that room by sending `max_tokens + budget_tokens` —
+            // which walks straight past the ceiling the cost router priced.
+            // `max_tokens` here is `model_config.max_output_tokens()`, and on a
+            // reserved call that IS the reservation's cap (see
+            // `cost_router::reservation` and `apply_reserved_output_cap`): a call
+            // authorised for 4,096 output tokens asked the API for 20,096 at the
+            // default budget, so the reservation under-priced it by 5x and the
+            // task/session ceilings could be passed without ever tripping.
+            //
+            // The priced ceiling wins. The budget is fitted INSIDE it, leaving
+            // `MIN_VISIBLE_OUTPUT_TOKENS` for the answer itself; if the ceiling
+            // cannot hold Anthropic's 1,024-token minimum budget plus that floor,
+            // thinking is dropped rather than the ceiling broken — a turn that
+            // thinks less is recoverable, a turn that silently overspends is not.
+            let requested = model_config
                 .get_config_param::<i32>("budget_tokens", "CLAUDE_THINKING_BUDGET")
-                .unwrap_or(16000)
-                .max(1024);
-
-            obj.insert("max_tokens".to_string(), json!(max_tokens + budget_tokens));
+                .unwrap_or(16000);
+            let Some(budget_tokens) = fit_thinking_budget_within_ceiling(max_tokens, requested)
+            else {
+                tracing::warn!(
+                    target: "permagent::cost_router",
+                    max_tokens,
+                    requested_budget = requested,
+                    "extended thinking skipped: the authorised output ceiling cannot hold \
+                     the minimum thinking budget plus a visible answer"
+                );
+                return;
+            };
+            // `max_tokens` is deliberately NOT rewritten: it already carries the
+            // priced ceiling, and the budget now lives inside it.
             obj.insert(
                 "thinking".to_string(),
                 json!({
@@ -711,7 +899,13 @@ fn apply_thinking_config(payload: &mut Value, model_config: &ModelConfig, max_to
                 }),
             );
         }
-        ThinkingType::Disabled => {}
+        ThinkingType::Disabled => {
+            // Omission enables adaptive thinking on Haiku 5.5. Honour explicit
+            // opt-out rather than silently turning it back on server-side.
+            if is_haiku_55(&model_config.model_name) {
+                obj.insert("thinking".to_string(), json!({"type": "disabled"}));
+            }
+        }
     }
 }
 
@@ -771,15 +965,71 @@ pub fn create_request_split(
     read_only_files: &[ReadOnlyFile],
     ttl: CacheTtl,
 ) -> Result<Value> {
-    let anthropic_messages = format_messages(messages);
+    let mut anthropic_messages = format_messages(messages);
+    if model_config
+        .request_params
+        .as_ref()
+        .and_then(|params| params.get(REVIEWER_SYSTEM_CACHE_ONLY_PARAM))
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        // Reviewer evidence is one-shot data: preserve its exact blocks and
+        // order, but do not pay to write a cache entry for each changing tail.
+        for message in &mut anthropic_messages {
+            if message.get(ROLE_FIELD).and_then(Value::as_str) == Some(USER_ROLE) {
+                if let Some(blocks) = message.get_mut(CONTENT_FIELD).and_then(Value::as_array_mut) {
+                    for block in blocks {
+                        if let Some(block) = block.as_object_mut() {
+                            block.remove(CACHE_CONTROL_FIELD);
+                        }
+                    }
+                }
+            }
+        }
+    }
     let tool_specs = format_tools(tools);
-    let system_spec = format_system_parts(system, read_only_files);
 
     if anthropic_messages.is_empty() {
         return Err(anyhow!("No valid messages to send to Anthropic API"));
     }
 
-    let max_tokens = model_config.max_output_tokens();
+    // Haiku 5.5 rejects assistant prefill (a request ending on an assistant
+    // message). Close the turn with a user message instead of getting a 400.
+    if is_haiku_5_5(&model_config.model_name)
+        && anthropic_messages
+            .last()
+            .and_then(|m| m.get(ROLE_FIELD))
+            .and_then(Value::as_str)
+            == Some(ASSISTANT_ROLE)
+    {
+        tracing::warn!("claude-haiku-5-5 rejects assistant prefill; appending a user turn");
+        anthropic_messages.push(json!({
+            ROLE_FIELD: USER_ROLE,
+            CONTENT_FIELD: [{ TYPE_FIELD: TEXT_TYPE, TEXT_TYPE: "Continue." }],
+        }));
+    }
+
+    // The volatile suffix rides at the END of the request whenever the request
+    // ends on a user message (every agent-loop turn does); only a request that
+    // ends on something else keeps it as the unmarked second system block.
+    let relocated = !system.volatile_suffix().is_empty()
+        && append_turn_context_to_last_user(&mut anthropic_messages, system.volatile_suffix());
+    let stable_only;
+    let system_for_spec = if relocated {
+        stable_only = SystemPromptParts::all_stable(system.stable_prefix().to_string());
+        &stable_only
+    } else {
+        system
+    };
+    let system_spec = format_system_parts(system_for_spec, read_only_files);
+
+    // Messages API ceiling; never raise an existing reservation/output cap.
+    // https://platform.claude.com/docs/en/models/haiku-5-5/overview
+    let max_tokens = if is_haiku_55(&model_config.model_name) {
+        model_config.max_output_tokens().min(128_000)
+    } else {
+        model_config.max_output_tokens()
+    };
     let mut payload = json!({
         "model": model_config.model_name,
         "messages": anthropic_messages,
@@ -788,7 +1038,7 @@ pub fn create_request_split(
 
     // Emit the system block whenever there is either a base prompt or pinned
     // read-only context — read-only context alone must still be sent (and cached).
-    if !system.is_empty() || !read_only_files.is_empty() {
+    if !system_for_spec.is_empty() || !read_only_files.is_empty() {
         // (`is_empty` covers both halves — a prompt that is only a volatile
         // suffix still has to be sent.)
         payload
@@ -804,7 +1054,12 @@ pub fn create_request_split(
             .insert("tools".to_string(), json!(tool_specs));
     }
 
-    if let Some(temp) = model_config.temperature {
+    // Haiku 5.5 rejects non-default sampling values. top_p/top_k are not
+    // forwarded by this formatter; omit temperature for this model as well.
+    if let Some(temp) = model_config
+        .temperature
+        .filter(|_| !is_haiku_55(&model_config.model_name))
+    {
         payload
             .as_object_mut()
             .unwrap()
@@ -818,6 +1073,24 @@ pub fn create_request_split(
     apply_cache_ttl(&mut payload, ttl);
 
     Ok(payload)
+}
+
+fn observe_anthropic_served_model(
+    candidate: Option<&str>,
+    observed_model: &mut Option<String>,
+    conflicted: &mut bool,
+) {
+    let Some(candidate) = candidate.filter(|model| !model.trim().is_empty()) else {
+        return;
+    };
+    match observed_model.as_deref() {
+        Some(previous) if previous != candidate => {
+            *conflicted = true;
+            *observed_model = None;
+        }
+        None if !*conflicted => *observed_model = Some(candidate.to_string()),
+        _ => {}
+    }
 }
 
 /// Process streaming response from Anthropic's API
@@ -863,6 +1136,9 @@ where
         let mut accumulated_tool_calls: std::collections::HashMap<String, (String, String)> = std::collections::HashMap::new();
         let mut current_tool_id: Option<String> = None;
         let mut final_usage: Option<crate::providers::base::ProviderUsage> = None;
+        let mut incomplete_reason: Option<String> = None;
+        let mut observed_served_model: Option<String> = None;
+        let mut served_model_conflicted = false;
         let mut message_id: Option<String> = None;
         let mut thinking: Option<ThinkingState> = None;
 
@@ -898,13 +1174,24 @@ where
                             message_id = Some(id.to_string());
                         }
 
+                        let served_model = message_data.get("model").and_then(|v| v.as_str());
+                        observe_anthropic_served_model(
+                            served_model,
+                            &mut observed_served_model,
+                            &mut served_model_conflicted,
+                        );
                         if let Some(usage_data) = message_data.get("usage") {
                             let usage = get_usage(usage_data).unwrap_or_default();
-                            let model = message_data.get("model")
-                                .and_then(|v| v.as_str())
+                            let model = served_model
+                                .filter(|model| !model.trim().is_empty())
                                 .unwrap_or("unknown")
                                 .to_string();
-                            final_usage = Some(crate::providers::base::ProviderUsage::new(model, usage));
+                            final_usage = Some(crate::providers::base::ProviderUsage::new(model, usage)
+                                .with_served_model_observed(if served_model_conflicted {
+                                    None
+                                } else {
+                                    observed_served_model.clone()
+                                }));
                         }
                     }
                     continue;
@@ -1023,6 +1310,15 @@ where
                     continue;
                 }
                 EVENT_MESSAGE_DELTA => {
+                    if event.data.pointer("/delta/stop_reason").and_then(Value::as_str) == Some("max_tokens") {
+                        incomplete_reason = Some("max_tokens".to_string());
+                    }
+                    let event_model = event.data.get("model").and_then(|v| v.as_str());
+                    observe_anthropic_served_model(
+                        event_model,
+                        &mut observed_served_model,
+                        &mut served_model_conflicted,
+                    );
                     if let Some(usage_data) = event.data.get("usage") {
                         let delta_usage = get_usage(usage_data).unwrap_or_default();
 
@@ -1055,25 +1351,81 @@ where
                                 merged_total,
                             )
                             .with_cache_tokens(merged_cache_read, merged_cache_write);
-                            final_usage = Some(crate::providers::base::ProviderUsage::new(existing_usage.model.clone(), merged_usage));
+                            final_usage = Some(crate::providers::base::ProviderUsage::new(existing_usage.model.clone(), merged_usage)
+                                .with_served_model_observed(if served_model_conflicted {
+                                    None
+                                } else {
+                                    observed_served_model.clone()
+                                }));
                         } else {
-                            let model = event.data.get("model")
-                                .and_then(|v| v.as_str())
+                            let model = event_model
+                                .filter(|model| !model.trim().is_empty())
                                 .unwrap_or("unknown")
                                 .to_string();
-                            final_usage = Some(crate::providers::base::ProviderUsage::new(model, delta_usage));
+                            final_usage = Some(crate::providers::base::ProviderUsage::new(model, delta_usage)
+                                .with_served_model_observed(if served_model_conflicted {
+                                    None
+                                } else {
+                                    observed_served_model.clone()
+                                }));
                         }
                     }
                     continue;
                 }
                 EVENT_MESSAGE_STOP => {
+                    let event_model = event.data.get("model").and_then(|v| v.as_str());
+                    observe_anthropic_served_model(
+                        event_model,
+                        &mut observed_served_model,
+                        &mut served_model_conflicted,
+                    );
                     if let Some(usage_data) = event.data.get("usage") {
                         let usage = get_usage(usage_data).unwrap_or_default();
-                        let model = event.data.get("model")
-                            .and_then(|v| v.as_str())
+                        let model = event_model
+                            .filter(|model| !model.trim().is_empty())
                             .unwrap_or("unknown")
                             .to_string();
-                        final_usage = Some(crate::providers::base::ProviderUsage::new(model, usage));
+                        // `message_stop` is sparse on Anthropic: it commonly
+                        // carries output only, while message_start carried the
+                        // input/cache breakdown. Preserve every known field
+                        // rather than replacing that authoritative snapshot.
+                        final_usage = Some(match final_usage.take() {
+                            Some(existing) => {
+                                let input = existing.usage.input_tokens.or(usage.input_tokens);
+                                let output = usage.output_tokens.or(existing.usage.output_tokens);
+                                let total = match (input, output) {
+                                    (Some(input), Some(output)) => {
+                                        Some(input.saturating_add(output))
+                                    }
+                                    _ => usage.total_tokens.or(existing.usage.total_tokens),
+                                };
+                                let merged = crate::providers::base::Usage::new(
+                                    input,
+                                    output,
+                                    total,
+                                )
+                                .with_cache_tokens(
+                                    existing.usage.cache_read_input_tokens
+                                        .or(usage.cache_read_input_tokens),
+                                    existing.usage.cache_write_input_tokens
+                                        .or(usage.cache_write_input_tokens),
+                                );
+                                let model = if model == "unknown" { existing.model } else { model };
+                                let served = if served_model_conflicted {
+                                    None
+                                } else {
+                                    observed_served_model.clone()
+                                };
+                                crate::providers::base::ProviderUsage::new(model, merged)
+                                    .with_served_model_observed(served)
+                            }
+                            None => crate::providers::base::ProviderUsage::new(model, usage)
+                                .with_served_model_observed(if served_model_conflicted {
+                                    None
+                                } else {
+                                    observed_served_model.clone()
+                                }),
+                        });
                     }
                     break;
                 }
@@ -1085,7 +1437,21 @@ where
             }
         }
 
-        if let Some(usage) = final_usage {
+        // Keep explicit truncation even if a provider omitted usage. Do not
+        // invent token counts; paid accounting still rejects missing usage.
+        if final_usage.is_none() && incomplete_reason.is_some() {
+            final_usage = Some(crate::providers::base::ProviderUsage::new(
+                observed_served_model.clone().unwrap_or_else(|| "unknown".to_string()),
+                crate::providers::base::Usage::default(),
+            ));
+        }
+        if let Some(mut usage) = final_usage {
+            usage.incomplete_reason = incomplete_reason;
+            usage.served_model_observed = if served_model_conflicted {
+                None
+            } else {
+                observed_served_model
+            };
             yield (None, Some(usage));
         }
     }
@@ -1093,6 +1459,36 @@ where
 
 #[cfg(test)]
 mod tests {
+    fn no_arg_request_message(id: &str) -> Message {
+        let mut call = CallToolRequestParams::new("card_due_list");
+        call.arguments = None;
+        Message::assistant().with_tool_request(id, Ok(call))
+    }
+
+    #[test]
+    fn no_arg_tool_use_is_sent_as_empty_object() -> Result<()> {
+        let spec = format_messages(&[no_arg_request_message("call_1")]);
+        let input = &spec[0]["content"][0]["input"];
+        assert_eq!(input, &json!({}), "must never be null: {spec:?}");
+        Ok(())
+    }
+
+    /// A session already poisoned with a stored no-arg tool_use (missing or
+    /// null `arguments`) recovers: the stored message is sent with `{}`.
+    #[test]
+    fn stored_tool_use_with_null_arguments_is_healed_on_send() -> Result<()> {
+        for stored in [
+            json!({"name": "card_due_list", "arguments": null}),
+            json!({"name": "card_due_list"}),
+        ] {
+            let params: CallToolRequestParams = serde_json::from_value(stored)?;
+            let msg = Message::assistant().with_tool_request("call_2", Ok(params));
+            let spec = format_messages(&[msg]);
+            assert_eq!(spec[0]["content"][0]["input"], json!({}));
+        }
+        Ok(())
+    }
+
     use super::*;
     use crate::conversation::message::Message;
     use crate::model::ModelConfig;
@@ -1310,6 +1706,75 @@ mod tests {
     }
 
     #[test]
+    fn haiku_55_defaults_to_disabled_and_omits_sampling() -> Result<()> {
+        let _guard = env_lock::lock_env([
+            ("CLAUDE_THINKING_TYPE", None::<&str>),
+            ("CLAUDE_THINKING_EFFORT", None::<&str>),
+            ("CLAUDE_THINKING_ENABLED", None::<&str>),
+        ]);
+        let mut config = cfg("claude-haiku-5-5");
+        config.temperature = Some(0.2);
+        config.max_tokens = Some(4096);
+        config.request_params = Some(std::collections::HashMap::from([
+            ("top_p".to_string(), json!(0.5)),
+            ("top_k".to_string(), json!(20)),
+        ]));
+        let payload = create_request(
+            &config,
+            "system",
+            &[Message::user().with_text("Hello")],
+            &[],
+        )?;
+        assert_eq!(payload["thinking"], json!({"type":"disabled"}));
+        assert!(payload.get("output_config").is_none());
+        assert_eq!(payload["max_tokens"], 4096);
+        for field in ["temperature", "top_p", "top_k"] {
+            assert!(payload.get(field).is_none(), "must omit {field}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn haiku_55_converts_legacy_budget_and_preserves_explicit_disable() -> Result<()> {
+        let _guard = env_lock::lock_env([
+            ("CLAUDE_THINKING_TYPE", None::<&str>),
+            ("CLAUDE_THINKING_EFFORT", None::<&str>),
+            ("CLAUDE_THINKING_ENABLED", None::<&str>),
+        ]);
+        let messages = [Message::user().with_text("Hello")];
+        let mut config = cfg_with_thinking("claude-haiku-5-5", "enabled");
+        config.max_tokens = Some(200_000);
+        let payload = create_request(&config, "system", &messages, &[])?;
+        assert_eq!(payload["thinking"], json!({"type":"adaptive"}));
+        assert_eq!(payload["max_tokens"], 128_000);
+        let disabled = create_request(
+            &cfg_with_thinking("claude-haiku-5-5", "disabled"),
+            "system",
+            &messages,
+            &[],
+        )?;
+        assert_eq!(disabled["thinking"], json!({"type":"disabled"}));
+        let old = create_request(
+            &cfg_with_thinking("claude-haiku-4-5", "disabled"),
+            "system",
+            &messages,
+            &[],
+        )?;
+        assert!(old.get("thinking").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn haiku_55_signature_only_thinking_round_trips() -> Result<()> {
+        let response = json!({"content":[{"type":"thinking","thinking":"","signature":"opaque-signature"},{"type":"text","text":"Done"}]});
+        let message = response_to_message(&response)?;
+        let replay = format_messages(&[message]);
+        assert_eq!(replay[0]["content"][0]["signature"], "opaque-signature");
+        assert_eq!(replay[0]["content"][0]["thinking"], "");
+        Ok(())
+    }
+
+    #[test]
     fn test_create_request_adaptive_thinking_for_46_models() -> Result<()> {
         let _guard = env_lock::lock_env([
             ("CLAUDE_THINKING_TYPE", Some("adaptive")),
@@ -1350,9 +1815,119 @@ mod tests {
         let payload = create_request(&config, "system", &messages, &[])?;
 
         assert_eq!(payload["thinking"]["type"], "enabled");
-        assert_eq!(payload["thinking"]["budget_tokens"], 10000);
-        assert_eq!(payload["max_tokens"], 4096 + 10000);
+        // The 10,000-token request is fitted INSIDE the 4,096 ceiling rather
+        // than added to it: 4096 - 512 = 3584. Before this fix the payload
+        // asked for 14,096 output tokens on a call priced for 4,096.
+        assert_eq!(payload["thinking"]["budget_tokens"], 3584);
+        assert_eq!(
+            payload["max_tokens"], 4096,
+            "max_tokens must stay at the authorised ceiling"
+        );
 
+        Ok(())
+    }
+
+    /// The reservation cap is the whole point: whatever thinking asks for, the
+    /// payload may never request more output than the call was priced for.
+    #[test]
+    fn thinking_never_raises_max_tokens_above_the_authorised_ceiling() -> Result<()> {
+        let _guard = env_lock::lock_env([
+            ("CLAUDE_THINKING_TYPE", None::<&str>),
+            ("CLAUDE_THINKING_EFFORT", None::<&str>),
+            ("CLAUDE_THINKING_ENABLED", None::<&str>),
+            ("CLAUDE_THINKING_BUDGET", None::<&str>),
+        ]);
+
+        for (ceiling, want_thinking, want_budget) in [
+            // Roomy ceiling: the full request fits untouched.
+            (32_000, true, Some(10_000)),
+            // Tight ceiling: the budget shrinks to fit, answer room preserved.
+            (4_096, true, Some(3_584)),
+            // Too tight for the 1,024 minimum plus 512 of answer: no thinking.
+            (1_400, false, None),
+        ] {
+            let mut params = std::collections::HashMap::new();
+            params.insert("thinking_type".to_string(), json!("enabled"));
+            params.insert("budget_tokens".to_string(), json!(10000));
+
+            let mut config = cfg("claude-3-7-sonnet-20250219");
+            config.max_tokens = Some(ceiling);
+            config.request_params = Some(params);
+
+            let messages = vec![Message::user().with_text("Hello")];
+            let payload = create_request(&config, "system", &messages, &[])?;
+
+            assert_eq!(
+                payload["max_tokens"], ceiling,
+                "ceiling {ceiling} must be preserved exactly"
+            );
+            if want_thinking {
+                assert_eq!(payload["thinking"]["type"], "enabled", "ceiling {ceiling}");
+                assert_eq!(
+                    payload["thinking"]["budget_tokens"],
+                    want_budget.unwrap(),
+                    "ceiling {ceiling}"
+                );
+            } else {
+                assert!(
+                    payload.get("thinking").is_none(),
+                    "ceiling {ceiling} cannot afford thinking, so none may be requested"
+                );
+            }
+        }
+
+        Ok(())
+    }
+
+    /// claude-haiku-5-5 400s on `budget_tokens`, non-default sampling and
+    /// prefill. Even when every one of them is configured, none may be sent.
+    #[test]
+    fn haiku_5_5_request_has_no_budget_tokens_temperature_or_prefill() -> Result<()> {
+        let _guard = env_lock::lock_env([
+            ("CLAUDE_THINKING_TYPE", Some("enabled")),
+            ("CLAUDE_THINKING_BUDGET", Some("10000")),
+            ("CLAUDE_THINKING_EFFORT", None::<&str>),
+            ("CLAUDE_THINKING_ENABLED", None::<&str>),
+        ]);
+
+        let mut config = cfg("claude-haiku-5-5");
+        config.max_tokens = Some(8192);
+        config.temperature = Some(0.7);
+        let messages = vec![
+            Message::user().with_text("Hello"),
+            Message::assistant().with_text("prefill"),
+        ];
+        let payload = create_request(&config, "system", &messages, &[])?;
+
+        assert!(payload.get("temperature").is_none());
+        assert!(payload.get("top_p").is_none() && payload.get("top_k").is_none());
+        assert!(!payload.to_string().contains("budget_tokens"));
+        // Enabled is coerced to adaptive, at the model's default effort.
+        assert_eq!(payload["thinking"]["type"], "adaptive");
+        assert_eq!(payload["output_config"]["effort"], "medium");
+        // The request no longer ends on an assistant message.
+        let last = payload["messages"].as_array().unwrap().last().unwrap();
+        assert_eq!(last["role"], "user");
+        Ok(())
+    }
+
+    /// Default opt-out must be explicit; omission enables thinking at the API.
+    #[test]
+    fn haiku_5_5_explicitly_disables_thinking_by_default() -> Result<()> {
+        let _guard = env_lock::lock_env([
+            ("CLAUDE_THINKING_TYPE", None::<&str>),
+            ("CLAUDE_THINKING_ENABLED", None::<&str>),
+        ]);
+        let payload = create_request(
+            &cfg("claude-haiku-5-5"),
+            "system",
+            &[Message::user().with_text("Hello")],
+            &[],
+        )?;
+        assert_eq!(payload["thinking"], json!({"type":"disabled"}));
+        assert!(payload.get("output_config").is_none());
+        assert!(is_haiku_5_5("claude-haiku-5.5"));
+        assert!(!is_haiku_5_5("claude-haiku-4-5"));
         Ok(())
     }
 
@@ -1564,6 +2139,42 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn anthropic_output_limit_is_preserved_across_sparse_stop_usage() {
+        for (stop, expected) in [
+            ("max_tokens", Some("max_tokens")),
+            ("end_turn", None),
+            ("tool_use", None),
+            ("stop_sequence", None),
+        ] {
+            let events = [
+                json!({"type":"message_start", "message":{"model":"test-model", "usage":{"input_tokens":10, "output_tokens":0}}}),
+                json!({"type":"content_block_delta", "index":0, "delta":{"type":"text_delta", "text":"VERDICT: APPROVE\nCHECKED: the diff"}}),
+                json!({"type":"message_delta", "delta":{"stop_reason":stop}, "usage":{"output_tokens":8192}}),
+                json!({"type":"message_stop", "usage":{"output_tokens":8192}}),
+            ];
+            let lines = events
+                .iter()
+                .map(|event| format!("data: {event}"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let parts = collect_stream(&lines).await;
+            let usage = parts.usage.unwrap();
+            assert_eq!(usage.incomplete_reason.as_deref(), expected);
+            assert_eq!(usage.usage.input_tokens, Some(10));
+            assert_eq!(usage.usage.output_tokens, Some(8192));
+            assert!(parts.text.join("").contains("APPROVE"));
+        }
+        let parts = collect_stream(
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"}}\n\
+             data: {\"type\":\"message_stop\"}",
+        )
+        .await;
+        let usage = parts.usage.unwrap();
+        assert_eq!(usage.incomplete_reason.as_deref(), Some("max_tokens"));
+        assert_eq!(usage.usage.output_tokens, None);
+    }
+
     #[derive(Default)]
     struct StreamedParts {
         thinking: Vec<(String, String)>,
@@ -1649,6 +2260,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn conflicting_anthropic_stream_model_observation_is_sticky() {
+        let events = concat!(
+            r#"data: {"type":"message_start","message":{"id":"msg_conflict","role":"assistant","content":[],"model":"model-a","usage":{"input_tokens":10,"output_tokens":0}}}"#,
+            "\n",
+            r#"data: {"type":"message_delta","model":"model-b","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}"#,
+            "\n",
+            r#"data: {"type":"message_delta","model":"model-b","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}"#,
+            "\n",
+            r#"data: {"type":"message_stop","model":"model-b","usage":{"output_tokens":2}}"#,
+        );
+        let parts = collect_stream(events).await;
+        let usage = parts.usage.expect("stream should yield usage");
+        assert_eq!(usage.usage.input_tokens, Some(10));
+        assert_eq!(usage.usage.output_tokens, Some(2));
+        assert_eq!(usage.served_model_observed, None);
+    }
+
+    #[tokio::test]
+    async fn later_anthropic_model_conflict_without_usage_clears_prior_observation() {
+        let events = concat!(
+            r#"data: {"type":"message_start","message":{"id":"msg_late_conflict","role":"assistant","content":[],"model":"model-a","usage":{"input_tokens":10,"output_tokens":0}}}"#,
+            "\n",
+            r#"data: {"type":"message_delta","model":"model-b","delta":{"stop_reason":"end_turn"}}"#,
+            "\n",
+            r#"data: {"type":"message_stop","model":"model-b"}"#,
+        );
+        let parts = collect_stream(events).await;
+        let usage = parts.usage.expect("message_start supplied usage");
+        assert_eq!(usage.usage.input_tokens, Some(10));
+        assert_eq!(usage.served_model_observed, None);
+    }
+
+    #[tokio::test]
     async fn streaming_message_delta_preserves_cache_usage_from_message_start() {
         let events = concat!(
             r#"data: {"type":"message_start","message":{"id":"msg_cache","role":"assistant","content":[],"model":"claude-haiku-4-5-20251001","usage":{"input_tokens":7,"output_tokens":0,"cache_creation_input_tokens":10000,"cache_read_input_tokens":5000}}}"#,
@@ -1671,6 +2315,24 @@ mod tests {
         assert_eq!(usage.total_tokens, Some(15057));
         assert_eq!(usage.cache_read_input_tokens, Some(5000));
         assert_eq!(usage.cache_write_input_tokens, Some(10000));
+    }
+
+    #[tokio::test]
+    async fn sparse_message_stop_keeps_start_input_and_cache_usage() {
+        let events = concat!(
+            r#"data: {"type":"message_start","message":{"id":"msg_sparse","role":"assistant","content":[],"model":"claude-haiku-4-5","usage":{"input_tokens":12,"cache_read_input_tokens":30}}}"#,
+            "\n",
+            r#"data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":8}}"#,
+            "\n",
+            r#"data: {"type":"message_stop","usage":{"output_tokens":8}}"#,
+        );
+
+        let parts = collect_stream(events).await;
+        let usage = parts.usage.expect("stream should yield final usage").usage;
+        assert_eq!(usage.input_tokens, Some(42));
+        assert_eq!(usage.output_tokens, Some(8));
+        assert_eq!(usage.total_tokens, Some(50));
+        assert_eq!(usage.cache_read_input_tokens, Some(30));
     }
 
     #[tokio::test]
@@ -1761,6 +2423,32 @@ mod tests {
             Tool::new("alpha_read", "Read a file", object!({ "type": "object" })),
             Tool::new("bravo_edit", "Edit a file", object!({ "type": "object" })),
         ]
+    }
+
+    /// Defect B (2026-11-17): with session-enabled tools after the core set,
+    /// the one tools breakpoint sits on the flagged last core tool; without
+    /// the flag it stays on the last tool. The flag is not on the wire.
+    #[test]
+    fn tools_breakpoint_follows_the_core_tools_flag_20261117() {
+        let key = crate::cost_router::cache::TOOLS_CACHE_BREAKPOINT_META_KEY;
+        let mut core = cache_guard_tools();
+        let mut meta = rmcp::model::Meta::new();
+        meta.0.insert(key.to_string(), json!(true));
+        core[1].meta = Some(meta);
+        let enabled = Tool::new("a_enabled", "Later", object!({ "type": "object" }));
+        let flagged = format_tools(&[core[0].clone(), core[1].clone(), enabled]);
+        let marked: Vec<usize> = flagged
+            .iter()
+            .enumerate()
+            .filter(|(_, spec)| spec.get("cache_control").is_some())
+            .map(|(index, _)| index)
+            .collect();
+        assert_eq!(marked, vec![1], "{flagged:#?}");
+        assert!(!serde_json::to_string(&flagged).unwrap().contains(key));
+
+        let plain = format_tools(&cache_guard_tools());
+        assert!(plain[0].get("cache_control").is_none());
+        assert!(plain[1].get("cache_control").is_some());
     }
 
     // The system prompt with the repo-map (#720) appended as a system extra,
@@ -2050,6 +2738,91 @@ mod tests {
     }
 
     #[test]
+    fn reviewer_system_cache_only_preserves_payload_except_user_cache_markers() {
+        let _env = no_thinking_env();
+        let config = cfg("claude-opus-5-5");
+        let system = SystemPromptParts::all_stable("independent reviewer rules".to_string());
+        let messages = [
+            Message::user()
+                .with_text("BEGIN_TASK_SPEC\noriginal task\nEND_TASK_SPEC")
+                .with_text("BEGIN_DIFF\nunchanged evidence bytes\nEND_DIFF")
+                .with_tool_request(
+                    "nested-user-data",
+                    Ok(
+                        CallToolRequestParams::new("fixture").with_arguments(object!({
+                            "cache_control": {"type": "nested user evidence"}
+                        })),
+                    ),
+                ),
+            Message::assistant().with_tool_request(
+                "call-1",
+                Ok(CallToolRequestParams::new("check").with_arguments(object!({
+                    "cache_control": {"type": "evidence, not cache metadata"}
+                }))),
+            ),
+            Message::user()
+                .with_text("BEGIN_REQUESTED_EVIDENCE\nCHECK 1 exit 0\nEND_REQUESTED_EVIDENCE"),
+        ];
+        let tools = cache_guard_tools();
+        let build = |config: &ModelConfig| {
+            create_request_split(
+                config,
+                &system,
+                &messages,
+                &tools,
+                &[],
+                CacheTtl::FiveMinute,
+            )
+            .unwrap()
+        };
+        let normal = build(&config);
+        assert!(normal["messages"][0]["content"][2]["cache_control"].is_object());
+        assert!(normal["messages"][2]["content"][0]["cache_control"].is_object());
+        let mut capped = config.clone();
+        capped
+            .request_params
+            .get_or_insert_with(Default::default)
+            .insert(REVIEWER_SYSTEM_CACHE_ONLY_PARAM.to_string(), json!(true));
+        let actual = build(&capped);
+        let mut expected = normal.clone();
+        expected["messages"][0]["content"][2]
+            .as_object_mut()
+            .unwrap()
+            .remove("cache_control");
+        expected["messages"][2]["content"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("cache_control");
+        assert_eq!(
+            actual, expected,
+            "all text, roles, tool input and order must be identical"
+        );
+        assert_eq!(actual["system"], normal["system"]);
+        assert!(actual["system"][0]["cache_control"].is_object());
+        assert_eq!(actual["tools"], normal["tools"]);
+        assert!(!actual
+            .to_string()
+            .contains(REVIEWER_SYSTEM_CACHE_ONLY_PARAM));
+        assert_eq!(
+            build(&config),
+            normal,
+            "ordinary worker requests retain their markers"
+        );
+        for disabled in [json!(false), json!("true"), json!(null)] {
+            capped
+                .request_params
+                .as_mut()
+                .unwrap()
+                .insert(REVIEWER_SYSTEM_CACHE_ONLY_PARAM.to_string(), disabled);
+            assert_eq!(
+                build(&capped),
+                normal,
+                "only a local boolean true enables this policy"
+            );
+        }
+    }
+
+    #[test]
     fn cacheable_prefix_with_read_only_is_byte_stable_across_turns() {
         let _env = no_thinking_env();
         let config = cfg("claude-opus-4-8");
@@ -2184,10 +2957,24 @@ mod tests {
         let turn2 = request("\n# Live Status\n- 4 described, 12 pending\n");
 
         assert_eq!(
-            turn1["system"][0], turn2["system"][0],
+            turn1["system"], turn2["system"],
             "the cached system block must not move when only live status changed"
         );
-        assert_ne!(turn1["system"][1], turn2["system"][1]);
+        // The request ends on a user message, so the volatile suffix rides at
+        // the tail of that message (after the history), not in `system`.
+        let tail = |payload: &Value| {
+            payload["messages"].as_array().unwrap().last().unwrap()["content"]
+                .as_array()
+                .unwrap()
+                .last()
+                .unwrap()
+                .clone()
+        };
+        assert_ne!(tail(&turn1), tail(&turn2));
+        assert!(tail(&turn2)["text"]
+            .as_str()
+            .unwrap()
+            .contains("12 pending"));
         assert_eq!(turn1["tools"], turn2["tools"]);
 
         // Guard the reason this works: exactly one breakpoint in the system spec.
@@ -2278,6 +3065,264 @@ mod tests {
                 assert_eq!(n, 4, "expected exactly 4 canonical breakpoints, got {n}");
             }
         }
+    }
+
+    // The minimum applies to the complete tools/system/messages prefix,
+    // not the incremental message chunk. Keep short tool turns cacheable
+    // once the stable prefix is large enough.
+    // https://platform.claude.com/docs/en/build-with-claude/prompt-caching
+    #[test]
+    fn haiku_short_turns_keep_rolling_markers_after_a_large_stable_prefix() {
+        let _env = no_thinking_env();
+        let config = cfg("claude-haiku-4-5");
+        let system = "stable context ".repeat(6000);
+        let messages = [
+            Message::user().with_text("first"),
+            Message::assistant().with_text("reply"),
+            Message::user().with_text("second"),
+        ];
+        let payload = create_request_cached(
+            &config,
+            &system,
+            &messages,
+            &cache_guard_tools(),
+            &[],
+            CacheTtl::FiveMinute,
+        )
+        .unwrap();
+        assert_eq!(collect_cache_controls(&payload).len(), 4);
+        assert!(payload["messages"][0]["content"][0]["cache_control"].is_object());
+        assert!(payload["messages"][2]["content"][0]["cache_control"].is_object());
+    }
+
+    /// Recursively drop every `cache_control` marker: the markers say where to
+    /// write/read, they are not part of the cached content being matched.
+    fn strip_cache_control(value: &Value) -> Value {
+        match value {
+            Value::Object(map) => Value::Object(
+                map.iter()
+                    .filter(|(k, _)| k.as_str() != "cache_control")
+                    .map(|(k, v)| (k.clone(), strip_cache_control(v)))
+                    .collect(),
+            ),
+            Value::Array(items) => Value::Array(items.iter().map(strip_cache_control).collect()),
+            other => other.clone(),
+        }
+    }
+
+    /// (message index, block index) of the LAST cache breakpoint in `messages`.
+    fn last_message_breakpoint(payload: &Value) -> (usize, usize) {
+        let mut found = None;
+        for (m, message) in payload["messages"].as_array().unwrap().iter().enumerate() {
+            if let Some(blocks) = message["content"].as_array() {
+                for (b, block) in blocks.iter().enumerate() {
+                    if block.get("cache_control").is_some() {
+                        found = Some((m, b));
+                    }
+                }
+            }
+        }
+        found.expect("the request carries a message-level breakpoint")
+    }
+
+    /// The bytes a message-level breakpoint caches: tools, system and every
+    /// message block up to and including the breakpoint block.
+    fn cached_prefix_at(payload: &Value, (m, b): (usize, usize)) -> Value {
+        let messages = payload["messages"].as_array().unwrap();
+        let mut prefix: Vec<Value> = messages[..m].to_vec();
+        let mut last = messages[m].clone();
+        let kept: Vec<Value> = last["content"].as_array().unwrap()[..=b].to_vec();
+        last["content"] = Value::Array(kept);
+        prefix.push(last);
+        strip_cache_control(&json!({
+            "tools": payload["tools"],
+            "system": payload["system"],
+            "messages": prefix,
+        }))
+    }
+
+    fn moim(minute: u32) -> String {
+        format!(
+            "<info-msg>\nIt is currently 2026-09-25 11:{minute:02}:00\nWorking directory: /w\n\
+             Context: ~{minute}k/400k tokens used\n</info-msg>"
+        )
+    }
+
+    fn tool_turn(id: &str) -> [Message; 2] {
+        [
+            Message::assistant()
+                .with_tool_request(id, Ok(CallToolRequestParams::new("developer__shell"))),
+            Message::user().with_tool_response(
+                id,
+                Ok(rmcp::model::CallToolResult::success(vec![
+                    rmcp::model::Content::text(format!("output of {id}")),
+                ])),
+            ),
+        ]
+    }
+
+    /// The measured defect (sessions 20260925_5/_6, 20260924_12): every turn
+    /// read only the ~8.9k-token tools+system prefix and re-wrote the whole
+    /// history. Two consecutive turns — with a changed clock in MOIM AND a
+    /// changed live status — must let turn N+1 read everything turn N's last
+    /// breakpoint cached.
+    #[test]
+    fn consecutive_turns_share_the_whole_history_prefix() {
+        let _env = no_thinking_env();
+        let config = cfg("claude-haiku-4-5");
+        let tools = cache_guard_tools();
+        let stable = cache_guard_system();
+
+        // Turn N: the agent loop appends MOIM to the newest user message.
+        let mut history = vec![Message::user().with_text("fix the bug")];
+        history.extend(tool_turn("t1"));
+        let mut turn_n = history.clone();
+        let last = turn_n.pop().unwrap();
+        turn_n.push(last.with_text(moim(1)));
+
+        // Turn N+1: history grew by one tool round; MOIM moved to the new tail.
+        history.extend(tool_turn("t2"));
+        let mut turn_n1 = history.clone();
+        let last = turn_n1.pop().unwrap();
+        turn_n1.push(last.with_text(moim(2)));
+
+        let req = |messages: &[Message], status: &str| {
+            create_request_split(
+                &config,
+                &SystemPromptParts::new(stable.clone(), status.to_string()),
+                messages,
+                &tools,
+                &[],
+                CacheTtl::FiveMinute,
+            )
+            .unwrap()
+        };
+        let a = req(&turn_n, "\n# Live Status (this turn)\n- worker running\n");
+        let b = req(&turn_n1, "\n# Live Status (this turn)\n- worker finished\n");
+
+        // Turn N's last breakpoint is on the tool result, not on MOIM or the
+        // relocated status…
+        let bp = last_message_breakpoint(&a);
+        let block = &a["messages"][bp.0]["content"][bp.1];
+        assert_eq!(block["type"], "tool_result", "breakpoint landed on {block}");
+
+        // …and turn N+1 repeats that exact prefix and marks the same block, so
+        // the read hits instead of re-writing the history.
+        assert_eq!(
+            cached_prefix_at(&a, bp),
+            cached_prefix_at(&b, bp),
+            "turn N+1 must replay turn N's cached prefix byte-for-byte"
+        );
+        assert!(
+            b["messages"][bp.0]["content"][bp.1]
+                .get("cache_control")
+                .is_some(),
+            "turn N+1 must carry a breakpoint on turn N's last cached block"
+        );
+
+        // Neither per-turn block ever carries a breakpoint.
+        for payload in [&a, &b] {
+            for message in payload["messages"].as_array().unwrap() {
+                for block in message["content"].as_array().unwrap() {
+                    if is_turn_context_block(block) {
+                        assert!(block.get("cache_control").is_none(), "{block}");
+                    }
+                }
+            }
+            assert_eq!(collect_cache_controls(payload).len(), 4);
+        }
+    }
+
+    /// The agent loop's tool-round shape: MOIM rides as its OWN user message
+    /// after the tool results (inside the result message it broke the OpenAI
+    /// chat format). The API folds the two user messages into one turn with the
+    /// `tool_result` first; the MOIM-only message has no anchor and must not use
+    /// up one of the two rolling breakpoints, or turn N+1 stops marking turn
+    /// N's last cached block.
+    #[test]
+    fn a_moim_only_tail_message_does_not_use_up_a_rolling_breakpoint() {
+        let _env = no_thinking_env();
+        let config = cfg("claude-haiku-4-5");
+        let tools = cache_guard_tools();
+        let stable = cache_guard_system();
+
+        let mut history = vec![Message::user().with_text("fix the bug")];
+        history.extend(tool_turn("t1"));
+        let mut turn_n = history.clone();
+        turn_n.push(Message::user().with_text(moim(1)));
+        history.extend(tool_turn("t2"));
+        let mut turn_n1 = history.clone();
+        turn_n1.push(Message::user().with_text(moim(2)));
+
+        let req = |messages: &[Message], status: &str| {
+            create_request_split(
+                &config,
+                &SystemPromptParts::new(stable.clone(), status.to_string()),
+                messages,
+                &tools,
+                &[],
+                CacheTtl::FiveMinute,
+            )
+            .unwrap()
+        };
+        let a = req(&turn_n, "\n# Live Status (this turn)\n- worker running\n");
+        let b = req(&turn_n1, "\n# Live Status (this turn)\n- worker finished\n");
+
+        // The tool results keep their own message, tool_result first; the tail
+        // message is per-turn context only (MOIM plus the relocated status).
+        let messages = a["messages"].as_array().unwrap();
+        let tail = messages.last().unwrap();
+        assert_eq!(tail["role"], "user");
+        assert!(tail["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(is_turn_context_block));
+        assert_eq!(
+            messages[messages.len() - 2]["content"][0]["type"],
+            "tool_result"
+        );
+
+        let bp = last_message_breakpoint(&a);
+        let block = &a["messages"][bp.0]["content"][bp.1];
+        assert_eq!(block["type"], "tool_result", "breakpoint landed on {block}");
+        assert_eq!(
+            cached_prefix_at(&a, bp),
+            cached_prefix_at(&b, bp),
+            "turn N+1 must replay turn N's cached prefix byte-for-byte"
+        );
+        assert!(
+            b["messages"][bp.0]["content"][bp.1]
+                .get("cache_control")
+                .is_some(),
+            "turn N+1 must carry a breakpoint on turn N's last cached block"
+        );
+        for payload in [&a, &b] {
+            assert_eq!(collect_cache_controls(payload).len(), 4);
+        }
+    }
+
+    /// A request that does not end on a user message cannot take a trailing
+    /// block, so the volatile suffix stays the unmarked second system block.
+    #[test]
+    fn volatile_suffix_falls_back_to_system_when_the_request_ends_on_assistant() {
+        let _env = no_thinking_env();
+        let config = cfg("claude-opus-4-8");
+        let payload = create_request_split(
+            &config,
+            &SystemPromptParts::new(cache_guard_system(), "\n# Live Status\n- 1\n".into()),
+            &[
+                Message::user().with_text("go"),
+                Message::assistant().with_text("prefill"),
+            ],
+            &cache_guard_tools(),
+            &[],
+            CacheTtl::FiveMinute,
+        )
+        .unwrap();
+        let system = payload["system"].as_array().unwrap();
+        assert_eq!(system.len(), 2);
+        assert!(system[1].get("cache_control").is_none());
     }
 
     #[test]

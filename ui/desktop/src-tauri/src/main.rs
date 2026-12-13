@@ -2,13 +2,27 @@
 
 use tauri::Manager;
 
+fn is_main_window_destroyed(label: &str, event: &tauri::WindowEvent) -> bool {
+    label == "main" && matches!(event, tauri::WindowEvent::Destroyed)
+}
+
 mod accessibility;
 mod activity;
 mod browser;
+mod calendar;
+mod call_detect;
 mod chrome;
 mod daemon;
 mod files;
+mod ipc_origin;
+mod meeting_chunker;
+mod meeting_protocol;
+mod meeting_pump;
+mod meeting_recorder;
+mod meeting_restart;
+mod meeting_store;
 mod menu;
+mod runtime_target;
 mod system_audio;
 mod terminal;
 
@@ -29,7 +43,10 @@ fn enable_media_capture(window: &tauri::WebviewWindow) {
 /// `Webview` as well as a `WebviewWindow`. The in-app browser (browser.rs) is a
 /// child webview hosting third-party pages, and a child cannot enable itself:
 /// `enable_media_capture_cmd` is invoked from JS, and the JS running in a
-/// browser webview is Zoom's or Google Meet's, which has no Tauri bridge. So
+/// browser webview is Zoom's or Google Meet's. Tauri DOES hand that page a
+/// command bridge (every webview gets one), but `ipc_origin::guard` refuses
+/// every app command from a non-app origin, so the page cannot call this and
+/// must not be able to. So
 /// the browser webview had no media capture at all and `getUserMedia` failed —
 /// no video call could run in the app (reported 2026-08-04).
 #[cfg(target_os = "macos")]
@@ -189,8 +206,7 @@ fn raise_chat_above_main(app: tauri::AppHandle) {
 
 /// Path of the main-thread liveness heartbeat file (`~/.permagent/logs/ui-heartbeat`).
 fn heartbeat_path() -> std::path::PathBuf {
-    let home = std::env::var("HOME").unwrap_or_default();
-    std::path::PathBuf::from(home).join(".permagent/logs/ui-heartbeat")
+    runtime_target::target().root.join("logs/ui-heartbeat")
 }
 
 /// Main-thread liveness heartbeat (#562).
@@ -226,10 +242,9 @@ fn start_main_thread_heartbeat(app: &tauri::AppHandle) {
     });
 }
 
-/// Check the hosted updater manifest for a newer signed build and, if the user
-/// confirms, download + install + relaunch. Spawned detached so it never
-/// blocks startup; all failures are logged and swallowed (offline, no
-/// manifest, signature mismatch → the app just runs the current version).
+/// Check for a signed update in the background on launch. A verified update
+/// installs automatically and relaunches the app. A failed check or install
+/// leaves the current process running.
 fn check_for_updates(handle: tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
         use tauri_plugin_updater::UpdaterExt;
@@ -266,7 +281,24 @@ fn check_for_updates(handle: tauri::AppHandle) {
 }
 
 fn main() {
+    let launch_epoch_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system clock is before the Unix epoch")
+        .as_millis();
     let builder = tauri::Builder::default()
+        // Plugin initialization scripts also cover config-created windows:
+        // publish the process launch time before any frontend script runs.
+        .plugin(
+            tauri::plugin::Builder::<tauri::Wry>::new("launch-clock")
+                .js_init_script(format!(
+                    "Object.defineProperty(window, '__PERMAGENT_LAUNCH_EPOCH_MS__', {{ value: {launch_epoch_ms} }});"
+                ))
+                // Global navigation hook, chained with the per-webview ones
+                // (tauri manager/webview.rs:577-605): an app window sitting on
+                // the app origin may not be navigated anywhere else.
+                .on_navigation(|webview, url| ipc_origin::app_window_hook(webview, url))
+                .build(),
+        )
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -293,6 +325,15 @@ fn main() {
         // block it. The happy path is unchanged — the window is already gone
         // and the timer finds nothing.
         .on_window_event(|window, event| {
+            // A pinned companion is a child of the main application surface,
+            // not an independent app window. Tear it down natively even when
+            // the main WebView's IPC bridge has already gone away.
+            if is_main_window_destroyed(window.label(), event) {
+                if let Some(float) = window.app_handle().get_webview_window("henry-float") {
+                    let _ = float.destroy();
+                }
+                return;
+            }
             // ── Traffic-light re-inset (macOS chrome, see chrome.rs) ──
             //
             // Two things un-do the inset that neither the config nor our own
@@ -355,8 +396,13 @@ fn main() {
         })
         .manage(terminal::PtySessions::new())
         .manage(browser::BrowserSessions::new())
-        .manage(system_audio::SystemAudioState::default())
-        .invoke_handler(tauri::generate_handler![
+        .manage(system_audio::SystemAudioState::new())
+        .manage(meeting_recorder::MeetingRecorderState::new())
+        .manage(call_detect::CallDetectState::new())
+        // Every app command passes ipc_origin::guard first: Tauri gives EVERY
+        // webview the command bridge, including the in-app browser's remote
+        // pages, and does not origin-check app commands itself.
+        .invoke_handler(ipc_origin::guard(tauri::generate_handler![
             terminal::spawn_pty_session,
             terminal::write_to_pty,
             terminal::resize_pty,
@@ -367,7 +413,19 @@ fn main() {
             system_audio::start_system_audio,
             system_audio::stop_system_audio,
             system_audio::system_audio_available,
+            system_audio::list_system_audio_apps,
             system_audio::read_audio_chunk,
+            system_audio::discard_system_audio_chunks,
+            // The meeting recorder (helper protocol v2). Contract: meeting_recorder.rs.
+            meeting_recorder::meeting_capabilities,
+            meeting_recorder::meeting_start,
+            meeting_recorder::meeting_pause,
+            meeting_recorder::meeting_resume,
+            meeting_recorder::meeting_set_mic,
+            meeting_recorder::meeting_stop,
+            meeting_recorder::meeting_discard,
+            meeting_recorder::meeting_status,
+            meeting_recorder::meeting_is_recording,
             browser::reparent_browser,
             browser::navigate_browser,
             browser::update_browser_bounds,
@@ -390,10 +448,32 @@ fn main() {
             haptic_success,
             raise_chat_above_main,
             accessibility::reduce_transparency,
+            accessibility::increase_contrast,
             chrome::reinset_traffic_lights,
-        ])
+            chrome::make_window_transparent_cmd,
+            // Apple Calendar via EventKit — the grant path the Home Calendar
+            // card never had (see calendar.rs for why it lives in the app).
+            calendar::calendar_authorization_status,
+            calendar::request_calendar_access,
+            calendar::calendar_upcoming_events,
+            calendar::calendar_events_in_range,
+            calendar::open_calendar_app,
+            calendar::open_calendar_privacy_settings,
+            // Call detection (contract: call_detect.rs). Reads only; starts nothing.
+            calendar::calendar_now,
+            call_detect::call_detect_state,
+            call_detect::call_detect_decline,
+            call_detect::call_detect_never_list,
+            call_detect::call_detect_never_remove,
+        ]))
         .setup(|app| {
-            daemon::start_daemon(app.handle())?;
+            // `transparent: true` in the config does not survive the signed
+            // bundle (tauri#13415): the window came back opaque and buried the
+            // native sidebar material. Re-assert it against the live NSWindow.
+            if let Some(main) = app.get_webview_window("main") {
+                let _ = chrome::make_window_transparent(&main);
+            }
+            runtime_target::initialize(&app.config().identifier).map_err(std::io::Error::other)?;
             // Auto-update check (#326/#378): on launch, ask the hosted manifest
             // if a newer signed build exists. Non-blocking, failure-tolerant —
             // an offline or manifest-less launch is a no-op, never a crash.
@@ -405,6 +485,10 @@ fn main() {
             // native value is pushed to the webview instead — once on demand,
             // and on every accessibility-options change from here on.
             accessibility::watch(app.handle());
+            // In-app call signal poller (D1a): reads each browser tab's
+            // microphone/camera capture state once a second and emits
+            // `call_signal` / `call_signal_cleared`. Never starts a recording.
+            call_detect::start(app.handle().clone());
             // The main window's traffic-light position comes from
             // tauri.conf.json (the only path that works under `unstable` —
             // chrome.rs documents why). This is belt-and-braces for the case
@@ -416,6 +500,13 @@ fn main() {
             // Media capture is enabled per-window via enable_media_capture_cmd,
             // called from JS on mount. NOT done here — the WKWebView is not
             // fully initialized during did_finish_launching.
+
+            // Let the frontend paint its boot screen immediately. Daemon
+            // startup is queued on a worker from RunEvent::Ready, after setup
+            // returns, so its 10/20 s health waits never hold up this window.
+            if let Some(main) = app.get_webview_window("main") {
+                main.show()?;
+            }
             Ok(())
         });
 
@@ -425,13 +516,34 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("error while running Permagent")
         .run(|app_handle, event| {
+            if let tauri::RunEvent::Ready = event {
+                daemon::start_daemon(app_handle);
+            }
             // Kill the spawned daemon sidecar (if any) when the APP exits —
             // not when the main window closes (the chat window may still be
             // open and using it). tauri-plugin-shell's own Exit hook only
             // kills JS-spawned children, so this is the only kill path for
             // our Rust-side spawn. No-op for launchd/user-managed daemons.
             if let tauri::RunEvent::Exit = event {
+                // A meeting being recorded is stopped first (the helper gets up to
+                // 30 s to finish its files), while the daemon can still be told.
+                meeting_recorder::stop_for_exit(app_handle);
                 daemon::stop_daemon(app_handle);
             }
         });
+}
+
+#[cfg(test)]
+mod float_window_lifecycle_tests {
+    use super::is_main_window_destroyed;
+
+    #[test]
+    fn only_destroying_main_triggers_float_cleanup() {
+        let destroyed = tauri::WindowEvent::Destroyed;
+        let focused = tauri::WindowEvent::Focused(true);
+        assert!(is_main_window_destroyed("main", &destroyed));
+        assert!(!is_main_window_destroyed("chat", &destroyed));
+        assert!(!is_main_window_destroyed("henry-float", &destroyed));
+        assert!(!is_main_window_destroyed("main", &focused));
+    }
 }

@@ -189,30 +189,23 @@ pub const SELF_KNOWLEDGE_FEATURE: crate::agents::self_knowledge::FeatureDescript
         id: "app_awareness",
         display_name: "App awareness",
         category: crate::agents::self_knowledge::FeatureCategory::Surface,
-        what_it_does: "You can directly perceive the aggregate data your Permagent home renders by \
-             calling observe_app for analytics, projects, people, goals, cards, spend, sessions, \
-             briefings, grow, finance, inbox, decision_inbox, skills, automate, trace, brain, build, \
-             world, settings, or an overview. This is structured local state, not screenshot \
-             vision and not the website in the Build browser. \
-             `inbox` is the Downloads intake folder (files from the in-app browser); \
-             `decision_inbox` is what is waiting on the user's approval. \
-             `grow` returns the growth actions YOU recommended for a project, what you predicted \
-             each would move, and how the 7/14/28-day sweep judged it — you have no memory of \
-             those recommendations, so read them rather than saying you do not know. `finance` is \
-             the Finance tab ledger: watchlist, research notes, recorded positions, household \
-             spend, scanner status, the RSI bar, and tomorrow's pick (or none) — not live quotes (research_ticker) and \
-             not an order. The Orchestrator sees this tab; The Financier owns writes and \
-             live quotes. The Watcher notifies on overbought open lots. `people` is \
-             the CRM directory: names, roles, companies, last contact, quiet contacts, follow-ups, and recent meetings — \
-             never emails or phone numbers. `brain` is \
-             memory counts, recall health, and librarian schedule/phase — never memory contents. \
-             `build` is coding-session summaries and the in-app browser bookmarks/tab sets. \
-             `world` is the worker roster and availability. `settings` is which providers and \
-             extensions are configured/enabled — never secret values, only whether a key is present",
-        why_it_matters: "Treat the app as your home: answer questions about what is happening here from \
-             observe_app without navigating, taking screenshots, or calling browser page tools. \
-             The result is deliberately bounded to summaries and small ranked lists so private \
-             database rows do not become conversation history",
+        what_it_does: "Read Permagent's local aggregate state with observe_app for analytics, projects, \
+             people, goals, cards, spend, sessions, briefings, grow, finance, inbox, decision_inbox, \
+             skills, automate, trace, brain, build, world, settings, or overview. This is not screenshot \
+             vision or the Build browser. `inbox` is browser Downloads; `decision_inbox` awaits approval. \
+             `grow` shows your project recommendations, predicted effects, and 7/14/28-day results; read \
+             it rather than claiming no memory. `finance` is the ledger (watchlist, research notes, \
+             positions, spending, scanner, RSI, tomorrow's pick or none), not live quotes or orders. \
+             `research_ticker` reads quotes; the Orchestrator reads the tab, The Financier owns writes \
+             and live quotes, and The Watcher flags overbought lots. `people` previews up to five entries \
+             (names, roles, companies, last contact) plus quiet-contact, follow-up, and meeting summaries; never emails \
+             or phones. For exact saved fields, use read-only `search_people` then `get_person`; discover \
+             missing tools with `find_tools`. `brain` shows memory counts, recall health, and librarian \
+             schedule/phase, never contents. `build` shows coding summaries and browser bookmarks/tabs. `world` \
+             shows worker roster/availability. `settings` shows provider/extension status and key presence, \
+             never secrets",
+        why_it_matters: "Use observe_app for app questions; do not navigate, screenshot, or call browser tools. \
+             Its output is bounded summaries and ranked lists, not private raw rows.",
         state_source: crate::agents::self_knowledge::StateSource::Static,
         teaching: &[],
     };
@@ -376,10 +369,11 @@ fn load_librarian_schedule_summary() -> Value {
                     .get("duration_minutes")
                     .and_then(|v| v.as_u64())
                     .unwrap_or(240);
+                let default_model = crate::config::local_default_model();
                 let model = schedule
                     .get("model")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("qwen2.5:7b");
+                    .unwrap_or(default_model.as_str());
                 json!({
                     "status": "available",
                     "enabled": enabled,
@@ -398,7 +392,7 @@ fn load_librarian_schedule_summary() -> Value {
             "enabled": true,
             "start_time": "02:00",
             "duration_minutes": 240,
-            "model": "qwen2.5:7b",
+            "model": crate::config::local_default_model(),
             "note": "no schedule file yet; using Librarian defaults"
         }),
         Err(e) => json!({
@@ -875,6 +869,7 @@ impl AppPerceptionClient {
                 })).collect::<Vec<_>>(),
                 "daily_note": "one row per day WITH traffic, ascending; absent days had none",
                 "top_paths": analytics_ranked(&summary.top_paths, "path", "views"),
+                "top_referrers": analytics_ranked(&summary.top_referrers, "domain", "events"),
                 "utm": {
                     "sources": analytics_ranked(&summary.top_utm_sources, "name", "events"),
                     "mediums": analytics_ranked(&summary.top_utm_mediums, "name", "events"),
@@ -921,6 +916,15 @@ impl AppPerceptionClient {
     }
 
     async fn observe_people(&self, pool: &Pool<Sqlite>) -> Value {
+        self.observe_people_with(pool, super::get_global_brain().as_ref())
+            .await
+    }
+
+    async fn observe_people_with(
+        &self,
+        pool: &Pool<Sqlite>,
+        brain: Option<&crate::brain_handle::SafeBrain>,
+    ) -> Value {
         let rows = match people::list_people(pool, &people::PeopleFilter::default()).await {
             Ok(rows) => rows,
             Err(e) => return unavailable("people", format!("people query failed: {e}")),
@@ -937,6 +941,11 @@ impl AppPerceptionClient {
             .await
             .unwrap_or_default();
         let mut people = rows;
+        // Role/company/etc. live in the graph (the people columns are cleared
+        // by the HTTP read path too); without this the agent saw them blank.
+        if let Some(brain) = brain {
+            people::overlay_graph_fields(brain, &mut people).await;
+        }
         person_meetings::merge_last_contact(&mut people, &latest_map);
         let now = chrono::Utc::now();
         let mut quiet_items = Vec::new();
@@ -1205,7 +1214,12 @@ impl AppPerceptionClient {
             Ok(v) => v,
             Err(e) => return unavailable("sessions", e),
         };
-        let sessions = match self.context.session_manager.list_session_summaries().await {
+        let sessions = match self
+            .context
+            .session_manager
+            .list_session_activity_summaries()
+            .await
+        {
             Ok(rows) => rows,
             Err(e) => return unavailable("sessions", format!("sessions query failed: {e}")),
         };
@@ -1642,6 +1656,57 @@ impl AppPerceptionClient {
     async fn observe_build(&self) -> Value {
         let mut partial = false;
 
+        // This is the live half of Build. Coding-session memories are only
+        // written at turn/session completion; a harness working right now
+        // would otherwise be invisible to Henry. Read the bounded registry,
+        // not terminal output, and intentionally omit run/session ids (opaque
+        // join keys do not belong in model context). The bounded prompt context
+        // lets Henry understand the request while it is still running.
+        let live_harness_runs = {
+            let runs =
+                crate::agents::platform_extensions::terminal_supervision::list_active_harness_runs(
+                );
+            let total = runs.len();
+            let items: Vec<Value> = runs
+                .into_iter()
+                .take(LIST_LIMIT)
+                .map(|run| {
+                    json!({
+                        "project": safe_text(&run.project, 80),
+                        "prompt_title": safe_text(&run.prompt_title, 120),
+                        "prompt_digest": safe_text(&run.prompt_digest, 80),
+                        "prompt_context": run.prompt_context.map(|p| safe_text(&p, 8_000)),
+                        "council_recommendation": run.council_recommendation,
+                        "dag_nodes": run.dag_nodes.into_iter().map(|n| safe_text(&n, 80)).collect::<Vec<_>>(),
+                        "dependencies": run.dependencies.into_iter().map(|n| safe_text(&n, 80)).collect::<Vec<_>>(),
+                        "active_node": run.active_node.map(|n| safe_text(&n, 80)),
+                        "worker": run.worker.map(|w| safe_text(&w, 80)),
+                        "model": run.model.map(|m| safe_text(&m, 120)),
+                        "tier": run.tier.map(|t| safe_text(&t, 80)),
+                        "routing_reason": run.routing_reason.map(|r| safe_text(&r, 160)),
+                        "status": run.status,
+                        "declared_verification": run.declared_verification.map(|v| json!({
+                            "command": safe_text(&v.command, 160), "verdict": v.verdict.map(|x| safe_text(&x, 80))
+                        })),
+                        "last_verification": run.last_verification.map(|v| json!({
+                            "command": safe_text(&v.command, 160), "verdict": v.verdict.map(|x| safe_text(&x, 80))
+                        })),
+                        "verification_attempts": run.verification_attempts,
+                        "verification_verdict": run.verification_verdict.map(|v| safe_text(&v, 80)),
+                        "pending_gate": run.pending_gate.map(|g| json!({
+                            "tool_name": safe_text(&g.tool_name, 80), "tier": g.tier.map(|t| safe_text(&t, 80))
+                        })),
+                        "elapsed_ms": run.elapsed_ms
+                    })
+                })
+                .collect();
+            if total == 0 {
+                json!({"status": "empty", "runs": ranked(items, total)})
+            } else {
+                json!({"status": "available", "runs": ranked(items, total)})
+            }
+        };
+
         let coding_sessions = match open_brain_db_readonly() {
             Ok(conn) => {
                 let has_source = table_has_column(&conn, "memories", "source");
@@ -1823,9 +1888,10 @@ impl AppPerceptionClient {
 
         let coding_empty = coding_sessions.get("status").and_then(|s| s.as_str()) == Some("empty");
         let browser_empty = browser.get("status").and_then(|s| s.as_str()) == Some("empty");
+        let live_empty = live_harness_runs.get("status").and_then(|s| s.as_str()) == Some("empty");
         let status = if partial {
             "partial"
-        } else if coding_empty && browser_empty {
+        } else if coding_empty && browser_empty && live_empty {
             "empty"
         } else {
             "available"
@@ -1837,6 +1903,7 @@ impl AppPerceptionClient {
             "queried": true,
             "data": {
                 "coding_sessions": coding_sessions,
+                "live_harness_runs": live_harness_runs,
                 "browser": browser
             }
         })
@@ -1892,6 +1959,7 @@ impl AppPerceptionClient {
                     "name": safe_text(&worker.display_name(), 80),
                     "role": safe_text(&worker.role, 80),
                     "engine": worker.engine.label(),
+                    "capabilities": worker.capabilities(),
                     "available": available,
                     "unavailable_reason": reason.as_ref().map(|r| safe_text(r, 120))
                 })
@@ -2023,7 +2091,11 @@ impl AppPerceptionClient {
     async fn observe_overview(&self, pool: &Pool<Sqlite>) -> Value {
         let projects = projects::list_projects(pool, None).await;
         let goals = cards::list_active_goals(pool).await;
-        let sessions = self.context.session_manager.list_session_summaries().await;
+        let sessions = self
+            .context
+            .session_manager
+            .list_session_activity_summaries()
+            .await;
         let briefings = briefings::try_unacknowledged_count(pool).await;
         let spend = app_views::read_spend_rows(pool).await;
 
@@ -2197,9 +2269,10 @@ impl AppPerceptionClient {
              `finance` is the Finance tab ledger (watchlist, notes, positions, household spend, \
              scanner status, RSI bar, tomorrow's pick or none — not live quotes and not an order). `overview` includes a \
              finance glance (counts only); live prices, tomorrow's pick, and writes go through The Financier. \
-             `people` is the CRM directory (names, roles, companies, last contact, recent \
-             meetings — never emails or phone numbers). To open a person in the app, \
-             navigate_app to the People tab with state: { \"person\": \"<display name>\" }. \
+             `people` is a five-entry preview with quiet-contact/follow-up summaries, never emails or phones. \
+             For exact saved roles or profile fields, use read-only `search_people` then `get_person`; \
+             if missing, discover them with `find_tools`, then enable the exact names. \
+             To open a person, use `navigate_app` to People with state: { \"person\": \"<display name>\" }. \
              analytics and cards require \
              scope = project name, slug, or id; goals accepts an optional project scope; grow \
              requires a project scope. window supports 7d, 30d, 90d, 365d, or all. \
@@ -2654,7 +2727,10 @@ mod tests {
             .unwrap();
         sqlx::query("CREATE TABLE repetition_candidates (tool_used TEXT, argument_shape_hash TEXT, occurrence_count INTEGER, latest_description TEXT, user_id TEXT)").execute(&pool).await.unwrap();
         sqlx::query("CREATE TABLE skill_dismissals (user_id TEXT, argument_shape_hash TEXT, tool_used TEXT, dismissed_at TEXT)").execute(&pool).await.unwrap();
-        sqlx::query("CREATE TABLE tasks (id TEXT, user_id TEXT, tool_used TEXT, argument_shape_hash TEXT, status TEXT, completed_at TEXT)").execute(&pool).await.unwrap();
+        // S1 (2026-10-19): proposals are counted per user turn, so the shared
+        // query also reads tasks.session_id / description and the messages table.
+        sqlx::query("CREATE TABLE tasks (id TEXT, user_id TEXT, session_id TEXT, tool_used TEXT, argument_shape_hash TEXT, description TEXT, status TEXT, completed_at TEXT)").execute(&pool).await.unwrap();
+        sqlx::query("CREATE TABLE messages (message_id TEXT, session_id TEXT, role TEXT, content_json TEXT, created_timestamp INTEGER, metadata_json TEXT)").execute(&pool).await.unwrap();
         for i in 0..(LIST_LIMIT + 1) {
             sqlx::query("INSERT INTO skills VALUES (?, 'default', ?, 'aggregate only', '{}', 'active', '2026-08-14T00:00:00Z')")
                 .bind(format!("s{i}")).bind(format!("Skill {i}"))
@@ -2702,6 +2778,67 @@ mod tests {
             !encoded.contains("entity_uuid"),
             "observe_app people must not return join ids the redactor would blank: {encoded}"
         );
+    }
+
+    #[tokio::test]
+    async fn people_surface_reports_role_and_company_stored_on_the_graph() {
+        use spectral::ingest::FieldSource;
+        let dir = tempfile::tempdir().unwrap();
+        let client = test_client(dir.path().to_path_buf());
+        let pool = memory_pool().await;
+        crate::session::spectral_schema::init_spectral_db(&pool)
+            .await
+            .unwrap();
+        // Same shape POST /api/people leaves behind: identity row with empty
+        // columns, role/company only as graph entity fields.
+        let canonical = "person:maya-chen";
+        let person = crate::people::upsert_person(
+            &pool,
+            canonical,
+            "Maya Chen",
+            &crate::people::PersonAttrs::default(),
+        )
+        .await
+        .unwrap();
+        let hex = crate::identity::canonical::graph_entity_id_hex("person", "Maya Chen");
+        sqlx::query("UPDATE people SET graph_entity_id=? WHERE entity_uuid=?")
+            .bind(&hex)
+            .bind(&person.entity_uuid)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let ontology = temp.path().join("ontology.toml");
+        std::fs::write(
+            &ontology,
+            include_str!("../../../tests/fixtures/ontology.sample.toml"),
+        )
+        .unwrap();
+        let data_dir = temp.path().join("brain");
+        let brain = tokio::task::spawn_blocking(move || {
+            spectral::Brain::builder()
+                .data_dir(data_dir)
+                .ontology_path(&ontology)
+                .device_id(spectral::DeviceId::from_descriptor("people-observe-test"))
+                .build()
+                .unwrap()
+        })
+        .await
+        .unwrap();
+        let brain = crate::brain_handle::SafeBrain::new(brain);
+        let eid: spectral::core::entity_id::EntityId = hex.parse().unwrap();
+        for (name, value) in [("role", "Head of Product"), ("company", "Northstar Studio")] {
+            brain
+                .set_entity_field(eid, name, value, FieldSource::Manual, None)
+                .await
+                .unwrap();
+        }
+        let value = client.observe_people_with(&pool, Some(&brain)).await;
+        let item = &value["data"]["people"]["items"][0];
+        assert_eq!(item["role"], "Head of Product", "{value}");
+        assert_eq!(item["company"], "Northstar Studio", "{value}");
+        let without = client.observe_people_with(&pool, None).await;
+        assert!(without["data"]["people"]["items"][0]["role"].is_null());
     }
 
     #[tokio::test]
@@ -2895,6 +3032,65 @@ mod tests {
         assert_eq!(payload["data"]["coding_sessions"]["sessions"]["total"], 0);
         // Empty is not unavailable.
         assert_ne!(payload["data"]["coding_sessions"]["status"], "unavailable");
+    }
+
+    #[tokio::test]
+    async fn observe_build_exposes_live_harness_state_without_prompt_body_or_ids() {
+        use crate::agents::platform_extensions::terminal_supervision as runs;
+
+        let run_id = format!("run-private-{}", uuid::Uuid::new_v4());
+        let session_id = format!("session-private-{}", uuid::Uuid::new_v4());
+        runs::update_harness_run(runs::HarnessRunUpdate {
+            run_id: run_id.clone(),
+            session_id: session_id.clone(),
+            project: "permagent-runtime".to_string(),
+            prompt_title: "Add structured run state".to_string(),
+            prompt_digest: "digest-only".to_string(),
+            task_version: Some("dag-1/v1".to_string()),
+            envelope_id: Some("coding-harness/v1/test".to_string()),
+            prompt_context: Some("Plan a Council DAG across the server and iOS app.".to_string()),
+            dag_nodes: vec!["implement".to_string()],
+            dependencies: Vec::new(),
+            active_node: Some("implement".to_string()),
+            worker: Some("permagent".to_string()),
+            provider: Some("local".to_string()),
+            model: Some("test-model".to_string()),
+            billing_class: Some("local".to_string()),
+            tier: None,
+            routing_reason: Some("test".to_string()),
+            status: runs::HarnessRunStatus::Running,
+            declared_verification: None,
+            last_verification: None,
+            verification_attempts: Some(0),
+            verification_verdict: None,
+            pending_gate: None,
+            retry_count: None,
+            tool_calls: None,
+            gate_attempts: None,
+            evidence: None,
+            result: None,
+            parent_run_id: None,
+            parent_session_id: None,
+        })
+        .unwrap();
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().display().to_string();
+        let _env = env_lock::lock_env([("PERMAGENT_PATH_ROOT", Some(root.as_str()))]);
+        seed_memory_db(&brain_db_path(), &[("other", "safe", None)]);
+        let payload = observe(&test_client(tmp.path().to_path_buf()), "build").await;
+        let live = &payload["data"]["live_harness_runs"];
+        assert_eq!(live["status"], "available");
+        assert_eq!(live["runs"]["items"][0]["active_node"], "implement");
+        let encoded = live.to_string();
+        assert!(!encoded.contains(&run_id));
+        assert!(!encoded.contains(&session_id));
+        assert!(encoded.contains("Plan a Council DAG"));
+        assert_eq!(
+            live["runs"]["items"][0]["council_recommendation"]["recommended"],
+            true
+        );
+        runs::remove_harness_run(&run_id);
     }
 
     #[tokio::test]

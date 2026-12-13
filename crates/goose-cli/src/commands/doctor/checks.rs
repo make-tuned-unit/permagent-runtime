@@ -1,12 +1,9 @@
 use super::types::{CheckResult, CheckStatus};
-use crate::commands::daemon::{load_daemon_token, read_daemon_port};
+use crate::commands::daemon::{load_daemon_token, read_daemon_port, PLIST_LABEL};
 use permagent::config::paths::Paths;
 use permagent::session::spectral_schema::SPECTRAL_SCHEMA_VERSION;
 use std::path::PathBuf;
 use std::time::Duration;
-
-const OLLAMA_BASE_URL: &str = "http://localhost:11434";
-const DEFAULT_LIBRARIAN_MODEL: &str = "qwen2.5:7b";
 
 pub async fn run_all() -> Vec<CheckResult> {
     let mut results = Vec::new();
@@ -187,29 +184,17 @@ fn check_launchd_plist() -> CheckResult {
         .unwrap_or(false);
 
     if !loaded {
-        // Fallback: launchctl list
         let list_loaded = std::process::Command::new("launchctl")
-            .arg("list")
+            .args(["list", PLIST_LABEL])
             .output()
-            .ok()
-            .map(|o| {
-                String::from_utf8_lossy(&o.stdout)
-                    .lines()
-                    .any(|l| l.contains("ai.permagent.daemon"))
-            })
-            .unwrap_or(false);
+            .is_ok_and(|o| o.status.success());
 
         if !list_loaded {
             return CheckResult {
                 name: "launchd-plist".into(),
                 status: CheckStatus::Fail,
                 detail: "plist exists but is not loaded".into(),
-                remediation: Some(
-                    "launchctl unload ~/Library/LaunchAgents/ai.permagent.daemon.plist; \
-                     pkill -f permagentd; sleep 1; \
-                     launchctl load -w ~/Library/LaunchAgents/ai.permagent.daemon.plist"
-                        .into(),
-                ),
+                remediation: Some("Run `permagent status` to check which process owns the port before starting the daemon.".into()),
             };
         }
     }
@@ -687,7 +672,7 @@ fn check_memory_db() -> CheckResult {
 
 async fn check_ollama() -> CheckResult {
     let model = resolve_librarian_model();
-    check_ollama_at(OLLAMA_BASE_URL, &model).await
+    check_ollama_at(&permagent::config::ollama_base_url(), &model).await
 }
 
 /// Testable core: check Ollama reachability and model presence at a given base URL.
@@ -926,10 +911,10 @@ fn check_backups() -> CheckResult {
 
 // ── 15. Secret env shadowing ──
 
-// Mirror of the (private) constants in permagent::config::base. The doctor
-// only performs a read-only metadata lookup against this item — it never
-// reads or writes the secret payload.
-const SECRETS_KEYRING_SERVICE: &str = "permagent";
+// Mirror of the (private) account constant in permagent::config::base. The
+// doctor only performs a read-only metadata lookup against this item — it
+// never reads or writes the secret payload. The SERVICE is per data root since
+// 2026-11-06 (QA P0 #3), so it comes from `permagent::config::keyring_service`.
 const SECRETS_KEYRING_ACCOUNT: &str = "secrets";
 
 /// WARN when a `*_API_KEY` is injected via the launchd plist or is present in
@@ -1102,11 +1087,12 @@ fn daemon_process_api_key_names() -> Vec<String> {
 /// Read-only existence check for the keychain secrets blob. Deliberately
 /// avoids `-w` (no secret data is read), so macOS does not prompt.
 fn keychain_blob_exists() -> bool {
+    let service = permagent::config::keyring_service();
     std::process::Command::new("security")
         .args([
             "find-generic-password",
             "-s",
-            SECRETS_KEYRING_SERVICE,
+            service.as_str(),
             "-a",
             SECRETS_KEYRING_ACCOUNT,
         ])
@@ -1146,7 +1132,8 @@ fn check_secret_split_brain() -> CheckResult {
             name: "secret-split-brain".into(),
             status: CheckStatus::Warn,
             detail: format!(
-                "both the keychain blob (service '{SECRETS_KEYRING_SERVICE}') and {} exist",
+                "both the keychain blob (service '{}') and {} exist",
+                permagent::config::keyring_service(),
                 yaml_path.display()
             ),
             remediation: Some(
@@ -1195,7 +1182,7 @@ fn resolve_librarian_model() -> String {
             }
         }
     }
-    DEFAULT_LIBRARIAN_MODEL.to_string()
+    permagent::config::local_default_model()
 }
 
 async fn http_get(url: &str, bearer: Option<&str>) -> Result<u16, String> {

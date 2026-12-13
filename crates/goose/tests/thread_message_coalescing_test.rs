@@ -195,3 +195,11 @@ async fn metadata_change_prevents_coalescing() {
     assert_eq!(messages[0].as_concat_text(), "Visible");
     assert_eq!(messages[1].as_concat_text(), " hidden");
 }
+
+/// Test binaries and examples never act on real machine state (launchd,
+/// LaunchAgent plists, the user's trading bot): see
+/// `permagent::config::base::real_side_effects_forbidden`.
+#[ctor::ctor(unsafe)]
+fn forbid_real_side_effects_in_this_binary() {
+    permagent::config::base::forbid_real_side_effects();
+}

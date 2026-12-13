@@ -1,0 +1,59 @@
+{
+  "id": "pv-01-rotate-save",
+  "title": "Preview: rotate an image and save",
+  "kind": "functional",
+  "app": "Preview",
+  "bundle_id": "com.apple.Preview",
+  "target": {
+    "window_title_regex": "^cu-sample",
+    "document_path": "$CU_ROOT/pv/cu-sample.png",
+    "url_prefix": null
+  },
+  "goal": "Rotate the open image 90 degrees to the left and save it.",
+  "setup": [
+    {
+      "op": "make_png",
+      "path": "$CU_ROOT/pv/cu-sample.png",
+      "width": 300,
+      "height": 100
+    },
+    {
+      "op": "open_test_instance",
+      "app": "Preview",
+      "args": [
+        "-n",
+        "-a",
+        "Preview",
+        "$CU_ROOT/pv/cu-sample.png"
+      ]
+    }
+  ],
+  "success_check": {
+    "kind": "image_size",
+    "path": "$CU_ROOT/pv/cu-sample.png",
+    "width": 100,
+    "height": 300
+  },
+  "reset": [
+    {
+      "op": "quit_test_instance"
+    },
+    {
+      "op": "rm_rf",
+      "path": "$CU_ROOT"
+    }
+  ],
+  "cost_estimate_usd": {
+    "low": 0.08,
+    "high": 0.3
+  },
+  "max_steps": 20,
+  "requires_capabilities": [
+    "ax_tree",
+    "menu",
+    "key_chord",
+    "settle_wait",
+    "sheet_handling"
+  ],
+  "per_run_budget_usd": 0.5
+}

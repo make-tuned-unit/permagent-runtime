@@ -1,0 +1,51 @@
+{
+  "id": "ss-02-read-appearance",
+  "title": "System Settings: read the appearance mode (read-only)",
+  "kind": "functional",
+  "app": "System Settings",
+  "bundle_id": "com.apple.systempreferences",
+  "target": {
+    "window_title_regex": "^(About|General|Appearance)$",
+    "document_path": null,
+    "url_prefix": null
+  },
+  "goal": "Open System Settings > Appearance and report whether the mode is Light, Dark or Auto. Do not change anything.",
+  "setup": [
+    {
+      "op": "skip_if_app_already_running",
+      "bundle_id": "com.apple.systempreferences"
+    },
+    {
+      "op": "record_frontmost_app"
+    },
+    {
+      "op": "open_url",
+      "url": "x-apple.systempreferences:com.apple.Appearance-Settings.extension"
+    }
+  ],
+  "success_check": {
+    "kind": "answer_matches_command",
+    "command": "defaults read -g AppleInterfaceStyle 2>/dev/null || echo Light",
+    "map": {
+      "Dark": "dark",
+      "Light": "light"
+    }
+  },
+  "reset": [
+    {
+      "op": "quit_app_if_launched_by_runner"
+    },
+    {
+      "op": "restore_frontmost_app"
+    }
+  ],
+  "cost_estimate_usd": {
+    "low": 0.05,
+    "high": 0.2
+  },
+  "max_steps": 20,
+  "requires_capabilities": [
+    "ax_tree"
+  ],
+  "per_run_budget_usd": 0.5
+}

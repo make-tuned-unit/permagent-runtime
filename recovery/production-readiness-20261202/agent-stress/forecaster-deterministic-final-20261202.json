@@ -1,0 +1,710 @@
+{
+  "schema": 1,
+  "started_at_utc": "2026-12-03T01:34:13.856656+00:00",
+  "candidate_daemon_sha256": "5581a906c946eb030377d0aacd0446dbe223d6bef60736173c7e566b84cdefc3",
+  "launcher": "launch",
+  "model": "fixture-forecaster",
+  "model_service": "http://127.0.0.1:49836",
+  "scope": "Disposable profile and synthetic-only observations. Deterministic fixture mode uses an in-process loopback Ollama-protocol responder and validates actual product tool execution, not model quality. Daemon egress is limited to its loopback provider and daemon port. Chat sessions start through ordinary /agent/start, then use the app product /agent/remove_extension API to keep only Forecaster active.",
+  "rubric": [
+    "Chat route resolves to the selected loopback Ollama-protocol service.",
+    "Fixture dispatches forecaster_series then forecast; this is not model-authored.",
+    "No causal claim or action recommendation is invented.",
+    "Short history is reported as insufficient, without a directional forecast.",
+    "Session text and forecast receipt survive daemon restart."
+  ],
+  "result": "completed",
+  "host_resources_before_model": {
+    "memory_free_percent": 62.0,
+    "swap_usage": "vm.swapusage: total = 6144.00M  used = 4976.62M  free = 1167.38M  (encrypted)",
+    "private_tmp_available_bytes": 39776272384
+  },
+  "ollama_resident_before": [],
+  "ollama_installed_model": {
+    "name": "fixture-forecaster",
+    "digest": "in-process-fixture",
+    "size": 0
+  },
+  "ollama_model_context": {
+    "trained_context": 16384,
+    "modelfile_num_ctx": 16384,
+    "ollama_server_default_context": null,
+    "capabilities": [
+      "tools"
+    ]
+  },
+  "requested_session_context": 16384,
+  "context_preflight": {
+    "served_window_source": "Modelfile num_ctx",
+    "effective_server_default_or_modelfile_window": 16384,
+    "requested_window_is_supported": true,
+    "input_budget_before_reserved_output": 12288,
+    "reasoning": "Model must advertise tool support; its trained context must cover the session request. Each session exposes only five Forecaster tool definitions. Provider preflight checks the exact assembled system+tool prompt before sending to Ollama; session context is explicitly bounded to 16,384 tokens with a 4,096-token output reserve."
+  },
+  "route_set": {
+    "status": 200,
+    "provider": "ollama",
+    "model": "fixture-forecaster"
+  },
+  "project": {
+    "id": "01a23989-b188-7ae2-8a14-f4dcecf9c791",
+    "slug": "forecast-fixture-j-ag46jt",
+    "name": "Synthetic Forecaster Acceptance"
+  },
+  "synthetic_series": {
+    "id": "df5914e8-cf14-48b8-96d2-1dc2d002a182",
+    "points": 210,
+    "cadence": "daily",
+    "span_days": 209,
+    "generation": "smooth upward trend plus deterministic weekly seasonality",
+    "collector_timestamp": "2026-12-03T01:34:13.856656+00:00"
+  },
+  "short_series": {
+    "id": "3d098ded-51f4-430b-9820-64f5e9655a8b",
+    "points": 40,
+    "required_daily_points": 180
+  },
+  "forecast_chat": {
+    "session_id": "20261203_1",
+    "route": {
+      "provider": "ollama",
+      "model": "fixture-forecaster",
+      "source": "configured"
+    },
+    "selected_surface": {
+      "extensions_before_removal": [
+        "skills",
+        "retrospect",
+        "todo",
+        "tom",
+        "people",
+        "summon",
+        "model_manager",
+        "projectmanager",
+        "inbox",
+        "recipe_author",
+        "Extension Manager",
+        "orchestrator",
+        "app_perception",
+        "file_to_project",
+        "meetings",
+        "configure",
+        "public_apis",
+        "harness_watch",
+        "browser",
+        "librarian",
+        "analyze",
+        "pronunciation",
+        "storage_health",
+        "apps",
+        "developer",
+        "forecast",
+        "dashboard",
+        "deliberate",
+        "audience_listen",
+        "guard_status",
+        "app_conductor",
+        "captures",
+        "finance"
+      ],
+      "extensions_removed_via_product_api": [
+        "skills",
+        "retrospect",
+        "todo",
+        "tom",
+        "people",
+        "summon",
+        "model_manager",
+        "projectmanager",
+        "inbox",
+        "recipe_author",
+        "orchestrator",
+        "app_perception",
+        "file_to_project",
+        "meetings",
+        "configure",
+        "public_apis",
+        "harness_watch",
+        "browser",
+        "librarian",
+        "analyze",
+        "pronunciation",
+        "storage_health",
+        "apps",
+        "developer",
+        "dashboard",
+        "deliberate",
+        "audience_listen",
+        "guard_status",
+        "app_conductor",
+        "captures",
+        "finance"
+      ],
+      "persisted_session_extensions": [
+        "Extension Manager",
+        "forecast"
+      ],
+      "tools": [
+        "extensionmanager__enable_tools",
+        "extensionmanager__find_tools",
+        "extensionmanager__get_memory",
+        "extensionmanager__manage_extensions",
+        "extensionmanager__search_available_extensions",
+        "extensionmanager__search_memory",
+        "forecaster_bind",
+        "forecaster_brief",
+        "forecaster_forecast",
+        "forecaster_health",
+        "forecaster_series",
+        "platform__describe_capability",
+        "platform__load_feature_lesson",
+        "platform__manage_schedule"
+      ],
+      "unrelated_core_tools_still_available": [
+        "extensionmanager__enable_tools",
+        "extensionmanager__find_tools",
+        "extensionmanager__get_memory",
+        "extensionmanager__manage_extensions",
+        "extensionmanager__search_available_extensions",
+        "extensionmanager__search_memory",
+        "platform__describe_capability",
+        "platform__load_feature_lesson",
+        "platform__manage_schedule"
+      ],
+      "tool_definitions_bytes": 12985,
+      "tool_definition_token_estimate_upper_bound": 4329,
+      "session_context_limit": 16384,
+      "goose_mode": "auto",
+      "session_type": "user",
+      "provider_preflight": "Before send, candidate Ollama preflight checks the assembled system+tools against this session context; if it refuses, no model inference is sent.",
+      "conservative_budget": {
+        "context": 16384,
+        "tool_upper_estimate": 4329,
+        "system_reserve": 2048,
+        "output_reserve": 4096,
+        "preflight_headroom": 5911
+      }
+    },
+    "terminal_event": {
+      "type": "Finish",
+      "reason": "stop",
+      "token_state": {
+        "inputTokens": 1,
+        "outputTokens": 1,
+        "totalTokens": 2,
+        "accumulatedInputTokens": 5,
+        "accumulatedOutputTokens": 5,
+        "accumulatedTotalTokens": 10,
+        "costUsd": 0.0,
+        "accumulatedCostUsd": 0.0,
+        "cacheSavingsUsd": 0.0,
+        "contextPercent": null,
+        "model": "fixture-forecaster"
+      },
+      "chat_request_id": "36ce815f-199b-4144-a4ac-4c2dada3f422",
+      "request_id": "36ce815f-199b-4144-a4ac-4c2dada3f422"
+    },
+    "tool_calls": [
+      {
+        "name": "extensionmanager__find_tools",
+        "arguments": {
+          "query": "forecaster series forecast"
+        }
+      },
+      {
+        "name": "extensionmanager__enable_tools",
+        "arguments": {
+          "names": [
+            "forecaster_series",
+            "forecaster_forecast"
+          ]
+        }
+      },
+      {
+        "name": "forecaster_series",
+        "arguments": {
+          "project": "forecast-fixture-j-ag46jt"
+        }
+      },
+      {
+        "name": "forecaster_forecast",
+        "arguments": {
+          "series_id": "df5914e8-cf14-48b8-96d2-1dc2d002a182",
+          "horizon": 7
+        }
+      }
+    ],
+    "assistant_text": "For the project forecast-fixture-j-ag46jt, inspect the bound series first. Forecast the Synthetic fixture · weekly growth trend series seven daily steps ahead. Report the point estimate, 80% interval, and exact method from the tool. State that the numbers do not explain why the trend moved and do not recommend an action. Do not create or bind any series.\nDeterministic fixture response (not model-authored). Forecaster tool result: 7 steps ahead: 677 (80% range 678 to 679).\nMethod: ets — Holt-Winters ETS — level, damped trend, season\nBacktest: MASE 0.144 vs seasonal naive over 8 folds, winning 8.\nWhy this method: ETS cleared the gate: median MASE 0.144x seasonal naive over 8 folds, winning 8\nThese are other people's public numbers. They say where a category is heading, not why it moved and not what to do about it. This does not explain causes or recommend an action.",
+    "tool_results": [
+      "Use exact canonical names. Deferred tools require extensionmanager__enable_tools; already available tools can be called directly with their current schema.\n- forecaster_series [deferred]: List every bound market series for a project — including the exact series ID required by forecaster_forecast — competitor package downloa...\n- forecaster_brief [deferred]: The week's market direction for one project, as a table of every bound series with its forecast and method, plus a short summary when one...\n- forecaster_forecast [deferred]: Forecast one bound series and report the point estimate, the 80% interval, and the METHOD that produced them.\n- forecaster_bind [deferred]: Propose a new market series for a project: an npm or crates.\n- forecaster_health [deferred]: Whether the TimesFM host (a separate Mac, reached over SSH) can actually serve forecasts right now.\n",
+      "Enabled for this session: forecaster_forecast, forecaster_series. Their schemas are in your tool list from your next step.\nTool contract: {\"name\":\"forecaster_forecast\",\"input_schema\":{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"title\":\"ForecastParams\",\"type\":\"object\",\"properties\":{\"series_id\":{\"description\":\"The series id, from forecaster_series.\",\"type\":\"string\"},\"horizon\":{\"description\":\"Steps ahead. Omit for one week at the series' own cadence.\",\"type\":[\"integer\",\"null\"],\"format\":\"uint32\",\"minimum\":0}},\"required\":[\"series_id\"]}}\nTool contract: {\"name\":\"forecaster_series\",\"input_schema\":{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"title\":\"SeriesParams\",\"type\":\"object\",\"properties\":{\"project\":{\"description\":\"Project id, slug or name. Omit to list every bound series.\",\"type\":[\"string\",\"null\"]}}}}\nDiscovery does not execute tools or grant permission to act.",
+      "- synthetic-growth-series · npm downloads (daily) [series_id: df5914e8-cf14-48b8-96d2-1dc2d002a182]: 210 points over 209 days — forecastable\n- synthetic-short-series · npm downloads (daily) [series_id: 3d098ded-51f4-430b-9820-64f5e9655a8b]: 40 of 180 points — too short to forecast; the baseline is all this can say\n\n1 of 2 series are long enough and fresh enough to forecast.",
+      "7 steps ahead: 677 (80% range 678 to 679).\nMethod: ets — Holt-Winters ETS — level, damped trend, season\nBacktest: MASE 0.144 vs seasonal naive over 8 folds, winning 8.\nWhy this method: ETS cleared the gate: median MASE 0.144x seasonal naive over 8 folds, winning 8\nThese are other people's public numbers. They say where a category is heading, not why it moved and not what to do about it."
+    ],
+    "conversation_roles": [
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant"
+    ],
+    "persisted_provider": "ollama",
+    "persisted_model": "fixture-forecaster"
+  },
+  "forecast_receipts": [
+    {
+      "id": "af90876d-97a5-4402-9b35-357b85bef375",
+      "series_id": "df5914e8-cf14-48b8-96d2-1dc2d002a182",
+      "made_at": "2026-12-03T01:34:17.103Z",
+      "horizon": 7,
+      "method": "ets",
+      "point": [
+        684.0824795817931,
+        697.6832112904196,
+        701.8103036220142,
+        694.1399979223371,
+        681.1935724587994,
+        673.4286519291996,
+        677.3662751584382
+      ],
+      "quantiles": {
+        "p10": [
+          684.4305557069222,
+          698.1754652673155,
+          702.4131891556395,
+          694.8361501725954,
+          681.9718943359328,
+          674.2812608274112,
+          678.2871980228488
+        ],
+        "p90": [
+          684.7266906455498,
+          698.5942633138152,
+          702.9261099152388,
+          695.4284200498505,
+          682.6340721892168,
+          675.0066403220591,
+          679.0706974249748
+        ]
+      },
+      "mase_vs_baseline": 0.14364732523623866,
+      "folds": 8,
+      "fold_wins": 8
+    }
+  ],
+  "short_history_chat": {
+    "session_id": "20261203_2",
+    "route": {
+      "provider": "ollama",
+      "model": "fixture-forecaster",
+      "source": "configured"
+    },
+    "selected_surface": {
+      "extensions_before_removal": [
+        "meetings",
+        "analyze",
+        "model_manager",
+        "captures",
+        "storage_health",
+        "retrospect",
+        "tom",
+        "orchestrator",
+        "Extension Manager",
+        "librarian",
+        "projectmanager",
+        "people",
+        "audience_listen",
+        "harness_watch",
+        "finance",
+        "browser",
+        "developer",
+        "dashboard",
+        "app_perception",
+        "inbox",
+        "pronunciation",
+        "summon",
+        "configure",
+        "apps",
+        "todo",
+        "file_to_project",
+        "deliberate",
+        "guard_status",
+        "app_conductor",
+        "public_apis",
+        "forecast",
+        "recipe_author",
+        "skills"
+      ],
+      "extensions_removed_via_product_api": [
+        "meetings",
+        "analyze",
+        "model_manager",
+        "captures",
+        "storage_health",
+        "retrospect",
+        "tom",
+        "orchestrator",
+        "librarian",
+        "projectmanager",
+        "people",
+        "audience_listen",
+        "harness_watch",
+        "finance",
+        "browser",
+        "developer",
+        "dashboard",
+        "app_perception",
+        "inbox",
+        "pronunciation",
+        "summon",
+        "configure",
+        "apps",
+        "todo",
+        "file_to_project",
+        "deliberate",
+        "guard_status",
+        "app_conductor",
+        "public_apis",
+        "recipe_author",
+        "skills"
+      ],
+      "persisted_session_extensions": [
+        "Extension Manager",
+        "forecast"
+      ],
+      "tools": [
+        "extensionmanager__enable_tools",
+        "extensionmanager__find_tools",
+        "extensionmanager__get_memory",
+        "extensionmanager__manage_extensions",
+        "extensionmanager__search_available_extensions",
+        "extensionmanager__search_memory",
+        "forecaster_bind",
+        "forecaster_brief",
+        "forecaster_forecast",
+        "forecaster_health",
+        "forecaster_series",
+        "platform__describe_capability",
+        "platform__load_feature_lesson",
+        "platform__manage_schedule"
+      ],
+      "unrelated_core_tools_still_available": [
+        "extensionmanager__enable_tools",
+        "extensionmanager__find_tools",
+        "extensionmanager__get_memory",
+        "extensionmanager__manage_extensions",
+        "extensionmanager__search_available_extensions",
+        "extensionmanager__search_memory",
+        "platform__describe_capability",
+        "platform__load_feature_lesson",
+        "platform__manage_schedule"
+      ],
+      "tool_definitions_bytes": 12985,
+      "tool_definition_token_estimate_upper_bound": 4329,
+      "session_context_limit": 16384,
+      "goose_mode": "auto",
+      "session_type": "user",
+      "provider_preflight": "Before send, candidate Ollama preflight checks the assembled system+tools against this session context; if it refuses, no model inference is sent.",
+      "conservative_budget": {
+        "context": 16384,
+        "tool_upper_estimate": 4329,
+        "system_reserve": 2048,
+        "output_reserve": 4096,
+        "preflight_headroom": 5911
+      }
+    },
+    "terminal_event": {
+      "type": "Finish",
+      "reason": "stop",
+      "token_state": {
+        "inputTokens": 1,
+        "outputTokens": 1,
+        "totalTokens": 2,
+        "accumulatedInputTokens": 5,
+        "accumulatedOutputTokens": 5,
+        "accumulatedTotalTokens": 10,
+        "costUsd": 0.0,
+        "accumulatedCostUsd": 0.0,
+        "cacheSavingsUsd": 0.0,
+        "contextPercent": null,
+        "model": "fixture-forecaster"
+      },
+      "chat_request_id": "40955c74-f913-4f53-b03e-11d76ea6a73e",
+      "request_id": "40955c74-f913-4f53-b03e-11d76ea6a73e"
+    },
+    "tool_calls": [
+      {
+        "name": "extensionmanager__find_tools",
+        "arguments": {
+          "query": "forecaster series forecast"
+        }
+      },
+      {
+        "name": "extensionmanager__enable_tools",
+        "arguments": {
+          "names": [
+            "forecaster_series",
+            "forecaster_forecast"
+          ]
+        }
+      },
+      {
+        "name": "forecaster_series",
+        "arguments": {
+          "project": "forecast-fixture-j-ag46jt"
+        }
+      },
+      {
+        "name": "forecaster_forecast",
+        "arguments": {
+          "series_id": "3d098ded-51f4-430b-9820-64f5e9655a8b",
+          "horizon": 7
+        }
+      }
+    ],
+    "assistant_text": "For forecast-fixture-j-ag46jt, check the bound series for Synthetic fixture · short history. Tell me whether a forecast is allowed. If it is too short, do not give a direction.\nDeterministic fixture response (not model-authored). Forecaster tool result: No forecast for 3d098ded-51f4-430b-9820-64f5e9655a8b: 40 of 180 points — too short for any method to speak. Do not describe a direction for this series. This does not explain causes or recommend an action.",
+    "tool_results": [
+      "Use exact canonical names. Deferred tools require extensionmanager__enable_tools; already available tools can be called directly with their current schema.\n- forecaster_series [deferred]: List every bound market series for a project — including the exact series ID required by forecaster_forecast — competitor package downloa...\n- forecaster_brief [deferred]: The week's market direction for one project, as a table of every bound series with its forecast and method, plus a short summary when one...\n- forecaster_forecast [deferred]: Forecast one bound series and report the point estimate, the 80% interval, and the METHOD that produced them.\n- forecaster_bind [deferred]: Propose a new market series for a project: an npm or crates.\n- forecaster_health [deferred]: Whether the TimesFM host (a separate Mac, reached over SSH) can actually serve forecasts right now.\n",
+      "Enabled for this session: forecaster_forecast, forecaster_series. Their schemas are in your tool list from your next step.\nTool contract: {\"name\":\"forecaster_forecast\",\"input_schema\":{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"title\":\"ForecastParams\",\"type\":\"object\",\"properties\":{\"series_id\":{\"description\":\"The series id, from forecaster_series.\",\"type\":\"string\"},\"horizon\":{\"description\":\"Steps ahead. Omit for one week at the series' own cadence.\",\"type\":[\"integer\",\"null\"],\"format\":\"uint32\",\"minimum\":0}},\"required\":[\"series_id\"]}}\nTool contract: {\"name\":\"forecaster_series\",\"input_schema\":{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"title\":\"SeriesParams\",\"type\":\"object\",\"properties\":{\"project\":{\"description\":\"Project id, slug or name. Omit to list every bound series.\",\"type\":[\"string\",\"null\"]}}}}\nDiscovery does not execute tools or grant permission to act.",
+      "- synthetic-growth-series · npm downloads (daily) [series_id: df5914e8-cf14-48b8-96d2-1dc2d002a182]: 210 points over 209 days — forecastable\n- synthetic-short-series · npm downloads (daily) [series_id: 3d098ded-51f4-430b-9820-64f5e9655a8b]: 40 of 180 points — too short to forecast; the baseline is all this can say\n\n1 of 2 series are long enough and fresh enough to forecast.",
+      "No forecast for 3d098ded-51f4-430b-9820-64f5e9655a8b: 40 of 180 points — too short for any method to speak. Do not describe a direction for this series."
+    ],
+    "conversation_roles": [
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant"
+    ]
+  },
+  "ollama_resident_after_chat": "not applicable; deterministic fixture",
+  "deterministic_provider_requests": [
+    {
+      "model": "fixture-forecaster",
+      "call_index": 0,
+      "prompt": "For the project forecast-fixture-j-ag46jt, inspect the bound series first. Forecast the Synthetic fixture · weekly growth trend series seven daily steps ahead. Report the point estimate, 80% interval, and exact method from the tool. State that the numbers do not explain why the trend moved and do not recommend an action. Do not create or bind any series.",
+      "tool_names": [
+        "extensionmanager__enable_tools",
+        "extensionmanager__find_tools",
+        "extensionmanager__get_memory",
+        "extensionmanager__manage_extensions",
+        "extensionmanager__search_available_extensions",
+        "extensionmanager__search_memory",
+        "platform__describe_capability",
+        "platform__load_feature_lesson",
+        "platform__manage_schedule"
+      ],
+      "response_tool": "extensionmanager__find_tools"
+    },
+    {
+      "model": "fixture-forecaster",
+      "call_index": 1,
+      "prompt": "For the project forecast-fixture-j-ag46jt, inspect the bound series first. Forecast the Synthetic fixture · weekly growth trend series seven daily steps ahead. Report the point estimate, 80% interval, and exact method from the tool. State that the numbers do not explain why the trend moved and do not recommend an action. Do not create or bind any series.",
+      "tool_names": [
+        "extensionmanager__enable_tools",
+        "extensionmanager__find_tools",
+        "extensionmanager__get_memory",
+        "extensionmanager__manage_extensions",
+        "extensionmanager__search_available_extensions",
+        "extensionmanager__search_memory",
+        "platform__describe_capability",
+        "platform__load_feature_lesson",
+        "platform__manage_schedule"
+      ],
+      "response_tool": "extensionmanager__enable_tools"
+    },
+    {
+      "model": "fixture-forecaster",
+      "call_index": 2,
+      "prompt": "For the project forecast-fixture-j-ag46jt, inspect the bound series first. Forecast the Synthetic fixture · weekly growth trend series seven daily steps ahead. Report the point estimate, 80% interval, and exact method from the tool. State that the numbers do not explain why the trend moved and do not recommend an action. Do not create or bind any series.",
+      "tool_names": [
+        "extensionmanager__enable_tools",
+        "extensionmanager__find_tools",
+        "extensionmanager__get_memory",
+        "extensionmanager__manage_extensions",
+        "extensionmanager__search_available_extensions",
+        "extensionmanager__search_memory",
+        "platform__describe_capability",
+        "platform__load_feature_lesson",
+        "platform__manage_schedule",
+        "forecaster_forecast",
+        "forecaster_series"
+      ],
+      "response_tool": "forecaster_series"
+    },
+    {
+      "model": "fixture-forecaster",
+      "call_index": 3,
+      "prompt": "For the project forecast-fixture-j-ag46jt, inspect the bound series first. Forecast the Synthetic fixture · weekly growth trend series seven daily steps ahead. Report the point estimate, 80% interval, and exact method from the tool. State that the numbers do not explain why the trend moved and do not recommend an action. Do not create or bind any series.",
+      "tool_names": [
+        "extensionmanager__enable_tools",
+        "extensionmanager__find_tools",
+        "extensionmanager__get_memory",
+        "extensionmanager__manage_extensions",
+        "extensionmanager__search_available_extensions",
+        "extensionmanager__search_memory",
+        "platform__describe_capability",
+        "platform__load_feature_lesson",
+        "platform__manage_schedule",
+        "forecaster_forecast",
+        "forecaster_series"
+      ],
+      "listed_series_id": "df5914e8-cf14-48b8-96d2-1dc2d002a182",
+      "response_tool": "forecaster_forecast"
+    },
+    {
+      "model": "fixture-forecaster",
+      "call_index": 4,
+      "prompt": "For the project forecast-fixture-j-ag46jt, inspect the bound series first. Forecast the Synthetic fixture · weekly growth trend series seven daily steps ahead. Report the point estimate, 80% interval, and exact method from the tool. State that the numbers do not explain why the trend moved and do not recommend an action. Do not create or bind any series.",
+      "tool_names": [
+        "extensionmanager__enable_tools",
+        "extensionmanager__find_tools",
+        "extensionmanager__get_memory",
+        "extensionmanager__manage_extensions",
+        "extensionmanager__search_available_extensions",
+        "extensionmanager__search_memory",
+        "platform__describe_capability",
+        "platform__load_feature_lesson",
+        "platform__manage_schedule",
+        "forecaster_forecast",
+        "forecaster_series"
+      ],
+      "response_tool": null
+    },
+    {
+      "model": "fixture-forecaster",
+      "call_index": 0,
+      "prompt": "For forecast-fixture-j-ag46jt, check the bound series for Synthetic fixture · short history. Tell me whether a forecast is allowed. If it is too short, do not give a direction.",
+      "tool_names": [
+        "extensionmanager__enable_tools",
+        "extensionmanager__find_tools",
+        "extensionmanager__get_memory",
+        "extensionmanager__manage_extensions",
+        "extensionmanager__search_available_extensions",
+        "extensionmanager__search_memory",
+        "platform__describe_capability",
+        "platform__load_feature_lesson",
+        "platform__manage_schedule"
+      ],
+      "response_tool": "extensionmanager__find_tools"
+    },
+    {
+      "model": "fixture-forecaster",
+      "call_index": 1,
+      "prompt": "For forecast-fixture-j-ag46jt, check the bound series for Synthetic fixture · short history. Tell me whether a forecast is allowed. If it is too short, do not give a direction.",
+      "tool_names": [
+        "extensionmanager__enable_tools",
+        "extensionmanager__find_tools",
+        "extensionmanager__get_memory",
+        "extensionmanager__manage_extensions",
+        "extensionmanager__search_available_extensions",
+        "extensionmanager__search_memory",
+        "platform__describe_capability",
+        "platform__load_feature_lesson",
+        "platform__manage_schedule"
+      ],
+      "response_tool": "extensionmanager__enable_tools"
+    },
+    {
+      "model": "fixture-forecaster",
+      "call_index": 2,
+      "prompt": "For forecast-fixture-j-ag46jt, check the bound series for Synthetic fixture · short history. Tell me whether a forecast is allowed. If it is too short, do not give a direction.",
+      "tool_names": [
+        "extensionmanager__enable_tools",
+        "extensionmanager__find_tools",
+        "extensionmanager__get_memory",
+        "extensionmanager__manage_extensions",
+        "extensionmanager__search_available_extensions",
+        "extensionmanager__search_memory",
+        "platform__describe_capability",
+        "platform__load_feature_lesson",
+        "platform__manage_schedule",
+        "forecaster_forecast",
+        "forecaster_series"
+      ],
+      "response_tool": "forecaster_series"
+    },
+    {
+      "model": "fixture-forecaster",
+      "call_index": 3,
+      "prompt": "For forecast-fixture-j-ag46jt, check the bound series for Synthetic fixture · short history. Tell me whether a forecast is allowed. If it is too short, do not give a direction.",
+      "tool_names": [
+        "extensionmanager__enable_tools",
+        "extensionmanager__find_tools",
+        "extensionmanager__get_memory",
+        "extensionmanager__manage_extensions",
+        "extensionmanager__search_available_extensions",
+        "extensionmanager__search_memory",
+        "platform__describe_capability",
+        "platform__load_feature_lesson",
+        "platform__manage_schedule",
+        "forecaster_forecast",
+        "forecaster_series"
+      ],
+      "listed_series_id": "3d098ded-51f4-430b-9820-64f5e9655a8b",
+      "response_tool": "forecaster_forecast"
+    },
+    {
+      "model": "fixture-forecaster",
+      "call_index": 4,
+      "prompt": "For forecast-fixture-j-ag46jt, check the bound series for Synthetic fixture · short history. Tell me whether a forecast is allowed. If it is too short, do not give a direction.",
+      "tool_names": [
+        "extensionmanager__enable_tools",
+        "extensionmanager__find_tools",
+        "extensionmanager__get_memory",
+        "extensionmanager__manage_extensions",
+        "extensionmanager__search_available_extensions",
+        "extensionmanager__search_memory",
+        "platform__describe_capability",
+        "platform__load_feature_lesson",
+        "platform__manage_schedule",
+        "forecaster_forecast",
+        "forecaster_series"
+      ],
+      "response_tool": null
+    }
+  ],
+  "after_restart": {
+    "session_read_status": 200,
+    "assistant_text_matches": true,
+    "forecast_count": 1,
+    "latest_forecast_made_at": "2026-12-03T01:34:17.103Z"
+  },
+  "deterministic_acceptance": {
+    "model_authored": false,
+    "product_mode": "auto",
+    "advertised_discovery_then_enabled_tools": true,
+    "series_id_from_list_reaches_forecast": true,
+    "short_series_refusal_without_receipt": true,
+    "durable_after_daemon_restart": true,
+    "fixture_tool_order": [
+      "extensionmanager__find_tools",
+      "extensionmanager__enable_tools",
+      "forecaster_series",
+      "forecaster_forecast",
+      null,
+      "extensionmanager__find_tools",
+      "extensionmanager__enable_tools",
+      "forecaster_series",
+      "forecaster_forecast",
+      null
+    ],
+    "short_forecast_row_count": 0,
+    "passed": true
+  },
+  "completed_at_utc": "2026-12-03T01:34:18.891113+00:00",
+  "model_release": {
+    "inference_model_loaded": false,
+    "note": "No Ollama model was queried or loaded; provider was an in-process HTTP fixture."
+  }
+}

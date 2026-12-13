@@ -3,27 +3,62 @@
 
 import Foundation
 
-struct HubConfig: Codable, Equatable {
-    var baseURL: URL       // http://<magicdns> — via tailscale serve, no port
-    var token: String      // daemon_token (the pairing secret)
-}
-
 enum APIError: Error { case unauthorized, badStatus(Int), notPaired, dictationUnavailable, daemon(String) }
 
 actor APIClient {
     static let shared = APIClient()
     private var config: HubConfig?
 
-    func pair(_ config: HubConfig) {
+    /// Stores the pairing. The in-memory client only switches once the Keychain
+    /// write succeeded, so the two never disagree; false means nothing changed.
+    @discardableResult
+    func pair(_ config: HubConfig) -> Bool {
+        guard KeychainStore.save(config) else { return false }
         self.config = config
-        KeychainStore.save(config)
+        if !eventSubscribers.isEmpty { connectEvents(config) }
+        return true
+    }
+
+    /// Add a learned hub id to the pairing the phone holds, ONLY if the Keychain still
+    /// holds exactly `expected` (compare-and-swap). The whole check-and-save runs
+    /// inside the actor with no suspension point, so a re-pair (`pair`) cannot land
+    /// between the check and the write. Returns the saved pairing, or nil when the
+    /// owner re-paired meanwhile (the stale id is dropped) or the Keychain refused.
+    func setHubId(_ hubId: String, ifPairingIs expected: HubConfig) -> HubConfig? {
+        guard let next = PairingHubIdUpdate.updated(current: KeychainStore.loadResult(), expected: expected, hubId: hubId),
+              KeychainStore.save(next) else { return nil }
+        config = next
+        return next
     }
 
     func loadSavedPairing() {
+        #if DEBUG
+        if DesignPreview.enabled { return }
+        #endif
         if config == nil { config = KeychainStore.load() }
     }
 
-    var isPaired: Bool { config != nil }
+    var isPaired: Bool { currentConfig() != nil }
+
+    enum HubHealth: Equatable { case online, unreachable, rejected }
+
+    /// Short-timeout probe for the "Your Mac" row. Uses a route that REQUIRES the
+    /// bearer (`/status` is public), so a 401 really means "the hub no longer
+    /// accepts this phone"; no answer at all means unreachable.
+    func probeHealth(timeout: TimeInterval = 8) async -> HubHealth {
+        guard let config = currentConfig() else { return .unreachable }
+        var req = URLRequest(url: config.baseURL.appendingPathComponent(HubRoutes.tokenProbe))
+        req.httpMethod = "GET"
+        req.timeoutInterval = timeout
+        req.setValue("Bearer \(config.token)", forHTTPHeaderField: "Authorization")
+        guard let (_, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse else { return .unreachable }
+        switch HubRoutes.tokenVerdict(statusCode: http.statusCode) {
+        case .rejected: return .rejected
+        case .accepted: return .online
+        case .unreachable: return .unreachable
+        }
+    }
 
     /// The stored pairing (base URL + bearer token) — for consumers that open
     /// their own connections (the /voice WebSocket does query-param auth).
@@ -46,7 +81,7 @@ actor APIClient {
     /// new state. Using `post(...)` here would throw — it tries to JSON-decode an
     /// empty 204 body.
     func send(_ path: String, method: String = "POST") async throws {
-        guard let config else { throw APIError.notPaired }
+        guard let config = currentConfig() else { throw APIError.notPaired }
         var req = URLRequest(url: config.baseURL.appendingPathComponent(path))
         req.httpMethod = method
         req.setValue("Bearer \(config.token)", forHTTPHeaderField: "Authorization")
@@ -60,7 +95,7 @@ actor APIClient {
     /// need (set_provider answers a shape that varies by daemon version —
     /// only the status matters here).
     func send<B: Encodable>(_ path: String, method: String = "POST", body: B) async throws {
-        guard let config else { throw APIError.notPaired }
+        guard let config = currentConfig() else { throw APIError.notPaired }
         var req = URLRequest(url: config.baseURL.appendingPathComponent(path))
         req.httpMethod = method
         req.setValue("Bearer \(config.token)", forHTTPHeaderField: "Authorization")
@@ -76,7 +111,7 @@ actor APIClient {
     /// value (`true` / `null` / a string), not an object `get` can decode —
     /// same contract the desktop `readConfig` uses.
     func postData<B: Encodable>(_ path: String, body: B) async throws -> Data {
-        guard let config else { throw APIError.notPaired }
+        guard let config = currentConfig() else { throw APIError.notPaired }
         var req = URLRequest(url: config.baseURL.appendingPathComponent(path))
         req.httpMethod = "POST"
         req.setValue("Bearer \(config.token)", forHTTPHeaderField: "Authorization")
@@ -95,7 +130,7 @@ actor APIClient {
     /// as `APIError.badStatus(503)` — "no local dictation model configured" — so
     /// the Notes composer can explain the setup gap rather than read as a crash.
     func transcribe(_ audio: Data, filename: String = "dictation.wav", mimeType: String = "audio/wav") async throws -> String {
-        guard let config else { throw APIError.notPaired }
+        guard let config = currentConfig() else { throw APIError.notPaired }
         let boundary = "PermagentBoundary-\(UUID().uuidString)"
         var req = URLRequest(url: config.baseURL.appendingPathComponent("/api/dictation/transcribe"))
         req.httpMethod = "POST"
@@ -119,7 +154,7 @@ actor APIClient {
     private func request<T: Decodable, B: Encodable>(
         _ path: String, method: String, body: B?
     ) async throws -> T {
-        guard let config else { throw APIError.notPaired }
+        guard let config = currentConfig() else { throw APIError.notPaired }
         var req = URLRequest(url: config.baseURL.appendingPathComponent(path))
         req.httpMethod = method
         req.setValue("Bearer \(config.token)", forHTTPHeaderField: "Authorization")
@@ -134,71 +169,127 @@ actor APIClient {
         return try JSONDecoder().decode(T.self, from: data)
     }
 
-    /// Live events over the hub's /events WebSocket (public route).
-    nonisolated func eventStream() async -> AsyncStream<DaemonEvent>? {
-        await loadSavedPairing()
-        guard let config = await self.config else { return nil }
-        var comps = URLComponents(url: config.baseURL, resolvingAgainstBaseURL: false)!
-        comps.scheme = comps.scheme == "https" ? "wss" : "ws"
-        comps.path = "/events"
-        let task = URLSession.shared.webSocketTask(with: comps.url!)
-        task.resume()
-        return AsyncStream { continuation in
-            Task {
-                do {
-                    while !Task.isCancelled {
-                        let message = try await task.receive()
-                        if case .string(let text) = message,
-                           let data = text.data(using: .utf8),
-                           let event = try? JSONDecoder().decode(DaemonEvent.self, from: data) {
-                            continuation.yield(event)
-                        }
-                    }
-                } catch {
-                    continuation.finish()
-                }
+    private struct EventSubscriber {
+        let types: Set<String>
+        let continuation: AsyncStream<HubEvents.Update>.Continuation
+    }
+    private var eventSubscribers: [UUID: EventSubscriber] = [:]
+    private var eventConnection: Task<Void, Never>?
+    private var eventsConnected = false
+
+    /// The chat monitor, decisions badge and visible roster share one socket.
+    func eventStream(types: Set<String>) -> AsyncStream<HubEvents.Update>? {
+        guard let config = currentConfig() else { return nil }
+        let id = UUID()
+        let (stream, continuation) = AsyncStream<HubEvents.Update>.makeStream()
+        eventSubscribers[id] = EventSubscriber(types: types, continuation: continuation)
+        continuation.onTermination = { _ in Task { await self.removeEventSubscriber(id) } }
+        if eventsConnected { continuation.yield(.connected) }
+        if eventConnection == nil { connectEvents(config) }
+        return stream
+    }
+
+    private func connectEvents(_ config: HubConfig) {
+        eventConnection?.cancel()
+        eventsConnected = false
+        eventConnection = Task {
+            await HubEvents.observe(baseURL: config.baseURL, token: config.token) { update in
+                await self.publishEvent(update)
             }
-            continuation.onTermination = { _ in task.cancel(with: .goingAway, reason: nil) }
         }
     }
 
-    /// Ask Henry on the hub (POST /reply → an SSE stream of MessageEvents).
-    /// Yields the assistant's reply as it arrives — `text` (the answer) and
-    /// `thinking` (the reasoning, if an extended-thinking model). The hub does
-    /// the work; this device only relays the ask and renders the reply. Matches
-    /// the daemon's `data: {json}\n\n` framing and `type`-tagged MessageEvent enum.
+    private func publishEvent(_ update: HubEvents.Update) {
+        guard !Task.isCancelled else { return }
+        switch update {
+        case .connected: eventsConnected = true
+        case .disconnected:
+            eventsConnected = false
+            return
+        case .changed: break
+        }
+        for subscriber in eventSubscribers.values {
+            if case .changed(let frame) = update, !subscriber.types.contains(frame.type) { continue }
+            subscriber.continuation.yield(update)
+        }
+    }
+
+    private func removeEventSubscriber(_ id: UUID) {
+        eventSubscribers.removeValue(forKey: id)
+        if eventSubscribers.isEmpty {
+            eventConnection?.cancel()
+            eventConnection = nil
+            eventsConnected = false
+        }
+    }
+
+    /// Ask Henry on the hub and stream the reply. Yields the assistant's reply
+    /// as it arrives — `text` (the answer) and `thinking` (the reasoning, if an
+    /// extended-thinking model). The hub does the work; this device only
+    /// relays the ask and renders the reply.
+    ///
+    /// 2026-11-06 (QA flow-tests Area 6, Flow 3, F7): this used legacy
+    /// `POST /reply`, whose agent is cancelled the moment the HTTP stream
+    /// breaks (`reply.rs`), so a phone that locked or lost signal killed the
+    /// task on the Mac, and `/sessions/{id}/events` never saw the turn, so
+    /// catch-up concluded "nothing running". Now it takes the desktop's path:
+    /// subscribe to `GET /sessions/{id}/events`, then `POST
+    /// /sessions/{id}/reply` (returns at once; the hub owns the turn), and
+    /// render only frames tagged with this turn's request id. Dropping this
+    /// stream cancels nothing on the hub; callers treat a loss as "stopped
+    /// watching" and catch up from the transcript.
     nonisolated func replyStream(_ text: String, sessionId: String) -> AsyncThrowingStream<ReplyDelta, Error> {
         AsyncThrowingStream { continuation in
-            Task {
+            let work = Task {
                 do {
                     await loadSavedPairing()
                     guard let config = await self.config else {
                         continuation.finish(throwing: APIError.notPaired); return
                     }
-                    var req = URLRequest(url: config.baseURL.appendingPathComponent("/reply"))
+                    let requestId = UUID().uuidString.lowercased()
+
+                    // 1. Watch first, so no frame of this turn can slip past
+                    //    between starting it and listening (the hub's replay
+                    //    buffer would cover that too; this is cheaper).
+                    var comps = URLComponents(
+                        url: config.baseURL.appendingPathComponent("/sessions/\(sessionId)/events"),
+                        resolvingAgainstBaseURL: false
+                    )!
+                    comps.queryItems = [URLQueryItem(name: "token", value: config.token)]
+                    var watch = URLRequest(url: comps.url!)
+                    watch.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+                    watch.timeoutInterval = 600
+                    let (bytes, watchResp) = try await URLSession.shared.bytes(for: watch)
+                    try Self.check(watchResp)
+
+                    // 2. Start the turn on the hub.
+                    var req = URLRequest(url: config.baseURL.appendingPathComponent("/sessions/\(sessionId)/reply"))
                     req.httpMethod = "POST"
                     req.setValue("Bearer \(config.token)", forHTTPHeaderField: "Authorization")
                     req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                    req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
                     let msg = ReplyMessage(
                         role: "user",
                         created: Int(Date().timeIntervalSince1970),
                         content: [ReplyContent(type: "text", text: text, thinking: nil)],
                         metadata: ReplyMeta(userVisible: true, agentVisible: true)
                     )
-                    req.httpBody = try JSONEncoder().encode(ReplyRequest(user_message: msg, session_id: sessionId))
+                    req.httpBody = try JSONEncoder().encode(
+                        SessionReplyRequest(request_id: requestId, user_message: msg)
+                    )
+                    let (body, resp) = try await URLSession.shared.data(for: req)
+                    if let http = resp as? HTTPURLResponse,
+                       let refusal = ChatConnection.replyRefusal(status: http.statusCode, body: body) {
+                        throw APIError.daemon(refusal)
+                    }
+                    try Self.check(resp)
 
-                    let (bytes, resp) = try await URLSession.shared.bytes(for: req)
-                    guard let http = resp as? HTTPURLResponse else { throw APIError.badStatus(0) }
-                    if http.statusCode == 401 { throw APIError.unauthorized }
-                    guard (200..<300).contains(http.statusCode) else { throw APIError.badStatus(http.statusCode) }
-
-                    // The parsing — including the segment-break bookkeeping
-                    // that fixes "…works.Let me dig deeper…" — lives in
-                    // ReplyStreamParser (ChatStream.swift) so the regression
-                    // tests can drive it with raw SSE lines.
+                    // 3. Render this turn's frames. The parsing — including the
+                    //    segment-break bookkeeping that fixes "…works.Let me dig
+                    //    deeper…" — lives in ReplyStreamParser (ChatStream.swift)
+                    //    so the regression tests can drive it with raw SSE lines.
                     var parser = ReplyStreamParser()
                     for try await line in bytes.lines {
+                        guard SessionFrame.chatRequestId(of: line) == requestId else { continue }
                         switch parser.consume(line: line) {
                         case .none:
                             break
@@ -210,12 +301,23 @@ actor APIClient {
                             continuation.finish(throwing: APIError.daemon(message)); return
                         }
                     }
-                    continuation.finish()
+                    // The watch ended without a terminal frame (hub restart, or
+                    // the hub closing a lagging subscriber). The turn's fate is
+                    // unknown here: report a loss so the caller catches up from
+                    // the transcript instead of showing a silently cut answer.
+                    continuation.finish(throwing: URLError(.networkConnectionLost))
                 } catch {
                     continuation.finish(throwing: error)
                 }
             }
+            continuation.onTermination = { _ in work.cancel() }
         }
+    }
+
+    private static func check(_ resp: URLResponse) throws {
+        guard let http = resp as? HTTPURLResponse else { throw APIError.badStatus(0) }
+        if http.statusCode == 401 { throw APIError.unauthorized }
+        guard (200..<300).contains(http.statusCode) else { throw APIError.badStatus(http.statusCode) }
     }
 
     /// One frame from the session's reattachable event stream.
@@ -257,7 +359,15 @@ actor APIClient {
                     if http.statusCode == 401 { throw APIError.unauthorized }
                     guard (200..<300).contains(http.statusCode) else { throw APIError.badStatus(http.statusCode) }
 
-                    struct Frame: Decodable { let type: String; let request_ids: [String]? }
+                    struct Frame: Decodable {
+                        let type: String
+                        let request_ids: [String]?
+                        let chat_request_id: String?
+                    }
+                    // 2026-11-06 (F7): phone turns now run on this bus too, and
+                    // a plain connect replays earlier turns' frames — an old
+                    // turn's Finish must not end the wait for the live one.
+                    var live = Set<String>()
                     for try await line in bytes.lines {
                         guard line.hasPrefix("data: ") else { continue }
                         guard let data = String(line.dropFirst(6)).data(using: .utf8),
@@ -265,8 +375,11 @@ actor APIClient {
                         else { continue }
                         switch frame.type {
                         case "ActiveRequests":
+                            live = Set(frame.request_ids ?? [])
                             continuation.yield(.activeRequests(frame.request_ids ?? []))
                         case "Finish", "Error":
+                            // An untagged Error is the hub's "reload" signal.
+                            if let rid = frame.chat_request_id, !live.contains(rid) { break }
                             // Either way the turn is over; the transcript holds
                             // whatever truth there is.
                             continuation.yield(.finished)
@@ -364,7 +477,7 @@ extension APIClient {
     /// hub has no dictation model configured — surfaced as `.dictationUnavailable`
     /// so the UI can show a setup hint instead of a generic failure.
     func transcribe(wav: Data) async throws -> String {
-        guard let config else { throw APIError.notPaired }
+        guard let config = currentConfig() else { throw APIError.notPaired }
         let boundary = "permagent-\(UUID().uuidString)"
         var req = URLRequest(url: config.baseURL.appendingPathComponent("/api/dictation/transcribe"))
         req.httpMethod = "POST"
@@ -401,7 +514,7 @@ extension APIClient {
     /// Returning normally is the ONLY signal that authorises deleting the
     /// audio this data came from. Every throw retains it.
     func transcribeSegment(_ audio: Data, filename: String, mimeType: String) async throws -> String {
-        guard let config else { throw APIError.notPaired }
+        guard let config = currentConfig() else { throw APIError.notPaired }
         let boundary = "permagent-\(UUID().uuidString)"
         var req = URLRequest(url: config.baseURL.appendingPathComponent("/api/dictation/transcribe"))
         req.httpMethod = "POST"
@@ -601,8 +714,9 @@ struct Availability: Decodable {
 // mapping all live in ChatStream.swift — Foundation-only so the regression
 // tests compile them without the app target.
 
-/// A stable per-install chat session id so the conversation persists across
-/// launches.
+/// The suite-wide CURRENT chat session (the hub owns the id; this install
+/// caches it for offline use) - shared by phone chat, phone voice, the Watch
+/// relay and the Watch voice credential.
 ///
 /// The hub does NOT create sessions lazily — that assumption (in the comment
 /// this replaces) is why chat never worked from the phone. Minting a UUID
@@ -612,87 +726,191 @@ struct Availability: Decodable {
 /// reported as "Couldn't reach Henry" — pointing at the network while the
 /// network was fine (diagnosed from the hub log, 2026-08-04).
 ///
-/// Sessions are created by `POST /api/sessions`, which returns the id. The
-/// phone must ask for one and use what it is given.
+/// The phone must ask the hub for the id and use what it is given.
 enum MobileSession {
-    private static let key = "ai.permagent.ios-chat-session"
+    static let key = "ai.permagent.ios-chat-session"
 
     private struct SessionResponse: Decodable { let id: String }
     private struct CreateBody: Encodable { let workingDir: String }
 
-    /// Adopt an existing hub session as this install's conversation and return
-    /// its history as chat bubbles. Both voice and text follow the adopted id,
-    /// because they deliberately share one thread.
+    /// Load an existing hub session's history as chat bubbles.
+    ///
+    /// This is READ-ONLY with respect to the suite-wide current chat: browsing
+    /// an older conversation must not yank the desktop, the Orb and the Watch
+    /// off the live one. A session becomes current only when the user SENDS in
+    /// it (`makeCurrent`) or starts a new chat (`startNewChat`).
     ///
     /// Tool traffic is dropped: a resumed thread should read the way it read
-    /// when it was live — the user's words and the agent's answers — not a
+    /// when it was live - the user's words and the agent's answers - not a
     /// transcript of every tool call underneath them.
     static func adopt(_ id: String) async throws -> [ChatBubble] {
         struct Session: Decodable { let conversation: [StoredMessage]? }
 
         let session = try await APIClient.shared.get("/api/sessions/\(id)", as: Session.self)
-        UserDefaults.standard.set(id, forKey: key)
-        // The mapping (segment joins, role filtering) is ChatTranscript's —
+        // The mapping (segment joins, role filtering) is ChatTranscript's -
         // pure and regression-tested in ChatStreamTests.
         return ChatTranscript.bubbles(from: session.conversation ?? [])
     }
 
-    /// The persisted conversation id, if any — read-only, never creates.
-    /// Cold launch uses this to put the ongoing conversation back on screen
-    /// (and catch up on any reply that finished while the app was closed).
+    /// The last current-chat id the hub gave us - the offline fallback and the
+    /// id cold launch puts back on screen. Read-only, never creates.
     static var persistedId: String? {
         UserDefaults.standard.string(forKey: key)
     }
 
-    /// Forget the current conversation, so the next turn mints a fresh one.
-    ///
-    /// Voice and text share this id deliberately — a spoken turn lands in the
-    /// same thread — so ending it here ends both. Nothing is deleted on the
-    /// hub: the old session keeps its history and stays browsable there; this
-    /// only stops new turns from joining it.
-    static func endConversation() {
-        UserDefaults.standard.removeObject(forKey: key)
+    private struct CurrentResponse: Decodable {
+        let sessionId: String
+        enum CodingKeys: String, CodingKey { case sessionId = "session_id" }
+    }
+    private struct SelectBody: Encodable {
+        let session_id: String?
+        let origin_client: String
     }
 
-    /// The hub-created session for this install, creating one if needed.
+    private static let transport = CurrentChatTransport(
+        fetchCurrent: { try await fetchCurrentChatId() },
+        startNew: {
+            try await APIClient.shared.post(
+                "/api/chat/current-session/new",
+                body: SelectBody(session_id: nil, origin_client: CurrentChatFollow.origin),
+                as: CurrentResponse.self).sessionId
+        },
+        select: { id in
+            try await APIClient.shared.send(
+                "/api/chat/current-session", method: "POST",
+                body: SelectBody(session_id: id, origin_client: CurrentChatFollow.origin))
+        },
+        legacyCreate: {
+            try await APIClient.shared.post(
+                "/api/sessions", body: CreateBody(workingDir: "/tmp"), as: SessionResponse.self).id
+        },
+        routeMissing: { error in
+            if case APIError.badStatus(let code) = error { return code == 404 || code == 405 }
+            return false
+        })
+
+    /// The hub's current id, straight from the hub (no cache write).
+    static func fetchCurrentChatId() async throws -> String {
+        try await APIClient.shared.get("/api/chat/current-session", as: CurrentResponse.self).sessionId
+    }
+
+    /// The suite-wide CURRENT chat session: what phone text chat, phone voice,
+    /// the Watch relay and the Watch voice credential all use.
     ///
-    /// A cached id is verified against the hub before reuse: sessions can be
-    /// deleted on the desktop, and a stale id fails exactly the same way an
-    /// invented one did. Verification is a cheap GET and only happens once per
-    /// launch, so the cost is a single request against never chatting again.
+    /// Asked of the hub on every call (a cheap GET). The cached id answers only
+    /// when the hub is unreachable; a hub that predates the route falls back to
+    /// the old per-install session flow. Never mints a local id.
+    static func currentChatSessionId() async throws -> String {
+        try await CurrentChat.resolve(transport, defaults: .standard, key: key)
+    }
+
+    /// Thin alias kept for existing call sites.
     static func chatSessionId() async throws -> String {
-        if let existing = UserDefaults.standard.string(forKey: key) {
-            if (try? await APIClient.shared.send("/api/sessions/\(existing)", method: "GET")) != nil {
-                return existing
-            }
-            UserDefaults.standard.removeObject(forKey: key)
-        }
-        let created: SessionResponse = try await APIClient.shared.post(
-            "/api/sessions",
-            body: CreateBody(workingDir: "/tmp"),
-            as: SessionResponse.self
-        )
-        UserDefaults.standard.set(created.id, forKey: key)
-        return created.id
+        try await currentChatSessionId()
+    }
+
+    /// "New chat": the hub creates a fresh plain chat and makes it current for
+    /// every surface. Nothing is deleted - the old thread stays in History.
+    static func startNewChat() async throws -> String {
+        try await CurrentChat.startNew(transport, defaults: .standard, key: key)
+    }
+
+    /// Make an existing chat current (the user sent in it). 404 / 422 (not a
+    /// plain chat) and an old hub are ignored; returns whether it took.
+    @discardableResult
+    static func makeCurrent(_ id: String) async -> Bool {
+        await CurrentChat.makeCurrent(id, transport, defaults: .standard, key: key)
     }
 }
 
-struct DaemonEvent: Decodable, Sendable {
-    let type: String
-    let payload: [String: AnyCodable]?
+/// Follows the hub's current chat for the whole app: `current_chat_session_changed`
+/// frames on /events, plus a catch-up on foreground and on voice start (frames
+/// are lost while backgrounded). Views react to `change`; busy sources (a text
+/// reply, a voice turn, a Watch turn) defer the switch until they go quiet.
+@MainActor
+final class CurrentChatMonitor: ObservableObject {
+    static let shared = CurrentChatMonitor()
+
+    struct Change: Equatable {
+        let sessionId: String
+        let revision: Int
+    }
+
+    @Published private(set) var change: Change?
+    /// The id the UI currently treats as the live chat.
+    private(set) var appliedId: String? = MobileSession.persistedId
+
+    private var follow = CurrentChatFollow()
+    private var busySources: Set<String> = []
+    private var loop: Task<Void, Never>?
+    private var revision = 0
+
+    func start() {
+        guard loop == nil else { return }
+        loop = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                if let stream = await APIClient.shared.eventStream(types: [CurrentChatFollow.eventType]) {
+                    for await update in stream {
+                        switch update {
+                        case .connected: await self.refresh()
+                        case .changed(let event): self.handle(event)
+                        case .disconnected: break
+                        }
+                    }
+                }
+                try? await Task.sleep(for: .seconds(5))
+            }
+        }
+    }
+
+    /// The UI now shows `id` as the live chat (own new chat, own send in a
+    /// browsed chat, first resolve). Does not publish a change.
+    func noteShown(_ id: String) {
+        appliedId = id
+        follow = CurrentChatFollow()
+    }
+
+    func setBusy(_ source: String, _ isBusy: Bool) {
+        if isBusy {
+            busySources.insert(source)
+        } else if busySources.remove(source) != nil,
+                  let id = follow.released(applied: appliedId, busy: !busySources.isEmpty) {
+            apply(id)
+        }
+    }
+
+    /// Foreground catch-up: ask the hub and switch if it differs.
+    func refresh() async {
+        guard let hub = try? await MobileSession.fetchCurrentChatId() else { return }
+        reconcile(hub: hub)
+    }
+
+    func reconcile(hub: String) {
+        if let id = follow.reconcile(hubCurrent: hub, applied: appliedId, busy: !busySources.isEmpty) {
+            apply(id)
+        }
+    }
+
+    private func handle(_ event: HubEvents.Frame) {
+        guard event.type == CurrentChatFollow.eventType,
+              let id = event.payload?.session_id, !id.isEmpty else { return }
+        let origin = event.payload?.origin_client
+        if let apply = follow.receive(sessionId: id, origin: origin, applied: appliedId,
+                                      busy: !busySources.isEmpty) {
+            self.apply(apply)
+        }
+    }
+
+    private func apply(_ id: String) {
+        UserDefaults.standard.set(id, forKey: MobileSession.key)
+        appliedId = id
+        revision += 1
+        change = Change(sessionId: id, revision: revision)
+    }
 }
 
-/// Minimal AnyCodable for event payloads.
-///
-/// Backed by a closed enum rather than `Any`. `Any` is not `Sendable`, which
-/// made `DaemonEvent` non-Sendable and meant yielding one into the event
-/// stream's continuation tripped Swift 6's `sending` check ("Sending 'event'
-/// risks causing data races"). Annotating the surrounding closure could not fix
-/// that — the TYPE was the problem, so the annotation only moved the error.
-///
-/// The enum is not a workaround: the decoder below only ever produced a String,
-/// Int, Double or Bool, so this is a faithful — and now checkable —
-/// representation of what the payload could always hold.
+/// Scalar model configuration values displayed by the model picker.
 struct AnyCodable: Decodable, Sendable {
     enum Value: Sendable, Equatable {
         case string(String)
@@ -725,38 +943,59 @@ struct AnyCodable: Decodable, Sendable {
 
 enum KeychainStore {
     private static let key = "ai.permagent.hub-pairing"
-    static func save(_ config: HubConfig) {
-        guard let data = try? JSONEncoder().encode(config) else { return }
+    @discardableResult
+    static func save(_ config: HubConfig) -> Bool {
+        guard let data = try? JSONEncoder().encode(config) else { return false }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrAccount as String: key,
         ]
-        SecItemDelete(query as CFDictionary)
+        // Update in place when an item exists, so a failed write can never
+        // leave the phone with no pairing (delete-then-add would).
+        let attributes: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]
+        let updated = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        if updated == errSecSuccess { return true }
+        // Add only when there is genuinely no item. Any other update failure
+        // must not fall through to an add that would report "duplicate" and
+        // leave the old pairing in place unnoticed.
+        guard updated == errSecItemNotFound else { return false }
         var add = query
-        add[kSecValueData as String] = data
         // The locked phone is the watch's network relay. Make the pairing
         // credential available after the first device unlock so a
         // WatchConnectivity background launch can authenticate while locked.
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        SecItemAdd(add as CFDictionary, nil)
+        add.merge(attributes) { _, new in new }
+        return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
     }
     static func load() -> HubConfig? {
+        if case .found(let config) = loadResult() { return config }
+        return nil
+    }
+
+    /// Like `load`, but says WHY there is no pairing: nothing stored
+    /// (`notFound`), or the Keychain could not be read / the item would not decode
+    /// (`unreadable`). Callers that would act on "no pairing" (clear a marker,
+    /// show the pairing screen) must not treat `unreadable` as `notFound`.
+    static func loadResult() -> KeychainLoad {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrAccount as String: key,
             kSecReturnData as String: true,
         ]
         var out: AnyObject?
-        guard SecItemCopyMatching(query as CFDictionary, &out) == errSecSuccess,
-              let data = out as? Data else { return nil }
-        guard let config = try? JSONDecoder().decode(HubConfig.self, from: data) else { return nil }
+        let status = SecItemCopyMatching(query as CFDictionary, &out)
+        if status == errSecItemNotFound { return .notFound }
+        guard status == errSecSuccess, let data = out as? Data else { return .unreadable }
+        guard let config = try? JSONDecoder().decode(HubConfig.self, from: data) else { return .unreadable }
         var updateQuery = query
         updateQuery.removeValue(forKey: kSecReturnData as String)
         let accessibility: [String: Any] = [
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
         ]
         SecItemUpdate(updateQuery as CFDictionary, accessibility as CFDictionary)
-        return config
+        return .found(config)
     }
 }
 

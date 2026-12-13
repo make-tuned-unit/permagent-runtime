@@ -7,7 +7,7 @@ import { Button } from '../common/Button';
 import { Chip } from '../common/Chip';
 import { navigateToTool } from '../../lib/store';
 import { useTheme } from '../../styles/useTheme';
-import { space, textSize } from '../../styles/tokens';
+import { space, textSize, radius, alpha } from '../../styles/tokens';
 
 // The Financier — market research and the Finance tab ledger. Reports numbers;
 // never sizes a position and cannot place an order. Live state comes from the
@@ -34,12 +34,12 @@ export function FinancierHUD({ visible, onClose }: FinancierHUDProps) {
   const live = runtime.find(a => a.id === 'financier');
   const isDaemon = live?.source === 'daemon';
   const label = !isDaemon
-    ? 'STANDING BY'
+    ? 'Standing By'
     : live?.hudState === 'working'
-      ? 'RESEARCHING'
+      ? 'Researching'
       : live?.hudState === 'error'
-        ? 'QUOTE FAILED'
-        : 'ON THE LEDGER';
+        ? 'Quote Failed'
+        : 'On the Ledger';
   const pillColor = isDaemon && live?.hudState === 'error' ? STATE.error : FINANCIER_TRIM;
 
   // A daemon-backed reading is a live one and is drawn as such — filled, with
@@ -51,7 +51,7 @@ export function FinancierHUD({ visible, onClose }: FinancierHUDProps) {
     : <Chip kind="static" color={pillColor}>{label}</Chip>;
 
   return (
-    <HudShell visible={visible} onClose={onClose} title="THE FINANCIER" statusPill={statusPill}>
+    <HudShell visible={visible} onClose={onClose} title="The Financier" statusPill={statusPill}>
       <div style={{ padding: `${space.xs}px 14px ${space.md}px` }}>
         <span style={{ fontSize: textSize.micro, color: colors.textMuted, lineHeight: 1.5 }}>
           Owns the Finance tab. The Orchestrator can see the board and
@@ -61,7 +61,7 @@ export function FinancierHUD({ visible, onClose }: FinancierHUDProps) {
         </span>
       </div>
 
-      <Section title="KEEPS" trimColor={FINANCIER_TRIM}>
+      <Section title="Keeps" trimColor={FINANCIER_TRIM}>
         <Bullet>Live quotes on the watchlist (fetched at read time, never stored)</Bullet>
         <Bullet>Research notes, optionally tied to a ticker</Bullet>
         <Bullet>A record of positions you say you already took</Bullet>
@@ -69,7 +69,7 @@ export function FinancierHUD({ visible, onClose }: FinancierHUDProps) {
         <Bullet>Optional: your own stock scanner, if it is running</Bullet>
       </Section>
 
-      <Section title="THE LEASH" trimColor={COLORS.neonAmber}>
+      <Section title="The Leash" trimColor={COLORS.neonAmber}>
         <div style={{ fontSize: textSize.micro, color: colors.text, lineHeight: 1.5 }}>
           No size advice. Permagent does not hold CLOB keys. Starting Polybot
           lets that bot trade on Polymarket.
@@ -77,7 +77,7 @@ export function FinancierHUD({ visible, onClose }: FinancierHUDProps) {
       </Section>
 
       <div style={{ padding: `${space.md}px 14px ${space.xl}px` }}>
-        <Button
+        <Button size="legacy"
           colors={colors}
           variant="ghostOn"
           type="button"
@@ -89,15 +89,14 @@ export function FinancierHUD({ visible, onClose }: FinancierHUDProps) {
           style={{
             '--pa-btn-bg': 'transparent',
             '--pa-btn-fg': FINANCIER_TRIM,
-            '--pa-btn-border': `${FINANCIER_TRIM}66`,
-            '--pa-btn-bg-hover': `${FINANCIER_TRIM}1F`,
+            '--pa-btn-border': alpha(FINANCIER_TRIM, 0.4),
+            '--pa-btn-bg-hover': alpha(FINANCIER_TRIM, 0.122),
             '--pa-btn-border-hover': FINANCIER_TRIM,
             '--pa-btn-bg-active': 'transparent',
             '--pa-btn-pad': '6px 10px',
-            '--pa-btn-radius': '3px',
+            '--pa-btn-radius': `${radius.xs}px`,
             '--pa-btn-weight': 600,
             fontSize: textSize.micro,
-            letterSpacing: '0.04em',
           } as CSSProperties}
         >
           OPEN THE FINANCE TAB

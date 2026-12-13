@@ -105,6 +105,32 @@ describe('PersonDetailModal projects row', () => {
     expect(chip!.textContent).toContain('Acme Deal');
   });
 
+  it('keeps Calendar unchanged unless the user opts in when logging a meeting', async () => {
+    mockApi({ projectsFail: false });
+    await render();
+    const start = container.querySelector<HTMLButtonElement>('button[aria-label="Log a meeting"]');
+    expect(start).not.toBeNull();
+    await act(async () => { start!.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+
+    // The Calendar choice is a switch labelled "Add to Calendar" now (it was a checkbox).
+    const calendar = container.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="Add to Calendar"]');
+    expect(calendar).not.toBeNull();
+    expect(calendar!.getAttribute('aria-checked')).toBe('false');
+    await act(async () => { button('Log meeting').dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+    const request = apiFetch.mock.calls.find(([url, options]) => url.endsWith('/meetings') && options?.method === 'POST');
+    expect(request).toBeDefined();
+    expect(JSON.parse(request![1].body).sync_calendar).toBe(false);
+
+    const nextStart = container.querySelector<HTMLButtonElement>('button[aria-label="Log a meeting"]')!;
+    await act(async () => { nextStart.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+    const optedIn = container.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="Add to Calendar"]')!;
+    await act(async () => { optedIn.click(); });
+    expect(optedIn.getAttribute('aria-checked')).toBe('true');
+    await act(async () => { button('Log meeting').dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+    const createRequests = apiFetch.mock.calls.filter(([url, options]) => url.endsWith('/meetings') && options?.method === 'POST');
+    expect(JSON.parse(createRequests[1][1].body).sync_calendar).toBe(true);
+  });
+
   it('navigates to the project and gets out of the way', async () => {
     mockApi({ projectsFail: false });
     const onClose = vi.fn();

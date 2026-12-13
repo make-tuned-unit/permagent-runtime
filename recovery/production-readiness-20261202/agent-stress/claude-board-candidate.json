@@ -1,0 +1,30 @@
+{
+  "candidateDaemonSha256": "41de1a4c7f273d14032fd332e1cf5cc2b91acadca6c21659e1e08f7347053a15",
+  "worker": "claude_code",
+  "binaryVersion": "2.1.334",
+  "fixture": "scripted Messages API responses on loopback",
+  "initiatingRoute": "/api/projects/{id}/roadmap/goals",
+  "providerRequests": [
+    {
+      "modelAlias": "claude-opus-5-5",
+      "toolResults": 0,
+      "toolError": false
+    },
+    {
+      "modelAlias": "claude-opus-5-5",
+      "toolResults": 1,
+      "toolError": false
+    }
+  ],
+  "cardState": "in_progress",
+  "workerFile": "release-check.txt",
+  "workerFileText": "Start the local preview and confirm the welcome page loads.",
+  "budgetPinnedToCard": true,
+  "workerSummary": "Prepared the local release check.",
+  "workerHead": "7d6bcad7f4f5a03781c0424477d2c1e2bbbf3ff8",
+  "baselineHead": "92e214696fd669b220cc1d192a56ff7cbeccf08b",
+  "mainKeptBaseline": true,
+  "externalNetwork": "denied",
+  "publications": 0,
+  "cardStateAfterRestart": "ready"
+}

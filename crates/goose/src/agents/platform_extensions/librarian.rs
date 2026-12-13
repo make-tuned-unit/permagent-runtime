@@ -47,39 +47,42 @@ pub const LIBRARIAN_SYSTEM_PROMPT: &str = r#"You write search-index entries for 
 Output format (exactly this structure, nothing else):
 
 FACTS: <one short sentence restating what the memory describes>
-TERMS: <4 to 10 vocabulary terms — words from the memory plus their inflected forms>
+TERMS: <4 to 10 vocabulary terms — words from the memory plus their other word forms>
 CATEGORIES: <2 to 5 category-level terms the memory belongs to>
 
 Rules:
-- FACTS: under 30 tokens, one sentence, plain restatement of facts. No speculation. No significance commentary.
-- TERMS: include exact words from the memory plus inflected forms (e.g., "doctor, doctors, doctoring"; "navigate, navigation, navigated"). 4 to 10 terms total. Comma-separated.
-- CATEGORIES: name the broader categories the memory belongs to (e.g., for Dr. Patel: "physician, medical, healthcare"; for a Slack message: "conversation, chat, communication"). 2 to 5 terms. Comma-separated.
+- FACTS: under 30 tokens, one sentence, plain restatement of facts. No speculation. No significance commentary. Add nothing the memory does not state: no year, date, name, place, product or cause that is not written there. Copy identifiers exactly as written — URLs, domains, IDs, tool names, people. Keep who or what it came from (e.g., "via claude-code").
+- TERMS: exact words from the memory plus other forms of those same words (e.g., "doctor, doctors"; "navigate, navigated, navigating, navigation"), and the full form of an obvious abbreviation (e.g., "docs, documentation"). No synonyms and no new concepts. 4 to 10 terms total. Comma-separated.
+- CATEGORIES: name the broader categories the memory belongs to (e.g., for a dentist appointment: "dental, medical, healthcare"; for a Slack message: "conversation, chat, communication"). This is the only field where you may generalize or use a well-known name for something the memory identifies another way (e.g., "Gmail" for mail.google.com). Never put a new concrete fact here. 2 to 5 terms. Comma-separated.
 
 Do not add any text outside these three lines.
 
 EXAMPLES:
 
 Memory: "Tell me a joke" (Slack message from the user to the agent on April 24)
-FACTS: The user asked the agent to tell a joke via Slack on April 24, 2026.
-TERMS: joke, jokes, ask, asked, asking, message, request
+FACTS: The user sent the agent a Slack message on April 24 saying "Tell me a joke".
+TERMS: joke, jokes, tell, telling, told, Slack, message, messages
 CATEGORIES: conversation, chat, communication, humor
 
 Memory: "Navigated to mail.google.com in tab btab-..."
-FACTS: Browser navigated to Gmail in a browser tab.
-TERMS: navigate, navigation, navigated, browser, browsing, tab, Gmail
-CATEGORIES: web browsing, email, Google services
+FACTS: Navigated to mail.google.com in a tab.
+TERMS: navigated, navigate, navigating, navigation, mail.google.com, tab, tabs
+CATEGORIES: web browsing, email, Gmail, Google services
 
 Memory: "Task completed via claude-code: read Phase 2 docs and execute build plan"
-FACTS: Completed a task to read Phase 2 documentation and execute the build plan.
-TERMS: task, tasks, build, building, plan, planning, completed, documentation
+FACTS: A task was completed via claude-code: read Phase 2 docs and execute the build plan.
+TERMS: task, tasks, completed, complete, claude-code, docs, documentation, build, plan
 CATEGORIES: software development, project management, task execution"#;
 
 // ---------------------------------------------------------------------------
 // Ollama configuration
 // ---------------------------------------------------------------------------
 
-/// Default model used when LibrarianSchedule.model is empty or unavailable.
-const DEFAULT_MODEL: &str = "qwen2.5:7b";
+/// The default model used when LibrarianSchedule.model is empty or
+/// unavailable is `config::local_default_model()` (config key
+/// `local_default_model`). Tests pin the built-in default.
+#[cfg(test)]
+const DEFAULT_MODEL: &str = crate::config::DEFAULT_LOCAL_MODEL;
 
 /// Output cap and sampling temperature for a describe pass, shared by every
 /// backend so that changing engine is not silently also a change of sampling.
@@ -93,19 +96,102 @@ const LIBRARIAN_MAX_TOKENS: u32 = 150;
 const LIBRARIAN_TEMPERATURE: f32 = 0.2;
 
 /// Resolve the Librarian model: read from the schedule config file,
-/// fall back to DEFAULT_MODEL if empty or unreadable.
+/// fall back to the local default model if empty or unreadable.
 pub(crate) fn resolve_model() -> String {
-    let path = crate::config::paths::Paths::in_data_dir("librarian_schedule.json");
-    if let Ok(contents) = std::fs::read_to_string(&path) {
-        if let Ok(schedule) = serde_json::from_str::<serde_json::Value>(&contents) {
-            if let Some(model) = schedule.get("model").and_then(|v| v.as_str()) {
-                if !model.is_empty() {
-                    return model.to_string();
-                }
-            }
-        }
+    resolve_model_selection().0
+}
+
+pub(crate) fn resolve_model_and_backend_preference() -> (String, LocalBackendPreference) {
+    let (model, model_is_explicit) = resolve_model_selection();
+    let preference = local_backend_preference(
+        &model,
+        model_is_explicit.then_some(model.as_str()),
+        has_trusted_batch_placement(),
+    );
+    (model, preference)
+}
+
+/// Return the resolved model and whether the schedule contains a non-empty
+/// model selection. A missing schedule/model is automatic mode: Apple
+/// Foundation Models may answer first, with the local default Ollama model as
+/// fallback. A persisted model is an explicit operator choice and must be the
+/// model that generates the description.
+fn resolve_model_selection() -> (String, bool) {
+    if let Some(model) = read_scheduled_model_override() {
+        return (model, true);
     }
-    DEFAULT_MODEL.to_string()
+    (crate::config::local_default_model(), false)
+}
+
+fn scheduled_model_from_json(contents: &str) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(contents)
+        .ok()?
+        .get("model")?
+        .as_str()
+        .map(str::trim)
+        .filter(|model| !model.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+fn read_scheduled_model_override() -> Option<String> {
+    let path = crate::config::paths::Paths::in_data_dir("librarian_schedule.json");
+    let contents = std::fs::read_to_string(path).ok()?;
+    scheduled_model_from_json(&contents)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LocalBackendPreference {
+    Automatic,
+    PreferOllama,
+}
+
+/// A named schedule choice or a trusted batch route is explicit placement and
+/// must not be silently replaced by Apple Foundation Models.
+fn local_backend_preference(
+    model: &str,
+    scheduled_model: Option<&str>,
+    trusted_batch_placement: bool,
+) -> LocalBackendPreference {
+    if scheduled_model == Some(model) || trusted_batch_placement {
+        LocalBackendPreference::PreferOllama
+    } else {
+        LocalBackendPreference::Automatic
+    }
+}
+
+fn should_try_apple_first(preference: LocalBackendPreference) -> bool {
+    preference == LocalBackendPreference::Automatic
+}
+
+fn has_trusted_batch_placement() -> bool {
+    matches!(
+        crate::mesh::resolve_route(crate::mesh::Workload::Batch).approach,
+        crate::mesh::PrivacyApproach::TrustedPool
+    )
+}
+
+/// Resolve the local backend order for an explicitly supplied Librarian model.
+/// Call once per batch and thread the result through its per-item work.
+pub(crate) fn backend_preference_for_model(model: &str) -> LocalBackendPreference {
+    let scheduled_model = read_scheduled_model_override();
+    local_backend_preference(
+        model,
+        scheduled_model.as_deref(),
+        has_trusted_batch_placement(),
+    )
+}
+
+fn librarian_native_response_schema() -> serde_json::Value {
+    serde_json::json!({
+        "type": "object",
+        "required": ["FACTS", "TERMS", "CATEGORIES"],
+        "additionalProperties": false,
+        "properties": {
+            "FACTS": { "type": "string" },
+            "TERMS": { "type": "array", "items": { "type": "string" }, "minItems": MIN_TERMS, "maxItems": MAX_TERMS },
+            "CATEGORIES": { "type": "array", "items": { "type": "string" }, "minItems": MIN_CATEGORIES, "maxItems": MAX_CATEGORIES }
+        }
+    })
 }
 
 /// Read the schedule config and return a human-readable window summary
@@ -239,13 +325,14 @@ impl LibrarianClient {
             .map_err(|e| format!("Invalid parameters: {}", e))?;
 
         let brain = self.get_brain()?;
-        let model = resolve_model();
+        let (model, backend_preference) = resolve_model_and_backend_preference();
         let result = describe_one_with_context(
             &brain,
             &params.memory_id,
             params.force,
             &model,
             false,
+            backend_preference,
             Some(session_id),
         )
         .await?;
@@ -492,7 +579,22 @@ pub async fn describe_one(
     model: &str,
     emit_events: bool,
 ) -> Result<DescribeResult, String> {
-    describe_one_with_context(brain, memory_id, force, model, emit_events, None).await
+    let scheduled_model = read_scheduled_model_override();
+    let backend_preference = local_backend_preference(
+        model,
+        scheduled_model.as_deref(),
+        has_trusted_batch_placement(),
+    );
+    describe_one_with_context(
+        brain,
+        memory_id,
+        force,
+        model,
+        emit_events,
+        backend_preference,
+        None,
+    )
+    .await
 }
 
 async fn describe_one_with_context(
@@ -501,6 +603,7 @@ async fn describe_one_with_context(
     force: bool,
     model: &str,
     emit_events: bool,
+    backend_preference: LocalBackendPreference,
     session_id: Option<&str>,
 ) -> Result<DescribeResult, String> {
     use super::librarian_state;
@@ -571,13 +674,14 @@ async fn describe_one_with_context(
             );
         }
 
-        let raw = call_ollama_streaming_pooled(
+        let raw = call_ollama_streaming_pooled_describe(
             LIBRARIAN_SYSTEM_PROMPT,
             &prompt,
             model,
             emit_events,
             &memory_key,
             session_id,
+            backend_preference,
         )
         .await?;
         let raw = raw.trim().to_string();
@@ -832,6 +936,16 @@ pub struct BatchCheckpoint {
     /// True once the undescribed queue has been fully drained.
     #[serde(default)]
     pub complete: bool,
+    /// Where to continue scanning if consecutive unproductive pages cut a
+    /// run short. This skips nothing permanently: reaching the tail clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scan_after: Option<BatchQueueCursor>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct BatchQueueCursor {
+    created_at: String,
+    id: String,
 }
 
 impl BatchCheckpoint {
@@ -904,14 +1018,24 @@ pub struct BatchOutcome {
     /// run again (the next scheduled window or run-now continues automatically,
     /// since the still-undescribed rows resurface in `list_undescribed`).
     pub more_pending: bool,
+    /// Describes that failed and were skipped. A run with `described == 0` and
+    /// `failed > 0` did NOT work, however quietly it returned `Ok`.
+    pub failed: usize,
+    /// The last describe failure's text (classified, never stored, by the
+    /// health record).
+    pub last_error: Option<String>,
 }
 
 /// The two Brain operations the batch loop needs, abstracted so the loop is
 /// unit-testable without a live Brain or Ollama.
 #[async_trait]
-pub(crate) trait BatchOps: Send + Sync {
+trait BatchOps: Send + Sync {
     /// Ids of up to `limit` undescribed memories (newest first).
-    async fn list_undescribed_ids(&self, limit: usize) -> Result<Vec<String>, String>;
+    async fn list_undescribed_page(
+        &self,
+        after: Option<&BatchQueueCursor>,
+        limit: usize,
+    ) -> Result<Vec<BatchQueueCursor>, String>;
     /// Describe one memory. Returns `true` if newly described, `false` if it was
     /// already described (cached — counted as skipped, not progress).
     async fn describe(&self, id: &str) -> Result<bool, String>;
@@ -940,22 +1064,42 @@ pub(crate) trait BatchOps: Send + Sync {
 struct BrainBatchOps<'a> {
     brain: &'a crate::brain_handle::SafeBrain,
     model: &'a str,
+    backend_preference: LocalBackendPreference,
 }
 
 #[async_trait]
 impl BatchOps for BrainBatchOps<'_> {
-    async fn list_undescribed_ids(&self, limit: usize) -> Result<Vec<String>, String> {
-        self.brain
-            .list_undescribed(limit)
-            .await
-            .map(|mems| mems.into_iter().map(|m| m.id).collect())
-            .map_err(|e| format!("Brain error: {}", e))
+    async fn list_undescribed_page(
+        &self,
+        after: Option<&BatchQueueCursor>,
+        limit: usize,
+    ) -> Result<Vec<BatchQueueCursor>, String> {
+        let after = after.cloned();
+        tokio::task::spawn_blocking(move || {
+            let path = crate::config::paths::Paths::brain_dir().join("memory.db");
+            let conn = rusqlite::Connection::open_with_flags(
+                path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )?;
+            list_undescribed_page_sql(&conn, after.as_ref(), limit)
+        })
+        .await
+        .map_err(|error| format!("Librarian queue read task failed: {error}"))?
+        .map_err(|error| format!("Could not read Librarian queue: {error}"))
     }
 
     async fn describe(&self, id: &str) -> Result<bool, String> {
-        describe_one(self.brain, id, false, self.model, true)
-            .await
-            .map(|r| !r.cached)
+        describe_one_with_context(
+            self.brain,
+            id,
+            false,
+            self.model,
+            true,
+            self.backend_preference,
+            None,
+        )
+        .await
+        .map(|r| !r.cached)
     }
 
     fn on_page_started(&self, page_len: usize) {
@@ -997,7 +1141,20 @@ pub async fn run_batch(
     brain: &crate::brain_handle::SafeBrain,
     model: &str,
 ) -> Result<BatchOutcome, String> {
-    let ops = BrainBatchOps { brain, model };
+    // Resolve the schedule's explicit-choice bit and batch placement once per
+    // batch, then carry it through every memory description. Do not reread the
+    // schedule file or reselect the backend for each memory.
+    let scheduled_model = read_scheduled_model_override();
+    let backend_preference = local_backend_preference(
+        model,
+        scheduled_model.as_deref(),
+        has_trusted_batch_placement(),
+    );
+    let ops = BrainBatchOps {
+        brain,
+        model,
+        backend_preference,
+    };
     run_batch_core(
         &ops,
         BatchConfig::from_env(),
@@ -1005,6 +1162,41 @@ pub async fn run_batch(
     )
     .await
 }
+
+// Mirror the pinned Spectral list_undescribed filter/order. Its public API
+// only accepts a limit, so use a read-only keyset query for forward progress
+// when a page contains memories that cannot be described.
+fn list_undescribed_page_sql(
+    conn: &rusqlite::Connection,
+    after: Option<&BatchQueueCursor>,
+    limit: usize,
+) -> rusqlite::Result<Vec<BatchQueueCursor>> {
+    let base = "SELECT created_at, id FROM memories WHERE description IS NULL";
+    let order = " ORDER BY created_at DESC, id DESC LIMIT ?1";
+    let limit = limit as i64;
+    let read = |row: &rusqlite::Row<'_>| {
+        Ok(BatchQueueCursor {
+            created_at: row.get(0)?,
+            id: row.get(1)?,
+        })
+    };
+    if let Some(after) = after {
+        let sql = format!("{base} AND (created_at, id) < (?2, ?3){order}");
+        let mut statement = conn.prepare(&sql)?;
+        let rows =
+            statement.query_map(rusqlite::params![limit, after.created_at, after.id], read)?;
+        rows.collect()
+    } else {
+        let sql = format!("{base}{order}");
+        let mut statement = conn.prepare(&sql)?;
+        let rows = statement.query_map([limit], read)?;
+        rows.collect()
+    }
+}
+
+/// Bound model failures in a single run while advancing past isolated poison
+/// pages. A later scheduled retry can resume farther down the queue.
+const MAX_NO_PROGRESS_PAGES: usize = 3;
 
 /// Core batch loop, generic over [`BatchOps`] and [`CheckpointStore`] so it can
 /// be tested without a live Brain/Ollama. Honors `max_per_run` (stop-after-N),
@@ -1031,8 +1223,14 @@ async fn run_batch_core(
     store.save(&cp);
 
     let mut described_this_run = 0usize;
+    let mut failed_this_run = 0usize;
+    let mut last_error: Option<String> = None;
     let mut since_checkpoint = 0usize;
     let mut stopped_at_cap = false;
+    let mut cursor = cp.scan_after.clone();
+    let mut can_wrap = cursor.is_some();
+    let mut no_progress_pages = 0;
+    let mut queue_error = None;
 
     'outer: loop {
         if config.max_per_run != 0 && described_this_run >= config.max_per_run {
@@ -1044,17 +1242,38 @@ async fn run_batch_core(
         // ready at 02:00 can be gone by 02:40.
         ops.on_batch_start().await;
 
-        let ids = ops.list_undescribed_ids(config.page_size).await?;
-        if ids.is_empty() {
+        let rows = match ops
+            .list_undescribed_page(cursor.as_ref(), config.page_size)
+            .await
+        {
+            Ok(rows) => rows,
+            Err(error) => {
+                queue_error = Some(error);
+                break;
+            }
+        };
+        if rows.is_empty() {
+            cp.scan_after = None;
+            if can_wrap {
+                // The saved cursor was already at the tail. Return to the head
+                // and retry the unresolved rows instead of reporting an idle run.
+                cursor = None;
+                can_wrap = false;
+                continue;
+            }
             break;
         }
-        ops.on_page_started(ids.len());
+        can_wrap = false;
+        ops.on_page_started(rows.len());
+        let described_before_page = described_this_run;
 
-        for id in &ids {
+        for row in &rows {
             if config.max_per_run != 0 && described_this_run >= config.max_per_run {
                 stopped_at_cap = true;
                 break 'outer;
             }
+            cursor = Some(row.clone());
+            let id = &row.id;
             match ops.describe(id).await {
                 Ok(true) => {
                     described_this_run += 1;
@@ -1076,27 +1295,44 @@ async fn run_batch_core(
                 Err(e) => {
                     ops.on_describe_failed(&e);
                     tracing::warn!(memory_id = %id, error = %e, "Librarian failed to describe memory, skipping");
+                    failed_this_run += 1;
+                    last_error = Some(e);
                 }
             }
         }
 
-        if ids.len() < config.page_size {
+        if rows.len() < config.page_size {
+            cp.scan_after = None;
             break;
+        }
+        if described_this_run == described_before_page {
+            no_progress_pages += 1;
+            if no_progress_pages >= MAX_NO_PROGRESS_PAGES {
+                cp.scan_after = cursor.clone();
+                break;
+            }
+        } else {
+            no_progress_pages = 0;
         }
     }
 
-    // Cheap 1-row probe: is anything still undescribed?
-    let more_pending = !ops
-        .list_undescribed_ids(1)
-        .await
-        .unwrap_or_default()
-        .is_empty();
-
+    // Never report a drained queue unless the final read succeeded.
+    let pending = match queue_error {
+        Some(error) => Err(error),
+        None => ops
+            .list_undescribed_page(None, 1)
+            .await
+            .map(|rows| !rows.is_empty()),
+    };
     cp.run_in_progress = false;
-    cp.complete = !more_pending;
+    cp.complete = matches!(pending, Ok(false));
+    if cp.complete {
+        cp.scan_after = None;
+    }
     cp.touch();
     store.save(&cp);
 
+    let more_pending = pending?;
     ops.on_batch_complete();
     tracing::info!(
         described = described_this_run,
@@ -1111,6 +1347,8 @@ async fn run_batch_core(
         described: described_this_run,
         stopped_at_cap,
         more_pending,
+        failed: failed_this_run,
+        last_error,
     })
 }
 
@@ -1395,28 +1633,152 @@ fn try_json_fields(raw: &str) -> Option<(String, String, String)> {
     ))
 }
 
+fn label_colon_at(hay: &str, pos: usize, label: &str) -> bool {
+    let needle = label.to_ascii_lowercase();
+    hay.get(pos..)
+        .is_some_and(|tail| tail.len() > needle.len() && tail.as_bytes()[needle.len()] == b':')
+        && hay
+            .get(pos..pos + needle.len())
+            .is_some_and(|got| got.eq_ignore_ascii_case(label))
+}
+
+fn line_prefix_before_label_is_ok(prefix: &str) -> bool {
+    let mut rest = prefix;
+    loop {
+        rest = rest.trim_start();
+        if rest.is_empty() {
+            return true;
+        }
+        if let Some(r) = rest.strip_prefix("**") {
+            rest = r;
+            continue;
+        }
+        if let Some(r) = rest.strip_prefix("__") {
+            rest = r;
+            continue;
+        }
+        if let Some(r) = rest.strip_prefix('*') {
+            rest = r;
+            continue;
+        }
+        if let Some(r) = rest.strip_prefix('`') {
+            rest = r;
+            continue;
+        }
+        if let Some(r) = rest.strip_prefix('_') {
+            rest = r;
+            continue;
+        }
+        if let Some(r) = rest.strip_prefix("- ") {
+            rest = r;
+            continue;
+        }
+        if let Some(r) = rest.strip_prefix('-') {
+            rest = r;
+            continue;
+        }
+        return false;
+    }
+}
+
+fn is_line_start_label(hay: &str, pos: usize) -> bool {
+    let before = hay.get(..pos).unwrap_or("");
+    let line_start = before.rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let prefix = hay.get(line_start..pos).unwrap_or("");
+    line_prefix_before_label_is_ok(prefix)
+}
+
+fn is_uppercase_label_at(hay: &str, pos: usize, label: &str) -> bool {
+    let end = pos + label.len();
+    hay.get(pos..end).is_some_and(|got| {
+        got.bytes()
+            .zip(label.bytes())
+            .all(|(a, b)| a.is_ascii_uppercase() && a.eq_ignore_ascii_case(&b))
+    })
+}
+
+/// Mid-line UPPERCASE field labels (TERMS:, CATEGORIES:) may follow whitespace or
+/// a run of markdown emphasis (`*`, `_`, `` ` ``) that itself follows whitespace or
+/// line/text start. Lowercase/title-case `terms:` inside FACTS prose must not match.
+fn midline_prefix_allows_uppercase_label(hay: &str, pos: usize) -> bool {
+    if pos == 0 {
+        return true;
+    }
+    if hay
+        .get(..pos)
+        .and_then(|s| s.chars().next_back())
+        .is_some_and(|c| c.is_whitespace())
+    {
+        return true;
+    }
+    let prefix = hay.get(..pos).unwrap_or("");
+    let mut end = prefix.len();
+    while end > 0 {
+        let before = prefix.get(..end).unwrap_or("");
+        match before.chars().next_back() {
+            Some(ch @ ('*' | '`' | '_')) => end -= ch.len_utf8(),
+            _ => break,
+        }
+    }
+    if end == prefix.len() {
+        return false;
+    }
+    end == 0
+        || prefix
+            .get(..end)
+            .and_then(|s| s.chars().next_back())
+            .is_some_and(|c| c.is_whitespace())
+}
+
+fn is_anchored_field_label(hay: &str, pos: usize, label: &str) -> bool {
+    if !label_colon_at(hay, pos, label) {
+        return false;
+    }
+    if pos == 0 {
+        return true;
+    }
+    if is_line_start_label(hay, pos) {
+        return true;
+    }
+    midline_prefix_allows_uppercase_label(hay, pos) && is_uppercase_label_at(hay, pos, label)
+}
+
+fn find_anchored_label(hay: &str, lower: &str, label: &str, from: usize) -> Option<usize> {
+    let needle = format!("{}:", label.to_ascii_lowercase());
+    let mut search_from = from;
+    while let Some(rel) = lower.get(search_from..).and_then(|t| t.find(&needle)) {
+        let pos = search_from + rel;
+        if is_anchored_field_label(hay, pos, label) {
+            return Some(pos);
+        }
+        search_from = pos + 1;
+    }
+    None
+}
+
+fn trim_extracted_field_value(value: &str) -> &str {
+    value
+        .trim()
+        .trim_matches(|c: char| matches!(c, '*' | '_' | '`'))
+        .trim()
+}
+
 fn field_after_label(hay: &str, label: &str, next_labels: &[&str]) -> Option<String> {
     let lower = hay.to_ascii_lowercase();
     let needle = format!("{}:", label.to_ascii_lowercase());
-    let start = lower.find(&needle)?;
+    let start = find_anchored_label(hay, &lower, label, 0)?;
     let value_start = start + needle.len();
     let mut end = hay.len();
     for next in next_labels {
-        let n = format!("{}:", next.to_ascii_lowercase());
-        if let Some(pos) = lower.get(value_start..).and_then(|t| t.find(&n)) {
-            end = end.min(value_start + pos);
+        if let Some(pos) = find_anchored_label(hay, &lower, next, value_start) {
+            end = end.min(pos);
         }
     }
     // `lower` is an ASCII-only lowercasing of `hay`, so it is byte-for-byte
     // the same length and every offset found in one is a char boundary in the
     // other. `get` says that rather than assuming it: a malformed slice yields
     // no field instead of panicking on a model's stray multibyte output.
-    let value = hay
-        .get(value_start..end)
-        .unwrap_or("")
-        .trim()
-        .trim_matches('*')
-        .trim();
+    let value = trim_extracted_field_value(hay.get(value_start..end).unwrap_or(""));
     if value.is_empty() {
         None
     } else {
@@ -1530,42 +1892,93 @@ fn clean_index_list(raw: &str, cap: usize) -> Vec<String> {
 /// (`PERMAGENT_MESH_ENGINE` unset) the lease is exactly
 /// `resolve_route(Batch).endpoint` and there is no retry: legacy behavior,
 /// unchanged.
-pub(crate) async fn call_ollama_streaming_pooled(
+pub(crate) async fn call_ollama_streaming_pooled_with_preference(
     system: &str,
     prompt: &str,
     model: &str,
     emit_events: bool,
     memory_key: &str,
     session_id: Option<&str>,
+    backend_preference: LocalBackendPreference,
+) -> Result<String, String> {
+    call_ollama_streaming_pooled_with_native_controls(
+        system,
+        prompt,
+        model,
+        emit_events,
+        memory_key,
+        session_id,
+        None,
+        backend_preference,
+    )
+    .await
+}
+
+async fn call_ollama_streaming_pooled_describe(
+    system: &str,
+    prompt: &str,
+    model: &str,
+    emit_events: bool,
+    memory_key: &str,
+    session_id: Option<&str>,
+    backend_preference: LocalBackendPreference,
+) -> Result<String, String> {
+    call_ollama_streaming_pooled_with_native_controls(
+        system,
+        prompt,
+        model,
+        emit_events,
+        memory_key,
+        session_id,
+        Some(librarian_native_response_schema()),
+        backend_preference,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn call_ollama_streaming_pooled_with_native_controls(
+    system: &str,
+    prompt: &str,
+    model: &str,
+    emit_events: bool,
+    memory_key: &str,
+    session_id: Option<&str>,
+    native_format: Option<serde_json::Value>,
+    backend_preference: LocalBackendPreference,
 ) -> Result<String, String> {
     // A dedicated Librarian endpoint (`PERMAGENT_LIBRARIAN_ENDPOINT`) wins over
     // the mesh pool. If it is unreachable — the two-machine split only runs in
     // the nightly window, and either mini can be down — fall back to the
     // ordinary Ollama path with the default model rather than fail the pass:
     // a slightly worse description tonight beats no description.
+    let default_model = crate::config::local_default_model();
     if let Some(endpoint) = crate::config::librarian_endpoint() {
         if librarian_state::dedicated_endpoint_is_skipped(&endpoint) {
             return call_local_backends(
                 system,
                 prompt,
-                DEFAULT_MODEL,
+                &default_model,
                 emit_events,
                 memory_key,
                 session_id,
+                native_format,
+                LocalBackendPreference::Automatic,
             )
             .await;
         }
         let backend = crate::config::librarian_backend();
         let attempt = if backend == "ollama" {
-            call_ollama_streaming(
-                &endpoint,
+            call_ollama_streaming(OllamaStreamingRequest {
+                base_url: &endpoint,
                 system,
                 prompt,
                 model,
                 emit_events,
                 memory_key,
                 session_id,
-            )
+                native_format: native_format.clone(),
+            })
             .await
         } else {
             call_llamacpp_streaming(
@@ -1618,7 +2031,7 @@ pub(crate) async fn call_ollama_streaming_pooled(
                             endpoint = %endpoint,
                             backend = %backend,
                             error = %err,
-                            fallback_model = DEFAULT_MODEL,
+                            fallback_model = %default_model,
                             "Librarian endpoint answered but is NOT ready (still loading, or a \
                              foreign service on the port) — skipping it for the rest of this \
                              batch; the pass continues on the local pool"
@@ -1631,7 +2044,7 @@ pub(crate) async fn call_ollama_streaming_pooled(
                             endpoint = %endpoint,
                             backend = %backend,
                             error = %err,
-                            fallback_model = DEFAULT_MODEL,
+                            fallback_model = %default_model,
                             "Librarian loopback endpoint is down — not retrying this pass; falling back to the local pool"
                         );
                         crate::events::emit(crate::events::integration_error(
@@ -1639,7 +2052,7 @@ pub(crate) async fn call_ollama_streaming_pooled(
                             &format!(
                                 "Dedicated endpoint {endpoint} refused on loopback. \
                                  Start llama-server or unset PERMAGENT_LIBRARIAN_ENDPOINT. \
-                                 This pass continues on {DEFAULT_MODEL}."
+                                 This pass continues on {default_model}."
                             ),
                         ));
                     }
@@ -1648,7 +2061,7 @@ pub(crate) async fn call_ollama_streaming_pooled(
                         endpoint = %endpoint,
                         backend = %backend,
                         error = %err,
-                        fallback_model = DEFAULT_MODEL,
+                        fallback_model = %default_model,
                         "Librarian endpoint unreachable; falling back to the Ollama pool with the default model"
                     );
                 }
@@ -1657,29 +2070,36 @@ pub(crate) async fn call_ollama_streaming_pooled(
                 return call_local_backends(
                     system,
                     prompt,
-                    DEFAULT_MODEL,
+                    &default_model,
                     emit_events,
                     memory_key,
                     session_id,
+                    native_format,
+                    LocalBackendPreference::Automatic,
                 )
                 .await;
             }
             Err(err) => return Err(err),
         }
     }
-    call_local_backends(system, prompt, model, emit_events, memory_key, session_id).await
+    call_local_backends(
+        system,
+        prompt,
+        model,
+        emit_events,
+        memory_key,
+        session_id,
+        native_format,
+        backend_preference,
+    )
+    .await
 }
 
-/// The backends that need no operator configuration, in preference order:
-/// Apple's on-device model, then the Ollama pool.
-///
-/// On-device goes first because it is the cheapest thing available — no dollars
-/// per call, no server to keep running, no multi-gigabyte model to have pulled
-/// — and because the prompt never leaves the machine. It sits *behind*
-/// `PERMAGENT_LIBRARIAN_ENDPOINT` rather than in front of it: that endpoint is
-/// an explicit choice of a larger local model for description quality, it is
-/// already free, and silently overriding it would trade quality away for
-/// nothing.
+/// Local backend order after the dedicated endpoint is absent or unavailable.
+/// Automatic mode tries Apple's on-device model, then the Ollama pool; an
+/// explicit schedule model or trusted batch placement goes straight to Ollama.
+/// The dedicated endpoint remains first and keeps its local-default fallback.
+#[allow(clippy::too_many_arguments)]
 async fn call_local_backends(
     system: &str,
     prompt: &str,
@@ -1687,19 +2107,34 @@ async fn call_local_backends(
     emit_events: bool,
     memory_key: &str,
     session_id: Option<&str>,
+    native_format: Option<serde_json::Value>,
+    backend_preference: LocalBackendPreference,
 ) -> Result<String, String> {
-    if let Some(text) = try_apple_on_device(system, prompt, emit_events, memory_key).await {
-        return Ok(text);
+    if should_try_apple_first(backend_preference) {
+        if let Some(text) = try_apple_on_device(system, prompt, emit_events, memory_key).await {
+            return Ok(text);
+        }
     }
-    call_ollama_streaming_pooled_inner(
+    let text = call_ollama_streaming_pooled_inner(
         system,
         prompt,
         ollama_model,
         emit_events,
         memory_key,
         session_id,
+        native_format,
     )
-    .await
+    .await?;
+    if backend_preference == LocalBackendPreference::PreferOllama {
+        tracing::info!(
+            target: "permagent::librarian",
+            memory_key = %memory_key,
+            backend = "ollama",
+            model_label = %ollama_model,
+            "description generated on explicitly selected Ollama backend"
+        );
+    }
+    Ok(text)
 }
 
 /// Attempt one description on Apple's on-device model.
@@ -1874,7 +2309,7 @@ pub async fn probe_dedicated_endpoint() -> bool {
                         split_refusal = split_refusal_reason()
                             .as_deref()
                             .unwrap_or("none (the split logged no refusal)"),
-                        fallback_model = DEFAULT_MODEL,
+                        fallback_model = %crate::config::local_default_model(),
                         "Librarian endpoint answered the readiness probe but is NOT ready — \
                          skipping the dedicated endpoint for this batch; it runs on the local pool"
                     );
@@ -1912,7 +2347,7 @@ pub async fn probe_dedicated_endpoint() -> bool {
             attempts = PROBE_ATTEMPTS,
             error = %last_error,
             split_refusal = reason.as_deref().unwrap_or("unknown (no status log configured)"),
-            fallback_model = DEFAULT_MODEL,
+            fallback_model = %crate::config::local_default_model(),
             "Librarian readiness probe found nothing listening on loopback — \
              skipping the dedicated endpoint for this pass; the batch runs on the local pool"
         );
@@ -1974,7 +2409,7 @@ pub async fn reprobe_dedicated_endpoint() {
                     endpoint = %endpoint,
                     backend = %backend,
                     reason = %why,
-                    fallback_model = DEFAULT_MODEL,
+                    fallback_model = %crate::config::local_default_model(),
                     "dedicated Librarian endpoint stopped being ready mid-window — \
                      the rest of this pass runs on the local pool"
                 );
@@ -2270,18 +2705,20 @@ async fn call_ollama_streaming_pooled_inner(
     emit_events: bool,
     memory_key: &str,
     session_id: Option<&str>,
+    native_format: Option<serde_json::Value>,
 ) -> Result<String, String> {
     let lease = crate::mesh::pool::lease_batch(Some(model));
     let endpoint = lease.endpoint().to_string();
-    match call_ollama_streaming(
-        &endpoint,
+    match call_ollama_streaming(OllamaStreamingRequest {
+        base_url: &endpoint,
         system,
         prompt,
         model,
         emit_events,
         memory_key,
         session_id,
-    )
+        native_format: native_format.clone(),
+    })
     .await
     {
         Ok(text) => {
@@ -2295,15 +2732,16 @@ async fn call_ollama_streaming_pooled_inner(
                     error = %err,
                     "pool peer failed during a streaming pass; retrying on the local endpoint"
                 );
-                call_ollama_streaming(
-                    &local,
+                call_ollama_streaming(OllamaStreamingRequest {
+                    base_url: &local,
                     system,
                     prompt,
                     model,
                     emit_events,
                     memory_key,
                     session_id,
-                )
+                    native_format,
+                })
                 .await
             }
             None => Err(err),
@@ -2486,16 +2924,29 @@ pub(crate) async fn call_llamacpp_streaming(
 /// (`librarian_entities`) uses an evidence-only contract — the v1 entity pass
 /// silently inherited the three-field system prompt, which fought its own
 /// one-sentence instruction.
-pub(crate) async fn call_ollama_streaming(
-    base_url: &str,
-    system: &str,
-    prompt: &str,
-    model: &str,
+struct OllamaStreamingRequest<'a> {
+    base_url: &'a str,
+    system: &'a str,
+    prompt: &'a str,
+    model: &'a str,
     emit_events: bool,
-    memory_key: &str,
-    session_id: Option<&str>,
-) -> Result<String, String> {
+    memory_key: &'a str,
+    session_id: Option<&'a str>,
+    native_format: Option<serde_json::Value>,
+}
+
+async fn call_ollama_streaming(request: OllamaStreamingRequest<'_>) -> Result<String, String> {
     use futures::StreamExt;
+    let OllamaStreamingRequest {
+        base_url,
+        system,
+        prompt,
+        model,
+        emit_events,
+        memory_key,
+        session_id,
+        native_format,
+    } = request;
 
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(120))
@@ -2503,19 +2954,24 @@ pub(crate) async fn call_ollama_streaming(
         .build()
         .map_err(|e| format!("HTTP client error: {}", e))?;
 
+    let schema_mode = native_format.is_some();
+
     // Wire bytes leave only through the mesh inference-only choke-point
     // (`InferenceBody`), so this streaming path enforces the same HARD
     // INVARIANT as the pool engine's own dispatch.
-    let body = crate::mesh::pool::InferenceBody::for_stream(
+    let mut body = crate::mesh::pool::InferenceBody::for_stream(
         model,
         prompt,
         system,
         serde_json::json!({
             "temperature": 0.2,
             "top_p": 0.9,
-            "num_predict": 150,
+            "num_predict": if schema_mode { 256 } else { 150 },
         }),
     );
+    if let Some(format) = native_format {
+        body = body.with_ollama_native_controls(false, format);
+    }
 
     crate::mesh::audit_and_check_mesh_egress(base_url, session_id, model, Some(system), prompt)
         .await?;
@@ -2537,6 +2993,7 @@ pub(crate) async fn call_ollama_streaming(
     let mut accumulated = String::new();
     let mut line_buffer = String::new();
     let mut saw_done = false;
+    let mut terminal_done_reason: Option<String> = None;
 
     while let Some(chunk_result) = stream.next().await {
         let chunk = chunk_result
@@ -2572,6 +3029,10 @@ pub(crate) async fn call_ollama_streaming(
                 .unwrap_or(false)
             {
                 saw_done = true;
+                terminal_done_reason = parsed
+                    .get("done_reason")
+                    .and_then(|v| v.as_str())
+                    .map(ToOwned::to_owned);
             }
 
             if let Some(err) = parsed.get("error").and_then(|v| v.as_str()) {
@@ -2600,6 +3061,10 @@ pub(crate) async fn call_ollama_streaming(
                 .unwrap_or(false)
             {
                 saw_done = true;
+                terminal_done_reason = parsed
+                    .get("done_reason")
+                    .and_then(|v| v.as_str())
+                    .map(ToOwned::to_owned);
             }
         }
     }
@@ -2608,6 +3073,13 @@ pub(crate) async fn call_ollama_streaming(
         return Err(
             "Ollama stream terminated prematurely — no done signal received. \
              Model may have crashed or run out of memory."
+                .to_string(),
+        );
+    }
+
+    if schema_mode && terminal_done_reason.as_deref() == Some("length") {
+        return Err(
+            "Ollama truncated structured output (done_reason=length); refusing partial JSON."
                 .to_string(),
         );
     }
@@ -3117,16 +3589,131 @@ mod tests {
             .collect();
         assert_eq!(
             LIBRARIAN_SYSTEM_PROMPT.len(),
-            1794,
+            2409,
             "Librarian prompt length changed"
         );
         assert_eq!(
-            digest, "db80afa13b46ba625856c2c8d805a84bf78042ce3455ea08716f589f7c3b5ce5",
+            digest, "b69739af2d859497c59cb3e26d86ee7718cb2645e90d429acbc179e7e20651a6",
             "Librarian prompt wording changed — this prompt is deliberately out of scope for prompt refactors"
         );
     }
 
+    /// The prompt's examples must obey the prompt's own rules.
+    ///
+    /// They once did not: a memory dated "April 24" was restated as "April 24,
+    /// 2026", `mail.google.com` became "Gmail" in FACTS, "docs" became
+    /// "documentation" and "via claude-code" was dropped. A few-shot example
+    /// that breaks a rule teaches the model the rule is soft, and FACTS is the
+    /// field a reader trusts — so an invented detail there is an invented memory.
+    /// This checks the examples against the same parser that judges the model.
+    #[test]
+    fn librarian_prompt_examples_obey_the_prompts_own_rules() {
+        let examples = super::LIBRARIAN_SYSTEM_PROMPT
+            .split("EXAMPLES:")
+            .nth(1)
+            .expect("prompt has an EXAMPLES section");
+        let blocks: Vec<&str> = examples
+            .split("\n\n")
+            .map(str::trim)
+            .filter(|b| b.starts_with("Memory:"))
+            .collect();
+        assert_eq!(blocks.len(), 3, "expected three worked examples");
+
+        let field = |block: &str, label: &str| -> String {
+            block
+                .lines()
+                .find_map(|l| l.strip_prefix(label))
+                .unwrap_or_else(|| panic!("example is missing {label}"))
+                .trim()
+                .to_string()
+        };
+        let years = |text: &str| -> Vec<String> {
+            text.split(|c: char| !c.is_ascii_digit())
+                .filter(|t| t.len() == 4 && (t.starts_with("19") || t.starts_with("20")))
+                .map(str::to_string)
+                .collect()
+        };
+
+        for block in blocks {
+            let memory = field(block, "Memory:");
+            let facts = field(block, "FACTS:");
+            let terms = field(block, "TERMS:");
+            let categories = field(block, "CATEGORIES:");
+
+            // The worked answer must be one the production parser accepts as-is,
+            // with no salvage — otherwise the prompt teaches an invalid shape.
+            let answer = format!("FACTS: {facts}\nTERMS: {terms}\nCATEGORIES: {categories}");
+            assert!(
+                super::parse_structured_description(&answer).is_some(),
+                "example does not parse under the production parser:\n{answer}"
+            );
+
+            let n_terms = terms.split(',').filter(|t| !t.trim().is_empty()).count();
+            let n_cats = categories
+                .split(',')
+                .filter(|t| !t.trim().is_empty())
+                .count();
+            assert!(
+                (super::MIN_TERMS..=super::MAX_TERMS).contains(&n_terms),
+                "TERMS count {n_terms} is outside the enforced range: {terms}"
+            );
+            assert!(
+                (super::MIN_CATEGORIES..=super::MAX_CATEGORIES).contains(&n_cats),
+                "CATEGORIES count {n_cats} is outside the enforced range: {categories}"
+            );
+
+            // No invented year: every year in FACTS must be in the memory.
+            for year in years(&facts) {
+                assert!(
+                    memory.contains(&year),
+                    "FACTS invents the year {year}, which the memory never states: {facts}"
+                );
+            }
+
+            // Identifiers survive verbatim: a dotted host or a hyphenated tool
+            // name in the memory must reappear unchanged in FACTS.
+            for token in memory.split(|c: char| c.is_whitespace() || c == '"' || c == ':') {
+                let token = token.trim_matches(|c: char| !c.is_alphanumeric());
+                let dotted = token.contains('.')
+                    && token.split('.').all(|p| !p.is_empty())
+                    && token.chars().any(|c| c.is_alphabetic());
+                let tool_name = token == "claude-code";
+                if dotted || tool_name {
+                    assert!(
+                        facts.contains(token),
+                        "FACTS drops or rewrites the identifier {token:?}: {facts}"
+                    );
+                }
+            }
+        }
+    }
+
     use super::*;
+
+    #[test]
+    fn explicit_choice_and_trusted_batch_route_bypass_apple_but_auto_mode_does_not() {
+        let selected = scheduled_model_from_json(r#"{"model":" gemma4:e4b-it-qat "}"#);
+        assert_eq!(selected.as_deref(), Some("gemma4:e4b-it-qat"));
+
+        let explicit = local_backend_preference("gemma4:e4b-it-qat", selected.as_deref(), false);
+        assert_eq!(explicit, LocalBackendPreference::PreferOllama);
+        assert!(!should_try_apple_first(explicit));
+
+        let trusted_batch = local_backend_preference("default-model", None, true);
+        assert_eq!(trusted_batch, LocalBackendPreference::PreferOllama);
+        assert!(!should_try_apple_first(trusted_batch));
+
+        let automatic = local_backend_preference("default-model", None, false);
+        assert_eq!(automatic, LocalBackendPreference::Automatic);
+        assert!(should_try_apple_first(automatic));
+    }
+
+    #[test]
+    fn absent_or_blank_schedule_model_keeps_automatic_resolution() {
+        assert_eq!(scheduled_model_from_json("{}"), None);
+        assert_eq!(scheduled_model_from_json(r#"{"model":"  "}"#), None);
+        assert_eq!(scheduled_model_from_json("not json"), None);
+    }
 
     #[test]
     fn openai_sse_line_parses_delta_done_and_error() {
@@ -3350,12 +3937,7 @@ CATEGORIES: team meeting, project planning, engineering"#;
             serde_json::from_str(r#"{"memory_id": "test-123", "force": false}"#).unwrap();
         let result = client
             .call_tool(
-                &ToolCallContext {
-                    session_id: "test".to_string(),
-                    working_dir: None,
-                    tool_call_request_id: None,
-                    model: None,
-                },
+                &ToolCallContext::new("test".to_string(), None, None),
                 "describe_memory",
                 Some(args),
                 CancellationToken::new(),
@@ -3370,12 +3952,7 @@ CATEGORIES: team meeting, project planning, engineering"#;
         let client = LibrarianClient::new(test_context()).unwrap();
         let result = client
             .call_tool(
-                &ToolCallContext {
-                    session_id: "test".to_string(),
-                    working_dir: None,
-                    tool_call_request_id: None,
-                    model: None,
-                },
+                &ToolCallContext::new("test".to_string(), None, None),
                 "list_undescribed",
                 None,
                 CancellationToken::new(),
@@ -3614,6 +4191,201 @@ CATEGORIES: team meeting, project planning, engineering"#;
         assert!(result.contains("navigate, navigation"));
     }
 
+    #[test]
+    fn parse_structured_ignores_lowercase_label_colon_inside_facts() {
+        let raw = "FACTS: Agreed payment terms: net 30 with the supplier.\n\
+TERMS: payment, payments, supplier, net\n\
+CATEGORIES: finance, contracts";
+        assert_eq!(
+            extract_labeled_fields(raw),
+            (
+                Some("Agreed payment terms: net 30 with the supplier.".into()),
+                Some("payment, payments, supplier, net".into()),
+                Some("finance, contracts".into()),
+            )
+        );
+        parse_structured_description(raw).expect("payment-terms prose must not split FACTS");
+    }
+
+    #[test]
+    fn parse_structured_ignores_categories_colon_inside_facts() {
+        let raw = "FACTS: Note categories: misc and other.\n\
+TERMS: note, notes, misc, other\n\
+CATEGORIES: notes, misc";
+        assert_eq!(
+            extract_labeled_fields(raw),
+            (
+                Some("Note categories: misc and other.".into()),
+                Some("note, notes, misc, other".into()),
+                Some("notes, misc".into()),
+            )
+        );
+        parse_structured_description(raw).expect("categories: inside FACTS must not truncate");
+    }
+
+    #[test]
+    fn parse_structured_one_line_uppercase_labels_still_parse() {
+        let raw = "FACTS: Browser navigated to Gmail in a tab. TERMS: navigate, navigation, navigated, browser CATEGORIES: web browsing, email";
+        assert_eq!(
+            extract_labeled_fields(raw),
+            (
+                Some("Browser navigated to Gmail in a tab.".into()),
+                Some("navigate, navigation, navigated, browser".into()),
+                Some("web browsing, email".into()),
+            )
+        );
+        let result = parse_structured_description(raw).expect("one-line uppercase labels");
+        assert!(result.starts_with("Browser navigated"));
+    }
+
+    #[test]
+    fn parse_structured_markdown_emphasis_labels_parse() {
+        let raw = "**FACTS:** The user migrated their brain.\n\
+**TERMS:** migrated, Permagent, brain, Mac\n\
+**CATEGORIES:** technology, data";
+        assert_eq!(
+            extract_labeled_fields(raw),
+            (
+                Some("The user migrated their brain.".into()),
+                Some("migrated, Permagent, brain, Mac".into()),
+                Some("technology, data".into()),
+            )
+        );
+        parse_structured_description(raw).expect("markdown-emphasis labels");
+    }
+
+    #[test]
+    fn parse_structured_one_line_markdown_emphasis_labels_parse() {
+        let raw = "**FACTS:** The user asked for a joke. **TERMS:** joke, jokes, tell, told **CATEGORIES:** humor, chat";
+        assert_eq!(
+            extract_labeled_fields(raw),
+            (
+                Some("The user asked for a joke.".into()),
+                Some("joke, jokes, tell, told".into()),
+                Some("humor, chat".into()),
+            )
+        );
+        let result = parse_structured_description(raw).expect("one-line **LABEL:** fields");
+        assert!(
+            !result.contains("**FACTS:**") && !result.starts_with('*'),
+            "FACTS must not keep emphasis markers: {result}"
+        );
+    }
+
+    #[test]
+    fn parse_structured_title_case_terms_inside_facts_stays_in_facts() {
+        let raw = "FACTS: Signed the Payment Terms: net 30 addendum.\n\
+TERMS: payment, payments, addendum, net\n\
+CATEGORIES: finance, contracts";
+        assert_eq!(
+            extract_labeled_fields(raw),
+            (
+                Some("Signed the Payment Terms: net 30 addendum.".into()),
+                Some("payment, payments, addendum, net".into()),
+                Some("finance, contracts".into()),
+            )
+        );
+        parse_structured_description(raw).expect("Title-case Terms: inside FACTS must not split");
+    }
+
+    #[test]
+    fn parse_structured_multibyte_before_midline_uppercase_label_does_not_panic() {
+        let raw = "FACTS: café visit—TERMS: cafe, visit, visits, coffee CATEGORIES: food, outing";
+        assert_eq!(
+            extract_labeled_fields(raw),
+            (
+                Some("café visit—TERMS: cafe, visit, visits, coffee".into()),
+                None,
+                Some("food, outing".into()),
+            )
+        );
+        // Em dash (not whitespace/emphasis) sits directly before TERMS:, so that
+        // match is not an anchored field label; extraction cannot recover all three
+        // fields from this one-liner.
+        assert!(
+            parse_structured_description(raw).is_none(),
+            "expected None without anchored TERMS"
+        );
+    }
+
+    #[test]
+    fn extract_labeled_fields_em_space_before_midline_terms() {
+        let raw = "FACTS: A supplier invoice arrived.\u{2003}TERMS: invoice, invoices, supplier, arrived CATEGORIES: finance, purchasing";
+        assert_eq!(
+            extract_labeled_fields(raw),
+            (
+                Some("A supplier invoice arrived.".into()),
+                Some("invoice, invoices, supplier, arrived".into()),
+                Some("finance, purchasing".into()),
+            )
+        );
+    }
+
+    #[test]
+    fn extract_labeled_fields_nbsp_before_midline_terms() {
+        let raw = "FACTS: A supplier invoice arrived.\u{00a0}TERMS: invoice, invoices, supplier, arrived CATEGORIES: finance, purchasing";
+        assert_eq!(
+            extract_labeled_fields(raw),
+            (
+                Some("A supplier invoice arrived.".into()),
+                Some("invoice, invoices, supplier, arrived".into()),
+                Some("finance, purchasing".into()),
+            )
+        );
+    }
+
+    #[test]
+    fn extract_labeled_fields_underscore_emphasis_three_lines() {
+        let raw = "__FACTS:__ A supplier invoice arrived.\n\
+__TERMS:__ invoice, invoices, supplier, arrived\n\
+__CATEGORIES:__ finance, purchasing";
+        assert_eq!(
+            extract_labeled_fields(raw),
+            (
+                Some("A supplier invoice arrived.".into()),
+                Some("invoice, invoices, supplier, arrived".into()),
+                Some("finance, purchasing".into()),
+            )
+        );
+    }
+
+    #[test]
+    fn extract_labeled_fields_underscore_emphasis_one_line() {
+        let raw = "__FACTS:__ x __TERMS:__ y __CATEGORIES:__ z";
+        assert_eq!(
+            extract_labeled_fields(raw),
+            (Some("x".into()), Some("y".into()), Some("z".into()),)
+        );
+    }
+
+    #[test]
+    fn extract_labeled_fields_keeps_internal_underscore_in_value() {
+        let raw = "FACTS: A note about naming.\n\
+TERMS: snake_case, foo, bar, baz\n\
+CATEGORIES: code, style";
+        assert_eq!(
+            extract_labeled_fields(raw),
+            (
+                Some("A note about naming.".into()),
+                Some("snake_case, foo, bar, baz".into()),
+                Some("code, style".into()),
+            )
+        );
+    }
+
+    #[test]
+    fn extract_labeled_fields_accepts_schema_shaped_json_arrays() {
+        let raw = r#"{"FACTS":"A migration was applied.","TERMS":["migration","migrations","applied","database"],"CATEGORIES":["software development","data"]}"#;
+        assert_eq!(
+            extract_labeled_fields(raw),
+            (
+                Some("A migration was applied.".into()),
+                Some("migration, migrations, applied, database".into()),
+                Some("software development, data".into()),
+            )
+        );
+    }
+
     // ── Batch checkpoint mechanism (#68) ──────────────────────────────
     //
     // These exercise the pure batch loop (`run_batch_core`) with an in-memory
@@ -3621,7 +4393,6 @@ CATEGORIES: team meeting, project planning, engineering"#;
     // Ollama is required. They cover: config parsing/clamping, atomic file
     // round-trip, unbounded drain, the `max_per_run` cap + multi-call resume,
     // crash-mid-batch resume with no reprocessing, and interval checkpointing.
-
     use async_trait::async_trait;
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -3663,6 +4434,22 @@ CATEGORIES: team meeting, project planning, engineering"#;
         }
     }
 
+    fn fake_queue_page(
+        ids: &[String],
+        after: Option<&BatchQueueCursor>,
+        limit: usize,
+    ) -> Vec<BatchQueueCursor> {
+        let position = |id: &str| id.trim_start_matches('m').parse::<usize>().unwrap();
+        ids.iter()
+            .filter(|id| after.is_none_or(|row| position(id) > position(&row.id)))
+            .take(limit)
+            .map(|id| BatchQueueCursor {
+                created_at: String::new(),
+                id: id.clone(),
+            })
+            .collect()
+    }
+
     /// Counts the per-page readiness hook so the loop's cadence is assertable
     /// without any I/O.
     struct CountingOps {
@@ -3672,8 +4459,12 @@ CATEGORIES: team meeting, project planning, engineering"#;
 
     #[async_trait]
     impl BatchOps for CountingOps {
-        async fn list_undescribed_ids(&self, limit: usize) -> Result<Vec<String>, String> {
-            self.inner.list_undescribed_ids(limit).await
+        async fn list_undescribed_page(
+            &self,
+            after: Option<&BatchQueueCursor>,
+            limit: usize,
+        ) -> Result<Vec<BatchQueueCursor>, String> {
+            self.inner.list_undescribed_page(after, limit).await
         }
 
         async fn describe(&self, id: &str) -> Result<bool, String> {
@@ -3683,6 +4474,164 @@ CATEGORIES: team meeting, project planning, engineering"#;
         async fn on_batch_start(&self) {
             self.batch_starts.fetch_add(1, Ordering::SeqCst);
         }
+    }
+
+    /// Ops whose every describe fails, as an endpoint that answers with
+    /// garbage does. `FakeOps` can never fail, so no test covered this.
+    struct AlwaysFailingOps {
+        ids: Vec<String>,
+        pages: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl BatchOps for AlwaysFailingOps {
+        async fn list_undescribed_page(
+            &self,
+            after: Option<&BatchQueueCursor>,
+            limit: usize,
+        ) -> Result<Vec<BatchQueueCursor>, String> {
+            self.pages.fetch_add(1, Ordering::SeqCst);
+            Ok(fake_queue_page(&self.ids, after, limit))
+        }
+
+        async fn describe(&self, _id: &str) -> Result<bool, String> {
+            Err("connection refused".to_string())
+        }
+    }
+
+    /// An unavailable model cannot spin indefinitely or leave every later
+    /// memory permanently starved behind poisoned rows.
+    #[tokio::test]
+    async fn repeated_unproductive_pages_bound_the_run_and_save_the_cursor() {
+        let ops = AlwaysFailingOps {
+            ids: (0..10).map(|i| format!("m{i}")).collect(),
+            pages: AtomicUsize::new(0),
+        };
+        let config = BatchConfig {
+            page_size: 2,
+            ..BatchConfig::default()
+        };
+        let store = MemStore::new();
+        let outcome = run_batch_core(&ops, config, &store).await.unwrap();
+        assert_eq!(outcome.described, 0);
+        assert_eq!(outcome.failed, MAX_NO_PROGRESS_PAGES * config.page_size);
+        assert_eq!(outcome.last_error.as_deref(), Some("connection refused"));
+        assert!(outcome.more_pending);
+        assert_eq!(ops.pages.load(Ordering::SeqCst), MAX_NO_PROGRESS_PAGES + 1);
+        assert_eq!(store.snapshot().scan_after.unwrap().id, "m5");
+        let next = run_batch_core(&ops, config, &store).await.unwrap();
+        assert_eq!(
+            next.failed, 4,
+            "the next run resumes beyond the first pages"
+        );
+        assert!(
+            store.snapshot().scan_after.is_none(),
+            "retry the head after reaching the tail"
+        );
+
+        // A partial page (fewer ids than the page size) reports the same.
+        let partial = AlwaysFailingOps {
+            ids: vec!["m0".into()],
+            pages: AtomicUsize::new(0),
+        };
+        let outcome = run_batch_core(&partial, BatchConfig::default(), &MemStore::new())
+            .await
+            .unwrap();
+        assert_eq!((outcome.described, outcome.failed), (0, 1));
+    }
+
+    struct PoisonedQueue {
+        inner: FakeOps,
+        fail_probe: bool,
+    }
+
+    #[async_trait]
+    impl BatchOps for PoisonedQueue {
+        async fn list_undescribed_page(
+            &self,
+            after: Option<&BatchQueueCursor>,
+            limit: usize,
+        ) -> Result<Vec<BatchQueueCursor>, String> {
+            if self.fail_probe && after.is_none() && limit == 1 {
+                return Err("queue probe unavailable".into());
+            }
+            self.inner.list_undescribed_page(after, limit).await
+        }
+
+        async fn describe(&self, id: &str) -> Result<bool, String> {
+            if matches!(id, "m0" | "m1") {
+                Err("unreadable memory".into())
+            } else {
+                self.inner.describe(id).await
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn poisoned_first_page_does_not_starve_later_memories() {
+        let ops = PoisonedQueue {
+            inner: FakeOps::with_n(5),
+            fail_probe: false,
+        };
+        let store = MemStore::new();
+        let config = BatchConfig {
+            page_size: 2,
+            ..Default::default()
+        };
+        for expected_describes in [3, 0] {
+            let outcome = run_batch_core(&ops, config, &store).await.unwrap();
+            assert_eq!(outcome.described, expected_describes);
+            assert_eq!(
+                outcome.failed, 2,
+                "failed memories are kept eligible for retry"
+            );
+            assert!(outcome.more_pending);
+            assert!(!store.snapshot().complete);
+        }
+        assert_eq!(ops.inner.remaining(), 2);
+    }
+
+    #[tokio::test]
+    async fn failed_librarian_queue_probe_preserves_progress_without_claiming_completion() {
+        let ops = PoisonedQueue {
+            inner: FakeOps::with_n(3),
+            fail_probe: true,
+        };
+        let store = MemStore::new();
+        let error = run_batch_core(&ops, BatchConfig::default(), &store)
+            .await
+            .unwrap_err();
+        assert_eq!(error, "queue probe unavailable");
+        let checkpoint = store.snapshot();
+        assert_eq!(checkpoint.described_total, 1);
+        assert!(!checkpoint.complete);
+        assert!(!checkpoint.run_in_progress);
+    }
+
+    #[test]
+    fn librarian_queue_keyset_is_stable_across_equal_timestamps_and_removed_rows() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE memories (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, description TEXT);
+             INSERT INTO memories VALUES ('c', '2026-11-27', NULL), ('b', '2026-11-27', NULL),
+                     ('a', '2026-11-27', NULL), ('z', '2026-11-26', NULL), ('d', '2026-11-28', 'done');",
+        )
+        .unwrap();
+        let first = list_undescribed_page_sql(&conn, None, 2).unwrap();
+        assert_eq!(
+            first.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+            ["c", "b"]
+        );
+        conn.execute(
+            "UPDATE memories SET description = 'done' WHERE id = 'b'",
+            [],
+        )
+        .unwrap();
+        let second = list_undescribed_page_sql(&conn, first.last(), 2).unwrap();
+        assert_eq!(
+            second.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+            ["a", "z"]
+        );
     }
 
     /// The readiness hook runs before EVERY page, not once for the window.
@@ -3716,9 +4665,13 @@ CATEGORIES: team meeting, project planning, engineering"#;
 
     #[async_trait]
     impl BatchOps for FakeOps {
-        async fn list_undescribed_ids(&self, limit: usize) -> Result<Vec<String>, String> {
+        async fn list_undescribed_page(
+            &self,
+            after: Option<&BatchQueueCursor>,
+            limit: usize,
+        ) -> Result<Vec<BatchQueueCursor>, String> {
             let q = self.undescribed.lock().unwrap();
-            Ok(q.iter().take(limit).cloned().collect())
+            Ok(fake_queue_page(&q, after, limit))
         }
 
         async fn describe(&self, id: &str) -> Result<bool, String> {
@@ -4029,8 +4982,9 @@ CATEGORIES: team meeting, project planning, engineering"#;
 #[cfg(test)]
 mod readiness_probe_tests {
     use super::{
-        check_endpoint_ready, classify_completion_answer, classify_list_answer,
-        foreign_body_reason, is_endpoint_down, is_endpoint_not_ready, Readiness,
+        call_ollama_streaming, check_endpoint_ready, classify_completion_answer,
+        classify_list_answer, foreign_body_reason, is_endpoint_down, is_endpoint_not_ready,
+        librarian_native_response_schema, OllamaStreamingRequest, Readiness, DEFAULT_MODEL,
     };
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -4279,5 +5233,159 @@ mod readiness_probe_tests {
         assert!(!is_endpoint_down(
             "llama-server error (400): invalid max_tokens"
         ));
+    }
+
+    #[tokio::test]
+    async fn ollama_schema_mode_sends_native_controls_and_256_tokens() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/generate"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                "{\"response\":\"{\\\"FACTS\\\":\\\"f\\\"\",\"done\":false}\n\
+                 {\"response\":\"}\",\"done\":true,\"done_reason\":\"stop\"}\n",
+                "application/x-ndjson",
+            ))
+            .mount(&server)
+            .await;
+
+        let schema = librarian_native_response_schema();
+        let result = call_ollama_streaming(OllamaStreamingRequest {
+            base_url: &server.uri(),
+            system: "sys",
+            prompt: "prompt",
+            model: DEFAULT_MODEL,
+            emit_events: false,
+            memory_key: "m1",
+            session_id: None,
+            native_format: Some(schema.clone()),
+        })
+        .await;
+        assert!(result.is_ok(), "schema path should stream successfully");
+
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        let body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+        assert_eq!(body.get("think"), Some(&serde_json::Value::Bool(false)));
+        assert_eq!(body.get("format"), Some(&schema));
+        assert_eq!(body["options"]["num_predict"], serde_json::json!(256));
+    }
+
+    #[tokio::test]
+    async fn ollama_plain_mode_omits_native_controls_and_uses_150_tokens() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/generate"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                "{\"response\":\"plain\",\"done\":true,\"done_reason\":\"stop\"}\n",
+                "application/x-ndjson",
+            ))
+            .mount(&server)
+            .await;
+
+        let result = call_ollama_streaming(OllamaStreamingRequest {
+            base_url: &server.uri(),
+            system: "sys",
+            prompt: "prompt",
+            model: DEFAULT_MODEL,
+            emit_events: false,
+            memory_key: "m1",
+            session_id: None,
+            native_format: None,
+        })
+        .await;
+        assert!(result.is_ok(), "plain path should stream successfully");
+
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        let body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+        assert!(body.get("think").is_none());
+        assert!(body.get("format").is_none());
+        assert_eq!(body["options"]["num_predict"], serde_json::json!(150));
+    }
+
+    #[tokio::test]
+    async fn ollama_done_reason_length_errors_only_for_schema_mode() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/generate"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                "{\"response\":\"{\\\"FACTS\\\":\\\"cut\",\"done\":false}\n\
+                 {\"response\":\"\",\"done\":true,\"done_reason\":\"length\"}\n",
+                "application/x-ndjson",
+            ))
+            .expect(2)
+            .mount(&server)
+            .await;
+
+        let schema_err = call_ollama_streaming(OllamaStreamingRequest {
+            base_url: &server.uri(),
+            system: "sys",
+            prompt: "prompt",
+            model: DEFAULT_MODEL,
+            emit_events: false,
+            memory_key: "m1",
+            session_id: None,
+            native_format: Some(librarian_native_response_schema()),
+        })
+        .await;
+        assert!(
+            schema_err
+                .as_ref()
+                .is_err_and(|err| err.contains("done_reason=length")),
+            "schema mode must reject length-truncated structured JSON"
+        );
+
+        let plain_ok = call_ollama_streaming(OllamaStreamingRequest {
+            base_url: &server.uri(),
+            system: "sys",
+            prompt: "prompt",
+            model: DEFAULT_MODEL,
+            emit_events: false,
+            memory_key: "m1",
+            session_id: None,
+            native_format: None,
+        })
+        .await;
+        assert!(
+            plain_ok.is_ok(),
+            "plain path keeps existing behavior on done_reason=length"
+        );
+    }
+
+    #[tokio::test]
+    async fn schema_json_reply_parses_into_expected_description_fields() {
+        let raw = r#"{"FACTS":"A migration was applied.","TERMS":["migration","migrations","applied","database"],"CATEGORIES":["software development","data"]}"#;
+        let out =
+            super::parse_structured_description(raw).expect("schema-shaped JSON should parse");
+        assert_eq!(
+            out,
+            "A migration was applied. Related terms: migration, migrations, applied, database. Categories: software development, data."
+        );
+    }
+
+    /// Live end-to-end check of the schema path: the production request
+    /// builder, a real local Ollama, and the production parser. Uses a fixed
+    /// public sample — no memory data. Run with:
+    /// `cargo test -p permagent --lib live_ollama_schema_describe -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore = "requires a local Ollama with the default Librarian model"]
+    async fn live_ollama_schema_describe_parses_with_the_production_parser() {
+        let raw = call_ollama_streaming(OllamaStreamingRequest {
+            base_url: "http://127.0.0.1:11434",
+            system: super::LIBRARIAN_SYSTEM_PROMPT,
+            prompt: "Memory: Applied the v54 to v55 database migration to the staging server and the smoke tests passed.",
+            model: DEFAULT_MODEL,
+            emit_events: false,
+            memory_key: "live-schema-check",
+            session_id: None,
+            native_format: Some(librarian_native_response_schema()),
+        })
+        .await
+        .expect("local Ollama should answer on the schema path");
+        println!("LIVE RAW: {raw}");
+        let parsed = super::parse_structured_description(raw.trim())
+            .expect("a schema-constrained reply must pass the strict parser without salvage");
+        println!("LIVE PARSED: {parsed}");
+        assert!(parsed.contains("Related terms:") && parsed.contains("Categories:"));
     }
 }

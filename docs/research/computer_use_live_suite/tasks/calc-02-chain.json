@@ -1,0 +1,47 @@
+{
+  "id": "calc-02-chain",
+  "title": "Calculator: (12 x 12) - 44",
+  "kind": "functional",
+  "app": "Calculator",
+  "bundle_id": "com.apple.calculator",
+  "target": {
+    "window_title_regex": "^Calculator$",
+    "document_path": null,
+    "url_prefix": null
+  },
+  "goal": "Compute 12 x 12 - 44 in Calculator by pressing its buttons, and report the result.",
+  "setup": [
+    {
+      "op": "open_test_instance",
+      "app": "Calculator",
+      "args": [
+        "-n",
+        "-a",
+        "Calculator"
+      ]
+    }
+  ],
+  "success_check": {
+    "kind": "ax_value",
+    "app_pid": "$TEST_PID",
+    "find": {
+      "description": "main display"
+    },
+    "equals": "100"
+  },
+  "reset": [
+    {
+      "op": "quit_test_instance"
+    }
+  ],
+  "cost_estimate_usd": {
+    "low": 0.06,
+    "high": 0.25
+  },
+  "max_steps": 20,
+  "requires_capabilities": [
+    "ax_tree",
+    "ax_press"
+  ],
+  "per_run_budget_usd": 0.5
+}

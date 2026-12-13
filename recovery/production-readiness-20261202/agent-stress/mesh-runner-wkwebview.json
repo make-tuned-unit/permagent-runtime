@@ -1,0 +1,20 @@
+{
+  "platform": "macOS WKWebView, nonpersistent storage, tauri://localhost scheme handler",
+  "nativeReleaseCsp": true,
+  "adapter": "bundled production LocalMeshSplitExecutor",
+  "runner": "real Python HTTP handler, synthetic stage description",
+  "role": "rank0",
+  "requests": [
+    [
+      "OPTIONS",
+      "tauri://localhost",
+      "/describe"
+    ],
+    [
+      "POST",
+      "tauri://localhost",
+      "/describe"
+    ]
+  ],
+  "modelInference": false
+}

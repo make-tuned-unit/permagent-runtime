@@ -1,6 +1,8 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
+import { readWithDeadline } from '../../lib/readWithDeadline';
 import { apiFetch } from '../../lib/api';
 import { subscribeWorldEvents } from '../world/shared/worldEvents';
+import { useWorkspaceVisible } from '../../lib/workspaceVisibility';
 
 export interface GraphSelf { name: string; id: string }
 export interface GraphEntityField {
@@ -25,10 +27,21 @@ export interface GraphMemory {
   timestamp: string;
   layer?: string | null;
   why?: string | null;
+  /** The `RememberOpts.source` tag this memory was fed with ("chat",
+   *  "permagent.card", "permagent.goal", …) — `null`/absent for a memory
+   *  written before the source column existed, or for a search-bar hit
+   *  (`/api/brain/search` doesn't carry it). The UI shows "source unknown"
+   *  rather than guessing (R5 "a memory shows its source"). */
+  source?: string | null;
+  /** When this memory was last reinforced (Spectral's Memify feedback loop) —
+   *  the closest durable signal to "last referenced" Spectral carries.
+   *  `null`/absent means never reinforced, or unavailable for this row. */
+  last_reinforced_at?: string | null;
 }
 export interface BrainGraph { self: GraphSelf; entities: GraphEntity[]; edges?: GraphEdge[]; memories: GraphMemory[] }
 
 export function useBrainData(searchQuery = '') {
+  const workspaceVisible = useWorkspaceVisible();
   const [data, setData] = useState<BrainGraph | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -43,13 +56,14 @@ export function useBrainData(searchQuery = '') {
   // error message that is still on screen.
   const fetchGraph = useCallback(async () => {
     const seq = ++seqRef.current;
+    setLoading(true);
     let ok = false;
     try {
       const q = queryRef.current.trim();
       const endpoint = q
         ? `/api/brain/graph?q=${encodeURIComponent(q)}`
         : '/api/brain/graph';
-      const result = await apiFetch<BrainGraph>(endpoint);
+      const result = await readWithDeadline(signal => apiFetch<BrainGraph>(endpoint, { signal }));
       if (seq !== seqRef.current) return false;
       if (!result || !Array.isArray(result.entities) || !Array.isArray(result.memories)) {
         throw new Error('Invalid Brain graph response');
@@ -71,15 +85,17 @@ export function useBrainData(searchQuery = '') {
   // query changes, and poll on one interval. (Previously a mount effect and a
   // query effect both fired on mount — a double-fetch race.)
   useEffect(() => {
+    if (!workspaceVisible) return;
     fetchGraph();
     const interval = setInterval(fetchGraph, 60_000);
-    return () => clearInterval(interval);
-  }, [searchQuery, fetchGraph]);
+    return () => { clearInterval(interval); ++seqRef.current; };
+  }, [searchQuery, fetchGraph, workspaceVisible]);
 
   // Live growth (#24): a new memory or entity link lands → refetch soon, so
   // the graph visibly grows while the user works instead of waiting out the
   // 60s poll. Debounced — a burst of ingestion collapses to one refetch.
   useEffect(() => {
+    if (!workspaceVisible) return;
     let debounce: ReturnType<typeof setTimeout> | undefined;
     const unsubscribe = subscribeWorldEvents((evt) => {
       if (evt.replayed) return;
@@ -96,7 +112,7 @@ export function useBrainData(searchQuery = '') {
       clearTimeout(debounce);
       unsubscribe();
     };
-  }, [fetchGraph]);
+  }, [fetchGraph, workspaceVisible]);
 
   return { data, loading, error, refresh: fetchGraph };
 }

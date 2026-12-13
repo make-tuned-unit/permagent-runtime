@@ -35,3 +35,11 @@ fn real_panic_fires_hook_and_writes_crash_log() {
     );
     assert!(text.contains("Backtrace:"), "report carries a backtrace");
 }
+
+/// Test binaries and examples never act on real machine state (launchd,
+/// LaunchAgent plists, the user's trading bot): see
+/// `permagent::config::base::real_side_effects_forbidden`.
+#[ctor::ctor(unsafe)]
+fn forbid_real_side_effects_in_this_binary() {
+    permagent::config::base::forbid_real_side_effects();
+}

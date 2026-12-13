@@ -18,6 +18,8 @@ struct ControlHubView: View {
                         .foregroundStyle(ChatSurface.muted)
                         .frame(maxWidth: .infinity, alignment: .leading)
 
+                    YourMacCard()
+
                     hubLink(destination: AgentsView(),
                             icon: "person.2.fill",
                             title: "Agents at work",
@@ -31,7 +33,7 @@ struct ControlHubView: View {
                             accent: Brand.violet)
 
                     hubLink(destination: ModelPickerView(),
-                            icon: "cpu",
+                            icon: "slider.horizontal.3",
                             title: "Model",
                             subtitle: "Switch the chat model — any provider with a saved key",
                             accent: ChatSurface.spark)
@@ -49,7 +51,7 @@ struct ControlHubView: View {
                             accent: ChatSurface.spark)
 
                     hubLink(destination: VoiceIdentityView(),
-                            icon: "waveform.badge.person.crop",
+                            icon: DesignPolicy.voiceIdentitySymbol,
                             title: "Voice identity",
                             subtitle: "Set, redo, or forget whose voice your agent answers",
                             accent: Brand.violet)
@@ -57,7 +59,7 @@ struct ControlHubView: View {
                 }
                 .padding()
             }
-            .background(ChatSurface.bg.ignoresSafeArea())
+            .background { AppBackdrop() }
             .toolbar(.hidden, for: .navigationBar)
             .safeAreaInset(edge: .top, spacing: 0) { pageHeader }
         }
@@ -71,9 +73,9 @@ struct ControlHubView: View {
                 .foregroundStyle(ChatSurface.text)
             Spacer()
         }
-        .padding(.horizontal, 18)
-        .padding(.top, 6)
-        .padding(.bottom, 8)
+        .padding(.horizontal, DesignPolicy.pageHeaderHorizontalPadding)
+        .padding(.top, DesignPolicy.pageHeaderTopPadding)
+        .padding(.bottom, DesignPolicy.pageHeaderBottomPadding)
         .background(ChatSurface.bg)
     }
 
@@ -105,7 +107,7 @@ struct ControlHubView: View {
                 }
             }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
     }
 }
 
@@ -139,7 +141,18 @@ struct VoiceIdentityView: View {
                         .font(.brandCaption)
                         .foregroundStyle(ChatSurface.muted)
 
-                    RaisedCard { content }
+                    RaisedCard {
+                        // Clipped inside the card so the enrollment slide never
+                        // escapes it, while the card's own shadow stays whole.
+                        VStack(alignment: .leading, spacing: 10) { content }
+                            .clipped()
+                            .motion(Motion.enter, value: preparing)
+                            .motion(Motion.enter, value: preparationError)
+                            .motion(Motion.enter, value: engine.enrolling)
+                            .motion(Motion.enter, value: engine.printEnrolled)
+                            .motion(Motion.slide, value: engine.enrollHave)
+                            .motion(Motion.enter, value: engine.notice)
+                    }
 
                     if onboarding, !engine.printEnrolled {
                         Button("Skip for now") {
@@ -191,77 +204,90 @@ struct VoiceIdentityView: View {
 
     @ViewBuilder
     private var content: some View {
-        if preparing || engine.identityModelDownloading {
-            HStack(spacing: 12) {
-                ProgressView()
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Preparing private voice identity")
+        // One shared frame: the old and the new branch (above all the enrollment
+        // sentences, which slide full width) overlap in a ZStack instead of
+        // stacking, so the card never shows two prompts or jumps in height.
+        ZStack(alignment: .topLeading) {
+            if preparing || engine.identityModelDownloading {
+                HStack(spacing: 12) {
+                    ProgressView()
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Preparing private voice identity")
+                            .font(.brandHeadline)
+                            .foregroundStyle(ChatSurface.text)
+                        Text("Downloading and loading the verified speaker model…")
+                            .font(.brandCaption)
+                            .foregroundStyle(ChatSurface.muted)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .transition(.enterScaleFade)
+            } else if let preparationError {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Voice identity isn't ready")
                         .font(.brandHeadline)
-                        .foregroundStyle(ChatSurface.text)
-                    Text("Downloading and loading the verified speaker model…")
+                        .foregroundStyle(Brand.danger)
+                    Text(preparationError)
                         .font(.brandCaption)
                         .foregroundStyle(ChatSurface.muted)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        } else if let preparationError {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Voice identity isn't ready")
-                    .font(.brandHeadline)
-                    .foregroundStyle(Brand.danger)
-                Text(preparationError)
-                    .font(.brandCaption)
-                    .foregroundStyle(ChatSurface.muted)
-                Button("Try again") { Task { await prepare() } }
-                    .buttonStyle(.borderedProminent)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        } else if engine.enrolling, let prompt = engine.enrollPrompt {
-            VStack(alignment: .leading, spacing: 16) {
-                Text("Sentence \(min(engine.enrollHave + 1, engine.enrollNeed)) of \(engine.enrollNeed)")
-                    .font(.brandLabel)
-                    .foregroundStyle(ChatSurface.spark)
-                Text(prompt)
-                    .font(.brandTitle)
-                    .foregroundStyle(ChatSurface.text)
-                    .fixedSize(horizontal: false, vertical: true)
-                Label("Say the sentence naturally. Recording stops after you pause.", systemImage: "mic.fill")
-                    .font(.brandCaption)
-                    .foregroundStyle(ChatSurface.muted)
-                Button("Cancel setup") { engine.skipEnroll() }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(ChatSurface.muted)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        } else if engine.printEnrolled {
-            VStack(alignment: .leading, spacing: 14) {
-                Label("Your voice is protected", systemImage: "checkmark.shield.fill")
-                    .font(.brandHeadline)
-                    .foregroundStyle(ChatSurface.spark)
-                Text("Your agent uses learned speaker verification to reject other talkers before transcription.")
-                    .font(.brandCaption)
-                    .foregroundStyle(ChatSurface.muted)
-                HStack(spacing: 12) {
-                    Button("Redo my voice") { engine.beginEnroll() }
+                    Button("Try again") { Task { await prepare() } }
                         .buttonStyle(.borderedProminent)
-                    Button("Forget my voice", role: .destructive) { engine.clearEnroll() }
-                        .buttonStyle(.bordered)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .transition(.enterScaleFade)
+            } else if engine.enrolling, let prompt = engine.enrollPrompt {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("Sentence \(min(engine.enrollHave + 1, engine.enrollNeed)) of \(engine.enrollNeed)")
+                        .font(.brandLabel)
+                        .foregroundStyle(ChatSurface.spark)
+                    Text(prompt)
+                        .font(.brandTitle)
+                        .foregroundStyle(ChatSurface.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Label("Say the sentence naturally. Recording stops after you pause.", systemImage: "mic.fill")
+                        .font(.brandCaption)
+                        .foregroundStyle(ChatSurface.muted)
+                    Button("Cancel setup") { engine.skipEnroll() }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(ChatSurface.muted)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                // Sentence 1 -> 2 -> 3 is an ordered flow (rule 4): each prompt
+                // slides in from the trailing side. There is no back step.
+                .id(engine.enrollHave)
+                .transition(.directional(forward: true))
+            } else if engine.printEnrolled {
+                VStack(alignment: .leading, spacing: 14) {
+                    Label("Your voice is protected", systemImage: "checkmark.shield.fill")
+                        .font(.brandHeadline)
+                        .foregroundStyle(ChatSurface.spark)
+                    Text("Your agent uses learned speaker verification to reject other talkers before transcription.")
+                        .font(.brandCaption)
+                        .foregroundStyle(ChatSurface.muted)
+                    HStack(spacing: 12) {
+                        Button("Redo my voice") { engine.beginEnroll() }
+                            .buttonStyle(.borderedProminent)
+                        Button("Forget my voice", role: .destructive) { engine.clearEnroll() }
+                            .buttonStyle(.bordered)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .transition(.enterScaleFade)
+            } else {
+                VStack(alignment: .leading, spacing: 14) {
+                    Label("Only answer your voice", systemImage: "waveform.badge.person.crop")
+                        .font(.brandHeadline)
+                        .foregroundStyle(ChatSurface.text)
+                    Text("You'll say three short sentences. This runs once during setup; you can change it later in Control.")
+                        .font(.brandCaption)
+                        .foregroundStyle(ChatSurface.muted)
+                    Button("Set my voice") { engine.beginEnroll() }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!engine.identityModelAvailable)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .transition(.enterScaleFade)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        } else {
-            VStack(alignment: .leading, spacing: 14) {
-                Label("Only answer your voice", systemImage: "waveform.badge.person.crop")
-                    .font(.brandHeadline)
-                    .foregroundStyle(ChatSurface.text)
-                Text("You'll say three short sentences. This runs once during setup; you can change it later in Control.")
-                    .font(.brandCaption)
-                    .foregroundStyle(ChatSurface.muted)
-                Button("Set my voice") { engine.beginEnroll() }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!engine.identityModelAvailable)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
 
         if let notice = engine.notice {
@@ -269,12 +295,14 @@ struct VoiceIdentityView: View {
                 .font(.brandCaption)
                 .foregroundStyle(Brand.warning)
                 .padding(.top, 8)
+                .transition(.enterScaleFade)
         }
         if case .failed(let reason) = engine.state {
             Text(reason)
                 .font(.brandCaption)
                 .foregroundStyle(Brand.danger)
                 .padding(.top, 8)
+                .transition(.enterScaleFade)
         }
     }
 
@@ -363,7 +391,7 @@ struct HubErrorCard: View {
                         .foregroundStyle(ChatSurface.text)
                         .clipShape(Capsule())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.pressable)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }

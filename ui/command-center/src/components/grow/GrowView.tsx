@@ -9,22 +9,23 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { duration, ease, font, radius, space, textSize } from '../../styles/tokens';
+import { duration, ease, font, space, textSize, pageInset } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { apiFetch } from '../../lib/api';
 import { useCommandCenter, navigateToTool } from '../../lib/store';
 import { ViewHeader } from '../common/ViewHeader';
 import { Button } from '../common/Button';
+import { Select } from '../common/Field';
 import { Tooltip } from '../common/Tooltip';
 import type { Project } from '../projects/types';
 import type { SocialCard } from './calendarPosts';
 import { SEGMENT_STRIP_PAD, SEGMENT_STRIP_RADIUS, segmentedTab } from './growStyles';
+import { segmentDirection } from '../common/segmented';
+import { runViewTransition } from '../../lib/viewTransition';
 import {
-  FIELD_CLASS,
   GrowChrome,
   LINK_CLASS,
   growChromeVars,
-  growField,
 } from './growChrome';
 import { ErrorState, LoadingState } from './GrowStateBlocks';
 import { GrowResults } from './GrowResults';
@@ -33,6 +34,7 @@ import { GrowAnalytics } from './GrowAnalytics';
 import { StrategyLens } from './StrategyLens';
 import { CalendarSection } from './CalendarLens';
 import type { GrowLens, LoadState } from './growTypes';
+import { GlassView } from '../common/GlassView';
 
 /** How long the panel takes to fade out before the project actually changes,
  *  and to fade back in after. Long enough to read as a transition, short
@@ -56,20 +58,29 @@ const LENS_LABELS: Record<GrowLens, string> = {
 
 
 export function GrowView() {
-  const { colors, gradient, reduceMotion } = useTheme();
+  const { colors, reduceMotion } = useTheme();
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectsState, setProjectsState] = useState<LoadState>('loading');
   // Shared with Projects and Build (J7): opening a project in one of them
   // points this one at the same project, and vice versa. Grow used to forget
   // its project on every mount; now it remembers the app's.
-  const activeId = useCommandCenter((st) => st.currentProjectId);
+  const sharedProjectId = useCommandCenter((st) => st.currentProjectId);
   const setActiveId = useCommandCenter((st) => st.setCurrentProject);
+  // Grow needs *a* project to render, but it must not OWN the app-wide
+  // selection. Every workspace is mounted at once (App.tsx renders them all and
+  // hides the inactive ones with display:none), so this view's effects run even
+  // while it is invisible. When it adopted the first project by writing to the
+  // shared store, pressing "All Projects" over in the Projects tab — which
+  // clears that same store slice — was undone in the very next commit, and the
+  // All Projects homepage could never stay on screen. The fallback is local
+  // state now: Grow still shows something, and a cleared selection stays clear.
+  const [fallbackProjectId, setFallbackProjectId] = useState<string | null>(null);
+  const activeId = sharedProjectId ?? fallbackProjectId;
   const [posts, setPosts] = useState<SocialCard[]>([]);
   const [postsState, setPostsState] = useState<LoadState>('loading');
   const [postsMutationError, setPostsMutationError] = useState<string | null>(null);
   const [lens, setLens] = useState<GrowLens>('actions');
   const [ctx, setCtx] = useState<{ people: number; goals: number } | null>(null);
-  const [focusLens, setFocusLens] = useState<GrowLens | null>(null);
   const postsRequestGeneration = useRef(0);
   // Project switching. Every panel refetches at once, so a bare `setActiveId`
   // is a hard cut: the whole column drops to its loading states in one frame
@@ -201,10 +212,17 @@ export function GrowView() {
   // when the selection simply isn't in this list. Grow hides archived
   // projects; silently re-pointing the shared selection because of that would
   // yank the Projects tab off the board the user deliberately opened.
+  //
+  // And the adoption lands in LOCAL state, never in the shared store: this
+  // panel is mounted (and hidden) while the user is in another tab, so writing
+  // the shared slice from here re-claimed a selection the Projects tab had just
+  // cleared, and "All Projects" could never stay on screen.
   useEffect(() => {
-    if (activeId || projects.length === 0) return;
-    setActiveId(projects[0].id);
-  }, [activeId, projects, setActiveId]);
+    if (sharedProjectId || projects.length === 0) return;
+    setFallbackProjectId((previous) =>
+      previous && projects.some((p) => p.id === previous) ? previous : projects[0].id,
+    );
+  }, [sharedProjectId, projects]);
 
   /** Every project change goes through here — the dropdown and the cross-tab
    *  deep link alike, so one of them can never feel different from the other. */
@@ -252,15 +270,21 @@ export function GrowView() {
     if (!activeId) { setCtx(null); return; }
     let alive = true;
     (async () => {
-      const [people, cards] = await Promise.all([
+      const [people, goalCards] = await Promise.all([
         apiFetch<unknown[]>(`/api/projects/${encodeURIComponent(activeId)}/people`).catch(() => []),
-        apiFetch<{ card_type: string }[]>(`/api/projects/${encodeURIComponent(activeId)}/cards`).catch(() => []),
+        // The daemon filters by type — the same `cards::list_cards(…, "goal")`
+        // read the growth inbox ranks from — so the header and the Actions tab
+        // count one set of goal cards. This used to fetch every card and filter
+        // on `c.card_type`, but CardResponse is camelCase (`cardType`), so the
+        // field was always undefined and the header read "0 goals" on a board
+        // full of them (QA 2026-09-24).
+        apiFetch<unknown[]>(`/api/projects/${encodeURIComponent(activeId)}/cards?card_type=goal`).catch(() => []),
       ]);
       if (!alive) return;
-      // Count of goal cards in ANY state — labeled "goals", not "shipped"
-      // (2026-07 wiring audit: the old "N shipped" label counted in-progress
-      // and triage cards as shipped work).
-      const goals = cards.filter((c) => c.card_type === 'goal').length;
+      // Count of goal cards in ANY state (archived excluded server-side) —
+      // labeled "goals", not "shipped" (2026-07 wiring audit: the old
+      // "N shipped" label counted in-progress and triage cards as shipped work).
+      const goals = Array.isArray(goalCards) ? goalCards.length : 0;
       setCtx({ people: people.length, goals });
     })();
     return () => { alive = false; };
@@ -275,7 +299,7 @@ export function GrowView() {
     // cards looked dead: the prompt was sent to a chat nobody could see.
     setActivePanel('chat');
     openChatDock();
-    void sendMessage(prompt);
+    void sendMessage(prompt, undefined, { origin: 'composed' });
   };
 
   // Close the one-way door: Projects → Grow deep-links in (openGrowForProject),
@@ -289,11 +313,10 @@ export function GrowView() {
   }, [activeId, setPendingProjectNavigation]);
 
   return (
-    <div
+    <GlassView
       data-grow-chrome=""
       style={{
-        width: '100%', height: '100%', display: 'flex', flexDirection: 'column',
-        background: gradient.workspace, color: colors.text, fontFamily: font.body,
+        width: '100%', height: '100%', display: 'flex', flexDirection: 'column', color: colors.text, fontFamily: font.body,
         ...growChromeVars(colors),
       }}
     >
@@ -314,27 +337,26 @@ export function GrowView() {
           the view's one accented action (D8). It said nothing the title
           does not. */}
       <ViewHeader
-        surface={colors.bg}
         title="Grow"
         subtitle={
-          <span style={{ display: 'flex', alignItems: 'center', gap: space.lg, flexWrap: 'wrap' }}>
-            <span>Take {active ? active.name : 'your project'} to market — {agentName} drafts with the project's real context.</span>
+          <span style={{ display: 'flex', alignItems: 'center', gap: space.lg, flexWrap: 'nowrap', minWidth: 0, whiteSpace: 'nowrap' }}>
+            <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>Take {active ? active.name : 'your project'} to market — {agentName} drafts with the project's real context.</span>
             {active?.siteUrl && (
-              <a href={active.siteUrl} className={LINK_CLASS} target="_blank" rel="noreferrer" style={{ color: colors.cyan }}>site ↗</a>
+              <a href={active.siteUrl} className={LINK_CLASS} target="_blank" rel="noreferrer" style={{ color: colors.accentText }}>site ↗</a>
             )}
             {active?.repoUrl && (
-              <a href={active.repoUrl} className={LINK_CLASS} target="_blank" rel="noreferrer" style={{ color: colors.cyan }}>repo ↗</a>
+              <a href={active.repoUrl} className={LINK_CLASS} target="_blank" rel="noreferrer" style={{ color: colors.accentText }}>repo ↗</a>
             )}
             {active && (
               <Tooltip content={`Open ${active.name} in Projects`} placement="bottom">
-              <Button
+              <Button size="legacy"
                 colors={colors}
                 variant="bare"
                 type="button"
                 onClick={openInProjects}
                 style={{
-                  '--pa-btn-fg': colors.cyan,
-                  '--pa-btn-fg-hover': colors.cyan,
+                  '--pa-btn-fg': colors.accentText,
+                  '--pa-btn-fg-hover': colors.accentText,
                   '--pa-btn-bg-hover': 'transparent',
                   '--pa-btn-pad': '0',
                   '--pa-btn-weight': 'inherit',
@@ -355,7 +377,7 @@ export function GrowView() {
             </span>
           </span>
         }
-        actions={<>
+        tabs={<>
       {/* VIEW axis — segmented tab toggle (mirrors the Kanban/overview toggle) */}
       {/* The strip is the container and each tab is its child, so the tab's
           radius is the strip's minus the strip's padding — `concentric()`,
@@ -375,30 +397,31 @@ export function GrowView() {
               role="tab"
               aria-selected={selected}
               tabIndex={0}
-              onClick={() => setLens(l)}
-              onFocus={() => setFocusLens(l)}
-              onBlur={() => setFocusLens(null)}
-              style={{
-                ...segmentedTab(colors, selected),
-                boxShadow: focusLens === l ? `0 0 0 2px ${colors.borderHi}` : 'none',
-              }}
+              // R8 item 5: crossfade + slide toward the clicked lens.
+              onClick={() => runViewTransition(() => setLens(l), { direction: segmentDirection(LENSES, lens, l) })}
+              // C6: no JS focus ring (a 2px borderHi box-shadow written from
+              // onFocus/onBlur state, drawn on mouse focus too and beside the
+              // global ring, which also wiped segmentedTab's contact shadow
+              // under the selected tab). Focus is the global tab ring.
+              style={segmentedTab(colors, selected)}
             >{LENS_LABELS[l]}</button>
           );
         })}
       </div>
-      <select
+        </>}
+        actions={<>
+      {/* C6: the Field primitive's Select (24px, rim, hover rim, the ring). */}
+      <Select
         value={pendingId ?? activeId ?? ''}
         onChange={(e) => switchProject(e.target.value)}
         aria-label="Select project"
-        className={FIELD_CLASS}
-        style={{ ...growField(colors), borderRadius: radius.md, fontSize: textSize.small }}
       >
         {/* The shared selection can point at a project Grow doesn't track.
             An unlisted value would render the switcher blank, which reads as
             "no project" rather than "not this one". */}
         {activeId && !active && <option value={activeId} disabled>Not tracked here</option>}
         {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-      </select>
+      </Select>
         </>}
       />
 
@@ -417,7 +440,7 @@ export function GrowView() {
           aria-label={`${lens} view`}
           aria-busy={swapping}
           style={{
-            flex: 1, overflowY: 'auto', padding: `${space.xxxl}px ${space.huge}px`,
+            flex: 1, overflowY: 'auto', padding: `${space.xxxl}px ${pageInset.x}px`,
             display: 'flex', flexDirection: 'column', gap: space.xxxl,
             minHeight: pinnedHeight,
             opacity: swapping ? 0 : 1,
@@ -452,8 +475,11 @@ export function GrowView() {
           )}
         </div>
       ) : projects.length === 0 ? (
-        <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: colors.textDim, fontSize: textSize.small }}>
-          Create a project in the Projects tab, then grow it here.
+        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: space.lg, color: colors.textDim, fontSize: textSize.small }}>
+          <span>Create a project in the Projects tab, then grow it here.</span>
+          <Button colors={colors} size="regular" type="button" onClick={() => navigateToTool('projects')}>
+            Open Projects
+          </Button>
         </div>
       ) : (
         <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: colors.textDim, fontSize: textSize.small, textAlign: 'center', padding: `0 ${space.huge}px`, lineHeight: 1.6 }}>
@@ -461,6 +487,6 @@ export function GrowView() {
           projects. Pick one from the switcher above.
         </div>
       )}
-    </div>
+    </GlassView>
   );
 }

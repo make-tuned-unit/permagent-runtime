@@ -27,6 +27,7 @@ vi.mock('../../lib/api', () => ({
   api: { readConfig: vi.fn(() => new Promise(() => {})) },
   apiFetch: vi.fn(),
   extractText: vi.fn(() => ''),
+  extractSystemNotice: vi.fn(() => null),
   extractThinking: vi.fn(() => ''),
   fileToBase64: vi.fn(),
   readerIngest: vi.fn(),
@@ -36,6 +37,7 @@ vi.mock('../../lib/useGoalEvents', () => ({ useGoalEvents: () => {} }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(() => Promise.resolve()) }));
 
 import { ProjectKanban } from './ProjectsView';
+import { useCommandCenter } from '../../lib/store';
 import { apiFetch } from '../../lib/api';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -157,6 +159,53 @@ describe('clicking a Kanban card opens its detail', () => {
     expect(cardEl().textContent).toContain('Renew the domain');
   });
 
+  it('discards an invalid edit without leaving its error or changing the saved card', async () => {
+    await renderBoard();
+    const el = cardEl();
+    await act(async () => { pointer('pointerdown', el, 40, 40); });
+    await act(async () => { pointer('pointerup', el, 40, 40); });
+
+    const click = async (label: string) => {
+      const button = Array.from(document.querySelectorAll('button'))
+        .find(node => node.textContent?.trim() === label);
+      expect(button).toBeTruthy();
+      await act(async () => { button!.click(); });
+    };
+    await click('Edit card');
+    const title = document.querySelector<HTMLInputElement>('input[aria-label="Card title"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(title, '');
+      title.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await click('Save changes');
+    expect(document.body.textContent).toContain('A card needs a title.');
+
+    await click('Discard');
+    expect(detailIsOpen()).toBe(true);
+    expect(document.body.textContent).not.toContain('A card needs a title.');
+    expect(cardEl().textContent).toContain(card.title);
+    expect(apiFetchMock.mock.calls.some(([, options]) =>
+      options?.method === 'PATCH' || options?.method === 'PUT')).toBe(false);
+
+    await click('Edit card');
+    expect(document.querySelector<HTMLInputElement>('input[aria-label="Card title"]')?.value).toBe(card.title);
+  });
+
+  it('names the new-card title input and cancels without creating a card', async () => {
+    await renderBoard();
+    const add = Array.from(container.querySelectorAll('button'))
+      .find(node => node.textContent?.includes('Add card'));
+    expect(add).toBeTruthy();
+    await act(async () => { add!.click(); });
+    const input = container.querySelector<HTMLInputElement>('input[aria-label="New card title"]');
+    expect(input).not.toBeNull();
+    await act(async () => {
+      input!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(container.querySelector('input[aria-label="New card title"]')).toBeNull();
+    expect(apiFetchMock.mock.calls.some(([, options]) => options?.method === 'POST')).toBe(false);
+  });
+
   it('does not open the detail when the press was a drag', async () => {
     await renderBoard();
     const el = cardEl();
@@ -168,5 +217,69 @@ describe('clicking a Kanban card opens its detail', () => {
 
     expect(detailIsOpen()).toBe(false);
     expect(apiFetchMock.mock.calls.map(c => String(c[0]))).not.toContain('/api/projects/p1/cards/c1');
+  });
+});
+
+
+it('hides terminal work by default and reveals it when a canonical deep link arrives', async () => {
+  const history = { ...column, id: 'done', name: 'Complete', stateBinding: 'complete' };
+  const completed = { ...card, id: 'done-card', title: 'A completed task', columnId: 'done' };
+  apiFetchMock.mockImplementation((async (url: string) => {
+    if (url.endsWith('/columns')) return [column, history];
+    if (url.endsWith('/cards')) return [card, completed];
+    return [];
+  }) as typeof apiFetch);
+  useCommandCenter.setState({ pendingCardNavigation: null });
+  const original = HTMLElement.prototype.scrollIntoView;
+  HTMLElement.prototype.scrollIntoView = vi.fn();
+  try {
+    await renderBoard();
+    expect(container.textContent).not.toContain('A completed task');
+    expect(container.textContent).toContain('History (1)');
+    await act(async () => useCommandCenter.setState({ pendingCardNavigation: {projectId: 'p1', cardId: 'done-card'} }));
+    expect(container.textContent).toContain('A completed task');
+    const historyButton = [...container.querySelectorAll('nav button')].find(b => b.textContent === 'History (1)')!;
+    expect(historyButton.getAttribute('aria-pressed')).toBe('true');
+    expect(useCommandCenter.getState().pendingCardNavigation).toBeNull();
+    expect(apiFetchMock.mock.calls.every(([, opts]) => !opts?.method || opts.method === 'GET')).toBe(true);
+  } finally { HTMLElement.prototype.scrollIntoView = original; }
+});
+
+describe('the card menu keeps its own keys (R2-H1, R2-M3)', () => {
+  const menuItems = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+  const press = (k: string) => act(async () => {
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+  });
+  const flush = async () => { for (let i = 0; i < 4; i++) await act(async () => { await Promise.resolve(); }); };
+
+  it('opens with focus on a non-destructive item, never on "Delete card"', async () => {
+    await renderBoard();
+    await act(async () => { container.querySelector<HTMLElement>('[data-testid="card-menu-c1"]')!.click(); });
+    const focused = document.activeElement as HTMLElement;
+    expect(focused.getAttribute('role')).toBe('menuitem');
+    expect(focused.dataset.destructive).toBeUndefined();
+    expect(focused.textContent).not.toBe('Delete card');
+  });
+
+  it('Enter on a menu item runs that item only — the card behind it does not open', async () => {
+    await renderBoard();
+    await act(async () => { container.querySelector<HTMLElement>('[data-testid="card-menu-c1"]')!.click(); });
+    await press('End');
+    expect(document.activeElement?.textContent).toBe('Delete card');
+    expect(menuItems().length).toBeGreaterThan(0);
+    await press('Enter');
+    await flush();
+    expect(apiFetchMock.mock.calls.some(([url, options]) =>
+      url === '/api/projects/p1/cards/c1' && (options as RequestInit | undefined)?.method === 'DELETE')).toBe(true);
+    expect(detailIsOpen()).toBe(false);
+  });
+
+  it('Enter on the card itself still opens it', async () => {
+    await renderBoard();
+    const el = cardEl();
+    await act(async () => { el.focus(); });
+    await press('Enter');
+    await flush();
+    expect(detailIsOpen()).toBe(true);
   });
 });

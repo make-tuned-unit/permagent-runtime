@@ -57,6 +57,7 @@ native-tls = [
 [dependencies]
 async-trait = { workspace = true }
 permagent = { path = "../goose", default-features = false }
+permagent-eval = { path = "../permagent-eval" }
 permagent-mcp = { path = "../goose-mcp" }
 spectral = { workspace = true }
 rmcp = { workspace = true }
@@ -111,6 +112,8 @@ sherpa-onnx = { version = "1.13.2", default-features = false, features = ["share
 hound = "3.5"
 # Wake-word model tarball extraction (sherpa-onnx kws release ships .tar.bz2).
 tar = "0.4"
+tempfile = { workspace = true }
+rustix = { version = "1", features = ["fs"] }
 bzip2 = "0.6"
 ort = { version = "2.0.0-rc.12", features = ["download-binaries"] }
 misaki-rs = { version = "0.3", default-features = false }
@@ -155,8 +158,11 @@ path = "src/bin/chat_model_bench.rs"
 # Runs the config pin before any test body — see lib.rs. cfg(test) in the
 # permagent crate does not apply to this binary, so the pin has to be armed here.
 ctor = "1.0"
+# Arms the side-effect gate in every test binary of this crate, integration
+# tests included; resolver 2 keeps dev-dependency features out of the shipped
+# build. Same package as the [dependencies] entry, so Cargo.lock is unchanged.
+permagent = { path = "../goose", default-features = false, features = ["test-side-effect-gate"] }
 tower = "0.5.2"
-tempfile = { workspace = true }
 tokio = { workspace = true, features = ["rt", "macros"] }
 env-lock = { workspace = true }
 serial_test = { workspace = true }

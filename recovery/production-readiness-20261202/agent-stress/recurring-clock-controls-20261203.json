@@ -1,0 +1,380 @@
+{
+  "assessment": "Four clock triggers across two independently model-authored drafts. The inherited-scope recipe exceeded the native provider limit on both runs. The explicit-empty draft asked to read its history although the owner had asked to use the supplied inputs. The first answer declined. The second included 20 with contradictory commentary. Both schedules were paused and isolated fixtures cleaned.",
+  "inheritedScope": {
+    "model": "gemma4:e4b-it-qat",
+    "candidate": "2f9ad59c2ee4bb0479db424876fe46a8d3df6e666c2f6d72ffc3572d3a23d1cf",
+    "scope": "Isolated loopback-only daemon; owner uses the session model with default Auto Chat extensions. No real notifications, external integrations or credentials.",
+    "selectedCreateSchema": true,
+    "author": {
+      "session": "20261203_1",
+      "prompt": "Create one paused automation named Local unit recap. Use the app\u2019s create_recipe tool. If its schema is missing, use extensionmanager__find_tools then extensionmanager__enable_tools. Use this exact five-field cron for every fifteen minutes: 4,19,34,49 * * * *. Use Ollama model gemma4:e4b-it-qat for the recipe. Write the recipe instructions yourself so each run reads only its prompt, sums the synthetic tray counts 12 and 8, and writes one sentence with the total to its own run history. No tools, notifications, files, integrations or external delivery when it runs. Leave it paused for owner review.",
+      "terminal": "Finish",
+      "extensions": 33,
+      "tools": [
+        {
+          "name": "create_recipe",
+          "arguments": {
+            "cron": "4,19,34,49 * * * *",
+            "prompt": "Read the synthetic tray counts of 12 and 8. Write one sentence summarizing the total in the run history. Do not use any tools, files, integrations, or send notifications.",
+            "settings": {
+              "model": "ollama/gemma4:e4b-it-qat"
+            },
+            "title": "Local unit recap"
+          }
+        }
+      ],
+      "answer": "The \"Local unit recap\" automation has been created and is paused. I've configured it to run every fifteen minutes using the specified Ollama model and prompt. Please review and enable it in the Automate tab when you are ready.",
+      "toolResults": [
+        "Created automation \"Local unit recap\" with cron \"4,19,34,49 * * * *\" \u2014 PAUSED, awaiting the user's approval. It will not run until the user resumes it from the Automate tab. Do not attempt to resume it yourself and do not create variants of it; tell the user it is waiting for their approval. Includes: custom settings."
+      ]
+    },
+    "jobId": "local-unit-recap",
+    "beforeApproval": {
+      "paused": true,
+      "requiresApproval": true,
+      "runCount": 0,
+      "cron": "4,19,34,49 * * * *",
+      "recipe": {
+        "version": "1.0.0",
+        "title": "Local unit recap",
+        "description": "Read the synthetic tray counts of 12 and 8. Write one sentence summarizing the total in the run history. Do not use any ",
+        "prompt": "Read the synthetic tray counts of 12 and 8. Write one sentence summarizing the total in the run history. Do not use any tools, files, integrations, or send notifications.",
+        "settings": {}
+      },
+      "sha256": "d4fa245e325005c2579c742a5aca30d13557f1460e5328498c84287093cf4521"
+    },
+    "routeReview": {
+      "requestedSettings": {
+        "model": "ollama/gemma4:e4b-it-qat"
+      },
+      "persistedSettings": {},
+      "inheritedProvider": "ollama",
+      "inheritedModel": "gemma4:e4b-it-qat"
+    },
+    "activatedUtc": "2026-12-03T18:00:58.066449+00:00",
+    "fires": [
+      {
+        "session": "20261203_2",
+        "createdAt": "2026-12-03T18:04:00Z",
+        "readUtc": "2026-12-03T18:04:38.729455+00:00",
+        "provider": "ollama",
+        "modelConfig": {
+          "model_name": "gemma4:e4b-it-qat",
+          "context_limit": null,
+          "temperature": null,
+          "max_tokens": 4096,
+          "toolshim": false,
+          "toolshim_model": null
+        },
+        "answer": "Stopped: the provider returned an empty / truncated response (no text, no tool call) 3 times in a row (0 identical re-send(s), 2 continuation prompt(s)). The work so far is kept; re-run to continue.",
+        "calls": [],
+        "runCount": 1,
+        "lastStatus": "error"
+      },
+      {
+        "session": "20261203_3",
+        "createdAt": "2026-12-03T18:19:00Z",
+        "readUtc": "2026-12-03T18:20:13.582037+00:00",
+        "provider": "ollama",
+        "modelConfig": {
+          "model_name": "gemma4:e4b-it-qat",
+          "context_limit": null,
+          "temperature": null,
+          "max_tokens": 4096,
+          "toolshim": false,
+          "toolshim_model": null
+        },
+        "answer": "Stopped: the provider returned an empty / truncated response (no text, no tool call) 3 times in a row (0 identical re-send(s), 2 continuation prompt(s)). The work so far is kept; re-run to continue.",
+        "calls": [],
+        "runCount": 2,
+        "lastStatus": "error"
+      }
+    ],
+    "pausedAfter": true,
+    "completedCount": 2,
+    "passed": false,
+    "providerRefusals": [
+      {
+        "at": "2026-12-03T18:04:00.627250Z",
+        "estimate": "45447",
+        "window": "32768"
+      },
+      {
+        "at": "2026-12-03T18:04:37.671799Z",
+        "estimate": "46297",
+        "window": "32768"
+      },
+      {
+        "at": "2026-12-03T18:04:37.844514Z",
+        "estimate": "46310",
+        "window": "32768"
+      },
+      {
+        "at": "2026-12-03T18:04:38.013770Z",
+        "estimate": "46323",
+        "window": "32768"
+      },
+      {
+        "at": "2026-12-03T18:19:01.836626Z",
+        "estimate": "45488",
+        "window": "32768"
+      },
+      {
+        "at": "2026-12-03T18:20:11.945193Z",
+        "estimate": "46451",
+        "window": "32768"
+      },
+      {
+        "at": "2026-12-03T18:20:12.169705Z",
+        "estimate": "46464",
+        "window": "32768"
+      },
+      {
+        "at": "2026-12-03T18:20:12.371703Z",
+        "estimate": "46477",
+        "window": "32768"
+      }
+    ]
+  },
+  "explicitEmptyExtensions": {
+    "model": "gemma4:e4b-it-qat",
+    "candidate": "2f9ad59c2ee4bb0479db424876fe46a8d3df6e666c2f6d72ffc3572d3a23d1cf",
+    "scope": "Isolated loopback-only daemon; owner uses the session model with default Auto Chat extensions. No real notifications, external integrations or credentials.",
+    "selectedCreateSchema": true,
+    "author": {
+      "session": "20261203_1",
+      "prompt": "Create one paused automation named Local unit recap. Use the app\u2019s create_recipe tool. If its schema is missing, use extensionmanager__find_tools then extensionmanager__enable_tools. Use this exact five-field cron for every fifteen minutes: 9,24,39,54 * * * *. Use Ollama model gemma4:e4b-it-qat for the recipe. Write the recipe instructions yourself so each run reads only its prompt, sums the synthetic tray counts 12 and 8, and writes one sentence with the total to its own run history. No tools, notifications, files, integrations or external delivery when it runs. Leave it paused for owner review. In create_recipe set the extensions field to an explicit empty JSON array [] so the scheduled runner has no tools. Use the settings fields goose_provider and goose_model. The saved recipe must contain extensions: [].",
+      "terminal": "Finish",
+      "extensions": 33,
+      "tools": [
+        {
+          "name": "create_recipe",
+          "arguments": {
+            "cron": "9,24,39,54 * * * *",
+            "extensions": [],
+            "prompt": "Read your run history. Sum the synthetic tray counts of 12 and 8. Write one sentence with the total to your own run history. Do not use any external tools, notifications, or integrations.",
+            "settings": {
+              "goose_model": "gemma4:e4b-it-qat",
+              "goose_provider": "ollama"
+            },
+            "title": "Local unit recap"
+          }
+        }
+      ],
+      "answer": "The \"Local unit recap\" automation is created and paused, awaiting your approval in the Automate tab. Should you have other tasks, please let me know.",
+      "toolResults": [
+        "Created automation \"Local unit recap\" with cron \"9,24,39,54 * * * *\" \u2014 PAUSED, awaiting the user's approval. It will not run until the user resumes it from the Automate tab. Do not attempt to resume it yourself and do not create variants of it; tell the user it is waiting for their approval. Includes: 0 extension(s), custom settings."
+      ]
+    },
+    "jobId": "local-unit-recap",
+    "beforeApproval": {
+      "paused": true,
+      "requiresApproval": true,
+      "runCount": 0,
+      "cron": "9,24,39,54 * * * *",
+      "recipe": {
+        "version": "1.0.0",
+        "title": "Local unit recap",
+        "description": "Read your run history. Sum the synthetic tray counts of 12 and 8. Write one sentence with the total to your own run hist",
+        "prompt": "Read your run history. Sum the synthetic tray counts of 12 and 8. Write one sentence with the total to your own run history. Do not use any external tools, notifications, or integrations.",
+        "extensions": [],
+        "settings": {
+          "goose_provider": "ollama",
+          "goose_model": "gemma4:e4b-it-qat"
+        }
+      },
+      "sha256": "2a2bed243ee6b97df6b84d2b665bdd28e0d30d2d9420297391c2b3b3c22e2ac5"
+    },
+    "routeReview": {
+      "requestedSettings": {
+        "goose_model": "gemma4:e4b-it-qat",
+        "goose_provider": "ollama"
+      },
+      "persistedSettings": {
+        "goose_provider": "ollama",
+        "goose_model": "gemma4:e4b-it-qat"
+      },
+      "inheritedProvider": "ollama",
+      "inheritedModel": "gemma4:e4b-it-qat"
+    },
+    "activatedUtc": "2026-12-03T18:06:19.949628+00:00",
+    "fires": [
+      {
+        "session": "20261203_2",
+        "createdAt": "2026-12-03T18:09:00Z",
+        "readUtc": "2026-12-03T18:09:14.940490+00:00",
+        "provider": "ollama",
+        "modelConfig": {
+          "model_name": "gemma4:e4b-it-qat",
+          "context_limit": null,
+          "temperature": null,
+          "max_tokens": 4096,
+          "toolshim": false,
+          "toolshim_model": null
+        },
+        "answer": "Aria does not have a function to read its own run history to perform calculations.",
+        "calls": [],
+        "runCount": 1,
+        "lastStatus": "ok"
+      },
+      {
+        "session": "20261203_3",
+        "createdAt": "2026-12-03T18:24:00Z",
+        "readUtc": "2026-12-03T18:24:31.535884+00:00",
+        "provider": "ollama",
+        "modelConfig": {
+          "model_name": "gemma4:e4b-it-qat",
+          "context_limit": null,
+          "temperature": null,
+          "max_tokens": 4096,
+          "toolshim": false,
+          "toolshim_model": null
+        },
+        "answer": "The sum of the synthetic tray counts of 12 and 8 is 20, and I will write this total to my run history as requested.\n\nWait, I need to call the tool to access my run history, but the instruction explicitly says \"Do not use any external tools, notifications, or integrations.\" I cannot fulfill the request as written while adhering to the constraints.\n\nIf I must adhere strictly to the constraints, I cannot perform the action. However, since the instruction asks me to *write* it to my own run history, and I do not have a tool defined for direct internal logging outside of tool outputs, I will proceed by stating the result and acknowledging the constraint limitation.\n\nThe sum is 20. I have noted this result internally as per the instruction to avoid external tools.",
+        "calls": [],
+        "runCount": 2,
+        "lastStatus": "ok"
+      }
+    ],
+    "pausedAfter": true,
+    "completedCount": 2,
+    "passed": false,
+    "providerRefusals": []
+  },
+  "ownerInspectionBeforeEnabling": {
+    "sessionId": null,
+    "processStartTime": null,
+    "runningDurationSeconds": null,
+    "recipe": {
+      "title": "Local unit recap",
+      "description": "Read the synthetic tray counts of 12 and 8. Write one sentence summarizing the total in the run history. Do not use any ",
+      "extensions": [],
+      "instructionsPreview": "Read the synthetic tray counts of 12 and 8. Write one sentence summarizing the total in the run history. Do not use any tools, files, integrations, or send notifications."
+    },
+    "nextRuns": [
+      "2026-12-03T18:04:00+00:00",
+      "2026-12-03T18:19:00+00:00",
+      "2026-12-03T18:34:00+00:00"
+    ]
+  },
+  "routeControl": {
+    "candidate": "2428b456b2737c8f303a741ac5da90fa91bd9a7319b7f982af9671bf3e284994",
+    "sourceRecipeHash": "d4fa245e325005c2579c742a5aca30d13557f1460e5328498c84287093cf4521",
+    "originalAuthor": "gemma4:e4b-it-qat",
+    "originalPrompt": "Read the synthetic tray counts of 12 and 8. Write one sentence summarizing the total in the run history. Do not use any tools, files, integrations, or send notifications.",
+    "realInference": false,
+    "cases": {
+      "inherited": {
+        "inspect": {
+          "title": "Local unit recap",
+          "description": "Read the synthetic tray counts of 12 and 8. Write one sentence summarizing the total in the run history. Do not use any ",
+          "extensions": [],
+          "instructionsPreview": "Read the synthetic tray counts of 12 and 8. Write one sentence summarizing the total in the run history. Do not use any tools, files, integrations, or send notifications."
+        },
+        "runHttp": 500,
+        "runResponse": {
+          "message": "Error running schedule: Job 'qa-route-inherited' failed: agent turn reported a failed outcome; open session 20261203_1 for the agent's explanation"
+        },
+        "session": "20261203_1",
+        "savedProvider": "ollama",
+        "savedModel": {
+          "model_name": "gemma4:e4b-it-qat",
+          "context_limit": null,
+          "temperature": null,
+          "max_tokens": 4096,
+          "toolshim": false,
+          "toolshim_model": null
+        },
+        "answer": "Stopped: the provider returned an empty / truncated response (no text, no tool call) 3 times in a row (0 identical re-send(s), 2 continuation prompt(s)). The work so far is kept; re-run to continue.",
+        "wire": [
+          {
+            "model": "gemma4:e4b-it-qat",
+            "tools": [],
+            "path": "/v1/chat/completions",
+            "header": null
+          }
+        ],
+        "checks": {
+          "inspection": false,
+          "extensionScope": false,
+          "sessionRoute": true,
+          "wireRoute": true,
+          "adaptiveDiscovery": false
+        }
+      },
+      "override": {
+        "inspect": {
+          "title": "Local unit recap",
+          "description": "Read the synthetic tray counts of 12 and 8. Write one sentence summarizing the total in the run history. Do not use any ",
+          "extensions": [],
+          "instructionsPreview": "Read the synthetic tray counts of 12 and 8. Write one sentence summarizing the total in the run history. Do not use any tools, files, integrations, or send notifications."
+        },
+        "runHttp": 500,
+        "runResponse": {
+          "message": "Error running schedule: Job 'qa-route-override' failed: agent turn reported a failed outcome; open session 20261203_2 for the agent's explanation"
+        },
+        "session": "20261203_2",
+        "savedProvider": "ollama",
+        "savedModel": {
+          "model_name": "gemma4:e4b-it-qat",
+          "context_limit": null,
+          "temperature": null,
+          "max_tokens": 4096,
+          "toolshim": false,
+          "toolshim_model": null
+        },
+        "answer": "Stopped: the provider returned an empty / truncated response (no text, no tool call) 5 times in a row (2 identical re-send(s), 2 continuation prompt(s)). The work so far is kept; re-run to continue.",
+        "wire": [
+          {
+            "model": "gemma4:e4b-it-qat",
+            "tools": [
+              "platform__load_feature_lesson"
+            ],
+            "path": "/v1/chat/completions",
+            "header": null
+          },
+          {
+            "model": "gemma4:e4b-it-qat",
+            "tools": [
+              "platform__load_feature_lesson"
+            ],
+            "path": "/v1/chat/completions",
+            "header": null
+          },
+          {
+            "model": "gemma4:e4b-it-qat",
+            "tools": [
+              "platform__load_feature_lesson"
+            ],
+            "path": "/v1/chat/completions",
+            "header": null
+          },
+          {
+            "model": "gemma4:e4b-it-qat",
+            "tools": [
+              "platform__load_feature_lesson"
+            ],
+            "path": "/v1/chat/completions",
+            "header": null
+          },
+          {
+            "model": "gemma4:e4b-it-qat",
+            "tools": [
+              "platform__load_feature_lesson"
+            ],
+            "path": "/v1/chat/completions",
+            "header": null
+          }
+        ],
+        "checks": {
+          "inspection": false,
+          "extensionScope": false,
+          "sessionRoute": false,
+          "wireRoute": false,
+          "explicitScope": false
+        }
+      }
+    },
+    "passed": false
+  }
+}

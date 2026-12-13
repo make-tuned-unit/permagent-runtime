@@ -1,0 +1,76 @@
+{
+  "result": "passed",
+  "scenario": "in-flight-peer-webrtc-disconnect",
+  "hardware": "one Apple Silicon Mac; two isolated Chromium profiles and two MLX processes",
+  "model": "SmolLM2-135M-Instruct",
+  "revision": "422de227b90002f443a21a58b1087f6ee7632731",
+  "layers": [
+    [
+      0,
+      14
+    ],
+    [
+      15,
+      29
+    ]
+  ],
+  "origin": "loopback",
+  "prompt": "What is 2 + 2? Answer with one number.",
+  "interruption": "abrupt peer Chromium tab close (real WebRTC DTLS/SCTP transport teardown without split-end)",
+  "barrier": {
+    "stage": "rank1",
+    "jobId": "4dfa8171-0329-4497-b50c-1e192c3d20f7",
+    "sequence": 5,
+    "httpStatus": 200,
+    "realTokenIdBeforeDisconnect": 34
+  },
+  "ownerTerminalDisconnectedState": {
+    "verified": true,
+    "headerStatus": "Connection ended",
+    "startAgainVisible": true,
+    "splitPanelUnmounted": true
+  },
+  "noLateVisibleReply": true,
+  "settleWindowMs": 1500,
+  "rank1ReceivedPrompt": false,
+  "ownerControlledCacheReleased": true,
+  "rank1CacheReleasedImmediately": false,
+  "rank1CacheReleasedByLease": true,
+  "postHandshakeWaitForLeaseMs": 106326,
+  "rank1CacheReleaseNote": "Peer tab closed abruptly before calling /close; owner cannot control peer rank-1 runner, which remains bounded by its job lease TTL.",
+  "closedJobProbes": [
+    {
+      "rank": 0,
+      "controlledBy": "owner (surviving holder)",
+      "status": 400,
+      "error": "This job expired or was closed."
+    },
+    {
+      "rank": 1,
+      "controlledBy": "peer (closed tab)",
+      "status": 400,
+      "error": "Unexpected step sequence. Start a new job."
+    }
+  ],
+  "freshHandshake": {
+    "supported": true,
+    "verified": true,
+    "freshRoomId": "959c6eef-fd86-4a35-bfb2-546b8da4a30e"
+  },
+  "stages": [
+    {
+      "admissions": 1,
+      "steps": 6,
+      "intermediatePrefill": 0,
+      "tokens": [],
+      "explicitlyClosed": 2
+    },
+    {
+      "admissions": 1,
+      "steps": 5,
+      "intermediatePrefill": 5,
+      "tokens": [],
+      "explicitlyClosed": 0
+    }
+  ]
+}

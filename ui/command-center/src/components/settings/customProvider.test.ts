@@ -14,6 +14,7 @@ function form(overrides: Partial<CustomProviderForm> = {}): CustomProviderForm {
     apiKey: 'sk-test',
     models: 'gpt-4o, gpt-4o-mini',
     requiresAuth: true,
+    costTier: 'paid_api',
     ...overrides,
   };
 }
@@ -44,6 +45,7 @@ describe('buildCustomProviderPayload', () => {
       api_key: 'sk-test',
       models: ['gpt-4o', 'gpt-4o-mini'],
       requires_auth: true,
+      cost_tier: 'paid_api',
     });
   });
 
@@ -108,6 +110,28 @@ describe('buildCustomProviderPayload', () => {
     expect(res.ok).toBe(true);
     if (!res.ok) return;
     expect(res.payload.engine).toBe('anthropic_compatible');
+    expect(res.payload.cost_tier).toBeUndefined();
+  });
+
+  it('sends local-free only as an explicit OpenAI-compatible choice', () => {
+    const local = buildCustomProviderPayload(form({
+      apiUrl: 'http://gpu.lan:11434/v1',
+      requiresAuth: false,
+      apiKey: '',
+      costTier: 'local_free',
+    }));
+    expect(local.ok).toBe(true);
+    if (!local.ok) return;
+    expect(local.payload.cost_tier).toBe('local_free');
+    expect(local.payload.api_url).toBe('http://gpu.lan:11434/v1');
+
+    const explicitPaidLoopback = buildCustomProviderPayload(form({
+      apiUrl: 'http://localhost:8080/v1',
+      costTier: 'paid_api',
+    }));
+    expect(explicitPaidLoopback.ok).toBe(true);
+    if (!explicitPaidLoopback.ok) return;
+    expect(explicitPaidLoopback.payload.cost_tier).toBe('paid_api');
   });
 });
 
@@ -120,6 +144,7 @@ describe('emptyCustomProviderForm', () => {
       apiKey: '',
       models: '',
       requiresAuth: true,
+      costTier: 'paid_api',
     });
   });
 });

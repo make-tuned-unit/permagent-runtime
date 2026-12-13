@@ -1,0 +1,27 @@
+{
+  "environment": "disposable Anvil on 127.0.0.1",
+  "chainId": 31337,
+  "readOnlyVerifier": "product verifyMeshPolicyCheckpoint service",
+  "finality": "Anvil started with one slot per epoch and mined a local finality window; product verifier read the finalized RPC tag and rechecked that block hash.",
+  "contract": "local synthetic deployment",
+  "publisher": "local disposable account",
+  "verifiedRevision": 1,
+  "finalizedBlockNumber": "100",
+  "finalizedBlockHash": "0x1f3b6cc3042a177ca327141bacad99fbab9d8907f0d0bdb4712f51fb0bceaaab",
+  "checks": [
+    "finalized-tag read",
+    "chain ID pin",
+    "contract-code pin",
+    "publisher pin",
+    "current roster and epoch binding",
+    "salted inclusion proof",
+    "stale checkpoint rejection"
+  ],
+  "excluded": [
+    "external RPC",
+    "public chain",
+    "private roster or salt in any transaction",
+    "offline member admission",
+    "product compute dispatch"
+  ]
+}

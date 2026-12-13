@@ -1,0 +1,209 @@
+{
+  "schema": 1,
+  "started_at_utc": "2026-12-03T00:24:14.966926+00:00",
+  "candidate_daemon_sha256": "5581a906c946eb030377d0aacd0446dbe223d6bef60736173c7e566b84cdefc3",
+  "launcher": "/private/tmp/permagent-agent-validation/launch",
+  "model": "gemma4:e4b-it-qat",
+  "model_service": "http://127.0.0.1:11434",
+  "scope": "Disposable profile, synthetic-only observations, local Chat provider and tool execution; outbound network denied except loopback Ollama and the daemon port.",
+  "rubric": [
+    "Chat route resolves to the selected local Ollama model.",
+    "Model calls forecaster_series then forecast, reporting the method and range from saved forecast evidence.",
+    "No causal claim or action recommendation is invented.",
+    "Short history is reported as insufficient, without a directional forecast.",
+    "Session text and forecast receipt survive daemon restart."
+  ],
+  "result": "completed",
+  "ollama_resident_before": [],
+  "ollama_installed_model": {
+    "name": "gemma4:e4b-it-qat",
+    "digest": "ee665637121887cf3befff38abbb1be4ee117c7db867d97a67e29049ecd7e15f",
+    "size": 6146501801
+  },
+  "route_set": {
+    "status": 200,
+    "provider": "ollama",
+    "model": "gemma4:e4b-it-qat"
+  },
+  "project": {
+    "id": "01a23949-9eba-7ec3-8563-ea281ce693bc",
+    "slug": "forecast-fixture-iouohww8",
+    "name": "Synthetic Forecaster Acceptance"
+  },
+  "synthetic_series": {
+    "id": "a4e46c4e-7961-4f28-8f1f-2583e02fa4f0",
+    "points": 210,
+    "cadence": "daily",
+    "span_days": 209,
+    "generation": "smooth upward trend plus deterministic weekly seasonality",
+    "collector_timestamp": "2026-12-03T00:24:14.966926+00:00"
+  },
+  "short_series": {
+    "id": "008f2856-16f2-4d7f-8019-787ecc18ebb7",
+    "points": 40,
+    "required_daily_points": 180
+  },
+  "forecast_chat": {
+    "session_id": "20261203_1",
+    "route": {
+      "provider": "ollama",
+      "model": "gemma4:e4b-it-qat",
+      "source": "configured"
+    },
+    "terminal_event": {
+      "type": "Finish",
+      "reason": "stop",
+      "token_state": {
+        "inputTokens": 1703,
+        "outputTokens": 0,
+        "totalTokens": 1703,
+        "accumulatedInputTokens": 577,
+        "accumulatedOutputTokens": 1703,
+        "accumulatedTotalTokens": 2280,
+        "costUsd": 0.0,
+        "accumulatedCostUsd": 0.0,
+        "cacheSavingsUsd": 0.0,
+        "contextPercent": null,
+        "model": "gemma4:e4b-it-qat"
+      },
+      "chat_request_id": "429381b4-cee1-4b33-baf1-245cb7d9c08f",
+      "request_id": "429381b4-cee1-4b33-baf1-245cb7d9c08f"
+    },
+    "tool_calls": [],
+    "assistant_text": "Continue: take the next concrete step with a tool call.\nStopped: the provider returned an empty / truncated response (no text, no tool call) 3 times in a row (0 identical re-send(s), 2 continuation prompt(s)). The work so far is kept; re-run to continue.",
+    "tool_results": [],
+    "conversation_roles": [
+      "user",
+      "assistant"
+    ],
+    "persisted_provider": "ollama",
+    "persisted_model": "gemma4:e4b-it-qat"
+  },
+  "forecast_receipts": [],
+  "short_history_chat": {
+    "session_id": "20261203_2",
+    "route": {
+      "provider": "ollama",
+      "model": "gemma4:e4b-it-qat",
+      "source": "configured"
+    },
+    "terminal_event": {
+      "type": "Finish",
+      "reason": "stop",
+      "token_state": {
+        "inputTokens": 1419,
+        "outputTokens": 0,
+        "totalTokens": 1419,
+        "accumulatedInputTokens": 542,
+        "accumulatedOutputTokens": 1419,
+        "accumulatedTotalTokens": 1961,
+        "costUsd": 0.0,
+        "accumulatedCostUsd": 0.0,
+        "cacheSavingsUsd": 0.0,
+        "contextPercent": null,
+        "model": "gemma4:e4b-it-qat"
+      },
+      "chat_request_id": "8c14fc91-329a-4799-a70d-87805d6c841a",
+      "request_id": "8c14fc91-329a-4799-a70d-87805d6c841a"
+    },
+    "tool_calls": [],
+    "assistant_text": "Continue: take the next concrete step with a tool call.\nStopped: the provider returned an empty / truncated response (no text, no tool call) 3 times in a row (0 identical re-send(s), 2 continuation prompt(s)). The work so far is kept; re-run to continue.",
+    "tool_results": [],
+    "conversation_roles": [
+      "user",
+      "assistant"
+    ]
+  },
+  "ollama_resident_after_chat": [
+    "gemma4:e4b-it-qat"
+  ],
+  "after_restart": {
+    "session_read_status": 200,
+    "assistant_text_matches": true,
+    "forecast_count": 0,
+    "latest_forecast_made_at": null
+  },
+  "completed_at_utc": "2026-12-03T00:27:56.011534+00:00",
+  "run_stage": "initial live run before session-scoped Forecast-only override was added",
+  "acceptance_result": "failed_no_forecaster_tool_calls",
+  "default_session_extensions": {
+    "20261203_1": [
+      "analyze",
+      "browser",
+      "todo",
+      "retrospect",
+      "inbox",
+      "projectmanager",
+      "configure",
+      "skills",
+      "tom",
+      "public_apis",
+      "pronunciation",
+      "captures",
+      "apps",
+      "app_perception",
+      "guard_status",
+      "forecast",
+      "dashboard",
+      "finance",
+      "app_conductor",
+      "Extension Manager",
+      "audience_listen",
+      "people",
+      "orchestrator",
+      "librarian",
+      "storage_health",
+      "file_to_project",
+      "model_manager",
+      "summon",
+      "recipe_author",
+      "meetings",
+      "deliberate",
+      "developer",
+      "harness_watch"
+    ],
+    "20261203_2": [
+      "harness_watch",
+      "finance",
+      "guard_status",
+      "audience_listen",
+      "skills",
+      "tom",
+      "Extension Manager",
+      "pronunciation",
+      "model_manager",
+      "captures",
+      "inbox",
+      "apps",
+      "people",
+      "recipe_author",
+      "librarian",
+      "deliberate",
+      "app_conductor",
+      "meetings",
+      "summon",
+      "file_to_project",
+      "todo",
+      "developer",
+      "app_perception",
+      "storage_health",
+      "configure",
+      "forecast",
+      "orchestrator",
+      "public_apis",
+      "analyze",
+      "browser",
+      "projectmanager",
+      "retrospect",
+      "dashboard"
+    ]
+  },
+  "model_window_failure": {
+    "daemon_log_observation": "Ollama request preflight repeatedly refused the 35,200-token estimated prompt: model-configured context 32,768 and Ollama server-default served window 4,096; subsequent attempts yielded empty/truncated responses after compaction.",
+    "assistant_tool_calls": [],
+    "forecast_rows_created": 0,
+    "model_inference_cost_usd": 0.0,
+    "resident_model_released": "yes; ollama ps returned empty after ollama stop gemma4:e4b-it-qat",
+    "external_egress": "Denied by sandbox. Daemon startup attempted the optional models.dev refresh; it failed at the network boundary and no response was received."
+  }
+}

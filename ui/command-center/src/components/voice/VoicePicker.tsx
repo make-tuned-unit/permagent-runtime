@@ -1,21 +1,18 @@
-import { type CSSProperties } from 'react';
+import { useEffect, type CSSProperties } from 'react';
 import { useTheme } from '../../styles/useTheme';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, space, textSize } from '../../styles/tokens';
 import { useVoices, useVoicePreview } from '../../lib/useVoices';
 import { Button } from '../common/Button';
+import { Select } from '../common/Field';
 import { Tooltip } from '../common/Tooltip';
 
 type C = ReturnType<typeof useTheme>['colors'];
 
-const selectStyle = (colors: C): React.CSSProperties => ({
-  height: 34, padding: '0 12px', borderRadius: radius.md,
-  background: colors.inputBg, border: `1px solid ${colors.border}`,
-  color: colors.text, fontFamily: font.body, fontSize: textSize.small,
-  flex: 1, cursor: 'pointer',
-});
 /** The picker's two controls, expressed for the shared button primitive: the
- *  same resting look as the inline style it replaces, with hover/press/disabled
- *  coming from `.pa-btn`. */
+ *  same resting colours as the inline style it replaces, with hover/press/
+ *  disabled coming from `.pa-btn`. R2-L: the box is the caller's
+ *  size="regular" (24px) — the picker sat at 34px beside the Persona page's
+ *  24px fields; its native select is the Field primitive's Select. */
 const btnVars = (colors: C): CSSProperties => ({
   '--pa-btn-bg': colors.inputBg,
   '--pa-btn-fg': colors.text,
@@ -23,11 +20,7 @@ const btnVars = (colors: C): CSSProperties => ({
   '--pa-btn-bg-hover': colors.surfaceHi,
   '--pa-btn-border-hover': colors.borderHi,
   '--pa-btn-bg-active': colors.surface,
-  '--pa-btn-pad': '0 14px',
-  '--pa-btn-radius': `${radius.md}px`,
-  height: 34,
   fontFamily: font.body,
-  fontSize: textSize.small,
   whiteSpace: 'nowrap',
 } as CSSProperties);
 
@@ -40,13 +33,26 @@ const btnVars = (colors: C): CSSProperties => ({
 export function VoicePicker({
   value,
   onChange,
+  seedDefault = false,
 }: {
   value: string | null;
   onChange: (v: string | null) => void;
+  /** Onboarding opts into persisting the visible default; Settings preserves null as intentional. */
+  seedDefault?: boolean;
 }) {
   const { colors } = useTheme();
   const { voices, ready, loading, status, downloadPercent, downloadError, startDownload } = useVoices();
   const { preview, playingId, error: previewError } = useVoicePreview();
+
+  // Seed bf_emma when nothing is selected yet (falls back to first available).
+  const effective = value ?? (voices.some(v => v.id === 'bf_emma') ? 'bf_emma' : (voices[0]?.id ?? null));
+
+  // Keep the visible default and the persisted onboarding persona in sync when
+  // explicitly requested. Settings uses null intentionally for inherited/default
+  // voice behavior and must not write merely by opening the picker.
+  useEffect(() => {
+    if (seedDefault && ready && !value && effective) onChange(effective);
+  }, [effective, onChange, ready, seedDefault, value]);
 
   if (loading) return <span style={{ color: colors.textDim, fontSize: textSize.small }}>Loading voices…</span>;
 
@@ -66,6 +72,7 @@ export function VoicePicker({
               colors={colors}
               onClick={startDownload}
               flashSuccess={false}
+              size="regular"
               style={btnVars(colors)}
             >
               Download voice models
@@ -76,9 +83,6 @@ export function VoicePicker({
     );
   }
 
-  // Seed bf_emma when nothing is selected yet (falls back to first available).
-  const effective = value ?? (voices.some(v => v.id === 'bf_emma') ? 'bf_emma' : (voices[0]?.id ?? null));
-
   const groups = new Map<string, typeof voices>();
   for (const v of voices) {
     const key = v.language || 'Other';
@@ -87,8 +91,11 @@ export function VoicePicker({
   }
 
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: space.md, width: '100%' }}>
-      <select value={effective ?? ''} onChange={e => onChange(e.target.value)} style={selectStyle(colors)}>
+    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: space.md, width: '100%' }}>
+      {/* `minWidth: 0` lets the select give up its longest option's width;
+          without it the select and "▶ Preview" together outran a narrow
+          settings row. */}
+      <Select value={effective ?? ''} onChange={e => onChange(e.target.value)} wrapperStyle={{ flex: '1 1 160px', minWidth: 0 }}>
         {[...groups.entries()].map(([lang, vs]) => (
           <optgroup key={lang} label={lang}>
             {vs.map(v => {
@@ -97,7 +104,7 @@ export function VoicePicker({
             })}
           </optgroup>
         ))}
-      </select>
+      </Select>
       {/* The preview resolves when playback STARTS, and reports failure into
           `previewError` rather than by rejecting — a tick would be a guess. */}
       <Tooltip content="Preview this voice">
@@ -106,6 +113,7 @@ export function VoicePicker({
           onClick={() => preview(effective)}
           disabled={!!playingId}
           flashSuccess={false}
+          size="regular"
           style={btnVars(colors)}
         >{playingId ? '…' : '▶ Preview'}</Button>
       </Tooltip>

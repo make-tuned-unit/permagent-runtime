@@ -1,0 +1,71 @@
+{
+  "daemonSha256": "2f9ad59c2ee4bb0479db424876fe46a8d3df6e666c2f6d72ffc3572d3a23d1cf",
+  "passed": true,
+  "fixture": "Fresh isolated profile, synthetic open note decision, one allowed original attempt. SQLite aborts the first project-note insert. Approval, recovery and worker execution use ordinary product paths.",
+  "answerHttpStatus": 200,
+  "before": {
+    "entry": {
+      "id": "01a23d0c-ef6a-79a0-8fce-81bda90d7255",
+      "decision_id": "2f2f978d-bdf8-478a-a241-9bff853e5019",
+      "kind": "file_to_project",
+      "headline": "File the note",
+      "last_error": "Database error: error returned from database: (code: 1811) synthetic local notes storage temporarily unavailable",
+      "attempts": 1,
+      "updated_at": "2026-12-03T17:56:27.639Z",
+      "recovery_detail": "Retry filing the approved note to its original project once.",
+      "retry_revision": "d1eae2657d973c46ea11fdefe728b91c6abe3f4761974f2c97d1c8e385428e3c"
+    },
+    "orphan": {
+      "id": "orphan",
+      "decision_id": "deleted",
+      "kind": "choice",
+      "headline": "Deleted decision",
+      "last_error": "Original decision was deleted",
+      "attempts": 5,
+      "updated_at": "2026-12-03T17:56:27.647Z",
+      "recovery_detail": "The original decision is gone. Create a new proposal for the current project if the action is still needed.",
+      "retry_revision": null
+    }
+  },
+  "unauthorizedStatus": 401,
+  "staleStatus": 409,
+  "orphanStatus": 409,
+  "concurrentStatuses": [
+    202,
+    409
+  ],
+  "afterRestartAndDrain": {
+    "status": "applied",
+    "attempts": 2,
+    "maxAttempts": 2
+  },
+  "decision": [
+    "answered",
+    "approve",
+    "jesse"
+  ],
+  "notes": [
+    [
+      "decision-note:2f2f978d-bdf8-478a-a241-9bff853e5019",
+      "Keep exactly one local note."
+    ]
+  ],
+  "audit": [
+    {
+      "outcome": "approve",
+      "actor": "jesse",
+      "principal": "master"
+    },
+    {
+      "outcome": "effect_error: Database error: error returned from database: (code: 1811) synthetic local notes storage temporarily unavailable",
+      "actor": "jesse",
+      "principal": null
+    },
+    {
+      "outcome": "effect_owner_retry_requested after 1 attempts: Database error: error returned from database: (code: 1811) synthetic local notes storage temporarily unavailable",
+      "actor": "jesse",
+      "principal": "master"
+    }
+  ],
+  "repeatAfterApplied": 409
+}

@@ -1,3 +1,4 @@
+import './peopleLayout.css';
 /**
  * People — a first-class tab, same header as every other top-level view.
  *
@@ -10,11 +11,12 @@
  * directory, kept as the other mode of this one tab.
  */
 
-import { useEffect, useState, type CSSProperties } from 'react';
-import { font, radius, space, type, textSize } from '../../styles/tokens';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { font, radius, space, type } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { useCommandCenter } from '../../lib/store';
 import { apiFetch } from '../../lib/api';
+import { useWorkspaceVisible } from '../../lib/workspaceVisibility';
 import { ViewHeader } from '../common/ViewHeader';
 import { Button } from '../common/Button';
 import { calendarImportLine, type CalendarImportPhase } from './calendarImport';
@@ -25,20 +27,34 @@ import { PeopleGraph } from './PeopleGraphCanvas';
 import { matchPendingPerson } from './personNavigation';
 
 import { Tooltip } from '../common/Tooltip';
+import { GlassView } from '../common/GlassView';
 type PeopleMode = 'graph' | 'list';
-const MODE_KEY = 'permagent-people-mode';
 
-function readMode(): PeopleMode {
-  try {
-    return localStorage.getItem(MODE_KEY) === 'list' ? 'list' : 'graph';
-  } catch {
-    return 'graph';
+/** One calendar import per mount. A dev double-invoked effect (StrictMode) or a
+ *  quick remount shares the in-flight/just-finished request instead of POSTing
+ *  again; an explicit retry (`force`) always sends a new one. */
+let calendarImportRun: { at: number; promise: Promise<{ imported: number }> } | null = null;
+const CALENDAR_IMPORT_REUSE_MS = 2000;
+function importCalendarOnce(force: boolean): Promise<{ imported: number }> {
+  const now = Date.now();
+  if (!force && calendarImportRun && now - calendarImportRun.at < CALENDAR_IMPORT_REUSE_MS) {
+    return calendarImportRun.promise;
   }
+  const promise = apiFetch<{ imported: number }>('/api/people/calendar/import', { method: 'POST' });
+  calendarImportRun = { at: now, promise };
+  promise.catch(() => { if (calendarImportRun?.promise === promise) calendarImportRun = null; });
+  return promise;
 }
 
+/** Reset the mount-level request coalescer between isolated component tests. */
+export function resetCalendarImportForTest() { calendarImportRun = null; }
+
 export function PeopleView() {
-  const { gradient } = useTheme();
-  const [mode, setMode] = useState<PeopleMode>(readMode);
+  useTheme();
+  const workspaceVisible = useWorkspaceVisible();
+  // The network is the entry view. List is a temporary working view, so a
+  // previous visit (including the legacy saved List choice) cannot hide it.
+  const [mode, setMode] = useState<PeopleMode>('graph');
   const personDetail = useCommandCenter(s => s.personDetail);
   const closePersonDetail = useCommandCenter(s => s.closePersonDetail);
   const openPersonDetail = useCommandCenter(s => s.openPersonDetail);
@@ -54,17 +70,28 @@ export function PeopleView() {
   // and a failure says so instead of being swallowed.
   const [calendar, setCalendar] = useState<CalendarImportPhase>({ phase: 'importing' });
   const [calendarRun, setCalendarRun] = useState(0);
+  const calendarPromise = useRef<{ run: number; promise: Promise<{ imported: number }> } | null>(null);
+  const appliedCalendarRun = useRef<number | null>(null);
 
   useEffect(() => {
+    if (!workspaceVisible) return;
     let cancelled = false;
     setCalendar({ phase: 'importing' });
     (async () => {
       try {
-        const res = await apiFetch<{ imported: number }>('/api/people/calendar/import', { method: 'POST' });
+        const pending = calendarPromise.current;
+        const promise = pending?.run === calendarRun
+          ? pending.promise
+          : importCalendarOnce(calendarRun > 0);
+        calendarPromise.current = { run: calendarRun, promise };
+        const res = await promise;
         if (cancelled) return;
         const imported = Number(res?.imported) || 0;
         setCalendar({ phase: 'done', imported, at: Date.now() });
-        if (imported > 0) bumpPeople();
+        if (imported > 0 && appliedCalendarRun.current !== calendarRun) {
+          appliedCalendarRun.current = calendarRun;
+          bumpPeople();
+        }
       } catch (e) {
         if (cancelled) return;
         setCalendar({
@@ -74,10 +101,10 @@ export function PeopleView() {
       }
     })();
     return () => { cancelled = true; };
-  }, [bumpPeople, calendarRun]);
+  }, [workspaceVisible, bumpPeople, calendarRun]);
 
   useEffect(() => {
-    if (!selected) return;
+    if (!workspaceVisible || !selected) return;
     let cancelled = false;
     (async () => {
       try {
@@ -88,10 +115,10 @@ export function PeopleView() {
       } catch { /* drop — a failed refresh must not loop */ }
     })();
     return () => { cancelled = true; };
-  }, [peopleRev]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [workspaceVisible, peopleRev]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    if (!pendingPersonNavigation) return;
+    if (!workspaceVisible || !pendingPersonNavigation) return;
     let cancelled = false;
     (async () => {
       try {
@@ -105,29 +132,28 @@ export function PeopleView() {
       if (!cancelled) setPendingPersonNavigation(null);
     })();
     return () => { cancelled = true; };
-  }, [pendingPersonNavigation, openPersonDetail, setPendingPersonNavigation]);
+  }, [workspaceVisible, pendingPersonNavigation, openPersonDetail, setPendingPersonNavigation]);
 
   const switchMode = (next: PeopleMode) => {
-    try { localStorage.setItem(MODE_KEY, next); } catch { /* ignore */ }
     setMode(next);
   };
 
   return (
-    <div style={{
+    <GlassView className="pa-people-view" style={{
+      containerType: 'inline-size',
       width: '100%',
       height: '100%',
       display: 'flex',
       flexDirection: 'column',
-      background: gradient.workspace,
     }}>
       <ViewHeader
         title="People"
-        subtitle="Quiet contacts fade. Follow-ups live on the person and on Home."
+        subtitle="Your connections, shared projects, and follow-ups."
         afterTitle={<ModeToggle mode={mode} onChange={switchMode} />}
         actions={<CalendarImportNote state={calendar} onRetry={() => setCalendarRun(n => n + 1)} />}
       />
-      <div style={{ flex: 1, minHeight: 0, display: 'flex' }}>
-        <div style={{ flex: 1, minWidth: 0, overflow: mode === 'list' ? 'auto' : 'hidden' }}>
+      <div className={selected ? 'pa-people-workspace has-person' : 'pa-people-workspace'} style={{ position: 'relative', flex: 1, minHeight: 0, display: 'flex' }}>
+        <div className="pa-people-main" style={{ flex: 1, minWidth: 0, overflow: mode === 'list' ? 'auto' : 'hidden' }}>
           {mode === 'graph' ? <PeopleGraph /> : <PeopleDirectory />}
         </div>
         {selected && (
@@ -141,7 +167,7 @@ export function PeopleView() {
           />
         )}
       </div>
-    </div>
+    </GlassView>
   );
 }
 
@@ -161,7 +187,7 @@ function CalendarImportNote({
   return (
     <div style={{ display: 'inline-flex', alignItems: 'center', gap: space.md }}>
       <Tooltip content={line.title}>
-        <span tabIndex={0} style={{ outline: 'none' }}>
+        <span tabIndex={0}>
           <span
             data-testid="people-calendar-note"
             style={{
@@ -175,7 +201,7 @@ function CalendarImportNote({
         </span>
       </Tooltip>
       {line.retry && (
-        <Button colors={colors} type="button" flashSuccess={false} onClick={onRetry}>
+        <Button colors={colors} type="button" size="regular" flashSuccess={false} onClick={onRetry}>
           Retry
         </Button>
       )}
@@ -192,8 +218,10 @@ function ModeToggle({ mode, onChange }: { mode: PeopleMode; onChange: (m: People
   return (
     <div style={{
       display: 'inline-flex', gap: space.xxs, padding: space.xxs, borderRadius: radius.md,
-      background: 'rgba(255,255,255,0.04)', border: `1px solid ${colors.border}`,
-    }}>
+      // The segmented strip's own fill (as SegmentedControl): the white-alpha
+      // wash it had vanished on silver, leaving a white thumb with no track.
+      background: colors.bgDeeper, border: `1px solid ${colors.border}`,
+    }} role="group" aria-label="People view">
       {tabs.map(t => {
         const active = mode === t.key;
         return (
@@ -201,20 +229,24 @@ function ModeToggle({ mode, onChange }: { mode: PeopleMode; onChange: (m: People
             key={t.key}
             colors={colors}
             variant="bare"
+            size="small"
+            aria-pressed={active}
             onClick={() => onChange(t.key)}
+            // The segmented selection model (R1-H2, as segmentedTab()): the
+            // chosen segment is the raised thumb with the label in `text`;
+            // the others sit on the neutral fill ladder. The small control's
+            // corner (6) is concentric in the 8px strip with its 2px inset.
             style={{
-              '--pa-btn-bg': active ? colors.cyanSoft : 'transparent',
-              '--pa-btn-fg': active ? colors.cyan : colors.textMuted,
+              '--pa-btn-bg': active ? colors.selectionThumb : 'transparent',
+              '--pa-btn-fg': active ? colors.text : colors.textMuted,
               '--pa-btn-border': 'transparent',
-              '--pa-btn-bg-hover': active ? colors.cyanSoft : colors.surfaceHi,
-              '--pa-btn-fg-hover': active ? colors.cyan : colors.text,
-              '--pa-btn-bg-active': active ? colors.cyanSoft : colors.surface,
-              // One pixel off each edge pays for `.pa-btn`'s hairline border,
-              // so the segmented control keeps the height it has today.
-              '--pa-btn-pad': '3px 11px',
-              '--pa-btn-radius': `${radius.sm}px`,
+              '--pa-btn-bg-hover': active ? colors.selectionThumb : colors.fillHover,
+              '--pa-btn-fg-hover': colors.text,
+              '--pa-btn-border-hover': 'transparent',
+              '--pa-btn-bg-active': active ? colors.selectionThumb : colors.fillActive,
               '--pa-btn-weight': active ? 600 : 500,
-              fontFamily: font.body, fontSize: textSize.caption,
+              boxShadow: active ? colors.cardShadow : 'none',
+              fontFamily: font.body,
             } as CSSProperties}
           >
             {t.label}

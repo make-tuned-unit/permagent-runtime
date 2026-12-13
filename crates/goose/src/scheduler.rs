@@ -9,6 +9,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration, FixedOffset, Local, Utc};
 use futures::future::FutureExt as _;
 use serde::{Deserialize, Serialize};
+use thiserror::Error;
 use tokio::sync::Mutex;
 use tokio_cron_scheduler::{job::JobId, Job, JobScheduler as TokioJobScheduler};
 use tokio_util::sync::CancellationToken;
@@ -61,8 +62,8 @@ pub const RUN_ROSTER_FEATURE: crate::agents::self_knowledge::FeatureDescriptor =
         teaching: &[],
     };
 
-use crate::agents::AgentEvent;
 use crate::agents::{Agent, SessionConfig};
+use crate::agents::{AgentEvent, AgentRuntimeOutcome};
 use crate::config::paths::Paths;
 use crate::config::{resolve_extensions_for_new_session, Config};
 use crate::conversation::message::Message;
@@ -82,14 +83,37 @@ type JobsMap = HashMap<String, (JobId, ScheduledJob)>;
 /// coercion) without an inline complex type.
 type ScheduledTaskFuture = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
 
+/// Test tripwire: a unit test that resolves the scheduler's storage without
+/// pointing `PERMAGENT_PATH_ROOT` at a tempdir writes into the user's LIVE
+/// `~/.permagent`. That happened: `worker_persona_job_announces_working_on_the_bus`
+/// copied its 13-byte `prompt: test` fixture over the real
+/// `scheduled_recipes/git-steward.yaml` on every `cargo test`, the job failed
+/// three times on "missing field title" and auto-paused. Panic instead.
+#[cfg(test)]
+fn refuse_real_home_in_tests(dir: &Path) {
+    if let Some(home) = dirs::home_dir() {
+        let real = home.join(".permagent");
+        assert!(
+            !dir.starts_with(&real),
+            "a test resolved the real {} — hold PERMAGENT_PATH_ROOT on a tempdir \
+             (see `isolated_env` in scheduler tests)",
+            real.display()
+        );
+    }
+}
+
 pub fn get_default_scheduler_storage_path() -> Result<PathBuf, io::Error> {
     let data_dir = Paths::data_dir();
+    #[cfg(test)]
+    refuse_real_home_in_tests(&data_dir);
     fs::create_dir_all(&data_dir)?;
     Ok(data_dir.join("schedule.json"))
 }
 
 pub fn get_default_scheduled_recipes_dir() -> Result<PathBuf, SchedulerError> {
     let data_dir = Paths::data_dir();
+    #[cfg(test)]
+    refuse_real_home_in_tests(&data_dir);
     let recipes_dir = data_dir.join("scheduled_recipes");
     fs::create_dir_all(&recipes_dir).map_err(SchedulerError::StorageError)?;
     Ok(recipes_dir)
@@ -107,6 +131,7 @@ pub enum SchedulerError {
     InvalidScheduleSpec(String),
     SchedulerInternalError(String),
     AnyhowError(anyhow::Error),
+    AnswerRefused(crate::decisions::AnswerError),
 }
 
 impl std::fmt::Display for SchedulerError {
@@ -124,6 +149,7 @@ impl std::fmt::Display for SchedulerError {
                 write!(f, "Scheduler internal error: {}", e)
             }
             SchedulerError::AnyhowError(e) => write!(f, "Scheduler operation failed: {}", e),
+            SchedulerError::AnswerRefused(e) => write!(f, "{}", e),
         }
     }
 }
@@ -169,6 +195,25 @@ pub enum ScheduleRunStatus {
     Skipped,
     /// A scheduled fire was due during downtime and did not run.
     Missed,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug, utoipa::ToSchema)]
+pub struct FailedScheduleRun {
+    pub run_number: u64,
+    pub timestamp: DateTime<Utc>,
+    pub session_id: Option<String>,
+    pub error: String,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug, utoipa::ToSchema)]
+pub struct SchedulePauseEpisode {
+    pub id: String,
+    pub decision_id: String,
+    pub failed_runs: Vec<FailedScheduleRun>,
+    pub failure_count: u32,
+    pub last_error: String,
+    pub headline: String,
+    pub effect: Option<serde_json::Value>,
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug, Default, utoipa::ToSchema)]
@@ -259,6 +304,14 @@ pub struct ScheduledJob {
     /// instant. Recorded so a catch-up is never passed off as an on-time run.
     #[serde(default)]
     pub last_run_was_catch_up: bool,
+    /// Persisted with the breaker, so inbox/delivery failure cannot lose work.
+    #[serde(default)]
+    pub pause_episode: Option<SchedulePauseEpisode>,
+    #[serde(default)]
+    pub failed_runs: Vec<FailedScheduleRun>,
+    /// Catch-up starts here after resume; failure history keeps its real dates.
+    #[serde(default)]
+    pub resumed_at: Option<DateTime<Utc>>,
 }
 
 /// Reliability + kind constants. Retry backoff is exponential and capped so a
@@ -471,6 +524,411 @@ const CATCH_UP_MAX_LATENESS: Duration = Duration::days(3);
 /// all at once — the wake-storm the original ruling was written to avoid.
 const CATCH_UP_STAGGER_SECS: u64 = 30;
 
+const CLAIM_TICK_TOLERANCE: Duration = Duration::seconds(900);
+// A seconds-granularity cron has at most 901 occurrences in the inclusive
+// window, even when tests disable the production 900-second interval floor.
+const CLAIM_TICK_MAX_OCCURRENCES: usize = 902;
+const CLAIM_EXTENDED_LOOKBACK: Duration = Duration::hours(24);
+// The production 900-second interval floor permits at most 97 inclusive fires.
+const CLAIM_EXTENDED_MAX_OCCURRENCES: usize = 100;
+// A wedge detector for manual admission, NOT a timeout or cancellation policy.
+const CLAIM_WEDGE_AGE: Duration = Duration::days(7);
+
+/// Name the nominal wall-clock occurrence, never the callback's arrival time.
+/// IANA names currently fall back to Local (chrono-tz is not yet wired): two
+/// processes with different TZ environments must still contend for the same
+/// nominal 09:00, even when they reach it at different instants. Local remains
+/// a dynamic zone, not a snapshot of today's offset. Pre-existing cron
+/// semantics: a repeated fall-back 01:30 runs once; a nonexistent spring-forward
+/// 02:30 does not fire that day.
+fn cron_fire_key(job: &ScheduledJob, occurrence: DateTime<Utc>) -> String {
+    let naive = match resolve_cron_timezone(job.tz.as_deref()) {
+        CronTimezone::Local => occurrence.with_timezone(&Local).naive_local(),
+        CronTimezone::Fixed(offset) => occurrence.with_timezone(&offset).naive_local(),
+    };
+    format!("cron:{}", naive.format("%Y-%m-%dT%H:%M:%S"))
+}
+
+fn recent_cron_occurrence<T: chrono::TimeZone>(
+    cron: &croner::Cron,
+    now: DateTime<T>,
+) -> Option<DateTime<Utc>> {
+    let start = now.clone() - CLAIM_TICK_TOLERANCE;
+    cron.iter_from(start)
+        .take(CLAIM_TICK_MAX_OCCURRENCES)
+        .take_while(|at| at <= &now)
+        .last()
+        .map(|at| at.with_timezone(&Utc))
+        .or_else(|| {
+            cron.iter_from(now.clone() - CLAIM_EXTENDED_LOOKBACK)
+                .take(CLAIM_EXTENDED_MAX_OCCURRENCES)
+                .take_while(|at| at <= &now)
+                .last()
+                .map(|at| at.with_timezone(&Utc))
+        })
+}
+
+fn key_for_tick(job: &ScheduledJob, now: DateTime<Utc>) -> (String, &'static str) {
+    if let Some(at) = job.at {
+        return (format!("at:{}", at.to_rfc3339()), "at");
+    }
+    if let Some(every) = job.every_seconds.filter(|every| *every > 0) {
+        // Validated intervals fit i64 (MAX_INTERVAL_SECS). Euclidean division
+        // also gives the correct epoch bucket for instants before the epoch.
+        let every = i64::try_from(every).unwrap_or(i64::MAX);
+        return (
+            format!("interval:{}", now.timestamp().div_euclid(every) * every),
+            "interval",
+        );
+    }
+    let occurrence = parse_cron_schedule(&job.cron).and_then(|cron| {
+        match resolve_cron_timezone(job.tz.as_deref()) {
+            CronTimezone::Local => recent_cron_occurrence(&cron, now.with_timezone(&Local)),
+            CronTimezone::Fixed(offset) => {
+                recent_cron_occurrence(&cron, now.with_timezone(&offset))
+            }
+        }
+    });
+    if let Some(at) = occurrence {
+        return (cron_fire_key(job, at), "cron");
+    }
+    // Neither bounded search found an occurrence. This fail-awake fallback is
+    // the one remaining key-derivation case where two processes can both win.
+    tracing::warn!(job = %job.id,
+        "No cron occurrence in either claim search window; fallback key may let two processes both win");
+    let minute = DateTime::<Utc>::from_timestamp(now.timestamp().div_euclid(60) * 60, 0)
+        .expect("minute containing a valid callback timestamp");
+    (format!("fallback:{}", minute.to_rfc3339()), "cron")
+}
+
+fn key_for_catch_up(job: &ScheduledJob) -> Option<String> {
+    missed_fire_at(job).map(|at| cron_fire_key(job, at))
+}
+
+#[derive(Clone)]
+struct ClaimOwner {
+    pid: i64,
+    token: String,
+}
+
+fn claim_owner() -> &'static ClaimOwner {
+    static OWNER: std::sync::OnceLock<ClaimOwner> = std::sync::OnceLock::new();
+    OWNER.get_or_init(|| ClaimOwner {
+        pid: i64::from(std::process::id()),
+        token: uuid::Uuid::new_v4().to_string(),
+    })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ClaimOutcome {
+    Won,
+    Lost,
+    StoreUnavailable(String),
+}
+
+async fn prune_claims(pool: &sqlx::SqlitePool, now: DateTime<Utc>, alive: fn(i64) -> bool) {
+    let cutoff = (now - Duration::days(7)).to_rfc3339();
+    let _ = sqlx::query(
+        "DELETE FROM schedule_fire_claims WHERE finished_at IS NOT NULL
+         AND julianday(finished_at) < julianday(?)",
+    )
+    .bind(&cutoff)
+    .execute(pool)
+    .await;
+    let rows = sqlx::query_as::<_, (String, String, i64, String, String)>(
+        "SELECT job_id, fire_key, owner_pid, owner_token, claimed_at FROM schedule_fire_claims
+         WHERE finished_at IS NULL AND started_at IS NULL
+         AND julianday(claimed_at) < julianday(?)",
+    )
+    .bind(&cutoff)
+    .fetch_all(pool)
+    .await;
+    if let Ok(rows) = rows {
+        for (job_id, fire_key, pid, token, claimed_at) in rows {
+            if alive(pid) {
+                continue;
+            }
+            // Preserve any takeover or start that raced the liveness probe.
+            let _ = sqlx::query(
+                "DELETE FROM schedule_fire_claims
+                 WHERE job_id = ? AND fire_key = ? AND owner_pid = ? AND owner_token = ?
+                 AND claimed_at = ? AND finished_at IS NULL AND started_at IS NULL
+                 AND julianday(claimed_at) < julianday(?)",
+            )
+            .bind(job_id)
+            .bind(fire_key)
+            .bind(pid)
+            .bind(token)
+            .bind(claimed_at)
+            .bind(&cutoff)
+            .execute(pool)
+            .await;
+        }
+    }
+}
+
+async fn try_claim_fire(
+    pool: &sqlx::SqlitePool,
+    job_id: &str,
+    fire_key: &str,
+    kind: &str,
+    owner: &ClaimOwner,
+) -> ClaimOutcome {
+    try_claim_fire_with_probe(
+        pool,
+        job_id,
+        fire_key,
+        kind,
+        owner,
+        Utc::now(),
+        owner_is_alive,
+    )
+    .await
+}
+
+async fn try_claim_fire_with_probe(
+    pool: &sqlx::SqlitePool,
+    job_id: &str,
+    fire_key: &str,
+    kind: &str,
+    owner: &ClaimOwner,
+    now: DateTime<Utc>,
+    alive: fn(i64) -> bool,
+) -> ClaimOutcome {
+    let result = sqlx::query(
+        "INSERT INTO schedule_fire_claims
+         (job_id, fire_key, kind, claimed_at, owner_pid, owner_token)
+         VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(job_id, fire_key) DO NOTHING",
+    )
+    .bind(job_id)
+    .bind(fire_key)
+    .bind(kind)
+    .bind(now.to_rfc3339())
+    .bind(owner.pid)
+    .bind(&owner.token)
+    .execute(pool)
+    .await;
+    match result {
+        Ok(result) if result.rows_affected() == 1 => {
+            prune_claims(pool, now, alive).await;
+            ClaimOutcome::Won
+        }
+        Ok(_) => {
+            let row = sqlx::query_as::<_, (i64, String, Option<String>, Option<String>)>(
+                "SELECT owner_pid, owner_token, started_at, finished_at
+                 FROM schedule_fire_claims WHERE job_id = ? AND fire_key = ?",
+            )
+            .bind(job_id)
+            .bind(fire_key)
+            .fetch_optional(pool)
+            .await;
+            let (pid, token, started, finished) = match row {
+                Ok(Some(row)) => row,
+                Ok(None) => return ClaimOutcome::Lost,
+                Err(error) => return ClaimOutcome::StoreUnavailable(error.to_string()),
+            };
+            if finished.is_some() || token == owner.token || pid == owner.pid || alive(pid) {
+                return ClaimOutcome::Lost;
+            }
+            if started.is_some() {
+                tracing::warn!(job = %job_id, fire_key = %fire_key,
+                    "Dead claim owner started this occurrence; it may be half-done; human review required");
+                return ClaimOutcome::Lost;
+            }
+            // Only an unstarted occurrence can change hands. Both racing takers
+            // compare the old token; SQLite allows exactly one guarded update.
+            match sqlx::query(
+                "UPDATE schedule_fire_claims SET owner_pid = ?, owner_token = ?, claimed_at = ?
+                 WHERE job_id = ? AND fire_key = ? AND owner_token = ?
+                 AND finished_at IS NULL AND started_at IS NULL",
+            )
+            .bind(owner.pid)
+            .bind(&owner.token)
+            .bind(now.to_rfc3339())
+            .bind(job_id)
+            .bind(fire_key)
+            .bind(token)
+            .execute(pool)
+            .await
+            {
+                Ok(result) if result.rows_affected() == 1 => ClaimOutcome::Won,
+                Ok(_) => ClaimOutcome::Lost,
+                Err(error) => ClaimOutcome::StoreUnavailable(error.to_string()),
+            }
+        }
+        Err(error) => ClaimOutcome::StoreUnavailable(error.to_string()),
+    }
+}
+
+#[derive(Clone)]
+struct FireClaim {
+    pool: sqlx::SqlitePool,
+    job_id: String,
+    fire_key: String,
+    owner: ClaimOwner,
+}
+
+impl FireClaim {
+    async fn start(&self) -> anyhow::Result<()> {
+        // Fail awake on a store error after admission: a missing durable start
+        // mark risks replay if we die mid-run, but a database hiccup must not
+        // skip the automation. A successful write matching no row still means
+        // ownership was lost and does not authorize execution.
+        let result = sqlx::query(
+            "UPDATE schedule_fire_claims SET started_at = ?
+             WHERE job_id = ? AND fire_key = ? AND owner_token = ? AND owner_pid = ?
+             AND finished_at IS NULL AND started_at IS NULL",
+        )
+        .bind(Utc::now().to_rfc3339())
+        .bind(&self.job_id)
+        .bind(&self.fire_key)
+        .bind(&self.owner.token)
+        .bind(self.owner.pid)
+        .execute(&self.pool)
+        .await;
+        let result = match result {
+            Ok(result) => result,
+            Err(error) => {
+                tracing::warn!(job = %self.job_id, fire_key = %self.fire_key, %error,
+                    "Start-marker write failed; running fail-awake risks replay by takeover if this process dies mid-run");
+                return Ok(());
+            }
+        };
+        if result.rows_affected() != 1 {
+            return Err(anyhow!(
+                "Fire claim no longer admits execution for '{}' ({})",
+                self.job_id,
+                self.fire_key
+            ));
+        }
+        Ok(())
+    }
+
+    async fn finish(&self) {
+        let _ = sqlx::query(
+            "UPDATE schedule_fire_claims SET finished_at = ?
+             WHERE job_id = ? AND fire_key = ? AND owner_token = ? AND owner_pid = ?
+             AND finished_at IS NULL",
+        )
+        .bind(Utc::now().to_rfc3339())
+        .bind(&self.job_id)
+        .bind(&self.fire_key)
+        .bind(&self.owner.token)
+        .bind(self.owner.pid)
+        .execute(&self.pool)
+        .await;
+    }
+}
+
+// Some(None) means fail awake; None means another process already owns the
+// fire. Carry Some(claim) through retries/catch-up, never re-claim a continuation.
+async fn admit_fire(
+    manager: &SessionManager,
+    job_id: &str,
+    key: String,
+    kind: &str,
+) -> Option<Option<FireClaim>> {
+    let pool = match manager.pool_clone().await {
+        Ok(pool) => pool,
+        Err(error) => {
+            tracing::warn!(job = %job_id, %error, "Fire claim store unavailable; running fail-awake");
+            return Some(None);
+        }
+    };
+    match try_claim_fire(&pool, job_id, &key, kind, claim_owner()).await {
+        ClaimOutcome::Won => Some(Some(FireClaim {
+            pool,
+            job_id: job_id.to_string(),
+            fire_key: key,
+            owner: claim_owner().clone(),
+        })),
+        ClaimOutcome::Lost => {
+            tracing::info!(job = %job_id, fire_key = %key, "Scheduled fire already claimed; skipping");
+            None
+        }
+        ClaimOutcome::StoreUnavailable(error) => {
+            tracing::warn!(job = %job_id, %error, "Fire claim store unavailable; running fail-awake");
+            Some(None)
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn owner_is_alive(pid: i64) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    if pid <= 0 {
+        return false;
+    }
+    // Signal zero probes existence/permission without delivering a signal.
+    (unsafe { libc::kill(pid, 0) == 0 })
+        || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn owner_is_alive(_pid: i64) -> bool {
+    false
+}
+
+/// Serialize the liveness read and manual row insertion with a write lock.
+/// A plain SELECT followed by INSERT lets two manual requests both pass. The
+/// first (no-op) write acquires SQLite's reserved lock before taking a snapshot.
+/// A transaction also rolls back on cancellation/errors, returning a clean pool
+/// connection. The seven-day wedge detector does not cancel a running job.
+async fn try_claim_manual(
+    pool: &sqlx::SqlitePool,
+    job_id: &str,
+    key: &str,
+    owner: &ClaimOwner,
+    now: DateTime<Utc>,
+    alive: fn(i64) -> bool,
+) -> ClaimOutcome {
+    let result: Result<bool, sqlx::Error> = async {
+        let mut tx = pool.begin().await?;
+        sqlx::query("UPDATE schedule_fire_claims SET finished_at = finished_at WHERE 0")
+            .execute(&mut *tx).await?;
+        let rows = sqlx::query_as::<_, (String, i64, String, String)>(
+            "SELECT fire_key, owner_pid, owner_token, claimed_at FROM schedule_fire_claims
+             WHERE job_id = ? AND finished_at IS NULL",
+        ).bind(job_id).fetch_all(&mut *tx).await?;
+        for (fire_key, pid, token, claimed_at) in rows {
+            let wedged = DateTime::parse_from_rfc3339(&claimed_at)
+                .is_ok_and(|claimed| now.signed_duration_since(claimed) > CLAIM_WEDGE_AGE);
+            if wedged {
+                tracing::error!(job = %job_id, fire_key = %fire_key,
+                    "Seven-day wedge detector: finishing unfinished claim so run-now is not blocked; this is not a run timeout");
+            } else if pid == owner.pid && token == owner.token {
+                continue;
+            }
+            if !wedged && alive(pid) {
+                return Ok(false);
+            }
+            sqlx::query(
+                "UPDATE schedule_fire_claims SET finished_at = ?
+                 WHERE job_id = ? AND fire_key = ? AND finished_at IS NULL",
+            ).bind(now.to_rfc3339()).bind(job_id).bind(fire_key)
+                .execute(&mut *tx).await?;
+        }
+        sqlx::query(
+            "INSERT INTO schedule_fire_claims
+             (job_id, fire_key, kind, claimed_at, owner_pid, owner_token)
+             VALUES (?, ?, 'manual', ?, ?, ?)",
+        ).bind(job_id).bind(key).bind(now.to_rfc3339())
+            .bind(owner.pid).bind(&owner.token).execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(true)
+    }.await;
+    match result {
+        Ok(true) => {
+            prune_claims(pool, now, alive).await;
+            ClaimOutcome::Won
+        }
+        Ok(false) => ClaimOutcome::Lost,
+        Err(error) => ClaimOutcome::StoreUnavailable(error.to_string()),
+    }
+}
+
 /// Should this missed job be run once, late, at startup?
 ///
 /// Pure so the bound is testable without a scheduler: `period` is the job's
@@ -514,16 +972,58 @@ fn cron_period(cron: &str, from: DateTime<Utc>) -> Option<Duration> {
 /// The fire this job missed: the first scheduled occurrence strictly after
 /// `last_run`. `None` when the job has never run or the cron will not parse.
 fn missed_fire_at(job: &ScheduledJob) -> Option<DateTime<Utc>> {
-    let last_run = job.last_run?;
-    parse_cron_schedule(&job.cron)?
-        .find_next_occurrence(&last_run, false)
-        .ok()
+    let last_run = job.last_run.into_iter().chain(job.resumed_at).max()?;
+    let schedule = parse_cron_schedule(&job.cron)?;
+    // Search IN the armed clock; converting a UTC search afterwards changes
+    // which occurrence a non-UTC expression names.
+    match resolve_cron_timezone(job.tz.as_deref()) {
+        CronTimezone::Local => schedule
+            .find_next_occurrence(&last_run.with_timezone(&Local), false)
+            .ok()
+            .map(|at| at.with_timezone(&Utc)),
+        CronTimezone::Fixed(offset) => schedule
+            .find_next_occurrence(&last_run.with_timezone(&offset), false)
+            .ok()
+            .map(|at| at.with_timezone(&Utc)),
+    }
+}
+
+/// When this job will next fire, for display ("next run Mon 10:00 AM").
+/// `None` while paused or running, for a spent one-time job, or when the
+/// schedule will not parse. Interval jobs count from the later of the last run
+/// and the last resume, which is what the armed interval does; cron is searched
+/// in the job's armed clock, the same way `missed_fire_at` searches it.
+pub fn next_fire_at(job: &ScheduledJob, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    if job.paused || job.currently_running {
+        return None;
+    }
+    if let Some(at) = job.at {
+        return (job.last_run.is_none() && at > now).then_some(at);
+    }
+    if let Some(secs) = job.every_seconds {
+        let from = job.last_run.into_iter().chain(job.resumed_at).max()?;
+        let secs = i64::try_from(secs).ok().filter(|s| *s > 0)?;
+        // Whole steps already elapsed, plus one — arithmetic, not a loop, so a
+        // 1-second interval that last ran a year ago costs nothing.
+        let elapsed = (now - from).num_seconds().max(0);
+        return Some(from + Duration::seconds((elapsed / secs + 1) * secs));
+    }
+    let schedule = parse_cron_schedule(&job.cron)?;
+    match resolve_cron_timezone(job.tz.as_deref()) {
+        CronTimezone::Local => schedule
+            .find_next_occurrence(&now.with_timezone(&Local), false)
+            .ok()
+            .map(|at| at.with_timezone(&Utc)),
+        CronTimezone::Fixed(offset) => schedule
+            .find_next_occurrence(&now.with_timezone(&offset), false)
+            .ok()
+            .map(|at| at.with_timezone(&Utc)),
+    }
 }
 
 /// Pure missed-run predicate: was a scheduled fire due in the window since
 /// `last_run` that did not run? Used at startup to flag `Missed`. Paused jobs are
-/// never "missed". Evaluated in UTC (a small skew vs the job's local firing tz is
-/// immaterial to multi-hour-downtime detection).
+/// never "missed". Cron occurrences are evaluated in the job's armed clock.
 fn is_run_missed(job: &ScheduledJob, now: DateTime<Utc>) -> bool {
     if job.paused {
         return false;
@@ -537,7 +1037,7 @@ fn is_run_missed(job: &ScheduledJob, now: DateTime<Utc>) -> bool {
         if secs == 0 {
             return false;
         }
-        return match job.last_run {
+        return match job.last_run.into_iter().chain(job.resumed_at).max() {
             // Never run → interval anchors from arm time (unknown at load); don't
             // claim a miss.
             None => false,
@@ -546,16 +1046,7 @@ fn is_run_missed(job: &ScheduledJob, now: DateTime<Utc>) -> bool {
     }
     // Cron: the next scheduled fire strictly after last_run is already in the
     // past. Requires a known last_run (a never-run cron can't be judged missed).
-    match job.last_run {
-        None => false,
-        Some(lr) => match parse_cron_schedule(&job.cron) {
-            Some(cron) => cron
-                .find_next_occurrence(&lr, false)
-                .map(|next| next <= now)
-                .unwrap_or(false),
-            None => false,
-        },
-    }
+    missed_fire_at(job).is_some_and(|next| next <= now)
 }
 
 /// Parse a (normalized) cron string the SAME way `tokio_cron_scheduler` does, so
@@ -570,10 +1061,65 @@ fn parse_cron_schedule(cron: &str) -> Option<croner::Cron> {
         .ok()
 }
 
+fn lock_schedule_file(storage_path: &Path) -> Result<fs::File, SchedulerError> {
+    if let Some(parent) = storage_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut lock_path = storage_path.as_os_str().to_owned();
+    lock_path.push(".lock");
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(PathBuf::from(lock_path))?;
+    fs2::FileExt::lock_exclusive(&lock)?;
+    Ok(lock)
+}
+
 /// Write a jobs snapshot to `storage_path` atomically (temp file + rename), so a
 /// concurrent reader (`sync_from_storage`, another instance) never observes a
 /// half-written file. Takes no lock — callers pass an already-snapshotted list.
 fn write_jobs_to_disk(storage_path: &Path, list: &[ScheduledJob]) -> Result<(), SchedulerError> {
+    let _lock = lock_schedule_file(storage_path)?;
+    let disk: Vec<ScheduledJob> = fs::read_to_string(storage_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+    let merged: Vec<_> = list
+        .iter()
+        .map(|job| {
+            disk.iter()
+                .find(|stored| stored.id == job.id && newer_schedule_state(stored, job))
+                .unwrap_or(job)
+                .clone()
+        })
+        .collect();
+    write_locked_jobs_to_disk(storage_path, &merged)
+}
+
+fn newer_schedule_state(stored: &ScheduledJob, live: &ScheduledJob) -> bool {
+    stored.run_count > live.run_count || stored.resumed_at > live.resumed_at
+}
+
+fn refresh_schedule_state(storage_path: &Path, jobs: &mut JobsMap) {
+    let disk: Vec<ScheduledJob> = fs::read_to_string(storage_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+    for stored in disk {
+        if let Some((_, live)) = jobs.get_mut(&stored.id) {
+            if !live.currently_running && newer_schedule_state(&stored, live) {
+                *live = stored;
+            }
+        }
+    }
+}
+
+fn write_locked_jobs_to_disk(
+    storage_path: &Path,
+    list: &[ScheduledJob],
+) -> Result<(), SchedulerError> {
     if let Some(parent) = storage_path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -582,8 +1128,18 @@ fn write_jobs_to_disk(storage_path: &Path, list: &[ScheduledJob]) -> Result<(), 
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
     fs::write(&tmp, data)?;
+    fs::OpenOptions::new().write(true).open(&tmp)?.sync_all()?;
     fs::rename(&tmp, storage_path)?;
+    #[cfg(unix)]
+    if let Some(parent) = storage_path.parent() {
+        fs::File::open(parent)?.sync_all()?;
+    }
     Ok(())
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    static FAIL_PAUSE_PERSIST: bool;
 }
 
 async fn persist_jobs(
@@ -596,7 +1152,373 @@ async fn persist_jobs(
     // unlocked would let a fire's stale snapshot clobber a concurrent add.
     let jobs_guard = jobs.lock().await;
     let list: Vec<ScheduledJob> = jobs_guard.values().map(|(_, j)| j.clone()).collect();
+    #[cfg(test)]
+    if FAIL_PAUSE_PERSIST.try_with(|fail| *fail).unwrap_or(false)
+        && list.iter().any(|job| job.pause_episode.is_some())
+    {
+        return Err(SchedulerError::PersistError(
+            "injected pause persist failure".to_string(),
+        ));
+    }
     write_jobs_to_disk(storage_path, &list)
+}
+
+fn record_failed_fire(job: &mut ScheduledJob, result: &anyhow::Result<String>) {
+    if let Err(error) = result {
+        job.failed_runs.push(FailedScheduleRun {
+            run_number: job.run_count.saturating_add(1),
+            timestamp: Utc::now(),
+            session_id: job.current_session_id.clone(),
+            error: error.to_string(),
+        });
+    }
+}
+
+/// The agent-health outcome of one finished fire. A scheduled run that ends
+/// `Ok` made its artifact (a session); anything else is classified, never
+/// copied: the error text can carry paths and tokens.
+fn health_outcome_for<T, E: std::fmt::Display>(
+    result: &std::result::Result<T, E>,
+) -> crate::agent_health::Outcome {
+    match result {
+        Ok(_) => crate::agent_health::Outcome::Produced {
+            artifact: "scheduled run",
+        },
+        Err(e) => crate::agent_health::Outcome::failed_from(&e.to_string()),
+    }
+}
+
+/// Record a finished fire against the Scheduler, and the circuit breaker's
+/// pause when this fire tripped it. Best-effort, no control flow: the pause is
+/// DERIVED at read time from live job state, this keeps its date.
+async fn record_scheduler_health(
+    session_manager: &SessionManager,
+    outcome: crate::agent_health::Outcome,
+    auto_paused_now: bool,
+) {
+    let Ok(pool) = session_manager.pool_clone().await else {
+        return;
+    };
+    crate::agent_health::record(&pool, SCHEDULER_AGENT_ID, outcome).await;
+    if auto_paused_now {
+        crate::agent_health::record_paused(
+            &pool,
+            SCHEDULER_AGENT_ID,
+            crate::agent_health::ErrorClass::AutoPaused,
+        )
+        .await;
+    }
+}
+
+/// The Scheduler's agent id on the roster (`SELF_KNOWLEDGE_FEATURE.id`).
+pub const SCHEDULER_AGENT_ID: &str = "scheduler";
+
+fn begin_pause_episode(job: &mut ScheduledJob) {
+    let name = fs::read_to_string(&job.source)
+        .ok()
+        .and_then(|text| serde_yaml::from_str::<Recipe>(&text).ok())
+        .map(|recipe| recipe.title)
+        .filter(|title| !title.trim().is_empty())
+        .unwrap_or_else(|| job.id.clone());
+    let suffix = " paused after 3 failed runs";
+    let headline = format!(
+        "{}{}",
+        name.chars()
+            .take(80 - suffix.chars().count())
+            .collect::<String>(),
+        suffix
+    );
+    let mut failed_runs: Vec<_> = job.failed_runs.iter().rev().take(3).cloned().collect();
+    failed_runs.reverse();
+    job.pause_episode = Some(SchedulePauseEpisode {
+        id: uuid::Uuid::now_v7().to_string(),
+        decision_id: uuid::Uuid::now_v7().to_string(),
+        failed_runs,
+        failure_count: job.consecutive_failures,
+        last_error: job.last_error.clone().unwrap_or_default(),
+        headline,
+        effect: None,
+    });
+}
+
+async fn recover_pause_job(
+    manager: &SessionManager,
+    job: &mut ScheduledJob,
+) -> Result<(), SchedulerError> {
+    let pool = manager.pool_clone().await?;
+    let raw: Option<String> = sqlx::query_scalar(
+        "SELECT job_json FROM schedule_pause_episodes WHERE job_id = ? AND (answer IS NULL OR answer = 'reject' OR resolved_at IS NULL)
+         ORDER BY pause_episode_id DESC LIMIT 1",
+    ).bind(&job.id).fetch_optional(&pool).await.map_err(|e| SchedulerError::PersistError(e.to_string()))?;
+    if let Some(raw) = raw {
+        let persisted: ScheduledJob = serde_json::from_str(&raw)?;
+        if persisted.run_count > job.run_count {
+            *job = persisted;
+        }
+    }
+    Ok(())
+}
+
+async fn stage_pause_jobs(
+    manager: &SessionManager,
+    jobs: &Arc<Mutex<JobsMap>>,
+) -> Result<(), SchedulerError> {
+    let snapshot: Vec<_> = jobs
+        .lock()
+        .await
+        .values()
+        .filter(|(_, job)| job.pause_episode.is_some())
+        .map(|(_, job)| job.clone())
+        .collect();
+    if snapshot.is_empty() {
+        return Ok(());
+    }
+    let pool = manager.pool_clone().await?;
+    for job in snapshot {
+        crate::decisions::stage_schedule_pause(&pool, &job)
+            .await
+            .map_err(SchedulerError::PersistError)?;
+    }
+    Ok(())
+}
+
+async fn reconcile_pause_jobs(
+    manager: &SessionManager,
+    storage_path: &Path,
+) -> Result<(), SchedulerError> {
+    let snapshot: Vec<ScheduledJob> = match fs::read_to_string(storage_path) {
+        Ok(raw) => serde_json::from_str(&raw)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    if !snapshot.iter().any(|job| job.pause_episode.is_some()) {
+        return Ok(());
+    }
+    let pool = manager.pool_clone().await?;
+    for job in snapshot {
+        crate::decisions::reconcile_schedule_pause(&pool, &job)
+            .await
+            .map_err(SchedulerError::PersistError)?;
+        if let Some(episode) = &job.pause_episode {
+            if let Some(effect) = &episode.effect {
+                crate::decisions::resolve_schedule_pause(&pool, &job.id, &episode.id, effect)
+                    .await
+                    .map_err(SchedulerError::PersistError)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone)]
+struct ResumeAuthority {
+    episode: String,
+    audit: serde_json::Value,
+}
+
+tokio::task_local! {
+    // Carries authenticated authority across the existing SchedulerTrait seam;
+    // agent-facing unpause cannot manufacture a pending episode answer.
+    static RESUME_AUTHORITY: ResumeAuthority;
+}
+
+/// Authentication is supplied by the HTTP principal boundary, never inferred
+/// from decision payload. The decision id binds the answer to its ledger row.
+pub struct SchedulePauseAnswer<'a> {
+    pub decision_id: &'a str,
+    pub answer: &'a str,
+    pub acted_by: &'a str,
+    pub principal: &'a str,
+    pub from_automate: bool,
+}
+
+fn normalize_schedule_answer_note(note: Option<&str>) -> Option<String> {
+    note.and_then(|value| {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    })
+}
+
+/// Shared by the authenticated Inbox and Automate routes. An intent survives a
+/// crash; a matching file effect makes retry safe without replaying a resume.
+pub async fn scheduled_job_resume(
+    scheduler: &dyn SchedulerTrait,
+    pool: &sqlx::SqlitePool,
+    job_id: &str,
+    episode_id: &str,
+    request: SchedulePauseAnswer<'_>,
+) -> Result<(), SchedulerError> {
+    scheduled_job_resume_with_note(scheduler, pool, job_id, episode_id, request, None).await
+}
+
+pub async fn scheduled_job_resume_with_note(
+    scheduler: &dyn SchedulerTrait,
+    pool: &sqlx::SqlitePool,
+    job_id: &str,
+    episode_id: &str,
+    request: SchedulePauseAnswer<'_>,
+    note: Option<&str>,
+) -> Result<(), SchedulerError> {
+    let SchedulePauseAnswer {
+        decision_id,
+        answer,
+        acted_by,
+        principal,
+        from_automate,
+    } = request;
+    let answer_note = normalize_schedule_answer_note(note);
+    let decision = crate::decisions::get_decision(pool, decision_id)
+        .await
+        .map_err(SchedulerError::PersistError)?
+        .ok_or(SchedulerError::AnswerRefused(
+            crate::decisions::AnswerError::NotFound,
+        ))?;
+    if let Err(error) =
+        crate::decisions::check_answer_authority(pool, &decision, acted_by, Some(principal)).await
+    {
+        crate::decisions::audit_schedule_refusal(pool, &decision, acted_by, principal)
+            .await
+            .map_err(SchedulerError::PersistError)?;
+        return Err(SchedulerError::AnswerRefused(error));
+    }
+    if !matches!(answer, "approve" | "reject") {
+        return Err(SchedulerError::AnswerRefused(
+            crate::decisions::AnswerError::Invalid(
+                "authenticated scheduler answer required".to_string(),
+            ),
+        ));
+    }
+    let job = scheduler
+        .list_scheduled_jobs()
+        .await
+        .into_iter()
+        .find(|j| j.id == job_id)
+        .ok_or_else(|| SchedulerError::JobNotFound(job_id.to_string()))?;
+    let episode = job
+        .pause_episode
+        .as_ref()
+        .filter(|e| e.id == episode_id)
+        .ok_or_else(|| SchedulerError::AnyhowError(anyhow!("stale pause episode")))?;
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| SchedulerError::PersistError(e.to_string()))?;
+    let row: (Option<String>, Option<String>, String) = sqlx::query_as(
+        "SELECT answer, resolved_at, decision_id FROM schedule_pause_episodes WHERE job_id = ? AND pause_episode_id = ?",
+    ).bind(job_id).bind(episode_id).fetch_one(&mut *tx).await.map_err(|e| SchedulerError::PersistError(e.to_string()))?;
+    if row.2 != decision_id
+        || decision.kind != "unblock"
+        || decision.payload["reason"] != crate::decisions::CONSECUTIVE_FAILURE_LIMIT
+    {
+        tx.rollback()
+            .await
+            .map_err(|e| SchedulerError::PersistError(e.to_string()))?;
+        crate::decisions::audit_schedule_refusal(pool, &decision, acted_by, principal)
+            .await
+            .map_err(SchedulerError::PersistError)?;
+        return Err(SchedulerError::AnswerRefused(
+            crate::decisions::AnswerError::Forbidden(
+                "answered decision does not own this pause episode".to_string(),
+            ),
+        ));
+    }
+    if decision.status != "open" && row.0.is_none() {
+        return Err(SchedulerError::AnswerRefused(
+            crate::decisions::AnswerError::AlreadyResolved(decision.status),
+        ));
+    }
+    if let Some(prior) = &row.0 {
+        if prior != answer {
+            if from_automate && prior == "reject" && answer == "approve" && row.1.is_some() {
+                // A later explicit Automate resume supersedes acknowledgement,
+                // retaining the original answer in the append-only audit.
+                sqlx::query("UPDATE schedule_pause_episodes SET answer = NULL, resolved_at = NULL, effect_json = NULL
+                    WHERE job_id = ? AND pause_episode_id = ?")
+                    .bind(job_id).bind(episode_id).execute(&mut *tx).await
+                    .map_err(|e| SchedulerError::PersistError(e.to_string()))?;
+            } else {
+                return Err(SchedulerError::AnyhowError(anyhow!(
+                    "pause episode already has a different answer"
+                )));
+            }
+        } else if row.1.is_some() {
+            return Ok(());
+        }
+    }
+    sqlx::query(
+        "UPDATE schedule_pause_episodes SET answer = ?, actor = ?, principal = ?, requested_at = ?
+        WHERE job_id = ? AND pause_episode_id = ? AND answer IS NULL",
+    )
+    .bind(answer)
+    .bind(acted_by)
+    .bind(principal)
+    .bind(Utc::now().to_rfc3339())
+    .bind(job_id)
+    .bind(episode_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| SchedulerError::PersistError(e.to_string()))?;
+    // Persist note to the same field the generic decision path uses so audit
+    // and history read one source of truth, even if effect resolution retries.
+    sqlx::query(
+        "UPDATE decisions SET answer_note = COALESCE(answer_note, ?)
+        WHERE id = ? AND status = 'open'",
+    )
+    .bind(&answer_note)
+    .bind(decision_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| SchedulerError::PersistError(e.to_string()))?;
+    let audit: (String, String, String) = sqlx::query_as(
+        "SELECT actor, principal, requested_at FROM schedule_pause_episodes WHERE job_id = ? AND pause_episode_id = ?",
+    ).bind(job_id).bind(episode_id).fetch_one(&mut *tx).await.map_err(|e| SchedulerError::PersistError(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| SchedulerError::PersistError(e.to_string()))?;
+    let effect = serde_json::json!({
+        "operation": if answer == "approve" { "scheduled_job_resume" } else { "keep_paused" },
+        "actor": audit.0, "principal": audit.1, "time": audit.2,
+        "decision_id": row.2, "pause_episode_id": episode_id,
+        "before": {"paused": job.paused, "consecutive_failures": job.consecutive_failures, "retry_count": job.retry_count},
+        "after": {"paused": answer != "approve", "consecutive_failures": if answer == "approve" { 0 } else { job.consecutive_failures },
+                  "retry_count": if answer == "approve" { 0 } else { job.retry_count }},
+    });
+    if answer == "approve" && episode.effect.is_none() {
+        RESUME_AUTHORITY
+            .scope(
+                ResumeAuthority {
+                    episode: episode_id.to_string(),
+                    audit: effect.clone(),
+                },
+                scheduler.unpause_schedule(job_id),
+            )
+            .await?;
+    }
+    let effect = if answer == "approve" {
+        let applied = scheduler
+            .list_scheduled_jobs()
+            .await
+            .into_iter()
+            .find(|job| job.id == job_id)
+            .ok_or_else(|| SchedulerError::JobNotFound(job_id.to_string()))?;
+        applied
+            .pause_episode
+            .as_ref()
+            .filter(|episode| episode.id == episode_id)
+            .and_then(|episode| episode.effect.clone())
+            .ok_or_else(|| {
+                SchedulerError::PersistError("resume effect was not durably recorded".to_string())
+            })?
+    } else {
+        effect
+    };
+    crate::decisions::resolve_schedule_pause(pool, job_id, episode_id, &effect)
+        .await
+        .map_err(SchedulerError::PersistError)
 }
 
 /// Normalize a cron expression to 6-field (seconds-prefixed) form.
@@ -617,6 +1539,7 @@ pub struct Scheduler {
     jobs: Arc<Mutex<JobsMap>>,
     storage_path: PathBuf,
     running_tasks: Arc<Mutex<RunningTasksMap>>,
+    active_claims: Arc<Mutex<HashMap<String, FireClaim>>>,
     session_manager: Arc<SessionManager>,
     brain: Arc<tokio::sync::RwLock<Option<crate::brain_handle::SafeBrain>>>,
     persona: Arc<tokio::sync::RwLock<Option<crate::config::agent_identity::SharedPersona>>>,
@@ -624,10 +1547,21 @@ pub struct Scheduler {
         Arc<tokio::sync::RwLock<Option<crate::config::agent_identity::SharedAgentConfig>>>,
 }
 
+/// Storage load behavior at constructor time.
+#[derive(Copy, Clone, Eq, PartialEq)]
+enum StorageLoadMode {
+    /// Full daemon path: reconcile stale persisted state and spawn catch-up runs.
+    ReconcileAndCatchUp,
+    /// Inspection path: load the file into memory without persisting any reconciliation.
+    NoReconcile,
+}
+
 impl Scheduler {
-    pub async fn new(
+    async fn build(
         storage_path: PathBuf,
         session_manager: Arc<SessionManager>,
+        load_mode: StorageLoadMode,
+        start_cron: bool,
     ) -> Result<Arc<Self>, SchedulerError> {
         let internal_scheduler = TokioJobScheduler::new()
             .await
@@ -641,31 +1575,116 @@ impl Scheduler {
             jobs,
             storage_path,
             running_tasks,
+            active_claims: Arc::new(Mutex::new(HashMap::new())),
             session_manager,
             brain: Arc::new(tokio::sync::RwLock::new(None)),
             persona: Arc::new(tokio::sync::RwLock::new(None)),
             agent_config: Arc::new(tokio::sync::RwLock::new(None)),
         });
 
-        arc_self.load_jobs_from_storage().await;
         arc_self
-            .tokio_scheduler
-            .start()
-            .await
-            .map_err(|e| SchedulerError::SchedulerInternalError(e.to_string()))?;
+            .sweep_claims_at_startup(load_mode, Utc::now(), owner_is_alive)
+            .await;
+        arc_self.load_jobs_from_storage(load_mode).await;
+        if let Err(error) = arc_self.reconcile_pause_decisions().await {
+            tracing::warn!(%error, "pause delivery remains pending at startup");
+        }
+        if start_cron {
+            arc_self
+                .tokio_scheduler
+                .start()
+                .await
+                .map_err(|e| SchedulerError::SchedulerInternalError(e.to_string()))?;
+        }
 
         Ok(arc_self)
     }
 
-    /// Build a `tokio_cron_scheduler` job for `job`, dispatching on its kind:
-    /// `at` → one-shot, `every_seconds` → interval, else cron (tz-aware). The
-    /// fired closure is identical across kinds; only the arming differs. Renamed
-    /// from `create_cron_task` now that it builds non-cron jobs too.
-    fn create_job_task(&self, job: ScheduledJob) -> Result<Job, SchedulerError> {
+    async fn sweep_claims_at_startup(
+        &self,
+        mode: StorageLoadMode,
+        now: DateTime<Utc>,
+        alive: fn(i64) -> bool,
+    ) {
+        if mode == StorageLoadMode::NoReconcile {
+            return;
+        }
+        let result: anyhow::Result<()> = async {
+            let pool = self.session_manager.pool_clone().await?;
+            let rows = sqlx::query_as::<_, (String, String, i64, String)>(
+                "SELECT job_id, fire_key, owner_pid, owner_token FROM schedule_fire_claims
+                 WHERE finished_at IS NULL AND started_at IS NOT NULL",
+            )
+            .fetch_all(&pool)
+            .await?;
+            let owner = claim_owner();
+            // A started run cannot safely resume; retire it to unblock run-now.
+            // Leave unstarted dead-owner claims available for guarded takeover.
+            for (job_id, fire_key, pid, token) in rows {
+                if (pid == owner.pid && token != owner.token) || !alive(pid) {
+                    let result = sqlx::query(
+                        "UPDATE schedule_fire_claims SET finished_at = ?
+                         WHERE job_id = ? AND fire_key = ? AND owner_token = ?
+                         AND owner_pid = ? AND finished_at IS NULL AND started_at IS NOT NULL",
+                    )
+                    .bind(now.to_rfc3339())
+                    .bind(&job_id)
+                    .bind(&fire_key)
+                    .bind(token)
+                    .bind(pid)
+                    .execute(&pool)
+                    .await?;
+                    if result.rows_affected() == 1 {
+                        tracing::warn!(job = %job_id, fire_key = %fire_key,
+                            "Startup finished claim belonging to a dead owner or our recycled PID");
+                    }
+                }
+            }
+            Ok(())
+        }
+        .await;
+        if let Err(error) = result {
+            tracing::warn!(%error, "Claim startup sweep failed; continuing startup");
+        }
+    }
+
+    pub async fn new(
+        storage_path: PathBuf,
+        session_manager: Arc<SessionManager>,
+    ) -> Result<Arc<Self>, SchedulerError> {
+        Self::build(
+            storage_path,
+            session_manager,
+            StorageLoadMode::ReconcileAndCatchUp,
+            true,
+        )
+        .await
+    }
+
+    pub async fn new_without_cron(
+        storage_path: PathBuf,
+        session_manager: Arc<SessionManager>,
+    ) -> Result<Arc<Self>, SchedulerError> {
+        Self::build(
+            storage_path,
+            session_manager,
+            StorageLoadMode::NoReconcile,
+            false,
+        )
+        .await
+    }
+
+    /// The production callback, shared by every armed kind. Passing its arrival
+    /// instant explicitly lets tests exercise admission without a live cron tick.
+    fn task_for_job(
+        &self,
+        job: ScheduledJob,
+    ) -> impl Fn(DateTime<Utc>) -> ScheduledTaskFuture + Send + Sync + 'static {
         let job_for_task = job.clone();
         let jobs_arc = self.jobs.clone();
         let storage_path = self.storage_path.clone();
         let running_tasks_arc = self.running_tasks.clone();
+        let active_claims_arc = self.active_claims.clone();
         let brain_arc = self.brain.clone();
         let persona_arc = self.persona.clone();
         let agent_config_arc = self.agent_config.clone();
@@ -681,32 +1700,53 @@ impl Scheduler {
         // would otherwise infer a concrete `Pin<Box<{async block}>>` that won't
         // unify with the `Pin<Box<dyn Future>>` the three constructors expect —
         // annotating drives the unsizing coercion at the `Box::pin` below.
-        let task_closure = move |_uuid: uuid::Uuid, _l: TokioJobScheduler| -> ScheduledTaskFuture {
+        move |current_time: DateTime<Utc>| -> ScheduledTaskFuture {
             tracing::info!("Scheduled task triggered for job '{}'", job_for_task.id);
             let task_job_id = job_for_task.id.clone();
             let current_jobs_arc = jobs_arc.clone();
             let local_storage_path = storage_path.clone();
             let job_to_execute = job_for_task.clone();
             let running_tasks = running_tasks_arc.clone();
+            let active_claims = active_claims_arc.clone();
             let brain_for_task = brain_arc.clone();
             let persona_for_task = persona_arc.clone();
             let agent_config_for_task = agent_config_arc.clone();
             let session_manager_for_task = session_manager_arc.clone();
 
             Box::pin(async move {
-                let should_execute = {
-                    let jobs_guard = current_jobs_arc.lock().await;
-                    jobs_guard
-                        .get(&task_job_id)
-                        .map(|(_, j)| !j.paused)
-                        .unwrap_or(false)
+                // `None` = the job was removed; `Some(n)` = paused after `n`
+                // consecutive failures. A paused fire used to return with no
+                // trace at all, so an auto-paused job just went quiet.
+                let skip = {
+                    let mut jobs_guard = current_jobs_arc.lock().await;
+                    refresh_schedule_state(&local_storage_path, &mut jobs_guard);
+                    match jobs_guard.get(&task_job_id) {
+                        Some((_, j)) if !j.paused => None,
+                        Some((_, j)) => Some(Some(j.consecutive_failures)),
+                        None => Some(None),
+                    }
                 };
 
-                if !should_execute {
+                if let Some(paused_failures) = skip {
+                    if let Some(consecutive_failures) = paused_failures {
+                        tracing::info!(
+                            job_id = %task_job_id,
+                            consecutive_failures,
+                            "Scheduled job '{}' skipped this fire: paused \
+                             (consecutive_failures={})",
+                            task_job_id,
+                            consecutive_failures
+                        );
+                    }
                     return;
                 }
 
-                let current_time = Utc::now();
+                let (key, kind) = key_for_tick(&job_to_execute, current_time);
+                let Some(fire_claim) =
+                    admit_fire(&session_manager_for_task, &task_job_id, key, kind).await
+                else {
+                    return;
+                };
                 // Atomically CLAIM this fire under the jobs lock — mirroring the
                 // guard `run_now` already uses. If the job is still marked
                 // `currently_running` (a prior scheduled fire, or a manual
@@ -721,7 +1761,13 @@ impl Scheduler {
                 let prior_status = {
                     let mut jobs_guard = current_jobs_arc.lock().await;
                     match jobs_guard.get_mut(&task_job_id) {
-                        Some((_, job)) if !job.currently_running => {
+                        Some((_, job)) if !job.currently_running && !job.paused => {
+                            if let Some(claim) = &fire_claim {
+                                active_claims
+                                    .lock()
+                                    .await
+                                    .insert(task_job_id.clone(), claim.clone());
+                            }
                             let prior = job.last_status;
                             job.last_run = Some(current_time);
                             // A fire at the job's own scheduled instant clears
@@ -737,6 +1783,9 @@ impl Scheduler {
                     }
                 };
                 let Some(prior_status) = prior_status else {
+                    if let Some(claim) = &fire_claim {
+                        claim.finish().await;
+                    }
                     tracing::info!(
                         "Scheduled job '{}' skipped this tick: a prior run is still in flight \
                          (or the job was unscheduled)",
@@ -775,6 +1824,7 @@ impl Scheduler {
                 // job can never storm. Default max_retries=0 → a single attempt,
                 // exactly today's behavior.
                 let mut attempt: u32 = 0;
+                let mut execution_started = false;
                 let final_result = loop {
                     let brain_snapshot = brain_for_task.read().await.clone();
                     let persona_snapshot = persona_for_task.read().await.clone();
@@ -782,15 +1832,24 @@ impl Scheduler {
                     // Isolate a job panic (durability F3): a panic inside
                     // execute_job is converted to an Err so cleanup still runs and
                     // other jobs keep firing.
-                    let attempt_result = std::panic::AssertUnwindSafe(execute_job(
-                        job_to_execute.clone(),
-                        current_jobs_arc.clone(),
-                        task_job_id.clone(),
-                        cancel_token.clone(),
-                        brain_snapshot,
-                        persona_snapshot,
-                        ac_snapshot,
-                    ))
+                    let attempt_result = std::panic::AssertUnwindSafe(async {
+                        if !execution_started {
+                            if let Some(claim) = &fire_claim {
+                                claim.start().await?;
+                            }
+                            execution_started = true;
+                        }
+                        execute_job(
+                            job_to_execute.clone(),
+                            (current_jobs_arc.clone(), session_manager_for_task.clone()),
+                            task_job_id.clone(),
+                            cancel_token.clone(),
+                            brain_snapshot,
+                            persona_snapshot,
+                            ac_snapshot,
+                        )
+                        .await
+                    })
                     .catch_unwind()
                     .await
                     .unwrap_or_else(|panic| {
@@ -814,7 +1873,16 @@ impl Scheduler {
                                 let g = current_jobs_arc.lock().await;
                                 g.get(&task_job_id).map(|(_, j)| j.max_retries).unwrap_or(0)
                             };
-                            if attempt < max_retries && !cancel_token.is_cancelled() {
+                            // A typed `RuntimeOutcome::Failed` is never retried. It
+                            // is one bit: a spend refusal before the wire and an
+                            // accounting failure after every tool ran set it
+                            // identically, and this loop re-executes the WHOLE job —
+                            // so "don't know" is read as "don't repeat". It still
+                            // records Error and counts toward the auto-pause breaker
+                            // below. Splitting the outcome belongs in agent.rs. A
+                            // real stream `Err` retries exactly as before.
+                            let retryable = is_retryable_failure(&e);
+                            if attempt < max_retries && !cancel_token.is_cancelled() && retryable {
                                 attempt += 1;
                                 {
                                     let mut g = current_jobs_arc.lock().await;
@@ -851,9 +1919,12 @@ impl Scheduler {
                 ));
 
                 // Record terminal outcome onto the job's reliability fields.
+                let health_outcome = health_outcome_for(&final_result);
+                let mut auto_paused_now = false;
                 let (max_retries, retry_spent) = {
                     let mut jobs_guard = current_jobs_arc.lock().await;
                     if let Some((_, job)) = jobs_guard.get_mut(&task_job_id) {
+                        record_failed_fire(job, &final_result);
                         job.currently_running = false;
                         job.current_session_id = None;
                         job.process_start_time = None;
@@ -879,11 +1950,8 @@ impl Scheduler {
                                     && !job.paused
                                 {
                                     job.paused = true;
-                                    job.last_error = Some(format!(
-                                        "auto-paused after {} consecutive failures \
-                                         (resume from Automate once fixed). Last error: {}",
-                                        job.consecutive_failures, e
-                                    ));
+                                    begin_pause_episode(job);
+                                    auto_paused_now = true;
                                     tracing::error!(
                                         target: "durability",
                                         job = %task_job_id,
@@ -898,6 +1966,8 @@ impl Scheduler {
                         (0, 0)
                     }
                 };
+                record_scheduler_health(&session_manager_for_task, health_outcome, auto_paused_now)
+                    .await;
 
                 // One-shot jobs are done the moment they fire — remove so they
                 // never re-run on restart (the durable "fire exactly once").
@@ -905,8 +1975,38 @@ impl Scheduler {
                     current_jobs_arc.lock().await.remove(&task_job_id);
                 }
 
-                if let Err(e) = persist_jobs(&local_storage_path, &current_jobs_arc).await {
-                    tracing::error!("Failed to persist job completion: {}", e);
+                if let Err(error) =
+                    stage_pause_jobs(&session_manager_for_task, &current_jobs_arc).await
+                {
+                    tracing::error!(%error, "failed to stage pause intent; keeping in-memory pause");
+                }
+                match persist_jobs(&local_storage_path, &current_jobs_arc).await {
+                    Ok(()) => {
+                        if let Err(error) =
+                            reconcile_pause_jobs(&session_manager_for_task, &local_storage_path)
+                                .await
+                        {
+                            tracing::warn!(%error, "pause delivery remains pending");
+                        }
+                    }
+                    Err(error) => {
+                        tracing::error!(%error, "Failed to persist job completion; pause delivery remains pending")
+                    }
+                }
+
+                // Retire the claim after recording the terminal outcome and
+                // pause intent; a finished claim must not precede its evidence.
+                if let Some(claim) = &fire_claim {
+                    claim.finish().await;
+                }
+                if let Some(claim) = &fire_claim {
+                    let mut active = active_claims.lock().await;
+                    if active
+                        .get(&task_job_id)
+                        .is_some_and(|current| current.fire_key == claim.fire_key)
+                    {
+                        active.remove(&task_job_id);
+                    }
                 }
 
                 let duration_ms = job_start_instant.elapsed().as_millis() as u64;
@@ -955,7 +2055,14 @@ impl Scheduler {
                     }
                 }
             })
-        };
+        }
+    }
+
+    /// Build a `tokio_cron_scheduler` job, dispatching on its kind:
+    /// `at` → one-shot, `every_seconds` → interval, else cron (tz-aware).
+    fn create_job_task(&self, job: ScheduledJob) -> Result<Job, SchedulerError> {
+        let task = self.task_for_job(job.clone());
+        let task_closure = move |_uuid: uuid::Uuid, _l: TokioJobScheduler| task(Utc::now());
 
         // ── Kind dispatch ── one-shot / interval / cron(tz). ──────────────────
         let build_result = if let Some(at) = job.at {
@@ -1139,7 +2246,7 @@ impl Scheduler {
         id
     }
 
-    async fn load_jobs_from_storage(self: &Arc<Self>) {
+    async fn load_jobs_from_storage(self: &Arc<Self>, mode: StorageLoadMode) {
         if !self.storage_path.exists() {
             return;
         }
@@ -1178,14 +2285,21 @@ impl Scheduler {
         let mut reconciled = false;
         // Long-cadence jobs whose window was slept through, to be run once
         // after the job map is populated (see `should_catch_up`).
-        let mut catch_up_ids: Vec<String> = Vec::new();
+        let mut catch_up_jobs: Vec<ScheduledJob> = Vec::new();
 
         for mut job_to_load in list {
+            let original_run_count = job_to_load.run_count;
+            if let Err(error) = recover_pause_job(&self.session_manager, &mut job_to_load).await {
+                // Fail closed if the durable pause ledger cannot be checked.
+                job_to_load.paused = true;
+                tracing::warn!(%error, "pause recovery unavailable; keeping schedule paused");
+            }
+            reconciled |= job_to_load.run_count != original_run_count;
             // Interval floor applies to persisted jobs too: add-time validation
             // only covers jobs created after the guard shipped, and schedule.json
             // is hand-editable. Violators are paused (not dropped) so the user
             // sees them in Automate with the reason, instead of them firing.
-            if !job_to_load.paused {
+            if mode == StorageLoadMode::ReconcileAndCatchUp && !job_to_load.paused {
                 if let Some(violation) = schedule_floor_violation(&job_to_load) {
                     job_to_load.paused = true;
                     job_to_load.last_error = Some(format!(
@@ -1200,7 +2314,7 @@ impl Scheduler {
                     );
                 }
             }
-            if !Path::new(&job_to_load.source).exists() {
+            if job_to_load.pause_episode.is_none() && !Path::new(&job_to_load.source).exists() {
                 tracing::warn!(
                     "Recipe file {} not found, skipping job '{}'",
                     job_to_load.source,
@@ -1216,7 +2330,10 @@ impl Scheduler {
             // `at`, and the re-arm below clamps a past `at` to a zero delay. Drop
             // it: it already ran exactly once. `reconciled` persists the cleaned
             // list below so it does not resurface on the next boot.
-            if job_to_load.at.is_some() && job_to_load.last_run.is_some() {
+            if mode == StorageLoadMode::ReconcileAndCatchUp
+                && job_to_load.at.is_some()
+                && job_to_load.last_run.is_some()
+            {
                 tracing::warn!(
                     target: "durability",
                     "One-shot job '{}' already fired before a prior process exited; \
@@ -1233,7 +2350,7 @@ impl Scheduler {
             // flag is definitionally stale — and there is no other reset path, so
             // it would otherwise wedge Librarian/Steward/etc. forever. Clear it so
             // the job can fire again.
-            if job_to_load.currently_running {
+            if mode == StorageLoadMode::ReconcileAndCatchUp && job_to_load.currently_running {
                 tracing::warn!(
                     target: "durability",
                     "Reconciling stale currently_running=true for job '{}' left by a prior process; resetting so it can run again",
@@ -1245,6 +2362,12 @@ impl Scheduler {
                 reconciled = true;
             }
 
+            // Normalized in memory in BOTH modes. `create_job_task` converts a
+            // 5-field cron on its own, so this is not what keeps a legacy job
+            // loadable; it decides the canonical form held in memory, which an
+            // inspection-mode `add`/`remove` later persists for every job. Keeping
+            // it mode-independent means the CLI writes the same form the daemon
+            // would. Only the write-back on load is gated on the mode (below).
             if let Some(normalized) = normalize_cron_to_6field(&job_to_load.cron) {
                 tracing::info!(
                     "Normalizing legacy 5-field cron for job '{}' to 6-field once: '{}' -> '{}'",
@@ -1273,31 +2396,34 @@ impl Scheduler {
             // job late is still worth exactly as much as running it on time.
             // Collapse the problem instead of monitoring it — bounded by
             // `should_catch_up`, once, and marked as a catch-up in the record.
-            let now = Utc::now();
-            if is_run_missed(&job_to_load, now) {
-                let catch_up = job_to_load.at.is_none()
-                    && job_to_load.every_seconds.is_none()
-                    && missed_fire_at(&job_to_load)
-                        .zip(cron_period(&job_to_load.cron, now))
-                        .is_some_and(|(due, period)| should_catch_up(period, now - due));
-                if catch_up {
-                    tracing::warn!(
-                        target: "durability",
-                        "Job '{}' missed its window during downtime; running it once as a \
-                         catch-up (its cadence is longer than a day, so the next natural \
-                         tick is too far away to wait for)",
-                        job_to_load.id
-                    );
-                    catch_up_ids.push(job_to_load.id.clone());
-                } else {
-                    tracing::warn!(
-                        target: "durability",
-                        "Job '{}' missed a scheduled run during downtime; marking Missed",
-                        job_to_load.id
-                    );
+            if mode == StorageLoadMode::ReconcileAndCatchUp {
+                let now = Utc::now();
+                if is_run_missed(&job_to_load, now) {
+                    let catch_up = job_to_load.at.is_none()
+                        && job_to_load.every_seconds.is_none()
+                        && missed_fire_at(&job_to_load)
+                            .zip(cron_period(&job_to_load.cron, now))
+                            .is_some_and(|(due, period)| should_catch_up(period, now - due));
+                    if catch_up {
+                        tracing::warn!(
+                            target: "durability",
+                            "Job '{}' missed its window during downtime; running it once as a \
+                             catch-up (its cadence is longer than a day, so the next natural \
+                             tick is too far away to wait for)",
+                            job_to_load.id
+                        );
+                        catch_up_jobs.push(job_to_load.clone());
+                    } else {
+                        tracing::warn!(
+                            target: "durability",
+                            "Job '{}' missed a scheduled run during downtime; marking Missed",
+                            job_to_load.id
+                        );
+                        job_to_load.last_status = Some(ScheduleRunStatus::Missed);
+                        reconciled = true;
+                    }
+                    // Catch-up changes no status until its durable claim wins.
                 }
-                job_to_load.last_status = Some(ScheduleRunStatus::Missed);
-                reconciled = true;
             }
 
             let cron_task = match self.create_job_task(job_to_load.clone()) {
@@ -1330,37 +2456,44 @@ impl Scheduler {
 
         // Persist once if we normalized crons and/or reconciled stale run-flags,
         // so the next load is a no-op.
-        if crons_normalized || reconciled {
+        if mode == StorageLoadMode::ReconcileAndCatchUp && (crons_normalized || reconciled) {
             if let Err(e) = persist_jobs(&self.storage_path, &self.jobs).await {
-                tracing::warn!("Failed to persist scheduler reconciliation: {}", e);
+                tracing::error!("Failed to persist scheduler reconciliation; pause delivery remains pending: {}", e);
             }
         }
 
-        if !catch_up_ids.is_empty() {
-            self.clone().spawn_catch_up_runs(catch_up_ids);
+        if mode == StorageLoadMode::ReconcileAndCatchUp && !catch_up_jobs.is_empty() {
+            self.clone().spawn_catch_up_runs(catch_up_jobs);
         }
     }
 
-    /// Run each slept-through long-cadence job exactly once, staggered, off the
-    /// load path. Deliberately after the job map is populated and persisted:
-    /// `run_now` looks the job up there, and a catch-up must not race the load
-    /// it belongs to.
-    fn spawn_catch_up_runs(self: Arc<Self>, ids: Vec<String>) {
+    /// Admit the missed occurrence captured at load time, before the stagger
+    /// and before touching any of the job's run-state fields.
+    async fn claim_catch_up(&self, missed_job: &ScheduledJob) -> Option<Option<FireClaim>> {
+        {
+            let jobs = self.jobs.lock().await;
+            match jobs.get(&missed_job.id) {
+                Some((_, job)) if !job.paused && !job.currently_running => {}
+                _ => return None,
+            }
+        }
+        let key = key_for_catch_up(missed_job)?;
+        admit_fire(&self.session_manager, &missed_job.id, key, "catch_up").await
+    }
+
+    /// Run slept-through long-cadence jobs staggered, off the load path, after
+    /// the job map is populated. A continuation carries its original claim.
+    fn spawn_catch_up_runs(self: Arc<Self>, missed_jobs: Vec<ScheduledJob>) {
         tokio::spawn(async move {
-            for id in ids {
+            // Keep the occurrence identified at load time. Re-reading last_run
+            // after a stagger could accidentally name the NEXT occurrence.
+            for job in missed_jobs {
+                let id = job.id.clone();
+                let Some(claim) = self.claim_catch_up(&job).await else {
+                    continue;
+                };
                 tokio::time::sleep(std::time::Duration::from_secs(CATCH_UP_STAGGER_SECS)).await;
-                {
-                    let mut jobs = self.jobs.lock().await;
-                    match jobs.get_mut(&id) {
-                        // Re-check under the lock: the job may have been paused,
-                        // removed, or already fired naturally in the interim.
-                        Some((_, job)) if !job.paused && !job.currently_running => {
-                            job.last_run_was_catch_up = true;
-                        }
-                        _ => continue,
-                    }
-                }
-                match self.run_now(&id).await {
+                match self.run_claimed(&id, claim, true).await {
                     Ok(session) => tracing::info!(
                         target: "durability",
                         "Catch-up run started for '{}' (session {})",
@@ -1415,6 +2548,10 @@ impl Scheduler {
         };
 
         for mut job in jobs_to_add {
+            if let Err(error) = recover_pause_job(&self.session_manager, &mut job).await {
+                job.paused = true;
+                tracing::warn!(%error, "pause recovery unavailable; keeping schedule paused");
+            }
             // Same floor treatment as the startup loader, for the same reason:
             // schedule.json is hand-editable and this path arms whatever it finds
             // there — on every list_scheduled_jobs, not just at boot. Pausing in
@@ -1430,7 +2567,7 @@ impl Scheduler {
                     tracing::warn!("Scheduled job '{}' paused at load: {}", job.id, violation);
                 }
             }
-            if !Path::new(&job.source).exists() {
+            if job.pause_episode.is_none() && !Path::new(&job.source).exists() {
                 tracing::warn!(
                     "Skipping sync of job '{}': recipe file not found at {}",
                     job.id,
@@ -1465,8 +2602,16 @@ impl Scheduler {
         }
     }
 
+    pub async fn reconcile_pause_decisions(&self) -> Result<(), SchedulerError> {
+        reconcile_pause_jobs(&self.session_manager, &self.storage_path).await
+    }
+
     pub async fn list_scheduled_jobs(&self) -> Vec<ScheduledJob> {
         self.sync_from_storage().await;
+        refresh_schedule_state(&self.storage_path, &mut *self.jobs.lock().await);
+        if let Err(error) = self.reconcile_pause_decisions().await {
+            tracing::warn!(%error, "pause delivery remains pending");
+        }
         self.jobs
             .lock()
             .await
@@ -1539,8 +2684,77 @@ impl Scheduler {
     }
 
     pub async fn run_now(&self, sched_id: &str) -> Result<String, SchedulerError> {
+        self.run_now_with_liveness(sched_id, Utc::now(), owner_is_alive)
+            .await
+    }
+
+    async fn run_now_with_liveness(
+        &self,
+        sched_id: &str,
+        now: DateTime<Utc>,
+        alive: fn(i64) -> bool,
+    ) -> Result<String, SchedulerError> {
+        let key = format!("manual:{}", uuid::Uuid::new_v4());
+        let claim = match self.session_manager.pool_clone().await {
+            Ok(pool) => {
+                match try_claim_manual(&pool, sched_id, &key, claim_owner(), now, alive).await {
+                    ClaimOutcome::Won => Some(FireClaim {
+                        pool,
+                        job_id: sched_id.to_string(),
+                        fire_key: key,
+                        owner: claim_owner().clone(),
+                    }),
+                    ClaimOutcome::Lost => {
+                        tracing::info!(job = %sched_id, "Manual run refused: another process is alive");
+                        return Err(SchedulerError::AnyhowError(anyhow!(
+                            "Job '{}' is already running",
+                            sched_id
+                        )));
+                    }
+                    ClaimOutcome::StoreUnavailable(error) => {
+                        tracing::warn!(job = %sched_id, %error, "Manual claim store unavailable; running fail-awake");
+                        None
+                    }
+                }
+            }
+            Err(error) => {
+                tracing::warn!(job = %sched_id, %error, "Manual claim store unavailable; running fail-awake");
+                None
+            }
+        };
+        self.run_claimed(sched_id, claim, false).await
+    }
+
+    async fn run_claimed(
+        &self,
+        sched_id: &str,
+        claim: Option<FireClaim>,
+        catch_up: bool,
+    ) -> Result<String, SchedulerError> {
+        let result = self.run_now_inner(sched_id, claim.as_ref(), catch_up).await;
+        if let Some(claim) = &claim {
+            claim.finish().await;
+            // An early refusal must not remove a different run's claim.
+            let mut active = self.active_claims.lock().await;
+            if active
+                .get(sched_id)
+                .is_some_and(|current| current.fire_key == claim.fire_key)
+            {
+                active.remove(sched_id);
+            }
+        }
+        result
+    }
+
+    async fn run_now_inner(
+        &self,
+        sched_id: &str,
+        claim: Option<&FireClaim>,
+        catch_up: bool,
+    ) -> Result<String, SchedulerError> {
         let job_to_run = {
             let mut jobs_guard = self.jobs.lock().await;
+            refresh_schedule_state(&self.storage_path, &mut jobs_guard);
             match jobs_guard.get_mut(sched_id) {
                 Some((_, job)) => {
                     // Approval gate backstop: run_now used to fire an
@@ -1557,12 +2771,25 @@ impl Scheduler {
                             sched_id
                         )));
                     }
-                    if job.currently_running {
+                    if job.paused && job.pause_episode.is_some() {
+                        return Err(SchedulerError::AnyhowError(anyhow!(
+                            "Job '{}' is auto-paused and requires an authenticated episode answer",
+                            sched_id
+                        )));
+                    }
+                    if job.currently_running || (catch_up && job.paused) {
                         return Err(SchedulerError::AnyhowError(anyhow!(
                             "Job '{}' is already running",
                             sched_id
                         )));
                     }
+                    if let Some(claim) = claim {
+                        self.active_claims
+                            .lock()
+                            .await
+                            .insert(sched_id.to_string(), claim.clone());
+                    }
+                    job.last_run_was_catch_up = catch_up;
                     job.currently_running = true;
                     job.process_start_time = Some(Utc::now());
                     job.clone()
@@ -1597,15 +2824,21 @@ impl Scheduler {
         // running_tasks and `currently_running` stayed true, wedging the
         // schedule as "running" with a Stop button that cancelled a token
         // nobody was watching.
-        let result = std::panic::AssertUnwindSafe(execute_job(
-            job_to_run,
-            self.jobs.clone(),
-            sched_id.to_string(),
-            cancel_token.clone(),
-            brain_snapshot,
-            persona_snapshot,
-            ac_snapshot,
-        ))
+        let result = std::panic::AssertUnwindSafe(async {
+            if let Some(claim) = claim {
+                claim.start().await?;
+            }
+            execute_job(
+                job_to_run,
+                (self.jobs.clone(), self.session_manager.clone()),
+                sched_id.to_string(),
+                cancel_token.clone(),
+                brain_snapshot,
+                persona_snapshot,
+                ac_snapshot,
+            )
+            .await
+        })
         .catch_unwind()
         .await
         .unwrap_or_else(|panic| {
@@ -1631,9 +2864,12 @@ impl Scheduler {
 
         let duration_ms = job_start_instant.elapsed().as_millis() as u64;
 
+        let health_outcome = health_outcome_for(&result);
+        let mut auto_paused_now = false;
         {
             let mut jobs_guard = self.jobs.lock().await;
             if let Some((_, job)) = jobs_guard.get_mut(sched_id) {
+                record_failed_fire(job, &result);
                 job.currently_running = false;
                 job.current_session_id = None;
                 job.process_start_time = None;
@@ -1642,11 +2878,16 @@ impl Scheduler {
                 // failed Run Now used to leave last_status untouched, so the
                 // Automate view showed stale health for exactly the runs the
                 // user was watching most closely.
+                // A manual or catch-up run is a run: count it the way the cron
+                // path does. It never was before, so Automate's run count
+                // undercounted every job that had ever been run by hand.
+                job.run_count = job.run_count.saturating_add(1);
                 match &result {
                     Ok(_) => {
                         job.last_status = Some(ScheduleRunStatus::Ok);
                         job.last_success = job.last_run;
                         job.last_error = None;
+                        job.retry_count = 0;
                         job.consecutive_failures = 0;
                     }
                     Err(e) => {
@@ -1661,11 +2902,8 @@ impl Scheduler {
                             && !job.paused
                         {
                             job.paused = true;
-                            job.last_error = Some(format!(
-                                "auto-paused after {} consecutive failures \
-                                 (resume from Automate once fixed). Last error: {}",
-                                job.consecutive_failures, e
-                            ));
+                            begin_pause_episode(job);
+                            auto_paused_now = true;
                             tracing::error!(
                                 target: "durability",
                                 job = %sched_id,
@@ -1678,7 +2916,18 @@ impl Scheduler {
             }
         }
 
-        persist_jobs(&self.storage_path, &self.jobs).await?;
+        record_scheduler_health(&self.session_manager, health_outcome, auto_paused_now).await;
+
+        if let Err(error) = stage_pause_jobs(&self.session_manager, &self.jobs).await {
+            tracing::error!(%error, "failed to stage pause intent; keeping in-memory pause");
+        }
+        if let Err(error) = persist_jobs(&self.storage_path, &self.jobs).await {
+            tracing::error!(%error, "Failed to persist job completion; pause delivery remains pending");
+            return Err(error);
+        }
+        if let Err(error) = self.reconcile_pause_decisions().await {
+            tracing::warn!(%error, "pause delivery remains pending");
+        }
 
         match result {
             Ok(session_id) => {
@@ -1722,6 +2971,15 @@ impl Scheduler {
                         )));
                     }
                     job.paused = true;
+                    // A later manual pause is not the old, already-resumed
+                    // breaker episode. Its evidence remains in the episode table.
+                    if job
+                        .pause_episode
+                        .as_ref()
+                        .is_some_and(|episode| episode.effect.is_some())
+                    {
+                        job.pause_episode = None;
+                    }
                 }
                 None => return Err(SchedulerError::JobNotFound(sched_id.to_string())),
             }
@@ -1733,30 +2991,83 @@ impl Scheduler {
     }
 
     pub async fn unpause_schedule(&self, sched_id: &str) -> Result<(), SchedulerError> {
-        {
-            let mut jobs_guard = self.jobs.lock().await;
-            match jobs_guard.get_mut(sched_id) {
-                Some((_, job)) => {
-                    // Resume is the one path that can un-do a floor pause, so the
-                    // floor is re-checked here or it is only advisory: a job the
-                    // loader paused for firing too often would otherwise resume at
-                    // its illegal cadence on one click.
-                    if let Some(violation) = schedule_floor_violation(job) {
-                        job.last_error = Some(violation.clone());
-                        return Err(SchedulerError::InvalidScheduleSpec(violation));
-                    }
-                    job.paused = false;
-                    // Unpausing IS the approval: the only route here for an
-                    // approval-pending job is the user's Automate UI — the
-                    // agent-facing resume path refuses while the flag is set.
-                    job.requires_approval = false;
-                    job.consecutive_failures = 0;
-                }
-                None => return Err(SchedulerError::JobNotFound(sched_id.to_string())),
-            }
+        self.sync_from_storage().await;
+        let mut jobs = self.jobs.lock().await;
+        let (_, current) = jobs
+            .get(sched_id)
+            .ok_or_else(|| SchedulerError::JobNotFound(sched_id.to_string()))?;
+        let mut candidate = current.clone();
+        let _file_lock = lock_schedule_file(&self.storage_path)?;
+        let disk_jobs: Vec<ScheduledJob> =
+            serde_json::from_str(&fs::read_to_string(&self.storage_path)?)?;
+        let disk_job = disk_jobs
+            .iter()
+            .find(|job| job.id == sched_id)
+            .ok_or_else(|| SchedulerError::JobNotFound(sched_id.to_string()))?;
+        // The file lock also covers the comparison: a stale inbox tap cannot
+        // overwrite a newer episode persisted by another scheduler process.
+        if disk_job.run_count > candidate.run_count || disk_job.resumed_at > candidate.resumed_at {
+            candidate = disk_job.clone();
         }
-
-        persist_jobs(&self.storage_path, &self.jobs).await?;
+        // Resume is the one path that can un-do a floor pause, so the floor
+        // must be checked here or the guard would be merely advisory. The
+        // refusal is recorded on the live job as before, so Automate shows why.
+        if let Some(violation) = schedule_floor_violation(&candidate) {
+            if let Some((_, live)) = jobs.get_mut(sched_id) {
+                live.last_error = Some(violation.clone());
+            }
+            return Err(SchedulerError::InvalidScheduleSpec(violation));
+        }
+        if candidate.currently_running {
+            return Err(SchedulerError::AnyhowError(anyhow!(
+                "cannot resume a running job"
+            )));
+        }
+        if candidate.at.is_some_and(|at| at <= Utc::now()) {
+            return Err(SchedulerError::InvalidScheduleSpec(
+                "one-time schedule needs a future occurrence".to_string(),
+            ));
+        }
+        if let Some(episode) = &mut candidate.pause_episode {
+            let authority = RESUME_AUTHORITY.try_with(Clone::clone).map_err(|_| {
+                SchedulerError::AnyhowError(anyhow!(
+                    "auto-paused jobs require an authenticated episode answer"
+                ))
+            })?;
+            if episode.id != authority.episode {
+                return Err(SchedulerError::AnyhowError(anyhow!("stale pause episode")));
+            }
+            if episode.effect.is_some() {
+                return Ok(());
+            }
+            let mut audit = authority.audit;
+            audit["applied_at"] = serde_json::json!(Utc::now());
+            episode.effect = Some(audit);
+        }
+        candidate.paused = false;
+        // Unpausing IS approval: agent tools refuse approval-pending jobs;
+        // the authenticated Automate path is the user's approval surface.
+        candidate.requires_approval = false;
+        candidate.consecutive_failures = 0;
+        candidate.retry_count = 0;
+        candidate.resumed_at = Some(Utc::now());
+        // Write the candidate before publishing it to fired tasks. A failed
+        // write leaves the live job paused and the inbox request unresolved.
+        let list: Vec<_> = disk_jobs
+            .iter()
+            .map(|job| {
+                if job.id == sched_id {
+                    candidate.clone()
+                } else {
+                    job.clone()
+                }
+            })
+            .collect();
+        write_locked_jobs_to_disk(&self.storage_path, &list)?;
+        if let Some((_, job)) = jobs.get_mut(sched_id) {
+            *job = candidate;
+        }
+        drop(jobs);
         crate::events::emit(crate::events::schedule_changed(sched_id, "unpaused"));
         Ok(())
     }
@@ -1913,6 +3224,7 @@ impl Scheduler {
             }
         }
 
+        let stopping_claim = self.active_claims.lock().await.get(sched_id).cloned();
         let cancelled_live_token = {
             let tasks = self.running_tasks.lock().await;
             match tasks.get(sched_id) {
@@ -1945,6 +3257,9 @@ impl Scheduler {
                     job.last_status = Some(ScheduleRunStatus::Error);
                     job.last_error = Some("run died without cleanup; cleared by Stop".to_string());
                 }
+            }
+            if let Some(claim) = &stopping_claim {
+                claim.finish().await;
             }
             persist_jobs(&self.storage_path, &self.jobs).await?;
         } else {
@@ -2001,6 +3316,9 @@ impl Scheduler {
                         job.last_error =
                             Some("run ignored cancellation; force-cleared by Stop".to_string());
                     }
+                }
+                if let Some(claim) = &stopping_claim {
+                    claim.finish().await;
                 }
                 let _ = persist_jobs(&storage_path, &jobs).await;
             });
@@ -2061,6 +3379,8 @@ async fn escalate_persistent_failure(
         reason: crate::decisions::UnblockReason::AttemptCap,
         spent: Some(retry_spent as u64),
         cap: Some(max_retries as u64),
+        cause: None,
+        salvage: None,
     };
     let payload_json = match serde_json::to_value(&payload) {
         Ok(v) => v,
@@ -2113,6 +3433,70 @@ async fn escalate_persistent_failure(
     }
 }
 
+/// Pin a scheduled session to the extensions it was started with.
+///
+/// 2026-11-06 (QA flow-tests Area 5, S1/S2): without the scope marker, the
+/// session's stored set was a snapshot that `extensions_or_default` and
+/// `Agent::sync_extensions_with_config` widen to every enabled extension on
+/// resume or restart (and `extensions: []` stored nothing, which read back as
+/// "everything"). Written even when `extensions` is empty, so "none" survives.
+async fn persist_scheduled_extension_scope(
+    session_manager: &crate::session::SessionManager,
+    session_id: &str,
+    extensions: &[crate::config::ExtensionConfig],
+) -> Result<()> {
+    // Re-read: `add_extension` and `begin_budget_task` both write
+    // extension_data, and this must not clobber them.
+    let mut data = session_manager
+        .get_session(session_id, false)
+        .await?
+        .extension_data;
+    // Keep the set `add_extension` already persisted (the manager's own view
+    // of what loaded); only an empty scope has nothing stored yet.
+    let stored = crate::session::EnabledExtensionsState::from_extension_data(&data)
+        .map(|s| s.extensions)
+        .unwrap_or_else(|| extensions.to_vec());
+    crate::session::ExtensionScopeState::write_scope(&mut data, stored, "scheduled_recipe")?;
+    session_manager
+        .update(session_id)
+        .extension_data(data)
+        .apply()
+        .await?;
+    Ok(())
+}
+
+/// The provider/model that an approved recipe will actually use at its next run.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduledModelRoute {
+    pub provider: String,
+    pub model: String,
+    pub inherits_provider: bool,
+    pub inherits_model: bool,
+}
+
+pub fn scheduled_model_route(recipe: &Recipe) -> Result<ScheduledModelRoute> {
+    let settings = recipe.settings.as_ref();
+    let configured_provider = settings.and_then(|s| s.goose_provider.as_deref());
+    let configured_model = settings.and_then(|s| s.goose_model.as_deref());
+    let config = Config::global();
+    let provider = match configured_provider {
+        Some(value) => value.trim().to_owned(),
+        None => config.get_goose_provider()?,
+    };
+    let model = match configured_model {
+        Some(value) => value.trim().to_owned(),
+        None => config.get_goose_model()?,
+    };
+    anyhow::ensure!(!provider.is_empty() && !model.is_empty(), "Scheduled recipes require a nonempty provider and model. Check recipe settings and the app's model settings.");
+    Ok(ScheduledModelRoute {
+        provider,
+        model,
+        inherits_provider: configured_provider.is_none(),
+        inherits_model: configured_model.is_none(),
+    })
+}
+
 /// Build the agent for a headless scheduled-recipe run.
 ///
 /// Scheduled jobs have NO approver: no terminal prompt exists and nobody is
@@ -2135,7 +3519,7 @@ fn new_scheduled_job_agent() -> Agent {
 
 /// Resolve the complete, non-interactive parameter set for a scheduled run.
 ///
-/// `recipe_dir` is a built-in template variable rather than a user-declared
+/// `recipe_dir` and `dev_roots` are built-in template variables rather than user-declared
 /// parameter. Interactive recipe execution injects it while parsing/building
 /// (`recipe::build_recipe::apply_values_to_parameters`); the scheduler used to
 /// omit it, which made strict rendering fail and sent the entire raw
@@ -2163,6 +3547,9 @@ fn scheduled_recipe_params(
             recipe_dir.to_string_lossy().into_owned(),
         );
     }
+    params
+        .entry(crate::recipe::BUILT_IN_DEV_ROOTS_PARAM.to_string())
+        .or_insert_with(crate::recipe::built_in_dev_roots);
     params
 }
 
@@ -2214,16 +3601,69 @@ fn job_announce_identity(job: &ScheduledJob) -> Option<(&'static str, &'static s
         .map(|d| (d.id, d.display_name))
 }
 
+/// Native one-tool scheduler entry. Cron and Run now both reach this AFTER
+/// acquiring their existing fire claim. No Agent/provider is constructed.
+/// Like Phase 5's storage contract, persistence is mandatory before success;
+/// this branch deliberately never enters storage's serializer or extraction.
+async fn execute_model_review_job(
+    job: &ScheduledJob,
+    pool: &sqlx::SqlitePool,
+    input: crate::model_review::inventory::ScanInput,
+    cancel: &CancellationToken,
+) -> Result<String> {
+    let content = fs::read_to_string(&job.source)?;
+    let recipe: serde_json::Value = serde_yaml::from_str(&content)?;
+    anyhow::ensure!(recipe.get("native_tool").and_then(|v| v.as_str()) == Some("scan_model_review"),
+        "Model Review requires native_tool: scan_model_review; customized recipes are preserved but cannot invoke inference");
+    anyhow::ensure!(
+        recipe
+            .get("produces_model_review")
+            .and_then(|v| v.as_bool())
+            == Some(true),
+        "Model Review requires its typed persistence contract"
+    );
+    anyhow::ensure!(!cancel.is_cancelled(), "Model Review cancelled");
+    let inventory =
+        tokio::task::spawn_blocking(move || crate::model_review::inventory::scan(&input)).await?;
+    anyhow::ensure!(!cancel.is_cancelled(), "Model Review cancelled");
+    let report = crate::model_review::report::build(inventory, Utc::now())?;
+    // Phase 5: an error (including a missing ledger) fails the scheduler run.
+    crate::model_review::report::persist_report(pool, &report).await?;
+    Ok(report.id)
+}
+
 #[allow(clippy::too_many_lines)]
 async fn execute_job(
     job: ScheduledJob,
-    jobs: Arc<Mutex<JobsMap>>,
+    jobs_and_storage: (Arc<Mutex<JobsMap>>, Arc<SessionManager>),
     job_id: String,
     cancel_token: CancellationToken,
     brain: Option<crate::brain_handle::SafeBrain>,
     persona: Option<crate::config::agent_identity::SharedPersona>,
     agent_config: Option<crate::config::agent_identity::SharedAgentConfig>,
 ) -> Result<String> {
+    let (jobs, session_manager) = jobs_and_storage;
+    let native_model_review = if job.source.is_empty() {
+        false
+    } else {
+        let content = fs::read_to_string(&job.source)?;
+        let recipe: serde_json::Value = serde_yaml::from_str(&content)?;
+        recipe.get("native_tool").and_then(|v| v.as_str()) == Some("scan_model_review")
+            && recipe
+                .get("produces_model_review")
+                .and_then(|v| v.as_bool())
+                == Some(true)
+    };
+    if native_model_review {
+        let pool = session_manager.pool_clone().await?;
+        return execute_model_review_job(
+            &job,
+            &pool,
+            crate::model_review::inventory::ScanInput::local(),
+            &cancel_token,
+        )
+        .await;
+    }
     // Wrapped HERE rather than in the cron tick so a manual `run_now` announces
     // too: from the World's side there is no difference between the Steward
     // sweeping because it is Tuesday and sweeping because someone pressed Run.
@@ -2317,11 +3757,24 @@ async fn execute_job_inner(
         agent.set_persona(p.clone()).await;
     }
 
-    let config = Config::global();
-    let provider_name = config.get_goose_provider()?;
-    let model_name = config.get_goose_model()?;
-    let model_config =
+    let route = scheduled_model_route(&recipe)?;
+    let provider_name = route.provider;
+    let model_name = route.model;
+    let mut model_config =
         crate::model::ModelConfig::new(&model_name)?.with_canonical_limits(&provider_name);
+    if let Some(temperature) = recipe.settings.as_ref().and_then(|s| s.temperature) {
+        model_config = model_config.with_temperature(Some(temperature));
+    }
+    let requested_turns = recipe.settings.as_ref().and_then(|s| s.max_turns);
+    anyhow::ensure!(
+        requested_turns != Some(0),
+        "Recipe settings.max_turns must be positive."
+    );
+    let max_turns = requested_turns.map(|n| {
+        u32::try_from(n)
+            .unwrap_or(u32::MAX)
+            .min(crate::agents::configured_max_turns())
+    });
 
     let session = agent
         .config
@@ -2332,6 +3785,36 @@ async fn execute_job_inner(
             SessionType::Scheduled,
             agent.config.goose_mode,
         )
+        .await?;
+
+    // Pin the actual recipe before the first provider request. Tool budgeting
+    // can distinguish an inherited scope from an explicit (even empty) one.
+    agent
+        .config
+        .session_manager
+        .update(&session.id)
+        .recipe(Some(recipe.clone()))
+        .apply()
+        .await?;
+
+    // One scheduled RUN is one budget task, and it must be declared here.
+    //
+    // `starts_new_budget_task` (agent.rs) only begins one for an INTERACTIVE
+    // session type, on the reasoning that a child or headless session inherits
+    // its parent's identity at creation. A scheduled run has no parent: the
+    // scheduler creates it from nothing. So it began no task, carried
+    // `task_id: None` into `reserve_bounded_provider_invocation`, and every
+    // paid call was refused with "paid provider reservation requires a durable
+    // task identity" — which is why EVERY scheduled session between 2026-09-19
+    // and 2026-09-21 recorded zero calls and zero cost. The automations were
+    // not slow or throttled; they could not spend at all.
+    //
+    // Per run, not per schedule: the per-task ceiling should bound one night's
+    // health review, not creep across every run the schedule ever makes.
+    agent
+        .config
+        .session_manager
+        .begin_budget_task(&session.id)
         .await?;
 
     // A recipe that declares no `extensions:` used to inherit the user's ENTIRE
@@ -2365,6 +3848,8 @@ async fn execute_job_inner(
     for ext in &extensions {
         agent.add_extension(ext.clone(), &session.id).await?;
     }
+    persist_scheduled_extension_scope(&agent.config.session_manager, &session.id, &extensions)
+        .await?;
 
     let agent_provider = create(&provider_name, model_config, extensions).await?;
     agent.update_provider(agent_provider, &session.id).await?;
@@ -2435,6 +3920,12 @@ async fn execute_job_inner(
     let prompt_text: String = render_scheduled_prompt(raw_prompt, &params, &job.id)?;
     let prompt_text = prompt_text.as_str();
 
+    agent
+        .extend_system_prompt(
+            "scheduled_run_history".to_owned(),
+            "This is a scheduled run. The scheduler automatically saves your final answer to this run's history. Answer directly when the recipe supplies the inputs.".to_owned(),
+        )
+        .await;
     let user_message = Message::user().with_text(prompt_text);
     let mut conversation = Conversation::new_unvalidated(vec![user_message.clone()]);
 
@@ -2497,7 +3988,7 @@ async fn execute_job_inner(
     let session_config = SessionConfig {
         id: session.id.clone(),
         schedule_id: Some(job.id.clone()),
-        max_turns: None,
+        max_turns,
         retry_config: None,
     };
 
@@ -2509,6 +4000,7 @@ async fn execute_job_inner(
     let mut stream = std::pin::pin!(stream);
 
     let mut stream_error: Option<String> = None;
+    let mut runtime_outcome: Option<AgentRuntimeOutcome> = None;
     while let Some(message_result) = stream.next().await {
         tokio::task::yield_now().await;
 
@@ -2519,12 +4011,42 @@ async fn execute_job_inner(
             Ok(AgentEvent::HistoryReplaced(updated)) => {
                 conversation = updated;
             }
-            Ok(_) => {}
+            Ok(event) => {
+                if let Some(outcome) = runtime_outcome_of(&event) {
+                    runtime_outcome = Some(outcome);
+                }
+            }
             Err(e) => {
                 tracing::error!("Error in agent stream: {}", e);
                 stream_error = Some(e.to_string());
                 break;
             }
+        }
+    }
+    let has_runtime_outcome = runtime_outcome.is_some();
+    let had_stream_error = stream_error.is_some();
+    // Reported at the SAME terminal point as a stream error (end of this fn),
+    // so the post-drain phases run for it exactly as they do for that path.
+    let mut agent_turn_failed = false;
+    // Do not copy assistant text into failure surfaces: this error fans out to
+    // retry and terminal logs, activity payloads, and optional inbox decisions;
+    // the last assistant message can contain private success text in sticky
+    // mid-stream failure cases. Report only a fixed pointer to the session.
+    match decide_stream_completion(runtime_outcome, stream_error.take()) {
+        StreamCompletionDecision::Complete => {
+            if !has_runtime_outcome && !had_stream_error {
+                tracing::debug!(
+                    "Scheduled job '{}' stream ended without a RuntimeOutcome event; \
+                     preserving legacy success behavior",
+                    job_id
+                );
+            }
+        }
+        StreamCompletionDecision::StreamError(err) => {
+            stream_error = Some(err);
+        }
+        StreamCompletionDecision::FailedOutcome => {
+            agent_turn_failed = true;
         }
     }
 
@@ -2599,10 +4121,43 @@ async fn execute_job_inner(
         }
     }
 
-    // ── Phase 5: Extract structured findings from agent output ──
-    // If the agent's response contains a <findings>[...]</findings> block,
-    // parse it and store as actionable findings for the Automate tab UI.
-    {
+    // ── Phase 5: Persist a valid report before this run can succeed. ──
+    // Only recipes explicitly declaring this output contract are affected.
+    // Read the raw declaration: Recipe intentionally ignores extension keys.
+    let declares_findings = serde_yaml::from_str::<serde_json::Value>(&recipe_content)
+        .ok()
+        .and_then(|v| v.get("produces_findings").and_then(|v| v.as_bool()))
+        .unwrap_or(false);
+    if declares_findings {
+        let full_output = conversation
+            .messages()
+            .iter()
+            .filter(|m| m.role == rmcp::model::Role::Assistant)
+            .map(|m| m.as_concat_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let tool_texts = scan_storage_tool_texts(&conversation);
+        let saved = std::env::var("HOME")
+            .map_err(anyhow::Error::from)
+            .and_then(|home| {
+                let home = std::path::PathBuf::from(home);
+                crate::storage_health::scanner::save_declared_storage_report(
+                    &full_output,
+                    &tool_texts,
+                    &session.id,
+                    &crate::config::paths::Paths::in_state_dir("automation/findings"),
+                    &home,
+                    &crate::storage_health::inuse::action::ActionProbe,
+                )
+            });
+        if let Err(error) = saved {
+            tracing::warn!(target: "permagentd::automation", %error, "Findings report was not saved");
+            return Err(anyhow!(
+                "Report incomplete — cleanup findings could not be saved."
+            ));
+        }
+    } else {
+        // Other automations keep their existing optional extraction contract.
         let full_output = conversation
             .messages()
             .iter()
@@ -2618,11 +4173,8 @@ async fn execute_job_inner(
                     .trim();
                 match serde_json::from_str::<Vec<serde_json::Value>>(json_str) {
                     Ok(findings) => {
-                        let findings_dir = std::env::var("HOME")
-                            .map(|h| {
-                                std::path::PathBuf::from(h).join(".permagent/automation/findings")
-                            })
-                            .unwrap_or_else(|_| std::path::PathBuf::from("/tmp/findings"));
+                        let findings_dir =
+                            crate::config::paths::Paths::in_state_dir("automation/findings");
                         let _ = std::fs::create_dir_all(&findings_dir);
                         let findings_path = findings_dir.join(format!("{}.json", session.id));
                         let findings_data = serde_json::json!({
@@ -2740,8 +4292,187 @@ async fn execute_job_inner(
             err
         ));
     }
+    if agent_turn_failed {
+        return Err(anyhow::Error::new(AgentTurnFailed {
+            session_id: session.id.clone(),
+            budget_cause: budget_refusal_cause(&conversation),
+        }));
+    }
 
     Ok(session.id)
+}
+
+/// Tool text from this run's storage scan. The live tool name is unprefixed
+/// (`platform_extensions`: `storage_health` has `unprefixed_tools: true`).
+/// The prefixed form `storage_health__scan_storage_health` is what
+/// `extension_manager::public_tools` emits when that flag is off. Other
+/// prefixes, and responses that do not belong to that call, are ignored.
+/// The scanner embeds rows here only when it could not write the ledger.
+/// Assistant prose is not included.
+fn scan_storage_tool_texts(conversation: &Conversation) -> Vec<String> {
+    crate::storage_health::scanner::matched_scan_tool_texts(conversation)
+        .into_iter()
+        .map(|item| item.text)
+        .collect()
+}
+
+#[cfg(test)]
+mod scan_tool_text_tests {
+    use super::scan_storage_tool_texts;
+    use crate::conversation::message::Message;
+    use crate::conversation::Conversation;
+    use rmcp::model::{CallToolRequestParams, CallToolResult, Content};
+
+    fn conversation(name: &str, request_id: &str, response_id: &str, text: &str) -> Conversation {
+        Conversation::new_unvalidated(vec![
+            Message::assistant()
+                .with_tool_request(request_id, Ok(CallToolRequestParams::new(name.to_string()))),
+            Message::user().with_tool_response(
+                response_id,
+                Ok(CallToolResult::success(vec![Content::text(text)])),
+            ),
+        ])
+    }
+
+    #[test]
+    fn fallback_reads_only_real_scan_tool_results() {
+        let payload = "scan-rows";
+        assert_eq!(
+            scan_storage_tool_texts(&conversation(
+                "scan_storage_health",
+                "call-1",
+                "call-1",
+                payload,
+            )),
+            vec![payload.to_string()]
+        );
+        assert_eq!(
+            scan_storage_tool_texts(&conversation(
+                "storage_health__scan_storage_health",
+                "call-1",
+                "call-1",
+                payload,
+            )),
+            vec![payload.to_string()]
+        );
+        for spoof in [
+            "evil__scan_storage_health",
+            "developer__scan_storage_health",
+            "shell",
+            "storage_health__other",
+        ] {
+            assert!(
+                scan_storage_tool_texts(&conversation(spoof, "call-1", "call-1", payload))
+                    .is_empty(),
+                "{spoof}"
+            );
+        }
+        assert!(scan_storage_tool_texts(&conversation(
+            "scan_storage_health",
+            "call-1",
+            "someone-else",
+            payload,
+        ))
+        .is_empty());
+    }
+}
+
+fn failed_outcome_message(session_id: &str, budget_cause: Option<&str>) -> String {
+    match budget_cause {
+        Some(cause) => format!("{cause} (session {session_id})"),
+        None => format!(
+            "agent turn reported a failed outcome; open session {session_id} for the agent's explanation"
+        ),
+    }
+}
+
+/// Turn the budget-gate refusal the agent ends its turn with into a failure
+/// line that names the cap and the setting to change.
+///
+/// 2026-11-06 (QA flow-tests Area 5, S1): four live automations failed every
+/// run with "open session … for the agent's explanation", and the session held
+/// only "task budget gate required before provider call (spent $0.00,
+/// authorization holds $0.00, requested bound $5.65, ceiling $3.00)". Nothing
+/// said which knob to turn. The privacy rule above still holds: the result is
+/// built only from the parsed scope word and dollar figures of the fixed
+/// `ProviderAuthorizationFailure` text, never from free assistant prose.
+fn budget_refusal_cause(conversation: &Conversation) -> Option<String> {
+    use crate::cost_router::budget::{
+        KEY_SESSION_GATE, KEY_SESSION_HARD, KEY_TASK_GATE, KEY_TASK_HARD,
+    };
+    static PATTERN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"\b(task|session) budget (gate required before|refused) provider call \(spent \$([0-9]+(?:\.[0-9]+)?), authorization holds \$([0-9]+(?:\.[0-9]+)?), requested bound \$([0-9]+(?:\.[0-9]+)?), ceiling \$([0-9]+(?:\.[0-9]+)?)\)",
+        )
+        .expect("budget refusal pattern compiles")
+    });
+    let text = conversation
+        .messages()
+        .iter()
+        .rev()
+        .find(|m| m.role == rmcp::model::Role::Assistant)?
+        .as_concat_text();
+    let caps = PATTERN.captures(&text)?;
+    let scope = caps.get(1)?.as_str();
+    let hard = caps.get(2)?.as_str() == "refused";
+    let num = |i: usize| caps.get(i)?.as_str().parse::<f64>().ok();
+    let (spent, held, bound, ceiling) = (num(3)?, num(4)?, num(5)?, num(6)?);
+    let (band, key) = match (scope, hard) {
+        ("task", false) => ("gate", KEY_TASK_GATE),
+        ("task", true) => ("hard", KEY_TASK_HARD),
+        ("session", false) => ("gate", KEY_SESSION_GATE),
+        _ => ("hard", KEY_SESSION_HARD),
+    };
+    let needed = spent + held + bound;
+    Some(format!(
+        "budget {band} ceiling blocked this run before any model call: the per-{scope} {band} \
+         ceiling is ${ceiling:.2}, but this run needs ${needed:.2} (requested bound ${bound:.2}, \
+         spent ${spent:.2}, held ${held:.2}). Raise the per-{scope} {band} ceiling above \
+         ${needed:.2} in History → Spend ({key}), or point this schedule at a cheaper model"
+    ))
+}
+
+#[derive(Debug, Error)]
+#[error("{}", failed_outcome_message(session_id, budget_cause.as_deref()))]
+struct AgentTurnFailed {
+    session_id: String,
+    budget_cause: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum StreamCompletionDecision {
+    Complete,
+    StreamError(String),
+    FailedOutcome,
+}
+
+fn runtime_outcome_of(event: &AgentEvent) -> Option<AgentRuntimeOutcome> {
+    match event {
+        AgentEvent::RuntimeOutcome(outcome) => Some(*outcome),
+        _ => None,
+    }
+}
+
+fn is_retryable_failure(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<AgentTurnFailed>().is_none()
+}
+
+fn decide_stream_completion(
+    runtime_outcome: Option<AgentRuntimeOutcome>,
+    stream_error: Option<String>,
+) -> StreamCompletionDecision {
+    if let Some(err) = stream_error {
+        return StreamCompletionDecision::StreamError(err);
+    }
+
+    match runtime_outcome {
+        // If max-turns was hit, the agent emits Succeeded by design; keep
+        // treating that as a successful stream completion.
+        Some(AgentRuntimeOutcome::Succeeded) => StreamCompletionDecision::Complete,
+        Some(AgentRuntimeOutcome::Cancelled) => StreamCompletionDecision::Complete,
+        Some(AgentRuntimeOutcome::Failed) => StreamCompletionDecision::FailedOutcome,
+        None => StreamCompletionDecision::Complete,
+    }
 }
 
 #[async_trait]
@@ -2879,8 +4610,49 @@ impl SchedulerTrait for Scheduler {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
     use tempfile::tempdir;
     use tokio::time::{sleep, Duration};
+
+    #[tokio::test]
+    async fn scheduled_model_route_uses_recipe_settings_or_current_app_defaults() {
+        let root = tempdir().unwrap();
+        let _env = isolated_env(
+            root.path(),
+            &[
+                ("GOOSE_PROVIDER", Some("owner-provider")),
+                ("GOOSE_MODEL", Some("owner-model")),
+            ],
+        );
+        let parse = |settings: &str| -> Recipe {
+            serde_yaml::from_str(&format!(
+                "version: '1'\ntitle: Route\ndescription: test\nprompt: run\n{settings}"
+            ))
+            .unwrap()
+        };
+        let inherited = scheduled_model_route(&parse("")).unwrap();
+        assert_eq!(
+            (inherited.provider.as_str(), inherited.model.as_str()),
+            ("owner-provider", "owner-model")
+        );
+        assert!(inherited.inherits_provider && inherited.inherits_model);
+        let declared = scheduled_model_route(&parse(
+            "settings: {goose_provider: fixture, goose_model: explicit}",
+        ))
+        .unwrap();
+        assert_eq!(
+            (declared.provider.as_str(), declared.model.as_str()),
+            ("fixture", "explicit")
+        );
+        assert!(!declared.inherits_provider && !declared.inherits_model);
+        let mixed = scheduled_model_route(&parse("settings: {goose_model: different}")).unwrap();
+        assert_eq!(
+            (mixed.provider.as_str(), mixed.model.as_str()),
+            ("owner-provider", "different")
+        );
+        assert!(mixed.inherits_provider && !mixed.inherits_model);
+        assert!(scheduled_model_route(&parse("settings: {goose_model: '  '}")).is_err());
+    }
 
     fn create_test_recipe(dir: &Path, name: &str) -> PathBuf {
         let recipe_path = dir.join(format!("{}.yaml", name));
@@ -2888,11 +4660,392 @@ mod tests {
         recipe_path
     }
 
+    /// Lock the process env with `PERMAGENT_PATH_ROOT` on `root` plus `extra`.
+    ///
+    /// Every test here that builds a `Scheduler` holds this: `add_scheduled_job(_,
+    /// true)` copies into `get_default_scheduled_recipes_dir()`, and a cron fire
+    /// or `run_now` reaches `Paths`-rooted state too. Without it, these tests
+    /// wrote `prompt: test` over the user's live `scheduled_recipes/*.yaml`.
+    /// The binary's ctor (`config/base.rs`) pins a root at start-up, but any
+    /// test that `remove_var`s `PERMAGENT_PATH_ROOT` outside a lock wipes it
+    /// for the rest of the process, so these tests set their own.
+    ///
+    /// Before redirecting, the process-global session pool (`SESSION_STORAGE`,
+    /// a `LazyLock` that captures `Paths::spectral_db()` on first touch — and a
+    /// cron fire reaches it through `Agent::new`) is pinned to the ctor's
+    /// process-lifetime root. Pinned to this test's tempdir instead, it would
+    /// outlive the directory and the next test to open it would hit "unable to
+    /// open database file" (the #840 flake goose-server's `test_support` fixed).
+    ///
+    /// Sequential lock calls, never nested: `env_lock` is not re-entrant.
+    /// Declare the guard AFTER the tempdir so the env is restored before the
+    /// directory is removed.
+    fn isolated_env<'a>(
+        root: &'a Path,
+        extra: &[(&'a str, Option<&'a str>)],
+    ) -> env_lock::EnvGuard<'a> {
+        {
+            let process_root = crate::config::base::test_config_root();
+            let process_root = process_root.to_str().expect("temp path is UTF-8");
+            let _pin = env_lock::lock_env([("PERMAGENT_PATH_ROOT", Some(process_root))]);
+            let _ = SessionManager::instance();
+        }
+        let root = root.to_str().expect("tempdir path is UTF-8");
+        env_lock::lock_env(
+            std::iter::once(("PERMAGENT_PATH_ROOT", Some(root))).chain(extra.iter().copied()),
+        )
+    }
+
+    /// The tripwire itself: the real home (or anything under it) panics in a
+    /// test build; a tempdir passes. Checked on paths, deliberately NOT by
+    /// pointing `PERMAGENT_PATH_ROOT` at the real home — for that window any
+    /// unlocked test elsewhere in the binary would write there.
+    #[test]
+    fn scheduled_recipes_dir_refuses_the_real_home_in_tests() {
+        let real = dirs::home_dir().expect("home dir").join(".permagent");
+        for dir in [real.clone(), real.join("scheduled_recipes")] {
+            let result = std::panic::catch_unwind(|| refuse_real_home_in_tests(&dir));
+            assert!(result.is_err(), "{} must be refused", dir.display());
+        }
+        let temp = tempdir().unwrap();
+        refuse_real_home_in_tests(temp.path());
+    }
+
     /// Scheduled jobs run with NO approver: `execute_job` must build its agent
     /// through `new_scheduled_job_agent` so approval-required tools auto-deny
     /// with a recorded skip instead of parking the drain loop forever or
     /// filing undeliverable `tool_approval` decisions (the bare job agent is
     /// never registered in `AgentManager`, so nothing could answer them).
+    /// Every scheduled RUN must open its own budget task before it can spend.
+    ///
+    /// Reported 2026-09-21: "Nightly Health Review ... I did not send this
+    /// request because provider spend could not be authorized: provider budget
+    /// is unknown; refusing call: paid provider reservation requires a durable
+    /// task identity." The ledger showed EVERY scheduled session from
+    /// 2026-09-19 to 2026-09-21 with zero calls and zero cost — health-review,
+    /// storage-insights and workspace-snapshot alike. They were not throttled;
+    /// they could not spend at all, because `starts_new_budget_task`
+    /// (agent.rs) opens one only for an interactive session type and a
+    /// scheduled session has no parent to inherit an identity from.
+    ///
+    /// A source guard, and honest about it: exercising the real path needs a
+    /// provider, a recipe on disk and a live agent, so what this pins is that
+    /// the run-creation site still declares a budget task. Delete the call and
+    /// this fails; that is the regression that silently killed automations.
+    #[test]
+    fn a_scheduled_run_opens_its_own_budget_task() {
+        let src = include_str!("scheduler.rs");
+        let at = src
+            .find("SessionType::Scheduled,")
+            .expect("the scheduled run is still created here");
+        let after = src.get(at..).expect("find returns a char boundary");
+        let begins = after
+            .find("begin_budget_task")
+            .expect("a scheduled run must open a budget task or it cannot spend");
+        let next_fn = after.find("\nasync fn ").unwrap_or(after.len());
+        assert!(
+            begins < next_fn,
+            "the budget task must be opened in the same function that creates the run",
+        );
+    }
+
+    #[test]
+    fn stream_completion_decision_table() {
+        assert_eq!(
+            decide_stream_completion(Some(AgentRuntimeOutcome::Failed), None),
+            StreamCompletionDecision::FailedOutcome
+        );
+        assert_eq!(
+            decide_stream_completion(Some(AgentRuntimeOutcome::Succeeded), None),
+            StreamCompletionDecision::Complete
+        );
+        assert_eq!(
+            decide_stream_completion(Some(AgentRuntimeOutcome::Cancelled), None),
+            StreamCompletionDecision::Complete
+        );
+        assert_eq!(
+            decide_stream_completion(None, None),
+            StreamCompletionDecision::Complete
+        );
+        assert_eq!(
+            decide_stream_completion(Some(AgentRuntimeOutcome::Succeeded), None,),
+            StreamCompletionDecision::Complete
+        );
+
+        let preserved = "stream transport failed".to_string();
+        for outcome in [
+            Some(AgentRuntimeOutcome::Failed),
+            Some(AgentRuntimeOutcome::Succeeded),
+            Some(AgentRuntimeOutcome::Cancelled),
+            None,
+        ] {
+            assert_eq!(
+                decide_stream_completion(outcome, Some(preserved.clone())),
+                StreamCompletionDecision::StreamError(preserved.clone())
+            );
+        }
+    }
+
+    #[test]
+    fn retryability_predicate_treats_typed_failed_outcome_as_non_retryable() {
+        let wrapped = anyhow::Error::new(AgentTurnFailed {
+            session_id: "sess-123".to_string(),
+            budget_cause: None,
+        })
+        .context("wrapped");
+        // anyhow's `Display` of a contexted error is the context alone; the
+        // pointer message is in the chain (`{:#}`) and the typed value is what
+        // the retry loop downcasts — both must survive `.context()`.
+        assert_eq!(
+            wrapped.root_cause().to_string(),
+            failed_outcome_message("sess-123", None),
+            "typed failed outcome text must remain the fixed session pointer"
+        );
+        assert!(
+            !is_retryable_failure(&wrapped),
+            "typed failed outcome must not be retried even when wrapped in context"
+        );
+
+        let plain = anyhow!("stream transport failed");
+        assert!(
+            is_retryable_failure(&plain),
+            "plain stream errors remain retryable"
+        );
+    }
+
+    /// QA flow-tests 2026-11-06, Area 5 S1: a budget-gate refusal must say
+    /// which cap blocked the run, the bound vs the ceiling, and the setting to
+    /// change — not "open session … for the agent's explanation". Built from
+    /// the real `ProviderAuthorizationFailure` text so the parser cannot drift.
+    #[test]
+    fn budget_refusal_failure_names_the_cap_the_bound_and_the_setting() {
+        use crate::agents::reply_parts::ProviderAuthorizationFailure;
+        use crate::cost_router::budget::BudgetScope;
+        let turn = |failure: ProviderAuthorizationFailure| {
+            Conversation::new_unvalidated(vec![
+                Message::user().with_text("Run the health review."),
+                Message::assistant().with_text(format!(
+                    "I did not send this request because provider spend could not be \
+                     authorized: {failure}."
+                )),
+            ])
+        };
+
+        let gate = turn(ProviderAuthorizationFailure::NeedsGate {
+            scope: BudgetScope::Task,
+            spent_usd: 0.0,
+            held_usd: 0.0,
+            requested_usd: 5.65,
+            ceiling_usd: 3.0,
+        });
+        let err = AgentTurnFailed {
+            session_id: "20261106_2".to_string(),
+            budget_cause: budget_refusal_cause(&gate),
+        }
+        .to_string();
+        for needle in [
+            "per-task gate ceiling",
+            "$3.00",
+            "$5.65",
+            "History → Spend",
+            "PERMAGENT_BUDGET_TASK_GATE_USD",
+            "20261106_2",
+        ] {
+            assert!(err.contains(needle), "missing {needle:?} in {err:?}");
+        }
+        assert!(!err.contains("agent's explanation"), "{err}");
+
+        let hard = turn(ProviderAuthorizationFailure::Refused {
+            scope: BudgetScope::Session,
+            spent_usd: 20.0,
+            held_usd: 1.0,
+            requested_usd: 5.0,
+            ceiling_usd: 25.0,
+        });
+        let cause = budget_refusal_cause(&hard).expect("hard refusal is recognised");
+        assert!(cause.contains("per-session hard ceiling"), "{cause}");
+        assert!(
+            cause.contains("PERMAGENT_BUDGET_SESSION_HARD_USD"),
+            "{cause}"
+        );
+        assert!(cause.contains("$26.00"), "spent + held + bound: {cause}");
+
+        // Anything else keeps the fixed pointer — no assistant prose is copied.
+        let other = Conversation::new_unvalidated(vec![
+            Message::assistant().with_text("I could not finish: the repo was locked.")
+        ]);
+        assert_eq!(budget_refusal_cause(&other), None);
+    }
+
+    /// QA flow-tests 2026-11-06, Area 5 S1/S2: a scheduled session's extension
+    /// set is exactly what its recipe declared — an explicit empty list stays
+    /// empty, a declared list stays that list — and reloading it (resume,
+    /// eviction, daemon restart all go through `extensions_or_default`) or
+    /// re-persisting the enabled set must not merge in undeclared extensions.
+    #[tokio::test]
+    async fn scheduled_session_scope_is_exactly_the_recipe_declaration() {
+        use crate::config::extensions::ExtensionEntry;
+        use crate::config::{ExtensionConfig, GooseMode};
+        use crate::session::{EnabledExtensionsState, ExtensionState};
+
+        let temp = tempdir().unwrap();
+        let _guard = isolated_env(temp.path(), &[("PERMAGENT_DISABLE_KEYRING", Some("1"))]);
+        let sm = SessionManager::new(temp.path().join("data"));
+        let config = Config::new_with_file_secrets(
+            temp.path().join("config.yaml"),
+            temp.path().join("secrets.yaml"),
+        )
+        .unwrap();
+        // The user has an extension enabled that no recipe declares.
+        let undeclared = ExtensionConfig::Stdio {
+            name: "Brave Search".into(),
+            description: "Web search".into(),
+            cmd: "/usr/bin/true".into(),
+            args: vec![],
+            envs: Default::default(),
+            env_keys: vec![],
+            timeout: None,
+            bundled: None,
+            available_tools: vec![],
+        };
+        let mut map = serde_json::Map::new();
+        map.insert(
+            "bravesearch".to_string(),
+            serde_json::to_value(ExtensionEntry {
+                enabled: true,
+                config: undeclared.clone(),
+            })
+            .unwrap(),
+        );
+        config
+            .set_param("extensions", serde_json::Value::Object(map))
+            .unwrap();
+        // Baseline: an unscoped session would pick it up.
+        assert!(
+            EnabledExtensionsState::extensions_or_default(None, &config)
+                .iter()
+                .any(|e| e.name() == undeclared.name()),
+            "fixture: the undeclared extension is enabled in config"
+        );
+        let names = |exts: Vec<ExtensionConfig>| -> Vec<String> {
+            exts.iter().map(|e| e.name().to_string()).collect()
+        };
+        let new_session = |label: &'static str| {
+            sm.create_session(
+                temp.path().to_path_buf(),
+                label.to_string(),
+                SessionType::Scheduled,
+                GooseMode::Auto,
+            )
+        };
+
+        // `extensions: []` — no `add_extension` ran, so nothing was stored.
+        let empty = new_session("empty").await.unwrap();
+        persist_scheduled_extension_scope(&sm, &empty.id, &[])
+            .await
+            .unwrap();
+        let reloaded = sm.get_session(&empty.id, false).await.unwrap();
+        assert!(
+            EnabledExtensionsState::extensions_or_default(Some(&reloaded.extension_data), &config)
+                .is_empty(),
+            "a recipe declaring no extensions gets none on reload"
+        );
+
+        // Declared `developer` only — `add_extension` persisted it first.
+        let developer = ExtensionConfig::Builtin {
+            name: "developer".into(),
+            description: "dev".into(),
+            display_name: None,
+            timeout: None,
+            bundled: None,
+            available_tools: vec![],
+        };
+        let declared = new_session("declared").await.unwrap();
+        let mut data = declared.extension_data.clone();
+        EnabledExtensionsState::new(vec![developer.clone()])
+            .to_extension_data(&mut data)
+            .unwrap();
+        sm.update(&declared.id)
+            .extension_data(data)
+            .apply()
+            .await
+            .unwrap();
+        persist_scheduled_extension_scope(&sm, &declared.id, std::slice::from_ref(&developer))
+            .await
+            .unwrap();
+        let reloaded = sm.get_session(&declared.id, false).await.unwrap();
+        assert_eq!(
+            names(EnabledExtensionsState::extensions_or_default(
+                Some(&reloaded.extension_data),
+                &config
+            )),
+            vec!["developer".to_string()],
+            "declared extensions only"
+        );
+
+        // A later `persist_extension_state` rewrites the enabled set with a
+        // fresh state; the scope marker must survive it.
+        let mut data = reloaded.extension_data.clone();
+        EnabledExtensionsState::new(vec![developer.clone()])
+            .to_extension_data(&mut data)
+            .unwrap();
+        assert!(crate::session::ExtensionScopeState::is_scoped(&data));
+        assert_eq!(
+            names(EnabledExtensionsState::extensions_or_default(
+                Some(&data),
+                &config
+            )),
+            vec!["developer".to_string()],
+            "resume after a re-persist still gains no undeclared tools"
+        );
+    }
+
+    #[test]
+    fn runtime_outcome_extractor_only_captures_runtime_outcome_events() {
+        assert_eq!(
+            runtime_outcome_of(&AgentEvent::RuntimeOutcome(AgentRuntimeOutcome::Failed)),
+            Some(AgentRuntimeOutcome::Failed)
+        );
+        assert_eq!(
+            runtime_outcome_of(&AgentEvent::Message(Message::user().with_text("noop"))),
+            None
+        );
+    }
+
+    #[test]
+    fn scheduled_drain_captures_runtime_outcome_and_retry_checks_predicate() {
+        let src = include_str!("scheduler.rs");
+        let production = src
+            .split_once("#[cfg(test)]\nmod tests")
+            .map(|(before, _)| before)
+            .unwrap_or(src);
+        let loop_ix = production
+            .find("while let Some(message_result) = stream.next().await")
+            .expect("scheduler drain loop must exist");
+        let extract_ix = production
+            .find("runtime_outcome_of(&event)")
+            .expect("drain loop must capture RuntimeOutcome through extractor");
+        let assign_ix = production
+            .find("runtime_outcome = Some(outcome);")
+            .expect("drain loop must retain RuntimeOutcome values");
+        let retry_ix = production
+            .find("is_retryable_failure(&e)")
+            .expect("bounded retry loop must check retryability predicate");
+
+        assert!(
+            loop_ix < extract_ix,
+            "RuntimeOutcome handling must stay inside the drain loop"
+        );
+        assert!(
+            extract_ix < assign_ix,
+            "RuntimeOutcome handling must assign runtime_outcome after extraction"
+        );
+        assert!(
+            retry_ix < loop_ix,
+            "bounded retry loop should call is_retryable_failure before stream draining"
+        );
+    }
+
     /// `#[tokio::test]`, not `#[test]`: `Agent::new()` reaches sqlx's pool
     /// constructor, which panics ("requires a Tokio context") off a runtime.
     #[tokio::test]
@@ -2995,6 +5148,57 @@ prompt: 'collect {{ hours }}h from {{ log_dir }} with {{ recipe_dir }}/collector
         assert!(!rendered.contains("{{"), "{rendered}");
     }
 
+    /// `dev_roots` is the other built-in: a shipped recipe names the user's
+    /// code folders through it instead of carrying one user's layout as a
+    /// default. Strict rendering means a scheduled job would fail outright if
+    /// the scheduler forgot it, and a recipe's own `dev_roots` parameter wins.
+    #[test]
+    fn scheduled_recipe_params_include_dev_roots() {
+        let dir = tempdir().unwrap();
+        let recipe_path = dir.path().join("steward.yaml");
+        let recipe: Recipe = serde_yaml::from_str(
+            r#"
+version: "1"
+title: steward
+description: scheduled sweep
+prompt: 'sweep [{{ dev_roots }}]'
+"#,
+        )
+        .unwrap();
+        let params = scheduled_recipe_params(&recipe, &recipe_path, "steward");
+        assert_eq!(
+            params.get(crate::recipe::BUILT_IN_DEV_ROOTS_PARAM),
+            Some(&crate::recipe::built_in_dev_roots())
+        );
+        let rendered = crate::recipe::template_recipe::render_recipe_content_with_params(
+            recipe.prompt.as_deref().unwrap(),
+            &params,
+        )
+        .unwrap();
+        assert!(!rendered.contains("{{"), "{rendered}");
+
+        let declared: Recipe = serde_yaml::from_str(
+            r#"
+version: "1"
+title: steward
+description: scheduled sweep
+parameters:
+  - key: dev_roots
+    input_type: string
+    requirement: optional
+    description: declared by the recipe itself
+    default: "/declared"
+prompt: 'sweep [{{ dev_roots }}]'
+"#,
+        )
+        .unwrap();
+        let params = scheduled_recipe_params(&declared, &recipe_path, "steward");
+        assert_eq!(
+            params.get("dev_roots").map(String::as_str),
+            Some("/declared")
+        );
+    }
+
     /// A render that cannot be completed must FAIL the job, never hand the raw
     /// `{{ ... }}` template to the model. The old fallback did exactly that:
     /// it logged a WARN and sent the unrendered prompt, so the run still ended
@@ -3025,8 +5229,11 @@ prompt: 'collect {{ hours }}h from {{ log_dir }} with {{ recipe_dir }}/collector
     /// immediately via run_recipe, bypassing the pause entirely.
     #[tokio::test]
     async fn run_now_refuses_approval_pending_job() {
-        let _guard = env_lock::lock_env([("PERMAGENT_MIN_SCHEDULE_INTERVAL_SECS", Some("0"))]);
         let temp_dir = tempdir().unwrap();
+        let _guard = isolated_env(
+            temp_dir.path(),
+            &[("PERMAGENT_MIN_SCHEDULE_INTERVAL_SECS", Some("0"))],
+        );
         let storage_path = temp_dir.path().join("schedule.json");
         let recipe_path = create_test_recipe(temp_dir.path(), "pending_job");
         let session_manager = Arc::new(SessionManager::new(temp_dir.path().to_path_buf()));
@@ -3055,8 +5262,11 @@ prompt: 'collect {{ hours }}h from {{ log_dir }} with {{ recipe_dir }}/collector
 
     #[tokio::test]
     async fn update_schedule_rejects_floor_violation_without_mutating_job() {
-        let _guard = env_lock::lock_env([("PERMAGENT_MIN_SCHEDULE_INTERVAL_SECS", None::<&str>)]);
         let temp_dir = tempdir().unwrap();
+        let _guard = isolated_env(
+            temp_dir.path(),
+            &[("PERMAGENT_MIN_SCHEDULE_INTERVAL_SECS", None)],
+        );
         let storage_path = temp_dir.path().join("schedule.json");
         let recipe_path = create_test_recipe(temp_dir.path(), "update_floor");
         let session_manager = Arc::new(SessionManager::new(temp_dir.path().to_path_buf()));
@@ -3088,8 +5298,11 @@ prompt: 'collect {{ hours }}h from {{ log_dir }} with {{ recipe_dir }}/collector
 
     #[tokio::test]
     async fn sync_from_storage_pauses_floor_violation() {
-        let _guard = env_lock::lock_env([("PERMAGENT_MIN_SCHEDULE_INTERVAL_SECS", None::<&str>)]);
         let temp_dir = tempdir().unwrap();
+        let _guard = isolated_env(
+            temp_dir.path(),
+            &[("PERMAGENT_MIN_SCHEDULE_INTERVAL_SECS", None)],
+        );
         let storage_path = temp_dir.path().join("schedule.json");
         let recipe_path = create_test_recipe(temp_dir.path(), "synced_floor");
         let session_manager = Arc::new(SessionManager::new(temp_dir.path().to_path_buf()));
@@ -3119,8 +5332,11 @@ prompt: 'collect {{ hours }}h from {{ log_dir }} with {{ recipe_dir }}/collector
 
     #[tokio::test]
     async fn unpause_schedule_refuses_floor_violation() {
-        let _guard = env_lock::lock_env([("PERMAGENT_MIN_SCHEDULE_INTERVAL_SECS", None::<&str>)]);
         let temp_dir = tempdir().unwrap();
+        let _guard = isolated_env(
+            temp_dir.path(),
+            &[("PERMAGENT_MIN_SCHEDULE_INTERVAL_SECS", None)],
+        );
         let storage_path = temp_dir.path().join("schedule.json");
         let recipe_path = create_test_recipe(temp_dir.path(), "paused_floor");
         let job = ScheduledJob {
@@ -3290,6 +5506,42 @@ prompt: 'collect {{ hours }}h from {{ log_dir }} with {{ recipe_dir }}/collector
         .is_err());
     }
 
+    /// Next-fire display value across kinds; nothing while paused.
+    #[test]
+    fn next_fire_at_across_kinds() {
+        let now = ts("2026-01-01T00:30:00Z");
+        let cron_job = ScheduledJob {
+            cron: "0 0 * * * *".to_string(),
+            tz: Some("utc".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            next_fire_at(&cron_job, now),
+            Some(ts("2026-01-01T01:00:00Z"))
+        );
+        let paused = ScheduledJob {
+            paused: true,
+            ..cron_job.clone()
+        };
+        assert_eq!(next_fire_at(&paused, now), None);
+
+        // Interval counts from the later of last run and resume, in whole steps.
+        let every = ScheduledJob {
+            every_seconds: Some(3600),
+            last_run: Some(ts("2025-12-31T21:10:00Z")),
+            resumed_at: Some(ts("2025-12-31T22:00:00Z")),
+            ..Default::default()
+        };
+        assert_eq!(next_fire_at(&every, now), Some(ts("2026-01-01T01:00:00Z")));
+
+        let at_job = ScheduledJob {
+            at: Some(ts("2026-01-02T00:00:00Z")),
+            ..Default::default()
+        };
+        assert_eq!(next_fire_at(&at_job, now), Some(ts("2026-01-02T00:00:00Z")));
+        assert_eq!(next_fire_at(&at_job, ts("2026-01-03T00:00:00Z")), None);
+    }
+
     /// Missed-run detection: given last_run + schedule + now → missed?
     #[test]
     fn is_run_missed_across_kinds() {
@@ -3298,6 +5550,7 @@ prompt: 'collect {{ hours }}h from {{ log_dir }} with {{ recipe_dir }}/collector
         // Cron (hourly at :00): a fire at 01:00 was due by 02:00 → missed.
         let cron_job = ScheduledJob {
             cron: "0 0 * * * *".to_string(),
+            tz: Some("utc".to_string()),
             last_run: Some(last),
             ..Default::default()
         };
@@ -3401,6 +5654,7 @@ prompt: 'collect {{ hours }}h from {{ log_dir }} with {{ recipe_dir }}/collector
 
         let job = ScheduledJob {
             cron: "0 0 19 * * 0".to_string(),
+            tz: Some("utc".to_string()),
             last_run: Some(anchor),
             ..Default::default()
         };
@@ -3488,6 +5742,7 @@ prompt: 'collect {{ hours }}h from {{ log_dir }} with {{ recipe_dir }}/collector
     #[tokio::test]
     async fn kill_clears_wedged_running_state_when_no_live_run_exists() {
         let temp_dir = tempdir().unwrap();
+        let _guard = isolated_env(temp_dir.path(), &[]);
         let storage_path = temp_dir.path().join("schedule.json");
         let recipe_path = create_test_recipe(temp_dir.path(), "wedged_job");
         let session_manager = Arc::new(SessionManager::new(temp_dir.path().to_path_buf()));
@@ -3536,6 +5791,7 @@ prompt: 'collect {{ hours }}h from {{ log_dir }} with {{ recipe_dir }}/collector
     #[tokio::test]
     async fn kill_force_clears_a_run_that_ignores_cancellation() {
         let temp_dir = tempdir().unwrap();
+        let _guard = isolated_env(temp_dir.path(), &[]);
         let storage_path = temp_dir.path().join("schedule.json");
         let recipe_path = create_test_recipe(temp_dir.path(), "deaf_job");
         let session_manager = Arc::new(SessionManager::new(temp_dir.path().to_path_buf()));
@@ -3588,16 +5844,19 @@ prompt: 'collect {{ hours }}h from {{ log_dir }} with {{ recipe_dir }}/collector
 
     #[tokio::test]
     async fn test_job_runs_on_schedule() {
-        let _guard = env_lock::lock_env([
-            ("GOOSE_PROVIDER", Some("openai")),
-            ("GOOSE_MODEL", Some("gpt-4o")),
-            ("OPENAI_API_KEY", Some("fake-openai-no-keyring")),
-            ("OPENAI_CUSTOM_HEADERS", Some("")),
-            // These tests fire every second; disable the production interval
-            // floor (which would reject the job at add time).
-            ("PERMAGENT_MIN_SCHEDULE_INTERVAL_SECS", Some("0")),
-        ]);
         let temp_dir = tempdir().unwrap();
+        let _guard = isolated_env(
+            temp_dir.path(),
+            &[
+                ("GOOSE_PROVIDER", Some("openai")),
+                ("GOOSE_MODEL", Some("gpt-4o")),
+                ("OPENAI_API_KEY", Some("fake-openai-no-keyring")),
+                ("OPENAI_CUSTOM_HEADERS", Some("")),
+                // These tests fire every second; disable the production interval
+                // floor (which would reject the job at add time).
+                ("PERMAGENT_MIN_SCHEDULE_INTERVAL_SECS", Some("0")),
+            ],
+        );
         let storage_path = temp_dir.path().join("schedule.json");
         let recipe_path = create_test_recipe(temp_dir.path(), "scheduled_job");
         let session_manager = Arc::new(SessionManager::new(temp_dir.path().to_path_buf()));
@@ -3627,6 +5886,283 @@ prompt: 'collect {{ hours }}h from {{ log_dir }} with {{ recipe_dir }}/collector
         assert!(jobs[0].last_run.is_some(), "Job should have run");
     }
 
+    #[tokio::test]
+    async fn new_without_cron_loads_jobs_but_does_not_run_them() {
+        let temp_dir = tempdir().unwrap();
+        let _guard = isolated_env(
+            temp_dir.path(),
+            &[
+                ("GOOSE_PROVIDER", Some("openai")),
+                ("GOOSE_MODEL", Some("gpt-4o")),
+                ("OPENAI_API_KEY", Some("fake-openai-no-keyring")),
+                ("OPENAI_CUSTOM_HEADERS", Some("")),
+                ("PERMAGENT_MIN_SCHEDULE_INTERVAL_SECS", Some("0")),
+            ],
+        );
+        let storage_path = temp_dir.path().join("schedule.json");
+        let recipe_path = create_test_recipe(temp_dir.path(), "inspection_job");
+        let seeded_jobs = vec![ScheduledJob {
+            id: "inspection_job".to_string(),
+            source: recipe_path.to_string_lossy().to_string(),
+            cron: "* * * * * *".to_string(),
+            ..Default::default()
+        }];
+        fs::write(
+            &storage_path,
+            serde_json::to_string_pretty(&seeded_jobs).unwrap(),
+        )
+        .unwrap();
+
+        let no_cron_manager = Arc::new(SessionManager::new(temp_dir.path().to_path_buf()));
+        let no_cron = Scheduler::new_without_cron(storage_path.clone(), no_cron_manager)
+            .await
+            .unwrap();
+        // Fixed wait only on the negative half: extra delay can only make a false
+        // positive (still none) more likely, never turn a true negative into a failure.
+        sleep(Duration::from_millis(1500)).await;
+        let inspection_jobs = no_cron.list_scheduled_jobs().await;
+        let inspection_job = inspection_jobs
+            .iter()
+            .find(|job| job.id == "inspection_job")
+            .unwrap();
+        assert!(
+            inspection_job.last_run.is_none(),
+            "read-only constructor must not execute jobs"
+        );
+        drop(no_cron);
+
+        let live_manager = Arc::new(SessionManager::new(temp_dir.path().to_path_buf()));
+        let live_scheduler = Scheduler::new(storage_path, live_manager).await.unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut saw_last_run = false;
+        while Instant::now() < deadline {
+            let live_jobs = live_scheduler.list_scheduled_jobs().await;
+            let live_job = live_jobs
+                .iter()
+                .find(|job| job.id == "inspection_job")
+                .unwrap();
+            if live_job.last_run.is_some() {
+                saw_last_run = true;
+                break;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        assert!(
+            saw_last_run,
+            "live constructor should execute scheduled jobs"
+        );
+        drop(live_scheduler);
+    }
+
+    #[tokio::test]
+    async fn new_without_cron_lists_the_same_jobs_as_new() {
+        let temp_dir = tempdir().unwrap();
+        let _guard = isolated_env(
+            temp_dir.path(),
+            &[("PERMAGENT_MIN_SCHEDULE_INTERVAL_SECS", Some("0"))],
+        );
+        let storage_path = temp_dir.path().join("schedule.json");
+        let recipe_path = create_test_recipe(temp_dir.path(), "same_jobs");
+        let seeded_jobs = vec![
+            ScheduledJob {
+                id: "same_jobs_hourly".to_string(),
+                source: recipe_path.to_string_lossy().to_string(),
+                cron: "0 0 * * * *".to_string(),
+                ..Default::default()
+            },
+            ScheduledJob {
+                id: "same_jobs_daily".to_string(),
+                source: recipe_path.to_string_lossy().to_string(),
+                cron: "0 0 0 * * *".to_string(),
+                ..Default::default()
+            },
+        ];
+        fs::write(
+            &storage_path,
+            serde_json::to_string_pretty(&seeded_jobs).unwrap(),
+        )
+        .unwrap();
+
+        let inspect_manager = Arc::new(SessionManager::new(temp_dir.path().to_path_buf()));
+        let inspect_scheduler = Scheduler::new_without_cron(storage_path.clone(), inspect_manager)
+            .await
+            .unwrap();
+        let mut inspect_pairs: Vec<(String, String)> = inspect_scheduler
+            .list_scheduled_jobs()
+            .await
+            .into_iter()
+            .map(|job| (job.id, job.cron))
+            .collect();
+        inspect_pairs.sort();
+
+        let live_manager = Arc::new(SessionManager::new(temp_dir.path().to_path_buf()));
+        let live_scheduler = Scheduler::new(storage_path, live_manager).await.unwrap();
+        let mut live_pairs: Vec<(String, String)> = live_scheduler
+            .list_scheduled_jobs()
+            .await
+            .into_iter()
+            .map(|job| (job.id, job.cron))
+            .collect();
+        live_pairs.sort();
+
+        assert_eq!(
+            inspect_pairs, live_pairs,
+            "inspection constructor should read the same persisted job set"
+        );
+    }
+
+    #[tokio::test]
+    async fn new_without_cron_does_not_rewrite_schedule_json_on_open() {
+        let temp_dir = tempdir().unwrap();
+        let _guard = isolated_env(
+            temp_dir.path(),
+            &[("PERMAGENT_MIN_SCHEDULE_INTERVAL_SECS", Some("0"))],
+        );
+        let storage_path = temp_dir.path().join("schedule.json");
+        let recipe_path = create_test_recipe(temp_dir.path(), "no_rewrite");
+        let seeded_jobs = vec![ScheduledJob {
+            id: "no_rewrite".to_string(),
+            source: recipe_path.to_string_lossy().to_string(),
+            cron: "0 0 * * * *".to_string(),
+            currently_running: true,
+            current_session_id: Some("stale-session".to_string()),
+            process_start_time: Some(Utc::now()),
+            ..Default::default()
+        }];
+        fs::write(
+            &storage_path,
+            serde_json::to_vec_pretty(&seeded_jobs).unwrap(),
+        )
+        .unwrap();
+        let before = fs::read(&storage_path).unwrap();
+
+        let session_manager = Arc::new(SessionManager::new(temp_dir.path().to_path_buf()));
+        let _scheduler = Scheduler::new_without_cron(storage_path.clone(), session_manager)
+            .await
+            .unwrap();
+
+        let after = fs::read(&storage_path).unwrap();
+        assert_eq!(
+            before, after,
+            "inspection open must not reconcile or rewrite schedule.json"
+        );
+    }
+
+    #[tokio::test]
+    async fn new_without_cron_preserves_legacy_job_after_removing_another_job() {
+        let temp_dir = tempdir().unwrap();
+        let _guard = isolated_env(
+            temp_dir.path(),
+            &[("PERMAGENT_MIN_SCHEDULE_INTERVAL_SECS", Some("0"))],
+        );
+        let storage_path = temp_dir.path().join("schedule.json");
+        let legacy_recipe = create_test_recipe(temp_dir.path(), "legacy-job");
+        let other_recipe = create_test_recipe(temp_dir.path(), "same_jobs_hourly");
+        // Cron input and expected normalization are copied from
+        // normalize_cron_converts_5field_and_is_idempotent above.
+        let seeded_jobs = vec![
+            ScheduledJob {
+                id: "legacy-job".to_string(),
+                source: legacy_recipe.to_string_lossy().to_string(),
+                cron: "0 6 * * 1-5".to_string(),
+                paused: true,
+                ..Default::default()
+            },
+            ScheduledJob {
+                id: "same_jobs_hourly".to_string(),
+                source: other_recipe.to_string_lossy().to_string(),
+                cron: "0 0 * * * *".to_string(),
+                paused: true,
+                ..Default::default()
+            },
+        ];
+        let before = serde_json::to_vec_pretty(&seeded_jobs).unwrap();
+        fs::write(&storage_path, &before).unwrap();
+
+        let session_manager = Arc::new(SessionManager::new(temp_dir.path().to_path_buf()));
+        let scheduler = Scheduler::new_without_cron(storage_path.clone(), session_manager)
+            .await
+            .unwrap();
+        assert_eq!(fs::read(&storage_path).unwrap(), before);
+
+        let listed = scheduler.list_scheduled_jobs().await;
+        assert_eq!(listed.len(), 2);
+        let legacy = listed
+            .iter()
+            .find(|job| job.id == seeded_jobs[0].id)
+            .unwrap();
+        assert_eq!(legacy.cron, "0 0 6 * * 1-5");
+        assert!(listed.iter().any(|job| job.id == seeded_jobs[1].id));
+        assert_eq!(fs::read(&storage_path).unwrap(), before);
+
+        scheduler
+            .remove_scheduled_job(&seeded_jobs[1].id, true)
+            .await
+            .unwrap();
+        let persisted: Vec<ScheduledJob> =
+            serde_json::from_slice(&fs::read(&storage_path).unwrap()).unwrap();
+        assert_eq!(persisted.len(), 1);
+        assert_eq!(persisted[0].id, seeded_jobs[0].id);
+        assert_eq!(persisted[0].source, seeded_jobs[0].source);
+        assert_eq!(persisted[0].cron, "0 0 6 * * 1-5");
+        assert!(legacy_recipe.exists());
+        assert!(!other_recipe.exists());
+    }
+
+    #[tokio::test]
+    async fn only_live_constructor_clears_persisted_running_flag() {
+        let temp_dir = tempdir().unwrap();
+        let _guard = isolated_env(
+            temp_dir.path(),
+            &[("PERMAGENT_MIN_SCHEDULE_INTERVAL_SECS", Some("0"))],
+        );
+        let storage_path = temp_dir.path().join("schedule.json");
+        let recipe_path = create_test_recipe(temp_dir.path(), "no_rewrite");
+        // Reuse new_without_cron_does_not_rewrite_schedule_json_on_open's
+        // stale-flag fixture. Pausing prevents a cron tick from racing the checks.
+        let seeded_jobs = vec![ScheduledJob {
+            id: "no_rewrite".to_string(),
+            source: recipe_path.to_string_lossy().to_string(),
+            cron: "0 0 * * * *".to_string(),
+            currently_running: true,
+            paused: true,
+            current_session_id: Some("stale-session".to_string()),
+            process_start_time: Some(Utc::now()),
+            ..Default::default()
+        }];
+        let before = serde_json::to_vec_pretty(&seeded_jobs).unwrap();
+        fs::write(&storage_path, &before).unwrap();
+
+        let inspect_manager = Arc::new(SessionManager::new(temp_dir.path().to_path_buf()));
+        let inspect_scheduler = Scheduler::new_without_cron(storage_path.clone(), inspect_manager)
+            .await
+            .unwrap();
+        let after_inspect = fs::read(&storage_path).unwrap();
+        assert_eq!(after_inspect, before);
+        let inspect_disk: Vec<ScheduledJob> = serde_json::from_slice(&after_inspect).unwrap();
+        assert_eq!(inspect_disk.len(), 1);
+        assert!(inspect_disk[0].currently_running);
+        let inspect_jobs = inspect_scheduler.list_scheduled_jobs().await;
+        assert_eq!(inspect_jobs.len(), 1);
+        assert!(inspect_jobs[0].currently_running);
+        drop(inspect_scheduler);
+
+        let live_manager = Arc::new(SessionManager::new(temp_dir.path().to_path_buf()));
+        let live_scheduler = Scheduler::new(storage_path.clone(), live_manager)
+            .await
+            .unwrap();
+        let live_disk: Vec<ScheduledJob> =
+            serde_json::from_slice(&fs::read(&storage_path).unwrap()).unwrap();
+        assert_eq!(live_disk.len(), 1);
+        assert_eq!(live_disk[0].id, seeded_jobs[0].id);
+        assert!(!live_disk[0].currently_running);
+        assert!(live_disk[0].current_session_id.is_none());
+        assert!(live_disk[0].process_start_time.is_none());
+        let live_jobs = live_scheduler.list_scheduled_jobs().await;
+        assert_eq!(live_jobs.len(), 1);
+        assert!(!live_jobs[0].currently_running);
+    }
+
     /// D11, on the real cron path: a fire of a worker-persona job must put an
     /// `agent_state_changed` frame on the bus, or the World View has nothing to
     /// render no matter how long the run takes. The run itself fails here (no
@@ -3634,14 +6170,17 @@ prompt: 'collect {{ hours }}h from {{ log_dir }} with {{ recipe_dir }}/collector
     /// `working` is emitted before the work, not derived from its outcome.
     #[tokio::test]
     async fn worker_persona_job_announces_working_on_the_bus() {
-        let _guard = env_lock::lock_env([
-            ("GOOSE_PROVIDER", Some("openai")),
-            ("GOOSE_MODEL", Some("gpt-4o")),
-            ("OPENAI_API_KEY", Some("fake-openai-no-keyring")),
-            ("OPENAI_CUSTOM_HEADERS", Some("")),
-            ("PERMAGENT_MIN_SCHEDULE_INTERVAL_SECS", Some("0")),
-        ]);
         let temp_dir = tempdir().unwrap();
+        let _guard = isolated_env(
+            temp_dir.path(),
+            &[
+                ("GOOSE_PROVIDER", Some("openai")),
+                ("GOOSE_MODEL", Some("gpt-4o")),
+                ("OPENAI_API_KEY", Some("fake-openai-no-keyring")),
+                ("OPENAI_CUSTOM_HEADERS", Some("")),
+                ("PERMAGENT_MIN_SCHEDULE_INTERVAL_SECS", Some("0")),
+            ],
+        );
         let storage_path = temp_dir.path().join("schedule.json");
         let recipe_path = create_test_recipe(temp_dir.path(), "git-steward");
         let session_manager = Arc::new(SessionManager::new(temp_dir.path().to_path_buf()));
@@ -3681,16 +6220,19 @@ prompt: 'collect {{ hours }}h from {{ log_dir }} with {{ recipe_dir }}/collector
 
     #[tokio::test]
     async fn test_paused_job_does_not_run() {
-        let _guard = env_lock::lock_env([
-            ("GOOSE_PROVIDER", Some("openai")),
-            ("GOOSE_MODEL", Some("gpt-4o")),
-            ("OPENAI_API_KEY", Some("fake-openai-no-keyring")),
-            ("OPENAI_CUSTOM_HEADERS", Some("")),
-            // These tests fire every second; disable the production interval
-            // floor (which would reject the job at add time).
-            ("PERMAGENT_MIN_SCHEDULE_INTERVAL_SECS", Some("0")),
-        ]);
         let temp_dir = tempdir().unwrap();
+        let _guard = isolated_env(
+            temp_dir.path(),
+            &[
+                ("GOOSE_PROVIDER", Some("openai")),
+                ("GOOSE_MODEL", Some("gpt-4o")),
+                ("OPENAI_API_KEY", Some("fake-openai-no-keyring")),
+                ("OPENAI_CUSTOM_HEADERS", Some("")),
+                // These tests fire every second; disable the production interval
+                // floor (which would reject the job at add time).
+                ("PERMAGENT_MIN_SCHEDULE_INTERVAL_SECS", Some("0")),
+            ],
+        );
         let storage_path = temp_dir.path().join("schedule.json");
         let recipe_path = create_test_recipe(temp_dir.path(), "paused_job");
         let session_manager = Arc::new(SessionManager::new(temp_dir.path().to_path_buf()));
@@ -3723,16 +6265,19 @@ prompt: 'collect {{ hours }}h from {{ log_dir }} with {{ recipe_dir }}/collector
 
     #[tokio::test]
     async fn test_job_with_no_prompt_does_not_panic() {
-        let _guard = env_lock::lock_env([
-            ("GOOSE_PROVIDER", Some("openai")),
-            ("GOOSE_MODEL", Some("gpt-4o")),
-            ("OPENAI_API_KEY", Some("fake-openai-no-keyring")),
-            ("OPENAI_CUSTOM_HEADERS", Some("")),
-            // These tests fire every second; disable the production interval
-            // floor (which would reject the job at add time).
-            ("PERMAGENT_MIN_SCHEDULE_INTERVAL_SECS", Some("0")),
-        ]);
         let temp_dir = tempdir().unwrap();
+        let _guard = isolated_env(
+            temp_dir.path(),
+            &[
+                ("GOOSE_PROVIDER", Some("openai")),
+                ("GOOSE_MODEL", Some("gpt-4o")),
+                ("OPENAI_API_KEY", Some("fake-openai-no-keyring")),
+                ("OPENAI_CUSTOM_HEADERS", Some("")),
+                // These tests fire every second; disable the production interval
+                // floor (which would reject the job at add time).
+                ("PERMAGENT_MIN_SCHEDULE_INTERVAL_SECS", Some("0")),
+            ],
+        );
         let recipe_path = temp_dir.path().join("no_prompt.yaml");
         fs::write(
             &recipe_path,
@@ -3788,8 +6333,11 @@ prompt: 'collect {{ hours }}h from {{ log_dir }} with {{ recipe_dir }}/collector
     /// the agent tools hold, so this exercises their path and not a shortcut.
     #[tokio::test]
     async fn the_agents_schedule_path_announces_every_mutation() {
-        let _guard = env_lock::lock_env([("PERMAGENT_MIN_SCHEDULE_INTERVAL_SECS", Some("0"))]);
         let temp_dir = tempdir().unwrap();
+        let _guard = isolated_env(
+            temp_dir.path(),
+            &[("PERMAGENT_MIN_SCHEDULE_INTERVAL_SECS", Some("0"))],
+        );
         let storage_path = temp_dir.path().join("schedule.json");
         let recipe_path = create_test_recipe(temp_dir.path(), "r1_agent_path");
         let session_manager = Arc::new(SessionManager::new(temp_dir.path().to_path_buf()));
@@ -3862,5 +6410,2445 @@ prompt: 'collect {{ hours }}h from {{ log_dir }} with {{ recipe_dir }}/collector
             .await
             .unwrap();
         assert_eq!(changes(&mut rx), vec!["deleted"], "delete was silent");
+    }
+}
+
+#[cfg(test)]
+mod fire_claim_tests {
+    use super::*;
+
+    fn instant(text: &str) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339(text)
+            .unwrap()
+            .with_timezone(&Utc)
+    }
+
+    fn weekly_job(id: &str) -> ScheduledJob {
+        ScheduledJob {
+            id: id.to_string(),
+            cron: "0 0 10 * * 1".to_string(),
+            tz: Some("-02:00".to_string()),
+            last_run: Some(instant("2026-09-14T12:00:00Z")),
+            ..Default::default()
+        }
+    }
+
+    async fn scheduler_at(dir: &Path) -> Arc<Scheduler> {
+        Scheduler::new_without_cron(
+            dir.join("schedule.json"),
+            Arc::new(SessionManager::new(dir.to_path_buf())),
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn install_job(scheduler: &Scheduler, job: ScheduledJob) {
+        scheduler
+            .jobs
+            .lock()
+            .await
+            .insert(job.id.clone(), (uuid::Uuid::new_v4(), job));
+        persist_jobs(&scheduler.storage_path, &scheduler.jobs)
+            .await
+            .unwrap();
+    }
+
+    async fn snapshot(scheduler: &Scheduler, id: &str) -> serde_json::Value {
+        serde_json::to_value(&scheduler.jobs.lock().await.get(id).unwrap().1).unwrap()
+    }
+
+    async fn insert_competitor(pool: &sqlx::SqlitePool, job: &str, key: &str) {
+        // Deliberately seed a competing process's row directly, not by walking
+        // this scheduler's happy path. Columns/shape copied from the schema.
+        sqlx::query(
+            "INSERT INTO schedule_fire_claims
+             (job_id, fire_key, kind, claimed_at, owner_pid, owner_token)
+             VALUES (?, ?, 'cron', ?, ?, ?)",
+        )
+        .bind(job)
+        .bind(key)
+        .bind(Utc::now().to_rfc3339())
+        .bind(claim_owner().pid)
+        .bind(uuid::Uuid::new_v4().to_string())
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    #[test]
+    fn missed_occurrence_uses_armed_clock_and_one_cron_formatter() {
+        let job = weekly_job("clock");
+        let due = instant("2026-09-21T12:00:00Z");
+        assert_eq!(missed_fire_at(&job), Some(due));
+        assert!(!is_run_missed(&job, instant("2026-09-21T10:00:00Z")));
+        assert!(is_run_missed(&job, due));
+        // Prefix and complete seconds field copied from cron_fire_key's format.
+        let expected = "cron:2026-09-21T10:00:00";
+        assert_eq!(key_for_tick(&job, due).0, expected);
+        assert_eq!(key_for_catch_up(&job).as_deref(), Some(expected));
+    }
+
+    #[test]
+    fn fire_key_table_preserves_occurrences_seconds_midnight_and_kind() {
+        for (cron, tz, last, due, expected) in [
+            (
+                "17 0 10 * * 1",
+                "utc",
+                "2026-09-14T10:00:17Z",
+                "2026-09-21T10:00:17Z",
+                "cron:2026-09-21T10:00:17",
+            ),
+            (
+                "0 0 0 * * 1",
+                "utc",
+                "2026-09-14T00:00:00Z",
+                "2026-09-21T00:00:00Z",
+                "cron:2026-09-21T00:00:00",
+            ),
+            (
+                "0 0 10 * * 1",
+                "-02:00",
+                "2026-09-14T12:00:00Z",
+                "2026-09-21T12:00:00Z",
+                "cron:2026-09-21T10:00:00",
+            ),
+        ] {
+            let job = ScheduledJob {
+                cron: cron.to_string(),
+                tz: Some(tz.to_string()),
+                last_run: Some(instant(last)),
+                ..Default::default()
+            };
+            let due = instant(due);
+            for delay in [
+                Duration::milliseconds(5),
+                Duration::seconds(61),
+                Duration::minutes(14),
+            ] {
+                assert_eq!(key_for_tick(&job, due + delay).0, expected);
+            }
+            assert_eq!(key_for_catch_up(&job).as_deref(), Some(expected));
+            assert_ne!(key_for_tick(&job, due + Duration::days(7)).0, expected);
+            let mut advanced = job.clone();
+            advanced.last_run = Some(due);
+            assert_ne!(key_for_catch_up(&advanced), key_for_catch_up(&job));
+        }
+        let west = weekly_job("tz");
+        let mut east = west.clone();
+        east.tz = Some("+02:00".to_string());
+        assert_eq!(
+            key_for_tick(&west, instant("2026-09-21T12:00:00Z")).0,
+            key_for_tick(&east, instant("2026-09-21T08:00:00Z")).0,
+        );
+        let interval = ScheduledJob {
+            every_seconds: Some(900),
+            ..Default::default()
+        };
+        for seconds in [5, 61, 899] {
+            assert_eq!(
+                key_for_tick(&interval, DateTime::from_timestamp(seconds, 0).unwrap()).0,
+                "interval:0"
+            );
+        }
+        assert_eq!(
+            key_for_tick(&interval, DateTime::from_timestamp(900, 0).unwrap()).0,
+            "interval:900"
+        );
+        let at = ScheduledJob {
+            at: Some(instant("2026-09-21T12:00:00Z")),
+            ..Default::default()
+        };
+        assert_eq!(
+            key_for_tick(&at, instant("2026-09-22T12:00:00Z")).0,
+            "at:2026-09-21T12:00:00+00:00"
+        );
+        let seconds = ScheduledJob {
+            cron: "* * * * * *".to_string(),
+            tz: Some("utc".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            key_for_tick(&seconds, instant("2026-09-21T12:00:01Z")).0,
+            "cron:2026-09-21T12:00:01"
+        );
+    }
+
+    #[test]
+    fn sparse_cron_searches_forward_and_falls_back_outside_tolerance() {
+        // Expression copied from cron_period_and_missed_fire_read_the_real_schedule.
+        let job = ScheduledJob {
+            cron: "0 0 10 * * 1,4".to_string(),
+            tz: Some("utc".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            key_for_tick(&job, instant("2026-09-24T10:00:05Z")).0,
+            "cron:2026-09-24T10:00:00"
+        );
+        for arrival in [
+            "2026-09-24T10:16:59Z",
+            "2026-09-24T10:17:01Z",
+            "2026-09-25T09:59:00Z",
+        ] {
+            assert_eq!(
+                key_for_tick(&job, instant(arrival)).0,
+                "cron:2026-09-24T10:00:00"
+            );
+        }
+        // Derivation correction: Thursday is 72h01m before Sunday 10:01,
+        // outside the specified 24h search. Friday 09:59 above tests stage two.
+        assert_eq!(
+            key_for_tick(&job, instant("2026-09-27T10:01:00Z")).0,
+            "fallback:2026-09-27T10:01:00+00:00"
+        );
+    }
+
+    // These production-path tests are not redundant with key/schema/claim-unit tests.
+    // Removing production admission is caught by:
+    // direct_competitor_blocks_production_tick_without_state_mutation;
+    // tick_and_catch_up_contend_in_both_directions_and_across_minutes;
+    // manual_liveness_guard_refuses_alive_and_finishes_dead_owners;
+    // retry_is_a_continuation_of_one_claim_and_failure_finishes_it.
+    #[tokio::test]
+    async fn direct_competitor_blocks_production_tick_without_state_mutation() {
+        let dir = tempfile::tempdir().unwrap();
+        let scheduler = scheduler_at(dir.path()).await;
+        let job = weekly_job("competing");
+        install_job(&scheduler, job.clone()).await;
+        let before = snapshot(&scheduler, &job.id).await;
+        let disk_before = fs::read(&scheduler.storage_path).unwrap();
+        let pool = scheduler.session_manager.pool_clone().await.unwrap();
+        let due = instant("2026-09-21T12:00:00Z");
+        let key = key_for_tick(&job, due).0;
+        insert_competitor(&pool, &job.id, &key).await;
+        assert_eq!(
+            try_claim_fire(&pool, &job.id, &key, "cron", claim_owner()).await,
+            ClaimOutcome::Lost
+        );
+        scheduler.task_for_job(job.clone())(due).await;
+        assert_eq!(snapshot(&scheduler, &job.id).await, before);
+        assert_eq!(fs::read(&scheduler.storage_path).unwrap(), disk_before);
+        assert!(scheduler.running_tasks.lock().await.is_empty());
+        assert_eq!(
+            try_claim_fire(
+                &pool,
+                &job.id,
+                &key_for_tick(&job, due + Duration::days(7)).0,
+                "cron",
+                claim_owner()
+            )
+            .await,
+            ClaimOutcome::Won
+        );
+        assert_eq!(
+            try_claim_fire(&pool, "different-job", &key, "cron", claim_owner()).await,
+            ClaimOutcome::Won
+        );
+    }
+
+    #[tokio::test]
+    async fn separate_pools_race_for_one_database_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(dir.path().join("claims.db"))
+            .create_if_missing(true)
+            .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
+            .busy_timeout(std::time::Duration::from_secs(30));
+        let first = sqlx::sqlite::SqlitePoolOptions::new()
+            .connect_with(options.clone())
+            .await
+            .unwrap();
+        crate::session::spectral_schema::apply_schedule_fire_claims_schema(&first)
+            .await
+            .unwrap();
+        let second = sqlx::sqlite::SqlitePoolOptions::new()
+            .connect_with(options)
+            .await
+            .unwrap();
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let spawn = |pool: sqlx::SqlitePool, barrier: Arc<tokio::sync::Barrier>| {
+            tokio::spawn(async move {
+                let owner = ClaimOwner {
+                    pid: claim_owner().pid,
+                    token: uuid::Uuid::new_v4().to_string(),
+                };
+                barrier.wait().await;
+                try_claim_fire(&pool, "race", "interval:0", "interval", &owner).await
+            })
+        };
+        let a = spawn(first, barrier.clone());
+        let b = spawn(second, barrier);
+        let results = [a.await.unwrap(), b.await.unwrap()];
+        assert_eq!(
+            results
+                .iter()
+                .filter(|outcome| **outcome == ClaimOutcome::Won)
+                .count(),
+            1
+        );
+        assert_eq!(
+            results
+                .iter()
+                .filter(|outcome| **outcome == ClaimOutcome::Lost)
+                .count(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn missing_claim_store_fails_awake_in_production_callback() {
+        let dir = tempfile::tempdir().unwrap();
+        let scheduler = scheduler_at(dir.path()).await;
+        let job = weekly_job("unavailable");
+        install_job(&scheduler, job.clone()).await;
+        let pool = scheduler.session_manager.pool_clone().await.unwrap();
+        sqlx::query("DROP TABLE schedule_fire_claims")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(matches!(
+            try_claim_fire(&pool, &job.id, "interval:0", "interval", claim_owner()).await,
+            ClaimOutcome::StoreUnavailable(_)
+        ));
+        scheduler.task_for_job(job.clone())(instant("2026-09-21T12:00:00Z")).await;
+        let jobs = scheduler.jobs.lock().await;
+        let result = &jobs.get(&job.id).unwrap().1;
+        assert_eq!(result.run_count, 1);
+        assert_eq!(result.last_status, Some(ScheduleRunStatus::Ok));
+        assert!(!result.currently_running);
+    }
+
+    #[tokio::test]
+    async fn start_marker_store_error_still_executes_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let scheduler = scheduler_at(dir.path()).await;
+        let job = weekly_job("start-unavailable");
+        install_job(&scheduler, job.clone()).await;
+        let claim = scheduler.claim_catch_up(&job).await.unwrap().unwrap();
+        // Reuse the missing-store seam, but fail AFTER successful admission.
+        sqlx::query("DROP TABLE schedule_fire_claims")
+            .execute(&claim.pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            scheduler
+                .run_claimed(&job.id, Some(claim), true)
+                .await
+                .unwrap(),
+            job.id
+        );
+        let jobs = scheduler.jobs.lock().await;
+        let result = &jobs.get(&job.id).unwrap().1;
+        assert_eq!(result.run_count, 1);
+        assert_eq!(result.last_status, Some(ScheduleRunStatus::Ok));
+        assert!(!result.currently_running);
+    }
+
+    #[tokio::test]
+    async fn tick_and_catch_up_contend_in_both_directions_and_across_minutes() {
+        for catch_up_first in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let scheduler = scheduler_at(dir.path()).await;
+            let job = weekly_job("same-fire");
+            install_job(&scheduler, job.clone()).await;
+            let due = instant("2026-09-21T12:00:00Z");
+            if catch_up_first {
+                let claim = scheduler.claim_catch_up(&job).await.unwrap();
+                let before = snapshot(&scheduler, &job.id).await;
+                scheduler.task_for_job(job.clone())(due + Duration::seconds(61)).await;
+                assert_eq!(snapshot(&scheduler, &job.id).await, before);
+                // The own catch-up claim is a continuation, never a manual
+                // admission (which would create a second row).
+                assert_eq!(
+                    scheduler.run_claimed(&job.id, claim, true).await.unwrap(),
+                    job.id
+                );
+            } else {
+                scheduler.task_for_job(job.clone())(due + Duration::seconds(59)).await;
+                let before = snapshot(&scheduler, &job.id).await;
+                assert!(scheduler.claim_catch_up(&job).await.is_none());
+                assert_eq!(snapshot(&scheduler, &job.id).await, before);
+            }
+            let pool = scheduler.session_manager.pool_clone().await.unwrap();
+            let count: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM schedule_fire_claims WHERE job_id = ?")
+                    .bind(&job.id)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(count, 1);
+            assert_eq!(
+                try_claim_fire(&pool, &job.id, "interval:0", "interval", claim_owner()).await,
+                ClaimOutcome::Won
+            );
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let first = scheduler_at(dir.path()).await;
+        let job = weekly_job("minute-boundary");
+        install_job(&first, job.clone()).await;
+        let second = scheduler_at(dir.path()).await;
+        // Simulated arrivals straddle a minute. Neither enters the derivation:
+        // both production catch-up paths use the same persisted job snapshot.
+        for arrival in [
+            instant("2026-09-21T12:00:59Z"),
+            instant("2026-09-21T12:01:01Z"),
+        ] {
+            assert!(is_run_missed(&job, arrival));
+        }
+        let first_claim = first.claim_catch_up(&job).await.unwrap().unwrap();
+        assert!(second.claim_catch_up(&job).await.is_none());
+        first_claim.finish().await;
+    }
+
+    #[tokio::test]
+    async fn manual_liveness_guard_refuses_alive_and_finishes_dead_owners() {
+        let dir = tempfile::tempdir().unwrap();
+        let scheduler = scheduler_at(dir.path()).await;
+        let job = weekly_job("manual-guard");
+        install_job(&scheduler, job.clone()).await;
+        let pool = scheduler.session_manager.pool_clone().await.unwrap();
+        let key = key_for_catch_up(&job).unwrap();
+        insert_competitor(&pool, &job.id, &key).await;
+        // A live owner below the seven-day wedge threshold still blocks.
+        sqlx::query("UPDATE schedule_fire_claims SET claimed_at = ? WHERE job_id = ?")
+            .bind((Utc::now() - Duration::days(6)).to_rfc3339())
+            .bind(&job.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let before = snapshot(&scheduler, &job.id).await;
+        let error = scheduler
+            .run_now_with_liveness(&job.id, Utc::now(), |_| true)
+            .await
+            .unwrap_err();
+        match error {
+            SchedulerError::AnyhowError(error) => assert_eq!(
+                error.to_string(),
+                format!("Job '{}' is already running", job.id)
+            ),
+            other => panic!("unexpected refusal: {other:?}"),
+        }
+        assert_eq!(snapshot(&scheduler, &job.id).await, before);
+        assert_eq!(
+            scheduler
+                .run_now_with_liveness(&job.id, Utc::now(), |_| false)
+                .await
+                .unwrap(),
+            job.id
+        );
+        assert_eq!(
+            scheduler
+                .run_now_with_liveness(&job.id, Utc::now(), |_| true)
+                .await
+                .unwrap(),
+            job.id
+        );
+        let unfinished: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM schedule_fire_claims WHERE finished_at IS NULL",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(unfinished, 0);
+        let manual: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM schedule_fire_claims WHERE kind = 'manual'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(manual, 2, "two deliberate presses are two requests");
+    }
+
+    #[tokio::test]
+    async fn retry_is_a_continuation_of_one_claim_and_failure_finishes_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let scheduler = scheduler_at(dir.path()).await;
+        let mut job = weekly_job("retry-claim");
+        // A missing local recipe fails before any provider/network work.
+        job.source = dir
+            .path()
+            .join("missing.yaml")
+            .to_string_lossy()
+            .into_owned();
+        job.max_retries = 1;
+        job.last_status = Some(ScheduleRunStatus::Error); // no escalation for this existing streak
+        install_job(&scheduler, job.clone()).await;
+        scheduler.task_for_job(job.clone())(instant("2026-09-21T12:00:00Z")).await;
+        let jobs = scheduler.jobs.lock().await;
+        let result = &jobs.get(&job.id).unwrap().1;
+        assert_eq!(result.run_count, 1);
+        assert_eq!(result.retry_count, 1);
+        assert_eq!(result.last_status, Some(ScheduleRunStatus::Error));
+        assert!(!result.currently_running);
+        drop(jobs);
+        let pool = scheduler.session_manager.pool_clone().await.unwrap();
+        let rows: (i64, i64, i64) = sqlx::query_as(
+            "SELECT COUNT(*), COUNT(started_at), COUNT(finished_at) FROM schedule_fire_claims WHERE job_id = ?",
+        ).bind(&job.id).fetch_one(&pool).await.unwrap();
+        assert_eq!(rows, (1, 1, 1));
+    }
+
+    #[tokio::test]
+    async fn manual_admission_serializes_liveness_and_registration() {
+        let dir = tempfile::tempdir().unwrap();
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(dir.path().join("manual.db"))
+            .create_if_missing(true)
+            .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
+            .busy_timeout(std::time::Duration::from_secs(30));
+        let first = sqlx::sqlite::SqlitePoolOptions::new()
+            .connect_with(options.clone())
+            .await
+            .unwrap();
+        crate::session::spectral_schema::apply_schedule_fire_claims_schema(&first)
+            .await
+            .unwrap();
+        let second = sqlx::sqlite::SqlitePoolOptions::new()
+            .connect_with(options)
+            .await
+            .unwrap();
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let spawn = |pool: sqlx::SqlitePool, barrier: Arc<tokio::sync::Barrier>| {
+            tokio::spawn(async move {
+                let owner = ClaimOwner {
+                    pid: claim_owner().pid + 1,
+                    token: uuid::Uuid::new_v4().to_string(),
+                };
+                let key = format!("manual:{}", uuid::Uuid::new_v4());
+                barrier.wait().await;
+                try_claim_manual(&pool, "manual-race", &key, &owner, Utc::now(), |_| true).await
+            })
+        };
+        let a = spawn(first, barrier.clone());
+        let b = spawn(second, barrier);
+        let results = [a.await.unwrap(), b.await.unwrap()];
+        assert_eq!(
+            results
+                .iter()
+                .filter(|outcome| **outcome == ClaimOutcome::Won)
+                .count(),
+            1
+        );
+        assert_eq!(
+            results
+                .iter()
+                .filter(|outcome| **outcome == ClaimOutcome::Lost)
+                .count(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn dead_unstarted_owner_is_taken_over_once_by_racing_production_callbacks() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = scheduler_at(dir.path()).await;
+        let second = scheduler_at(dir.path()).await;
+        let job = weekly_job("takeover-race");
+        install_job(&first, job.clone()).await;
+        install_job(&second, job.clone()).await;
+        let pool = first.session_manager.pool_clone().await.unwrap();
+        let other_pool = second.session_manager.pool_clone().await.unwrap();
+        let due = instant("2026-09-21T12:00:00Z");
+        let key = key_for_tick(&job, due).0;
+        insert_competitor(&pool, &job.id, &key).await;
+        sqlx::query("UPDATE schedule_fire_claims SET owner_pid = -1")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let spawn =
+            |scheduler: Arc<Scheduler>, job: ScheduledJob, barrier: Arc<tokio::sync::Barrier>| {
+                tokio::spawn(async move {
+                    barrier.wait().await;
+                    scheduler.task_for_job(job)(due).await;
+                })
+            };
+        let a = spawn(first.clone(), job.clone(), barrier.clone());
+        let b = spawn(second.clone(), job.clone(), barrier);
+        a.await.unwrap();
+        b.await.unwrap();
+        let first_runs = first.jobs.lock().await.get(&job.id).unwrap().1.run_count;
+        let second_runs = second.jobs.lock().await.get(&job.id).unwrap().1.run_count;
+        assert_eq!(first_runs + second_runs, 1);
+        let row: (String, bool, bool) = sqlx::query_as(
+            "SELECT owner_token, started_at IS NOT NULL, finished_at IS NOT NULL
+             FROM schedule_fire_claims WHERE job_id = ? AND fire_key = ?",
+        )
+        .bind(&job.id)
+        .bind(&key)
+        .fetch_one(&other_pool)
+        .await
+        .unwrap();
+        assert_eq!(row, (claim_owner().token.clone(), true, true));
+        assert_eq!(
+            try_claim_fire(&other_pool, &job.id, &key, "cron", claim_owner()).await,
+            ClaimOutcome::Lost
+        );
+    }
+
+    #[tokio::test]
+    async fn separate_owner_takeover_race_has_one_winner_and_one_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let scheduler = scheduler_at(dir.path()).await;
+        let job = weekly_job("takeover-owners");
+        install_job(&scheduler, job.clone()).await;
+        let first = scheduler.session_manager.pool_clone().await.unwrap();
+        let other_manager = SessionManager::new(dir.path().to_path_buf());
+        let second = other_manager.pool_clone().await.unwrap();
+        let key = key_for_catch_up(&job).unwrap();
+        insert_competitor(&first, &job.id, &key).await;
+        sqlx::query("UPDATE schedule_fire_claims SET owner_pid = -1")
+            .execute(&first)
+            .await
+            .unwrap();
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let spawn = |pool: sqlx::SqlitePool, pid: i64| {
+            let barrier = barrier.clone();
+            let job_id = job.id.clone();
+            let fire_key = key.clone();
+            tokio::spawn(async move {
+                let owner = ClaimOwner {
+                    pid,
+                    token: uuid::Uuid::new_v4().to_string(),
+                };
+                barrier.wait().await;
+                let outcome = try_claim_fire_with_probe(
+                    &pool,
+                    &job_id,
+                    &fire_key,
+                    "catch_up",
+                    &owner,
+                    Utc::now(),
+                    |pid| pid != -1,
+                )
+                .await;
+                (
+                    outcome,
+                    FireClaim {
+                        pool,
+                        job_id,
+                        fire_key,
+                        owner,
+                    },
+                )
+            })
+        };
+        let a = spawn(first, 101);
+        let b = spawn(second, 102);
+        let results = [a.await.unwrap(), b.await.unwrap()];
+        assert_eq!(
+            results
+                .iter()
+                .filter(|(outcome, _)| *outcome == ClaimOutcome::Won)
+                .count(),
+            1
+        );
+        assert_eq!(
+            results
+                .iter()
+                .filter(|(outcome, _)| *outcome == ClaimOutcome::Lost)
+                .count(),
+            1
+        );
+        for (outcome, claim) in results {
+            if outcome == ClaimOutcome::Won {
+                scheduler
+                    .run_claimed(&job.id, Some(claim), true)
+                    .await
+                    .unwrap();
+            }
+        }
+        assert_eq!(
+            scheduler
+                .jobs
+                .lock()
+                .await
+                .get(&job.id)
+                .unwrap()
+                .1
+                .run_count,
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn dead_started_and_live_unstarted_owners_never_run_again() {
+        for started in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let scheduler = scheduler_at(dir.path()).await;
+            let job = weekly_job("no-takeover");
+            install_job(&scheduler, job.clone()).await;
+            let pool = scheduler.session_manager.pool_clone().await.unwrap();
+            let due = instant("2026-09-21T12:00:00Z");
+            let key = key_for_tick(&job, due).0;
+            insert_competitor(&pool, &job.id, &key).await;
+            if started {
+                sqlx::query("UPDATE schedule_fire_claims SET owner_pid = -1, started_at = ?")
+                    .bind(due.to_rfc3339())
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            }
+            let before = snapshot(&scheduler, &job.id).await;
+            let other = ClaimOwner {
+                pid: -2,
+                token: uuid::Uuid::new_v4().to_string(),
+            };
+            let alive: fn(i64) -> bool = if started { |_| false } else { |_| true };
+            assert_eq!(
+                try_claim_fire_with_probe(&pool, &job.id, &key, "cron", &other, due, alive).await,
+                ClaimOutcome::Lost
+            );
+            assert_eq!(
+                try_claim_fire(&pool, &job.id, &key, "cron", claim_owner()).await,
+                ClaimOutcome::Lost
+            );
+            scheduler.task_for_job(job.clone())(due).await;
+            assert_eq!(snapshot(&scheduler, &job.id).await, before);
+            let unfinished: bool =
+                sqlx::query_scalar("SELECT finished_at IS NULL FROM schedule_fire_claims")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert!(unfinished);
+        }
+    }
+
+    #[tokio::test]
+    async fn catch_up_stays_unstarted_until_execution_and_stale_owner_cannot_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let scheduler = scheduler_at(dir.path()).await;
+        let job = weekly_job("stagger-start");
+        install_job(&scheduler, job.clone()).await;
+        let claim = scheduler.claim_catch_up(&job).await.unwrap().unwrap();
+        let unstarted: bool =
+            sqlx::query_scalar("SELECT started_at IS NULL FROM schedule_fire_claims")
+                .fetch_one(&claim.pool)
+                .await
+                .unwrap();
+        assert!(unstarted);
+        let stale = FireClaim {
+            owner: ClaimOwner {
+                pid: -1,
+                token: uuid::Uuid::new_v4().to_string(),
+            },
+            ..claim.clone()
+        };
+        assert!(stale.start().await.is_err());
+        scheduler
+            .run_claimed(&job.id, Some(claim.clone()), true)
+            .await
+            .unwrap();
+        let stamps: (bool, bool) = sqlx::query_as(
+            "SELECT started_at IS NOT NULL, finished_at IS NOT NULL FROM schedule_fire_claims",
+        )
+        .fetch_one(&claim.pool)
+        .await
+        .unwrap();
+        assert_eq!(stamps, (true, true));
+        assert_eq!(
+            scheduler
+                .jobs
+                .lock()
+                .await
+                .get(&job.id)
+                .unwrap()
+                .1
+                .run_count,
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn daemon_startup_retires_started_claims_and_preserves_unstarted_takeover() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = Arc::new(SessionManager::new(dir.path().to_path_buf()));
+        let pool = manager.pool_clone().await.unwrap();
+        for key in ["dead", "recycled", "recycled-unstarted", "ours", "finished"] {
+            insert_competitor(&pool, "startup", key).await;
+        }
+        sqlx::query("UPDATE schedule_fire_claims SET owner_pid = -1 WHERE fire_key = 'dead'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE schedule_fire_claims SET owner_token = ? WHERE fire_key = 'ours'")
+            .bind(&claim_owner().token)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let job = weekly_job("startup-takeover");
+        let key = key_for_catch_up(&job).unwrap();
+        insert_competitor(&pool, &job.id, &key).await;
+        sqlx::query("UPDATE schedule_fire_claims SET owner_pid = -1 WHERE job_id = ?")
+            .bind(&job.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE schedule_fire_claims SET started_at = ? WHERE fire_key IN ('dead', 'recycled', 'ours')")
+            .bind(Utc::now().to_rfc3339()).execute(&pool).await.unwrap();
+        let old_finish = instant("2026-09-21T12:00:00Z").to_rfc3339();
+        sqlx::query("UPDATE schedule_fire_claims SET finished_at = ? WHERE fire_key = 'finished'")
+            .bind(&old_finish)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let inspection =
+            Scheduler::new_without_cron(dir.path().join("schedule.json"), manager.clone())
+                .await
+                .unwrap();
+        let unfinished: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM schedule_fire_claims WHERE finished_at IS NULL",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(unfinished, 5);
+        drop(inspection);
+        let daemon = Scheduler::build(
+            dir.path().join("schedule.json"),
+            manager,
+            StorageLoadMode::ReconcileAndCatchUp,
+            false,
+        )
+        .await
+        .unwrap();
+        let rows: Vec<(String, bool)> = sqlx::query_as(
+            "SELECT fire_key, finished_at IS NOT NULL FROM schedule_fire_claims WHERE job_id = 'startup' ORDER BY fire_key",
+        ).fetch_all(&pool).await.unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                ("dead".to_string(), true),
+                ("finished".to_string(), true),
+                ("ours".to_string(), false),
+                ("recycled".to_string(), true),
+                ("recycled-unstarted".to_string(), false)
+            ]
+        );
+        let surviving: (i64, bool, bool) = sqlx::query_as(
+            "SELECT owner_pid, started_at IS NULL, finished_at IS NULL
+             FROM schedule_fire_claims WHERE job_id = ? AND fire_key = ?",
+        )
+        .bind(&job.id)
+        .bind(&key)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(surviving, (-1, true, true));
+        install_job(&daemon, job.clone()).await;
+        let claim = daemon.claim_catch_up(&job).await.unwrap().unwrap();
+        daemon
+            .run_claimed(&job.id, Some(claim), true)
+            .await
+            .unwrap();
+        assert!(daemon.claim_catch_up(&job).await.is_none());
+        assert_eq!(
+            daemon.jobs.lock().await.get(&job.id).unwrap().1.run_count,
+            1
+        );
+        let taken_over: (String, bool, bool) = sqlx::query_as(
+            "SELECT owner_token, started_at IS NOT NULL, finished_at IS NOT NULL
+             FROM schedule_fire_claims WHERE job_id = ? AND fire_key = ?",
+        )
+        .bind(&job.id)
+        .bind(&key)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(taken_over, (claim_owner().token.clone(), true, true));
+        let preserved: String = sqlx::query_scalar(
+            "SELECT finished_at FROM schedule_fire_claims WHERE fire_key = 'finished'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(preserved, old_finish);
+        // Probe seam: another live PID survives; sweep errors cannot fail build.
+        insert_competitor(&pool, "startup", "live").await;
+        sqlx::query(
+            "UPDATE schedule_fire_claims SET owner_pid = ?, started_at = ? WHERE fire_key = 'live'",
+        )
+        .bind(claim_owner().pid + 1)
+        .bind(Utc::now().to_rfc3339())
+        .execute(&pool)
+        .await
+        .unwrap();
+        daemon
+            .sweep_claims_at_startup(StorageLoadMode::ReconcileAndCatchUp, Utc::now(), |_| true)
+            .await;
+        let live: bool = sqlx::query_scalar(
+            "SELECT finished_at IS NULL FROM schedule_fire_claims WHERE fire_key = 'live'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(live);
+        sqlx::query("DROP TABLE schedule_fire_claims")
+            .execute(&pool)
+            .await
+            .unwrap();
+        Scheduler::build(
+            dir.path().join("schedule.json"),
+            daemon.session_manager.clone(),
+            StorageLoadMode::ReconcileAndCatchUp,
+            false,
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn seven_day_wedge_detector_unblocks_manual_even_when_pid_is_alive() {
+        let dir = tempfile::tempdir().unwrap();
+        let scheduler = scheduler_at(dir.path()).await;
+        let job = weekly_job("wedge");
+        install_job(&scheduler, job.clone()).await;
+        let pool = scheduler.session_manager.pool_clone().await.unwrap();
+        let key = key_for_catch_up(&job).unwrap();
+        insert_competitor(&pool, &job.id, &key).await;
+        let claimed = Utc::now();
+        sqlx::query("UPDATE schedule_fire_claims SET claimed_at = ?, started_at = ?")
+            .bind(claimed.to_rfc3339())
+            .bind(claimed.to_rfc3339())
+            .execute(&pool)
+            .await
+            .unwrap();
+        let boundary = claimed + CLAIM_WEDGE_AGE;
+        assert!(scheduler
+            .run_now_with_liveness(&job.id, boundary, |_| true)
+            .await
+            .is_err());
+        assert_eq!(
+            scheduler
+                .jobs
+                .lock()
+                .await
+                .get(&job.id)
+                .unwrap()
+                .1
+                .run_count,
+            0
+        );
+        let now = boundary + Duration::seconds(1);
+        scheduler
+            .run_now_with_liveness(&job.id, now, |_| true)
+            .await
+            .unwrap();
+        let finished: String = sqlx::query_scalar(
+            "SELECT finished_at FROM schedule_fire_claims WHERE job_id = ? AND fire_key = ?",
+        )
+        .bind(&job.id)
+        .bind(&key)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(finished, now.to_rfc3339());
+        assert_eq!(
+            scheduler
+                .jobs
+                .lock()
+                .await
+                .get(&job.id)
+                .unwrap()
+                .1
+                .run_count,
+            1
+        );
+        let stamps: (bool, bool) = sqlx::query_as(
+            "SELECT started_at IS NOT NULL, finished_at IS NOT NULL FROM schedule_fire_claims WHERE kind = 'manual'",
+        ).fetch_one(&pool).await.unwrap();
+        assert_eq!(stamps, (true, true));
+    }
+
+    #[tokio::test]
+    async fn retention_deletes_old_finished_and_dead_unstarted_claims_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let scheduler = scheduler_at(dir.path()).await;
+        let pool = scheduler.session_manager.pool_clone().await.unwrap();
+        let old = (Utc::now() - Duration::days(8)).to_rfc3339();
+        for key in [
+            "interval:0",
+            "interval:900",
+            "interval:1800",
+            "interval:3600",
+            "interval:4500",
+            "interval:5400",
+            "interval:6300",
+        ] {
+            insert_competitor(&pool, "retention", key).await;
+        }
+        sqlx::query("UPDATE schedule_fire_claims SET claimed_at = ?")
+            .bind(&old)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE schedule_fire_claims SET finished_at = ? WHERE fire_key = ?")
+            .bind(&old)
+            .bind("interval:0")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE schedule_fire_claims SET finished_at = ? WHERE fire_key = ?")
+            .bind(Utc::now().to_rfc3339())
+            .bind("interval:900")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let now = Utc::now();
+        sqlx::query("UPDATE schedule_fire_claims SET owner_pid = -1 WHERE fire_key IN ('interval:3600', 'interval:4500', 'interval:5400', 'interval:6300')")
+            .execute(&pool).await.unwrap();
+        sqlx::query(
+            "UPDATE schedule_fire_claims SET started_at = ? WHERE fire_key = 'interval:4500'",
+        )
+        .bind(&old)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE schedule_fire_claims SET claimed_at = ? WHERE fire_key = 'interval:5400'",
+        )
+        .bind(now.to_rfc3339())
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE schedule_fire_claims SET claimed_at = ? WHERE fire_key = 'interval:6300'",
+        )
+        .bind((now - Duration::days(7)).to_rfc3339())
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            try_claim_fire_with_probe(
+                &pool,
+                "retention",
+                "interval:2700",
+                "interval",
+                claim_owner(),
+                now,
+                |pid| pid != -1
+            )
+            .await,
+            ClaimOutcome::Won
+        );
+        let keys: Vec<String> =
+            sqlx::query_scalar("SELECT fire_key FROM schedule_fire_claims ORDER BY fire_key")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            keys,
+            vec![
+                "interval:1800",
+                "interval:2700",
+                "interval:4500",
+                "interval:5400",
+                "interval:6300",
+                "interval:900"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn stop_paths_finish_only_the_claim_of_the_stopped_run() {
+        for live_token in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let scheduler = scheduler_at(dir.path()).await;
+            let mut job = weekly_job("stopped");
+            job.currently_running = true;
+            job.process_start_time = Some(Utc::now());
+            install_job(&scheduler, job.clone()).await;
+            let claim = admit_fire(
+                &scheduler.session_manager,
+                &job.id,
+                key_for_catch_up(&job).unwrap(),
+                "catch_up",
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            scheduler
+                .active_claims
+                .lock()
+                .await
+                .insert(job.id.clone(), claim.clone());
+            let pool = scheduler.session_manager.pool_clone().await.unwrap();
+            assert_eq!(
+                try_claim_fire(&pool, &job.id, "interval:0", "interval", claim_owner()).await,
+                ClaimOutcome::Won
+            );
+            if live_token {
+                scheduler
+                    .running_tasks
+                    .lock()
+                    .await
+                    .insert(job.id.clone(), CancellationToken::new());
+            }
+            scheduler.kill_running_job(&job.id).await.unwrap();
+            // The watchdog uses the existing shortened cfg(test) grace.
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    let finished: bool = sqlx::query_scalar(
+                        "SELECT finished_at IS NOT NULL FROM schedule_fire_claims WHERE job_id = ? AND fire_key = ?",
+                    ).bind(&job.id).bind(&claim.fire_key).fetch_one(&pool).await.unwrap();
+                    if finished { break; }
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            }).await.unwrap();
+            let unrelated_finished: bool = sqlx::query_scalar(
+                "SELECT finished_at IS NOT NULL FROM schedule_fire_claims WHERE job_id = ? AND fire_key = ?",
+            ).bind(&job.id).bind("interval:0").fetch_one(&pool).await.unwrap();
+            assert!(!unrelated_finished);
+            assert_eq!(
+                scheduler
+                    .jobs
+                    .lock()
+                    .await
+                    .get(&job.id)
+                    .unwrap()
+                    .1
+                    .last_status,
+                Some(ScheduleRunStatus::Error)
+            );
+        }
+    }
+    async fn s2n_fixture(dir: &Path) -> (Arc<Scheduler>, ScheduledJob, sqlx::SqlitePool) {
+        let scheduler = scheduler_at(dir).await;
+        let mut job = weekly_job("s2n-pause");
+        job.source = dir
+            .join("missing-recipe.yaml")
+            .to_string_lossy()
+            .into_owned();
+        install_job(&scheduler, job.clone()).await;
+        let pool = scheduler.session_manager.pool_clone().await.unwrap();
+        (scheduler, job, pool)
+    }
+
+    async fn s2n_fail_three(scheduler: &Scheduler, job: &ScheduledJob) -> SchedulePauseEpisode {
+        for _ in 0..3 {
+            assert!(scheduler.run_now(&job.id).await.is_err());
+        }
+        scheduler
+            .jobs
+            .lock()
+            .await
+            .get(&job.id)
+            .unwrap()
+            .1
+            .pause_episode
+            .clone()
+            .unwrap()
+    }
+
+    async fn s2n_request_count(pool: &sqlx::SqlitePool) -> i64 {
+        sqlx::query_scalar(
+            "SELECT COUNT(*) FROM schedule_pause_episodes
+            WHERE EXISTS (SELECT 1 FROM decisions WHERE id = decision_id)",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn acceptance_01_zero_retries_third_failure_persists_one_valid_decision() {
+        let dir = tempfile::tempdir().unwrap();
+        let (scheduler, job, pool) = s2n_fixture(dir.path()).await;
+        for count in 1..=3 {
+            scheduler.task_for_job(job.clone())(
+                instant("2026-09-21T12:00:00Z") + Duration::weeks(count),
+            )
+            .await;
+            assert_eq!(
+                s2n_request_count(&pool).await,
+                if count == 3 { 1 } else { 0 }
+            );
+        }
+        let saved: Vec<ScheduledJob> =
+            serde_json::from_str(&fs::read_to_string(&scheduler.storage_path).unwrap()).unwrap();
+        let paused = saved.iter().find(|j| j.id == job.id).unwrap();
+        assert!(paused.paused);
+        let episode = paused.pause_episode.as_ref().unwrap();
+        let decision = crate::decisions::get_decision(&pool, &episode.decision_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let payload: crate::decisions::ScheduledJobUnblockPayload =
+            serde_json::from_value(decision.payload).unwrap();
+        payload.validate().unwrap();
+        assert_eq!(payload.last_error, paused.last_error.clone().unwrap());
+        assert_eq!(payload.failed_runs.len(), 3);
+        assert!(payload
+            .failed_runs
+            .iter()
+            .all(|run| run.session_id.is_none()));
+        assert_eq!(decision.detail, crate::decisions::AUTO_PAUSE_BODY);
+    }
+
+    /// The silent failure this exists for: four jobs auto-paused in November and
+    /// nothing told the owner. The third failure now lands in the agent-health
+    /// table as a failing Scheduler with a pause date, and the pause itself
+    /// reads as `paused` while the live job is held.
+    #[tokio::test]
+    async fn auto_pause_is_recorded_as_a_paused_scheduler_with_its_failure_class() {
+        use crate::agent_health as health;
+        let dir = tempfile::tempdir().unwrap();
+        let (scheduler, job, pool) = s2n_fixture(dir.path()).await;
+        s2n_fail_three(&scheduler, &job).await;
+        let rows = health::load_all(&pool).await;
+        let row = &rows[SCHEDULER_AGENT_ID];
+        assert_eq!(row.consecutive_failures, 3);
+        assert!(row.paused_at.is_some(), "the pause date is kept");
+        assert_eq!(row.paused_reason.as_deref(), Some("auto_paused"));
+        assert!(row.last_success_at.is_none(), "a failed run is no success");
+
+        let jobs: Vec<ScheduledJob> = scheduler
+            .jobs
+            .lock()
+            .await
+            .values()
+            .map(|(_, j)| j.clone())
+            .collect();
+        let roll = health::scheduler_rollup(&jobs);
+        assert_eq!(roll.auto_paused_jobs, 1);
+        let view = health::build_view(
+            SCHEDULER_AGENT_ID,
+            row,
+            health::LiveFacts {
+                enabled: None,
+                paused: roll.auto_paused_jobs > 0,
+            },
+            chrono::Utc::now(),
+        );
+        assert_eq!(view.state, health::HealthState::Paused);
+        assert_eq!(view.consecutive_failures, 3);
+    }
+
+    #[tokio::test]
+    async fn acceptance_02_cron_catch_up_manual_count_terminal_fires() {
+        for path in 0..3 {
+            let dir = tempfile::tempdir().unwrap();
+            let (scheduler, job, pool) = s2n_fixture(dir.path()).await;
+            for count in 1..=3 {
+                match path {
+                    0 => {
+                        scheduler.task_for_job(job.clone())(
+                            instant("2026-09-21T12:00:00Z") + Duration::weeks(count),
+                        )
+                        .await
+                    }
+                    1 => {
+                        assert!(scheduler.run_claimed(&job.id, None, true).await.is_err());
+                    }
+                    _ => {
+                        assert!(scheduler.run_now(&job.id).await.is_err());
+                    }
+                }
+            }
+            let jobs = scheduler.jobs.lock().await;
+            let finished = &jobs.get(&job.id).unwrap().1;
+            assert_eq!(finished.consecutive_failures, 3);
+            assert_eq!(finished.run_count, 3);
+            assert_eq!(s2n_request_count(&pool).await, 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn acceptance_03_success_resets_streak_already_paused_keeps_episode() {
+        let dir = tempfile::tempdir().unwrap();
+        let (scheduler, job, pool) = s2n_fixture(dir.path()).await;
+        for _ in 0..2 {
+            assert!(scheduler.run_now(&job.id).await.is_err());
+        }
+        scheduler
+            .jobs
+            .lock()
+            .await
+            .get_mut(&job.id)
+            .unwrap()
+            .1
+            .source
+            .clear();
+        scheduler.pause_schedule(&job.id).await.unwrap();
+        scheduler.run_now(&job.id).await.unwrap();
+        assert!(scheduler.jobs.lock().await[&job.id].1.paused);
+        assert_eq!(
+            scheduler
+                .jobs
+                .lock()
+                .await
+                .get(&job.id)
+                .unwrap()
+                .1
+                .consecutive_failures,
+            0
+        );
+        scheduler.unpause_schedule(&job.id).await.unwrap();
+        scheduler
+            .jobs
+            .lock()
+            .await
+            .get_mut(&job.id)
+            .unwrap()
+            .1
+            .source = job.source.clone();
+        let episode = s2n_fail_three(&scheduler, &job).await;
+        let before = scheduler.jobs.lock().await[&job.id].1.run_count;
+        let error = scheduler.run_now(&job.id).await.unwrap_err();
+        assert!(error.to_string().contains("auto-paused"), "{error}");
+        assert_eq!(scheduler.jobs.lock().await[&job.id].1.run_count, before);
+        assert_eq!(
+            scheduler
+                .jobs
+                .lock()
+                .await
+                .get(&job.id)
+                .unwrap()
+                .1
+                .pause_episode
+                .as_ref()
+                .unwrap()
+                .id,
+            episode.id
+        );
+        assert_eq!(s2n_request_count(&pool).await, 1);
+    }
+
+    #[tokio::test]
+    async fn acceptance_04_retry_escalation_is_promoted_with_three_fire_evidence() {
+        let dir = tempfile::tempdir().unwrap();
+        let (scheduler, job, pool) = s2n_fixture(dir.path()).await;
+        // Producer fixture copied from escalation_creates_unblock_decision.
+        escalate_persistent_failure(
+            &scheduler.session_manager,
+            &job.id,
+            3,
+            3,
+            "provider timeout",
+        )
+        .await;
+        let prior: String = sqlx::query_scalar("SELECT id FROM decisions WHERE kind = 'unblock'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO decisions (id, kind, tier, headline, detail, payload_json, created_at)
+            SELECT 'legacy-extra', kind, tier, headline, detail, payload_json, '9999' FROM decisions WHERE id = ?")
+            .bind(&prior).execute(&pool).await.unwrap();
+        s2n_fail_three(&scheduler, &job).await;
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM decisions WHERE kind = 'unblock' AND status = 'open'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(count, 1);
+        let decision = crate::decisions::get_decision(&pool, &prior)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            decision.payload["reason"],
+            crate::decisions::CONSECUTIVE_FAILURE_LIMIT
+        );
+        assert_eq!(decision.payload["failed_runs"].as_array().unwrap().len(), 3);
+        let duplicate = crate::decisions::get_decision(&pool, "legacy-extra")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(duplicate.status, "superseded"); // reconciliation UPDATE
+        assert!(duplicate.resolved_at.is_some());
+        let outcome: String = sqlx::query_scalar(
+            "SELECT outcome FROM decision_audit WHERE decision_id = 'legacy-extra'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(outcome, "superseded");
+        scheduler.reconcile_pause_decisions().await.unwrap();
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM decisions WHERE kind = 'unblock' AND status = 'open'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(count, 1);
+        // The promoted row, rather than the provisional episode id, is authoritative.
+        let episode = scheduler
+            .jobs
+            .lock()
+            .await
+            .get(&job.id)
+            .unwrap()
+            .1
+            .pause_episode
+            .clone()
+            .unwrap();
+        scheduled_job_resume(
+            scheduler.as_ref(),
+            &pool,
+            &job.id,
+            &episode.id,
+            SchedulePauseAnswer {
+                decision_id: &prior,
+                answer: "approve",
+                acted_by: crate::decisions::ACTOR_JESSE,
+                principal: "master",
+                from_automate: false,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!scheduler.jobs.lock().await.get(&job.id).unwrap().1.paused);
+    }
+
+    #[tokio::test]
+    async fn acceptance_05_concurrent_reconciliation_and_restart_deduplicate() {
+        let dir = tempfile::tempdir().unwrap();
+        let (scheduler, job, pool) = s2n_fixture(dir.path()).await;
+        s2n_fail_three(&scheduler, &job).await;
+        let (a, b) = tokio::join!(
+            scheduler.reconcile_pause_decisions(),
+            scheduler.reconcile_pause_decisions()
+        );
+        a.unwrap();
+        b.unwrap();
+        let reopened = scheduler_at(dir.path()).await;
+        reopened.reconcile_pause_decisions().await.unwrap();
+        assert_eq!(s2n_request_count(&pool).await, 1);
+        let count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM decisions WHERE kind = 'unblock'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(count, 1);
+    }
+
+    #[tokio::test]
+    async fn acceptance_06_delivery_and_resume_persistence_failures_remain_pending() {
+        let dir = tempfile::tempdir().unwrap();
+        let (scheduler, job, pool) = s2n_fixture(dir.path()).await;
+        sqlx::query("CREATE TRIGGER s2n_reject_decision BEFORE INSERT ON decisions BEGIN SELECT RAISE(ABORT, 'test failure'); END")
+            .execute(&pool).await.unwrap();
+        let episode = s2n_fail_three(&scheduler, &job).await;
+        assert!(scheduler.jobs.lock().await.get(&job.id).unwrap().1.paused);
+        assert_eq!(s2n_request_count(&pool).await, 0);
+        sqlx::query("DROP TRIGGER s2n_reject_decision")
+            .execute(&pool)
+            .await
+            .unwrap();
+        scheduler.reconcile_pause_decisions().await.unwrap();
+        // A directory at the temporary-file path deterministically rejects writes.
+        let tmp = scheduler.storage_path.with_file_name("schedule.json.tmp");
+        fs::create_dir(&tmp).unwrap();
+        assert!(scheduled_job_resume(
+            scheduler.as_ref(),
+            &pool,
+            &job.id,
+            &episode.id,
+            SchedulePauseAnswer {
+                decision_id: &episode.decision_id,
+                answer: "approve",
+                acted_by: crate::decisions::ACTOR_JESSE,
+                principal: "master",
+                from_automate: false
+            }
+        )
+        .await
+        .is_err());
+        assert!(scheduler.jobs.lock().await.get(&job.id).unwrap().1.paused);
+        let decision = crate::decisions::get_decision(&pool, &episode.decision_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(decision.status, "open"); // decisions schema default / reconciliation query
+        fs::remove_dir(tmp).unwrap();
+        scheduled_job_resume(
+            scheduler.as_ref(),
+            &pool,
+            &job.id,
+            &episode.id,
+            SchedulePauseAnswer {
+                decision_id: &episode.decision_id,
+                answer: "approve",
+                acted_by: crate::decisions::ACTOR_JESSE,
+                principal: "master",
+                from_automate: false,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!scheduler.jobs.lock().await.get(&job.id).unwrap().1.paused);
+    }
+
+    #[tokio::test]
+    async fn correction_persist_failure_defers_delivery_in_both_paths_and_restart() {
+        for cron in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (scheduler, job, pool) = s2n_fixture(dir.path()).await;
+            for _ in 0..2 {
+                assert!(scheduler.run_now(&job.id).await.is_err());
+            }
+            FAIL_PAUSE_PERSIST
+                .scope(true, async {
+                    if cron {
+                        scheduler.task_for_job(job.clone())(instant("2026-09-21T12:00:00Z")).await;
+                    } else {
+                        assert!(scheduler.run_now(&job.id).await.is_err());
+                    }
+                })
+                .await;
+            assert!(scheduler.jobs.lock().await.get(&job.id).unwrap().1.paused);
+            scheduler.list_scheduled_jobs().await;
+            assert_eq!(s2n_request_count(&pool).await, 0);
+            let decisions: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM decisions WHERE kind = 'unblock'")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(decisions, 0);
+            let pending: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM schedule_pause_episodes
+                WHERE notification_json IS NULL AND answer IS NULL",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(pending, 1);
+            if cron {
+                // Startup recovers the pending pause and persists it before delivery.
+                let reopened = Scheduler::build(
+                    scheduler.storage_path.clone(),
+                    scheduler.session_manager.clone(),
+                    StorageLoadMode::ReconcileAndCatchUp,
+                    false,
+                )
+                .await
+                .unwrap();
+                reopened.reconcile_pause_decisions().await.unwrap();
+                assert!(reopened.jobs.lock().await.get(&job.id).unwrap().1.paused);
+            } else {
+                persist_jobs(&scheduler.storage_path, &scheduler.jobs)
+                    .await
+                    .unwrap();
+                scheduler.reconcile_pause_decisions().await.unwrap();
+            }
+            scheduler.reconcile_pause_decisions().await.unwrap();
+            assert_eq!(s2n_request_count(&pool).await, 1);
+            let decisions: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM decisions WHERE kind = 'unblock'")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(decisions, 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn correction_forged_decision_cannot_resume_or_resolve_another_episode() {
+        let dir = tempfile::tempdir().unwrap();
+        let (scheduler, job, pool) = s2n_fixture(dir.path()).await;
+        let episode = s2n_fail_three(&scheduler, &job).await;
+        let before = scheduler.jobs.lock().await.get(&job.id).unwrap().1.clone();
+        sqlx::query("INSERT INTO decisions (id, kind, tier, headline, detail, payload_json, created_at)
+            SELECT 'D_fake', kind, tier, headline, detail, payload_json, created_at FROM decisions WHERE id = ?")
+            .bind(&episode.decision_id).execute(&pool).await.unwrap();
+        let result = scheduled_job_resume(
+            scheduler.as_ref(),
+            &pool,
+            &job.id,
+            &episode.id,
+            SchedulePauseAnswer {
+                decision_id: "D_fake",
+                answer: "approve",
+                acted_by: crate::decisions::ACTOR_JESSE,
+                principal: "master",
+                from_automate: false,
+            },
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(SchedulerError::AnswerRefused(
+                crate::decisions::AnswerError::Forbidden(_)
+            ))
+        ));
+        let after = scheduler.jobs.lock().await.get(&job.id).unwrap().1.clone();
+        assert!(after.paused);
+        assert_eq!(after.run_count, before.run_count);
+        assert_eq!(after.consecutive_failures, before.consecutive_failures);
+        assert_eq!(after.retry_count, before.retry_count);
+        assert!(after.pause_episode.as_ref().unwrap().effect.is_none());
+        for id in ["D_fake", episode.decision_id.as_str()] {
+            let decision = crate::decisions::get_decision(&pool, id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(decision.status, "open"); // decisions schema default
+        }
+        let untouched: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM schedule_pause_episodes
+            WHERE answer IS NULL AND resolved_at IS NULL AND effect_json IS NULL",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(untouched, 1);
+        let outcome: String =
+            sqlx::query_scalar("SELECT outcome FROM decision_audit WHERE decision_id = 'D_fake'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(outcome, "refused"); // audit_schedule_refusal
+        assert!(
+            crate::decisions::verify_audit_chain(&pool)
+                .await
+                .unwrap()
+                .intact
+        );
+    }
+
+    #[tokio::test]
+    async fn correction_schedule_answer_uses_user_only_policy_gate() {
+        let dir = tempfile::tempdir().unwrap();
+        let (scheduler, job, pool) = s2n_fixture(dir.path()).await;
+        let episode = s2n_fail_three(&scheduler, &job).await;
+        // A downgraded stored decision cannot bypass the live action policy.
+        sqlx::query("UPDATE decisions SET tier = 0 WHERE id = ?")
+            .bind(&episode.decision_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let answer = crate::decisions::DecisionAnswer {
+            answer: "approve".to_string(),
+            note: None,
+            choice_id: None,
+            input_text: None,
+        };
+        for (actor, principal) in [
+            (crate::decisions::ACTOR_JESSE, ""),
+            (crate::decisions::ACTOR_HENRY, "master"),
+        ] {
+            let ordinary = crate::decisions::answer_decision_with_principal(
+                &pool,
+                &episode.decision_id,
+                &answer,
+                actor,
+                principal,
+            )
+            .await
+            .unwrap_err();
+            assert!(matches!(
+                &ordinary,
+                crate::decisions::AnswerError::Forbidden(_)
+            ));
+            let result = scheduled_job_resume(
+                scheduler.as_ref(),
+                &pool,
+                &job.id,
+                &episode.id,
+                SchedulePauseAnswer {
+                    decision_id: &episode.decision_id,
+                    answer: "approve",
+                    acted_by: actor,
+                    principal,
+                    from_automate: false,
+                },
+            )
+            .await;
+            match result {
+                Err(SchedulerError::AnswerRefused(
+                    error @ crate::decisions::AnswerError::Forbidden(_),
+                )) => {
+                    assert_eq!(error.to_string(), ordinary.to_string());
+                }
+                other => panic!("expected the shared answer refusal, got {other:?}"),
+            }
+        }
+        // Lowering the risk-policy row cannot grant automation user authority.
+        sqlx::query("UPDATE risk_policy SET tier = 0 WHERE action_class = ?")
+            .bind(crate::decisions::AUTOMATION_RESUME_SCHEDULE)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let decision = crate::decisions::get_decision(&pool, &episode.decision_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            crate::decisions::check_answer_authority(
+                &pool,
+                &decision,
+                crate::decisions::ACTOR_HENRY,
+                Some("master")
+            )
+            .await,
+            Err(crate::decisions::AnswerError::Forbidden(_))
+        ));
+        assert_eq!(decision.status, "open");
+        assert!(scheduler.jobs.lock().await.get(&job.id).unwrap().1.paused);
+        let untouched: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM schedule_pause_episodes WHERE answer IS NULL AND resolved_at IS NULL")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(untouched, 1);
+        let refusals: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM decision_audit WHERE decision_id = ? AND outcome = 'refused'",
+        )
+        .bind(&episode.decision_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(refusals, 2);
+    }
+
+    #[tokio::test]
+    async fn acceptance_07_scheduled_unblock_cannot_use_goal_answer_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let (scheduler, job, pool) = s2n_fixture(dir.path()).await;
+        let episode = s2n_fail_three(&scheduler, &job).await;
+        let answer = crate::decisions::DecisionAnswer {
+            answer: "approve".to_string(),
+            note: None,
+            choice_id: None,
+            input_text: None,
+        };
+        assert!(crate::decisions::answer_decision(
+            &pool,
+            &episode.decision_id,
+            &answer,
+            crate::decisions::ACTOR_JESSE
+        )
+        .await
+        .is_err());
+        let decision = crate::decisions::get_decision(&pool, &episode.decision_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let parsed: crate::decisions::UnblockContract =
+            serde_json::from_value(decision.payload).unwrap();
+        match parsed {
+            crate::decisions::UnblockContract::ScheduledJob(payload) => {
+                payload.validate().unwrap();
+                assert_eq!(payload.pause_episode_id, episode.id);
+            }
+            crate::decisions::UnblockContract::Goal(_) => {
+                panic!("scheduled unblock decoded as a goal")
+            }
+        }
+        let goal = crate::decisions::UnblockPayload {
+            reason: crate::decisions::UnblockReason::AttemptCap,
+            spent: Some(3),
+            cap: Some(3),
+            cause: None,
+            salvage: None,
+        };
+        let parsed: crate::decisions::UnblockContract =
+            serde_json::from_value(serde_json::to_value(goal).unwrap()).unwrap();
+        assert!(matches!(parsed, crate::decisions::UnblockContract::Goal(_)));
+    }
+
+    #[tokio::test]
+    async fn acceptance_08_s2n_resume_persists_trimmed_note_in_decision_answer_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let (scheduler, job, pool) = s2n_fixture(dir.path()).await;
+        let episode = s2n_fail_three(&scheduler, &job).await;
+        scheduled_job_resume_with_note(
+            scheduler.as_ref(),
+            &pool,
+            &job.id,
+            &episode.id,
+            SchedulePauseAnswer {
+                decision_id: &episode.decision_id,
+                answer: "approve",
+                acted_by: crate::decisions::ACTOR_JESSE,
+                principal: "master",
+                from_automate: false,
+            },
+            Some("  unblock after verifying upstream fix  "),
+        )
+        .await
+        .unwrap();
+        let note: Option<String> =
+            sqlx::query_scalar("SELECT answer_note FROM decisions WHERE id = ?")
+                .bind(&episode.decision_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            note.as_deref(),
+            Some("unblock after verifying upstream fix")
+        );
+    }
+
+    #[tokio::test]
+    async fn acceptance_08b_s2n_resume_without_note_keeps_decision_answer_note_null() {
+        let dir = tempfile::tempdir().unwrap();
+        let (scheduler, job, pool) = s2n_fixture(dir.path()).await;
+        let episode = s2n_fail_three(&scheduler, &job).await;
+        scheduled_job_resume_with_note(
+            scheduler.as_ref(),
+            &pool,
+            &job.id,
+            &episode.id,
+            SchedulePauseAnswer {
+                decision_id: &episode.decision_id,
+                answer: "approve",
+                acted_by: crate::decisions::ACTOR_JESSE,
+                principal: "master",
+                from_automate: false,
+            },
+            Some("   "),
+        )
+        .await
+        .unwrap();
+        let note: Option<String> =
+            sqlx::query_scalar("SELECT answer_note FROM decisions WHERE id = ?")
+                .bind(&episode.decision_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(note.is_none());
+    }
+
+    #[tokio::test]
+    async fn acceptance_08c_s2n_keep_paused_persists_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let (scheduler, job, pool) = s2n_fixture(dir.path()).await;
+        let episode = s2n_fail_three(&scheduler, &job).await;
+        scheduled_job_resume_with_note(
+            scheduler.as_ref(),
+            &pool,
+            &job.id,
+            &episode.id,
+            SchedulePauseAnswer {
+                decision_id: &episode.decision_id,
+                answer: "reject",
+                acted_by: crate::decisions::ACTOR_JESSE,
+                principal: "master",
+                from_automate: false,
+            },
+            Some("  keep paused while monitoring downstream alerts  "),
+        )
+        .await
+        .unwrap();
+        let note: Option<String> =
+            sqlx::query_scalar("SELECT answer_note FROM decisions WHERE id = ?")
+                .bind(&episode.decision_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            note.as_deref(),
+            Some("keep paused while monitoring downstream alerts")
+        );
+        assert!(scheduler.jobs.lock().await.get(&job.id).unwrap().1.paused);
+    }
+
+    #[tokio::test]
+    async fn acceptance_08d_s2n_retry_after_recorded_answer_keeps_first_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let (scheduler, job, pool) = s2n_fixture(dir.path()).await;
+        let episode = s2n_fail_three(&scheduler, &job).await;
+        scheduled_job_resume_with_note(
+            scheduler.as_ref(),
+            &pool,
+            &job.id,
+            &episode.id,
+            SchedulePauseAnswer {
+                decision_id: &episode.decision_id,
+                answer: "approve",
+                acted_by: crate::decisions::ACTOR_JESSE,
+                principal: "master",
+                from_automate: false,
+            },
+            Some("first operator note"),
+        )
+        .await
+        .unwrap();
+        scheduled_job_resume_with_note(
+            scheduler.as_ref(),
+            &pool,
+            &job.id,
+            &episode.id,
+            SchedulePauseAnswer {
+                decision_id: &episode.decision_id,
+                answer: "approve",
+                acted_by: crate::decisions::ACTOR_JESSE,
+                principal: "master",
+                from_automate: false,
+            },
+            Some("second operator note"),
+        )
+        .await
+        .unwrap();
+        let note: Option<String> =
+            sqlx::query_scalar("SELECT answer_note FROM decisions WHERE id = ?")
+                .bind(&episode.decision_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(note.as_deref(), Some("first operator note"));
+    }
+
+    #[tokio::test]
+    async fn acceptance_09_resume_resets_audits_preserves_evidence_without_catch_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let (scheduler, job, pool) = s2n_fixture(dir.path()).await;
+        let episode = s2n_fail_three(&scheduler, &job).await;
+        let before = scheduler.jobs.lock().await.get(&job.id).unwrap().1.clone();
+        scheduled_job_resume(
+            scheduler.as_ref(),
+            &pool,
+            &job.id,
+            &episode.id,
+            SchedulePauseAnswer {
+                decision_id: &episode.decision_id,
+                answer: "approve",
+                acted_by: crate::decisions::ACTOR_JESSE,
+                principal: "master",
+                from_automate: false,
+            },
+        )
+        .await
+        .unwrap();
+        let after = scheduler.jobs.lock().await.get(&job.id).unwrap().1.clone();
+        assert!(!after.paused);
+        assert_eq!(after.consecutive_failures, 0);
+        assert_eq!(after.retry_count, 0);
+        assert_eq!(after.run_count, before.run_count);
+        assert_eq!(after.last_error, before.last_error);
+        assert_eq!(after.failed_runs.len(), before.failed_runs.len());
+        assert!(!is_run_missed(&after, after.resumed_at.unwrap()));
+        assert!(missed_fire_at(&after).unwrap() > after.resumed_at.unwrap());
+        let effect: String = sqlx::query_scalar(
+            "SELECT effect_json FROM schedule_pause_episodes WHERE pause_episode_id = ?",
+        )
+        .bind(&episode.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let effect: serde_json::Value = serde_json::from_str(&effect).unwrap();
+        assert_eq!(effect["actor"], crate::decisions::ACTOR_JESSE);
+        assert_eq!(effect["decision_id"], episode.decision_id);
+        assert_eq!(effect["before"]["paused"], true);
+        assert_eq!(effect["after"]["paused"], false);
+    }
+
+    #[tokio::test]
+    async fn acceptance_10_keep_paused_once_then_automate_resumes_same_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let (scheduler, job, pool) = s2n_fixture(dir.path()).await;
+        let episode = s2n_fail_three(&scheduler, &job).await;
+        for _ in 0..2 {
+            scheduled_job_resume(
+                scheduler.as_ref(),
+                &pool,
+                &job.id,
+                &episode.id,
+                SchedulePauseAnswer {
+                    decision_id: &episode.decision_id,
+                    answer: "reject",
+                    acted_by: crate::decisions::ACTOR_JESSE,
+                    principal: "master",
+                    from_automate: false,
+                },
+            )
+            .await
+            .unwrap();
+        }
+        assert!(scheduler.jobs.lock().await.get(&job.id).unwrap().1.paused);
+        let audits: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM decision_audit WHERE decision_id = ? AND outcome = 'reject'",
+        )
+        .bind(&episode.decision_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(audits, 1);
+        scheduled_job_resume(
+            scheduler.as_ref(),
+            &pool,
+            &job.id,
+            &episode.id,
+            SchedulePauseAnswer {
+                decision_id: &episode.decision_id,
+                answer: "approve",
+                acted_by: crate::decisions::ACTOR_JESSE,
+                principal: "master",
+                from_automate: true,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!scheduler.jobs.lock().await.get(&job.id).unwrap().1.paused);
+        assert_eq!(s2n_request_count(&pool).await, 1);
+    }
+
+    #[tokio::test]
+    async fn acceptance_11_duplicate_stale_deleted_and_unauthorized_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        let (scheduler, job, pool) = s2n_fixture(dir.path()).await;
+        let first = s2n_fail_three(&scheduler, &job).await;
+        assert!(scheduled_job_resume(
+            scheduler.as_ref(),
+            &pool,
+            &job.id,
+            &first.id,
+            SchedulePauseAnswer {
+                decision_id: &first.decision_id,
+                answer: "approve",
+                acted_by: crate::decisions::ACTOR_JESSE,
+                principal: "",
+                from_automate: false
+            }
+        )
+        .await
+        .is_err());
+        for _ in 0..2 {
+            scheduled_job_resume(
+                scheduler.as_ref(),
+                &pool,
+                &job.id,
+                &first.id,
+                SchedulePauseAnswer {
+                    decision_id: &first.decision_id,
+                    answer: "approve",
+                    acted_by: crate::decisions::ACTOR_JESSE,
+                    principal: "master",
+                    from_automate: false,
+                },
+            )
+            .await
+            .unwrap();
+        }
+        let second = s2n_fail_three(&scheduler, &job).await;
+        assert!(scheduled_job_resume(
+            scheduler.as_ref(),
+            &pool,
+            &job.id,
+            &first.id,
+            SchedulePauseAnswer {
+                decision_id: &first.decision_id,
+                answer: "approve",
+                acted_by: crate::decisions::ACTOR_JESSE,
+                principal: "master",
+                from_automate: false
+            }
+        )
+        .await
+        .is_err());
+        assert!(scheduler.jobs.lock().await.get(&job.id).unwrap().1.paused);
+        scheduler.jobs.lock().await.remove(&job.id);
+        persist_jobs(&scheduler.storage_path, &scheduler.jobs)
+            .await
+            .unwrap();
+        assert!(scheduled_job_resume(
+            scheduler.as_ref(),
+            &pool,
+            &job.id,
+            &second.id,
+            SchedulePauseAnswer {
+                decision_id: &second.decision_id,
+                answer: "approve",
+                acted_by: crate::decisions::ACTOR_JESSE,
+                principal: "master",
+                from_automate: false
+            }
+        )
+        .await
+        .is_err());
+    }
+
+    #[tokio::test]
+    async fn acceptance_12_three_new_failed_fires_create_new_episode() {
+        let dir = tempfile::tempdir().unwrap();
+        let (scheduler, job, pool) = s2n_fixture(dir.path()).await;
+        let first = s2n_fail_three(&scheduler, &job).await;
+        scheduled_job_resume(
+            scheduler.as_ref(),
+            &pool,
+            &job.id,
+            &first.id,
+            SchedulePauseAnswer {
+                decision_id: &first.decision_id,
+                answer: "approve",
+                acted_by: crate::decisions::ACTOR_JESSE,
+                principal: "master",
+                from_automate: false,
+            },
+        )
+        .await
+        .unwrap();
+        let second = s2n_fail_three(&scheduler, &job).await;
+        assert_ne!(first.id, second.id);
+        assert_ne!(first.decision_id, second.decision_id);
+        assert_eq!(s2n_request_count(&pool).await, 2);
+        assert!(second.failed_runs.iter().all(|run| run.run_number > 3));
+    }
+
+    #[tokio::test]
+    async fn acceptance_02_internal_retry_is_not_another_failed_fire() {
+        let dir = tempfile::tempdir().unwrap();
+        let (scheduler, mut job, pool) = s2n_fixture(dir.path()).await;
+        job.max_retries = 1;
+        install_job(&scheduler, job.clone()).await;
+        // Missing recipe fails before a provider is constructed. The production
+        // ten-second backoff is intentional; no cron clock or network is used.
+        scheduler.task_for_job(job.clone())(instant("2026-09-21T12:00:00Z")).await;
+        let jobs = scheduler.jobs.lock().await;
+        let finished = &jobs.get(&job.id).unwrap().1;
+        assert_eq!(finished.retry_count, 1);
+        assert_eq!(finished.run_count, 1);
+        assert_eq!(finished.consecutive_failures, 1);
+        assert_eq!(finished.failed_runs.len(), 1);
+        assert_eq!(s2n_request_count(&pool).await, 0);
+    }
+
+    #[tokio::test]
+    async fn acceptance_06_resolution_failure_replays_durable_effect_without_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let (scheduler, job, pool) = s2n_fixture(dir.path()).await;
+        let episode = s2n_fail_three(&scheduler, &job).await;
+        sqlx::query(
+            "CREATE TRIGGER s2n_reject_resolution BEFORE UPDATE OF status ON decisions
+            BEGIN SELECT RAISE(ABORT, 'test failure'); END",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(scheduled_job_resume(
+            scheduler.as_ref(),
+            &pool,
+            &job.id,
+            &episode.id,
+            SchedulePauseAnswer {
+                decision_id: &episode.decision_id,
+                answer: "approve",
+                acted_by: crate::decisions::ACTOR_JESSE,
+                principal: "master",
+                from_automate: false
+            }
+        )
+        .await
+        .is_err());
+        let saved = scheduler.jobs.lock().await.get(&job.id).unwrap().1.clone();
+        assert!(!saved.paused);
+        assert!(saved.pause_episode.as_ref().unwrap().effect.is_some());
+        assert_eq!(saved.run_count, 3);
+        sqlx::query("DROP TRIGGER s2n_reject_resolution")
+            .execute(&pool)
+            .await
+            .unwrap();
+        scheduler.reconcile_pause_decisions().await.unwrap();
+        let decision = crate::decisions::get_decision(&pool, &episode.decision_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(decision.status, "answered"); // resolve_schedule_pause update
+        assert_eq!(
+            scheduler
+                .jobs
+                .lock()
+                .await
+                .get(&job.id)
+                .unwrap()
+                .1
+                .run_count,
+            3
+        );
+    }
+
+    #[tokio::test]
+    async fn acceptance_05_duplicate_fire_delivery_counts_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (scheduler, job, pool) = s2n_fixture(dir.path()).await;
+        let task = scheduler.task_for_job(job.clone());
+        let due = instant("2026-09-21T12:00:00Z");
+        tokio::join!(task(due), task(due));
+        let jobs = scheduler.jobs.lock().await;
+        let finished = &jobs.get(&job.id).unwrap().1;
+        assert_eq!(finished.run_count, 1);
+        assert_eq!(finished.failed_runs.len(), 1);
+        assert_eq!(s2n_request_count(&pool).await, 0);
+    }
+    #[tokio::test]
+    async fn sovereign_discovery_sends_zero_requests() {
+        let dir = tempfile::tempdir().unwrap();
+        let _env = env_lock::lock_env([
+            ("PERMAGENT_PATH_ROOT", Some(dir.path().to_str().unwrap())),
+            ("SOVEREIGN_MODE", Some("true")),
+            (
+                "GOOSE_PROVIDER",
+                Some("invalid-provider-must-not-be-constructed"),
+            ),
+            ("GOOSE_MODEL", Some("unused-native-model")),
+        ]);
+        struct ResetSovereignCache;
+        impl Drop for ResetSovereignCache {
+            fn drop(&mut self) {
+                crate::sovereignty::invalidate_global_mode_cache();
+            }
+        }
+        let _cache = ResetSovereignCache;
+        crate::sovereignty::invalidate_global_mode_cache();
+        assert!(crate::sovereignty::global_sovereign_mode());
+        std::fs::write(dir.path().join("config.yaml"), "{}\n").unwrap();
+        let recipe = dir.path().join("model_review.yaml");
+        std::fs::write(
+            &recipe,
+            include_str!("../../goose-server/src/automation/model_review.yaml"),
+        )
+        .unwrap();
+        let scheduler = scheduler_at(dir.path()).await;
+        let pool = scheduler.session_manager.pool_clone().await.unwrap();
+        let job = ScheduledJob {
+            id: "native-review-without-starter".into(),
+            starter_id: None,
+            source: recipe.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        crate::session::session_manager::TEST_SESSION_MANAGER.scope(
+            scheduler.session_manager.clone(),
+            async {
+                // Calibrate the actual transport guard against this isolated sink:
+                // sovereign denial must leave a blocked record before scan baselines.
+                assert!(!crate::sovereignty::guard_outbound_egress(
+                    crate::sovereignty::EgressKind::CodeScan,
+                    "https://example.invalid", "audit-probe",
+                ).await);
+                let rows = crate::sovereignty::recent_egress_rows(&pool, 10).await.unwrap();
+                assert_eq!(rows.len(), 1);
+                assert!(rows[0].blocked);
+                let (_, probe) = crate::sovereignty::plan_outbound_egress(
+                    crate::sovereignty::EgressKind::CodeScan,
+                    "https://example.invalid", "audit-probe", true,
+                );
+                let mut previous_report = None;
+                for fail_audit in [false, true] {
+                    if fail_audit {
+                        sqlx::query("CREATE TRIGGER reject_egress BEFORE INSERT ON egress_audit BEGIN SELECT RAISE(ABORT, 'audit sink unavailable'); END")
+                            .execute(&pool).await.unwrap();
+                        assert!(crate::sovereignty::record_egress(probe.clone()).await.is_err());
+                    }
+                    let before: (i64, i64) = sqlx::query_as(
+                        "SELECT (SELECT COUNT(*) FROM egress_audit), (SELECT COUNT(*) FROM cost_ledger)",
+                    ).fetch_one(&pool).await.unwrap();
+                    // Same dispatch used by cron and Run now, before Agent setup.
+                    // The invalid provider makes an accidental inference path fail.
+                    let id = execute_job(
+                        job.clone(), (scheduler.jobs.clone(), scheduler.session_manager.clone()),
+                        job.id.clone(), CancellationToken::new(), None, None, None,
+                    ).await.unwrap();
+                    let after: (i64, i64) = sqlx::query_as(
+                        "SELECT (SELECT COUNT(*) FROM egress_audit), (SELECT COUNT(*) FROM cost_ledger)",
+                    ).fetch_one(&pool).await.unwrap();
+                    assert_eq!(after.0 - before.0, 0, "scan attempted outbound egress");
+                    assert_eq!(after.1 - before.1, 0, "scan performed inference");
+                    let report = crate::model_review::report::latest(&pool).await.unwrap().unwrap();
+                    assert_eq!(report.id, id);
+                    assert_ne!(previous_report.as_ref(), Some(&id));
+                    previous_report = Some(id);
+                    // Exact field value from model_review::report::build.
+                    assert_eq!(report.discovery_mode, "local-only");
+                    assert!(report.summary.contains(crate::model_review::LOCAL_ONLY));
+                    assert!(report.policy_blocked);
+                    assert!(report.findings.iter().any(|finding|
+                        finding.tier == crate::model_review::findings::FindingTier::PolicyBlocked));
+                }
+            },
+        ).await;
+    }
+
+    #[tokio::test]
+    async fn model_review_starter_without_native_recipe_uses_ordinary_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let sentinel = "invalid-provider-must-not-be-constructed";
+        let _env = env_lock::lock_env([
+            ("PERMAGENT_PATH_ROOT", Some(dir.path().to_str().unwrap())),
+            ("GOOSE_PROVIDER", Some(sentinel)),
+            ("GOOSE_MODEL", Some("unused-native-model")),
+        ]);
+        let recipe = dir.path().join("ordinary.yaml");
+        let mut declaration: serde_json::Value = serde_yaml::from_str(include_str!(
+            "../../goose-server/src/automation/model_review.yaml"
+        ))
+        .unwrap();
+        let fields = declaration.as_object_mut().unwrap();
+        fields.remove("native_tool");
+        fields.remove("produces_model_review");
+        fields.insert("extensions".into(), serde_json::json!([]));
+        std::fs::write(&recipe, serde_yaml::to_string(&declaration).unwrap()).unwrap();
+        let scheduler = scheduler_at(dir.path()).await;
+        let pool = scheduler.session_manager.pool_clone().await.unwrap();
+        let job = ScheduledJob {
+            id: "ordinary-model-review".into(),
+            starter_id: Some("model_review".into()),
+            source: recipe.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let error = crate::session::session_manager::TEST_SESSION_MANAGER
+            .scope(
+                scheduler.session_manager.clone(),
+                execute_job(
+                    job.clone(),
+                    (scheduler.jobs.clone(), scheduler.session_manager.clone()),
+                    job.id.clone(),
+                    CancellationToken::new(),
+                    None,
+                    None,
+                    None,
+                ),
+            )
+            .await
+            .unwrap_err();
+        // Exact provider-factory failure from providers::init::get_from_registry:
+        // proves this reached ordinary provider setup, not native validation.
+        assert_eq!(error.to_string(), format!("Unknown provider: {sentinel}"));
+        assert!(crate::model_review::report::latest(&pool)
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn scheduled_model_review_executes_and_persists() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        let _guard = env_lock::lock_env([
+            ("PERMAGENT_PATH_ROOT", Some(root)),
+            (
+                "GOOSE_PROVIDER",
+                Some("invalid-provider-must-not-be-constructed"),
+            ),
+        ]);
+        std::fs::write(dir.path().join("config.yaml"), "{}\n").unwrap();
+        std::fs::create_dir_all(dir.path().join("models")).unwrap();
+        std::fs::write(
+            dir.path().join("models/whisper-base-q8_0.gguf"),
+            b"controlled inventory",
+        )
+        .unwrap();
+        let recipe = dir.path().join("model_review.yaml");
+        std::fs::write(
+            &recipe,
+            include_str!("../../goose-server/src/automation/model_review.yaml"),
+        )
+        .unwrap();
+        let scheduler = scheduler_at(dir.path()).await;
+        let job = ScheduledJob {
+            id: "model_review".into(),
+            starter_id: Some("model_review".into()),
+            cron: "0 30 19 * * 0".into(),
+            source: recipe.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        install_job(&scheduler, job.clone()).await;
+        let pool = scheduler.session_manager.pool_clone().await.unwrap();
+        // The real cron entry owns a fire claim and calls the native scanner.
+        let task = scheduler.task_for_job(job.clone());
+        let due = instant("2026-09-20T22:30:00Z");
+        tokio::join!(task(due), task(due));
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM model_review_reports")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 1, "duplicate fire must scan once");
+        let report = crate::model_review::report::latest(&pool)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(report.summary.contains(crate::model_review::LOCAL_ONLY));
+        assert!(report
+            .inventory
+            .artifacts
+            .iter()
+            .any(|a| a.path == dir.path().join("models/whisper-base-q8_0.gguf")));
+        assert!(!report.findings.is_empty());
+        assert_eq!(
+            scheduler
+                .jobs
+                .lock()
+                .await
+                .get(&job.id)
+                .unwrap()
+                .1
+                .last_status,
+            Some(ScheduleRunStatus::Ok)
+        );
+        // Manual Run now shares the very same dispatch and typed persistence.
+        scheduler.run_now(&job.id).await.unwrap();
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM model_review_reports")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 2);
+        sqlx::query("DROP TABLE model_review_findings")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(scheduler.run_now(&job.id).await.is_err());
+        assert_eq!(
+            scheduler
+                .jobs
+                .lock()
+                .await
+                .get(&job.id)
+                .unwrap()
+                .1
+                .last_status,
+            Some(ScheduleRunStatus::Error)
+        );
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM model_review_reports")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 2, "persistence failure must roll back the report");
+    }
+
+    /// A fire of a paused job used to return with no log line, so an
+    /// auto-paused job (git-steward, after three "missing field title" runs)
+    /// simply went quiet. The skip must be visible, with the failure streak.
+    #[tokio::test]
+    async fn a_paused_fire_logs_the_skip_with_its_failure_streak() {
+        use std::sync::Mutex as StdMutex;
+        #[derive(Clone)]
+        struct Sink(Arc<StdMutex<Vec<u8>>>);
+        impl std::io::Write for Sink {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let scheduler = scheduler_at(dir.path()).await;
+        let mut job = weekly_job("paused-steward");
+        job.paused = true;
+        job.consecutive_failures = 3;
+        install_job(&scheduler, job.clone()).await;
+
+        let buf = Arc::new(StdMutex::new(Vec::new()));
+        let sink = Sink(buf.clone());
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::INFO)
+            .with_ansi(false)
+            .with_writer(move || sink.clone())
+            .finish();
+        {
+            // Thread-local default; the test runtime is current-thread, so the
+            // awaited fire logs on this thread.
+            let _default = tracing::subscriber::set_default(subscriber);
+            scheduler.task_for_job(job.clone())(instant("2026-09-21T12:00:00Z")).await;
+        }
+        let logs = String::from_utf8_lossy(&buf.lock().unwrap()).to_string();
+
+        assert!(
+            logs.contains("skipped this fire: paused"),
+            "no skip line: {logs}"
+        );
+        assert!(logs.contains("paused-steward"), "{logs}");
+        assert!(logs.contains("consecutive_failures=3"), "{logs}");
+        let jobs = scheduler.jobs.lock().await;
+        assert!(jobs.get(&job.id).unwrap().1.last_run == job.last_run);
     }
 }

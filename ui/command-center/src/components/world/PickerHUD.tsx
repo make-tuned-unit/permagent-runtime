@@ -40,7 +40,7 @@ export function PickerHUD({ visible, onClose }: PickerHUDProps) {
     <HudShell
       visible={visible}
       onClose={onClose}
-      title="THE PICKER"
+      title="The Picker"
       statusPill={
         status.live
           ? <Chip kind="state" color={pillColor} asOf={reading.asOf} pulse={status.pulse}>{status.label}</Chip>
@@ -55,7 +55,7 @@ export function PickerHUD({ visible, onClose }: PickerHUDProps) {
       </div>
 
       {status.unreachable && (
-        <Section title="SCANNER" trimColor={COLORS.neonAmber}>
+        <Section title="Scanner" trimColor={COLORS.neonAmber}>
           <div style={{ fontSize: textSize.micro, color: colors.text, lineHeight: 1.5 }}>
             {reading.error
               ? `Couldn't read the finance board — ${reading.error}.`
@@ -66,7 +66,7 @@ export function PickerHUD({ visible, onClose }: PickerHUDProps) {
       )}
 
       {p && (
-        <Section title="SCAN" trimColor={PICKER_TRIM}>
+        <Section title="Scan" trimColor={PICKER_TRIM}>
           <StatRow label="Scanner" value={p.reachable ? 'answering' : 'not answering'} />
           <StatRow label="In progress" value={p.scanInProgress ? 'yes' : 'no'} />
           <StatRow label="Last scan" value={p.scanDate ?? 'none on record'} />
@@ -82,7 +82,7 @@ export function PickerHUD({ visible, onClose }: PickerHUDProps) {
         </Section>
       )}
 
-      <Section title="AWAITING" trimColor={COLORS.neonAmber}>
+      <Section title="Awaiting" trimColor={COLORS.neonAmber}>
         <div style={{ fontSize: textSize.micro, color: colors.text, lineHeight: 1.5 }}>
           The Picker's own runs announce under the Financier's id, so its work
           currently lights that orb instead of this one. Until the attribution

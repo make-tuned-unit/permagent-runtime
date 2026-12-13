@@ -58,10 +58,12 @@ updates (they'd have to re-download once from a new keypair).
 ### 2. Dry run — prove the pipeline before touching Apple
 
 - [ ] Actions → Release → Run workflow (from `main`) with **dry_run** checked.
+- [ ] For the signed candidate gate, select the reviewed branch and check **signed_candidate**. The job notarizes and staples the DMG, mounts it read-only, and tests pairing and project recovery from an empty profile. It verifies the updater signature, checks that the extracted app and the installer contain the same signed code, runs the extracted recorder's self-test, and attaches the artifacts to the workflow run.
+- [ ] To check persisted credentials and project data from an earlier release, run `python3 ui/desktop/scripts/verify_bundle_pairing.py /path/to/candidate/Permagent.app --previous-app /path/to/previous/Permagent.app`. Both daemons run against one disposable profile.
 - [ ] It builds everything and publishes nothing; the `.dmg` + updater bundle
       are attached as a workflow artifact.
-- [ ] Download the artifact, install the `.dmg` on a Mac, and smoke-test
-      (right-click → Open; unsigned at this stage).
+- [ ] Download the artifact and smoke-test it on a Mac. Dry-run artifacts may
+      be unsigned and are for review only; they are not publishable releases.
 
 ### 3. Apple Developer signing + notarization (for a clean download)
 
@@ -76,6 +78,24 @@ the first time. From your Apple Developer account, set these repo secrets:
 | `APPLE_ID` | your Apple ID email |
 | `APPLE_PASSWORD` | an app-specific password (appleid.apple.com) |
 | `APPLE_TEAM_ID` | your 10-char team id |
+
+The signing identity is NOT committed. `ui/desktop/src-tauri/tauri.conf.json`
+sets `signingIdentity` to `null`, and Tauri reads the identity from the
+`APPLE_SIGNING_IDENTITY` environment variable. CI passes it from the secret
+above. For a local signed build, export it first:
+
+```sh
+export APPLE_SIGNING_IDENTITY="Developer ID Application: Your Name (TEAMID)"
+```
+
+With the variable unset the bundle is ad-hoc signed (fine for development; the
+identity changes every build, so keychain access prompts reappear).
+
+**Forks and the updater.** `plugins.updater.endpoints` in `tauri.conf.json`
+points at the official release feed and `pubkey` is the official update key. A
+fork that ships its own builds must replace BOTH with its own feed URL and
+minisign public key (generate the pair with `tauri signer generate`), or its
+users will be offered the upstream binary.
 
 Notes: signing enables the hardened runtime — the entitlements the daemon
 needs (V8 JIT) and the mic needs are in `src-tauri/Entitlements.plist`. The
@@ -108,7 +128,10 @@ git push origin v1.32.0
 
 The workflow preflights (tag matches the conf version, pubkey not a
 placeholder, updater key present), builds the daemon + bundle on macos-15,
-signs/notarizes if the Apple secrets exist, and publishes to a GitHub Release:
+and requires Developer ID signing, notarization, and updater signing for any
+tagged publish. It uploads to a draft release first, verifies the app and DMG
+signatures, notarization tickets, bundled UI/helper, updater signature, and
+manifest assets, then makes the release public:
 the versioned `.dmg`, the updater `.tar.gz` + `.sig`, `latest.json`, and a
 stable-named `Permagent.dmg`. Installed apps find the new version on their
 next launch.
@@ -117,9 +140,9 @@ After the run, verify the release page has all of: `Permagent.dmg`,
 `Permagent_<version>_aarch64.dmg`, `Permagent.app.tar.gz`, its `.sig`, and
 `latest.json`.
 
-**If the run fails after the tag exists:** fix, then re-run via Actions → Release
-→ Run workflow **on the tag** with dry_run unchecked — it re-publishes that
-tag's release.
+**If the run fails while the release is still a draft:** fix and re-run via
+Actions → Release on the same tag with dry_run unchecked. The workflow refuses
+to replace assets on an already public release; cut a new version tag instead.
 
 ## The website download
 

@@ -11,6 +11,7 @@ struct SplashView: View {
     @State private var showLine1 = false
     @State private var showLine2 = false
     @State private var fadingOut = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack {
@@ -45,10 +46,10 @@ struct SplashView: View {
                 HStack(spacing: 4) {
                     Text("Built to grow with you.")
                         .opacity(showLine1 ? 1 : 0)
-                        .offset(y: showLine1 ? 0 : 8)
+                        .offset(y: showLine1 || reduceMotion ? 0 : 8)
                     Text("Forever.")
                         .opacity(showLine2 ? 1 : 0)
-                        .offset(y: showLine2 ? 0 : 8)
+                        .offset(y: showLine2 || reduceMotion ? 0 : 8)
                         .shadow(color: Brand.cyan.opacity(showLine2 ? 0.3 : 0), radius: 10)
                 }
                 // tokens.ts: font.display / 14px / 600 / 0.08em, muted at 0.7.
@@ -59,7 +60,9 @@ struct SplashView: View {
             }
         }
         .opacity(fadingOut ? 0 : 1)
-        .animation(.easeOut(duration: 0.4), value: fadingOut)
+        // FUNCTIONAL timing, not a design duration: matches the 400 ms sleep in
+        // finish() that removes the splash once it has faded.
+        .motion(.easeOut(duration: 0.4), value: fadingOut)
         // Tapping skips, exactly as the web splash does.
         .contentShape(Rectangle())
         .onTapGesture { finish() }
@@ -67,9 +70,12 @@ struct SplashView: View {
             // Timings mirror Splash.tsx: one full Möbius revolution at double
             // speed (76 frames @30fps ≈ 2.53s), taglines arriving under it.
             try? await Task.sleep(for: .milliseconds(300))
-            withAnimation(.easeOut(duration: 0.8)) { showLine1 = true }
+            // The splash is a choreographed, timed brand moment (the sleeps
+            // below set a 2.5 s hold), so its curves are kept; Motion.animate
+            // still swaps them for the 150 ms fade under Reduce Motion.
+            Motion.animate(.easeOut(duration: 0.8)) { showLine1 = true }
             try? await Task.sleep(for: .milliseconds(900))
-            withAnimation(.spring(response: 0.8, dampingFraction: 0.6)) { showLine2 = true }
+            Motion.animate(.spring(response: 0.8, dampingFraction: 0.6)) { showLine2 = true }
             try? await Task.sleep(for: .milliseconds(1300))
             finish()
         }

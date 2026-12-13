@@ -1,0 +1,92 @@
+{
+  "before_home": [
+    {
+      "label": "In flight: 1, ready or in progress. Opens In flight.",
+      "frame": {
+        "y": 203.6666717529297,
+        "width": 172,
+        "x": 202,
+        "height": 110.66667175292969
+      },
+      "role": "AXButton"
+    },
+    {
+      "label": "Synthetic native Goals acceptance, goal state changed",
+      "frame": {
+        "height": 30.33333333333337,
+        "width": 326,
+        "x": 32,
+        "y": 550.3333333333333
+      },
+      "role": "AXButton"
+    },
+    {
+      "label": "Disposable lifecycle seed, goal state changed",
+      "frame": {
+        "x": 32,
+        "height": 30.33333333333337,
+        "y": 590.6666666666666,
+        "width": 326
+      },
+      "role": "AXButton"
+    },
+    {
+      "label": "Tab Bar",
+      "frame": {
+        "width": 390,
+        "height": 83,
+        "x": 0,
+        "y": 761
+      },
+      "role": "AXGroup"
+    }
+  ],
+  "after_center_tap": [
+    {
+      "label": "More",
+      "frame": {
+        "x": 16,
+        "height": 44,
+        "y": 47,
+        "width": 44
+      },
+      "role": "AXButton"
+    },
+    {
+      "label": "In Flight",
+      "frame": {
+        "height": 27.333333333333343,
+        "width": 75.66666666666666,
+        "x": 18,
+        "y": 107
+      },
+      "role": "AXStaticText"
+    },
+    {
+      "label": "Couldn't load active goals. Try again.",
+      "frame": {
+        "x": 19.16666603088379,
+        "width": 351.6666564941406,
+        "height": 159.66665649414062,
+        "y": 268.3333435058594
+      },
+      "role": "AXButton"
+    },
+    {
+      "label": "Tab Bar",
+      "frame": {
+        "y": 761,
+        "x": 0,
+        "width": 390,
+        "height": 83
+      },
+      "role": "AXGroup"
+    }
+  ],
+  "tap_points": [
+    288,
+    259
+  ],
+  "hub_running_during_manual_tap": false,
+  "screenshot": "iphone-17e-goals-offline-after-hub-stop.png"
+}

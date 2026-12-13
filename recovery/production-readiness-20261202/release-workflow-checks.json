@@ -1,0 +1,785 @@
+{
+  "candidateDaemonSha256": "bf2a2f9c8a6b36cea455b099d0377ccde9842ae51a7a41070d2d510eba116f51",
+  "calendar": {
+    "result": "passed",
+    "phases": [
+      "isolated daemon started; bearer token read only from fresh profile",
+      "draft created via ordinary project-card route",
+      "generated local compose PNG and read it back through ordinary media route",
+      "approved through ordinary route; mock received one upload and one POST /posts",
+      "explicit receipt refresh performed GET /posts and mapped PUBLISHED to posted",
+      "daemon restarted on same isolated profile; GET read back durable receipt",
+      "paired Chromium and actual Grow UI rejected mismatched receipt and linked correct Postiz ID",
+      "Lost receipt: simultaneous approval and stale edit blocked, restart retained reservation, three invalid lookups refused, correct receipt linked with GET, exactly one provider create",
+      "Daemon interrupted: simultaneous approval and stale edit blocked, restart retained reservation, three invalid lookups refused, correct receipt linked with GET, exactly one provider create",
+      "failed media upload safely retried; exactly one provider create",
+      "Downloads attachment routed to Calendar; the user's original PNG and filename reached the approved upload"
+    ],
+    "mock_counts": {
+      "upload": 6,
+      "create_post": 5,
+      "list_posts": 10,
+      "unexpected": 0
+    },
+    "synthetic_png_bytes": 27046,
+    "restart_persistence": true,
+    "candidateDaemonSha256": "bf2a2f9c8a6b36cea455b099d0377ccde9842ae51a7a41070d2d510eba116f51",
+    "pairedUiIndexSha256": "1e5cd7e9431429fa5858010618cc2728e7767f096176c7b5d7e12dff54dfd504",
+    "receipt": "agent-stress/calendar-final.json"
+  },
+  "browserPhoneWorkspaces": {
+    "screens": [
+      {
+        "label": "Home",
+        "viewport": 390,
+        "width": 390,
+        "pageWidth": 390
+      },
+      {
+        "label": "Projects",
+        "viewport": 390,
+        "width": 390,
+        "pageWidth": 390
+      },
+      {
+        "label": "People",
+        "viewport": 390,
+        "width": 390,
+        "pageWidth": 390
+      },
+      {
+        "label": "Build",
+        "viewport": 390,
+        "width": 390,
+        "pageWidth": 390
+      },
+      {
+        "label": "Grow",
+        "viewport": 390,
+        "width": 390,
+        "pageWidth": 390
+      },
+      {
+        "label": "Finance",
+        "viewport": 390,
+        "width": 390,
+        "pageWidth": 390
+      },
+      {
+        "label": "Automate",
+        "viewport": 390,
+        "width": 390,
+        "pageWidth": 390
+      },
+      {
+        "label": "World",
+        "viewport": 390,
+        "width": 390,
+        "pageWidth": 390
+      },
+      {
+        "label": "Brain",
+        "viewport": 390,
+        "width": 390,
+        "pageWidth": 390
+      },
+      {
+        "label": "Home",
+        "viewport": 320,
+        "width": 320,
+        "pageWidth": 320
+      },
+      {
+        "label": "Projects",
+        "viewport": 320,
+        "width": 320,
+        "pageWidth": 320
+      },
+      {
+        "label": "People",
+        "viewport": 320,
+        "width": 320,
+        "pageWidth": 320
+      },
+      {
+        "label": "Build",
+        "viewport": 320,
+        "width": 320,
+        "pageWidth": 320
+      },
+      {
+        "label": "Grow",
+        "viewport": 320,
+        "width": 320,
+        "pageWidth": 320
+      },
+      {
+        "label": "Finance",
+        "viewport": 320,
+        "width": 320,
+        "pageWidth": 320
+      },
+      {
+        "label": "Automate",
+        "viewport": 320,
+        "width": 320,
+        "pageWidth": 320
+      },
+      {
+        "label": "World",
+        "viewport": 320,
+        "width": 320,
+        "pageWidth": 320
+      },
+      {
+        "label": "Brain",
+        "viewport": 320,
+        "width": 320,
+        "pageWidth": 320
+      }
+    ],
+    "errors": []
+  },
+  "librarianScheduled": {
+    "model": "gemma4:e4b-it-qat",
+    "source": "synthetic local coding turn",
+    "seeded": true,
+    "persisted_after_restart": true,
+    "source_revision_for_routing": "b99abc3fc"
+  },
+  "packaging": {
+    "type": "local bundle layout; not a signed installer",
+    "pairingRelaunches": [
+      "Bundled browser assets loaded. One-time pairing and saved project survived relaunch.",
+      "Bundled browser assets loaded. One-time pairing and saved project survived relaunch."
+    ],
+    "sourceDaemonSha256": "41de1a4c7f273d14032fd332e1cf5cc2b91acadca6c21659e1e08f7347053a15",
+    "stagedDaemonSha256": "799cc3a99ae71242ef47ce7895b4de88c6bde4b15056172607213862e8d8aacc",
+    "webIndexSha256": "027dc7ed932683e70f9a3aa8213f2af02e97cca4d73181c4444f389df128171d"
+  },
+  "commandCenterTests": {
+    "testFiles": 725,
+    "assertions": {
+      "passed": 7129,
+      "skipped": 4,
+      "failed": 0
+    },
+    "runnerSuccess": true,
+    "defaultSkipped": [
+      "reads a private roster proof through the product verifier on a disposable loopback Anvil chain",
+      "verified group → one local synthetic split fixture (harness only) denies revoked, expired, stale-epoch, or non-compute membership before any fixture launch",
+      "verified group → one local synthetic split fixture (harness only) rechecks both peers at collection and rejects an expired or revoked lease",
+      "verified group → one local synthetic split fixture (harness only) runs exactly one bounded child process after verified admission and collects redacted evidence"
+    ],
+    "runtime": "Node 22.23.5; one isolated worker; NODE_OPTIONS=--no-experimental-webstorage",
+    "typecheck": "passed",
+    "viteModules": 3419,
+    "execution": "One default suite run in 872.76 seconds.",
+    "passedFiles": 723,
+    "skippedFiles": 2,
+    "explicitOptInReruns": {
+      "privateRostersOnLocalAnvil": {
+        "passed": 1,
+        "durationMs": 423
+      },
+      "consentAndTwoStageMlxFixture": {
+        "passed": 3,
+        "durationMs": 2897
+      },
+      "failed": 0,
+      "scope": "Loopback Anvil chain and two MLX staging processes on one M4."
+    }
+  },
+  "guardWithWorkerUnavailable": {
+    "newProject": true,
+    "goalState": "ready",
+    "workerAttempts": 0,
+    "morningBriefingVisible": true,
+    "receipt": "agent-stress/guard-unpaused-unavailable-worker-postfix.json"
+  },
+  "calendarImageService": {
+    "service": "loopback HTTP fixture",
+    "validImageSource": "mflux",
+    "invalidImageSource": "compose",
+    "validImageDimensions": [
+      1080,
+      1350
+    ],
+    "receipts": [
+      "agent-stress/grow-mflux-final-f90db5-valid.json",
+      "agent-stress/grow-mflux-final-f90db5-invalid.json"
+    ],
+    "adapterReceipts": [
+      "agent-stress/grow-mflux-adapter-calendar-valid.json",
+      "agent-stress/grow-mflux-adapter-calendar-invalid.json"
+    ],
+    "actualNeuralDraft": {
+      "candidateDaemonSha256": "bf2a2f9c8a6b36cea455b099d0377ccde9842ae51a7a41070d2d510eba116f51",
+      "checkpoint": "mflux-community/z-image-turbo-mflux-q4",
+      "checkpointRevision": "f427e257d8e6ffa03edd4d9ac554a05809da456c",
+      "normalCardFormat": "text",
+      "channel": "li",
+      "adapterElapsedMs": 128031,
+      "cardToReadyMs": 128309,
+      "modelProcessNetworkPolicy": "Metal passed Seatbelt preflight; loopback allowlist, external egress denied by policy",
+      "width": 1200,
+      "height": 627,
+      "source": "mflux",
+      "pngBytes": 1095882,
+      "pngSha256": "8160ee6c4a5dd3d0b83e9a7b966de183200d4583bb48e57418c038e668449098",
+      "byteIdenticalAfterRestart": true,
+      "receipt": "agent-stress/calendar-mflux-neural-success-20261202.json",
+      "image": "agent-stress/calendar-z-image-turbo-q4-1200x627-20261202.png"
+    }
+  },
+  "agoraRelay": {
+    "verifiedText": "delivered",
+    "network": "loopback",
+    "selectedCandidateTypes": [
+      "relay",
+      "relay"
+    ],
+    "receipt": "agent-stress/mesh-turn-loopback-e2e.receipt.json"
+  },
+  "iphone": {
+    "onScreenClaim": "accepted",
+    "homeActiveGoalCount": 1,
+    "individualGoalAfterRelaunch": "READY",
+    "receipt": "agent-stress/iphone-17e-pairing-goals.receipt.json",
+    "pairingEnvironmentAfterRelaunch": false,
+    "sameHubOnlineAfterRelaunch": true
+  },
+  "targetedRustTests": {
+    "profile": "test, rustls-tls, no default features",
+    "core": {
+      "grow media": 40,
+      "briefings": 8,
+      "worker identity and config": 40,
+      "fresh profile owner briefing": 1
+    },
+    "daemon": {
+      "Guard": 13,
+      "device registry": 21,
+      "package resources": 2
+    },
+    "distinctPassed": 125,
+    "failed": 0,
+    "execution": "Fresh core and daemon test binaries, local native runtime libraries; isolated defensive repair fixtures.",
+    "candidateDaemonSha256": "f90db5af061c6e6b16aff38e85489cb417d899f855daf6d9e1dbbc1e6de4221a"
+  },
+  "previousAcceptanceDaemonSha256": "f90db5af061c6e6b16aff38e85489cb417d899f855daf6d9e1dbbc1e6de4221a",
+  "standaloneWorkers": {
+    "candidateDaemonSha256": "41de1a4c7f273d14032fd332e1cf5cc2b91acadca6c21659e1e08f7347053a15",
+    "triggers": [
+      "roadmap goal insertion",
+      "passive Guard source enrollment"
+    ],
+    "actualCLI": "Claude Code 2.1.334",
+    "model": "scripted local provider",
+    "boardReceipt": "agent-stress/claude-board-candidate.json",
+    "guardReceipt": "agent-stress/claude-guard-candidate.json",
+    "workerCommitAndSummaryPersisted": true,
+    "independentModelReviewedRepair": "open",
+    "machineFilesExcludedFromLaterBoardCommit": "agent-stress/claude-board-clean-patch.json"
+  },
+  "playbook": {
+    "candidateDaemonSha256": "f90db5af061c6e6b16aff38e85489cb417d899f855daf6d9e1dbbc1e6de4221a",
+    "provider": "loopback Ollama-compatible fixture",
+    "groundedDecisions": 2,
+    "duplicateAfterRestart": false,
+    "receipt": "agent-stress/decision-playbook-loopback.receipt.json"
+  },
+  "verifiedRoomLink": {
+    "verifiedRoutes": [
+      "direct",
+      "relay"
+    ],
+    "viewports": [
+      1280,
+      390,
+      320
+    ],
+    "browserReportedRoundTrip": true,
+    "browserReportedUploadCapacity": false,
+    "inferenceExecuted": false,
+    "receipt": "agent-stress/mesh-link-diagnostic-ui/receipt.json"
+  },
+  "splitProductChat": {
+    "daemon": "f90db5af061c6e6b16aff38e85489cb417d899f855daf6d9e1dbbc1e6de4221a",
+    "QwenDefault": {
+      "productPromptTokens": 16672,
+      "toolSchemasReceived": 67,
+      "toolSchemasExecuted": 0,
+      "splitMilliseconds": 8555.932,
+      "serialMilliseconds": 8279.276,
+      "serialTokenParity": true,
+      "persisted": true,
+      "arithmeticTaskPassed": false
+    },
+    "hostCount": 1,
+    "receipts": [
+      "agent-stress/split-chat/qwen-chat-default-acceptance.json",
+      "agent-stress/split-chat/qwen-chat-acceptance.json"
+    ]
+  },
+  "legacyGmailUpgrade": {
+    "candidateDaemonSha256": "bf2a2f9c8a6b36cea455b099d0377ccde9842ae51a7a41070d2d510eba116f51",
+    "legacyPreference": true,
+    "legacyReaderHealth": "disabled",
+    "before": {
+      "provider": "gmail",
+      "connected": false,
+      "token_present": true
+    },
+    "after": {
+      "provider": "gmail",
+      "connected": false,
+      "token_present": false
+    },
+    "repeatedCleanupSucceeded": true,
+    "unrelatedSettingsPreserved": true,
+    "legacyExtensionDisabled": true,
+    "scope": "synthetic marker; private profile; loopback-only sandbox; no mailbox access",
+    "receipt": "agent-stress/legacy-gmail-cleanup-final.json"
+  },
+  "customProviderBilling": {
+    "candidateDaemonSha256": "5581a906c946eb030377d0aacd0446dbe223d6bef60736173c7e566b84cdefc3",
+    "browserSettings": "passed",
+    "providerMetadataRequests": [
+      "GET /v1/models"
+    ],
+    "inferenceCalls": 0,
+    "receipt": "agent-stress/split-chat/provider-billing-browser.json"
+  },
+  "verifiedGroupInference": {
+    "result": "passed",
+    "hardware": "one Apple Silicon Mac; two isolated Chromium profiles and two MLX processes",
+    "model": "SmolLM2-135M-Instruct",
+    "revision": "422de227b90002f443a21a58b1087f6ee7632731",
+    "approvals": "owner-signed membership and compute scope, two holder opt-ins, then peer accepted this job",
+    "serialTokenParity": true,
+    "admissionsBeforePeerAcceptance": 0,
+    "admissionsAfterWithdrawalInOtherTab": 0,
+    "rank1ReceivedPrompt": false,
+    "bothCachesClosed": true,
+    "measuredFirstThroughLastStageHttpMs": 2124,
+    "receipt": "agent-stress/mesh-split-room.json",
+    "participatingDevicesPhysicallyDistinct": false,
+    "generalChatGroupPlacement": false,
+    "repeatVisualReceipt": "agent-stress/mesh-split-room-appearance.json",
+    "samePromptStageIntervalSamplesMs": [
+      2124,
+      314
+    ],
+    "macOSWebViewConnection": "agent-stress/mesh-runner-wkwebview.json",
+    "singleHostLatency": {
+      "scope": "Single physical host; loaded stages; local WebRTC; one approved request. Includes EOS among returned IDs.",
+      "acceptedToFirstRank1TokenMs": 144,
+      "acceptedToOwnerAnswerVisibleMs": 281,
+      "rank1TokenIntervals": 8,
+      "rank1DecodeIntervalMs": 126,
+      "rank1TokensPerSecondAfterFirst": 63.3
+    },
+    "latencyReceipt": "agent-stress/mesh-split-room-latency.json"
+  },
+  "guardNativeVerification": {
+    "pass": {
+      "candidateDaemonSha256": "bf2a2f9c8a6b36cea455b099d0377ccde9842ae51a7a41070d2d510eba116f51",
+      "provider": "scripted Messages API responses on loopback",
+      "worker": "claude_code",
+      "result": "pass",
+      "workerCommit": "96e084f1501356995f956c02e555f58ae9dfa35b",
+      "cardAfterRestart": "review",
+      "originalBranchPreserved": true,
+      "receipt": "agent-stress/guard-native-final-pass.json",
+      "actualCliVersion": "2.1.335"
+    },
+    "empty-suite": {
+      "candidateDaemonSha256": "bf2a2f9c8a6b36cea455b099d0377ccde9842ae51a7a41070d2d510eba116f51",
+      "provider": "scripted Messages API responses on loopback",
+      "worker": "claude_code",
+      "result": "fail",
+      "workerCommit": "9a93b66e4af61eef9eb8fe9789102b98b30bfcb4",
+      "cardAfterRestart": "ready",
+      "originalBranchPreserved": true,
+      "receipt": "agent-stress/guard-native-final-empty.json",
+      "actualCliVersion": "2.1.335"
+    }
+  },
+  "onboardingCoach": {
+    "provider": "deterministic local fixture",
+    "lesson": "brain",
+    "lessonToolCalls": 1,
+    "durableAfterRestart": true,
+    "nextTarget": "Projects workspace",
+    "receipt": "agent-stress/onboarding-coach-local-e2e.json"
+  },
+  "forecaster": {
+    "toolDiscovery": "Auto mode with advertised discovery and execution",
+    "wiring": "seven-step ETS forecast persisted; 40-point history refused",
+    "modelAuthoredResults": {
+      "gemmaDefault": "context overflow",
+      "miniCpmBounded": "response length and stream timeout",
+      "miniCpmWithDiscovery": "repeated tool discovery, timed out",
+      "qwenFocused": "printed tool-shaped JSON as text, no actual tool run",
+      "gemmaFocused": "Gemma 4 E4B QAT called series and forecast in both focused sessions, reported the saved seven-step ETS result and the 40-of-180 refusal; the positive answer and single row survived restart.",
+      "gemmaFocusedRepeat": "Returned the saved forecast and correct refusal, but skipped the requested forecast call on the short series.",
+      "gemmaStockDiscovery": "Estimated 36,350 prompt tokens for a 32,768-token session with 33 extensions and 175 catalog tools; no calls or rows."
+    },
+    "report": "agent-stress/forecaster-local-e2e.md",
+    "deterministicReceipt": "agent-stress/forecaster-deterministic-final-20261202.json",
+    "focusedModelReceipt": "agent-stress/forecaster-gemma-focused-20261203.json",
+    "priorQwenFocusedReceipt": "agent-stress/forecaster-qwen-focused-20261202.json",
+    "focusedRepeatReceipt": "agent-stress/forecaster-gemma-repeat-20261203.json",
+    "stockDiscoveryReceipt": "agent-stress/forecaster-gemma-default-discovery-20261203.json"
+  },
+  "surfaceCoverage": {
+    "inventory": "endpoint-inventory.json",
+    "auditSourceRevision": "6f5800940b5a3108e36b4c7ff86c4c68f5f31d54",
+    "browserAndRoster": "surface-and-roster-coverage.json",
+    "uniqueAgentIds": 19,
+    "rosterCycles": 2,
+    "parallelClients": 8
+  },
+  "approvedCouncil": {
+    "candidateDaemonSha256": "bf2a2f9c8a6b36cea455b099d0377ccde9842ae51a7a41070d2d510eba116f51",
+    "provider": "two configured zero-fee custom seats, scripted loopback completions",
+    "unapprovedProviderCalls": 0,
+    "approvedRoute": "POST /api/council/convene",
+    "seatCount": 2,
+    "calls": {
+      "first opinion": 2,
+      "response to peers": 2,
+      "chair report": 1
+    },
+    "positions": 4,
+    "headline": "Rehearse recovery before release",
+    "verdict": "VERDICT: ACT — Restore the sample backup and record the result.",
+    "inboxAction": "Rehearse a clean restore",
+    "projectLinked": true,
+    "durableReportAndOpenActionAfterRestart": true,
+    "publications": 0,
+    "receipt": "agent-stress/council-approved.json"
+  },
+  "nativeDisplayPreferences": {
+    "shellUnitTestsPassed": 255,
+    "shellUnitTestsFailed": 0,
+    "profile": "macOS, no default features, locked dependencies; real Tauri application test binary",
+    "startupReads": [
+      "reduce_transparency",
+      "increase_contrast"
+    ],
+    "livePreferenceToggleOnSignedApp": "open",
+    "registeredCommandCount": 58
+  },
+  "legacyGmailCliReceipt": "agent-stress/legacy-gmail-cli.json",
+  "growthMeasurement": {
+    "candidateDaemonSha256": "33fabe146c90d698a3b0149c5e112488cf7be8283672f84d213896bac145a7a7",
+    "ownerResult": "Helped · 1; +60% at 28d",
+    "windowsJudged": [
+      7,
+      14,
+      28
+    ],
+    "repeatWindowsJudged": 0,
+    "browserReadAfterRestart": true,
+    "receipt": "agent-stress/growth-measurement.json",
+    "scope": "Previously admitted synthetic action, synthetic analytics and shifted calendar dates."
+  },
+  "guardRealLocalWorker": {
+    "provider": "gemma4:e4b-it-qat",
+    "worker": "installed Claude Code using a bounded local tool adapter and a synthetic two-file fixture",
+    "modelAuthoredRepair": true,
+    "nativeVerifiedExactCommit": true,
+    "wheelTestRejectedOriginalPinAndOriginalBehavior": true,
+    "nativeReceiptAndBudgetPersistedAfterRestart": true,
+    "receipt": "agent-stress/guard-gemma-model-authored-20261203.json",
+    "previousQwenAttempt": "agent-stress/guard-local-qwen-e2e-v6.json",
+    "checkpointBoundRubric": "agent-stress/guard-gemma-review-20261203.json",
+    "ownerScopedControl": "agent-stress/guard-gemma-owner-scope-control-20261203.json",
+    "finalOwnerScopedRun": {
+      "normalDaemonSha256": "50de62a89077a74be391408aacb2547021186a43829a89abe3dbf012a791371c",
+      "workerBudget": "two writes declared before dispatch",
+      "modelFinalTextMatchedPersistedWorkerSummary": true,
+      "workerHead": "b819385330c39941d95c9e1948d557a8b7da52b6",
+      "nativeVerifiedExactCommit": true,
+      "reviewerRanOwnerDeclaredCheck": "passed",
+      "rubricModel": "qwen2.5-coder:7b",
+      "rubric": {
+        "intent_match": "pass",
+        "evidence_attached": "fail",
+        "checks_support": "pass",
+        "path_discipline": "pass"
+      },
+      "independentApprovalInvoked": false,
+      "afterRestart": "Review with retained refusal",
+      "receipt": "agent-stress/guard-gemma-reviewed-candidate-20261203.json",
+      "ordinaryRetries": "agent-stress/guard-gemma-review-worker-refusals-20261203.json"
+    }
+  },
+  "signingPreflight": {
+    "matchingInstalledDeveloperIdIdentityLocallyAvailable": true,
+    "updaterSigningEnvironmentConfiguredInThisSession": false,
+    "notaryAppleIdEnvironmentConfiguredInThisSession": false,
+    "signedCandidateCIExecuted": false,
+    "physicalAppleDeviceConnectedInDevicectlView": false
+  },
+  "nativeDesktopBridge": {
+    "scope": "foreground, ad-hoc sealed debug bundle, two launches with an isolated configured Build workspace",
+    "navigationReadPairs": 4,
+    "firstAttemptPairsPassed": 4,
+    "detachedControlHttpStatus": 503,
+    "backgroundDuringExploration": "504 navigation timeouts",
+    "receipt": "agent-stress/native-desktop-bridge-20261203.json",
+    "developerIdSignedHiddenRuns": {
+      "receipt": "agent-stress/apple-client-20261203.json",
+      "passed": 3,
+      "longestHiddenSeconds": 60,
+      "remainedHiddenAndInactive": true,
+      "revokedBothRoutes": 401
+    }
+  },
+  "inFlightComputeWithdrawal": {
+    "scope": "two browser profiles and two MLX stages on one Mac",
+    "barrierRank": 1,
+    "barrierSequence": 5,
+    "tokenComputedBeforeWithdrawal": 34,
+    "visibleAnswerAfterWithdrawal": false,
+    "bothCachesClosed": true,
+    "receipt": "agent-stress/mesh-split-room-inflight-withdrawal.json"
+  },
+  "wholeProfileRecovery": {
+    "scope": "cold filesystem profile restored on the same Mac at the original path",
+    "verifiedOnCandidateDaemonSha256": "177f9e40f3b29a5bf84b80bc8755e5fed743ce3eaf21bd319edbf82403df1875",
+    "independentRoundTrips": 2,
+    "liveBackupRefused": true,
+    "restartedHttpReadback": [
+      "session id",
+      "configuration value",
+      "attachment bytes"
+    ],
+    "receipt": "agent-stress/whole-profile-recovery.json",
+    "subsequentVerifiedDaemonSha256": [
+      "5aaa72fa6892687dfa7043599a0f39fdb18aa231a5aa46f563a1b2f1a4244692",
+      "50de62a89077a74be391408aacb2547021186a43829a89abe3dbf012a791371c"
+    ]
+  },
+  "handoffNativeRegressions": {
+    "corePassed": 110,
+    "daemonPassed": 52,
+    "additionalBackupRegressionPassed": 1,
+    "failed": 0,
+    "receipt": "agent-stress/native-regressions-20261203.json",
+    "finalNormalDaemonSha256": "50de62a89077a74be391408aacb2547021186a43829a89abe3dbf012a791371c",
+    "supplementalCheckpointChecks": {
+      "passed": 8,
+      "failed": 1,
+      "failure": "stale-evidence auto-land trunk-tip assertion"
+    }
+  },
+  "december3ExperienceChecks": {
+    "wholeProfileBrain": {
+      "receipt": "agent-stress/brain-reindex-forget-20261203.json",
+      "passed": true,
+      "sources": [
+        "project code map",
+        "document",
+        "project note"
+      ],
+      "twoProjects": true,
+      "exactKeyForgetSurvivedRestart": true
+    },
+    "physicalCompanionAndSignedDesktop": {
+      "receipt": "agent-stress/apple-client-20261203.json",
+      "physicalHandsetInstalledAndLaunched": true,
+      "physicalPairing": "blocked on iPhone unlock",
+      "terminalHideRedockSamePid": true,
+      "notarized": false
+    },
+    "independentCouncil": {
+      "receipt": "agent-stress/council-local-models-20261203.json",
+      "models": 2,
+      "opinions": 4,
+      "countingChairCalls": 5,
+      "approvedActionRetained": true
+    },
+    "peerTransportLoss": {
+      "receipt": "agent-stress/mesh-split-room-peer-disconnect-20261203.json",
+      "peerClosedDuringRealInference": true,
+      "noLateReply": true,
+      "remoteLeaseExpired": true,
+      "freshHandshake": true,
+      "scope": "two browser profiles on one physical Mac"
+    },
+    "householdAndLiveBoard": {
+      "receipt": "agent-stress/finance-market-reconciliation-20261203.json",
+      "household": "passed",
+      "liveMarkToMarketArithmetic": "passed",
+      "independentQuoteConfirmation": "HTTP 429",
+      "independentSpotReference": "agent-stress/finance-cross-venue-20261203.json",
+      "independentEquityAndFx": {
+        "receipt": "agent-stress/finance-equity-fx-reference-20261203.json",
+        "sameMinuteNasdaqDifferenceBasisPoints": -0.8684,
+        "sameMinuteKrakenCloseDifferenceBasisPoints": 0.2104,
+        "equityPreviousClose": "disagreed in the first candidate",
+        "correctedPreviousClose": "agent-stress/finance-corrected-close-20261203.json"
+      }
+    },
+    "extensionLifecycle": {
+      "receipt": "agent-stress/extension-lifecycle-20261203.json",
+      "realStdioToolListed": true,
+      "revokedProbeRefused": true,
+      "removedAfterRestart": true,
+      "credentials": "disposable file backend",
+      "developerIdSignedSidecarReceipt": "agent-stress/extension-lifecycle-signed-20261203.json"
+    },
+    "automateAndSkills": {
+      "receipt": "agent-stress/automation-recovery-20261203.json",
+      "actualScheduledFailureCount": 3,
+      "approvalAndRetry": "passed",
+      "twoSearchTasksProducedSkill": true,
+      "skillSurvivedRestart": true,
+      "provider": "deterministic loopback fixture",
+      "realDeadLetterRetried": true,
+      "missedOneTimeSchedules": {
+        "receipt": "agent-stress/scheduler-downtime-20261203.json",
+        "processSuspendResume": "passed",
+        "daemonShutdownRestart": "passed",
+        "activeExecutions": 2,
+        "unintendedPausedExecutions": 0,
+        "physicalMachineSleepAndReboot": "outstanding"
+      },
+      "durableLocalNoteRecovery": "agent-stress/dead-letter-recovery-after-20261203.json",
+      "individualRetryScope": "One explicitly approved, idempotent local note. Two concurrent retries accepted one request and exactly one note persisted after restart.",
+      "twoAccurateModelAuthoredClockExecutions": "agent-stress/recurring-clock-authored-recipe-20261203.json",
+      "effectiveProviderSelection": "agent-stress/scheduled-model-route-20261203.json"
+    },
+    "externalBoardWorkers": {
+      "codex": "agent-stress/board-codex-subscription-20261203.json",
+      "cursor": "agent-stress/board-cursor-subscription-20261203.json",
+      "codexResult": "one-file commit, native test passed, Review",
+      "cursorResult": "provider quota, ready for owner",
+      "billedPerAttemptUsd": "unavailable",
+      "ordinaryBoardBinding": "legacy_unverified"
+    },
+    "workflowRustTests": {
+      "receipt": "agent-stress/user-workflow-rust-20261203.json",
+      "uniquePassed": 731,
+      "selectors": 26,
+      "ignored": 1
+    },
+    "scopedModelCalibration": {
+      "receipt": "agent-stress/forecaster-interval-validation-20261203.json",
+      "seventhDayFixedTrend": {
+        "covered": 77,
+        "series": 96
+      },
+      "seventhDayVariableLevel": {
+        "covered": 71,
+        "series": 96
+      },
+      "npmHoldouts": {
+        "receipt": "agent-stress/forecaster-npm-holdout-20261203.json",
+        "packages": 8,
+        "forecastOriginsPerPackage": 22,
+        "coveredDays": 961,
+        "totalDays": 1232,
+        "daySevenCoverage": "139/176"
+      }
+    },
+    "managedRoomRunner": {
+      "receipt": "agent-stress/managed-mesh-stage-20261203.json",
+      "freshInstallAndRepeat": true,
+      "bothRanksStarted": true,
+      "serialTokenParity": true,
+      "admissionsAfterWithdrawal": 0
+    },
+    "commandCenterRerun": {
+      "receipt": "agent-stress/command-center-regression-20261203.json",
+      "run": "isolatedFullRepeat",
+      "fileCount": 725,
+      "assertions": {
+        "passed": 7132,
+        "skipped": 4
+      },
+      "failedCases": [],
+      "sourceRevision": "b67055aa404fde7bccd67136955dede1010fcb51",
+      "latestFullRun": {
+        "source": "eeeee32e5",
+        "files": 725,
+        "passed": 7134,
+        "skipped": 4,
+        "exitCode": 0,
+        "receipt": "agent-stress/command-center-regression-20261203.json"
+      }
+    },
+    "recorderSourceSelection": "agent-stress/meeting-recorder-source-selection-20261203.json",
+    "stockOnboarding": "agent-stress/onboarding-local-stock-20261203.json",
+    "stockForecasterSeriesControl": "agent-stress/forecaster-stock-multi-series-control-20261203.json",
+    "nativeCheckpointVerification": "agent-stress/checkpoint-review-regressions-20261203.json",
+    "priorWorldWorker": {
+      "thread": "01a23770-a2c1-75f3-a223-452c7916057f",
+      "lastTurn": "01a239bf-4c32-7692-83d6-6ac5f7441958",
+      "lastTurnStatus": "usage limit before any recorded action",
+      "latestCompletedWork": "a1923c69a",
+      "candidateIncludesReportedWork": [
+        "a1923c69a",
+        "f69987834",
+        "4fb282473",
+        "9b7716265",
+        "cebe57a9b"
+      ],
+      "designNotes": "The earlier worker reported leaving separate design documents uncommitted as requested. All five candidate commits are ancestors of the release source."
+    },
+    "stockForecasterNamedSeries": "agent-stress/forecaster-stock-exact-name-20261203.json",
+    "smallContextDiagnostic": "agent-stress/stock-chat-small-window-diagnostic-20261203.json",
+    "externalWorkerCostCoverage": "agent-stress/subscription-cost-coverage-20261203.json",
+    "meetingNotesAndTasks": {
+      "syntheticAudio": "agent-stress/meetings-full-feature-before-20261203.json",
+      "singleRecording": "agent-stress/meeting-single-linked-cards-20261203.json",
+      "reopenInBrowser": "agent-stress/meeting-task-browser-20261203.json",
+      "checksPassed": 28,
+      "actualTasks": [
+        "Review accessibility checklist",
+        "Confirm venue step-free route"
+      ],
+      "physicalCapture": "awaiting consented device session"
+    },
+    "financierPositionValuation": {
+      "receipt": "agent-stress/financier-position-value-20261203.json",
+      "priorControl": "agent-stress/financier-position-arithmetic-control-20261203.json",
+      "sourceRevision": "e16eb69eb",
+      "datedNativeValuation": true,
+      "allFiguresPresent": true,
+      "directionReported": true,
+      "declinedMissingQuote": true,
+      "answersRetained": true,
+      "independentStatusReported": false,
+      "spotCompared": false,
+      "passed": false
+    },
+    "guardNativeOwnerPin": {
+      "receipt": "agent-stress/guard-native-gemma-owner-pin-20261203.json",
+      "priorQwenNoEdit": "agent-stress/guard-native-qwen-no-edit-20261203.json",
+      "sourceRevision": "e16eb69eb",
+      "ownerActionVisible": true,
+      "promptContractClean": true,
+      "candidateProvenanceVerified": true,
+      "independentFixtureDifferentialPassed": true,
+      "crossFamilyReviewFailClosed": "worker model family unknown; cannot pick an independent reviewer (worker route ollama/gemma4:e4b-it-qat)",
+      "noTrunkChange": true,
+      "passed": false
+    },
+    "releaseBundleVerification": {
+      "sourceRevision": "ad52cc33f",
+      "bundle": "ui/desktop/src-tauri/target/release/bundle/macos/Permagent.app",
+      "dmg": "ui/desktop/src-tauri/target/release/bundle/dmg/Permagent_1.31.0_aarch64.dmg",
+      "audiocapSelfTestChecks": 302,
+      "sherpaOnnxVersion": "1.13.4",
+      "bundleLoaderPassed": true,
+      "codesignDeepStrictAdHoc": true,
+      "pairingSmokePassed": true,
+      "previousAppUpgradeAndRollbackPassed": true
+    }
+  }
+}

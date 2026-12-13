@@ -17,18 +17,14 @@ import { font, radius, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { Panel } from './Panel';
-import type { Card, Project, ProjectMemory, ProjectNote } from './types';
+import type { BoardColumn, Card, Project, ProjectMemory, ProjectNote } from './types';
+import { describeTask, groupTaskRuns, type FeedItem } from './activityFeed';
 
 import { Tooltip } from '../common/Tooltip';
-type ActivityItem = {
-  id: string;
-  kind: 'memory' | 'note' | 'task';
-  title: string;
-  detail: string;
-  timestamp: string;
-};
+type ActivityItem = FeedItem;
 
-export function ActivityPanel({ project }: { project: Project }) {
+export function ActivityPanel({ project, previewLimit = 12 }: { project: Project; previewLimit?: number }) {
+  const [expanded, setExpanded] = useState(false);
   const { colors } = useTheme();
   const rowVeil = colors.fillSubtle;
   // `fillSubtle` IS this idiom, tokenised (#1162). The hand-written pair it
@@ -39,6 +35,7 @@ export function ActivityPanel({ project }: { project: Project }) {
   const [memories, setMemories] = useState<ProjectMemory[]>([]);
   const [notes, setNotes] = useState<ProjectNote[]>([]);
   const [cards, setCards] = useState<Card[]>([]);
+  const [columns, setColumns] = useState<BoardColumn[]>([]);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
 
   // Resolves `false` on failure so the refresh button's success tick can never
@@ -46,14 +43,18 @@ export function ActivityPanel({ project }: { project: Project }) {
   const load = useCallback(async () => {
     setStatus('loading');
     try {
-      const [memoryRows, noteRows, cardRows] = await Promise.all([
+      const [memoryRows, noteRows, cardRows, columnRows] = await Promise.all([
         api.listProjectMemories(project.id),
         api.listProjectNotes(project.id),
         apiFetch<Card[]>(`/api/projects/${encodeURIComponent(project.id)}/cards`),
+        // Only to name a card's column in the feed; a board without columns
+        // must not fail the whole panel.
+        apiFetch<BoardColumn[]>(`/api/projects/${encodeURIComponent(project.id)}/columns`).catch(() => [] as BoardColumn[]),
       ]);
       setMemories(memoryRows);
       setNotes(noteRows);
       setCards(cardRows);
+      setColumns(columnRows);
       setStatus('ready');
       return true;
     } catch {
@@ -64,20 +65,24 @@ export function ActivityPanel({ project }: { project: Project }) {
 
   useEffect(() => { load(); }, [load, projectsRev]);
 
-  const items = useMemo<ActivityItem[]>(() => [
-    ...memories.map(m => ({ id: `memory-${m.id}`, kind: 'memory' as const, title: m.description || 'Memory linked', detail: m.content, timestamp: m.associated_at })),
-    ...notes.map(n => ({ id: `note-${n.id}`, kind: 'note' as const, title: n.title || 'Note added', detail: n.body, timestamp: n.created_at })),
-    ...cards.map(c => ({ id: `task-${c.id}`, kind: 'task' as const, title: c.title, detail: c.archivedAt ? 'Task archived' : 'Task updated', timestamp: c.updatedAt })),
-  ].sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp)).slice(0, 12), [memories, notes, cards]);
+  const items = useMemo<ActivityItem[]>(() => {
+    const byId = new Map(columns.map(c => [c.id, c]));
+    const all: ActivityItem[] = [
+      ...memories.map(m => ({ id: `memory-${m.id}`, kind: 'memory' as const, title: m.description || 'Memory linked', detail: m.content, timestamp: m.associated_at })),
+      ...notes.map(n => ({ id: `note-${n.id}`, kind: 'note' as const, title: n.title || 'Note added', detail: n.body, timestamp: n.created_at })),
+      ...cards.map(c => describeTask(c, byId)),
+    ].sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp));
+    return groupTaskRuns(all).slice(0, 12);
+  }, [memories, notes, cards, columns]);
 
   const icon = (kind: ActivityItem['kind']) => kind === 'memory'
     ? <FiBookOpen size={13} />
     : kind === 'note' ? <FiFileText size={13} /> : <FiCheckSquare size={13} />;
 
   return (
-    <Panel title="Recent activity" action={status === 'ready' ? (
+    <Panel title="Recent Activity" action={status === 'ready' ? (
       <Tooltip content="Refresh">
-        <Button
+        <Button size="legacy"
           colors={colors}
           variant="bare"
           onClick={load}
@@ -97,13 +102,13 @@ export function ActivityPanel({ project }: { project: Project }) {
       {status === 'error' && (
         <div style={{ display: 'flex', alignItems: 'center', gap: space.lg }}>
           <span style={{ fontSize: textSize.micro, color: colors.danger }}>Couldn't load activity.</span>
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="bare"
             className="hover:underline"
             onClick={load}
             style={{
-              '--pa-btn-fg': colors.cyan,
+              '--pa-btn-fg': colors.accentText,
               '--pa-btn-bg-hover': 'transparent',
               '--pa-btn-pad': '0',
               '--pa-btn-weight': 600,
@@ -122,17 +127,22 @@ export function ActivityPanel({ project }: { project: Project }) {
       )}
       {status === 'ready' && items.length > 0 && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: space.sm }}>
-          {items.map(item => (
-            <div key={item.id} style={{ display: 'flex', gap: space.md, padding: `${space.md}px ${space.lg}px`, borderRadius: radius.md, background: rowVeil, border: `1px solid ${colors.border}` }}>
-              <span style={{ color: colors.cyan, marginTop: space.xxs, flexShrink: 0 }}>{icon(item.kind)}</span>
+          {(expanded ? items : items.slice(0, previewLimit)).map(item => (
+            <div key={item.id} data-testid="activity-item" style={{ display: 'flex', gap: space.md, padding: `${space.md}px ${space.lg}px`, borderRadius: radius.md, background: rowVeil, border: `1px solid ${colors.border}` }}>
+              <span style={{ color: colors.accentText, marginTop: space.xxs, flexShrink: 0 }}>{icon(item.kind)}</span>
               <div style={{ minWidth: 0, flex: 1 }}>
                 <div style={{ fontSize: textSize.caption, color: colors.text, fontWeight: 600 }}>{item.title}</div>
                 <div style={{ fontSize: textSize.micro, color: colors.textMuted, marginTop: space.xxs, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.detail}</div>
-                <div style={{ fontSize: 10, color: colors.textDim, marginTop: space.xxs }}>{formatActivityTime(item.timestamp)}</div>
+                <div style={{ fontSize: textSize.caption1, color: colors.textMuted, marginTop: space.xxs }}>{formatActivityTime(item.timestamp)}</div>
               </div>
             </div>
           ))}
         </div>
+      )}
+      {items.length > previewLimit && (
+        <Button size="legacy" colors={colors} variant="bare" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
+          {expanded ? 'Show less activity' : `Show ${items.length - previewLimit} more updates`}
+        </Button>
       )}
     </Panel>
   );

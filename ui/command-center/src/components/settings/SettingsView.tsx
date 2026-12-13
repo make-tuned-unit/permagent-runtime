@@ -1,13 +1,14 @@
-import { useState, useEffect, useCallback, useRef, type CSSProperties } from 'react';
+import './settingsLayout.css';
+import { useState, useEffect, useCallback, useRef, useLayoutEffect, useSyncExternalStore, type CSSProperties } from 'react';
 import {
   FiCommand, FiCpu, FiDatabase, FiEdit3, FiKey, FiLock, FiServer,
   FiShield, FiSliders, FiSmartphone, FiSun, FiUser, FiUsers,
 } from 'react-icons/fi';
 import { useCommandCenter, navigateToTool } from '../../lib/store';
 import { emitActivity } from '../../lib/emitActivity';
-import { api, apiFetch, type SovereigntyStatus, type EgressLogEntry, type DeviceInfo, type CrashExportResponse } from '../../lib/api';
-import { relativeTimeAgo } from '../../lib/time-decay';
-import { concentric, font, radius, setDensity as setDensityFn, setIdleAnim, setMobiusGlow, setReduceMotion as setReduceMotionFn, setTheme as setThemeFn, space, type IdleAnim, type ThemePref, type UIDensity, textSize, type } from '../../styles/tokens';
+import { api, apiFetch, getApiBaseUrl, type SovereigntyStatus, type EgressLogEntry, type DeviceInfo, type CrashExportResponse, type ResolvedModelRoute } from '../../lib/api';
+import { concentric, font, getOnGlassColors, radius, shape, setDensity as setDensityFn, setTextScale as setTextScaleFn, TEXT_SCALES, setIdleAnim, setMobiusGlow, setReduceMotion as setReduceMotionFn, setTheme as setThemeFn, space, type IdleAnim, type ThemePref, type UIDensity, textSize, type, alpha } from '../../styles/tokens';
+import { switchThemeInstantly } from '../../lib/motion';
 import { useTheme as useThemeHook } from '../../styles/useTheme';
 import { Mobius } from '../mobius/Mobius';
 import {
@@ -21,17 +22,25 @@ import { DataSourcesSection } from './DataSourcesSection';
 import { PolybotKeys } from '../finance/PolybotKeys';
 import { FundamentalsKey } from '../finance/FundamentalsKey';
 import { usePersona } from './useSettings';
-import { resolveSettingsSection } from './sections';
+import { useOwner } from './useOwner';
+import { PersonSearchPicker } from '../people/PersonSearchPicker';
+import type { Person } from '../projects/types';
+import { resolveSettingsSection, panelForSection } from './sections';
 import { trustEnvOverrideNotice } from './autonomy';
 import { VoicePicker } from '../voice/VoicePicker';
 import { PronunciationSection } from '../voice/PronunciationSection';
-import { Section, Row, Block, TextInput, Chip, Slider, Kbd, SaveButton, ModelStateBadge, selectStyle } from './atoms';
+import { Details, Section, Row, Block, TextInput, Chip, Slider, Kbd, SaveButton, ModelStateBadge, SELECT_LAYOUT } from './atoms';
+import { ListRow } from '../common/ListRow';
 import { Button } from '../common/Button';
-import { H1 } from '../common/H1';
+import { SearchField, Select, TextField } from '../common/Field';
 import { StateBlock } from '../common/StateBlock';
+import { H1 } from '../common/H1';
 import { Tooltip } from '../common/Tooltip';
 import { Toggle } from '../common/Toggle';
+import { getFloatMode, setFloatMode, subscribeFloatMode, type FloatMode } from '../../lib/floatHenry';
+import { CallOfferSettings } from './CallOfferSettings';
 import { makeQrMatrix } from '../../lib/qrMatrix';
+import { resolvePairingBase } from './pairingBase';
 import { AgentsPanel } from './agents/AgentsPanel';
 import { timeAgo } from './format';
 import { useDecisions } from '../dashboard/decisions/useDecisions';
@@ -39,6 +48,23 @@ import { DecisionInbox } from '../dashboard/decisions/DecisionInbox';
 import { summarizeDecisions } from '../dashboard/decisions/summary';
 import { getOpenOnLaunch, setOpenOnLaunch, OPEN_ON_LAUNCH_OPTIONS, type OpenOnLaunch } from '../../lib/openOnLaunch';
 import { RoleRoutingPrompt } from '../chat/RoleRoutingPrompt';
+import { EgressAuditSection } from './EgressAuditSection';
+import { AuthLogSection } from './AuthLogSection';
+import { BackupsSection } from './BackupsSection';
+import { LocalModelsSection } from './LocalModelsSection';
+import { ExtensionEnableToggle } from './ExtensionEnableToggle';
+import { MessagingGatewaysSection } from './MessagingGatewaysSection';
+import { ProviderModelPicker } from './ProviderModelPicker';
+import { MemoryFeedPanel } from './MemoryFeedPanel';
+import { OnChainIdentitySection } from './OnChainIdentitySection';
+import { stashChatSetupIntent } from '../../lib/wizardIntent';
+import { recommendModel, type ModelTier } from '../../lib/modelTiers';
+import { LOCAL_RUNTIME_PROVIDER } from '../wizard/providerChoices';
+import { ShakeAlert } from '../common/ShakeAlert';
+import { GlassView } from '../common/GlassView';
+import { slabAttrs } from '../common/Slab';
+import { cardAttrs, cardSurface } from '../common/Card';
+import { SolidPlane } from '../common/SolidPlane';
 
 // The PreviewBadge/PreviewNotice machinery (2026-07-10 audit) is gone: every
 // preview-only control has been either wired to real state or removed
@@ -65,11 +91,10 @@ const ghost = (colors: C): React.CSSProperties => ({
   '--pa-btn-bg-hover': colors.surfaceHi,
   '--pa-btn-border-hover': colors.borderHi,
   '--pa-btn-bg-active': colors.surface,
-  '--pa-btn-pad': '0 14px',
-  '--pa-btn-radius': `${radius.md}px`,
   '--pa-btn-weight': 500,
-  height: 32,
-  fontFamily: font.body, fontSize: textSize.caption, gap: space.sm,
+  // C5: colours only — the box is the caller's size="regular" (was a 32px
+  // box, 14px side pad, 12px label, a hand-picked corner).
+  fontFamily: font.body, gap: space.sm,
 } as React.CSSProperties);
 
 // ── Voice model route readout ────────────────────────────────────────
@@ -209,11 +234,13 @@ function PersonaPanel() {
     setNewTrait('');
   };
   const handleSave = async () => {
-    if (!dirty) return;
+    if (!dirty) return false;
     // Only clear dirty when the daemon actually persisted the edits (#167 —
-    // clearing unconditionally made a failed save look successful).
+    // clearing unconditionally made a failed save look successful). Return
+    // `ok` so SaveButton never flashes a green checkmark on failure.
     const ok = await save({ first_name: name, opening_greeting: greeting, tone, traits, voice_id: voiceId });
     if (ok) setDirty(false);
+    return ok;
   };
 
   if (loading) return <div style={{ color: colors.textDim, fontSize: textSize.small }}>Loading persona...</div>;
@@ -221,9 +248,15 @@ function PersonaPanel() {
     <div>
       <H1 sub="Shape how your agent thinks, talks, and decides. Changes take effect at the start of the next conversation.">Persona</H1>
       <Section title="Identity">
-        <div style={{ display: 'flex', alignItems: 'center', gap: space.huge, marginBottom: space.md }}>
+        {/* Wraps rather than clips: the portrait and the fields sat side by side
+            with the fields on a bare `flex: 1`, so in a narrow column (chat
+            docked) the 140px portrait kept its width and Name/Greeting were
+            pushed off the card's right edge. The fields column is its own
+            size container, so its rows stack against the width THEY have, not
+            the card's. */}
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'center', gap: space.huge, marginBottom: space.md }}>
           <Mobius size={140} state="idle" glow={1} />
-          <div style={{ flex: 1 }}>
+          <div style={{ flex: '1 1 280px', minWidth: 0, containerType: 'inline-size' }}>
             <Row label="Name" hint="What you'll call them."><TextInput value={name} onChange={changeName} /></Row>
             <Row label="Greeting" hint="The first line they'll say each session."><TextInput multi value={greeting} onChange={changeGreeting} /></Row>
           </div>
@@ -233,7 +266,7 @@ function PersonaPanel() {
         <Row label="Voice" hint="The spoken voice used for voice replies and the greeting. Tap ▶ to audition.">
           <VoicePicker value={voiceId} onChange={changeVoice} />
         </Row>
-        <PronunciationSection />
+        <Details summary="Pronunciation"><PronunciationSection /></Details>
       </Section>
       <Section title="Tone">
         <Row label="Tone" hint="How they describe their own speaking style (text, not audio)."><TextInput multi value={tone} onChange={changeTone} /></Row>
@@ -245,27 +278,25 @@ function PersonaPanel() {
               {/* Unselected suggestions — click to add */}
               {TRAIT_OPTIONS.filter(t => !traits.includes(t)).map(t => <Chip key={t} on={false} onClick={() => toggleTrait(t)}>{t}</Chip>)}
             </div>
-            <input
+            <TextField
               value={newTrait}
               onChange={e => setNewTrait(e.target.value)}
               onKeyDown={e => { if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); addTrait(); } }}
               onBlur={addTrait}
               placeholder="Add a custom trait — type and press Enter"
-              style={{
-                width: '100%', fontFamily: font.body, fontSize: textSize.small, color: colors.text,
-                background: colors.inputBg, border: `1px solid ${colors.border}`,
-                borderRadius: radius.md, padding: `${space.md}px ${space.xl}px`, outline: 'none',
-              }}
+              aria-label="Add a custom trait"
+              style={{ width: '100%' }}
             />
           </div>
         </Row>
       </Section>
+      <Details summary="Optional identity integrations"><OnChainIdentitySection /></Details>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: space.xl }}>
         {error && <span style={{ fontSize: textSize.caption, color: colors.danger }}>{error}</span>}
         {/* Failed initial load: offer a retry instead of leaving a form that
             reads as broken (#167). Saving still works from the form's values. */}
         {error === 'Failed to load persona' && !data && (
-          <Button
+          <Button size="large"
             colors={colors}
             // `reload` swallows its own failure into the form's `error` line and
             // resolves either way, so the promise is deliberately not handed
@@ -277,7 +308,6 @@ function PersonaPanel() {
               '--pa-btn-fg-hover': colors.text,
               '--pa-btn-border': colors.border,
               '--pa-btn-border-hover': colors.borderHi,
-              '--pa-btn-pad': '6px 14px',
               '--pa-btn-radius': `${radius.md}px`,
               fontSize: textSize.caption, fontFamily: font.body,
             } as CSSProperties}
@@ -295,8 +325,113 @@ function PersonaPanel() {
 // 2026-08 finish-the-settings ruling: nothing read any of it and no account
 // subsystem exists. It returns when there is a real account to show.
 
-export function PreferencesPanel() {
+/**
+ * "You" — the owner identity (dagK owner-identity, 2026-09-26). Distinct from
+ * `PersonaPanel` above, which is the AGENT's own name/voice/tone: this is who
+ * is running Permagent. Before this existed there was no such record anywhere,
+ * and People → List showed the operator's own directory entry twice (their
+ * name entered once here and once as a contact), flagged as a possible
+ * duplicate of itself.
+ */
+export function OwnerSection() {
   const { colors } = useThemeHook();
+  const { data, loading, saving, error, save, reload } = useOwner();
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [dirty, setDirty] = useState(false);
+  const [linking, setLinking] = useState(false);
+
+  useEffect(() => {
+    if (data && !dirty) {
+      setName(data.display_name ?? '');
+      setEmail(data.email ?? '');
+      setDirty(false);
+    }
+  }, [data]);
+
+  const changeName = (v: string) => { setName(v); setDirty(true); };
+  const changeEmail = (v: string) => { setEmail(v); setDirty(true); };
+
+  const handleSave = async () => {
+    if (!dirty) return false;
+    // #167's lesson, same as PersonaPanel: only clear dirty when the daemon
+    // actually persisted the edit.
+    const ok = await save({ display_name: name, email });
+    if (ok) setDirty(false);
+    return ok;
+  };
+
+  const linkPerson = async (person: Person) => {
+    const ok = await save({ linked_person_id: person.entity_uuid });
+    if (ok) setLinking(false);
+    return ok;
+  };
+
+  const unlink = () => save({ linked_person_id: null });
+
+  const ghostBtn = (): CSSProperties => ({
+    '--pa-btn-fg': colors.accentText,
+    '--pa-btn-bg-hover': 'transparent',
+    '--pa-btn-border': 'transparent',
+    '--pa-btn-pad': '4px 0',
+    '--pa-btn-weight': 500,
+    fontFamily: font.body,
+    fontSize: textSize.caption,
+  } as CSSProperties);
+
+  if (loading) return <div style={{ color: colors.textDim, fontSize: textSize.small }}>Loading…</div>;
+  if (!data && error) return <StateBlock tone="error" title={error} onRetry={reload} compact />;
+  return (
+    <>
+    <Section
+      title="You"
+      sub="Who's using Permagent. Linking your own record in People shows it as “You” there instead of a separate contact, and keeps it out of duplicate flagging."
+    >
+      <Row label="Name" hint="How the agent refers to you.">
+        <TextInput value={name} onChange={changeName} placeholder="Your name" />
+      </Row>
+      <Row label="Email" hint="Optional. Helps your agent know who you are.">
+        <TextInput value={email} onChange={changeEmail} placeholder="you@example.com" />
+      </Row>
+      <Row
+        label="This is me in People"
+        hint="Search the directory for your own record. Once linked, People shows it as “You” and stops flagging it as a possible duplicate."
+      >
+        {data?.linked_person_id ? (
+          <ListRow variant="glass"
+            testId="owner-linked-person"
+            title={data.linked_person_name ?? 'Linked person'}
+            detail={data.linked_person_name ? undefined : 'This linked record no longer exists — unlink and pick again.'}
+            tone={data.linked_person_name ? 'default' : 'problem'}
+            trailing={
+              <Button size="legacy" colors={colors} variant="ghost" onClick={unlink} style={ghostBtn()} data-testid="owner-unlink">
+                Unlink
+              </Button>
+            }
+          />
+        ) : linking ? (
+          <div>
+            <PersonSearchPicker onPick={linkPerson} placeholder="Search for your own record…" />
+            <Button size="legacy" colors={colors} variant="ghost" onClick={() => setLinking(false)} style={ghostBtn()}>
+              Cancel
+            </Button>
+          </div>
+        ) : (
+          <Button size="legacy" colors={colors} variant="ghost" onClick={() => setLinking(true)} style={ghostBtn()} data-testid="owner-link-start">
+            Link a person
+          </Button>
+        )}
+      </Row>
+    </Section>
+    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: space.xl, marginBottom: space.huge }}>
+      {error && <span style={{ fontSize: textSize.caption, color: colors.danger }}>{error}</span>}
+      <SaveButton onClick={handleSave} disabled={!dirty || saving} saving={saving} />
+    </div>
+    </>
+  );
+}
+
+export function PreferencesPanel() {
   // "Open on launch" is LIVE: persisted locally and consumed once by App.tsx
   // after workspaces load. The old preview list ("agent should…" toggles) was
   // removed — two duplicated GOOSE_MODE semantics, two had no backing key.
@@ -304,10 +439,11 @@ export function PreferencesPanel() {
   return (
     <div>
       <H1 sub="Defaults that follow you across sessions. Changes saved locally.">Preferences</H1>
+      <OwnerSection />
       <Section title="Defaults">
         <Row label="Open on launch" hint="Where Permagent lands when you open the app. Applied on the next launch.">
-          <select
-            style={selectStyle(colors)}
+          <Select
+            wrapperStyle={SELECT_LAYOUT}
             value={launch}
             onChange={e => {
               const v = e.target.value as OpenOnLaunch;
@@ -318,9 +454,10 @@ export function PreferencesPanel() {
             {OPEN_ON_LAUNCH_OPTIONS.map(o => (
               <option key={o.value} value={o.value}>{o.label}</option>
             ))}
-          </select>
+          </Select>
         </Row>
       </Section>
+      <CallOfferSettings />
       <Section title="Your code" sub="Where you keep your repositories on this machine. Asked during setup; changeable here at any time.">
         <DevRootsSection />
       </Section>
@@ -341,7 +478,7 @@ function NotificationSettings() {
   return (
     <Section title="Notifications" sub="Live — the agent reaches out when something needs you. Each toggle silences its kind everywhere (tray, toasts, system).">
       {kinds.map(k => (
-        <Row key={k} label={KIND_LABELS[k]}>
+        <Row key={k} label={(KIND_LABELS[k] ?? k)}>
           <Toggle on={prefs[k]} onChange={v => {
             setNotificationPref(k, v);
             setPrefs(getNotificationPrefs());
@@ -375,13 +512,24 @@ export function MemoryPanel({ goto: _goto }: { goto?: (key: string) => void }) {
   // removed (2026-08 finish-the-settings ruling): no backing subsystem reads
   // them. What remains is real: the Brain view, and the Librarian's nightly
   // pruning setting (on the Librarian's own page), the live retention control.
+  // The persona's own configured name — same pattern as ToolsPanel's "What
+  // your agent can use" fix: falls back to "your agent" rather than blocking
+  // the section on a slow or failed identity read. Optional-chained call
+  // (not a bare `api.getIdentity()`) so a test double that only stubs the
+  // methods it exercises doesn't crash this panel on mount.
+  const [personaName, setPersonaName] = useState<string | null>(null);
+  useEffect(() => {
+    api.getIdentity?.()
+      .then(id => { if (id.first_name?.trim()) setPersonaName(id.first_name.trim()); })
+      .catch(() => {});
+  }, []);
   return (
     <div>
       <H1 sub="What your agent remembers about you, your projects, and the people in your world.">Memory</H1>
       <Section title="Manage">
         <div style={{ display: 'flex', gap: space.md, flexWrap: 'wrap' }}>
-          <Button colors={colors} style={ghost(colors)} onClick={() => navigateToTool('memory')}>Open Brain view</Button>
-          <Button colors={colors} style={ghost(colors)} data-testid="memory-open-librarian" onClick={() => openAgentSettings('librarian')}>Nightly pruning (the Librarian's schedule) →</Button>
+          <Button size="regular" colors={colors} style={ghost(colors)} onClick={() => navigateToTool('memory')}>Open Brain view</Button>
+          <Button size="regular" colors={colors} style={ghost(colors)} data-testid="memory-open-librarian" onClick={() => openAgentSettings('librarian')}>Nightly pruning (the Librarian's schedule) →</Button>
           {/* Export/Forget removed (2026-07-10 audit): a destructive-styled
               button with no handler is worse than no button. They return
               with real endpoints behind them. */}
@@ -391,6 +539,15 @@ export function MemoryPanel({ goto: _goto }: { goto?: (key: string) => void }) {
           of stale, low-signal memories is handled by the Librarian&apos;s nightly
           pruning, on the Librarian&apos;s own page — the button above lands on it.
         </div>
+      </Section>
+      <Section title={`What ${personaName ?? 'your agent'} learns from`}>
+        <div style={{ fontSize: textSize.caption, color: colors.textMuted, marginBottom: space.md, lineHeight: 1.5 }}>
+          Every kind of thing {personaName ?? 'your agent'} can turn into a memory, and whether it
+          actually has — goals, decisions, cards, projects, meetings, growth
+          actions, finance, and more. A source reading &quot;not yet&quot; has
+          nothing wrong with it; it just hasn&apos;t fed anything yet.
+        </div>
+        <MemoryFeedPanel />
       </Section>
     </div>
   );
@@ -443,7 +600,7 @@ export function ApprovalsStrip() {
           )}
         </span>
         <div style={{ flex: 1 }} />
-        <Button
+        <Button size="regular"
           colors={colors}
           style={ghost(colors)}
           onClick={() => { if (!openInbox()) setOpen(true); }}
@@ -506,7 +663,7 @@ export function AutonomyPanel({ goto }: { goto?: (key: string) => void }) {
   ];
   return (
     <div>
-      <H1 sub="How much your agent can do without checking in. Higher autonomy = faster, but more rope.">Autonomy &amp; guardrails</H1>
+      <H1 sub="Choose when your agent can act and when it must ask for your approval.">Autonomy &amp; guardrails</H1>
       <Section title="Default autonomy" sub="Live — this writes the daemon's tool-approval mode and applies to new turns.">
         {trustError && (
           <div style={{ fontSize: textSize.caption, color: colors.danger, padding: '4px 0 8px' }}>{trustError}</div>
@@ -519,7 +676,7 @@ export function AutonomyPanel({ goto }: { goto?: (key: string) => void }) {
           // daemon isn't running.
           const envNotice = trustEnvOverrideNotice(effectiveTrust, trust);
           return envNotice ? (
-            <div style={{ marginBottom: space.lg, padding: `${space.lg}px ${space.xxl}px`, borderRadius: radius.md, background: `${colors.warning}1A`, border: `1px solid ${colors.warning}55`, color: colors.text, fontSize: textSize.caption, lineHeight: 1.5 }}>
+            <div style={{ marginBottom: space.lg, padding: `${space.lg}px ${space.xxl}px`, borderRadius: radius.md, background: alpha(colors.warning, 0.102), border: `1px solid ${alpha(colors.warning, 0.333)}`, color: colors.text, fontSize: textSize.caption, lineHeight: 1.5 }}>
               {envNotice}
             </div>
           ) : null;
@@ -553,7 +710,7 @@ export function AutonomyPanel({ goto }: { goto?: (key: string) => void }) {
                     opacity: trust === null ? 0.5 : locked && !current ? 0.55 : 1,
                   }}>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: space.sm, marginBottom: space.xs }}>
-                    <span style={{ fontSize: textSize.small, fontWeight: 600, color: current ? colors.cyan : colors.text }}>{opt.l}</span>
+                    <span style={{ fontSize: textSize.small, fontWeight: 600, color: current ? colors.accentText : colors.text }}>{opt.l}</span>
                     {locked && (
                       <span style={{ ...type.label, color: colors.textMuted, border: `1px solid ${colors.border}`, borderRadius: radius.pill, padding: `${space.xxs}px ${space.sm}px` }}>Soon</span>
                     )}
@@ -572,7 +729,7 @@ export function AutonomyPanel({ goto }: { goto?: (key: string) => void }) {
           these modes become selectable once the re-enable gate ships.
         </div>
         {trust !== null && !SELECTABLE_TRUST_MODES.has(trust) && (
-          <div style={{ marginTop: space.lg, padding: `${space.lg}px ${space.xxl}px`, borderRadius: radius.md, background: `${colors.warning}1A`, border: `1px solid ${colors.warning}55`, color: colors.text, fontSize: textSize.caption, lineHeight: 1.5 }}>
+          <div style={{ marginTop: space.lg, padding: `${space.lg}px ${space.xxl}px`, borderRadius: radius.md, background: alpha(colors.warning, 0.102), border: `1px solid ${alpha(colors.warning, 0.333)}`, color: colors.text, fontSize: textSize.caption, lineHeight: 1.5 }}>
             You're on a per-tool-approval mode: tool calls pause until you
             approve them in the <strong>Decision Inbox</strong> on your
             Dashboard. If a turn seems stuck, answer the pending approval
@@ -586,7 +743,7 @@ export function AutonomyPanel({ goto }: { goto?: (key: string) => void }) {
           so there is exactly one writer of the budget. */}
       <Section title="Spend caps" sub="The session and per-task ceilings the cost router enforces live on History → Spend, alongside everything you have spent — one page, one writer of the budget.">
         <Row label="Session and per-task ceilings" hint="The soft, gate and hard limits the cost router enforces.">
-          <Button colors={colors} style={ghost(colors)} onClick={() => goto?.('spend')}>Open Spend →</Button>
+          <Button size="regular" colors={colors} style={ghost(colors)} onClick={() => goto?.('spend')}>Open Spend →</Button>
         </Row>
       </Section>
     </div>
@@ -611,25 +768,45 @@ export function extensionLabel(ext: ToolExtension): string {
   return label || ext.name || 'Unnamed extension';
 }
 
-function ToolsPanel({ goto }: PanelProps) {
+export function ToolsPanel({ goto }: PanelProps) {
   const { colors } = useThemeHook();
   const [extensions, setExtensions] = useState<ToolExtension[]>([]);
   const [loading, setLoading] = useState(true);
+  const [query, setQuery] = useState('');
+  const [loadError, setLoadError] = useState(false);
+  const [retry, setRetry] = useState(0);
   // Re-read on `config_changed`. The agent's `manage_extensions` writes the
   // same `extensions` config entry this panel renders, and used not to write
   // it at all — this pane showed stale enabled/disabled state for the whole
   // session it was open.
   const configRev = useCommandCenter(s => s.configRev);
+  // The persona's own configured name — "What Henry can use" is a different
+  // sentence than "What your agent can use" once the user has actually named
+  // it, and this is the one place in the app that already knows the name (the
+  // Persona pane's `first_name`). Falls back to "your agent" rather than
+  // blocking the section on a slow or failed identity read.
+  const [personaName, setPersonaName] = useState<string | null>(null);
 
   useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setLoadError(false);
     api.getExtensions()
       // Never hand a non-array to the render path: `.filter` on undefined is
       // the same class of crash this panel just had.
-      .then(r => { setExtensions(Array.isArray(r?.extensions) ? r.extensions : []); setLoading(false); })
-      .catch(() => setLoading(false));
-  }, [configRev]);
+      .then(r => { if (!active) return; setExtensions(Array.isArray(r?.extensions) ? r.extensions : []); setLoading(false); })
+      .catch(() => { if (active) { setLoadError(true); setLoading(false); } });
+    return () => { active = false; };
+  }, [configRev, retry]);
+
+  useEffect(() => {
+    api.getIdentity()
+      .then(id => { if (id.first_name?.trim()) setPersonaName(id.first_name.trim()); })
+      .catch(() => {});
+  }, []);
 
   const enabledCount = extensions.filter(e => e.enabled).length;
+  const enabledExtensions = extensions.filter(e => e.enabled);
   // stdio servers that declare required env vars are the ones with API keys —
   // the panel points at where those are actually managed.
   const needKeys = extensions.filter(e => (e.env_keys?.length ?? 0) > 0);
@@ -639,6 +816,41 @@ function ToolsPanel({ goto }: PanelProps) {
       {/* MCP is defined here, once — the nav label carries the user's word and
           the pane carries the acronym. */}
       <H1 sub="Tools your agent can use. Most arrive over MCP — the Model Context Protocol — so connecting a server is what gives the agent something new it can call.">Tools</H1>
+
+      {/* "What Henry can use" — distinct from Models (which is "which brain
+          answers which job") and from the raw MCP server list below (which is
+          how you connect/disconnect one): this section answers the plain
+          question a non-technical reader actually has, in one line per
+          enabled tool, using the persona's own name once it has one. */}
+      <Details summary="Connected capability names">
+      <Section title={`What ${personaName ?? 'your agent'} can use`}>
+        {loading ? (
+          <div style={{ fontSize: textSize.caption, color: colors.textDim, padding: `${space.lg}px ${space.xxl}px` }}>
+            Checking what&apos;s connected…
+          </div>
+        ) : enabledExtensions.length === 0 ? (
+          <div style={{ fontSize: textSize.caption, color: colors.textDim, padding: `${space.lg}px ${space.xxl}px`, lineHeight: 1.5 }}>
+            Nothing connected yet — {personaName ?? 'your agent'} can only talk. Connect a tool below to give it something to do.
+          </div>
+        ) : (
+          <div style={{ padding: `${space.lg}px ${space.xxl}px`, display: 'flex', flexWrap: 'wrap', gap: space.sm }}>
+            {enabledExtensions.map(e => (
+              <span
+                key={e.name}
+                data-testid={`can-use-${e.name}`}
+                style={{
+                  ...type.label, padding: `${space.xxs}px ${space.md}px`, borderRadius: radius.pill,
+                  border: `1px solid ${colors.border}`, color: colors.text, fontFamily: font.body,
+                }}
+              >
+                {extensionLabel(e)}
+              </span>
+            ))}
+          </div>
+        )}
+      </Section>
+      </Details>
+
       <div style={{ display: 'flex', alignItems: 'center', gap: space.lg, marginBottom: space.xxl }}>
         <div style={{ flex: 1 }} />
         <span style={{ fontSize: textSize.caption, color: colors.textMuted }}>{enabledCount} of {extensions.length} enabled</span>
@@ -647,36 +859,52 @@ function ToolsPanel({ goto }: PanelProps) {
         // API keys are managed in Search & tools, not here. Without this the
         // only way to find that out is to guess — which is how someone ends up
         // on this tab looking for their Brave key.
-        <div style={{
+        <div {...cardAttrs} style={{
           display: 'flex', alignItems: 'center', gap: space.lg, flexWrap: 'wrap',
-          padding: `${space.lg}px ${space.xxl}px`, marginBottom: space.xxl, borderRadius: radius.md,
-          background: colors.surface, border: `1px solid ${colors.border}`,
+          padding: `${space.lg}px ${space.xxl}px`, marginBottom: space.xxl,
+          ...cardSurface(colors),
         }}>
           <span style={{ fontSize: textSize.caption, color: colors.textMuted }}>
             {needKeys.map(extensionLabel).join(' and ')} need API keys.
           </span>
-          <Button colors={colors} style={ghost(colors)} onClick={() => goto('search')}>
-            Manage keys in Search &amp; tools
+          <Button size="regular" colors={colors} style={ghost(colors)} onClick={() => goto('search')}>
+            Manage service keys
           </Button>
         </div>
       )}
-      {loading ? (
+      <SearchField aria-label="Search tools" placeholder="Search tools…" value={query} onChange={e => setQuery(e.target.value)} style={{ width: '100%', marginBottom: space.lg }} />
+      {loadError ? (
+        <div role="alert">Could not load tools. <Button colors={colors} size="regular" onClick={() => setRetry(n => n + 1)}>Retry</Button></div>
+      ) : loading ? (
         <div style={{ color: colors.textDim, fontSize: textSize.small }}>Loading extensions...</div>
       ) : extensions.length === 0 ? (
         <Section title="No extensions"><div style={{ color: colors.textMuted, fontSize: textSize.small }}>No MCP tools or extensions configured.</div></Section>
       ) : (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: space.lg }}>
-          {extensions.map((ext, i) => (
-            <div key={ext.name || `ext-${i}`} style={{ display: 'flex', alignItems: 'center', gap: space.xxl, padding: space.xxl, borderRadius: radius.lg, background: colors.surface, border: `1px solid ${colors.border}` }}>
-              <div style={{ width: 32, height: 32, borderRadius: radius.md, background: ext.enabled ? colors.cyanSoft : colors.surfaceHi, border: `1px solid ${ext.enabled ? colors.borderHi : colors.border}`, display: 'grid', placeItems: 'center', fontFamily: font.display, fontSize: textSize.small, fontWeight: 700, color: ext.enabled ? colors.cyan : colors.textMuted, flexShrink: 0 }}>{extensionLabel(ext).charAt(0).toUpperCase() || '?'}</div>
+        // Two columns only while two fit: a fixed `repeat(2, 1fr)` held both
+        // columns in a ~390px column and pushed the status dots off the edge.
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(240px, 100%), 1fr))', gap: space.lg }}>
+          {extensions.filter(ext => `${extensionLabel(ext)} ${ext.name} ${ext.type}`.toLowerCase().includes(query.toLowerCase().trim())).sort((a, b) => Number(b.enabled) - Number(a.enabled)).map((ext, i) => (
+            <div key={ext.name || `ext-${i}`} {...cardAttrs} style={{ display: 'flex', alignItems: 'center', gap: space.xxl, padding: space.xxl, ...cardSurface(colors) }}>
+              <div style={{ width: 32, height: 32, borderRadius: radius.md, background: ext.enabled ? colors.cyanSoft : colors.fillSubtle, border: `1px solid ${ext.enabled ? colors.borderHi : colors.border}`, display: 'grid', placeItems: 'center', fontFamily: font.display, fontSize: textSize.small, fontWeight: 700, color: ext.enabled ? colors.accentText : colors.textMuted, flexShrink: 0 }}>{extensionLabel(ext).charAt(0).toUpperCase() || '?'}</div>
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={{ fontSize: textSize.small, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{extensionLabel(ext)}</div>
                 <div style={{ fontSize: textSize.micro, color: colors.textMuted, marginTop: space.xxs, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {ext.type}{ext.bundled ? ' · bundled' : ''} · {ext.available_tools?.length ?? 0} tools
+                  {/* `available_tools` is the extension's tool ALLOWLIST from
+                      config.yaml, not its tool inventory: empty means "every
+                      tool is available" (ExtensionConfig::is_tool_available in
+                      crates/goose/src/agents/extension.rs). It printed as
+                      "0 tools" on every unrestricted extension. Only a
+                      non-empty list says anything, and what it says is a limit. */}
+                  {ext.type}{ext.bundled ? ' · bundled' : ''}
+                  {(ext.available_tools?.length ?? 0) > 0 && ` · ${ext.available_tools!.length} ${ext.available_tools!.length === 1 ? 'tool' : 'tools'} allowed`}
                   {(ext.env_keys?.length ?? 0) > 0 && ` · needs ${ext.env_keys!.join(', ')}`}
                 </div>
               </div>
-              <div style={{ width: 8, height: 8, borderRadius: '50%', background: ext.enabled ? colors.success : colors.textDim, flexShrink: 0 }} />
+              <span style={{ display: 'flex', alignItems: 'center', gap: space.sm, fontSize: textSize.micro, color: colors.textMuted, flexShrink: 0 }}>
+                <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: '50%', background: ext.enabled ? colors.success : colors.textDim }} />
+                {ext.enabled ? 'Enabled' : 'Off'}
+              </span>
+              <ExtensionEnableToggle ext={ext} onChanged={() => setRetry(n => n + 1)} />
             </div>
           ))}
         </div>
@@ -688,6 +916,25 @@ function ToolsPanel({ goto }: PanelProps) {
 type OllamaModel = { name: string; size: number; digest: string; modified_at: string };
 type OllamaRunning = { name: string; size: number; size_vram: number; digest: string; expires_at: string };
 type OllamaStatus = { reachable: boolean; installed: OllamaModel[]; running: OllamaRunning[] };
+type OllamaNotice = { tone: 'info' | 'ok' | 'warn' | 'error'; text: string; source?: 'start' };
+type OllamaPull = { model: string; percent: number; status: string; verifying: boolean };
+
+function installedOllamaName(model: string, status: OllamaStatus): string | null {
+  return status.installed.find(item => item.name === model || item.name === `${model}:latest`)?.name ?? null;
+}
+
+async function openOllamaDownload(): Promise<void> {
+  const url = 'https://ollama.com/download';
+  if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+    try {
+      const { open } = await import('@tauri-apps/plugin-shell');
+      await open(url);
+      return;
+    } catch { /* Browser fallback below. */ }
+  }
+  window.open(url, '_blank', 'noopener,noreferrer');
+}
+
 function formatBytes(b: number): string {
   if (b < 1e9) return `${(b / 1e6).toFixed(0)} MB`;
   return `${(b / 1e9).toFixed(1)} GB`;
@@ -712,13 +959,37 @@ const trimmedOrNull = (v: string | null | undefined): string | null => {
 /** `api.readConfig` answers the bare JSON value or `null` — narrow to string. */
 const asConfigString = (v: unknown): string | null => (typeof v === 'string' ? v : null);
 
-type RoleEffective = { display: string; suffix: string | null };
+type RoleEffective = {
+  display: string;
+  suffix: string | null;
+  /** The provider the row just NAMED, whether or not the role's own keys hold
+   *  it. The picker opens on `value.provider`, and with nothing but the raw
+   *  keys to go on it had nothing to open: with `harness_provider` unset the
+   *  row printed `anthropic / claude-haiku-4-5 · from GOOSE_MODEL` and then
+   *  handed the picker a null provider, so the menu listed provider headings
+   *  and not one model. The user: "I cant see the harness models available in the
+   *  dropdown." The model stays raw, so the trigger still says "Select a
+   *  provider and model" — nothing has been chosen for this role, and saying
+   *  otherwise would be the opposite lie. */
+  provider: string | null;
+};
 
 /** Effective model for one role + where it came from. Pure and read-only —
  *  the whole point (per the bug this replaces) is that a user can look at
  *  this and know which model actually answered. `modelKeyLabel` is the
  *  role's model config key (e.g. `chat_model`), used only to word the
  *  "from …" suffix. */
+/** Plain-language word for a role's own config key (R3 — no snake_case config
+ *  keys in user copy). Falls back to the raw key so an unrecognized role
+ *  degrades to something true rather than throwing. */
+const MODEL_KEY_LABEL: Record<string, string> = {
+  chat_model: 'your Chat setting',
+  harness_model: 'your Harness setting',
+};
+function roleSourceLabel(modelKeyLabel: string): string {
+  return MODEL_KEY_LABEL[modelKeyLabel] ?? modelKeyLabel;
+}
+
 function computeRoleEffective(
   provider: string | null, model: string | null,
   sessionProvider: string | null, sessionModel: string | null,
@@ -731,122 +1002,133 @@ function computeRoleEffective(
   // resolve_role_model checks each key independently for this, on purpose:
   // "back to one model for everything" should not depend on tidying up the
   // partner key too.
+  const sp = trimmedOrNull(sessionProvider);
+  const sm = trimmedOrNull(sessionModel);
   if ((p !== null && isRoleDisableValue(p)) || (m !== null && isRoleDisableValue(m))) {
-    return { display: 'session model (explicit)', suffix: null };
+    return { display: 'session model (explicit)', suffix: null, provider: sp };
   }
   if (p !== null && m !== null) {
-    return { display: `${p} / ${m}`, suffix: `from ${modelKeyLabel}` };
+    return { display: `${p} / ${m}`, suffix: `from ${roleSourceLabel(modelKeyLabel)}`, provider: p };
   }
   // Zero or exactly one role key set: resolves as if neither were — a half
   // pair is a typo, not an intention (RoleModelSource::HalfConfigured).
-  const sp = trimmedOrNull(sessionProvider);
-  const sm = trimmedOrNull(sessionModel);
   if (sp !== null && sm !== null) {
-    return { display: `${sp} / ${sm}`, suffix: 'from GOOSE_MODEL' };
+    return { display: `${sp} / ${sm}`, suffix: 'set by your config', provider: sp };
   }
-  return { display: '(default)', suffix: 'built-in default' };
+  return { display: '(default)', suffix: 'built-in default', provider: null };
+}
+
+/** `GET /config` → `resolved_routes.harness`, or `null` on a daemon that
+ *  predates the coordinator-gate projection (the row then falls back to
+ *  computeRoleEffective over the raw keys). */
+function readResolvedHarness(cfg: unknown): ResolvedModelRoute | null {
+  const routes = (cfg as { resolved_routes?: Record<string, unknown> } | null)?.resolved_routes;
+  const h = routes?.['harness'] as Partial<ResolvedModelRoute> | undefined;
+  if (!h || typeof h.provider !== 'string' || typeof h.model !== 'string' || typeof h.source !== 'string') return null;
+  return { provider: h.provider, model: h.model, source: h.source, notice: typeof h.notice === 'string' ? h.notice : null };
+}
+
+/** The daemon's resolved route, worded like computeRoleEffective. The harness
+ *  entry is AFTER the coordinator gate (model_roles.rs
+ *  `effective_harness_route`): an ungraduated GOOSE_MODEL is replaced at
+ *  launch, and the row must name the model that actually runs. */
+function resolvedRoleEffective(r: ResolvedModelRoute, modelKeyLabel: string): RoleEffective {
+  const p = trimmedOrNull(r.provider);
+  const m = trimmedOrNull(r.model);
+  const suffix = ({
+    configured: `from ${roleSourceLabel(modelKeyLabel)}`,
+    session_model: 'set by your config',
+    default: 'built-in default',
+    disabled: 'session model (explicit)',
+    half_configured: 'half-set pair ignored',
+    coordinator_fallback: 'coordinator fallback',
+  } as Record<string, string>)[r.source] ?? r.source;
+  return { display: p !== null && m !== null ? `${p} / ${m}` : '(no model)', suffix, provider: p };
+}
+
+/**
+ * The body of one role row: the current value, a save error if the last write
+ * failed, and the control — in that order, at one width.
+ *
+ * It exists because the three rows had drifted. Chat and Harness put the picker
+ * straight into the row's content column, which is a block box, so the picker's
+ * full-width trigger filled the row. Voice wrapped the same picker in a
+ * one-child `display: flex` box, which made it a shrink-to-fit flex item, so
+ * its trigger hugged the words "Select a provider and model" and sat at maybe a
+ * third of the width of the two rows around it. The user: "the alignment is all
+ * off." Nothing about Voice wanted a flex row — it had one child and the gap it
+ * declared could never apply. One body, three rows, so the fourth cannot drift
+ * either.
+ */
+function RoleRowBody({ testId, display, suffix, notice, error, children }: {
+  testId: string; display: string; suffix?: string | null; notice?: string | null; error?: string | null;
+  children: React.ReactNode;
+}) {
+  const { colors } = useThemeHook();
+  return (
+    <div data-testid={testId}>
+      <div style={{ fontFamily: font.mono, fontSize: textSize.small, color: colors.text, marginBottom: space.lg }}>
+        {display}
+        {suffix && (
+          <span style={{ fontFamily: font.body, fontSize: textSize.micro, color: colors.textMuted, marginLeft: space.md }}>
+            · {suffix}
+          </span>
+        )}
+      </div>
+      {notice && <div data-testid={`${testId}-notice`} style={{ fontSize: textSize.micro, color: colors.textMuted, marginBottom: space.md }}>{notice}</div>}
+      {error && <div style={{ fontSize: textSize.micro, color: colors.danger, marginBottom: space.md }}>{error}</div>}
+      {children}
+    </div>
+  );
 }
 
 /** One editable role row — Chat or Harness. Voice is rendered by hand in
  *  ModelsPanel instead, because it resolves through voice_model.rs, whose
  *  precedence differs (see the comment on that row). */
 function RoleModelRow({
-  label, testId, hint, providerKey, modelKey, provider, model,
-  sessionProvider, sessionModel, onSaved,
+  label, testId, hint, role, modelKey, provider, model,
+  sessionProvider, sessionModel, resolved, onSaved,
 }: {
-  label: string; testId: string; hint: string; providerKey: string; modelKey: string;
+  label: string; testId: string; hint: string; role: 'chat' | 'harness'; modelKey: string;
   provider: string | null; model: string | null;
   sessionProvider: string | null; sessionModel: string | null;
+  /** The daemon's resolved route for this role, when it sends one. Wins over
+   *  the raw-key mirror below, which cannot see the coordinator gate. */
+  resolved?: ResolvedModelRoute | null;
   onSaved: (provider: string | null, model: string | null) => void;
 }) {
-  const { colors } = useThemeHook();
-  const [providerInput, setProviderInput] = useState(provider ?? '');
-  const [modelInput, setModelInput] = useState(model ?? '');
-  const [warn, setWarn] = useState(false);
-  const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const saveQueue = useRef<Promise<unknown>>(Promise.resolve());
+  const latestSave = useRef(0);
 
-  // Reflect a config load (or another surface's write) that lands after this
-  // row already mounted with empty/stale inputs.
-  useEffect(() => { setProviderInput(provider ?? ''); }, [provider]);
-  useEffect(() => { setModelInput(model ?? ''); }, [model]);
+  const effective = resolved
+    ? resolvedRoleEffective(resolved, modelKey)
+    : computeRoleEffective(provider, model, sessionProvider, sessionModel, modelKey);
 
-  const effective = computeRoleEffective(provider, model, sessionProvider, sessionModel, modelKey);
-
-  const handleSave = async () => {
-    const p = providerInput.trim();
-    const m = modelInput.trim();
-    setWarn(false);
+  const savePair = (p: string, m: string) => {
+    const request = ++latestSave.current;
     setError(null);
-    const bothEmpty = p === '' && m === '';
-    const bothSet = p !== '' && m !== '';
-    const pDisable = p !== '' && isRoleDisableValue(p);
-    const mDisable = m !== '' && isRoleDisableValue(m);
-    if (!bothEmpty && !bothSet && !pDisable && !mDisable) {
-      // Exactly one filled, and it is not a session/off/none shorthand — a
-      // half pair. Warn and write nothing (mirrors HalfConfigured).
-      setWarn(true);
-      return;
-    }
-    setSaving(true);
-    try {
-      if (bothEmpty) {
-        // Both cleared: write both keys empty rather than leaving one behind.
-        await api.upsertConfig(providerKey, '');
-        await api.upsertConfig(modelKey, '');
-        onSaved(null, null);
-      } else if (bothSet) {
-        await api.upsertConfig(providerKey, p);
-        await api.upsertConfig(modelKey, m);
-        onSaved(p, m);
-      } else {
-        // Exactly one filled and it is a disable shorthand (e.g. provider =
-        // "session", model left blank) — write just that key.
-        if (p !== '') await api.upsertConfig(providerKey, p);
-        if (m !== '') await api.upsertConfig(modelKey, m);
-        onSaved(p || null, m || null);
+    // Preserve click order across rapid reselection. Each queued request is a
+    // single daemon-side config transaction for the complete pair.
+    const pending = saveQueue.current
+      .catch(() => undefined)
+      .then(() => api.setModelRoute(role, p, m));
+    saveQueue.current = pending;
+    void pending.then(() => {
+      if (request === latestSave.current) onSaved(p || null, m || null);
+    }).catch(err => {
+      if (request === latestSave.current) {
+        setError(`Couldn't save: ${err instanceof Error ? err.message : String(err)}`);
       }
-    } catch (err) {
-      setError(`Couldn't save: ${err instanceof Error ? err.message : String(err)}`);
-    }
-    setSaving(false);
+    });
   };
+  const useSession = () => savePair('', 'session');
 
   return (
     <Row label={label} hint={hint}>
-      <div data-testid={testId}>
-      <div style={{ fontFamily: font.mono, fontSize: textSize.small, color: colors.text, marginBottom: space.lg }}>
-        {effective.display}
-        {effective.suffix && (
-          <span style={{ fontFamily: font.body, fontSize: textSize.micro, color: colors.textMuted, marginLeft: space.md }}>
-            · {effective.suffix}
-          </span>
-        )}
-      </div>
-      {warn && (
-        <div style={{ fontSize: textSize.micro, color: colors.danger, marginBottom: space.md }}>
-          provider and model must be set together, or neither
-        </div>
-      )}
-      {error && <div style={{ fontSize: textSize.micro, color: colors.danger, marginBottom: space.md }}>{error}</div>}
-      <div style={{ display: 'flex', gap: space.md, alignItems: 'center' }}>
-        <div style={{ width: 160 }}>
-          <TextInput
-            value={providerInput}
-            onChange={v => { setProviderInput(v); setWarn(false); }}
-            placeholder="provider"
-          />
-        </div>
-        <div style={{ flex: 1 }}>
-          <TextInput
-            value={modelInput}
-            onChange={v => { setModelInput(v); setWarn(false); }}
-            placeholder="model id, or session / off / none"
-          />
-        </div>
-        <SaveButton onClick={() => { void handleSave(); }} disabled={saving} saving={saving} />
-      </div>
-      </div>
+      <RoleRowBody testId={testId} display={effective.display} suffix={effective.suffix} notice={resolved?.notice ?? null} error={error}>
+        <ProviderModelPicker value={{ provider: provider ?? effective.provider, model }} sessionActive={isRoleDisableValue(model ?? '') || isRoleDisableValue(provider ?? '')} onChange={v => savePair(v.provider, v.model)} onUseSession={useSession} aria-label={`${label} provider and model`} />
+      </RoleRowBody>
     </Row>
   );
 }
@@ -854,11 +1136,26 @@ function RoleModelRow({
 export function ModelsPanel({ goto }: PanelProps) {
   const { colors } = useThemeHook();
   const [ollama, setOllama] = useState<OllamaStatus | null>(null);
+  const [ollamaError, setOllamaError] = useState<string | null>(null);
+  const [ollamaNotice, setOllamaNotice] = useState<OllamaNotice | null>(null);
+  const [ollamaStarting, setOllamaStarting] = useState(false);
+  const [suggestedOllama, setSuggestedOllama] = useState<ModelTier | null | undefined>(undefined);
+  const [ollamaPull, setOllamaPull] = useState<OllamaPull | null>(null);
+  const [checkingOllamaModel, setCheckingOllamaModel] = useState<string | null>(null);
+  const ollamaAbort = useRef<(() => void) | null>(null);
+  const ollamaAlive = useRef(true);
+  useEffect(() => {
+    ollamaAlive.current = true;
+    return () => { ollamaAlive.current = false; ollamaAbort.current?.(); };
+  }, []);
 
   // Primary-model readout (merged from the retired Governance → Models panel).
   // Read-only: the model/provider switch itself lives in the provider modal on
   // API keys, and the per-role roster lives on Settings → Agents.
   const [primary, setPrimary] = useState<{ model: string | null; provider: string | null; mode: string | null } | null>(null);
+  // The harness coordinator the daemon says a launch would run (after the
+  // coordinator gate), from the same GET /config read as `primary`.
+  const [harnessResolved, setHarnessResolved] = useState<ResolvedModelRoute | null>(null);
   // Every read effect in this panel takes `configRev` so a key changed
   // anywhere else — agent, CLI, second device — re-reads here. The one
   // deliberate exception is the Watcher list below; see the note there.
@@ -873,6 +1170,7 @@ export function ModelsPanel({ goto }: PanelProps) {
         provider: (map['GOOSE_PROVIDER'] as string) ?? null,
         mode: ((cfg as Record<string, unknown>)['effective_goose_mode'] as string) ?? null,
       });
+      setHarnessResolved(readResolvedHarness(cfg));
     }).catch(() => {});
     return () => { active = false; };
   }, [configRev]);
@@ -885,10 +1183,9 @@ export function ModelsPanel({ goto }: PanelProps) {
   // model", never as a side effect of loading the panel.
   const [voiceProvider, setVoiceProvider] = useState<string | null>(null);
   const [voiceModel, setVoiceModel] = useState<string | null>(null);
-  const [voiceProviderInput, setVoiceProviderInput] = useState('');
-  const [voiceModelInput, setVoiceModelInput] = useState('');
-  const [voiceSaving, setVoiceSaving] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
+  const voiceSaveQueue = useRef<Promise<unknown>>(Promise.resolve());
+  const latestVoiceSave = useRef(0);
   useEffect(() => {
     let active = true;
     Promise.all([api.readConfig('voice_provider'), api.readConfig('voice_model')])
@@ -898,45 +1195,28 @@ export function ModelsPanel({ goto }: PanelProps) {
         const model = typeof m === 'string' ? m : null;
         setVoiceProvider(provider);
         setVoiceModel(model);
-        setVoiceProviderInput(provider ?? '');
-        setVoiceModelInput(model ?? '');
       })
       .catch(() => {});
     return () => { active = false; };
   }, []);
-  const saveVoiceModel = () => {
-    const prevProvider = voiceProvider;
-    const prevModel = voiceModel;
-    const nextProvider = voiceProviderInput;
-    const nextModel = voiceModelInput;
-    setVoiceProvider(nextProvider);
-    setVoiceModel(nextModel);
+  const saveVoiceRoute = (provider: string, model: string) => {
+    const request = ++latestVoiceSave.current;
     setVoiceError(null);
-    setVoiceSaving(true);
-    Promise.all([
-      api.upsertConfig('voice_provider', nextProvider),
-      api.upsertConfig('voice_model', nextModel),
-    ])
-      .catch(err => {
-        setVoiceProvider(prevProvider);
-        setVoiceModel(prevModel);
-        setVoiceProviderInput(prevProvider ?? '');
-        setVoiceModelInput(prevModel ?? '');
+    const pending = voiceSaveQueue.current
+      .catch(() => undefined)
+      .then(() => api.setModelRoute('voice', provider, model));
+    voiceSaveQueue.current = pending;
+    void pending.then(() => {
+      if (request !== latestVoiceSave.current) return;
+      setVoiceProvider(provider || null);
+      setVoiceModel(model || null);
+    }).catch(err => {
+      if (request === latestVoiceSave.current) {
         setVoiceError(`Couldn't save: ${err instanceof Error ? err.message : String(err)}`);
-      })
-      .finally(() => setVoiceSaving(false));
-  };
-  const useSessionVoiceModel = () => {
-    const prevModel = voiceModel;
-    setVoiceModel('session');
-    setVoiceModelInput('session');
-    setVoiceError(null);
-    api.upsertConfig('voice_model', 'session').catch(err => {
-      setVoiceModel(prevModel);
-      setVoiceModelInput(prevModel ?? '');
-      setVoiceError(`Couldn't save: ${err instanceof Error ? err.message : String(err)}`);
+      }
     });
   };
+  const useSessionVoiceModel = () => saveVoiceRoute('', 'session');
 
   // Chat / Harness role table (crates/goose/src/config/model_roles.rs). Voice
   // is the third row of the same table but keeps its OWN state above, because
@@ -958,16 +1238,127 @@ export function ModelsPanel({ goto }: PanelProps) {
     return () => { active = false; };
   }, [configRev]);
 
-  // Poll Ollama status while panel is visible
-  useEffect(() => {
-    let active = true;
-    const poll = () => {
-      api.getOllamaStatus().then(s => { if (active) setOllama(s); }).catch(() => {});
-    };
-    poll();
-    const id = setInterval(poll, 8000);
-    return () => { active = false; clearInterval(id); };
+  const refreshOllama = useCallback(async (): Promise<OllamaStatus | null> => {
+    try {
+      const status = await api.getOllamaStatus();
+      if (ollamaAlive.current) {
+        setOllama(status);
+        setOllamaError(null);
+        setOllamaNotice(current => {
+          if (status.reachable) return current?.source === 'start' ? null : current;
+          return current?.tone === 'ok' ? null : current;
+        });
+      }
+      return status;
+    } catch (error) {
+      if (ollamaAlive.current) {
+        setOllama(null);
+        setOllamaError(error instanceof Error ? error.message : String(error));
+        setOllamaNotice(current => current?.tone === 'ok' ? null : current);
+      }
+      return null;
+    }
   }, []);
+
+  // Read-only status polling never launches or downloads anything.
+  useEffect(() => {
+    void refreshOllama();
+    const id = setInterval(() => { void refreshOllama(); }, 8000);
+    return () => clearInterval(id);
+  }, [refreshOllama]);
+  useEffect(() => {
+    api.getSystemInfo()
+      .then(info => { if (ollamaAlive.current) setSuggestedOllama(recommendModel(info.total_ram_bytes || 0)); })
+      .catch(() => { if (ollamaAlive.current) setSuggestedOllama(null); });
+  }, []);
+
+  const startOllama = async () => {
+    setOllamaStarting(true);
+    setOllamaNotice(null);
+    try {
+      const result = await api.startOllama();
+      if (!ollamaAlive.current) return false;
+      if (!result.launched) {
+        setOllamaNotice({ tone: 'warn', text: 'Ollama could not be started here. Get Ollama, install it, then check again.' });
+        return false;
+      }
+      const status = await refreshOllama();
+      if (!ollamaAlive.current) return false;
+      setOllamaNotice(status?.reachable
+        ? null
+        : { tone: 'info', source: 'start', text: 'Ollama launch requested. Checking its status automatically; use Check again if it takes longer.' });
+      return !!status?.reachable;
+    } catch (error) {
+      if (ollamaAlive.current) setOllamaNotice({ tone: 'error', text: `Could not start Ollama: ${error instanceof Error ? error.message : String(error)}` });
+      return false;
+    } finally {
+      if (ollamaAlive.current) setOllamaStarting(false);
+    }
+  };
+
+  const downloadOllama = async (model: string) => {
+    setOllamaNotice(null);
+    setOllamaPull({ model, percent: 0, status: 'Starting download…', verifying: false });
+    const job = api.pullOllamaModel(model, progress => {
+      if (!ollamaAlive.current) return;
+      setOllamaPull(current => current && {
+        ...current,
+        status: progress.status || current.status,
+        percent: progress.total && progress.completed ? Math.round(progress.completed / progress.total * 100) : current.percent,
+      });
+    });
+    ollamaAbort.current = job.abort;
+    let streamFinished = false;
+    try {
+      await job.promise;
+      streamFinished = true;
+      if (!ollamaAlive.current) return false;
+      ollamaAbort.current = null;
+      setOllamaPull(current => current && { ...current, status: 'Checking installed models…', verifying: true });
+      const status = await refreshOllama();
+      if (!ollamaAlive.current) return false;
+      const installed = status?.reachable ? installedOllamaName(model, status) : null;
+      if (!installed) throw new Error(`${model} was not found in Ollama after the download stream ended.`);
+      setOllamaNotice({ tone: 'ok', text: `${installed} is installed. Choose Use for Chat to check it live.` });
+      return true;
+    } catch (error) {
+      if (!ollamaAlive.current) return false;
+      setOllamaNotice((error as Error).name === 'AbortError'
+        ? { tone: 'warn', text: 'Stopped waiting for progress. Ollama may continue downloading. Check installed models before retrying.' }
+        : { tone: 'error', text: `${streamFinished ? 'Download could not be verified' : 'Download failed'}: ${error instanceof Error ? error.message : String(error)}` });
+      return false;
+    } finally {
+      if (ollamaAbort.current === job.abort) ollamaAbort.current = null;
+      if (ollamaAlive.current) setOllamaPull(null);
+    }
+  };
+
+  const useOllamaForChat = async (model: string) => {
+    setCheckingOllamaModel(model);
+    setOllamaNotice(null);
+    try {
+      const status = await refreshOllama();
+      if (!ollamaAlive.current) return false;
+      if (!status?.reachable || !installedOllamaName(model, status)) {
+        setOllamaNotice({ tone: 'error', text: `${model} is no longer shown as installed in Ollama. Check installed models before selecting it.` });
+        return false;
+      }
+      await api.setModelRoute('chat', LOCAL_RUNTIME_PROVIDER, model);
+      setChatCfg({ provider: LOCAL_RUNTIME_PROVIDER, model });
+      useCommandCenter.getState().bumpConfig();
+      const result = await api.checkProvider(LOCAL_RUNTIME_PROVIDER);
+      if (!ollamaAlive.current) return false;
+      setOllamaNotice(result?.live
+        ? { tone: 'ok', text: `${model} is selected for Chat. Ollama answered a live model-list check; send a message to confirm a reply.` }
+        : { tone: 'warn', text: `Saved ${model} for Chat, but a live model-list check did not confirm Ollama${result?.note ? `: ${result.note}` : '.'} Check again or send a message to test it.` });
+      return !!result?.live;
+    } catch (error) {
+      if (ollamaAlive.current) setOllamaNotice({ tone: 'error', text: `Could not confirm ${model} for Chat: ${error instanceof Error ? error.message : String(error)}. Check the model and try again.` });
+      return false;
+    } finally {
+      if (ollamaAlive.current) setCheckingOllamaModel(null);
+    }
+  };
 
   return (
     <div>
@@ -981,7 +1372,7 @@ export function ModelsPanel({ goto }: PanelProps) {
             ? 'Loading primary model…'
             : `${primary.model ?? '—'} · provider: ${primary.provider ?? 'default'}${primary.mode ? ` · mode: ${primary.mode}` : ''}`}
         </div>
-        <Button colors={colors} style={ghost(colors)} onClick={() => goto('keys')}>Manage API keys</Button>
+        <Button size="regular" colors={colors} style={ghost(colors)} onClick={() => goto('keys')}>Manage API keys</Button>
       </Section>
       {/* The old Routing/Behavior selects were decorative — hardcoded options
           wired to nothing (2026-07-10 settings audit). The real model/default
@@ -993,13 +1384,13 @@ export function ModelsPanel({ goto }: PanelProps) {
           for the precedence this mirrors. */}
       <Section
         title="Chat, Voice and Harness"
-        sub="Which model runs each job. Set both boxes together, or neither — a stray half pair is treated as unset. Type session, off, or none in either box to pin a job back to the session model above."
+        sub="Which model runs each job. Choose a configured provider to expand its available models, or use the explicit session-model action to follow the current session."
       >
         <RoleModelRow
           label="Chat"
           testId="role-row-chat"
           hint="typed turns in the Command Center"
-          providerKey="chat_provider"
+          role="chat"
           modelKey="chat_model"
           provider={chatCfg?.provider ?? null}
           model={chatCfg?.model ?? null}
@@ -1014,84 +1405,117 @@ export function ModelsPanel({ goto }: PanelProps) {
             before speaking. `describeVoiceRoute` mirrors that, and mirroring
             the wrong resolver here would tell the operator the wrong thing. */}
         <Row label="Voice" hint="spoken turns">
-          <div data-testid="role-row-voice">
-            <div style={{ fontFamily: font.mono, fontSize: textSize.small, color: colors.text, marginBottom: space.lg }}>
-              {describeVoiceRoute(voiceProvider, voiceModel)}
-            </div>
-            {voiceError && <div style={{ fontSize: textSize.micro, color: colors.danger, marginBottom: space.md }}>{voiceError}</div>}
-            <div style={{ display: 'flex', gap: space.md, alignItems: 'center' }}>
-              <div style={{ width: 160 }}>
-                <TextInput
-                  value={voiceProviderInput}
-                  onChange={setVoiceProviderInput}
-                  placeholder={DEFAULT_VOICE_PROVIDER_ID}
-                  mono
-                />
-              </div>
-              <div style={{ flex: 1 }}>
-                <TextInput
-                  value={voiceModelInput}
-                  onChange={setVoiceModelInput}
-                  placeholder={DEFAULT_VOICE_MODEL_ID}
-                  mono
-                />
-              </div>
-              <SaveButton onClick={saveVoiceModel} disabled={voiceSaving} saving={voiceSaving} />
-              <Button colors={colors} style={ghost(colors)} onClick={useSessionVoiceModel}>Use the session model</Button>
-            </div>
-          </div>
+          {/* Voice's value line has no "from …" suffix: `describeVoiceRoute`
+              already words its own source inline ("(default)"), because the
+              resolver it mirrors is not the role table's. The row shares the
+              LAYOUT with Chat and Harness, not the wording. */}
+          <RoleRowBody testId="role-row-voice" display={describeVoiceRoute(voiceProvider, voiceModel)} error={voiceError}>
+            <ProviderModelPicker value={{ provider: voiceProvider ?? DEFAULT_VOICE_PROVIDER_ID, model: voiceModel }} sessionActive={VOICE_DISABLE_VALUES.has((voiceModel ?? '').toLowerCase()) || VOICE_DISABLE_VALUES.has((voiceProvider ?? '').toLowerCase())} onChange={v => saveVoiceRoute(v.provider, v.model)} onUseSession={useSessionVoiceModel} aria-label="Voice provider and model" />
+          </RoleRowBody>
         </Row>
         <RoleModelRow
           label="Harness"
           testId="role-row-harness"
           hint="the coding harness in the Build tab"
-          providerKey="harness_provider"
+          role="harness"
           modelKey="harness_model"
           provider={harnessCfg?.provider ?? null}
           model={harnessCfg?.model ?? null}
           sessionProvider={primary?.provider ?? null}
           sessionModel={primary?.model ?? null}
-          onSaved={(p, m) => setHarnessCfg({ provider: p, model: m })}
+          resolved={harnessResolved}
+          onSaved={(p, m) => {
+            setHarnessCfg({ provider: p, model: m });
+            // The gate's answer depends on the new pair; re-read it rather
+            // than keep showing the previous route's verdict.
+            setHarnessResolved(null);
+            api.getConfig().then(cfg => setHarnessResolved(readResolvedHarness(cfg))).catch(() => {});
+          }}
         />
       </Section>
 
       {/* ── Ollama Status ────────────────────────────────────────── */}
-      <Section title="Local models (Ollama)">
-        {!ollama ? (
-          <Row label="Status" hint="Checking..."><span style={{ fontSize: textSize.caption, color: colors.textDim }}>Loading...</span></Row>
-        ) : !ollama.reachable ? (
-          <Row label="Status" hint="Ollama is not running. Install from ollama.com and run 'ollama serve'.">
+      <Details summary="Local models and downloads">
+      <Section title="Local models (Ollama)" sub="Install Ollama on this Mac, download a model, then choose it for Chat. Each step runs only when you select it.">
+        {ollamaError && <Row label="Status" hint="The latest Ollama check failed.">
+          <div style={{ display: 'flex', alignItems: 'center', gap: space.md, flexWrap: 'wrap' }}>
+            <ShakeAlert as="span" live="assertive" shake={false} signal={ollamaError} style={{ fontSize: textSize.caption, color: colors.danger, minWidth: 0, overflowWrap: 'anywhere' }}>{ollamaError}</ShakeAlert>
+            <Button size="regular" type="button" colors={colors} style={ghost(colors)} flashSuccess={false} onClick={refreshOllama}>Check again</Button>
+          </div>
+        </Row>}
+        {!ollama && !ollamaError && <Row label="Status" hint="Checking Ollama on this Mac…">
+          <span style={{ fontSize: textSize.caption, color: colors.textDim }}>Loading…</span>
+        </Row>}
+        {ollama && !ollama.reachable && <Row label="Status" hint="Ollama is not running on this Mac.">
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: space.md }}>
             <span style={{ fontSize: textSize.caption, color: colors.danger }}>Ollama not running</span>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.sm }}>
+              <Button size="regular" type="button" colors={colors} style={ghost(colors)} disabled={ollamaStarting} flashSuccess={false} onClick={startOllama}>
+                {ollamaStarting ? 'Starting…' : 'Start Ollama'}
+              </Button>
+              <Button size="regular" type="button" colors={colors} style={ghost(colors)} flashSuccess={false} onClick={openOllamaDownload}>Get Ollama ↗</Button>
+              <Button size="regular" type="button" colors={colors} style={ghost(colors)} flashSuccess={false} onClick={refreshOllama}>Check again</Button>
+            </div>
+          </div>
+        </Row>}
+        {ollama?.reachable && <>
+          <Row label="Connection" hint="Local Ollama service">
+            <div style={{ display: 'flex', alignItems: 'center', gap: space.md, flexWrap: 'wrap' }}>
+              <span style={{ fontSize: textSize.caption, color: colors.accentText }}>Connected</span>
+              <Button size="regular" type="button" colors={colors} style={ghost(colors)} flashSuccess={false} onClick={refreshOllama}>Check again</Button>
+            </div>
           </Row>
-        ) : (
-          <>
-            <Row label="Connection" hint="Ollama at localhost:11434">
-              <span style={{ fontSize: textSize.caption, color: colors.cyan }}>Connected</span>
-            </Row>
-            {ollama.installed.length === 0 ? (
-              <Row label="Models" hint="No models installed. Run 'ollama pull qwen2.5:3b' to get started.">
-                <span style={{ fontSize: textSize.caption, color: colors.textDim }}>None</span>
-              </Row>
-            ) : (
-              ollama.installed.map(m => {
-                const running = ollama.running.find(r => r.name === m.name);
-                return (
-                  <Row key={m.name} label={m.name} hint={formatBytes(m.size)}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: space.md }}>
-                      <ModelStateBadge state={running ? 'running' : 'installed'} />
-                      {running?.expires_at && (
-                        <span style={{ fontSize: textSize.micro, color: colors.textDim }}>
-                          unloads {new Date(running.expires_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                        </span>
-                      )}
-                    </div>
-                  </Row>
-                );
-              })
-            )}
-          </>
-        )}
+          {ollama.installed.length === 0 && <Row label="Models" hint="Ollama is running but has no models installed.">
+            <span style={{ fontSize: textSize.caption, color: colors.textDim }}>None installed</span>
+          </Row>}
+          {ollama.installed.map(m => {
+            const running = ollama.running.find(r => r.name === m.name);
+            return <Row key={m.name} label={m.name} hint={formatBytes(m.size)}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: space.md, flexWrap: 'wrap' }}>
+                <ModelStateBadge state={running ? 'running' : 'installed'} />
+                {running?.expires_at && <span style={{ fontSize: textSize.micro, color: colors.textDim }}>
+                  unloads {new Date(running.expires_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                </span>}
+                <Button size="regular" type="button" colors={colors} style={ghost(colors)} disabled={checkingOllamaModel !== null} flashSuccess={false} onClick={() => useOllamaForChat(m.name)}>
+                  {checkingOllamaModel === m.name ? 'Checking…' : 'Use for Chat'}
+                </Button>
+              </div>
+            </Row>;
+          })}
+          {suggestedOllama && !installedOllamaName(suggestedOllama.model, ollama) && !ollamaPull && <Row
+            label="Suggested download"
+            hint={`Sized for this Mac's memory; about ${suggestedOllama.downloadSizeGB} GB of disk.`}
+          >
+            <Button size="regular" type="button" colors={colors} style={{ ...ghost(colors), maxWidth: '100%', overflowWrap: 'anywhere' }} flashSuccess={false} onClick={() => downloadOllama(suggestedOllama.model)}>
+              Download {suggestedOllama.model}
+            </Button>
+          </Row>}
+          {suggestedOllama === null && ollama.installed.length === 0 && <Row label="Next step" hint="No safe local-model recommendation is available for this Mac.">
+            <Button size="regular" type="button" colors={colors} style={ghost(colors)} onClick={() => goto('keys')}>Set up a hosted provider</Button>
+          </Row>}
+        </>}
+        {ollamaPull && <Row label="Downloading model">
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: space.sm, minWidth: 0 }}>
+            <span style={{ fontSize: textSize.micro, color: colors.textDim, overflowWrap: 'anywhere' }}>{ollamaPull.model} · {ollamaPull.status}</span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: space.md, flexWrap: 'wrap' }}>
+              <div role="progressbar" aria-label={`Downloading ${ollamaPull.model}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={ollamaPull.percent}
+                style={{ width: 140, height: 6, borderRadius: radius.pill, background: colors.fillActive, overflow: 'hidden' }}>
+                <div style={{ width: `${ollamaPull.percent}%`, height: '100%', background: colors.cyan }} />
+              </div>
+              <span style={{ fontSize: textSize.caption, color: colors.textDim }}>{ollamaPull.percent}%</span>
+              {!ollamaPull.verifying && <Button size="regular" type="button" colors={colors} style={ghost(colors)} flashSuccess={false} onClick={() => ollamaAbort.current?.()}>Stop waiting</Button>}
+            </div>
+          </div>
+        </Row>}
+        {ollamaNotice && <Row label="Update">
+          <span role={ollamaNotice.tone === 'error' ? 'alert' : 'status'} style={{ fontSize: textSize.caption, minWidth: 0, overflowWrap: 'anywhere', color: ollamaNotice.tone === 'error' ? colors.danger : ollamaNotice.tone === 'ok' ? colors.success : colors.textMuted }}>
+            {ollamaNotice.text}
+          </span>
+        </Row>}
       </Section>
+
+      <LocalModelsSection />
+      </Details>
 
       {/* ── The one pointer to Agents ────────────────────────────
           There used to be TWO sections here — "Worker roster" and "Agent
@@ -1107,7 +1531,7 @@ export function ModelsPanel({ goto }: PanelProps) {
         sub="How the Guard sweeps, what the Watcher follows and when the Librarian runs are settings of those agents, not of the model table — and the roster of which model each role dispatches to, with live availability, grants and required secrets, is there too."
       >
         <Row label="The Guard, the Watcher, the Librarian" hint="Switches, cadences, schedules and the worker roster — one page per agent.">
-          <Button
+          <Button size="regular"
             colors={colors}
             style={ghost(colors)}
             data-testid="models-open-agents"
@@ -1124,7 +1548,7 @@ export function ModelsPanel({ goto }: PanelProps) {
 function KeysPanel() {
   return (
     <div>
-      <H1 sub="Bring your own keys for the providers you use. Connected keys sit at the top; the rest of the catalogue stays on Providers. Add, replace, or remove a key here — keys are encrypted in your system keychain and never leave your device.">API keys</H1>
+      <H1 sub="Bring your own keys for the providers you use. Connected keys sit at the top; the rest of the catalogue stays on Providers. Add, replace, or remove a key here — keys are stored in your system keychain and sent to the selected provider when authenticating requests.">API keys</H1>
       <Section title="Keys">
         <ProvidersSection />
       </Section>
@@ -1145,23 +1569,45 @@ function KeysPanel() {
 function ServicesPanel() {
   return (
     <div>
-      <H1 sub="The outside services your agent may reach. Add a key and it is encrypted in your system keychain — it never leaves your device. Switch a public data source on and it is callable immediately.">Services</H1>
+      <H1 sub="The outside services your agent may reach. Keys are stored in your system keychain and used to authenticate requests to the connected service. Switch a public data source on and it is callable immediately.">Services</H1>
       <Section title="Search providers">
         <Block><SearchToolsSection /></Block>
       </Section>
+      <Details summary="Optional financial services">
       <Section title="Polybot" sub="Polymarket credentials. Off until you turn Polybot on from the Finance tab (risk disclaimer). Start reads these from the keychain.">
         <Block><PolybotKeys /></Block>
       </Section>
       <Section title="Fundamentals" sub="Optional financialdatasets.ai key. Quotes still work without it. Same field as the Finance tab.">
         <Block><FundamentalsKey /></Block>
       </Section>
+      </Details>
+      <Details summary="Browse public data sources">
       <Section
         title="Data sources"
         sub="Public APIs you can turn on for agents. Browse a category at a time. Enabling a source makes it callable immediately — suggested agents get it, and the Orchestrator can call every enabled source."
       >
         <Block><DataSourcesSection /></Block>
       </Section>
+      </Details>
     </div>
+  );
+}
+
+function FloatHenryPreference() {
+  const mode = useSyncExternalStore(subscribeFloatMode, getFloatMode, getFloatMode);
+  return (
+    <Row label="Show Henry" hint="Keep Henry visible across tabs and apps, including while the microphone is off.">
+      <Select
+        aria-label="Henry desktop visibility"
+        value={mode}
+        onChange={event => setFloatMode(event.target.value as FloatMode)}
+        wrapperStyle={SELECT_LAYOUT}
+      >
+        <option value="off">Off</option>
+        <option value="voice-only">When voice is active</option>
+        <option value="pinned">Keep Henry visible</option>
+      </Select>
+    </Row>
   );
 }
 
@@ -1170,9 +1616,9 @@ function AppearancePanel() {
   const prefs = useThemeHook();
   // Literal hex by design: these swatch gradients intentionally depict each theme's own palette, regardless of the active theme.
   const themes: Array<{ id: ThemePref; l: string; g: string }> = [
-    { id: 'system', l: 'System', g: 'linear-gradient(135deg, #F8FAFC 0%, #D8DEE8 48%, #0B1220 52%, #1E2433 100%)' },
-    { id: 'dark', l: 'Permagent dark', g: 'linear-gradient(135deg, #0B1220, #1E2433)' },
-    { id: 'aurora', l: 'Aurora', g: 'linear-gradient(135deg, #0B1220 30%, #8D44AE)' },
+    { id: 'system', l: 'System', g: 'linear-gradient(135deg, #F8FAFC 0%, #D8DEE8 48%, #16171A 52%, #2B2C31 100%)' },
+    { id: 'dark', l: 'Permagent dark', g: 'linear-gradient(135deg, #071120 15%, #0F2B46 65%, #0095B8 100%)' },
+    { id: 'aurora', l: 'Aurora', g: 'linear-gradient(135deg, #110924 15%, #4C1D95 62%, #A855CC 100%)' },
     { id: 'silver', l: 'Silver', g: 'linear-gradient(135deg, #F8FAFC 0%, #D8DEE8 70%, #00BFEF 85%, #8B5CFF 100%)' },
   ];
   const animOptions: IdleAnim[] = ['still', 'breathing', 'drifting'];
@@ -1182,8 +1628,11 @@ function AppearancePanel() {
   return (
     <div>
       <H1 sub="How Permagent looks while it runs alongside you.">Appearance</H1>
-      <Section title="Theme" sub="System follows your device — silver by day, dark when your other apps go dark.">
-        <div role="radiogroup" aria-label="Theme" style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: space.lg }}>
+      <Section title="Henry on your desktop" sub="Choose when Henry's full body stays in a small floating window.">
+        <FloatHenryPreference />
+      </Section>
+      <Section title="Theme" sub="System matches macOS neutral colors — silver by day, neutral graphite when your other apps go dark.">
+        <div role="radiogroup" aria-label="Theme" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(120px, 100%), 1fr))', gap: space.lg }}>
           {themes.map(th => {
             const on = prefs.themePref === th.id;
             return (
@@ -1193,31 +1642,50 @@ function AppearancePanel() {
                 aria-checked={on}
                 aria-label={th.l}
                 tabIndex={0}
-                onClick={() => setThemeFn(th.id)}
-                onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setThemeFn(th.id); } }}
+                onClick={() => switchThemeInstantly(() => setThemeFn(th.id))}
+                onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); switchThemeInstantly(() => setThemeFn(th.id)); } }}
+                // C5: the shared pressable states (hover lift, press dip) and
+                // the global focus ring — it suppressed the ring and recoloured
+                // its border from JS focus handlers. The chosen theme keeps its
+                // 2px accent border; its `0 0 14px cyanGlow` halo is gone
+                // (neon glow, A7/D13).
+                className="pa-pressable"
                 style={{
-                  padding: space.xs, borderRadius: radius.lg, cursor: 'pointer', outline: 'none',
+                  padding: space.xs, borderRadius: shape.card, cursor: 'pointer',
                   border: on ? `2px solid ${colors.cyan}` : '2px solid transparent',
-                  boxShadow: on ? `0 0 14px ${colors.cyanGlow}` : 'none',
                 }}
-                onFocus={e => { if (!on) e.currentTarget.style.borderColor = colors.borderHi; }}
-                onBlur={e => { if (!on) e.currentTarget.style.borderColor = 'transparent'; }}
               >
                 <div style={{ height: 96, borderRadius: radius.md, background: th.g, border: `1px solid ${colors.border}` }} />
-                <div style={{ fontSize: textSize.caption, padding: `${space.md}px ${space.xs}px`, textAlign: 'center', color: on ? colors.cyan : colors.text }}>{th.l}</div>
+                <div style={{ fontSize: textSize.caption, padding: `${space.md}px ${space.xs}px`, textAlign: 'center', color: on ? colors.accentText : colors.text }}>{th.l}</div>
               </div>
             );
           })}
         </div>
       </Section>
+      <Details summary="Visual effects">
       <Section title="Möbius">
         <Row label="Glow intensity"><Slider value={prefs.mobiusGlow} onChange={v => setMobiusGlow(v)} suffix="%" /></Row>
         <Row label="Animation when idle">
-          <div style={{ display: 'flex', gap: space.md }}>{animOptions.map((a, i) => <Chip key={a} on={prefs.idleAnim === a} onClick={() => setIdleAnim(a)}>{animLabels[i]}</Chip>)}</div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.md }}>{animOptions.map((a, i) => <Chip key={a} on={prefs.idleAnim === a} onClick={() => setIdleAnim(a)}>{animLabels[i]}</Chip>)}</div>
+        </Row>
+      </Section>
+      </Details>
+      {/* C7: text enlargement to 200% through the app's own UI (HIG
+          Accessibility; WCAG 1.4.4) — macOS has no Dynamic Type for apps. */}
+      <Section title="Larger Text" sub="Makes the app's text larger, up to 150%, with the controls and rows that hold it. Some surfaces (the terminal, the World) keep their own size.">
+        <Row label="Text size" hint="⌘+ and ⌘− change it, ⌘0 sets it back to 100%. While you are working in the browser pane, those keys zoom the page instead.">
+          <Select
+            aria-label="Text size"
+            value={String(prefs.textScale)}
+            onChange={e => setTextScaleFn(Number(e.target.value))}
+            wrapperStyle={SELECT_LAYOUT}
+          >
+            {TEXT_SCALES.map(s => <option key={s} value={String(s)}>{`${Math.round(s * 100)}%${s === 1 ? ' (default)' : ''}`}</option>)}
+          </Select>
         </Row>
       </Section>
       <Section title="Density">
-        <Row label="UI density"><div style={{ display: 'flex', gap: space.md }}>{densityOptions.map((d, i) => <Chip key={d} on={prefs.density === d} onClick={() => setDensityFn(d)}>{densityLabels[i]}</Chip>)}</div></Row>
+        <Row label="UI density"><div style={{ display: 'flex', flexWrap: 'wrap', gap: space.md }}>{densityOptions.map((d, i) => <Chip key={d} on={prefs.density === d} onClick={() => setDensityFn(d)}>{densityLabels[i]}</Chip>)}</div></Row>
         <Row label="Reduce motion" hint="Honors system preference by default."><Toggle on={prefs.reduceMotion} onChange={v => setReduceMotionFn(v)} /></Row>
       </Section>
     </div>
@@ -1232,7 +1700,9 @@ export const SHORTCUT_GROUPS: Array<{ g: string; items: Array<[string, string[]]
   { g: 'Global', items: [
     ['Open or close Settings', ['⌘', ',']],
     ['Close Settings', ['Esc']],
-    ['Switch workspace 1–5', ['⌘', '1–5']],
+    ['Switch workspace 1–9', ['⌘', '1–9']],
+    ['Make text larger / smaller', ['⌘', '+ / −']],
+    ['Actual text size', ['⌘', '0']],
   ]},
   { g: 'Chat', items: [
     ['Send message', ['↵']],
@@ -1359,14 +1829,14 @@ export function DataPanel() {
   return (
     <>
       <Section title="Diagnostics" sub="Live — an off-by-default opt-in written to the daemon's consent gate.">
-        <Row label="Share product analytics" hint="Anonymous usage and timing. Never your prompts."><Toggle on={!!analytics} onChange={saveAnalytics} /></Row>
+        <Row label="Share product analytics" hint="Pseudonymous (a random install ID) usage and timing. Never your prompts."><Toggle on={!!analytics} onChange={saveAnalytics} /></Row>
         {consentError && (
           <div style={{ fontSize: textSize.caption, color: colors.danger, padding: '2px 0 8px' }}>{consentError}</div>
         )}
       </Section>
       <Section title="Crash report" sub="Export a redacted crash report to attach to a support message. Written locally — home paths, keys, tokens, emails, and UUIDs are redacted first. Nothing is uploaded.">
         <div style={{ display: 'flex', gap: space.md, flexWrap: 'wrap', alignItems: 'center' }}>
-          <Button
+          <Button size="regular"
             colors={colors}
             onClick={runExport}
             disabled={exporting}
@@ -1377,9 +1847,6 @@ export function DataPanel() {
               '--pa-btn-border-hover': colors.borderHi,
               '--pa-btn-bg-hover': colors.surfaceHi,
               '--pa-btn-bg-active': colors.surface,
-              '--pa-btn-pad': '6px 12px',
-              '--pa-btn-radius': `${radius.sm}px`,
-              fontSize: textSize.caption,
             } as CSSProperties}
           >{exporting ? 'Exporting…' : 'Export redacted crash report'}</Button>
         </div>
@@ -1395,11 +1862,12 @@ export function DataPanel() {
             </div>
             <div style={{ fontSize: textSize.caption, color: colors.text, fontFamily: font.mono, wordBreak: 'break-all', padding: '2px 0 6px' }}>{exportResult.path}</div>
             <div style={{ fontSize: textSize.micro, color: colors.textDim, paddingBottom: space.xs }}>Preview (exactly what would be shared):</div>
-            <pre style={{
-              fontSize: textSize.micro, fontFamily: font.mono, color: colors.text, background: colors.surface,
-              border: `1px solid ${colors.border}`, borderRadius: radius.sm, padding: space.md, margin: 0,
-              maxHeight: 220, overflow: 'auto', whiteSpace: 'pre-wrap', wordBreak: 'break-word',
-            }}>{exportResult.content}</pre>
+            <SolidPlane tone="deeper" radius={radius.sm} style={{ maxHeight: 220, overflow: 'auto' }}>
+              <pre style={{
+                fontSize: textSize.micro, fontFamily: font.mono, color: colors.text,
+                padding: space.md, margin: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-word',
+              }}>{exportResult.content}</pre>
+            </SolidPlane>
           </div>
         )}
       </Section>
@@ -1409,9 +1877,10 @@ export function DataPanel() {
 
 // ── Panel router ─────────────────────────────────────────────────────
 
-/** Grid columns for the egress-audit table (ported from the retired
- *  Governance → Sovereignty panel — the table read better than stacked rows). */
-const EGRESS_COLS = '150px 1fr 90px 80px';
+/* The egress-audit table's columns live in `atoms.tsx` as `.pa-set-egress`
+   (ported from the retired Governance → Sovereignty panel — the table read
+   better than stacked rows): they answer to the group's width through a
+   container query, which an inline `gridTemplateColumns` could not. */
 
 /** Sovereignty — the data boundary. The toggle writes the daemon's global
  *  sovereign flag (enforced fail-closed at the provider choke point); the
@@ -1419,9 +1888,10 @@ const EGRESS_COLS = '150px 1fr 90px 80px';
  *  blocked. Live end-to-end (2026-07 sovereignty-router build). Absorbed the
  *  Governance → Sovereignty panel (same endpoints): its "Pull the cable"
  *  button and its egress TABLE layout now live here. */
-function SovereigntyBlock() {
+export function SovereigntyBlock() {
   const { colors } = useThemeHook();
   const [status, setStatus] = useState<SovereigntyStatus | null>(null);
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [log, setLog] = useState<EgressLogEntry[] | null>(null);
   /** The read failed. It used to land in `setLog([])`, and the empty state
@@ -1438,61 +1908,62 @@ function SovereigntyBlock() {
       .catch(() => { setLogError(true); return false; });
   }, []);
 
-  useEffect(() => {
-    api.getSovereignty().then(setStatus).catch(() => setError('Could not load sovereignty status.'));
-    refreshLog();
-  }, [refreshLog]);
-
-  const save = (patch: { enabled?: boolean; capturePrompts?: boolean }) => {
+  const refreshStatus = useCallback(async () => {
     setError(null);
-    // Optimistic; the daemon echoes the authoritative status back.
-    setStatus(s => (s ? {
-      enabled: patch.enabled ?? s.enabled,
-      capturePrompts: patch.capturePrompts ?? s.capturePrompts,
-      localProviderAvailable: s.localProviderAvailable,
-    } : s));
-    return api.setSovereignty(patch)
-      .then(status => { setStatus(status); refreshLog(); })
-      .catch(err => setError(`Couldn't save: ${err instanceof Error ? err.message : String(err)}`));
+    try { setStatus(await api.getSovereignty()); return true; }
+    catch { setStatus(null); setError('Could not load sovereignty status.'); return false; }
+  }, []);
+
+  useEffect(() => { refreshStatus(); refreshLog(); }, [refreshStatus, refreshLog]);
+
+  const save = async (patch: { enabled?: boolean; capturePrompts?: boolean }) => {
+    if (!status || saving) return false;
+    setSaving(true);
+    setError(null);
+    try {
+      setStatus(await api.setSovereignty(patch));
+      refreshLog();
+      return true;
+    } catch (err) {
+      setStatus(null);
+      setError(`Couldn't confirm the change: ${err instanceof Error ? err.message : String(err)}`);
+      return false;
+    } finally { setSaving(false); }
   };
 
   return (
     <>
       {error && (
-        <div style={{ fontSize: textSize.caption, color: colors.danger, padding: '4px 0 8px' }}>{error}</div>
+        <ShakeAlert live="assertive" shake={false} signal={error} style={{ fontSize: textSize.caption, color: colors.danger, padding: '4px 0 8px' }}>{error} <Button colors={colors} size="regular" onClick={refreshStatus}>Retry status</Button></ShakeAlert>
       )}
 
-      <Section title="Sovereign mode" sub="Live — writes the daemon's global sovereign flag, enforced at the provider choke point for every session.">
+      <Section title="Sovereign mode" sub="Live — writes the daemon's global sovereign flag, enforced at the model request boundary for every session.">
         <Row
           label="Data boundary"
-          hint={status?.enabled
+          hint={status === null ? 'Current data boundary is unknown until the daemon responds.' : status.enabled
             ? 'All cloud inference is blocked before any data leaves this machine. Only local models run.'
             : 'Cloud inference is allowed. Every cloud call is still recorded in the audit log below.'}
         >
-          <Button
+          <Button size="large"
             colors={colors}
             variant={status?.enabled ? 'ghostOn' : 'primary'}
             onClick={() => save({ enabled: !status?.enabled })}
-            disabled={status === null}
-            // `save` resolves the same way whether the daemon took the write or
-            // refused it (it reports through the `error` line above), so there
-            // is nothing here that could honestly earn a tick. The label
-            // flipping to the opposite verb is the confirmation.
+            disabled={status === null || saving}
+            // The authoritative label change confirms the write; an extra
+            // success tick would duplicate it. Failed writes retain an error.
             flashSuccess={false}
             style={{
               '--pa-btn-bg': status?.enabled ? 'transparent' : colors.cyan,
-              '--pa-btn-fg': status?.enabled ? colors.cyan : colors.textOnCyan,
+              '--pa-btn-fg': status?.enabled ? colors.accentText : colors.textOnCyan,
               '--pa-btn-border': status?.enabled ? colors.borderHi : 'transparent',
               '--pa-btn-border-hover': status?.enabled ? colors.cyan : 'transparent',
               '--pa-btn-bg-hover': status?.enabled ? colors.cyanSoft : colors.cyan,
               '--pa-btn-bg-active': status?.enabled ? colors.cyanGlow : colors.cyan,
-              '--pa-btn-pad': '0 18px',
-              '--pa-btn-radius': `${radius.md}px`,
               '--pa-btn-weight': 600,
-              height: 32, fontFamily: font.body, fontSize: textSize.caption,
+              fontFamily: font.body,
             } as CSSProperties}
           >
-            {status === null ? '…' : status.enabled ? 'Allow cloud again' : 'Pull the cable'}
+            {status === null ? 'Status unavailable' : status.enabled ? 'Allow cloud again' : 'Pull the cable'}
           </Button>
         </Row>
         {status?.enabled && !status.localProviderAvailable && (
@@ -1501,81 +1972,14 @@ function SovereigntyBlock() {
           </div>
         )}
         <Row label="Capture full prompts in the audit log" hint="Off by default — only a SHA-256 hash is stored. On records the full prompt text locally.">
-          <Toggle on={!!status?.capturePrompts} onChange={v => save({ capturePrompts: v })} />
+          <Toggle on={!!status?.capturePrompts} disabled={status === null || saving} disabledReason="Wait for the current daemon status" onChange={v => save({ capturePrompts: v })} />
         </Row>
       </Section>
 
-      <Section title="Egress audit" sub="Every cloud call, allowed or blocked — newest first. BLOCKED means sovereign mode refused it before anything left this machine.">
-        <Row label="Cloud inference calls" hint={`${log?.length ?? 0} recorded`}>
-          <Button
-            colors={colors}
-            onClick={refreshLog}
-            style={{
-              '--pa-btn-bg': colors.surfaceHi,
-              '--pa-btn-fg': colors.text,
-              '--pa-btn-border': colors.border,
-              '--pa-btn-border-hover': colors.borderHi,
-              '--pa-btn-bg-hover': colors.surfaceHi,
-              '--pa-btn-bg-active': colors.surface,
-              '--pa-btn-pad': '4px 10px',
-              '--pa-btn-radius': `${radius.sm}px`,
-              fontSize: textSize.caption,
-            } as CSSProperties}
-          >Refresh</Button>
-        </Row>
-        {logError ? (
-          <StateBlock
-            tone="error"
-            compact
-            title="Couldn't read the egress log."
-            detail="This says nothing about whether calls were made — only that the record could not be read. Do not take a silent panel as a guarantee."
-            onRetry={() => { void refreshLog(); }}
-          />
-        ) : log === null ? (
-          <div style={{ fontSize: textSize.caption, color: colors.textDim, padding: '6px 0' }}>Loading audit log…</div>
-        ) : log.length === 0 ? (
-          <div style={{ fontSize: textSize.caption, color: colors.textDim, padding: '6px 0' }}>
-            Nothing has left this machine yet. Every cloud call will be recorded here.
-          </div>
-        ) : (
-          <div style={{ marginTop: space.xl, overflowX: 'auto' }}>
-            <div style={{ minWidth: 460 }}>
-              <div style={{ display: 'grid', gridTemplateColumns: EGRESS_COLS, gap: space.xl, padding: `0 ${space.lg}px ${space.md}px`, ...type.label, color: colors.textDim }}>
-                <div>When</div><div>Provider · Model</div><div>Kind</div><div>Result</div>
-              </div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: space.sm }}>
-                {log.map(e => (
-                  <div key={e.id} style={{ display: 'grid', gridTemplateColumns: EGRESS_COLS, gap: space.xl, alignItems: 'center', padding: `${space.md}px ${space.lg}px`, borderRadius: concentric(radius.lg, space.xs), background: colors.fillSubtle }}>
-                    {/* The primitive clones its child rather than boxing it,
-                        so these stay grid ITEMS and the ellipsis truncation
-                        below still measures against the column. */}
-                    <Tooltip content={`${new Date(e.ts).toLocaleString()}${e.sessionId ? ' · ' + e.sessionId : ''} · ${e.contentHash.slice(0, 12)}…`}>
-                      <div tabIndex={0} style={{ fontSize: textSize.caption, color: colors.textMuted, fontFamily: font.mono }}>
-                        {timeAgo(e.ts) || e.ts}
-                      </div>
-                    </Tooltip>
-                    <Tooltip content={`${e.provider} · ${e.model}`}>
-                      <div tabIndex={0} style={{ fontSize: textSize.caption, color: colors.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        <span style={{ color: colors.textMuted }}>{e.provider}</span> · {e.model}
-                      </div>
-                    </Tooltip>
-                    <div style={{ fontSize: textSize.caption, color: colors.textMuted }}>{e.kind}</div>
-                    <div>
-                      <span style={{
-                        ...type.label, fontWeight: 700,
-                        padding: `${space.xxs}px ${space.md}px`, borderRadius: radius.pill, border: `1px solid ${colors.border}`,
-                        color: e.blocked ? colors.warning : colors.success,
-                      }}>
-                        {e.blocked ? 'blocked' : 'allowed'}
-                      </span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-        )}
-      </Section>
+      <Details summary="Network and authentication logs">
+        <EgressAuditSection log={log} logError={logError} onRefresh={refreshLog} />
+        <AuthLogSection />
+      </Details>
     </>
   );
 }
@@ -1596,7 +2000,8 @@ function PrivacyPanel() {
     <div>
       <H1 sub="What leaves this machine, and what stops it. Memory and traces are local; sovereign mode makes that boundary enforced rather than merely true today.">Privacy &amp; data</H1>
       <SovereigntyBlock />
-      <DataPanel />
+      <Details summary="Diagnostics and crash reports"><DataPanel /></Details>
+      <Details summary="Backups and export"><BackupsSection /></Details>
     </div>
   );
 }
@@ -1656,11 +2061,12 @@ function PairingQrCode({ value, size = 112 }: { value: string; size?: number }) 
  *  code (`#claim=`) that the new device exchanges for its own token on first
  *  load (see api.ts pendingClaimCode/exchangeClaim) — so each companion is a
  *  named, individually revocable entry in the registry below. */
-function DevicesPanel() {
+export function DevicesPanel() {
   const { colors } = useThemeHook();
   const agentName = useCommandCenter(s => s.agentName);
-  const [host, setHost] = useState('your-mac.tailnet-name.ts.net');
+  const [host, setHost] = useState('');
   const [copied, setCopied] = useState(false);
+  const [setupDraftError, setSetupDraftError] = useState(false);
   const [tailnet, setTailnet] = useState<{ installed: boolean; running: boolean; magic_dns_name: string | null } | null>(null);
   // Reachability is TWO facts: what the user asked for (`enabled`, persisted)
   // and whether the running daemon is actually on the tailnet (`effective`).
@@ -1673,15 +2079,21 @@ function DevicesPanel() {
   const [accessBusy, setAccessBusy] = useState(false);
 
   // ── Device registry (#628) ──
+  // null = no response yet; the failure flag is separate so "still loading"
+  // never reads as "daemon unreachable".
   const [devices, setDevices] = useState<DeviceInfo[] | null>(null);
+  const [devicesFailed, setDevicesFailed] = useState(false);
   const [pairName, setPairName] = useState('');
   const [claim, setClaim] = useState<{ code: string; expiresAt: string } | null>(null);
   const [pairError, setPairError] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
   const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
+  const [deviceActionError, setDeviceActionError] = useState<string | null>(null);
   const loadDevices = useCallback(() => {
-    api.listDevices().then(setDevices).catch(() => setDevices(null));
+    api.listDevices()
+      .then(list => { setDevices(list); setDevicesFailed(false); })
+      .catch(() => { setDevices(null); setDevicesFailed(true); });
   }, []);
   // Live last-seen: the middleware stamps it on every authenticated device
   // request; a light poll keeps "last seen 2m ago" honest while the panel is
@@ -1700,20 +2112,58 @@ function DevicesPanel() {
     apiFetch<{ installed: boolean; running: boolean; magic_dns_name: string | null }>('/api/tailnet/status')
       .then(t => {
         setTailnet(t);
-        if (t.magic_dns_name) setHost(t.magic_dns_name);
       })
       .catch(() => setTailnet(null));
   }, []);
   // The pairing URL carries a one-time claim code — never a bearer token
   // (#628). It is minted on demand below and goes inert after one use.
-  const remoteBase = access?.serve_url ?? (host ? `http://${host}:3001` : null);
+  // Never a placeholder host: with no tailnet name the link falls back to the
+  // address this hub is actually reachable at (the page's own origin in a
+  // browser, loopback in the app), and says it only works from there.
+  const typedHost = host.trim();
+  const hubFallbackBase = (() => {
+    const api = getApiBaseUrl();
+    if (api) return api;
+    if (typeof window !== 'undefined' && !('__TAURI_INTERNALS__' in window) && window.location.origin.startsWith('http')) {
+      return window.location.origin;
+    }
+    return ''; // No reachable hub was established; do not invent a production endpoint.
+  })();
+  // Never a loopback base: a link opened on the phone must point at the Mac,
+  // not at the phone itself. null = no tailnet address known yet.
+  const remoteBase = resolvePairingBase({ serveUrl: access?.serve_url, typedHost, fallbackBase: hubFallbackBase });
+  const usingFallbackBase = !remoteBase;
   const pairingUrl = claim && remoteBase ? `${remoteBase}/ui/#claim=${claim.code}` : null;
   const isHub = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
   const [detail, setDetail] = useState(0); // progressive disclosure depth
   const [hubUp, setHubUp] = useState<boolean | null>(null);
+  // Hub reachability is polled while the panel is open: when it flips back to
+  // reachable (or the live event stream reconnects) the device list is
+  // re-fetched, so "Device list unavailable" does not outlive the outage.
+  const hubUpRef = useRef<boolean | null>(null);
+  const loadDevicesRef = useRef(loadDevices);
+  loadDevicesRef.current = loadDevices;
   useEffect(() => {
-    apiFetch<{ status: string }>('/status').then(() => setHubUp(true)).catch(() => setHubUp(false));
+    let alive = true;
+    const probe = () => {
+      Promise.resolve(api.getHealth()).then(up => {
+        if (!alive) return;
+        const was = hubUpRef.current;
+        hubUpRef.current = up;
+        setHubUp(up);
+        if (up && was === false) loadDevicesRef.current();
+      }).catch(() => {});
+    };
+    probe();
+    const t = setInterval(probe, 5_000);
+    return () => { alive = false; clearInterval(t); };
   }, []);
+  const streamStatus = useCommandCenter(s => s.connectionStatus);
+  const prevStream = useRef(streamStatus);
+  useEffect(() => {
+    if (streamStatus === 'connected' && prevStream.current !== 'connected') loadDevicesRef.current();
+    prevStream.current = streamStatus;
+  }, [streamStatus]);
   return (
     <div>
       <H1 sub="One Brain, one truth: your strongest machine is the hub — every other device connects to it. No accounts, no sync conflicts; pairing is a URL, opened once per device.">Devices</H1>
@@ -1724,7 +2174,6 @@ function DevicesPanel() {
           <span style={{
             width: 8, height: 8, borderRadius: '50%',
             background: hubUp === false ? colors.danger : colors.cyan,
-            boxShadow: hubUp === false ? 'none' : `0 0 8px ${colors.cyan}`,
           }} />
           <span style={{ fontSize: textSize.small, color: colors.text }}>
             {isHub
@@ -1737,7 +2186,7 @@ function DevicesPanel() {
         {detail < 2 && (
           // Its whole job is to reveal the paragraph below it, and the reveal
           // is the confirmation — a tick on top would be noise.
-          <Button colors={colors} flashSuccess={false} style={ghost(colors)} onClick={() => setDetail(d => d + 1)}>
+          <Button size="regular" colors={colors} flashSuccess={false} style={ghost(colors)} onClick={() => setDetail(d => d + 1)}>
             {detail === 0 ? 'Tell me more' : 'How does it work exactly?'}
           </Button>
         )}
@@ -1764,9 +2213,17 @@ function DevicesPanel() {
 
       {/* #628: the device registry — named companions, last-seen, revocation. */}
       <Section title="Paired devices" sub="Every companion has its own key. Revoking one locks out that device only — nothing else re-pairs.">
+        {deviceActionError && (
+          <div role="alert" data-testid="device-action-error" style={{ fontSize: textSize.caption, color: colors.danger, padding: '4px 0 8px' }}>
+            {deviceActionError}
+          </div>
+        )}
         {devices === null && (
-          <div style={{ fontSize: textSize.caption, color: colors.textDim, padding: '6px 0' }}>
-            Device list unavailable — is the daemon reachable?
+          <div data-testid="devices-status" style={{ fontSize: textSize.caption, color: colors.textDim, padding: '6px 0' }}>
+            {devicesFailed ? 'Device list unavailable — is the daemon reachable?' : 'Loading devices…'}
+            {devicesFailed && (
+              <Button size="legacy" colors={colors} variant="ghost" onClick={loadDevices} style={{ marginLeft: space.md }} data-testid="devices-retry">Retry</Button>
+            )}
           </div>
         )}
         {devices?.length === 0 && (
@@ -1774,20 +2231,30 @@ function DevicesPanel() {
             No devices paired yet. Create a pairing link below.
           </div>
         )}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: space.md }}>
         {devices?.map(d => (
-          <Row
+          <ListRow variant="glass"
             key={d.id}
-            label={d.name}
-            hint={
-              (d.revoked ? 'Revoked · ' : '')
-              + `Paired ${new Date(d.created).toLocaleDateString()}`
-              + ` · ${d.last_seen ? `last seen ${relativeTimeAgo(d.last_seen) || 'just now'}` : 'never seen'}`
+            testId={`device-row-${d.id}`}
+            title={d.name}
+            // Never having connected is not the same fact as being revoked —
+            // dimmed, not hidden, so the entry a claim link created is still
+            // findable while it says plainly that nothing has happened yet.
+            tone={d.revoked ? 'problem' : !d.last_seen ? 'dim' : 'default'}
+            chip={d.revoked && (
+              <span style={{ fontSize: textSize.micro, fontWeight: 600, color: colors.danger }}>Revoked</span>
+            )}
+            detail={
+              `Paired ${new Date(d.created).toLocaleDateString()}`
+              // `timeAgo`, the History format ("3d ago"): `relativeTimeAgo`
+              // only counts hours, so a phone idle for six weeks read
+              // "last seen 1058h 52m ago".
+              + ` · ${d.last_seen ? `last seen ${timeAgo(d.last_seen) || 'at an unknown time'}` : 'never seen'}`
             }
-          >
-            {editingId === d.id ? (
+            trailing={editingId === d.id ? (
               <div style={{ display: 'flex', alignItems: 'center', gap: space.sm }}>
                 <TextInput value={editName} onChange={setEditName} placeholder="Device name" />
-                <Button
+                <Button size="regular"
                   colors={colors}
                   style={ghost(colors)}
                   // Handing the promise back is what buys the round trip a
@@ -1796,56 +2263,62 @@ function DevicesPanel() {
                   onClick={() => {
                     const name = editName.trim();
                     if (!name) return false;
+                    setDeviceActionError(null);
                     return api.renameDevice(d.id, name)
                       .then(() => { setEditingId(null); loadDevices(); return true; })
-                      .catch(() => { setEditingId(null); return false; });
+                      .catch((e) => {
+                        // Keep the editor open with the user's draft so they can retry.
+                        setDeviceActionError(e instanceof Error ? `Couldn't rename device: ${e.message}` : "Couldn't rename device. Try again.");
+                        return false;
+                      });
                   }}
                 >Save</Button>
-                <Button colors={colors} style={ghost(colors)} onClick={() => setEditingId(null)}>Cancel</Button>
+                <Button size="regular" colors={colors} style={ghost(colors)} onClick={() => { setEditingId(null); setDeviceActionError(null); }}>Cancel</Button>
               </div>
-            ) : (
+            ) : !d.revoked && (
               <div style={{ display: 'flex', alignItems: 'center', gap: space.sm }}>
-                {d.revoked ? (
-                  <span style={{ fontSize: textSize.micro, fontWeight: 600, color: colors.danger }}>REVOKED</span>
-                ) : (
-                  <>
-                    <Button
-                      colors={colors}
-                      style={ghost(colors)}
-                      onClick={() => { setEditingId(d.id); setEditName(d.name); setConfirmRevokeId(null); }}
-                    >Rename</Button>
-                    <Tooltip content="This device stops authenticating immediately. Pair it again to restore access.">
-                    <Button
-                      colors={colors}
-                      // The danger palette rides in as custom properties, not as
-                      // an inline `color`/`borderColor`: those would beat the
-                      // hover rule and leave this reading as unpressable.
-                      style={{
-                        ...ghost(colors),
-                        '--pa-btn-fg': colors.danger,
-                        '--pa-btn-border': `${colors.danger}66`,
-                        '--pa-btn-border-hover': colors.danger,
-                        '--pa-btn-bg-hover': `${colors.danger}1A`,
-                        '--pa-btn-bg-active': `${colors.danger}26`,
-                      } as CSSProperties}
-                      // The first press only arms the confirmation — nothing is
-                      // in flight, so it returns nothing and nothing ticks.
-                      onClick={() => {
-                        if (confirmRevokeId !== d.id) { setConfirmRevokeId(d.id); return; }
-                        return api.revokeDevice(d.id)
-                          .then(() => { setConfirmRevokeId(null); loadDevices(); return true; })
-                          .catch(() => { setConfirmRevokeId(null); return false; });
-                      }}
-                    >{confirmRevokeId === d.id ? 'Confirm revoke' : 'Revoke'}</Button>
-                    </Tooltip>
-                  </>
-                )}
+                <Button size="regular"
+                  colors={colors}
+                  style={ghost(colors)}
+                  onClick={() => { setEditingId(d.id); setEditName(d.name); setConfirmRevokeId(null); setDeviceActionError(null); }}
+                >Rename</Button>
+                <Tooltip content="This device stops authenticating immediately. Pair it again to restore access.">
+                <Button size="regular"
+                  colors={colors}
+                  // The danger palette rides in as custom properties, not as
+                  // an inline `color`/`borderColor`: those would beat the
+                  // hover rule and leave this reading as unpressable.
+                  style={{
+                    ...ghost(colors),
+                    '--pa-btn-fg': colors.danger,
+                    '--pa-btn-border': alpha(colors.danger, 0.4),
+                    '--pa-btn-border-hover': colors.danger,
+                    '--pa-btn-bg-hover': alpha(colors.danger, 0.102),
+                    '--pa-btn-bg-active': alpha(colors.danger, 0.149),
+                  } as CSSProperties}
+                  // The first press only arms the confirmation — nothing is
+                  // in flight, so it returns nothing and nothing ticks.
+                  onClick={() => {
+                    if (confirmRevokeId !== d.id) { setConfirmRevokeId(d.id); setDeviceActionError(null); return; }
+                    setDeviceActionError(null);
+                    return api.revokeDevice(d.id)
+                      .then(() => { setConfirmRevokeId(null); loadDevices(); return true; })
+                      .catch((e) => {
+                        setConfirmRevokeId(null);
+                        setDeviceActionError(e instanceof Error ? `Couldn't revoke device: ${e.message}` : "Couldn't revoke device. Try again.");
+                        return false;
+                      });
+                  }}
+                >{confirmRevokeId === d.id ? 'Confirm revoke' : 'Revoke'}</Button>
+                </Tooltip>
               </div>
             )}
-          </Row>
+          />
         ))}
+        </div>
       </Section>
 
+      <Details summary="Pair a device and network access">
       <Section title="Pair a device" sub="Turn on tailnet access below, then scan the QR code with the device you are adding. Both devices must be on your tailnet.">
         <Row
           label="Remote access"
@@ -1883,32 +2356,38 @@ function DevicesPanel() {
             </span>
           </div>
         </Row>
-        <Row label="Tailnet" hint={tailnet?.running ? 'Detected — address filled in automatically.' : tailnet?.installed ? 'Tailscale is installed but not connected.' : 'Tailscale not detected on this machine.'}>
+        <Row label="Tailnet" hint={tailnet?.running ? 'Detected — turn on Remote access to publish this Mac on it.' : tailnet?.installed ? 'Tailscale is installed but not connected.' : 'Tailscale not detected on this machine.'}>
           {tailnet?.running ? (
-            <span style={{ fontSize: textSize.caption, color: colors.cyan }}>● Connected{tailnet.magic_dns_name ? ` — ${tailnet.magic_dns_name}` : ''}</span>
+            <span style={{ fontSize: textSize.caption, color: colors.accentText }}>● Connected{tailnet.magic_dns_name ? ` — ${tailnet.magic_dns_name}` : ''}</span>
           ) : (
-            <Tooltip content={`Copies a setup request and opens chat — ${agentName} runs the terminal steps for you.`}>
-            <Button
+            <Tooltip content={`Opens an editable request in Chat for ${agentName} to help with Tailscale setup.`}>
+            <Button size="regular"
               colors={colors}
+              type="button"
               style={ghost(colors)}
               onClick={() => {
-                navigator.clipboard.writeText(
-                  'Set up Tailscale on this machine so my other devices can reach Permagent: '
-                  + 'check if it is installed, install it if not, bring it up (open the login '
-                  + 'page for me in the browser when it appears), then tell me my MagicDNS name '
-                  + 'and confirm the Devices pairing page shows it.'
-                ).catch(() => {});
-                navigateToTool('chat');
+                const saved = stashChatSetupIntent(
+                  'Help me set up Tailscale so my other devices can reach Permagent. Check its current status first. '
+                  + 'If installation or sign-in is needed, explain each step and wait for my approval before acting. '
+                  + 'Open the sign-in page for me if needed. Keep the Permagent daemon on localhost; use Tailscale Serve '
+                  + 'for tailnet access. Verify the MagicDNS name and Serve URL, then help me create a pairing link in '
+                  + 'Settings → Devices. Tell me what you verified and what still needs my action.'
+                );
+                setSetupDraftError(!saved);
+                if (saved) useCommandCenter.getState().openChatDock();
               }}
             >Have {agentName} set it up</Button>
             </Tooltip>
           )}
         </Row>
+        {setupDraftError && <div role="alert" style={{ color: colors.danger, fontSize: textSize.caption }}>Couldn't open the setup draft. Try again.</div>}
         <Row
           label="Hub address"
           hint={access?.serve_url
             ? 'Using the detected tailnet address — the pairing URL is built from it, so there is nothing to type here.'
-            : "Your machine's Tailscale MagicDNS name (auto-filled when the tailnet is detected)."}
+            : usingFallbackBase
+              ? 'No tailnet address yet — turn on Remote access above, or enter this Mac\'s MagicDNS name.'
+              : "Your machine's Tailscale MagicDNS name (auto-filled when the tailnet is detected)."}
         >
           {/* With tailnet access on, remoteBase prefers access.serve_url and
               this input is inert — disable it and say why, instead of letting
@@ -1916,14 +2395,14 @@ function DevicesPanel() {
           <TextInput
             value={access?.serve_url ?? host}
             onChange={setHost}
-            placeholder="my-mac.tailnet-name.ts.net"
+            placeholder={tailnet?.magic_dns_name ?? 'my-mac.tailnet-name.ts.net'}
             disabled={!!access?.serve_url}
           />
         </Row>
         <Row label="Device name" hint="Name the device you are pairing — this is how it appears in the registry above.">
-          <div style={{ display: 'flex', alignItems: 'center', gap: space.sm }}>
-            <TextInput value={pairName} onChange={setPairName} placeholder="e.g. iPhone" />
-            <Button
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: space.sm }}>
+            <div style={{ flex: '1 1 160px', minWidth: 0 }}><TextInput value={pairName} onChange={setPairName} placeholder="e.g. iPhone" /></div>
+            <Button size="regular"
               colors={colors}
               style={ghost(colors)}
               onClick={() => {
@@ -1942,7 +2421,13 @@ function DevicesPanel() {
         <Row label="Pairing URL" hint={claim
           ? `Open this on the new device's browser. One-time: it goes inert after first use, and expires ${new Date(claim.expiresAt).toLocaleTimeString()}.`
           : 'Name the device and create a link — the URL carries a one-time claim code, not a token.'}>
-          {pairingUrl ? (
+          {!remoteBase ? (
+            <span data-testid="pairing-needs-remote" style={{ fontSize: textSize.caption, color: colors.textDim }}>
+              {access === null
+                ? 'Checking remote access…'
+                : 'Turn on Remote access so your phone can reach this Mac. The QR code appears here once it has a tailnet address.'}
+            </span>
+          ) : pairingUrl ? (
             // Scanning is the point: pairing a phone by retyping a MagicDNS
             // hostname and a 16-character claim code is miserable. The QR was
             // originally squeezed in beside the URL at 112px, which read as a
@@ -1960,11 +2445,11 @@ function DevicesPanel() {
                   Open Permagent on the phone and scan this. No typing.
                 </span>
                 <code style={{
-                  fontFamily: font.mono, fontSize: textSize.micro, color: colors.cyan,
-                  background: colors.bgDeeper, padding: `${space.sm}px ${space.md}px`, borderRadius: radius.sm,
+                  fontFamily: font.mono, fontSize: textSize.micro, color: colors.accentText,
+                  background: colors.fillSubtle, padding: `${space.sm}px ${space.md}px`, borderRadius: radius.sm,
                   overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 320,
                 }}>{pairingUrl}</code>
-                <Button
+                <Button size="regular"
                   colors={colors}
                   // The label already flips to "Copied ✓" for 1.6s and owns the
                   // confirmation; the primitive's tick on top would say it twice.
@@ -1998,6 +2483,9 @@ function DevicesPanel() {
           <span style={{ fontSize: textSize.caption, color: colors.textMuted }}>Links are single-use and expire in 10 minutes.</span>
         </Row>
       </Section>
+
+      </Details>
+      <Details summary="Messaging connections"><MessagingGatewaysSection /></Details>
     </div>
   );
 }
@@ -2021,6 +2509,19 @@ export function SettingsView() {
     }
   }, [pendingSettingsSection, setPendingSettingsSection]);
 
+  // A pane's own "Open <section> →" link. History's four segments are not
+  // Settings panes (they left for the History destination), so a link such as
+  // Autonomy's "Open Spend" must route there like every other deep link does;
+  // handing the key to `setSection` left Settings with no pane: a blank column.
+  const gotoSection = useCallback((key: string) => {
+    if (panelForSection(key) === 'history') {
+      setPendingSettingsSection(key);
+      setActivePanel('history');
+      return;
+    }
+    setSection(key);
+  }, [setPendingSettingsSection, setActivePanel]);
+
   const dismiss = useCallback(() => setActivePanel('chat'), [setActivePanel]);
   useEffect(() => {
     const h = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); dismiss(); } };
@@ -2031,14 +2532,34 @@ export function SettingsView() {
   const pane = paneForSection(section);
   const Panel = PANELS[pane];
   const { gradient, colors } = useThemeHook();
+  // Focus lands in the scroll container on open and on every pane switch, so
+  // Page Down / Space / arrows scroll the pane (QA 2026-10-07 Q4: in the native
+  // webview focus stayed on <body> and the keys did nothing). Only taken from
+  // <body> or the section rail, never from a field the user is typing in.
+  // The nav is printed on a glass slab, and this component sits ABOVE the GlassView
+  // that provides the on-glass ink, so it asks for the ink directly.
+  const glassInk = getOnGlassColors();
+  const scrollRef = useRef<HTMLDivElement>(null);
+  // The scroll container is shared by every pane, so switching panes kept the
+  // old scroll offset (Tools scrolled down, then Models opened mid-page). A
+  // layout effect runs before any pane's own passive "scroll to this anchor"
+  // effect, so deep links still land where they point.
+  useLayoutEffect(() => {
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+  }, [pane]);
+  useEffect(() => {
+    const active = document.activeElement;
+    if (active && active !== document.body && !active.closest('[data-settings-rail]')) return;
+    scrollRef.current?.focus({ preventScroll: true });
+  }, [section]);
 
   return (
-    <div style={{ width: '100%', height: '100%', display: 'flex', background: gradient.shell, color: colors.text, fontFamily: font.body }}>
-      <div style={{ width: 240, borderRight: `1px solid ${colors.border}`, background: gradient.navRail, padding: `${space.huge}px 14px`, overflow: 'auto', flexShrink: 0 }}>
+    <GlassView className="pa-settings" style={{ containerType: 'inline-size', width: '100%', height: '100%', display: 'flex', color: colors.text, fontFamily: font.body }}>
+      <div className="pa-settings-rail" {...slabAttrs} style={{ width: 240, borderRight: `1px solid ${colors.border}`, background: gradient.navRail, padding: `${space.huge}px 14px`, overflow: 'auto', flexShrink: 0 }} data-settings-rail>
         <div style={{ ...type.heading, fontFamily: font.display, padding: `0 ${space.lg}px ${space.xxxl}px` }}>Settings</div>
         {CATEGORIES.map(cat => (
           <div key={cat.group} style={{ marginBottom: space.xxl }}>
-            <div style={{ ...type.label, color: colors.textDim, padding: `0 ${space.lg}px ${space.sm}px` }}>{cat.group}</div>
+            <div style={{ ...type.label, color: glassInk.textDim, padding: `0 ${space.lg}px ${space.sm}px` }}>{cat.group}</div>
             {cat.items.map(it => {
               const on = pane === it.key;
               return (
@@ -2046,25 +2567,29 @@ export function SettingsView() {
                 // Settings where pointing at a row and pressing it looked the
                 // same. `justifyContent` and the icon's own wrapper hold the
                 // left-aligned row shape the primitive would otherwise centre.
-                <Button
+                // R2-M6: a sidebar row, not a capsule — the selection corner
+                // (shape.selection), no cyan hairline round the selected row,
+                // and `.pa-rail-row` so the inactive-window rule desaturates
+                // the selected row as it does the main rail's.
+                <Button size="large"
                   key={it.key}
+                  className="pa-rail-row"
                   colors={colors}
                   flashSuccess={false}
+                  aria-current={on ? 'page' : undefined}
                   onClick={() => setSection(it.key)}
                   style={{
+                    '--pa-btn-radius': `${shape.selection}px`,
                     '--pa-btn-bg': on ? colors.cyanSoft : 'transparent',
-                    '--pa-btn-fg': on ? colors.cyan : colors.textMuted,
-                    '--pa-btn-border': on ? colors.borderHi : 'transparent',
-                    '--pa-btn-border-hover': on ? colors.borderHi : 'transparent',
+                    '--pa-btn-fg': on ? colors.accentText : glassInk.textMuted,
+                    '--pa-btn-border': 'transparent',
+                    '--pa-btn-border-hover': 'transparent',
                     '--pa-btn-bg-hover': on ? colors.cyanSoft : colors.surfaceHi,
-                    '--pa-btn-fg-hover': on ? colors.cyan : colors.text,
+                    '--pa-btn-fg-hover': on ? colors.accentText : colors.text,
                     '--pa-btn-bg-active': on ? colors.cyanGlow : colors.surface,
-                    '--pa-btn-pad': '8px 10px',
-                    '--pa-btn-radius': `${radius.md}px`,
                     '--pa-btn-weight': on ? 600 : 500,
                     width: '100%', justifyContent: 'flex-start', textAlign: 'left',
-                    fontFamily: font.body, fontSize: textSize.small,
-                  } as CSSProperties}
+                    fontFamily: font.body, } as CSSProperties}
                 >
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: space.lg, width: '100%' }}>
                     <it.icon size={14} />
@@ -2077,11 +2602,24 @@ export function SettingsView() {
           </div>
         ))}
       </div>
-      <div style={{ flex: 1, overflow: 'auto', padding: '32px 40px 60px' }}>
-        {/* `section`, not `pane` — History needs the segment the caller asked
-            for, and every other panel ignores it. */}
-        {Panel && <Panel goto={setSection} section={section} />}
+      {/* The content column is a size container: how wide it is depends on
+          whether chat is docked beside Settings, not on the window, so its
+          gutters answer to it (`.pa-set-body` in atoms.tsx) rather than to a
+          viewport media query. `minWidth: 0` lets it shrink below its
+          content's width instead of widening the pane. */}
+      <div ref={scrollRef} tabIndex={-1} data-testid="settings-scroll" style={{ flex: 1, minWidth: 0, overflow: 'auto', containerType: 'inline-size', outline: 'none' }}>
+        <div className="pa-set-body">
+          <label className="pa-settings-picker">Settings page
+            <Select aria-label="Settings page" value={pane} onChange={e => setSection(e.target.value)}
+              wrapperStyle={{ display: 'flex', width: '100%', marginBottom: space.xl }}>
+              {CATEGORIES.flatMap(category => category.items).map(item => <option key={item.key} value={item.key}>{item.label}</option>)}
+            </Select>
+          </label>
+          {/* `section`, not `pane` — History needs the segment the caller asked
+              for, and every other panel ignores it. */}
+          {Panel && <Panel goto={gotoSection} section={section} />}
+        </div>
       </div>
-    </div>
+    </GlassView>
   );
 }

@@ -21,7 +21,7 @@ type AnsiPalette = Pick<
   | 'brightBlue' | 'brightMagenta' | 'brightCyan' | 'brightWhite'
 >;
 
-/** Curated ANSI set for the dark surfaces (dark + aurora). */
+/** Curated ANSI set for the dark surfaces (graphite, dark and aurora). */
 const DARK_ANSI: AnsiPalette = {
   black: '#1e293b',
   red: '#ef4444',
@@ -66,6 +66,7 @@ const SILVER_ANSI: AnsiPalette = {
 };
 
 const ANSI: Record<ThemeId, AnsiPalette> = {
+  graphite: DARK_ANSI,
   dark: DARK_ANSI,
   aurora: DARK_ANSI,
   silver: SILVER_ANSI,
@@ -83,9 +84,9 @@ function withAlpha(hex: string, alpha: number): string {
 /**
  * Build the xterm ITheme for a given app theme.
  *
- * Background: aurora uses THEME_GRADIENTS.aurora.shell (its ThemeColors are
- * shared with dark, so the shell color is what distinguishes it); dark and
- * silver use colors.bgDeeper (silver → #EEF2F7 Chrome Mist).
+ * Background: aurora uses THEME_GRADIENTS.aurora.shell (its violet shell is
+ * what distinguishes it from the navy of dark); graphite, dark and silver use
+ * colors.bgDeeper (silver → #EEF2F7 Chrome Mist).
  */
 export function getXtermTheme(themeId: ThemeId, colors: ThemeColors): ITheme {
   const background = themeId === 'aurora' ? THEME_GRADIENTS.aurora.shell : colors.bgDeeper;

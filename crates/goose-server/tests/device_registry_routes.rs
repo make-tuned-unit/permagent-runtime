@@ -138,6 +138,18 @@ async fn device_pairing_lifecycle_over_http() {
     let device_token = claimed["token"].as_str().expect("token").to_string();
     let device_id = claimed["device"]["id"].as_str().expect("id").to_string();
     assert_eq!(claimed["device"]["name"], "iPhone");
+    // The claim also names the hub: its persisted install id, a UUID that is
+    // not a secret and is the same on every later read.
+    let hub_id = claimed["hub_id"].as_str().expect("hub_id").to_string();
+    assert!(
+        uuid::Uuid::parse_str(&hub_id).is_ok(),
+        "hub_id must be the install-id UUID, got {hub_id}"
+    );
+    assert_eq!(hub_id, permagent::instance_id::get_instance_id());
+    assert_ne!(
+        hub_id, device_id,
+        "the hub id identifies the Mac, the device id the pairing"
+    );
 
     // Single-use: the same code is dead now.
     let resp = app
@@ -168,6 +180,28 @@ async fn device_pairing_lifecycle_over_http() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+    // ── GET /api/hub/identity: bearer only, same id as the claim ──
+    let resp = app
+        .clone()
+        .oneshot(req("GET", "/api/hub/identity", None, None))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    for token in [&master, &device_token] {
+        let resp = app
+            .clone()
+            .oneshot(req("GET", "/api/hub/identity", Some(token), None))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let identity = body_json(resp).await;
+        assert_eq!(identity["hub_id"], hub_id.as_str());
+        assert!(
+            identity.get("token").is_none(),
+            "the identity route never carries credential material"
+        );
+    }
 
     // ── The device token authenticates protected routes ──
     let resp = app

@@ -29,6 +29,13 @@ pub const RAW_NODE_CAP: usize = 5000;
 /// rendered, or typed into.
 pub const SECURE_TEXT_ROLE: &str = "AXSecureTextField";
 
+/// AX *subrole* macOS actually reports for password fields. `AXSecureTextField`
+/// is NOT an `AXRole` in the real API: an `NSSecureTextField` (and a web
+/// `<input type=password>` in Safari) is role `AXTextField` with subrole
+/// `AXSecureTextField`. Checking the role alone misses every real password
+/// field, so both are consulted via [`is_secure`].
+pub const SECURE_TEXT_SUBROLE: &str = "AXSecureTextField";
+
 /// Roles the interactive-only filter keeps (plus anything pressable/focused).
 const INTERACTIVE_ROLES: &[&str] = &[
     "AXButton",
@@ -78,6 +85,8 @@ pub struct Frame {
 #[derive(Debug, Clone, Default)]
 pub struct RawElement {
     pub role: String,
+    /// `AXSubrole` (e.g. `AXSecureTextField`, `AXCloseButton`), when present.
+    pub subrole: Option<String>,
     pub title: Option<String>,
     pub description: Option<String>,
     pub value: Option<String>,
@@ -99,7 +108,21 @@ pub struct Locator {
     pub path: Vec<usize>,
     pub role: String,
     pub title: Option<String>,
+    /// The element's own `AXDescription` (icon buttons carry their meaning
+    /// here). Used by the consequence gate, never rendered twice.
+    pub description: Option<String>,
+    /// Title of the top-level window this element lives in (the focus guard
+    /// and the app/window deny-list check it live at action time).
+    pub window_title: Option<String>,
+    /// Title of the nearest enclosing sheet/dialog (or the window when there
+    /// is none): an "OK" inside a "Delete 3 files?" sheet is a delete.
+    pub context_title: Option<String>,
+    /// True when `context_title` came from a sheet/dialog rather than a window.
+    pub in_sheet: bool,
     pub secure: bool,
+    /// Set when a plain text field is named like a secret (see
+    /// [`sensitive_field_kind`]): refused for typing, value redacted.
+    pub sensitive: Option<&'static str>,
     pub pressable: bool,
     pub text_input: bool,
 }
@@ -109,7 +132,21 @@ pub struct Locator {
 pub struct Snapshot {
     pub pid: i32,
     pub app_name: String,
+    /// Bundle id of the snapshotted app, when known (set by the caller that
+    /// resolved the app; `build_snapshot` leaves it `None`).
+    pub bundle_id: Option<String>,
     pub locators: HashMap<String, Locator>,
+}
+
+/// What to do with one top-level window while building a snapshot. Indices
+/// are never renumbered: `path[0]` is the raw `AXWindows` index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WindowVerdict {
+    Keep,
+    /// Not the requested window: omitted and counted, never walked into.
+    OutOfScope,
+    /// Refused by policy (deny-list): omitted, with a visible note.
+    Withheld(String),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -125,6 +162,247 @@ impl Default for SnapshotOptions {
             max_elements: DEFAULT_MAX_ELEMENTS,
         }
     }
+}
+
+/// True when this element is a shielded (password) field, by role OR subrole.
+pub fn is_secure(role: &str, subrole: Option<&str>) -> bool {
+    role == SECURE_TEXT_ROLE || subrole == Some(SECURE_TEXT_SUBROLE)
+}
+
+/// Phrases (as lowercase token sequences) that mark a text field as holding a
+/// secret even when the OS does not shield it: a "fake" password field (a plain
+/// text field styled with dots), a card-number box, an SSN box, an OTP box.
+const SENSITIVE_PHRASES: &[(&[&str], &str)] = &[
+    (&["password"], "password"),
+    (&["passwd"], "password"),
+    (&["passcode"], "passcode"),
+    (&["passphrase"], "passphrase"),
+    (&["pin"], "PIN"),
+    (&["cvv"], "card security code"),
+    (&["cvc"], "card security code"),
+    (&["security", "code"], "security code"),
+    (&["card", "number"], "card number"),
+    (&["credit", "card"], "card number"),
+    (&["debit", "card"], "card number"),
+    (&["ssn"], "social security number"),
+    (&["social", "security"], "social security number"),
+    (&["secret"], "secret"),
+    (&["api", "key"], "API key"),
+    (&["private", "key"], "private key"),
+    (&["recovery", "code"], "recovery code"),
+    (&["verification", "code"], "verification code"),
+    (&["one", "time", "code"], "one-time code"),
+    (&["otp"], "one-time code"),
+];
+
+/// Split into lowercase word tokens. camelCase and ALLCAPS+Word boundaries are
+/// word breaks (`newPassword` -> new password, `APIKey` -> api key); the
+/// browser path (`browser_grounding.js::__permagentTokens`) does the same.
+fn tokens(s: &str) -> Vec<String> {
+    let chars: Vec<char> = s.chars().collect();
+    let mut spaced = String::with_capacity(s.len() + 4);
+    for (i, &c) in chars.iter().enumerate() {
+        if i > 0 {
+            let prev = chars[i - 1];
+            let next = chars.get(i + 1).copied();
+            let lower_to_upper = (prev.is_lowercase() || prev.is_ascii_digit()) && c.is_uppercase();
+            let acronym_end =
+                prev.is_uppercase() && c.is_uppercase() && next.is_some_and(|n| n.is_lowercase());
+            if lower_to_upper || acronym_end {
+                spaced.push(' ');
+            }
+        }
+        spaced.push(c);
+    }
+    spaced
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Run-together attribute values a tokenizer cannot split.
+const SENSITIVE_ALIASES: &[(&str, &str)] = &[
+    ("cardnumber", "card number"),
+    ("cardnum", "card number"),
+    ("creditcard", "card number"),
+    ("debitcard", "card number"),
+    ("apikey", "API key"),
+    ("securitycode", "security code"),
+    ("onetimecode", "one-time code"),
+    ("otpcode", "one-time code"),
+    ("verificationcode", "verification code"),
+    ("recoverycode", "recovery code"),
+    ("privatekey", "private key"),
+    ("socialsecurity", "social security number"),
+];
+
+/// A sensitive word followed by one of these NAMES or DESCRIBES a secret
+/// rather than holding it (`secret_name`, `password label`, `api key id`).
+const META_WORDS: &[&str] = &[
+    "name",
+    "label",
+    "title",
+    "description",
+    "id",
+    "policy",
+    "rules",
+    "requirements",
+];
+
+/// A chat composer that merely names a secret-ish channel or contact
+/// ("Message #secret-ops", "Reply to @password"). Only the `#`/`@` mention is
+/// dropped; the rest of the label is still checked, so "Write the verification
+/// code" and "Send to card number" stay secrets.
+const COMPOSER_LEADS: &[&str] = &[
+    "message", "reply", "chat", "send", "write", "search", "find", "compose", "filter",
+];
+
+/// Name-based sensitivity check over any label text. `Some(kind)` when the
+/// label names a secret. Token-sequence matching, so "Spinning" never matches
+/// "pin", "Pinterest" never matches either, and "#secrets" is not "secret".
+/// Context relaxations (L1): an Indian "PIN code" is a postal code when its
+/// neighbours are address fields, a
+/// sensitive word followed by a meta word names rather than holds a secret,
+/// and a composer ("Message #secret") is not a secret field.
+pub fn sensitive_label_kind(label: &str) -> Option<&'static str> {
+    sensitive_label_kind_in(label, &[])
+}
+
+/// Remove `#channel` / `@contact` mentions (a mention is `#`/`@` followed by
+/// word characters, `-` or `_`).
+fn strip_mentions(label: &str) -> String {
+    let mut out = String::with_capacity(label.len());
+    let mut in_mention = false;
+    for c in label.chars() {
+        if c == '#' || c == '@' {
+            in_mention = true;
+            out.push(' ');
+        } else if in_mention && (c.is_alphanumeric() || c == '-' || c == '_') {
+            // swallowed
+        } else {
+            in_mention = false;
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Words that mark a neighbouring label as part of a payment form.
+const PAYMENT_WORDS: &[&str] = &["card", "cvv", "cvc", "expiry", "expiration", "expires"];
+
+/// Words that mark a neighbouring label as part of an address form.
+const ADDRESS_WORDS: &[&str] = &[
+    "address", "street", "city", "state", "country", "zip", "postal", "postcode", "district",
+    "town", "village", "landmark", "locality",
+];
+
+/// Real address context: at least TWO neighbouring address fields (every
+/// checkout form has a lone "country"), and no payment field among them (a
+/// payment form is never an address form).
+fn has_address_context(context: &[&str]) -> bool {
+    let mut address_fields = 0;
+    for l in context {
+        let toks = tokens(l);
+        if toks.iter().any(|t| PAYMENT_WORDS.contains(&t.as_str())) {
+            return false;
+        }
+        if toks.iter().any(|t| ADDRESS_WORDS.contains(&t.as_str())) {
+            address_fields += 1;
+        }
+    }
+    address_fields >= 2
+}
+
+/// [`sensitive_label_kind`] with the labels of the field's neighbours. An
+/// Indian "PIN code" is a postal code when the fields around it are address
+/// fields; on its own ("Enter your PIN code") it stays a secret.
+pub fn sensitive_label_kind_in(label: &str, context: &[&str]) -> Option<&'static str> {
+    let mut toks = tokens(label);
+    let composer = toks
+        .first()
+        .is_some_and(|t| COMPOSER_LEADS.contains(&t.as_str()));
+    if composer {
+        toks = tokens(&strip_mentions(label));
+    }
+    for t in &toks {
+        if let Some((_, kind)) = SENSITIVE_ALIASES.iter().find(|(a, _)| a == t) {
+            return Some(kind);
+        }
+        // Run-together `userpassword` / `loginpasscode`; the bare words go
+        // through the phrase table so "password label" can be exempted.
+        if !matches!(t.as_str(), "password" | "passwd" | "passcode")
+            && (t.ends_with("password") || t.ends_with("passwd") || t.ends_with("passcode"))
+        {
+            return Some("password");
+        }
+    }
+    for (phrase, kind) in SENSITIVE_PHRASES {
+        for (i, w) in toks.windows(phrase.len()).enumerate() {
+            if !w.iter().zip(phrase.iter()).all(|(a, b)| a == b) {
+                continue;
+            }
+            let next = toks.get(i + phrase.len()).map(String::as_str);
+            // Only a meta word that ENDS the label right after the phrase
+            // ("secret name", "API key id") names a secret rather than holds one.
+            if next.is_some_and(|n| META_WORDS.contains(&n)) && i + phrase.len() + 1 == toks.len() {
+                continue;
+            }
+            // A composer relieves only the weak single words, and only right
+            // after "to" ("Reply to Pin"). "Write your PIN", "Reply with your
+            // PIN", "Send PIN", "Write the verification code" and "Find your
+            // API key" stay secrets. (A `#`/`@` mention was already dropped.)
+            if composer
+                && phrase.len() == 1
+                && matches!(phrase[0], "pin" | "secret")
+                && i > 0
+                && toks[i - 1] == "to"
+            {
+                continue;
+            }
+            if phrase.len() == 1
+                && phrase[0] == "pin"
+                && next == Some("code")
+                && has_address_context(context)
+            {
+                continue;
+            }
+            return Some(kind);
+        }
+    }
+    None
+}
+
+/// Sensitivity of a text-input element by its own title/description. Only
+/// text-input roles qualify (a button labelled "Forgot password?" is not a
+/// secret holder). Secure fields are handled separately by [`is_secure`].
+pub fn sensitive_field_kind(el: &RawElement) -> Option<&'static str> {
+    sensitive_field_kind_in(el, &[])
+}
+
+/// [`sensitive_field_kind`] with the element's siblings, whose titles and
+/// static-text values are the "adjacent labels" context.
+pub fn sensitive_field_kind_in(el: &RawElement, siblings: &[RawElement]) -> Option<&'static str> {
+    if !TEXT_INPUT_ROLES.contains(&el.role.as_str()) {
+        return None;
+    }
+    let context: Vec<&str> = siblings
+        .iter()
+        .flat_map(|s| {
+            [
+                s.title.as_deref(),
+                s.description.as_deref(),
+                s.value.as_deref(),
+            ]
+        })
+        .flatten()
+        .filter(|t| t.len() <= 80)
+        .collect();
+    [el.title.as_deref(), el.description.as_deref()]
+        .into_iter()
+        .flatten()
+        .find_map(|l| sensitive_label_kind_in(l, &context))
 }
 
 fn is_interactive(el: &RawElement) -> bool {
@@ -164,7 +442,7 @@ fn truncate_value(v: &str) -> String {
     }
 }
 
-fn render_line(el: &RawElement, id: &str, depth: usize, secure: bool) -> String {
+fn render_line(el: &RawElement, id: &str, depth: usize, secure: bool, sensitive: bool) -> String {
     let mut line = format!("{}{} {}", "  ".repeat(depth), id, el.role);
     if let Some(t) = el.title.as_deref().filter(|t| !t.trim().is_empty()) {
         line.push_str(&format!(" {:?}", t));
@@ -174,7 +452,7 @@ fn render_line(el: &RawElement, id: &str, depth: usize, secure: bool) -> String 
             line.push_str(&format!(" desc={:?}", d));
         }
     }
-    if secure {
+    if secure || sensitive {
         line.push_str(" value=(redacted: secure field)");
     } else if let Some(v) = el.value.as_deref().filter(|v| !v.trim().is_empty()) {
         line.push_str(&format!(" value={:?}", truncate_value(v)));
@@ -197,6 +475,32 @@ fn render_line(el: &RawElement, id: &str, depth: usize, secure: bool) -> String 
     line
 }
 
+/// Context threaded down the recursion for the consequence gate.
+#[derive(Clone, Default)]
+struct Ctx {
+    window_title: Option<String>,
+    context_title: Option<String>,
+    in_sheet: bool,
+}
+
+fn nonblank(s: &Option<String>) -> Option<String> {
+    s.as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
+}
+
+/// A sheet or dialog usually has no `AXTitle`; its question ("Delete 3
+/// files?") is its first static-text child.
+fn sheet_title(el: &RawElement) -> Option<String> {
+    nonblank(&el.title).or_else(|| {
+        el.children
+            .iter()
+            .filter(|c| c.role == "AXStaticText")
+            .find_map(|c| nonblank(&c.value).or_else(|| nonblank(&c.title)))
+    })
+}
+
 struct BuildState {
     next_id: usize,
     rendered: usize,
@@ -209,7 +513,28 @@ struct BuildState {
 
 impl BuildState {
     /// Pre-order walk. Returns true if this subtree rendered anything.
-    fn visit(&mut self, el: &RawElement, path: Vec<usize>, depth: usize, is_window: bool) -> bool {
+    fn visit(
+        &mut self,
+        el: &RawElement,
+        path: Vec<usize>,
+        depth: usize,
+        is_window: bool,
+        parent_ctx: &Ctx,
+        siblings: &[RawElement],
+    ) -> bool {
+        let mut ctx = parent_ctx.clone();
+        if is_window {
+            ctx.window_title = nonblank(&el.title);
+            ctx.context_title = ctx.window_title.clone();
+            ctx.in_sheet = false;
+        } else if matches!(el.role.as_str(), "AXSheet" | "AXDialog" | "AXDrawer")
+            || matches!(el.subrole.as_deref(), Some("AXDialog" | "AXSystemDialog"))
+        {
+            if let Some(t) = sheet_title(el) {
+                ctx.context_title = Some(t);
+                ctx.in_sheet = true;
+            }
+        }
         // Does any descendant need rendering? (Ancestors of kept nodes are
         // kept for structure, so compute descendant demand first.)
         let keep = keep_self(el, self.interactive_only, is_window)
@@ -226,15 +551,26 @@ impl BuildState {
         let id = format!("e{}", self.next_id);
         self.next_id += 1;
         self.rendered += 1;
-        let secure = el.role == SECURE_TEXT_ROLE;
-        self.lines.push(render_line(el, &id, depth, secure));
+        let secure = is_secure(&el.role, el.subrole.as_deref());
+        let sensitive = if secure {
+            None
+        } else {
+            sensitive_field_kind_in(el, siblings)
+        };
+        self.lines
+            .push(render_line(el, &id, depth, secure, sensitive.is_some()));
         self.locators.insert(
             id,
             Locator {
                 path: path.clone(),
                 role: el.role.clone(),
                 title: el.title.clone(),
+                description: el.description.clone(),
+                window_title: ctx.window_title.clone(),
+                context_title: ctx.context_title.clone(),
+                in_sheet: ctx.in_sheet,
                 secure,
+                sensitive,
                 pressable: el.actions.iter().any(|a| a == "AXPress"),
                 text_input: TEXT_INPUT_ROLES.contains(&el.role.as_str()) && !secure,
             },
@@ -243,7 +579,7 @@ impl BuildState {
         for (idx, child) in el.children.iter().enumerate() {
             let mut child_path = path.clone();
             child_path.push(idx);
-            self.visit(child, child_path, depth + 1, false);
+            self.visit(child, child_path, depth + 1, false, &ctx, &el.children);
         }
         true
     }
@@ -272,6 +608,18 @@ pub fn build_snapshot(
     windows: &[RawElement],
     opts: SnapshotOptions,
 ) -> (Snapshot, String) {
+    build_snapshot_scoped(pid, app_name, windows, opts, &|_, _| WindowVerdict::Keep)
+}
+
+/// [`build_snapshot`] with a per-window verdict (window scope + deny-list).
+/// Window indices are preserved so locator paths stay valid.
+pub fn build_snapshot_scoped(
+    pid: i32,
+    app_name: &str,
+    windows: &[RawElement],
+    opts: SnapshotOptions,
+    verdict: &dyn Fn(usize, &RawElement) -> WindowVerdict,
+) -> (Snapshot, String) {
     let mut state = BuildState {
         next_id: 0,
         rendered: 0,
@@ -281,17 +629,26 @@ pub fn build_snapshot(
         lines: Vec::new(),
         locators: HashMap::new(),
     };
+    let mut out_of_scope = 0usize;
+    let mut withheld: Vec<String> = Vec::new();
     for (idx, w) in windows.iter().enumerate() {
-        state.visit(w, vec![idx], 0, true);
+        match verdict(idx, w) {
+            WindowVerdict::Keep => {
+                state.visit(w, vec![idx], 0, true, &Ctx::default(), &[]);
+            }
+            WindowVerdict::OutOfScope => out_of_scope += 1,
+            WindowVerdict::Withheld(why) => withheld.push(why),
+        }
     }
+    let shown_windows = windows.len() - out_of_scope - withheld.len();
 
     let mut out = format!(
         "App: {} (pid {}) — {} window{}, {} element{} shown (interactive_only={})\n\
          Refs (e0, e1, …) are valid until the UI changes: act with desktop_click / desktop_type, then take a fresh desktop_tree snapshot.\n\n",
         app_name,
         pid,
-        windows.len(),
-        if windows.len() == 1 { "" } else { "s" },
+        shown_windows,
+        if shown_windows == 1 { "" } else { "s" },
         state.rendered,
         if state.rendered == 1 { "" } else { "s" },
         opts.interactive_only,
@@ -303,6 +660,15 @@ pub fn build_snapshot(
             state.skipped
         ));
     }
+    for why in &withheld {
+        out.push_str(&format!("\n[window withheld: {why}]"));
+    }
+    if out_of_scope > 0 {
+        out.push_str(&format!(
+            "\n({out_of_scope} other window{} not shown — outside the requested window scope)",
+            if out_of_scope == 1 { "" } else { "s" }
+        ));
+    }
     if windows.is_empty() {
         out.push_str("(no windows — the app is running but has no windows on this desktop)");
     }
@@ -311,6 +677,7 @@ pub fn build_snapshot(
         Snapshot {
             pid,
             app_name: app_name.to_string(),
+            bundle_id: None,
             locators: state.locators,
         },
         out,
@@ -505,5 +872,189 @@ mod tests {
             .contains("ambiguous"));
         assert!(resolve_app_selector("999", &apps).is_err());
         assert!(resolve_app_selector("Safari", &apps).is_err());
+    }
+
+    #[test]
+    fn real_password_fields_are_textfield_role_with_secure_subrole() {
+        // Shape macOS actually reports (AXRoleConstants.h defines only
+        // kAXSecureTextFieldSubrole; there is no secure-text ROLE).
+        let mut pw = el("AXTextField", Some("Password"));
+        pw.subrole = Some("AXSecureTextField".to_string());
+        pw.value = Some("\u{2022}\u{2022}\u{2022}".to_string());
+        let (snap, text) = build_snapshot(
+            1,
+            "App",
+            &[window("Login", vec![pw])],
+            SnapshotOptions::default(),
+        );
+        assert!(snap.locators["e1"].secure);
+        assert!(
+            !snap.locators["e1"].text_input,
+            "secure fields must not be typeable"
+        );
+        assert!(text.contains("value=(redacted: secure field)"));
+        assert!(!text.contains('\u{2022}'));
+    }
+
+    #[test]
+    fn is_secure_checks_role_or_subrole() {
+        assert!(is_secure("AXSecureTextField", None));
+        assert!(is_secure("AXTextField", Some("AXSecureTextField")));
+        assert!(!is_secure("AXTextField", Some("AXSearchField")));
+        assert!(!is_secure("AXTextField", None));
+    }
+    #[test]
+    fn secret_named_plain_fields_are_marked_sensitive_and_redacted() {
+        let mut card = el("AXTextField", Some("Card number"));
+        card.value = Some("4242 4242 4242 4242".to_string());
+        let email = el("AXTextField", Some("Email"));
+        let forgot = el("AXLink", Some("Forgot password?"));
+        let (snap, text) = build_snapshot(
+            1,
+            "App",
+            &[window("Pay", vec![card, email, forgot])],
+            SnapshotOptions::default(),
+        );
+        let by = |t: &str| {
+            snap.locators
+                .values()
+                .find(|l| l.title.as_deref() == Some(t))
+                .unwrap()
+        };
+        assert_eq!(by("Card number").sensitive, Some("card number"));
+        assert!(by("Email").sensitive.is_none());
+        assert!(
+            by("Forgot password?").sensitive.is_none(),
+            "links are not secret holders"
+        );
+        assert!(!text.contains("4242"));
+    }
+
+    #[test]
+    fn sensitive_label_matching_is_token_based() {
+        for (label, hit) in [
+            ("Password", true),
+            ("Confirm password", true),
+            ("PIN", true),
+            ("Enter your PIN code", true),
+            ("CVV", true),
+            ("Security Code", true),
+            ("Credit-card number", true),
+            ("SSN", true),
+            ("API key", true),
+            ("One time code", true),
+            ("Spinning", false),
+            ("Pinterest", false),
+            ("Opinion", false),
+            ("Passage", false),
+            ("Email", false),
+            ("Name", false),
+            ("Search", false),
+            ("Keyboard", false),
+        ] {
+            assert_eq!(sensitive_label_kind(label).is_some(), hit, "{label}");
+        }
+    }
+
+    #[test]
+    fn camel_case_and_run_together_labels_are_sensitive() {
+        for label in [
+            "newPassword",
+            "userPassword",
+            "cardNumber",
+            "cardnumber",
+            "apiKey",
+            "apikey",
+            "otpCode",
+            "securityCode",
+            "APIKey",
+            "loginpassword",
+        ] {
+            assert!(sensitive_label_kind(label).is_some(), "{label}");
+        }
+    }
+
+    #[test]
+    fn names_channels_composers_and_search_are_not_secrets() {
+        for label in [
+            "secret_name",
+            "Secret name",
+            "Password label",
+            "API key id",
+            // Singular, so these only pass through the #/@ mention rule (the
+            // plural forms matched nothing even without it).
+            "Message #secret",
+            "Message #api-key",
+            "Message #secret-ops",
+            "Reply to @password",
+            "Search #password",
+            "Reply to Pin",
+        ] {
+            assert_eq!(sensitive_label_kind(label), None, "{label}");
+        }
+        // ...while the real thing still matches.
+        for label in [
+            "Secret",
+            "API key",
+            "Password",
+            "Enter your PIN",
+            "Enter your PIN code",
+            // S8: the composer rule checks the whole label, not its first word.
+            "Write the verification code",
+            "Send to card number",
+            "Find your API key",
+            "Search password",
+            // The composer relief is only for "to <weak word>".
+            "Write your PIN",
+            "Reply with your PIN",
+            "Send PIN",
+            "Write secret",
+            "Message #general card number",
+            // S8: ambiguous words are not meta words.
+            "Card number (type without spaces)",
+            "PIN (length 4)",
+            "API key (type or paste)",
+            "Secret count",
+            "Password type",
+            "Secret name for the new item",
+        ] {
+            assert!(sensitive_label_kind(label).is_some(), "{label}");
+        }
+    }
+
+    #[test]
+    fn pin_code_is_a_postal_code_only_among_address_fields() {
+        assert!(sensitive_label_kind_in("PIN code", &[]).is_some());
+        assert!(sensitive_label_kind_in("PIN code", &["Card holder"]).is_some());
+        // S8: one country field is on every checkout form; it is not an address form.
+        assert!(sensitive_label_kind_in("PIN code", &["Country"]).is_some());
+        assert!(sensitive_label_kind_in("PIN code", &["Country", "Card holder"]).is_some());
+        // Two address fields plus a payment field: a payment form, still a secret.
+        assert!(sensitive_label_kind_in("PIN code", &["City", "State", "Card number"]).is_some());
+        assert_eq!(
+            sensitive_label_kind_in("PIN code", &["City", "State"]),
+            None
+        );
+        let address = ["Street address", "City", "State"];
+        assert_eq!(sensitive_label_kind_in("PIN code", &address), None);
+        // The context never rescues a real secret.
+        assert!(sensitive_label_kind_in("Password", &address).is_some());
+        assert!(sensitive_label_kind_in("PIN", &address).is_some());
+        // Through the element path: siblings are the adjacent labels.
+        let field = RawElement {
+            role: "AXTextField".into(),
+            title: Some("PIN code".into()),
+            ..Default::default()
+        };
+        let sibs: Vec<RawElement> = address
+            .iter()
+            .map(|t| RawElement {
+                role: "AXStaticText".into(),
+                value: Some((*t).into()),
+                ..Default::default()
+            })
+            .collect();
+        assert_eq!(sensitive_field_kind_in(&field, &sibs), None);
+        assert!(sensitive_field_kind_in(&field, &[]).is_some());
     }
 }

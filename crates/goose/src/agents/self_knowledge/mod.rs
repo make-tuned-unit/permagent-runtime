@@ -41,11 +41,17 @@
 pub mod teachable;
 pub mod usage;
 
+#[cfg(test)]
+mod coverage_tests;
+
 use std::fmt::Write as _;
+
+use once_cell::sync::Lazy;
 
 use crate::agents::platform_extensions::{
     librarian_state, PlatformExtensionDef, PLATFORM_EXTENSIONS,
 };
+use crate::agents::volatile_budget::{rank as volatile_rank, render_parts, VolatilePart};
 
 /// What kind of capability a [`FeatureDescriptor`] describes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -150,10 +156,10 @@ pub static WORKER_DESCRIPTORS: &[FeatureDescriptor] = &[
     usage::ONBOARDING_COACH_FEATURE,
     crate::growth::GROWTH_MEASUREMENT_FEATURE,
     // Render-gated (see `worker_descriptor_visible`): hidden from the brief
-    // while `playbook_enabled` is off (Settings → Features), so this experimental, unproven
+    // while `playbook_enabled` is off (Settings → Agents), so this experimental, unproven
     // capability does not enter every user's Henry until deliberately enabled.
     crate::playbook::PLAYBOOK_SYNTHESIS_FEATURE,
-    // Render-gated on `concierge_enabled` (Settings → Features, default OFF): the Concierge
+    // Render-gated on `concierge_enabled` (Settings → Agents, default OFF): the Concierge
     // inbox-triage character (#640) is hidden from the brief until deliberately
     // enabled, so the canonical prompt snapshots stay byte-for-byte identical.
     crate::concierge::SELF_KNOWLEDGE_FEATURE,
@@ -163,7 +169,7 @@ pub static WORKER_DESCRIPTORS: &[FeatureDescriptor] = &[
     crate::strix::SELF_KNOWLEDGE_FEATURE,
     crate::agents::platform_extensions::finance::SELF_KNOWLEDGE_FEATURE,
     crate::agents::platform_extensions::forecaster::SELF_KNOWLEDGE_FEATURE,
-    // Render-gated on `council_enabled` (Settings → Features, default OFF): a
+    // Render-gated on `council_enabled` (Settings → Agents, default OFF): a
     // multi-provider debate that spends every connected chat model is switched
     // on deliberately, and until then the brief stays byte-for-byte identical.
     crate::council::SELF_KNOWLEDGE_FEATURE,
@@ -340,7 +346,7 @@ pub fn worker_live_state_for(
         "council" => Some(if flags.council_enabled {
             "on — weekly Sunday-night debate across connected chat providers; council_status is the live query, council_report the last digest, council_convene to run one".to_string()
         } else {
-            "off (council_enabled=false) — flip Settings → Features; council_status still answers seats and the last report".to_string()
+            "off (council_enabled=false) — flip Settings → Agents; council_status still answers seats and the last report".to_string()
         }),
         _ => None,
     }
@@ -355,6 +361,7 @@ pub static GUARD_DESCRIPTORS: &[FeatureDescriptor] = &[
     crate::agents::schema_validation::SELF_KNOWLEDGE_FEATURE,
     crate::sovereignty::SELF_KNOWLEDGE_FEATURE,
     crate::agents::platform_extensions::goal_engine::GOAL_LANDING_FEATURE,
+    crate::permission::permission_inspector::SELF_KNOWLEDGE_FEATURE,
 ];
 
 /// User-facing surfaces. Each entry is a `const` co-located with its module.
@@ -389,6 +396,7 @@ pub static SURFACE_DESCRIPTORS: &[FeatureDescriptor] = &[
     crate::sovereignty::GOVERNANCE_SURFACE_FEATURE,
     crate::agents::platform_extensions::app_perception::SELF_KNOWLEDGE_FEATURE,
     crate::config::agent_identity::AGENTS_SURFACE_FEATURE,
+    crate::backup::BACKUPS_FEATURE,
 ];
 
 /// Tool ids that are described under another category and therefore skipped in
@@ -425,7 +433,9 @@ impl FeatureFlags {
     pub fn from_live_config() -> Self {
         Self {
             playbook_enabled: crate::playbook::is_enabled(),
-            concierge_enabled: crate::concierge::is_enabled(),
+            // The desktop reads the visible browser page. Older mailbox preferences
+            // do not enable a background reader in this release.
+            concierge_enabled: false,
             strix_enabled: crate::strix::is_enabled(),
             initiative_enabled: crate::initiative::driver::is_enabled(),
             // The loop that acts on this lives in the daemon crate
@@ -456,14 +466,14 @@ pub struct SelfKnowledgeBuilder {
     /// snapshot-stable. Empty → the section is omitted (e.g. tests, or when
     /// orchestration is not active).
     pub dispatchable_workers: Vec<DispatchableWorker>,
-    /// Unread reports from the worker agents (see [`crate::briefings`]).
+    /// Unread reports from the worker agents linked to this active goal/card.
+    /// The global inbox remains available through app_perception on demand.
     /// Pre-computed by the async caller.
     ///
-    /// `None` means the briefings could not be read at all (no pool — tests, a
-    /// degraded boot). `Some(vec![])` means they WERE read and nothing is
-    /// pending. The distinction is load-bearing: with a plain `Vec`, a failed
-    /// read is indistinguishable from a clean slate, and Henry would tell the
-    /// user "nothing to report" on the strength of a query that never ran.
+    /// `None` means there is no active goal to scope a briefing to, or the
+    /// scoped read failed. `Some(vec![])` means the active goal was read and
+    /// has no unread linked report. Keep these cases distinct so an unscoped
+    /// turn does not receive an irrelevant global-inbox prompt.
     pub agent_briefings: Option<Vec<BriefingLine>>,
     /// The extensions THIS session actually declared, when it declared an
     /// explicit list at all. `Some(names)` scopes the `## Tools you can call`
@@ -484,7 +494,7 @@ pub struct SelfKnowledgeBuilder {
     pub declared_extensions: Option<Vec<String>>,
 }
 
-/// One unread briefing, flattened for rendering. Deliberately a display-only
+/// One unread current-goal briefing, flattened for rendering. Deliberately a display-only
 /// struct rather than `briefings::Briefing` — the builder must stay pure, and
 /// the brief has no business carrying ids, timestamps or ref links into every
 /// prompt. Henry gets the headline; the detail is a query away.
@@ -508,6 +518,12 @@ pub struct DispatchableWorker {
     pub status: String,
 }
 
+/// Prompt construction runs once per model turn. Keep worker availability
+/// outside that hot loop; [`ProbeCache::probe`] includes the check string in
+/// its key, so an edited worker configuration still invalidates immediately.
+static SELF_KNOWLEDGE_PROBE_CACHE: Lazy<crate::config::worker_probe::ProbeCache> =
+    Lazy::new(crate::config::worker_probe::ProbeCache::new);
+
 /// Build the dispatchable-worker list from the live registry + availability
 /// probe. `Pending`-engine workers are reported as "engine pending" without
 /// probing; runnable workers report their live probe result. Deterministically
@@ -519,15 +535,28 @@ pub fn dispatchable_workers_from_config(
     use crate::config::agent_identity::WorkerEngineKind;
     let mut workers: Vec<DispatchableWorker> = config
         .workers
-        .values()
-        .map(|w| {
+        .iter()
+        .map(|(key, w)| {
             let status = match &w.engine {
                 WorkerEngineKind::Pending => "engine pending".to_string(),
                 _ => {
-                    let (ok, reason) =
-                        crate::config::worker_probe::probe_worker(&w.availability_check);
+                    let (ok, reason) = SELF_KNOWLEDGE_PROBE_CACHE.probe(key, &w.availability_check);
                     if ok {
-                        "available".to_string()
+                        if matches!(w.engine, WorkerEngineKind::ExternalCli { .. }) {
+                            let quota = crate::config::worker_quota::probe_worker_quota(key, 0);
+                            let tag = match quota.status {
+                                crate::config::worker_quota::QuotaStatus::RateLimited => {
+                                    "rate limited — "
+                                }
+                                crate::config::worker_quota::QuotaStatus::NearLimit => {
+                                    "near limit — "
+                                }
+                                _ => "",
+                            };
+                            format!("available ({tag}{})", quota.summary)
+                        } else {
+                            "available".to_string()
+                        }
                     } else {
                         format!(
                             "unavailable: {}",
@@ -583,6 +612,34 @@ impl SelfKnowledgeBuilder {
     /// reported — it just rides after the cache breakpoint, where changing it
     /// costs its own tokens instead of the whole prompt.
     pub fn build_parts(&self) -> (String, String) {
+        self.build_parts_with(InventoryStyle::Full)
+    }
+
+    /// [`build_parts`](Self::build_parts) with the inventory rendered in the
+    /// given style. [`InventoryStyle::Compact`] turns each tool group, worker
+    /// and surface into one line (name, state, first sentence) and ends the
+    /// surfaces with a pointer to `describe_capability`, which returns the full
+    /// prose that line dropped. Only the unscoped (desktop chat) inventory is
+    /// ever compacted: a scoped session already omits workers and surfaces, and
+    /// its tools section stays as it was.
+    pub fn build_parts_with(&self, style: InventoryStyle) -> (String, String) {
+        let (stable, live) = self.build_parts_split(style);
+        let live = render_parts(&live);
+        // The live half opens with a blank line and closes with a newline, as
+        // the one-string block always has.
+        let live = if live.is_empty() {
+            live
+        } else {
+            format!("\n{live}\n")
+        };
+        (stable, live)
+    }
+
+    /// [`build_parts_with`](Self::build_parts_with) with the live half left as
+    /// the structured [`VolatilePart`]s the prompt builder fits to its byte
+    /// budget (see [`crate::agents::volatile_budget`]), instead of one string.
+    pub fn build_parts_split(&self, style: InventoryStyle) -> (String, Vec<VolatilePart>) {
+        let compact = style == InventoryStyle::Compact && self.declared_extensions.is_none();
         let mut out = String::new();
         let name = &self.agent_display_name;
 
@@ -621,17 +678,42 @@ impl SelfKnowledgeBuilder {
             // on by default and not explicitly disabled.
             let active =
                 crate::config::extensions::is_extension_enabled(def.name) || def.default_enabled;
+            // An owner-only extension (it spends money per call) must not be
+            // advertised as something the agent can enable itself.
+            let owner_only = crate::agents::platform_extensions::is_owner_enabled_only(def.name);
             let state = if active {
                 "active"
+            } else if owner_only {
+                crate::agents::platform_extensions::owner_enabled_only_state(def.name)
             } else {
                 "available — enable to use"
             };
-            writeln!(
-                out,
-                "- **{}** [{}] — {}. {}",
-                desc.display_name, state, desc.what_it_does, desc.why_it_matters
-            )
-            .ok();
+            if compact {
+                // The tag must hold no " — ": the summary is everything after
+                // the line's first one.
+                let tag = if active {
+                    "active"
+                } else if owner_only {
+                    "off: only the user turns it on, in Settings → Tools"
+                } else {
+                    "available: enable to use"
+                };
+                writeln!(
+                    out,
+                    "- **{}** [{}] — {}",
+                    desc.display_name,
+                    tag,
+                    compact_summary(desc.what_it_does)
+                )
+                .ok();
+            } else {
+                writeln!(
+                    out,
+                    "- **{}** [{}] — {}. {}",
+                    desc.display_name, state, desc.what_it_does, desc.why_it_matters
+                )
+                .ok();
+            }
         }
         // The pointer, not an enumeration: a scoped session (e.g. the coding
         // harness's 3 extensions) must not read this list as the whole of
@@ -673,12 +755,22 @@ impl SelfKnowledgeBuilder {
                 if !worker_descriptor_visible(d, self.flags) {
                     continue;
                 }
-                writeln!(
-                    out,
-                    "- **{}** — {}. {}",
-                    d.display_name, d.what_it_does, d.why_it_matters
-                )
-                .ok();
+                if compact {
+                    writeln!(
+                        out,
+                        "- **{}** — {}",
+                        d.display_name,
+                        compact_summary(d.what_it_does)
+                    )
+                    .ok();
+                } else {
+                    writeln!(
+                        out,
+                        "- **{}** — {}. {}",
+                        d.display_name, d.what_it_does, d.why_it_matters
+                    )
+                    .ok();
+                }
             }
         }
 
@@ -693,13 +785,49 @@ impl SelfKnowledgeBuilder {
             writeln!(out, "\n## Surfaces the user can see").ok();
             for d in SURFACE_DESCRIPTORS {
                 // Static surfaces render editorial-only — no live status claim.
+                if compact {
+                    writeln!(
+                        out,
+                        "- **{}** — {}",
+                        d.display_name,
+                        compact_summary(d.what_it_does)
+                    )
+                    .ok();
+                } else {
+                    writeln!(
+                        out,
+                        "- **{}** — {}. {}",
+                        d.display_name, d.what_it_does, d.why_it_matters
+                    )
+                    .ok();
+                }
+            }
+            if compact {
                 writeln!(
                     out,
-                    "- **{}** — {}. {}",
-                    d.display_name, d.what_it_does, d.why_it_matters
+                    "\nEach line above is a one-line summary. Call `describe_capability` with a \
+                     name from it (or its id) for the full description of that tool group, \
+                     background worker or surface before you answer from it in detail."
                 )
                 .ok();
             }
+        }
+
+        if !scoped {
+            out.push_str(include_str!("app_navigation.md"));
+        }
+
+        // The fixed prose that explains the live-status lines below. It is
+        // byte-identical every turn, so it lives here in the cached half and
+        // the per-turn lines stay bare facts. A scoped session keeps its
+        // inventory as it was, plus the short guide: it has no use for the
+        // full worker explanations.
+        if !scoped {
+            out.push_str(LIVE_STATUS_GUIDE);
+        } else {
+            // Scoped sessions still get live-status lines, so they keep the
+            // two sentences that are safety, not explanation.
+            out.push_str(SCOPED_LIVE_STATUS_GUIDE);
         }
 
         // ── Guardrails ──
@@ -719,7 +847,7 @@ impl SelfKnowledgeBuilder {
             .ok();
         }
 
-        (out, self.live_status_block())
+        (out, self.live_status_parts())
     }
 
     /// The turn-volatile half of the brief.
@@ -733,7 +861,7 @@ impl SelfKnowledgeBuilder {
     ///
     /// Empty string when there is nothing live at all, so the section never
     /// renders as an empty heading.
-    fn live_status_block(&self) -> String {
+    fn live_status_parts(&self) -> Vec<VolatilePart> {
         let mut worker_states: Vec<(&'static str, String)> = Vec::new();
         for d in WORKER_DESCRIPTORS {
             // Same gate as the inventory half: a worker hidden from its
@@ -748,17 +876,12 @@ impl SelfKnowledgeBuilder {
 
         let has_briefings = self.agent_briefings.is_some();
         if !has_briefings && self.dispatchable_workers.is_empty() && worker_states.is_empty() {
-            return String::new();
+            return Vec::new();
         }
 
-        let mut out = String::new();
-        writeln!(out, "\n# Live Status (this turn)").ok();
-        writeln!(
-            out,
-            "\nThis section is re-read every turn and changes on its own. Everything \
-             above it is fixed for the session."
-        )
-        .ok();
+        // One line per fact. The prose that explains these lines is
+        // `LIVE_STATUS_GUIDE`, in the cached half.
+        let mut parts = vec![VolatilePart::fixed("# Live Status (this turn)")];
 
         // ── Briefings from the worker agents ──
         // Placed FIRST among the live sections on purpose: this is the only
@@ -768,23 +891,32 @@ impl SelfKnowledgeBuilder {
         // `None` (could not read) omits the section entirely rather than
         // rendering an empty one — claiming "nothing to report" off a query
         // that never ran is worse than saying nothing.
+        //
+        // Cut order under the byte budget: only a briefing that stays unread
+        // until it resolves (attention, action required) may be cut, and only
+        // beyond the first — it comes back next turn. An info briefing was
+        // acknowledged when it was fetched for this render, so cutting it would
+        // lose it; those are never cut.
         if let Some(briefings) = &self.agent_briefings {
-            writeln!(out, "\n## Briefings from your agents").ok();
-            writeln!(
-                out,
-                "Your worker agents — the Steward, the Watcher — report their work \
-                 to you. They post to boards and panels for the user, but they \
-                 also brief you directly, so you can raise what matters unprompted \
-                 instead of waiting to be asked. Seeing a briefing is not approving \
-                 it: destructive work still waits on a human."
-            )
-            .ok();
             if briefings.is_empty() {
-                writeln!(out, "\nNothing unread right now.").ok();
+                parts.push(VolatilePart::fixed(
+                    "No unread briefing is linked to the active goal. Use app_perception(surface=briefings) to check the global inbox.",
+                ));
             } else {
-                writeln!(out, "\nUnread:").ok();
-                for b in briefings {
-                    writeln!(out, "- **{}** [{}] — {}", b.from, b.severity, b.summary).ok();
+                // `reply_parts` fetches at most five unread briefings, so no
+                // overflow line is needed here.
+                for (i, b) in briefings.iter().enumerate() {
+                    let line = briefing_line(b);
+                    if i == 0 {
+                        parts.push(VolatilePart::fixed(format!("Briefings (unread):\n{line}")));
+                    } else {
+                        let rank = if b.severity == "info" {
+                            volatile_rank::PROTECTED
+                        } else {
+                            volatile_rank::BRIEFINGS
+                        };
+                        parts.push(VolatilePart::list(rank, "", vec![line], 0, ""));
+                    }
                 }
             }
         }
@@ -793,25 +925,315 @@ impl SelfKnowledgeBuilder {
         // Volatile because each entry's status is a live availability probe —
         // `model_loaded:` does HTTP, and a model that unloads flips the line.
         if !self.dispatchable_workers.is_empty() {
-            writeln!(out, "\n## Workers you can dispatch goals to").ok();
-            for w in &self.dispatchable_workers {
-                writeln!(out, "- **{}** — {}", w.display_name, w.status).ok();
-            }
+            let items = self
+                .dispatchable_workers
+                .iter()
+                .map(|w| {
+                    format!(
+                        "- {} — {}",
+                        w.display_name,
+                        compact_worker_status(&w.status)
+                    )
+                })
+                .collect();
+            parts.push(VolatilePart::list(
+                volatile_rank::PROTECTED,
+                "Dispatchable workers:",
+                items,
+                0,
+                "",
+            ));
         }
 
         if !worker_states.is_empty() {
-            writeln!(out, "\n## Background worker status").ok();
-            for (display_name, state) in worker_states {
-                writeln!(out, "- **{display_name}** — {state}").ok();
-            }
+            let items = worker_states
+                .into_iter()
+                .map(|(display_name, state)| format!("- {display_name} — {state}"))
+                .collect();
+            parts.push(VolatilePart::list(
+                volatile_rank::BACKGROUND,
+                "Background status:",
+                items,
+                0,
+                "",
+            ));
         }
 
-        out
+        parts
     }
 
     /// Live state for a Queryable worker, or `None` for Static / unavailable.
     fn worker_live_state(&self, d: &FeatureDescriptor) -> Option<String> {
-        worker_live_state_for(d, self.scheduled_job_count, self.flags)
+        worker_prompt_state_for(d, self.scheduled_job_count, self.flags)
+    }
+}
+
+/// The longest briefing line, in characters.
+const MAX_BRIEFING_LINE_CHARS: usize = 120;
+
+/// The longest reason on an unavailable worker, in characters.
+const MAX_WORKER_REASON_CHARS: usize = 40;
+
+/// The longest background status line, in characters.
+const MAX_BACKGROUND_LINE_CHARS: usize = 60;
+
+/// `text` on one line, cut to at most `max` characters with an ellipsis.
+fn clamp_chars(text: &str, max: usize) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= max {
+        return flat;
+    }
+    let cut: String = flat.chars().take(max.saturating_sub(1)).collect();
+    format!("{}…", cut.trim_end())
+}
+
+/// One unread briefing as a line of at most [`MAX_BRIEFING_LINE_CHARS`]
+/// characters; the headline is what gives way.
+fn briefing_line(b: &BriefingLine) -> String {
+    let lead = format!("- {} [{}] — ", b.from, b.severity);
+    let room = MAX_BRIEFING_LINE_CHARS.saturating_sub(lead.chars().count());
+    format!("{lead}{}", clamp_chars(&b.summary, room))
+}
+
+/// A dispatchable worker's status for the prompt: `available`,
+/// `unavailable (short reason)` or `engine pending`. A probe reason such as
+/// "Binary not found on PATH (searched …)" loses its parenthetical tail and is
+/// cut to [`MAX_WORKER_REASON_CHARS`].
+fn compact_worker_status(status: &str) -> String {
+    match status.strip_prefix("unavailable:") {
+        Some(reason) => {
+            let reason = reason.split(" (").next().unwrap_or(reason);
+            let reason = clamp_chars(reason, MAX_WORKER_REASON_CHARS);
+            if reason.is_empty() {
+                "unavailable".to_string()
+            } else {
+                format!("unavailable ({reason})")
+            }
+        }
+        None => clamp_chars(status, MAX_WORKER_REASON_CHARS),
+    }
+}
+
+/// [`worker_live_state_for`] as the prompt carries it: the same facts, without
+/// the explanatory clauses (those are in [`LIVE_STATUS_GUIDE`]), at most
+/// [`MAX_BACKGROUND_LINE_CHARS`] characters. The Agents panel keeps reading the
+/// long form from `worker_live_state_for`.
+pub fn worker_prompt_state_for(
+    d: &FeatureDescriptor,
+    scheduled_job_count: Option<usize>,
+    flags: FeatureFlags,
+) -> Option<String> {
+    if d.state_source != StateSource::Queryable {
+        return None;
+    }
+    let terse = match d.id {
+        id if id == GIT_STEWARD_FEATURE_ID => Some(if flags.steward_scan_enabled {
+            "git-health sweep on — one repo per sweep"
+        } else {
+            "git-health sweep off (steward_scan_enabled=false)"
+        }),
+        "strix" => Some(if flags.strix_enabled {
+            "on — security sweeps every 24h"
+        } else {
+            "off (strix_enabled=false)"
+        }),
+        "council" => Some(if flags.council_enabled {
+            "on — weekly Sunday-night debate"
+        } else {
+            "off (council_enabled=false)"
+        }),
+        _ => None,
+    };
+    match terse {
+        Some(state) => Some(state.to_string()),
+        None => worker_live_state_for(d, scheduled_job_count, flags)
+            .map(|state| clamp_chars(&state, MAX_BACKGROUND_LINE_CHARS)),
+    }
+}
+
+/// The fixed prose behind the per-turn live-status lines (CHATFIX T5). None of
+/// it changes from turn to turn, so it rides in the cached half of the brief
+/// and the live lines carry only the facts. Written to stay clear of the
+/// phrases the live lines and their tests key on.
+const SCOPED_LIVE_STATUS_GUIDE: &str = "\n## Reading the live status\n\
+Seeing a briefing is not approving it: destructive work still waits on a human. A background status line reading \"off (key=false)\" means that worker is not running, so nothing it produces is happening.\n";
+
+/// The full live-status guide for unscoped sessions.
+const LIVE_STATUS_GUIDE: &str = "\n## Reading the live status\n\
+A \"# Live Status (this turn)\" section follows this prompt. It is re-read every turn and changes on its own; everything above it is fixed for the session.\n\
+- Briefings: the automatic prompt includes only unread reports linked to the active goal/card. Use app_perception(surface=briefings) to inspect the global inbox on demand. A missing current-goal briefing line does not mean the global inbox is empty. Surface only material alerts relevant to the current task without appending unrelated notices to completed answers. Unread items may be historical; compare timestamps and scope with newer dependency checks before claiming an outage. A dependency check is not a completed scan. Briefings are not approval; destructive work requires human authorization.\n\
+- Dispatchable workers: \"available\", \"unavailable (reason)\" or \"engine pending\" is each worker's live availability for the goals you dispatch.\n\
+- Background status: the git-health sweep checks one repo per sweep, and merged-branch and worktree cleanups file as Decision-Inbox approvals; when it is off nothing it produces happens (no repo scans, no cleanup approvals, no repo-health or CI briefings), though its scheduled recipe work is unaffected. A missed Docker/strix preflight is a skip, not a clean scan. The weekly Sunday-night debate runs across your connected chat providers: council_status is the live query, council_report the last digest, council_convene runs one; when it is off, flip it in Settings → Agents, and council_status still answers seats and the last report. An \"off (key=false)\" state names the config key that switches it on.\n\
+- \"(status truncated)\" closes the per-turn status when its byte budget cut lines: unread briefings return next turn, and search_memory reaches recalled memories.\n";
+
+// ── Compact inventory + on-demand detail ───────────────────────────────
+
+/// Config key (string) choosing how the desktop chat's capability inventory is
+/// rendered: `compact` (the default) or `full`. Recipe/CLI sessions that declare
+/// their extensions are never compacted, whatever this says.
+pub const CAPABILITY_INVENTORY_KEY: &str = "capability_inventory";
+
+/// The longest summary a compact inventory line carries, in characters.
+pub const COMPACT_SUMMARY_MAX_CHARS: usize = 110;
+
+/// How the tools / workers / surfaces inventory is rendered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InventoryStyle {
+    /// Every item as a full paragraph: what it does and why it matters.
+    Full,
+    /// Every item as one line; the rest is a `describe_capability` call away.
+    Compact,
+}
+
+impl InventoryStyle {
+    /// Parse the config value. Anything but `full` (case-insensitive), including
+    /// an absent or unreadable value, is the default: compact.
+    pub fn from_config_value(value: Option<&str>) -> Self {
+        match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+            Some("full") => InventoryStyle::Full,
+            _ => InventoryStyle::Compact,
+        }
+    }
+
+    /// The style [`CAPABILITY_INVENTORY_KEY`] asks for in the global config.
+    pub fn configured() -> Self {
+        Self::from_config_value(
+            crate::config::Config::global()
+                .get_param::<String>(CAPABILITY_INVENTORY_KEY)
+                .ok()
+                .as_deref(),
+        )
+    }
+}
+
+/// The one place that decides whether a session gets the compact inventory and
+/// the `describe_capability` tool that goes with it. Both the system prompt and
+/// the tool list ask this, so a prompt never points at a tool the session lacks.
+/// Compact only for the daemon's resident chat; Full for a CLI/recipe session,
+/// a session with declared extensions, the headless coding coordinator (its
+/// tool list is stripped to a narrow set) and the compact worker profile (which
+/// also skips the other always-on platform tools). `configured` is the style
+/// the `capability_inventory` key asks for.
+pub fn inventory_style_for(
+    platform: &crate::agents::GoosePlatform,
+    has_declared_extensions: bool,
+    headless_coding_coordinator: bool,
+    compact_worker_profile: bool,
+    configured: InventoryStyle,
+) -> InventoryStyle {
+    if matches!(platform, crate::agents::GoosePlatform::GooseCli)
+        || has_declared_extensions
+        || headless_coding_coordinator
+        || compact_worker_profile
+    {
+        InventoryStyle::Full
+    } else {
+        configured
+    }
+}
+
+/// Sentence-ending abbreviations that do not end a summary.
+const SUMMARY_ABBREVIATIONS: [&str; 3] = ["e.g.", "i.e.", "vs."];
+
+/// The first sentence of `text`, at most [`COMPACT_SUMMARY_MAX_CHARS`]
+/// characters, with no trailing period. A longer sentence is cut at a word
+/// boundary and ends in an ellipsis.
+fn compact_summary(text: &str) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    // The first ". " that is not the tail of an abbreviation like "e.g.".
+    let mut end = flat.len();
+    for (i, _) in flat.match_indices(". ") {
+        let head = flat.get(..i + 1).unwrap_or(&flat);
+        if !SUMMARY_ABBREVIATIONS.iter().any(|a| head.ends_with(a)) {
+            end = i;
+            break;
+        }
+    }
+    let first = flat.get(..end).unwrap_or(&flat).trim_end_matches('.');
+    if first.chars().count() <= COMPACT_SUMMARY_MAX_CHARS {
+        return first.to_string();
+    }
+    let cut: String = first.chars().take(COMPACT_SUMMARY_MAX_CHARS - 1).collect();
+    let cut = match cut.rfind(' ') {
+        Some(i) if i > 0 => cut.get(..i).unwrap_or(cut.as_str()),
+        _ => cut.as_str(),
+    };
+    format!(
+        "{}…",
+        cut.trim_end_matches(|c: char| c.is_whitespace() || c == ',' || c == ';' || c == ':')
+    )
+}
+
+/// Every descriptor the inventory names, in the order it names them: tool
+/// groups, then the workers visible under `flags`, then surfaces, then guards.
+/// The same filters as [`SelfKnowledgeBuilder::build_parts_with`] applies to an
+/// unscoped session.
+fn inventory_descriptors(flags: FeatureFlags) -> Vec<FeatureDescriptor> {
+    let mut tools: Vec<&PlatformExtensionDef> = PLATFORM_EXTENSIONS
+        .values()
+        .filter(|d| !d.hidden && !TOOL_IDS_RENDERED_ELSEWHERE.contains(&d.name))
+        .collect();
+    tools.sort_by(|a, b| a.name.cmp(b.name));
+    let mut all: Vec<FeatureDescriptor> = tools.into_iter().map(|d| d.descriptor()).collect();
+    all.extend(
+        WORKER_DESCRIPTORS
+            .iter()
+            .filter(|d| worker_descriptor_visible(d, flags))
+            .copied(),
+    );
+    all.extend(SURFACE_DESCRIPTORS.iter().copied());
+    all.extend(GUARD_DESCRIPTORS.iter().copied());
+    all
+}
+
+/// The display names `describe_capability` accepts.
+pub fn capability_names(flags: FeatureFlags) -> Vec<&'static str> {
+    inventory_descriptors(flags)
+        .iter()
+        .map(|d| d.display_name)
+        .collect()
+}
+
+/// The full prose for one inventory item, matched by display name or id
+/// (case-insensitive): the text a compact inventory line dropped. Several items
+/// can share a name (a tool group and the worker behind it); all of them are
+/// returned, one paragraph each. `None` for a name the inventory does not carry,
+/// including a worker its flag hides.
+pub fn describe_capability(name: &str, flags: FeatureFlags) -> Option<String> {
+    let wanted = name.trim();
+    if wanted.is_empty() {
+        return None;
+    }
+    let paragraphs: Vec<String> = inventory_descriptors(flags)
+        .into_iter()
+        .filter(|d| {
+            d.display_name.eq_ignore_ascii_case(wanted) || d.id.eq_ignore_ascii_case(wanted)
+        })
+        .map(|d| {
+            let mut out = String::new();
+            write!(out, "**{}**", d.display_name).ok();
+            if d.category == FeatureCategory::Tool {
+                let active = crate::config::extensions::is_extension_enabled(d.id)
+                    || PLATFORM_EXTENSIONS
+                        .get(d.id)
+                        .is_some_and(|def| def.default_enabled);
+                let state = if active {
+                    "active"
+                } else if crate::agents::platform_extensions::is_owner_enabled_only(d.id) {
+                    crate::agents::platform_extensions::owner_enabled_only_state(d.id)
+                } else {
+                    "available — enable to use"
+                };
+                write!(out, " [{state}]").ok();
+            }
+            write!(out, " — {}. {}", d.what_it_does, d.why_it_matters).ok();
+            out
+        })
+        .collect();
+    if paragraphs.is_empty() {
+        None
+    } else {
+        Some(paragraphs.join("\n\n"))
     }
 }
 
@@ -825,21 +1247,20 @@ pub const TOUR_COMPLETED_KEY: &str = "tour_completed";
 /// The Phase-2-v1 lesson set, in tour order.
 pub const V1_TOUR_LESSONS: &[&str] = &["reader", "brain", "scheduler", "persona"];
 
-/// Find a feature's descriptor by id across tools, workers, and surfaces.
+/// Resolve a feature identifier or its displayed name to the canonical descriptor.
 pub fn find_descriptor(id: &str) -> Option<FeatureDescriptor> {
-    if let Some(d) = WORKER_DESCRIPTORS.iter().find(|d| d.id == id) {
-        return Some(*d);
-    }
-    if let Some(d) = SURFACE_DESCRIPTORS.iter().find(|d| d.id == id) {
-        return Some(*d);
-    }
-    if let Some(d) = GUARD_DESCRIPTORS.iter().find(|d| d.id == id) {
-        return Some(*d);
-    }
-    PLATFORM_EXTENSIONS
-        .values()
-        .find(|def| def.name == id)
-        .map(|def| def.descriptor())
+    let id = id.trim();
+    let descriptors = || {
+        WORKER_DESCRIPTORS
+            .iter()
+            .chain(SURFACE_DESCRIPTORS)
+            .chain(GUARD_DESCRIPTORS)
+            .copied()
+            .chain(PLATFORM_EXTENSIONS.values().map(|def| def.descriptor()))
+    };
+    descriptors()
+        .find(|d| d.id.eq_ignore_ascii_case(id))
+        .or_else(|| descriptors().find(|d| d.display_name.eq_ignore_ascii_case(id)))
 }
 
 /// Render a feature's teaching steps into agent-facing lesson text. Returns
@@ -1095,9 +1516,9 @@ mod tests {
             .contains(STEWARD_SCAN_ENABLED_KEY));
     }
 
-    /// The gate table IS the set of switches Settings → Features renders. When a
+    /// The gate table IS the set of switches Settings → Agents renders. When a
     /// worker gains or loses a gate here,
-    /// `ui/command-center/src/components/settings/features/features.ts` must
+    /// `ui/command-center/src/components/settings/workerGates.ts` must
     /// move with it, or the pane will be missing a switch the daemon honours —
     /// which is exactly how the Guard came to have no toggle outside the Models
     /// pane.
@@ -1119,6 +1540,27 @@ mod tests {
                 "strix_enabled",
             ]
         );
+    }
+
+    /// Rerunnable prompt-size evidence: prints the unscoped brief's size in
+    /// bytes and tokens for the compact and full styles, so a descriptor
+    /// change can be measured before and after.
+    #[tokio::test]
+    #[ignore = "size report, not an assertion"]
+    async fn brief_size_report() {
+        let counter = crate::token_counter::create_token_counter().await.unwrap();
+        for (label, style) in [
+            ("compact", InventoryStyle::Compact),
+            ("full", InventoryStyle::Full),
+        ] {
+            let (stable, live) = unscoped_builder().build_parts_with(style);
+            println!(
+                "BRIEF_SIZE {label} stable_bytes={} stable_tokens={} live_tokens={}",
+                stable.len(),
+                counter.count_tokens(&stable),
+                counter.count_tokens(&live)
+            );
+        }
     }
 
     /// Rerunnable raw evidence for descriptor audits. Kept ignored because it
@@ -1227,6 +1669,7 @@ mod tests {
         "governance",
         "app_awareness",
         "agents",
+        "backups",
     ];
     /// The Phase-2-v1 lesson set — each must resolve to a descriptor with steps.
     const V1_LESSON_IDS: &[&str] = &["reader", "brain", "scheduler", "persona"];
@@ -1450,6 +1893,7 @@ mod tests {
             "tool_argument_validation",
             "sovereignty_guard",
             "goal_landing",
+            "permission_modes",
         ];
         for id in KNOWN_GUARD_IDS {
             let n = GUARD_DESCRIPTORS.iter().filter(|d| d.id == *id).count();
@@ -1476,6 +1920,8 @@ mod tests {
         assert!(brief.contains("## Guardrails you operate under"));
         assert!(brief.contains("**Credential commit guard**"));
         assert!(brief.contains("**Tool argument validation**"));
+        assert!(brief.contains("**Permission mode**"));
+        assert!(brief.contains("Never allow holds even in Automatic"));
         // The sovereignty guard renders unconditionally (always-visible, like
         // every guard): the agent must be able to describe the boundary — and
         // recognize a `[sovereign]` refusal — even when the mode is off, and
@@ -1519,6 +1965,14 @@ mod tests {
             assert!(lesson.contains("# Lesson:"));
             assert!(lesson.contains("Step 1"));
         }
+    }
+
+    #[test]
+    fn displayed_lesson_name_resolves_to_the_canonical_feature() {
+        assert_eq!(find_descriptor("  Brain  ").unwrap().id, "brain");
+        let inbox = find_descriptor("decision_inbox").unwrap();
+        assert_eq!(find_descriptor(inbox.display_name).unwrap().id, inbox.id);
+        assert!(find_descriptor("brain bookshop").is_none());
     }
 
     #[test]
@@ -1629,6 +2083,8 @@ mod tests {
         assert!(brief.contains("## Tools you can call"));
         assert!(brief.contains("## Background workers"));
         assert!(brief.contains("## Surfaces the user can see"));
+        assert!(brief.contains("## App map and navigation boundaries"));
+        assert!(brief.contains("It never starts or stops recording"));
         // A representative tool, both workers, both surfaces are visible.
         assert!(brief.contains("**Analyze**"));
         assert!(brief.contains("**Scheduler**"));
@@ -1933,9 +2389,10 @@ mod tests {
             brief.contains("council_status") && brief.contains("council_report"),
             "the rendered council descriptor must name the live-query tools"
         );
+        // The council-specific status line, not the always-present guide.
         assert!(
-            brief.contains("council_status is the live query"),
-            "the live-state line must point Henry at council_status, not only convene"
+            brief.contains("- The Council — on — weekly Sunday-night debate"),
+            "the flag-on status line must be in the live half"
         );
     }
 
@@ -1957,7 +2414,7 @@ mod tests {
         // double-listing from a status line.
         assert_eq!(inventory.matches("**Librarian**").count(), 1);
         assert!(
-            live.contains("**Librarian**"),
+            live.contains("- Librarian — "),
             "the librarian's live counters belong in the volatile half"
         );
     }
@@ -2032,9 +2489,9 @@ mod tests {
             declared_extensions: None,
         }
         .build();
-        assert!(brief.contains("## Workers you can dispatch goals to"));
-        assert!(brief.contains("**Claude Code** — available"));
-        assert!(brief.contains("**Librarian** — engine pending"));
+        assert!(brief.contains("Dispatchable workers:"));
+        assert!(brief.contains("- Claude Code — available"));
+        assert!(brief.contains("- Librarian — engine pending"));
     }
 
     /// The three states must stay distinguishable. `None` (could not read) and
@@ -2056,17 +2513,19 @@ mod tests {
         };
 
         // Could not read → the section is omitted entirely. Henry says nothing
-        // about briefings rather than something false.
+        // about current-goal briefings rather than something false.
         let unreadable = base(None);
         assert!(
-            !unreadable.contains("Briefings from your agents"),
+            !unreadable.contains("Briefings (unread):")
+                && !unreadable.contains("No unread briefing is linked"),
             "an unreadable briefing store must omit the section, not render it empty"
         );
 
-        // Read, nothing pending → the section renders and says so.
+        // Read, nothing linked to this goal → it explicitly directs the model
+        // to the global inbox instead of claiming that inbox is empty.
         let empty = base(Some(Vec::new()));
-        assert!(empty.contains("## Briefings from your agents"));
-        assert!(empty.contains("Nothing unread right now."));
+        assert!(empty.contains("No unread briefing is linked to the active goal"));
+        assert!(empty.contains("app_perception(surface=briefings)"));
 
         // Present → each briefing is listed with its reporter and severity.
         let present = base(Some(vec![BriefingLine {
@@ -2074,21 +2533,23 @@ mod tests {
             severity: "action required".to_string(),
             summary: "Proposed branch delete on `feat/x` — awaiting approval.".to_string(),
         }]));
-        assert!(present.contains("**Steward** [action required]"));
+        assert!(present.contains("- Steward [action required] — "));
         assert!(present.contains("awaiting approval"));
         assert!(
-            !present.contains("Nothing unread right now."),
+            !present.contains("No unread briefing is linked"),
             "a populated list must not also claim nothing is unread"
         );
 
-        // The standing relationship is stated whenever the section renders, so
-        // Henry knows his agents report to him even on a quiet day.
-        for brief in [&empty, &present] {
-            assert!(
-                brief.contains("report their work"),
-                "the brief must state the reporting relationship, not just the backlog"
-            );
-        }
+        // The standing guide scopes automatic notices to this task and keeps
+        // the global inbox available through an explicit read.
+        assert!(
+            LIVE_STATUS_GUIDE.contains("only unread reports linked to the active goal/card"),
+            "automatic notices must stay scoped to the active goal"
+        );
+        assert!(LIVE_STATUS_GUIDE.contains("app_perception(surface=briefings)"));
+        assert!(
+            LIVE_STATUS_GUIDE.contains("without appending unrelated notices to completed answers")
+        );
     }
 
     #[test]
@@ -2227,6 +2688,14 @@ mod tests {
         assert!(brief.contains("social_content_brief"));
         assert!(brief.contains("connect_project_channel"));
         assert!(brief.contains("publisher_status"));
+        // The suggestion lifecycle (owner decision 2026-11-23): copy-test
+        // suggestions can be Sent, Started, Verified and Done; analyst cards
+        // are not yet checked against the source and cannot be sent or verified.
+        assert!(brief.contains("copy-test suggestion"));
+        assert!(brief.contains("Not checked against the source"));
+        assert!(brief.contains("cannot be sent or verified yet"));
+        assert!(brief.contains("only the owner can Send, Verify or mark Done"));
+        assert!(brief.contains("Any suggestion can be Started or dismissed"));
         assert!(
             brief.contains("title and body stay")
                 || brief.contains("without rewriting the copy")
@@ -2293,13 +2762,13 @@ mod tests {
     /// - **Code Mode** varies by disclosure mode; `all_possible_tools()` is the
     ///   union of every mode's `tools_for_disclosure`, so a tool added to any
     ///   branch lands here automatically.
-    fn extension_tool_inventories() -> Vec<(&'static str, Vec<rmcp::model::Tool>)> {
+    pub(super) fn extension_tool_inventories() -> Vec<(&'static str, Vec<rmcp::model::Tool>)> {
         use crate::agents::platform_extensions::{
-            analyze, app_conductor, app_perception, apps, browser, chatrecall, configure_app,
-            council, dashboard, desktop, developer, ext_manager, file_to_project, finance,
-            forecaster, inbox_tools, listen, model_manager, orchestrator, people, project_manager,
-            pronunciation, public_apis, recipe_author, retrospect, skills, storage_health,
-            summarize, summon, todo,
+            analyze, app_conductor, app_perception, apps, browser, captures_tools, chatrecall,
+            configure_app, council, dashboard, desktop, developer, ext_manager, file_to_project,
+            finance, forecaster, harness_watch, inbox_tools, listen, meetings, model_manager,
+            orchestrator, people, project_manager, pronunciation, public_apis, recipe_author,
+            retrospect, skills, storage_health, summarize, summon, todo,
         };
 
         let mut project_manager_tools = project_manager::ProjectManagerClient::get_tools();
@@ -2325,6 +2794,10 @@ mod tests {
             (
                 inbox_tools::EXTENSION_NAME,
                 inbox_tools::InboxClient::get_tools(),
+            ),
+            (
+                captures_tools::EXTENSION_NAME,
+                captures_tools::CapturesClient::get_tools(),
             ),
             (
                 app_conductor::EXTENSION_NAME,
@@ -2374,10 +2847,26 @@ mod tests {
             ),
             (finance::EXTENSION_NAME, finance::FinanceClient::get_tools()),
             (
+                crate::agents::platform_extensions::guard_status::EXTENSION_NAME,
+                crate::agents::platform_extensions::guard_status::GuardStatusClient::get_tools(),
+            ),
+            (
                 forecaster::EXTENSION_NAME,
                 forecaster::ForecasterClient::get_tools(),
             ),
+            (
+                harness_watch::EXTENSION_NAME,
+                harness_watch::HarnessWatchClient::get_tools(),
+            ),
             (listen::EXTENSION_NAME, listen::ListenClient::get_tools()),
+            (
+                meetings::EXTENSION_NAME,
+                meetings::MeetingsClient::get_tools(),
+            ),
+            (
+                crate::agents::platform_extensions::media::EXTENSION_NAME,
+                crate::agents::platform_extensions::media::MediaClient::get_tools(),
+            ),
             (
                 model_manager::EXTENSION_NAME,
                 model_manager::ModelManagerClient::get_tools(),
@@ -2547,6 +3036,79 @@ mod tests {
         );
     }
 
+    /// Review L3 (2026-11-25): the voice allowlist must hold read-only tools by
+    /// their DECLARED metadata, not only by a hand-kept list of names. Walks every
+    /// registered platform tool; any tool the voice lane allows that was not on
+    /// the list before the 2026-11-25 widening must be annotated read-only and
+    /// must not be classed as a side effect. A new write-capable tool added to the
+    /// allowlist (or a bare name that collides with one) fails here.
+    #[test]
+    fn every_voice_allowed_tool_added_since_1125_is_declared_read_only() {
+        use crate::events::voice_origin::{
+            is_side_effecting, pattern_matches, voice_slim_tool_allowed,
+        };
+        // The allowlist as it stood before the widening. These keep their
+        // existing, individually reviewed behaviour (people writes pass the
+        // on-screen confirm gate; the rest are reads or view moves).
+        const BEFORE_1125: &[&str] = &[
+            "chatrecall",
+            "search_memory",
+            "get_memory",
+            "list_pending_decisions",
+            "read_dashboard",
+            "project_list",
+            "card_list",
+            "card_due_list",
+            "board_summary",
+            "goal_list",
+            "goal_status",
+            "check_worker",
+            "create_person",
+            "enrich_person",
+            "log_person_meeting",
+            "associate_person_with_project",
+            "todo_write",
+            "read_webpage",
+            "navigate_app",
+            "open_item",
+            "copy_to_clipboard",
+            "calendar__*",
+            "notes__*",
+            "note__*",
+        ];
+        let mut checked = 0;
+        for (ext, tools) in extension_tool_inventories() {
+            for tool in tools {
+                let name = tool.name.as_ref();
+                let prefixed = format!("{ext}__{name}");
+                if !(voice_slim_tool_allowed(name) || voice_slim_tool_allowed(&prefixed)) {
+                    continue;
+                }
+                if BEFORE_1125
+                    .iter()
+                    .any(|b| pattern_matches(b, name) || pattern_matches(b, &prefixed))
+                {
+                    continue;
+                }
+                checked += 1;
+                let hints = tool.annotations.as_ref();
+                assert_eq!(
+                    hints.and_then(|a| a.read_only_hint),
+                    Some(true),
+                    "{prefixed} is voice-allowed but is not declared read-only"
+                );
+                assert!(
+                    !is_side_effecting(name) && !is_side_effecting(&prefixed),
+                    "{prefixed} is voice-allowed but is classed as a side effect"
+                );
+            }
+        }
+        assert!(
+            checked >= 12,
+            "walked only {checked} newly allowed tools: the registry shrank?"
+        );
+    }
+
     /// **RED-build proof for round 2's headline case.** The r1 guard held its
     /// "no undescribed tool ships" property for only 3 extensions — proven when
     /// App Conductor's `open_item` shipped undescribed with everything green.
@@ -2610,7 +3172,7 @@ mod tests {
     async fn dynamic_tool_inventories_match_constructed_clients() {
         use crate::agents::mcp_client::McpClientTrait;
         use crate::agents::platform_extensions::{
-            ext_manager, summon, tom, PlatformExtensionContext,
+            ext_manager, guard_status, summon, tom, PlatformExtensionContext,
         };
 
         let tmp = tempfile::tempdir().unwrap();
@@ -2679,6 +3241,21 @@ mod tests {
             "the gated tail of all_possible_tools() must be exactly GATED_TOOL_NAMES — \
              a gated tool was added to one but not the other"
         );
+
+        // Guard status uses the same callable tool list in production and the
+        // self-knowledge inventory. Listing tools is inert; no service probe runs.
+        let guard_client = guard_status::GuardStatusClient::new();
+        let listed = guard_client
+            .list_tools("not-a-real-session", None, cancel.clone())
+            .await
+            .expect("guard status list_tools")
+            .tools;
+        let expected: Vec<String> = guard_status::GuardStatusClient::get_tools()
+            .iter()
+            .map(|tool| tool.name.to_string())
+            .collect();
+        let actual: Vec<String> = listed.iter().map(|tool| tool.name.to_string()).collect();
+        assert_eq!(actual, expected);
 
         // Top Of Mind: genuinely tool-less (the NO_TOOL_EXTENSIONS exemption).
         let tom_client = tom::TomClient::new(context).expect("tom constructs");
@@ -2814,6 +3391,11 @@ mod tests {
         );
         inv.insert(
             crate::agents::platform_tools::load_feature_lesson_tool()
+                .name
+                .to_string(),
+        );
+        inv.insert(
+            crate::agents::platform_tools::describe_capability_tool()
                 .name
                 .to_string(),
         );
@@ -2975,6 +3557,7 @@ mod tests {
         for tool in [
             crate::agents::platform_tools::manage_schedule_tool(),
             crate::agents::platform_tools::load_feature_lesson_tool(),
+            crate::agents::platform_tools::describe_capability_tool(),
         ] {
             let desc = tool.description.as_deref().unwrap_or_default();
             for (field, text) in [("name", &*tool.name), ("description", desc)] {
@@ -3104,7 +3687,8 @@ mod tests {
             "a scoped session must not pay for the worker inventory"
         );
         assert!(
-            !brief.contains("## Surfaces the user can see"),
+            !brief.contains("## Surfaces the user can see")
+                && !brief.contains("## App map and navigation boundaries"),
             "a scoped session must not pay for the surface inventory"
         );
         assert!(
@@ -3139,5 +3723,424 @@ mod tests {
             "a scoped session must point the model at where the rest of \
              Permagent's capabilities live, not just go silent about them"
         );
+    }
+
+    // ── Compact capability inventory (CHATFIX T2) ──────────────────────────
+
+    /// Every flag on, so the fixture names every worker the registry can render.
+    fn unscoped_builder() -> SelfKnowledgeBuilder {
+        SelfKnowledgeBuilder {
+            agent_display_name: "Aria".to_string(),
+            scheduled_job_count: None,
+            flags: all_flags_on(),
+            dispatchable_workers: Vec::new(),
+            agent_briefings: None,
+            declared_extensions: None,
+        }
+    }
+
+    /// The text of one `## ` section of a rendered brief, heading included, up
+    /// to the next `## ` heading or the end.
+    fn section<'a>(brief: &'a str, heading: &str) -> &'a str {
+        let start = brief
+            .find(heading)
+            .unwrap_or_else(|| panic!("missing section {heading:?}"));
+        let rest = brief
+            .get(start + heading.len()..)
+            .expect("heading slice within brief");
+        let end = rest
+            .find("\n## ")
+            .map_or(brief.len(), |i| start + heading.len() + i);
+        brief.get(start..end).expect("section slice within brief")
+    }
+
+    /// The bold names that open a bullet, in order.
+    fn bullet_names(text: &str) -> Vec<String> {
+        text.lines()
+            .filter_map(|l| l.strip_prefix("- **"))
+            .filter_map(|l| l.split("**").next())
+            .map(str::to_string)
+            .collect()
+    }
+
+    const INVENTORY_HEADINGS: [&str; 3] = [
+        "## Tools you can call",
+        "## Background workers",
+        "## Surfaces the user can see",
+    ];
+
+    #[test]
+    fn the_compact_inventory_names_every_surface_worker_and_extension_in_one_line_each_20261020() {
+        let b = unscoped_builder();
+        let (full, _) = b.build_parts_with(InventoryStyle::Full);
+        let (compact, _) = b.build_parts_with(InventoryStyle::Compact);
+
+        let mut compact_bytes = 0;
+        for heading in INVENTORY_HEADINGS {
+            let full_section = section(&full, heading);
+            let compact_section = section(&compact, heading);
+            let full_names = bullet_names(full_section);
+            assert!(
+                !full_names.is_empty(),
+                "{heading}: fixture rendered nothing"
+            );
+            assert_eq!(
+                bullet_names(compact_section),
+                full_names,
+                "{heading}: the compact index must name exactly what the full inventory names"
+            );
+            // One line per item: every bullet is a single line, and no line is
+            // longer than its name, state and the capped summary allow.
+            let bullets: Vec<&str> = compact_section
+                .lines()
+                .filter(|l| l.starts_with("- **"))
+                .collect();
+            assert_eq!(bullets.len(), full_names.len(), "{heading}");
+            for line in bullets {
+                assert!(!line.contains('\n'), "{heading}: not one line: {line:?}");
+                // The summary is everything after the first " — " (the name
+                // and state come before it and contain none).
+                let summary = line.split_once(" — ").map(|(_, s)| s).unwrap();
+                assert!(
+                    summary.chars().count() <= COMPACT_SUMMARY_MAX_CHARS,
+                    "{heading}: summary over {COMPACT_SUMMARY_MAX_CHARS} chars: {line:?}"
+                );
+            }
+            compact_bytes += compact_section.len();
+        }
+        println!("compact inventory (three sections): {compact_bytes} bytes");
+        assert!(
+            compact_bytes <= 12 * 1024,
+            "the three inventory sections must fit in 12 KB, got {compact_bytes} bytes \
+             (full: {} bytes)",
+            INVENTORY_HEADINGS
+                .iter()
+                .map(|h| section(&full, h).len())
+                .sum::<usize>()
+        );
+        assert!(
+            compact.len() < full.len(),
+            "the compact brief must be smaller than the full one"
+        );
+        assert!(
+            compact.contains("`describe_capability`"),
+            "the index must say where the detail went"
+        );
+        assert!(
+            !full.contains("`describe_capability`"),
+            "the full inventory has nothing to defer"
+        );
+        // The guardrails and the app map are not part of the index.
+        assert!(compact.contains("## Guardrails you operate under"));
+        assert!(compact.contains("## App map and navigation boundaries"));
+    }
+
+    #[test]
+    fn describe_capability_returns_the_full_prose_the_compact_index_omitted_20261020() {
+        let flags = all_flags_on();
+        let (compact, _) = unscoped_builder().build_parts_with(InventoryStyle::Compact);
+        let mut checked = 0;
+        for d in inventory_descriptors(flags) {
+            if d.category == FeatureCategory::Guard {
+                continue;
+            }
+            let text = describe_capability(d.display_name, flags)
+                .unwrap_or_else(|| panic!("{:?} must be describable", d.display_name));
+            assert!(
+                text.contains(d.what_it_does) && text.contains(d.why_it_matters),
+                "{:?}: the described text must carry the full prose",
+                d.display_name
+            );
+            // The id works as well as the display name, in any case.
+            let by_id = describe_capability(&d.id.to_uppercase(), flags)
+                .unwrap_or_else(|| panic!("{:?}: lookup by id", d.display_name));
+            assert!(
+                by_id.contains(d.what_it_does) && by_id.contains(d.why_it_matters),
+                "{:?}: lookup by id",
+                d.display_name
+            );
+            // What the index dropped is exactly what the tool returns.
+            if d.why_it_matters.len() > 40 {
+                assert!(
+                    !compact.contains(d.why_it_matters),
+                    "{:?}: the compact index must not carry the why-it-matters prose",
+                    d.display_name
+                );
+            }
+            checked += 1;
+        }
+        assert!(
+            checked > 20,
+            "the fixture covered only {checked} capabilities"
+        );
+        assert_eq!(describe_capability("no such capability", flags), None);
+        assert_eq!(describe_capability("  ", flags), None);
+        assert!(capability_names(flags).contains(&"Finance"));
+    }
+
+    #[test]
+    fn describe_capability_does_not_describe_a_worker_its_flag_hides_20261020() {
+        let hidden = WORKER_DESCRIPTORS
+            .iter()
+            .find(|d| !worker_descriptor_visible(d, FeatureFlags::default()))
+            .expect("at least one worker is flag-gated");
+        assert!(describe_capability(hidden.display_name, FeatureFlags::default()).is_none());
+        assert!(describe_capability(hidden.display_name, all_flags_on()).is_some());
+    }
+
+    #[test]
+    fn full_inventory_is_still_available_when_configured_20261020() {
+        assert_eq!(
+            InventoryStyle::from_config_value(Some("full")),
+            InventoryStyle::Full
+        );
+        assert_eq!(
+            InventoryStyle::from_config_value(Some(" FULL ")),
+            InventoryStyle::Full
+        );
+        for other in [Some("compact"), Some("nonsense"), Some(""), None] {
+            assert_eq!(
+                InventoryStyle::from_config_value(other),
+                InventoryStyle::Compact,
+                "{other:?} must fall to the default"
+            );
+        }
+        // The full rendering is what `build_parts` has always produced.
+        let b = unscoped_builder();
+        assert_eq!(b.build_parts(), b.build_parts_with(InventoryStyle::Full));
+        let (full, _) = b.build_parts_with(InventoryStyle::Full);
+        let finance = crate::agents::platform_extensions::finance::SELF_KNOWLEDGE_FEATURE;
+        assert!(
+            full.contains(&format!(
+                "{}. {}",
+                finance.what_it_does, finance.why_it_matters
+            )),
+            "full style keeps the whole paragraph"
+        );
+    }
+
+    #[test]
+    fn a_scoped_session_is_unchanged_by_the_compact_style_20261020() {
+        let scoped = SelfKnowledgeBuilder {
+            declared_extensions: Some(vec!["developer".to_string(), "analyze".to_string()]),
+            ..unscoped_builder()
+        };
+        assert_eq!(
+            scoped.build_parts_with(InventoryStyle::Compact),
+            scoped.build_parts_with(InventoryStyle::Full),
+            "recipe/CLI sessions keep their inventory whatever the style"
+        );
+    }
+
+    #[test]
+    fn the_inventory_style_is_decided_in_one_place_for_every_session_shape_20261020() {
+        use crate::agents::GoosePlatform::{GooseCli, GooseDesktop};
+        let c = InventoryStyle::Compact;
+        let f = InventoryStyle::Full;
+        // (platform is CLI, declared, headless coordinator, compact worker) -> style
+        assert_eq!(
+            inventory_style_for(&GooseDesktop, false, false, false, c),
+            c
+        );
+        assert_eq!(
+            inventory_style_for(&GooseDesktop, false, false, false, f),
+            f
+        );
+        assert_eq!(inventory_style_for(&GooseCli, false, false, false, c), f);
+        assert_eq!(inventory_style_for(&GooseDesktop, true, false, false, c), f);
+        assert_eq!(inventory_style_for(&GooseDesktop, false, true, false, c), f);
+        assert_eq!(inventory_style_for(&GooseDesktop, false, false, true, c), f);
+    }
+
+    #[test]
+    fn compact_summary_does_not_split_on_abbreviations_20261020() {
+        assert_eq!(
+            compact_summary("Reads things, e.g. mail and notes, i.e. your inbox. Then more."),
+            "Reads things, e.g. mail and notes, i.e. your inbox"
+        );
+        assert_eq!(
+            compact_summary("Fast vs. slow paths. Next."),
+            "Fast vs. slow paths"
+        );
+    }
+
+    #[test]
+    fn compact_summary_keeps_the_first_sentence_and_caps_its_length_20261020() {
+        assert_eq!(
+            compact_summary("Reads your mail. Then more, and more."),
+            "Reads your mail"
+        );
+        assert_eq!(compact_summary("One sentence only."), "One sentence only");
+        assert_eq!(compact_summary("two\n  lines  here"), "two lines here");
+        let long = "word ".repeat(60);
+        let out = compact_summary(&long);
+        assert!(out.chars().count() <= COMPACT_SUMMARY_MAX_CHARS, "{out:?}");
+        assert!(out.ends_with('…') && !out.contains("  "), "{out:?}");
+        // Multi-byte text is cut on a character boundary.
+        let wide = "é".repeat(300);
+        assert!(compact_summary(&wide).chars().count() <= COMPACT_SUMMARY_MAX_CHARS);
+    }
+
+    // ── Compact live status (CHATFIX T5) ───────────────────────────────────
+
+    fn briefing_of(severity: &str, summary: &str) -> BriefingLine {
+        BriefingLine {
+            from: "Steward".to_string(),
+            severity: severity.to_string(),
+            summary: summary.to_string(),
+        }
+    }
+
+    /// The live half, as the lines a turn actually sends.
+    fn live_lines(builder: &SelfKnowledgeBuilder) -> Vec<String> {
+        builder
+            .build_parts()
+            .1
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn worker_and_background_lines_are_one_line_each_20261020() {
+        let builder = SelfKnowledgeBuilder {
+            flags: all_flags_on(),
+            scheduled_job_count: Some(3),
+            dispatchable_workers: vec![
+                DispatchableWorker {
+                    display_name: "Codex".to_string(),
+                    status: "unavailable: Binary not found on PATH (searched /usr/local/bin:/usr/bin:/opt/homebrew/bin:/Users/j/.cargo/bin)"
+                        .to_string(),
+                },
+                DispatchableWorker {
+                    display_name: "Claude Code".to_string(),
+                    status: "available".to_string(),
+                },
+                DispatchableWorker {
+                    display_name: "Librarian".to_string(),
+                    status: "engine pending".to_string(),
+                },
+                DispatchableWorker {
+                    display_name: "Ollama".to_string(),
+                    status: "unavailable: model qwen3.8-27b is not loaded on the inference host at all"
+                        .to_string(),
+                },
+            ],
+            agent_briefings: Some(Vec::new()),
+            ..unscoped_builder()
+        };
+        let lines = live_lines(&builder);
+
+        assert!(lines.contains(&"- Codex — unavailable (Binary not found on PATH)".to_string()));
+        assert!(lines.contains(&"- Claude Code — available".to_string()));
+        assert!(lines.contains(&"- Librarian — engine pending".to_string()));
+        let ollama = lines.iter().find(|l| l.starts_with("- Ollama")).unwrap();
+        let reason = ollama
+            .strip_prefix("- Ollama — unavailable (")
+            .and_then(|r| r.strip_suffix(')'))
+            .unwrap_or_else(|| panic!("not the compact shape: {ollama:?}"));
+        assert!(
+            reason.chars().count() <= MAX_WORKER_REASON_CHARS,
+            "{ollama:?}"
+        );
+
+        // Every worker and background line is exactly one line, within its cap,
+        // and none carries the explanatory clauses that moved to the prefix.
+        let mut seen_background = 0;
+        let mut in_background = false;
+        for line in &lines {
+            if line == "Background status:" {
+                in_background = true;
+                continue;
+            }
+            if in_background && line.starts_with("- ") {
+                seen_background += 1;
+                let state = line.split_once(" — ").map(|(_, s)| s).unwrap();
+                assert!(
+                    state.chars().count() <= MAX_BACKGROUND_LINE_CHARS,
+                    "background line over its cap: {line:?}"
+                );
+            }
+        }
+        assert!(
+            seen_background >= 4,
+            "fixture rendered {seen_background} background lines"
+        );
+        let live = lines.join("\n");
+        for prose in [
+            "merged-branch and worktree cleanups",
+            "council_status is the live query",
+            "a missed Docker/strix preflight",
+            "no repo scans",
+        ] {
+            assert!(
+                !live.contains(prose),
+                "{prose:?} rides in the per-turn lines"
+            );
+        }
+
+        // …and every one of those facts is still in the cached half.
+        let (stable, _) = builder.build_parts();
+        for prose in [
+            "merged-branch and worktree cleanups file as Decision-Inbox approvals",
+            "council_status is the live query, council_report the last digest, council_convene runs one",
+            "A missed Docker/strix preflight is a skip, not a clean scan",
+            "no repo scans, no cleanup approvals, no repo-health or CI briefings",
+        ] {
+            assert!(stable.contains(prose), "{prose:?} is no longer reachable");
+        }
+    }
+
+    #[test]
+    fn briefings_are_one_line_each_within_the_cap_20261020() {
+        let long = "x".repeat(400);
+        let briefings: Vec<BriefingLine> = (0..5)
+            .map(|i| briefing_of("attention", &format!("item {i} {long}")))
+            .collect();
+        let builder = SelfKnowledgeBuilder {
+            agent_briefings: Some(briefings),
+            ..unscoped_builder()
+        };
+        let lines = live_lines(&builder);
+        let items: Vec<&String> = lines
+            .iter()
+            .filter(|l| l.starts_with("- Steward"))
+            .collect();
+        assert_eq!(items.len(), 5);
+        for item in items {
+            assert!(item.chars().count() <= MAX_BRIEFING_LINE_CHARS, "{item:?}");
+            assert!(item.starts_with("- Steward [attention] — item "));
+        }
+        assert!(lines.iter().any(|l| l == "Briefings (unread):"));
+    }
+
+    #[test]
+    fn the_live_status_prose_is_identical_across_turns_and_reduced_for_scoped_sessions_20261020() {
+        let turn1 = SelfKnowledgeBuilder {
+            agent_briefings: Some(vec![briefing_of("info", "a")]),
+            scheduled_job_count: Some(1),
+            ..unscoped_builder()
+        };
+        let turn2 = SelfKnowledgeBuilder {
+            agent_briefings: Some(Vec::new()),
+            scheduled_job_count: Some(8),
+            ..unscoped_builder()
+        };
+        let (stable1, live1) = turn1.build_parts();
+        let (stable2, live2) = turn2.build_parts();
+        assert_eq!(stable1, stable2);
+        assert_ne!(live1, live2);
+        assert!(stable1.contains("## Reading the live status"));
+        assert!(!live1.contains("report their work"));
+
+        let scoped = SelfKnowledgeBuilder {
+            declared_extensions: Some(vec!["developer".to_string()]),
+            ..unscoped_builder()
+        };
+        // A scoped session keeps only the short safety guide.
+        let scoped_stable = scoped.build_parts().0;
+        assert!(scoped_stable.contains("Seeing a briefing is not approving it"));
+        assert!(scoped_stable.contains("is not running"));
+        assert!(!scoped_stable.contains("merged-branch and worktree cleanups"));
     }
 }

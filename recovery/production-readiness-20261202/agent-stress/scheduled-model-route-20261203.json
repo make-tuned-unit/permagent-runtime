@@ -1,0 +1,110 @@
+{
+  "candidate": "9cfc6bbaeb90b1fe7930421afd540b35803f449abf264154c5f151b4a501eb22",
+  "sourceRecipeHash": "d4fa245e325005c2579c742a5aca30d13557f1460e5328498c84287093cf4521",
+  "originalAuthor": "gemma4:e4b-it-qat",
+  "originalPrompt": "Read the synthetic tray counts of 12 and 8. Write one sentence summarizing the total in the run history. Do not use any tools, files, integrations, or send notifications.",
+  "realInference": false,
+  "cases": {
+    "inherited": {
+      "inspect": {
+        "title": "Local unit recap",
+        "description": "Read the synthetic tray counts of 12 and 8. Write one sentence summarizing the total in the run history. Do not use any ",
+        "extensions": [],
+        "extensionsInherited": true,
+        "modelRoute": {
+          "provider": "ollama",
+          "model": "gemma4:e4b-it-qat",
+          "inheritsProvider": true,
+          "inheritsModel": true
+        },
+        "modelRouteError": null,
+        "instructionsPreview": "Read the synthetic tray counts of 12 and 8. Write one sentence summarizing the total in the run history. Do not use any tools, files, integrations, or send notifications."
+      },
+      "runHttp": 200,
+      "runResponse": {
+        "session_id": "20261203_1"
+      },
+      "session": "20261203_1",
+      "savedProvider": "ollama",
+      "savedModel": {
+        "model_name": "gemma4:e4b-it-qat",
+        "context_limit": null,
+        "temperature": null,
+        "max_tokens": 4096,
+        "toolshim": false,
+        "toolshim_model": null
+      },
+      "answer": "Inventory captured.",
+      "wire": [
+        {
+          "model": "gemma4:e4b-it-qat",
+          "tools": [
+            "extensionmanager__enable_tools",
+            "extensionmanager__find_tools",
+            "platform__load_feature_lesson",
+            "todo__todo_write",
+            "write"
+          ],
+          "path": "/v1/chat/completions",
+          "header": null
+        }
+      ],
+      "checks": {
+        "inspection": true,
+        "extensionScope": true,
+        "sessionRoute": true,
+        "wireRoute": true,
+        "adaptiveDiscovery": true
+      }
+    },
+    "override": {
+      "inspect": {
+        "title": "Local unit recap",
+        "description": "Read the synthetic tray counts of 12 and 8. Write one sentence summarizing the total in the run history. Do not use any ",
+        "extensions": [],
+        "extensionsInherited": false,
+        "modelRoute": {
+          "provider": "custom_schedule_route_wire",
+          "model": "wire-override",
+          "inheritsProvider": false,
+          "inheritsModel": false
+        },
+        "modelRouteError": null,
+        "instructionsPreview": "Read the synthetic tray counts of 12 and 8. Write one sentence summarizing the total in the run history. Do not use any tools, files, integrations, or send notifications."
+      },
+      "runHttp": 200,
+      "runResponse": {
+        "session_id": "20261203_2"
+      },
+      "session": "20261203_2",
+      "savedProvider": "custom_schedule_route_wire",
+      "savedModel": {
+        "model_name": "wire-override",
+        "context_limit": 128000,
+        "temperature": 0.1,
+        "max_tokens": 4096,
+        "toolshim": false,
+        "toolshim_model": null
+      },
+      "answer": "Inventory captured.",
+      "wire": [
+        {
+          "model": "wire-override",
+          "tools": [
+            "platform__load_feature_lesson"
+          ],
+          "path": "/v1/chat/completions",
+          "header": "schedule-override"
+        }
+      ],
+      "checks": {
+        "inspection": true,
+        "extensionScope": true,
+        "sessionRoute": true,
+        "wireRoute": true,
+        "explicitExtensionScope": true
+      }
+    }
+  },
+  "passed": true
+}

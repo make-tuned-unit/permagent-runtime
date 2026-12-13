@@ -165,6 +165,7 @@ impl ProviderTestConfig {
         self
     }
 
+    #[allow(dead_code)]
     fn clear_env(mut self, vars: &'static [&'static str]) -> Self {
         self.clear_env = vars;
         self
@@ -551,7 +552,7 @@ impl ProviderFixture {
                                     PermissionConfirmation {
                                         principal_type: PrincipalType::Tool,
                                         permission: permission.clone(),
-                                    },
+                                    }, permagent::permission::permission_confirmation::ConfirmationProvenance::Bearer,
                                 )
                                 .await;
                         }
@@ -932,4 +933,12 @@ async fn test_copilot_acp_provider() -> Result<()> {
 #[dtor::dtor]
 unsafe fn print_test_report() {
     TEST_REPORT.print_summary();
+}
+
+/// Test binaries and examples never act on real machine state (launchd,
+/// LaunchAgent plists, the user's trading bot): see
+/// `permagent::config::base::real_side_effects_forbidden`.
+#[ctor::ctor(unsafe)]
+fn forbid_real_side_effects_in_this_binary() {
+    permagent::config::base::forbid_real_side_effects();
 }

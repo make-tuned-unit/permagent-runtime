@@ -48,6 +48,7 @@ export function SkillsSection() {
       <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
         <Button
           colors={colors}
+          size="regular"
           type="button"
           data-testid="open-skills-library"
           flashSuccess={false}

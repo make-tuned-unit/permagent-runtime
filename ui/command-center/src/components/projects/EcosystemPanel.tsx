@@ -6,6 +6,7 @@ import { isSafeHttpUrl } from '../../lib/url';
 import { font, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
+import { IconButton } from '../common/IconButton';
 import { Panel } from './Panel';
 import type { Project } from './types';
 
@@ -64,22 +65,16 @@ export function EcosystemPanel({ project }: { project: Project }) {
   useEffect(() => { load(); }, [load]);
 
   const dismiss = async (itemId: string) => {
-    try {
-      await apiFetch(
-        `/api/projects/${encodeURIComponent(project.id)}/intel/${encodeURIComponent(itemId)}`,
-        { method: 'DELETE' },
-      );
-      setIntel(current => ({
-        competitors: current.competitors.filter(item => item.id !== itemId),
-        partners: current.partners.filter(item => item.id !== itemId),
-        ecosystem: current.ecosystem.filter(item => item.id !== itemId),
-      }));
-      return true;
-    } catch {
-      // Keep the item visible when the server did not confirm deletion — and
-      // resolve `false` so the dismiss button cannot tick over a failed DELETE.
-      return false;
-    }
+    await apiFetch(
+      `/api/projects/${encodeURIComponent(project.id)}/intel/${encodeURIComponent(itemId)}`,
+      { method: 'DELETE' },
+    );
+    setIntel(current => ({
+      competitors: current.competitors.filter(item => item.id !== itemId),
+      partners: current.partners.filter(item => item.id !== itemId),
+      ecosystem: current.ecosystem.filter(item => item.id !== itemId),
+    }));
+    return true;
   };
 
   // Run it, don't hand the user a prompt (2026-07-27 ruling): the button sends
@@ -95,6 +90,8 @@ export function EcosystemPanel({ project }: { project: Project }) {
       `this project, research its competitors, partners, and adjacent ecosystem with your ` +
       `web tools, then call propose_project_intel so I can review the findings in the ` +
       `Decision Inbox.`,
+      undefined,
+      { origin: 'composed' },
     );
     setRequested(true);
   };
@@ -115,16 +112,16 @@ export function EcosystemPanel({ project }: { project: Project }) {
 
   return (
     <Panel
-      title="Ecosystem intelligence"
+      title="Ecosystem Intelligence"
       action={(
-        <Button
+        <Button size="legacy"
           colors={colors}
           variant="bare"
           type="button"
           className="hover:underline"
           onClick={requestIntelligence}
           style={{
-            '--pa-btn-fg': colors.cyan,
+            '--pa-btn-fg': colors.accentText,
             '--pa-btn-bg-hover': 'transparent',
             '--pa-btn-pad': '0',
             '--pa-btn-weight': 'inherit',
@@ -138,7 +135,7 @@ export function EcosystemPanel({ project }: { project: Project }) {
     >
       {status === 'loading' && <div style={{ color: colors.textDim, fontSize: textSize.micro }}>Loading intelligence…</div>}
       {status === 'error' && (
-        <Button
+        <Button size="legacy"
           colors={colors}
           variant="bare"
           type="button"
@@ -160,11 +157,11 @@ export function EcosystemPanel({ project }: { project: Project }) {
         <div style={{ color: colors.textDim, fontSize: textSize.micro }}>No researched intelligence yet.</div>
       )}
       {status === 'ready' && freshness && (
-        <div style={{ color: colors.textDim, fontSize: 10 }}>Last researched {freshness}</div>
+        <div style={{ color: colors.textMuted, fontSize: textSize.caption1 }}>Last researched {freshness}</div>
       )}
       {status === 'ready' && groups.map(([label, items]) => items.length > 0 && (
         <section key={label} style={{ marginTop: space.lg }}>
-          <div style={{ color: colors.textMuted, fontSize: 10, fontWeight: 700, letterSpacing: '0.08em', textTransform: 'uppercase', marginBottom: space.sm }}>
+          <div style={{ color: colors.textMuted, fontSize: textSize.micro, fontWeight: 700, marginBottom: space.sm }}>
             {label}
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: space.sm }}>
@@ -173,30 +170,27 @@ export function EcosystemPanel({ project }: { project: Project }) {
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: space.md }}>
                   <div style={{ color: colors.text, fontSize: textSize.caption, fontWeight: 600 }}>{item.name}</div>
                   <Tooltip content="Dismiss">
-                    <Button
+                    <IconButton
                       colors={colors}
-                      variant="bare"
+                      size="small"
                       type="button"
-                      aria-label={`Dismiss ${item.name}`}
+                      label={`Dismiss ${item.name}`}
                       onClick={() => dismiss(item.id)}
                       style={{
-                        '--pa-btn-fg': colors.textDim,
                         '--pa-btn-fg-hover': colors.danger,
-                        '--pa-btn-bg-hover': 'transparent',
-                        '--pa-btn-pad': '2px',
                         '--pa-btn-weight': 'inherit',
                         fontSize: textSize.body,
                         lineHeight: 1,
                       } as CSSProperties}
                     >
                       ×
-                    </Button>
+                    </IconButton>
                   </Tooltip>
                 </div>
                 {item.note && <div style={{ color: colors.textMuted, fontSize: textSize.micro, marginTop: space.xxs }}>{item.note}</div>}
-                <div style={{ display: 'flex', gap: space.md, alignItems: 'center', marginTop: space.xxs, fontSize: 10 }}>
+                <div style={{ display: 'flex', gap: space.md, alignItems: 'center', marginTop: space.xxs, fontSize: textSize.micro }}>
                   {isSafeHttpUrl(item.source_url) ? (
-                    <a href={item.source_url} target="_blank" rel="noreferrer" style={{ color: colors.cyan }}>Source</a>
+                    <a href={item.source_url} target="_blank" rel="noreferrer" style={{ color: colors.accentText }}>Source</a>
                   ) : (
                     <span style={{ color: colors.textMuted }}>Source</span>
                   )}

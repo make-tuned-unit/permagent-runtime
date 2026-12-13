@@ -1,47 +1,39 @@
-//! The one accessibility setting our glass cannot see for itself.
-//!
-//! `prefers-reduced-motion` and `prefers-contrast` both work inside WKWebView.
-//! `prefers-reduced-transparency` does not, and is not on its way — WebKit
-//! declined it on fingerprinting grounds. So System Settings > Accessibility >
-//! Display > "Reduce transparency" is completely invisible to the CSS in our
-//! window, and a user who has turned it on would otherwise get exactly the
-//! blurred, translucent chrome they asked the system not to give them.
-//!
-//! AppKit can see it, and we are AppKit. This module reads
-//! `NSWorkspace.accessibilityDisplayShouldReduceTransparency` and pushes the
-//! answer into the webview twice over: on demand via the `reduce_transparency`
-//! command, and thereafter as an `accessibility-reduce-transparency` event
-//! every time AppKit posts an accessibility-options change — so flipping the
-//! switch in System Settings re-renders our glass opaque while the window is
-//! open, with no reload.
-//!
-//! Follows the ObjC pattern already established in `main.rs`: raw `objc2`
-//! messaging against a class looked up at runtime, with every failure path
-//! degrading to "no, don't reduce" rather than to a crash. An accessibility
-//! preference we cannot read must never be an app that will not start.
+//! Mirror macOS display preferences into the app's webviews at startup and
+//! whenever NSWorkspace reports a change. The system preferences also apply to
+//! windows that mount after the last notification.
 
 #[cfg(target_os = "macos")]
 use tauri::{AppHandle, Emitter};
 
 /// The event the webview listens for. Payload is the new boolean.
 #[cfg(target_os = "macos")]
-const CHANGED_EVENT: &str = "accessibility-reduce-transparency";
+const TRANSPARENCY_EVENT: &str = "accessibility-reduce-transparency";
+#[cfg(target_os = "macos")]
+const CONTRAST_EVENT: &str = "accessibility-increase-contrast";
+
+enum DisplayPreference {
+    ReduceTransparency,
+    IncreaseContrast,
+}
 
 /// Read the current value. `false` off macOS, and `false` on any failure.
 #[tauri::command]
 pub fn reduce_transparency() -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        read_reduce_transparency()
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        false
-    }
+    read_display_preference(DisplayPreference::ReduceTransparency)
+}
+
+#[tauri::command]
+pub fn increase_contrast() -> bool {
+    read_display_preference(DisplayPreference::IncreaseContrast)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn read_display_preference(_: DisplayPreference) -> bool {
+    false
 }
 
 #[cfg(target_os = "macos")]
-fn read_reduce_transparency() -> bool {
+fn read_display_preference(setting: DisplayPreference) -> bool {
     use objc2::msg_send;
     use objc2::runtime::{AnyClass, AnyObject};
 
@@ -56,7 +48,14 @@ fn read_reduce_transparency() -> bool {
             if workspace.is_null() {
                 return false;
             }
-            msg_send![workspace, accessibilityDisplayShouldReduceTransparency]
+            match setting {
+                DisplayPreference::ReduceTransparency => {
+                    msg_send![workspace, accessibilityDisplayShouldReduceTransparency]
+                }
+                DisplayPreference::IncreaseContrast => {
+                    msg_send![workspace, accessibilityDisplayShouldIncreaseContrast]
+                }
+            }
         }))
     }));
 
@@ -120,7 +119,8 @@ fn watch_macos(app: &AppHandle) {
             }
 
             let block = RcBlock::new(move |_note: *mut AnyObject| {
-                let _ = handle.emit(CHANGED_EVENT, read_reduce_transparency());
+                let _ = handle.emit(TRANSPARENCY_EVENT, reduce_transparency());
+                let _ = handle.emit(CONTRAST_EVENT, increase_contrast());
             });
 
             // queue: nil delivers synchronously on the posting thread, which
@@ -142,7 +142,7 @@ fn watch_macos(app: &AppHandle) {
         }))
     }));
 
-    if caught.is_err() {
-        eprintln!("accessibility: could not observe reduce-transparency changes");
+    if !matches!(caught, Ok(Ok(()))) {
+        eprintln!("accessibility: could not observe display preference changes");
     }
 }

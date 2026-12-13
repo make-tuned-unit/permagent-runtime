@@ -1,0 +1,72 @@
+{
+  "outcome": "quota_or_cooldown",
+  "daemon_sha256": "c1c283788028b3ee82e8ecb54a412b94b2f3b313786c30958c807ec9ca65842e",
+  "card_state": "ready",
+  "requested_worker": "cursor",
+  "selected_worker": "cursor",
+  "selected_matches": true,
+  "wrapper_bin": "cursor-agent",
+  "wrapper_invocations": 1,
+  "cursor_trust_synthetic_worktree": true,
+  "billing": {
+    "returned_cost_tier": "subscription",
+    "subscription_only": true,
+    "ledger_status": "missing",
+    "ledger_row_count": 0,
+    "ledger_cost_usd": {
+      "status": "unknown",
+      "value": null
+    },
+    "session_cost_usd": {
+      "status": "unknown",
+      "value": null
+    },
+    "session_total_tokens": {
+      "status": "unknown",
+      "value": null
+    },
+    "session_cost_api": {
+      "status": 200,
+      "summary": null
+    },
+    "governance_spend_api": {
+      "status": 200,
+      "summary": null
+    }
+  },
+  "binding": {
+    "card_id": "01a23d08-3e95-7eb0-8dda-99eca91dbbee",
+    "budget_task_id": "01a23d08-3e95-7eb0-8dda-99eca91dbbee",
+    "budget_binding_exact": true,
+    "sqlite_binding": {
+      "goal_id": "01a23d08-3e95-7eb0-8dda-99eca91dbbee",
+      "task_id": null,
+      "authority": "legacy_unverified",
+      "initial_git_head": null,
+      "root_status": "absent"
+    },
+    "attempts": [
+      {
+        "attempt_id": "01a23d08-4c67-7c11-8e2e-88f36eda0e86",
+        "ordinal": 1,
+        "worker_key": "cursor",
+        "worker_session_id": "20261203_1",
+        "execution_state": "failed",
+        "terminal_reason": "Native worker outcome: Failed(\"`cursor-agent` exited with status 1: ActionRequiredError: You've hit your usage limit Switch to a different model or set a Spend Limit to continue with this model. Your usage limits will reset when your monthl"
+      }
+    ]
+  },
+  "native_verification": {
+    "passed": false,
+    "details": null
+  },
+  "proof": {
+    "verified": false,
+    "file": "release-check.txt",
+    "baseline": "28f1e0bee43d9786d12c50911382cfe58e7c0330",
+    "head_commit": null,
+    "changed_files": [],
+    "worktree_count": 0
+  },
+  "error": "`cursor-agent` exited with status 1: ActionRequiredError: You've hit your usage limit Switch to a different model or set a Spend Limit to continue with this model. Your usage limits will reset when your monthly cycle ends on 12/20/2026."
+}

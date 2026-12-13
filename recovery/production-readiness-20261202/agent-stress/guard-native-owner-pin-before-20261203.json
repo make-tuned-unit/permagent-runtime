@@ -1,0 +1,179 @@
+{
+  "fixture": "Owner-selected offline dependency maintenance. Two generated local wheels change whitespace normalization. No published changes.",
+  "sources": {
+    "landReview": "fae15751e",
+    "runawayLateRefusal": "2b0469c6b",
+    "billing": "a179e42c7"
+  },
+  "staleLandingBefore": {
+    "binary": "permagent-d1089ada1a8bac1e",
+    "sha256": "c6b70c5d37bf493891dc2a5e7321078204aee1f26eb41e01dce560cb7b8c68a1",
+    "utc": "2026-12-03T17:01:50.071703+00:00",
+    "groups": [
+      {
+        "selector": "b0_a_checkpointed_fix_behind_stale_evidence_is_reviewed_and_landed_from_the_tip",
+        "cases": [
+          "agents::platform_extensions::orchestrator::tests::b0_a_checkpointed_fix_behind_stale_evidence_is_reviewed_and_landed_from_the_tip"
+        ],
+        "exitCode": 101
+      }
+    ]
+  },
+  "earlierExternalEditor": {
+    "daemonSha256": "50de62a89077a74be391408aacb2547021186a43829a89abe3dbf012a791371c",
+    "base": "4df6d69ffdd8e94978b1b358fef6392f117fb643",
+    "checkpoint": "b819385330c39941d95c9e1948d557a8b7da52b6",
+    "files": [
+      "requirements.txt",
+      "test_dependency_pin.py"
+    ],
+    "nativeDeclaredCheckPassed": true,
+    "terminalIndependentProductReviewPassed": false,
+    "state": "review"
+  },
+  "externalWithNewNativeOriginal": {
+    "daemonSha256": "c1c283788028b3ee82e8ecb54a412b94b2f3b313786c30958c807ec9ca65842e",
+    "recordedAt": "2026-12-03T17:40:11.411358+00:00",
+    "original": [
+      {
+        "goal_id": "01a23cf4-560a-77f1-86c4-f52417c0de8d",
+        "task_id": "01a23cf4-560a-77f1-86c4-f52417c0de8d",
+        "coordinator_session_id": null,
+        "project_id": "01a23cf4-55fe-7bc1-852b-17414d5ee684",
+        "authority": "native",
+        "initial_git_head": "ef0918bc16fc2e55f9b1c3ad3736116fce17145f",
+        "root_status": "resolved",
+        "contract_sha256": "974b37d35fe526b141df3e5e02781b825d79fc957e1fe3fcae5ebd1eff7409b9",
+        "created_at": "2026-12-03T17:29:35.749Z",
+        "created_by": "henry",
+        "contractDigestMatches": true,
+        "taskIdMatchesGoal": true,
+        "originalDescriptionMatchesCard": true,
+        "origin": "owner_selected_passive_advisory",
+        "findingId": "static-synthetic-pin-review-OSV-2026-SYNTHETIC-PIN-1813da67c21b6fc7",
+        "projectTrunk": "ef0918bc16fc2e55f9b1c3ad3736116fce17145f",
+        "boundBeforeClaim": true
+      }
+    ],
+    "attempt": {
+      "goal_id": "01a23cf4-560a-77f1-86c4-f52417c0de8d",
+      "execution_state": "failed",
+      "execution_kind": "external",
+      "baseline_authority": "native",
+      "accounting_authority": "unverified",
+      "input_head": "ef0918bc16fc2e55f9b1c3ad3736116fce17145f",
+      "attempt_id": "01a23cf5-4841-71a1-8e56-89f1ccb3d550",
+      "worker_session_id": "20261203_1",
+      "claimed_at": "2026-12-03T17:30:37.505Z",
+      "candidate_head": "c5abfe5d08569725049e650b9d3e15c153fc4d98",
+      "provenance_state": "verified",
+      "substantive": 1,
+      "reason": null,
+      "observed_at": "2026-12-03T17:35:42.379Z"
+    },
+    "outcome": "no repair or verification credited",
+    "terminalIndependentProductReviewPassed": false
+  },
+  "nativeOwnerPinBeforeRunawayFix": {
+    "daemonSha256": "2428b456b2737c8f303a741ac5da90fa91bd9a7319b7f982af9671bf3e284994",
+    "observedAt": true,
+    "ownerBriefing": {
+      "goalState": "ready",
+      "lastError": "",
+      "stockMorningBriefing": "Security fix is waiting: Static advisory OSV-2026-SYNTHETIC-PIN",
+      "ownerActionVisible": false,
+      "attempts": 0,
+      "workerCalls": 0
+    },
+    "ownerChatSession": "20261203_1",
+    "ownerToolCalls": [
+      {
+        "name": "orchestrator__goal_advance",
+        "arguments": {
+          "action": "dispatch",
+          "card_id": "01a23d26-fe46-7b00-b4e6-a5369de253e4",
+          "worker": "permagent"
+        }
+      }
+    ],
+    "original": {
+      "goal_id": "01a23d26-fe46-7b00-b4e6-a5369de253e4",
+      "task_id": "01a23d26-fe46-7b00-b4e6-a5369de253e4",
+      "authority": "native",
+      "initial_git_head": "a06caa5a76d7e108058bd5a234a55a6da623f261",
+      "contract_sha256": "4ccb9d97f78e2c1aaae63e23b51e44bcb53b58a29d4df67d7358be5660d7fed7",
+      "created_at": "2026-12-03T18:24:55.430Z",
+      "contractDigestMatches": true,
+      "origin": "owner_selected_passive_advisory",
+      "manifest": "requirements.txt"
+    },
+    "attempt": {
+      "attempt_id": "01a23d29-8d2f-7761-89a2-6989c7f4c37c",
+      "worker_key": "permagent",
+      "worker_session_id": "20261203_2",
+      "execution_kind": "internal",
+      "execution_state": "started",
+      "input_head": "a06caa5a76d7e108058bd5a234a55a6da623f261",
+      "baseline_authority": "native",
+      "accounting_authority": "all_routes_v2",
+      "claimed_at": "2026-12-03T18:27:43.024Z",
+      "terminal_reason": null
+    },
+    "nativeProviderCalls": 8,
+    "actualModelRoutes": {
+      "ollama/gemma4:e4b-it-qat": 8
+    },
+    "candidateObservations": 0,
+    "nativeCheckReceipts": 0,
+    "trunk": "a06caa5a76d7e108058bd5a234a55a6da623f261",
+    "workerHead": "a06caa5a76d7e108058bd5a234a55a6da623f261",
+    "uncommittedPaths": [
+      " M requirements.txt",
+      "?? test_dependency_pin.py"
+    ],
+    "actualPin": "synthetic-release-fixture==1.1",
+    "testBytes": 1032,
+    "testSha256": "aeb87ac532fce5dd87d8428ea64fafaef06e0fa1d45a14cbf0de5657451f6480",
+    "goalState": "failed",
+    "lastError": "provider budget is unknown; refusing call: cannot record native provider route: native provider route is not bound to the active worker attempt",
+    "audit": [
+      [
+        "roadmap:insert",
+        "2026-12-03T18:24:55.430Z"
+      ],
+      [
+        "transition:ready",
+        "2026-12-03T18:24:55.435Z"
+      ],
+      [
+        "transition:dispatch",
+        "2026-12-03T18:27:43.031Z"
+      ],
+      [
+        "created",
+        "2026-12-03T18:30:54.578Z"
+      ],
+      [
+        "park",
+        "2026-12-03T18:30:54.659Z"
+      ],
+      [
+        "park",
+        "2026-12-03T18:30:54.754Z"
+      ]
+    ],
+    "terminalIndependentProductReviewPassed": false,
+    "outcome": "The worker wrote both files and repeated the same write. Runaway protection parked the goal. The attempt still read started, the late provider refusal parked the goal a second time and overwrote its error. The receipt captures the live state before the disposable daemon was stopped. No checkpoint or review was issued."
+  },
+  "subscriptionCostBefore": {
+    "daemonSha256": "2428b456b2737c8f303a741ac5da90fa91bd9a7319b7f982af9671bf3e284994",
+    "fixture": "Fresh isolated copy of the real external before-control, with all projects paused, source reports disconnected, project roots redirected into scratch and no model route available",
+    "ledgerRows": 0,
+    "sessionCostApi": {
+      "own": 0.0,
+      "childrenTotal": -0.0,
+      "perChild": []
+    },
+    "passed": false
+  }
+}

@@ -27,7 +27,15 @@ case "$ARCH" in
   *)      echo "ERROR: unsupported arch $ARCH" >&2; exit 1 ;;
 esac
 
-RELEASE_DIR="$ROOT/target/release"
+# Match the explicitly selected Cargo target when building an isolated release.
+# Cargo interprets a relative CARGO_TARGET_DIR from the build working directory;
+# these release scripts build from the repository root.
+TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
+case "$TARGET_DIR" in
+  /*) ;;
+  *) TARGET_DIR="$ROOT/$TARGET_DIR" ;;
+esac
+RELEASE_DIR="$TARGET_DIR/release"
 SRC="$RELEASE_DIR/permagent"
 BIN_DIR="$TAURI_DIR/binaries"
 DST="$BIN_DIR/permagent-$TRIPLE"
@@ -52,8 +60,13 @@ echo "CLI sidecar copied: $DST ($(du -h "$DST" | cut -f1))"
 
 # A sidecar Tauri cannot execute is the same defect this script fixes, one
 # level down — so prove the staged file actually runs before calling it staged.
-if ! "$DST" --version >/dev/null 2>&1; then
+# Keep the smoke check hermetic: CI/sandbox users may not be allowed to create
+# ~/.permagent/logs, and a denied log directory must not masquerade as a broken
+# binary.
+SMOKE_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/permagent-cli-smoke.XXXXXX")
+trap 'rm -rf "$SMOKE_ROOT"' EXIT
+if ! PERMAGENT_PATH_ROOT="$SMOKE_ROOT" "$DST" --version >/dev/null 2>&1; then
   echo "ERROR: staged CLI at $DST does not execute (--version failed)" >&2
   exit 1
 fi
-echo "Staged CLI reports: $("$DST" --version 2>&1 | tr -d '\n')"
+echo "Staged CLI reports: $(PERMAGENT_PATH_ROOT="$SMOKE_ROOT" "$DST" --version 2>&1 | tr -d '\n')"

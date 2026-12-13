@@ -4,13 +4,16 @@ import WatchConnectivity
 @MainActor
 final class WatchRelay: NSObject, ObservableObject, WCSessionDelegate {
     static let shared = WatchRelay()
+    private static let agentNameKey = "watchRelay.agentName.v1"
 
     @Published var paired = false
     @Published var phoneReachable = false
-    @Published var agentName = "your agent"
+    @Published var agentName = UserDefaults.standard.string(forKey: WatchRelay.agentNameKey) ?? "your agent"
     @Published var notice: String?
 
     @Published var chatText = ""
+    /// What the user said this turn (typed, or transcribed by the phone).
+    @Published var chatUserText = ""
     @Published var chatThinking = false
     @Published var chatBusy = false
 
@@ -20,8 +23,20 @@ final class WatchRelay: NSObject, ObservableObject, WCSessionDelegate {
     @Published var ambiguousProjects: [WatchProject] = []
     @Published var resolvedProject: WatchProject?
     @Published var projects: [WatchProject] = []
+    /// The shown transcript came from a late retry, not the note in hand:
+    /// it is never auto-saved, the user picks its project.
+    @Published var noteIsRecovered = false
 
     private var pendingNoteId: String?
+    // 2026-11-06 (QA flow-tests Area 6, S2 repair): the iPhone now keeps a
+    // failed recording and retries it later (next launch / next delivery).
+    // Such a late transcript must not overwrite the draft in hand or be
+    // auto-saved into whatever project is selected *now* — and the phone
+    // deletes its audio once it has sent the text — so unmatched transcripts
+    // are queued here (persisted) and offered one at a time for an explicit
+    // project choice.
+    private static let recoveredTranscriptsKey = "watchRelay.recoveredTranscripts.v1"
+    private var recoveredTranscripts: [String] = []
     private struct QueuedRecording: Codable, Equatable {
         let path: String
         let id: String
@@ -32,6 +47,10 @@ final class WatchRelay: NSObject, ObservableObject, WCSessionDelegate {
     private var queuedRecordings: [QueuedRecording] = []
     private var activeTransferIds: Set<String> = []
     private var responseWatchdog: Task<Void, Never>?
+    /// Request ids whose final chatDelta already landed. The phone sends the
+    /// final reply over two routes (live message + durable userInfo) and
+    /// stale progress deltas can trail in behind it; none may undo the result.
+    private var finishedChatIds: Set<String> = []
 
     func start() {
         guard WCSession.isSupported() else {
@@ -42,7 +61,9 @@ final class WatchRelay: NSObject, ObservableObject, WCSessionDelegate {
         session.delegate = self
         session.activate()
         loadPendingRecordings()
+        loadRecoveredTranscripts()
         flushQueue()
+        offerRecoveredNote()
     }
 
     func ping() {
@@ -55,6 +76,7 @@ final class WatchRelay: NSObject, ObservableObject, WCSessionDelegate {
         chatBusy = true
         chatThinking = true
         chatText = ""
+        chatUserText = trimmed
         notice = nil
         armResponseWatchdog(kind: "chat")
         send(WatchRequest(op: .chat, id: UUID().uuidString, text: trimmed, projectId: nil))
@@ -68,7 +90,14 @@ final class WatchRelay: NSObject, ObservableObject, WCSessionDelegate {
             chatBusy = true
             chatThinking = true
             chatText = ""
+            chatUserText = ""
         } else {
+            if noteIsRecovered, noteSaved == nil, !noteTranscript.isEmpty {
+                // A recovered note was on screen but not saved yet: keep it.
+                recoveredTranscripts.insert(noteTranscript, at: 0)
+                persistRecoveredTranscripts()
+            }
+            noteIsRecovered = false
             noteBusy = true
             noteTranscript = ""
             noteSaved = nil
@@ -92,7 +121,9 @@ final class WatchRelay: NSObject, ObservableObject, WCSessionDelegate {
     func prepareNextNote() {
         noteTranscript = ""
         noteSaved = nil
+        noteIsRecovered = false
         notice = nil
+        offerRecoveredNote()
     }
 
     func listProjects() {
@@ -119,10 +150,21 @@ final class WatchRelay: NSObject, ObservableObject, WCSessionDelegate {
         // Copy Sendable bits here. WCSession is not Sendable; hopping the
         // object itself to MainActor is a Swift 6 data-race error.
         let reachable = session.isReachable
+        let voice = WatchVoiceProvisioning.extract(session.receivedApplicationContext)
         Task { @MainActor in
             phoneReachable = reachable
+            WatchVoiceProvisioning.shared.apply(credentialData: voice.data, clear: voice.clear)
             ping()
             flushQueue()
+        }
+    }
+
+    /// The phone's standalone-voice credential (WatchVoiceProvisioning).
+    nonisolated func session(_ session: WCSession,
+                             didReceiveApplicationContext applicationContext: [String: Any]) {
+        let voice = WatchVoiceProvisioning.extract(applicationContext)
+        Task { @MainActor in
+            WatchVoiceProvisioning.shared.apply(credentialData: voice.data, clear: voice.clear)
         }
     }
 
@@ -179,26 +221,40 @@ final class WatchRelay: NSObject, ObservableObject, WCSessionDelegate {
             return
         }
         if session.isReachable {
-            session.sendMessageData(data, replyHandler: { [weak self] reply in
-                Task { @MainActor in self?.apply(reply) }
-            }, errorHandler: { [weak self] _ in
-                Task { @MainActor in
-                    self?.notice = "Hold your iPhone nearby."
-                    self?.chatBusy = false
-                    self?.chatThinking = false
-                    self?.noteBusy = false
-                    self?.responseWatchdog?.cancel()
-                }
-            })
+            Self.sendMessageData(session, data, relay: self)
         } else {
             session.transferUserInfo(["request": data])
             notice = "iPhone sleeping — queued."
         }
     }
 
+    /// WCSession invokes these handlers on its own background queue. Closures
+    /// formed inside a @MainActor method inherit main-actor isolation under
+    /// Swift 6 and trip a libdispatch assertion, so build them here in a
+    /// nonisolated context and hop to the main actor explicitly.
+    private nonisolated static func sendMessageData(_ session: WCSession, _ data: Data,
+                                                    relay: WatchRelay) {
+        session.sendMessageData(data, replyHandler: { @Sendable [weak relay] reply in
+            Task { @MainActor in relay?.apply(reply) }
+        }, errorHandler: { @Sendable [weak relay] _ in
+            Task { @MainActor in relay?.sendFailed() }
+        })
+    }
+
+    private func sendFailed() {
+        notice = "Hold your iPhone nearby."
+        chatBusy = false
+        chatThinking = false
+        noteBusy = false
+        responseWatchdog?.cancel()
+    }
+
     private func apply(_ data: Data) {
         guard let reply = try? JSONDecoder().decode(WatchResponse.self, from: data) else { return }
-        if let name = reply.agentName, !name.isEmpty { agentName = name }
+        if let name = reply.agentName, !name.isEmpty {
+            agentName = name
+            UserDefaults.standard.set(name, forKey: Self.agentNameKey)
+        }
         if let paired = reply.paired { self.paired = paired }
         if let reachable = reply.reachable { phoneReachable = reachable }
 
@@ -211,16 +267,44 @@ final class WatchRelay: NSObject, ObservableObject, WCSessionDelegate {
                 chatBusy = false
                 chatThinking = false
             }
+        case "chatReset":
+            // The suite's current chat changed on the phone: the old
+            // exchange no longer belongs to the live thread.
+            guard !chatBusy else { return }
+            chatText = ""
+            chatUserText = ""
+            chatThinking = false
+        case "chatTranscript":
+            if !finishedChatIds.contains(reply.id), let text = reply.text { chatUserText = text }
         case "chatDelta":
+            let final = reply.done == true || reply.ok == false
+            // Duplicate or late progress for a turn that is over (or was given
+            // up on) must not flip "Thinking…" back on or replace the reply.
+            if finishedChatIds.contains(reply.id) { return }
+            if !final && !chatBusy { return }
             if let text = reply.text { chatText = text }
             chatThinking = reply.thinking ?? false
-            if reply.done == true || reply.ok == false {
+            if !final { armResponseWatchdog(kind: "chat") }
+            if final {
+                finishedChatIds.insert(reply.id)
                 responseWatchdog?.cancel()
                 chatBusy = false
                 chatThinking = false
                 if let err = reply.error { notice = err }
             }
         case "transcript":
+            guard reply.id == pendingNoteId else {
+                // A late retry of an earlier recording (see recoveredTranscripts).
+                let text = reply.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if reply.error == nil, !text.isEmpty {
+                    recoveredTranscripts.append(text)
+                    persistRecoveredTranscripts()
+                    offerRecoveredNote()
+                }
+                return
+            }
+            // Any later reply for this id is a retry, handled as recovered.
+            pendingNoteId = nil
             responseWatchdog?.cancel()
             noteBusy = false
             if let err = reply.error {
@@ -257,6 +341,7 @@ final class WatchRelay: NSObject, ObservableObject, WCSessionDelegate {
             noteBusy = false
             if reply.ok {
                 noteSaved = reply.text ?? "Saved."
+                noteIsRecovered = false
                 notice = nil
             } else {
                 notice = reply.error
@@ -276,9 +361,48 @@ final class WatchRelay: NSObject, ObservableObject, WCSessionDelegate {
             guard !activeTransferIds.contains(item.id) else { continue }
             let url = URL(fileURLWithPath: item.path)
             activeTransferIds.insert(item.id)
-            session.transferFile(url, metadata: ["id": item.id, "kind": item.kind])
+            var metadata: [String: Any] = ["id": item.id, "kind": item.kind]
+            #if DEBUG
+            // Audio from the PERMAGENT_INJECT_WAV test hook is never passed off as a real recording.
+            if url.lastPathComponent.hasPrefix("watch-injected-") {
+                metadata["injected"] = true
+                metadata["source"] = "injected"
+                // transferFile never arrives between paired simulators, so the
+                // injected clip goes as chunked sendMessageData (65 KB cap).
+                if let data = try? Data(contentsOf: url) {
+                    Self.sendInjected(session, data, metadata: metadata)
+                    transferFinished(id: item.id, kind: item.kind, path: item.path, error: nil)
+                    continue
+                }
+            }
+            #endif
+            session.transferFile(url, metadata: metadata)
         }
     }
+
+    #if DEBUG
+    /// Frame: "PGINJ1" + UInt32 BE header length + JSON header + audio chunk.
+    private nonisolated static func sendInjected(_ session: WCSession, _ data: Data,
+                                                 metadata: [String: Any]) {
+        let chunkSize = 40_000
+        let total = max(1, (data.count + chunkSize - 1) / chunkSize)
+        for index in 0..<total {
+            var header = metadata
+            header["index"] = index
+            header["total"] = total
+            guard let json = try? JSONSerialization.data(withJSONObject: header) else { return }
+            var frame = Data("PGINJ1".utf8)
+            var len = UInt32(json.count).bigEndian
+            frame.append(Data(bytes: &len, count: 4))
+            frame.append(json)
+            frame.append(data.subdata(in: (index * chunkSize)..<min(data.count, (index + 1) * chunkSize)))
+            session.sendMessageData(frame, replyHandler: nil, errorHandler: { @Sendable error in
+                NSLog("permagent-inject: chunk send failed %@", error.localizedDescription)
+            })
+        }
+        NSLog("permagent-inject: sent INJECTED audio as %d message chunk(s), %d bytes", total, data.count)
+    }
+    #endif
 
     private func transferFinished(id: String?, kind: String?, path: String, error: String?) {
         let resolvedId = id ?? queuedRecordings.first(where: { $0.path == path })?.id
@@ -319,17 +443,48 @@ final class WatchRelay: NSObject, ObservableObject, WCSessionDelegate {
         }
     }
 
+    /// Put the oldest recovered transcript on screen when no note is in hand.
+    private func offerRecoveredNote() {
+        guard !noteBusy, noteTranscript.isEmpty, noteSaved == nil,
+              !recoveredTranscripts.isEmpty else { return }
+        noteTranscript = recoveredTranscripts.removeFirst()
+        persistRecoveredTranscripts()
+        noteIsRecovered = true
+        notice = "Recovered an earlier note — choose a project to save it."
+        if projects.isEmpty { listProjects() }
+    }
+
+    private func loadRecoveredTranscripts() {
+        guard recoveredTranscripts.isEmpty,
+              let stored = UserDefaults.standard.stringArray(forKey: Self.recoveredTranscriptsKey) else {
+            return
+        }
+        recoveredTranscripts = stored
+    }
+
+    private func persistRecoveredTranscripts() {
+        if recoveredTranscripts.isEmpty {
+            UserDefaults.standard.removeObject(forKey: Self.recoveredTranscriptsKey)
+        } else {
+            UserDefaults.standard.set(recoveredTranscripts, forKey: Self.recoveredTranscriptsKey)
+        }
+    }
+
     private func armResponseWatchdog(kind: String) {
         responseWatchdog?.cancel()
         responseWatchdog = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(90))
+            try? await Task.sleep(for: .seconds(kind == "chat" ? 40 : 90))
             guard !Task.isCancelled, let self else { return }
             if kind == "chat", self.chatBusy {
                 self.chatBusy = false
                 self.chatThinking = false
-                self.notice = "The iPhone did not finish this turn. Your recording is saved; try again when it reconnects."
+                // Shown in the reply slot so the orb never sits on "Thinking…".
+                // A reply that lands later still replaces this (see apply).
+                self.chatText = "Reply is on your iPhone."
             } else if kind != "chat", self.noteBusy {
                 self.noteBusy = false
+                // Its transcript may still arrive later; treat it as recovered.
+                self.pendingNoteId = nil
                 self.notice = "The iPhone did not finish transcribing. Your recording is saved for retry."
             }
         }

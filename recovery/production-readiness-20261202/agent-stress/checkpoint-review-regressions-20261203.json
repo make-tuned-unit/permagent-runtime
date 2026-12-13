@@ -1,0 +1,84 @@
+{
+  "binary": "permagent-d1089ada1a8bac1e",
+  "sha256": "c59679fd9926c28592ebae26d6806e5ac6257523091d1a72a6a445c4c0989637",
+  "utc": "2026-12-03T17:43:24.399614+00:00",
+  "groups": [
+    {
+      "selector": "stale_review_head_cannot_land_a_newer_checkpoint_after_a_passing_recheck",
+      "cases": [
+        "agents::platform_extensions::orchestrator::tests::stale_review_head_cannot_land_a_newer_checkpoint_after_a_passing_recheck"
+      ],
+      "exitCode": 0
+    },
+    {
+      "selector": "refreshed_checkpoint_evidence_reviews_and_lands_the_same_commit",
+      "cases": [
+        "agents::platform_extensions::orchestrator::tests::refreshed_checkpoint_evidence_reviews_and_lands_the_same_commit"
+      ],
+      "exitCode": 0
+    },
+    {
+      "selector": "passive_advisory_freezes_task_and_git_anchor_before_a_native_claim",
+      "cases": [
+        "goal_transition::tests::passive_advisory_freezes_task_and_git_anchor_before_a_native_claim"
+      ],
+      "exitCode": 0
+    },
+    {
+      "selector": "headless_rebase_preserves_pinned_reviews_and_refuses_a_later_branch_commit",
+      "cases": [
+        "decisions_effects::tests::headless_rebase_preserves_pinned_reviews_and_refuses_a_later_branch_commit"
+      ],
+      "exitCode": 0
+    },
+    {
+      "selector": "already_satisfied_receipt_completes_without_a_fabricated_landing",
+      "cases": [
+        "agents::platform_extensions::orchestrator::tests::already_satisfied_receipt_completes_without_a_fabricated_landing"
+      ],
+      "exitCode": 0
+    },
+    {
+      "selector": "missing_or_stale_already_satisfied_receipt_remains_unmeasured",
+      "cases": [
+        "agents::platform_extensions::orchestrator::tests::missing_or_stale_already_satisfied_receipt_remains_unmeasured"
+      ],
+      "exitCode": 0
+    },
+    {
+      "selector": "b0_commits_ahead_with_an_empty_diff_is_evidence_inconsistent_not_a_silent_park",
+      "cases": [
+        "agents::platform_extensions::orchestrator::tests::b0_commits_ahead_with_an_empty_diff_is_evidence_inconsistent_not_a_silent_park"
+      ],
+      "exitCode": 0
+    },
+    {
+      "selector": "native_completion_receipt_rejects_stale_attempt_claim_head_and_column",
+      "cases": [
+        "agents::platform_extensions::orchestrator::tests::native_completion_receipt_rejects_stale_attempt_claim_head_and_column"
+      ],
+      "exitCode": 0
+    },
+    {
+      "selector": "headless_landing_rebases_a_disjoint_sibling_and_lands_it_after_reverify",
+      "cases": [
+        "decisions_effects::tests::headless_landing_rebases_a_disjoint_sibling_and_lands_it_after_reverify"
+      ],
+      "exitCode": 0
+    },
+    {
+      "selector": "insert_roadmap_goal_root_becomes_ready_and_dependent_stays_triage",
+      "cases": [
+        "goal_transition::tests::insert_roadmap_goal_root_becomes_ready_and_dependent_stays_triage"
+      ],
+      "exitCode": 0
+    },
+    {
+      "selector": "roadmap_insert_is_attributed_to_the_caller_not_to_jesse",
+      "cases": [
+        "goal_transition::tests::roadmap_insert_is_attributed_to_the_caller_not_to_jesse"
+      ],
+      "exitCode": 0
+    }
+  ]
+}
