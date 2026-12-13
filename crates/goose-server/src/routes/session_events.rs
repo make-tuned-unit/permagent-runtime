@@ -402,12 +402,17 @@ pub async fn session_events(
 // ── POST /sessions/{id}/reply ───────────────────────────────────────────
 
 pub async fn session_reply_with_principal(
-    State(state): State<Arc<AppState>>,
-    Path(session_id): Path<String>,
+    state: State<Arc<AppState>>,
+    session_id: Path<String>,
     principal: Option<Extension<AuthPrincipal>>,
-    Json(request): Json<SessionReplyRequest>,
+    request: Json<SessionReplyRequest>,
 ) -> Result<Json<SessionReplyResponse>, ErrorResponse> {
-    session_reply_inner(state, session_id, request, principal.map(|p| p.0), false).await
+    match principal {
+        Some(Extension(principal)) => {
+            session_reply_inner(state.0, session_id.0, request.0, Some(principal), false).await
+        }
+        None => session_reply(state, session_id, request).await,
+    }
 }
 
 // The dedicated endpoint prevents an older hub from silently handling an
