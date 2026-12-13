@@ -1,0 +1,350 @@
+//! Optional generic wake-up alerts. Authenticated history remains the source of truth.
+use std::{
+    fs::OpenOptions,
+    io::Read,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use axum::{
+    extract::{Extension, State},
+    http::StatusCode,
+    Json,
+};
+use jsonwebtoken::{Algorithm, EncodingKey, Header};
+use reqwest::Client;
+use serde::{Deserialize, Serialize};
+use tokio::sync::Notify;
+
+use crate::{
+    device_registry::{AlertEnvironment, DeviceRegistry, PendingAlert, PushRegistration},
+    middleware::auth::AuthPrincipal,
+    state::AppState,
+};
+
+const TOPIC: &str = "ai.permagent.ios";
+const PAYLOAD: &str =
+    r#"{"aps":{"alert":{"title":"Permagent","body":"You have a conversation update."}}}"#;
+
+pub(crate) struct Apns {
+    client: Client,
+    environment: AlertEnvironment,
+    key: EncodingKey,
+    key_id: String,
+    team_id: String,
+    jwt: Mutex<Option<(Instant, String)>>,
+    wake: Arc<Notify>,
+}
+
+impl Apns {
+    pub(crate) fn configured() -> Option<Arc<Self>> {
+        let path = std::env::var_os("PERMAGENT_APNS_KEY_FILE")?;
+        let build = || -> Option<Self> {
+            let environment = match std::env::var("PERMAGENT_APNS_ENVIRONMENT").ok()?.as_str() {
+                "sandbox" => AlertEnvironment::Sandbox,
+                "production" => AlertEnvironment::Production,
+                _ => return None,
+            };
+            let key_id = std::env::var("PERMAGENT_APNS_KEY_ID").ok()?;
+            let team_id = std::env::var("PERMAGENT_APNS_TEAM_ID").ok()?;
+            if [&key_id, &team_id].iter().any(|s| {
+                s.len() != 10
+                    || !s
+                        .bytes()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+            }) {
+                return None;
+            }
+            let mut options = OpenOptions::new();
+            options.read(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+            }
+            let file = options.open(path).ok()?;
+            let metadata = file.metadata().ok()?;
+            if !metadata.is_file() || metadata.len() > 16_384 {
+                return None;
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if metadata.mode() & 0o077 != 0
+                    || metadata.uid() != unsafe { libc::geteuid() }
+                    || metadata.nlink() != 1
+                {
+                    return None;
+                }
+            }
+            let mut bytes = Vec::new();
+            file.take(16_385).read_to_end(&mut bytes).ok()?;
+            if bytes.len() > 16_384 {
+                return None;
+            }
+            let key = EncodingKey::from_ec_pem(&bytes).ok()?;
+            let client = Client::builder()
+                .https_only(true)
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .http2_prior_knowledge()
+                .timeout(Duration::from_secs(10))
+                .build()
+                .ok()?;
+            Some(Self {
+                client,
+                environment,
+                key,
+                key_id,
+                team_id,
+                jwt: Mutex::new(None),
+                wake: Arc::new(Notify::new()),
+            })
+        };
+        let sender = build().map(Arc::new);
+        if sender.is_none() {
+            tracing::warn!("Media push configuration unavailable; check the APNs environment, team ID, key ID and private signing file");
+        }
+        sender
+    }
+
+    fn bearer(&self) -> Result<String, jsonwebtoken::errors::Error> {
+        let mut cache = self.jwt.lock().unwrap();
+        if let Some((issued, token)) = &*cache {
+            if issued.elapsed() < Duration::from_secs(45 * 60) {
+                return Ok(token.clone());
+            }
+        }
+        #[derive(Serialize)]
+        struct Claims<'a> {
+            iss: &'a str,
+            iat: i64,
+        }
+        let mut header = Header::new(Algorithm::ES256);
+        header.kid = Some(self.key_id.clone());
+        let token = jsonwebtoken::encode(
+            &header,
+            &Claims {
+                iss: &self.team_id,
+                iat: chrono::Utc::now().timestamp(),
+            },
+            &self.key,
+        )?;
+        *cache = Some((Instant::now(), token.clone()));
+        Ok(token)
+    }
+
+    fn request(
+        &self,
+        pending: &PendingAlert,
+    ) -> Result<reqwest::RequestBuilder, jsonwebtoken::errors::Error> {
+        let host = match self.environment {
+            AlertEnvironment::Sandbox => "api.sandbox.push.apple.com",
+            AlertEnvironment::Production => "api.push.apple.com",
+        };
+        Ok(self
+            .client
+            .post(format!(
+                "https://{host}/3/device/{}",
+                pending.registration.token
+            ))
+            .bearer_auth(self.bearer()?)
+            .header("apns-id", &pending.generation)
+            .header("apns-topic", TOPIC)
+            .header("apns-push-type", "alert")
+            .header("apns-priority", "10")
+            .header(
+                "apns-expiration",
+                (chrono::Utc::now().timestamp() + 3600).to_string(),
+            )
+            .header("apns-collapse-id", "conversation-update")
+            .header("content-type", "application/json")
+            .body(PAYLOAD))
+    }
+
+    async fn send(&self, pending: &PendingAlert) -> Delivery {
+        if pending.registration.environment != self.environment {
+            return Delivery::Retry;
+        }
+        let Ok(request) = self.request(pending) else {
+            return Delivery::Retry;
+        };
+        let result = request.send().await;
+        // reqwest errors may contain the device URL. Log only the status class.
+        let Ok(response) = result else {
+            return Delivery::Retry;
+        };
+        match response.status() {
+            StatusCode::OK => Delivery::Sent,
+            StatusCode::GONE => Delivery::Retire,
+            StatusCode::BAD_REQUEST => {
+                #[derive(Deserialize)]
+                struct Rejection {
+                    reason: String,
+                }
+                match response.json::<Rejection>().await {
+                    Ok(body) if body.reason == "BadDeviceToken" => Delivery::Retire,
+                    _ => Delivery::Retry,
+                }
+            }
+            _ => Delivery::Retry,
+        }
+    }
+
+    pub(crate) fn start(self: &Arc<Self>, state: &Arc<AppState>) {
+        let weak = Arc::downgrade(state);
+        let wake = self.wake.clone();
+        tokio::spawn(async move {
+            let mut retry = Duration::from_secs(60);
+            loop {
+                let Some(state) = weak.upgrade() else {
+                    break;
+                };
+                let Some(sender) = &state.media_push else {
+                    break;
+                };
+                let registry = &state.device_registry;
+                let mut failed = dispatch_outbox(&state).await.is_err();
+                if !failed {
+                    for alert in registry.pending_alerts() {
+                        match sender.send(&alert).await {
+                            Delivery::Sent => {
+                                failed |= registry.finish_alert(&alert, false).is_err()
+                            }
+                            Delivery::Retire => {
+                                failed |= registry.finish_alert(&alert, true).is_err()
+                            }
+                            Delivery::Retry => failed = true,
+                        }
+                    }
+                }
+                drop(state);
+                if failed {
+                    tracing::warn!("Generic media push pending; retrying after backoff");
+                    tokio::time::sleep(retry).await;
+                    retry = (retry * 2).min(Duration::from_secs(900));
+                } else {
+                    retry = Duration::from_secs(60);
+                    tokio::select! { _ = wake.notified() => {}, _ = tokio::time::sleep(Duration::from_secs(60)) => {} }
+                }
+            }
+        });
+    }
+}
+enum Delivery {
+    Sent,
+    Retire,
+    Retry,
+}
+
+pub(crate) async fn register(
+    State(state): State<Arc<AppState>>,
+    Extension(principal): Extension<AuthPrincipal>,
+    Json(mut registration): Json<PushRegistration>,
+) -> Result<StatusCode, StatusCode> {
+    let AuthPrincipal::Device(id) = principal else {
+        return Err(StatusCode::FORBIDDEN);
+    };
+    if registration.token.is_empty()
+        || registration.token.len() > 1024
+        || !registration.token.len().is_multiple_of(2)
+        || !registration.token.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let sender = state
+        .media_push
+        .as_ref()
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    if registration.environment != sender.environment {
+        return Err(StatusCode::CONFLICT);
+    }
+    registration.token.make_ascii_lowercase();
+    store(&state.device_registry, &id, Some(registration))
+}
+
+pub(crate) async fn unregister(
+    State(state): State<Arc<AppState>>,
+    Extension(principal): Extension<AuthPrincipal>,
+) -> Result<StatusCode, StatusCode> {
+    let AuthPrincipal::Device(id) = principal else {
+        return Err(StatusCode::FORBIDDEN);
+    };
+    store(&state.device_registry, &id, None)
+}
+
+fn store(
+    registry: &DeviceRegistry,
+    id: &str,
+    registration: Option<PushRegistration>,
+) -> Result<StatusCode, StatusCode> {
+    match registry.set_push_registration(id, registration) {
+        Ok(true) => Ok(StatusCode::NO_CONTENT),
+        Ok(false) => Err(StatusCode::FORBIDDEN),
+        Err(_) => Err(StatusCode::SERVICE_UNAVAILABLE),
+    }
+}
+
+/// Move committed wake-ups to the registered device before contacting APNs.
+async fn dispatch_outbox(state: &AppState) -> anyhow::Result<()> {
+    use permagent::session::media_receipt::{clear_alert, pending_alerts};
+    let pool = state.session_manager().pool_clone().await?;
+    for (session, generation) in pending_alerts(&pool).await? {
+        state
+            .device_registry
+            .queue_media_alert(&session, &generation)
+            .map_err(|_| anyhow::anyhow!("could not persist the pending device notification"))?;
+        clear_alert(&pool, &session, &generation).await?;
+    }
+    Ok(())
+}
+
+pub(crate) fn wake(state: &AppState) {
+    if let Some(sender) = &state.media_push {
+        sender.wake.notify_one();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn push_contains_only_the_generic_alert_and_the_enrolled_apple_destination() {
+        let pem = rcgen::KeyPair::generate().unwrap().serialize_pem();
+        let sender = Apns {
+            client: Client::builder().no_proxy().build().unwrap(),
+            environment: AlertEnvironment::Sandbox,
+            key: EncodingKey::from_ec_pem(pem.as_bytes()).unwrap(),
+            key_id: "TESTKEY123".to_string(),
+            team_id: "TESTTEAM12".to_string(),
+            jwt: Mutex::new(None),
+            wake: Arc::new(Notify::new()),
+        };
+        let pending = PendingAlert {
+            device_id: "paired-local-id".to_owned(),
+            registration: PushRegistration {
+                token: "abcd".to_owned(),
+                environment: AlertEnvironment::Sandbox,
+            },
+            generation: uuid::Uuid::new_v4().to_string(),
+        };
+        let request = sender.request(&pending).unwrap().build().unwrap();
+        assert_eq!(
+            request.url().as_str(),
+            "https://api.sandbox.push.apple.com/3/device/abcd"
+        );
+        assert_eq!(request.headers()["apns-topic"], "ai.permagent.ios");
+        assert_eq!(request.headers()["apns-id"], pending.generation);
+        assert_eq!(request.headers()["apns-push-type"], "alert");
+        assert!(request.headers()["authorization"]
+            .to_str()
+            .unwrap()
+            .starts_with("Bearer "));
+        let body: serde_json::Value =
+            serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({"aps":{"alert":{"title":"Permagent","body":"You have a conversation update."}}})
+        );
+    }
+}

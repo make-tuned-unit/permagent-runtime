@@ -291,6 +291,10 @@ pub fn routes(state: Arc<AppState>) -> Router {
         .route("/api/hub/identity", get(hub_identity))
         .route("/api/devices", get(list_devices))
         .route("/api/devices/pair", post(create_pairing))
+        .route(
+            "/api/devices/me/push-token",
+            post(super::media_push::register).delete(super::media_push::unregister),
+        )
         .route("/api/devices/{id}", patch(rename_device))
         .route("/api/devices/{id}/revoke", post(revoke_device))
         .route(

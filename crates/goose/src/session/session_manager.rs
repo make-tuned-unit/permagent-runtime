@@ -1603,6 +1603,25 @@ impl SessionManager {
             .await
     }
 
+    /// The private marker and session must become visible together. Older routes and
+    /// background consumers can still use the normal, redacted session projection.
+    pub async fn create_private_media_session(
+        &self,
+        working_dir: PathBuf,
+        mode: GooseMode,
+    ) -> Result<Session> {
+        self.storage
+            .create_session_with_privacy(
+                None,
+                working_dir,
+                "Private media".to_owned(),
+                SessionType::User,
+                mode,
+                true,
+            )
+            .await
+    }
+
     /// Create a session, optionally recording the parent that spawned it.
     /// Existing call sites keep using [`Self::create_session`]; fan-out /
     /// SubAgent spawn sites pass `Some(parent_id)` so cost ledger rows and
@@ -3964,6 +3983,26 @@ impl SessionStorage {
         session_type: SessionType,
         goose_mode: GooseMode,
     ) -> Result<Session> {
+        self.create_session_with_privacy(
+            parent_session_id,
+            working_dir,
+            name,
+            session_type,
+            goose_mode,
+            false,
+        )
+        .await
+    }
+
+    async fn create_session_with_privacy(
+        &self,
+        parent_session_id: Option<&str>,
+        working_dir: PathBuf,
+        name: String,
+        session_type: SessionType,
+        goose_mode: GooseMode,
+        private_media: bool,
+    ) -> Result<Session> {
         let pool = self.pool().await?;
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
 
@@ -4021,9 +4060,17 @@ impl SessionStorage {
             .fetch_one(&mut *tx)
             .await?;
 
+        if private_media {
+            sqlx::query("INSERT INTO henry_media_private_sessions (session_id) VALUES (?)")
+                .bind(&id)
+                .execute(&mut *tx)
+                .await?;
+        }
         tx.commit().await?;
         #[cfg(feature = "telemetry")]
-        crate::posthog::emit_session_started();
+        if !private_media {
+            crate::posthog::emit_session_started();
+        }
         Ok(session)
     }
 
@@ -6358,13 +6405,16 @@ impl SessionStorage {
     ) -> Result<Session> {
         let original_session = self.get_session(session_id, true).await?;
 
+        let private_media =
+            super::media_transcript::is_private(self.pool().await?, session_id).await?;
         let new_session = self
-            .create_session(
+            .create_session_with_privacy(
                 None,
                 original_session.working_dir.clone(),
                 new_name,
                 original_session.session_type,
                 original_session.goose_mode,
+                private_media,
             )
             .await?;
 
@@ -6416,11 +6466,16 @@ impl SessionStorage {
 
     async fn truncate_conversation(&self, session_id: &str, timestamp: i64) -> Result<()> {
         let pool = self.pool().await?;
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        // Keep receipts as tombstones so replay cannot resurrect a deliberately removed milestone.
+        sqlx::query("DELETE FROM henry_media_transcript WHERE session_id=? AND json_extract(message_json,'$.created') >= ?")
+            .bind(session_id).bind(timestamp).execute(&mut *tx).await?;
         sqlx::query("DELETE FROM messages WHERE session_id = ? AND created_timestamp >= ?")
             .bind(session_id)
             .bind(timestamp)
-            .execute(pool)
+            .execute(&mut *tx)
             .await?;
+        tx.commit().await?;
 
         Ok(())
     }

@@ -5,6 +5,7 @@ pub mod crash_capture;
 mod diagnostics;
 pub mod extension_data;
 pub mod media_receipt;
+pub mod media_transcript;
 pub mod reservation_batch;
 pub mod run_timing;
 pub mod session_manager;

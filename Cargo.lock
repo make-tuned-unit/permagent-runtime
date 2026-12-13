@@ -7678,6 +7678,7 @@ dependencies = [
  "hex",
  "hound",
  "http 1.5.0",
+ "jsonwebtoken",
  "libc",
  "misaki-rs",
  "objc2",

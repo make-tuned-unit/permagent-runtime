@@ -189,14 +189,28 @@ async fn list_sessions(
 async fn get_session(
     State(state): State<Arc<AppState>>,
     Path(session_id): Path<String>,
-) -> Result<Json<Session>, StatusCode> {
-    let session = state
+) -> Result<impl axum::response::IntoResponse, StatusCode> {
+    let mut session = state
         .session_manager()
         .get_session(&session_id, true)
         .await
         .map_err(|_| StatusCode::NOT_FOUND)?;
 
-    Ok(Json(session))
+    let pool = state
+        .session_manager()
+        .pool_clone()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let private = permagent::session::media_transcript::is_private(&pool, &session.id)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if private {
+        permagent::session::media_transcript::hydrate(&pool, &mut session)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    }
+
+    Ok(session_response(session, private))
 }
 
 #[utoipa::path(
@@ -725,11 +739,22 @@ async fn get_session_extensions(
     Ok(Json(SessionExtensionsResponse { extensions }))
 }
 
+fn session_response(session: Session, private: bool) -> impl axum::response::IntoResponse {
+    let mut headers = axum::http::HeaderMap::new();
+    if private {
+        headers.insert(
+            "x-permagent-private-media",
+            axum::http::HeaderValue::from_static("1"),
+        );
+    }
+    (headers, Json(session))
+}
+
 /// POST /api/sessions — Create a new empty session.
 async fn create_session(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<Option<CreateSessionRequest>>,
-) -> Result<Json<Session>, StatusCode> {
+) -> Result<impl axum::response::IntoResponse, StatusCode> {
     let payload = payload.unwrap_or_default();
     let working_dir = payload
         .working_dir
@@ -740,6 +765,15 @@ async fn create_session(
     let config = permagent::config::Config::global();
     let mode = config.get_goose_mode().unwrap_or_default();
 
+    if payload.private_media {
+        let session = state
+            .session_manager()
+            .create_private_media_session(working_dir.into(), mode)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        permagent::events::emit(permagent::events::session_changed(&session.id, "created"));
+        return Ok(session_response(session, true));
+    }
     let session = state
         .session_manager()
         .create_session(
@@ -794,12 +828,14 @@ async fn create_session(
     // desktop's sessions list without a manual refresh.
     permagent::events::emit(permagent::events::session_changed(&session.id, "created"));
 
-    Ok(Json(session))
+    Ok(session_response(session, false))
 }
 
 #[derive(Deserialize, ToSchema, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateSessionRequest {
+    #[serde(default)]
+    private_media: bool,
     working_dir: Option<String>,
     /// The project the client had open when it started this chat, in canonical
     /// `project:<slug>` form. Optional and never inferred: a global chat sends

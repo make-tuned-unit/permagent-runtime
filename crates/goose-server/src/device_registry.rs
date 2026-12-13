@@ -23,6 +23,10 @@
 //! persisted at most once per `LAST_SEEN_PERSIST_INTERVAL` per device so the
 //! auth hot path never turns into a write-per-request.
 
+mod media_alerts;
+use media_alerts::MediaAlerts;
+pub(crate) use media_alerts::{AlertEnvironment, PendingAlert, PushRegistration};
+
 use std::collections::HashMap;
 use std::io;
 use std::path::PathBuf;
@@ -79,6 +83,8 @@ pub struct DeviceRecord {
     /// `voice_only`: the full-scope device (the phone) that minted it.
     #[serde(default)]
     pub parent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "MediaAlerts::is_empty")]
+    media_alerts: MediaAlerts,
 }
 
 /// The wire-safe projection of a device: everything EXCEPT the token hash.
@@ -302,6 +308,7 @@ impl DeviceRegistry {
             expires_at: None,
             conversation_id: None,
             parent_id: None,
+            media_alerts: MediaAlerts::default(),
         };
         let view = DeviceView::from(&record);
         let mut devices = self.devices.lock().unwrap();
@@ -360,6 +367,7 @@ impl DeviceRegistry {
             return Ok(None);
         };
         record.revoked = true;
+        record.media_alerts = MediaAlerts::default();
         let view = DeviceView::from(&*record);
         // A phone's watch credentials die with the phone.
         for child in candidate
@@ -438,6 +446,7 @@ impl DeviceRegistry {
                 .filter(|c| !c.is_empty())
                 .map(str::to_string),
             parent_id: Some(parent_id.to_string()),
+            media_alerts: MediaAlerts::default(),
         };
         let view = DeviceView::from(&record);
         candidate.push(record);

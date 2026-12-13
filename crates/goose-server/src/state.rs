@@ -79,6 +79,7 @@ pub struct AppState {
     /// (the hub's own app — legacy, zero-breakage) OR any non-revoked device
     /// token from this registry.
     pub device_registry: Arc<crate::device_registry::DeviceRegistry>,
+    pub(crate) media_push: Option<Arc<crate::routes::media_push::Apns>>,
     /// Peer code-signature verification policy. DISABLED on every current
     /// build: the control plane is TCP loopback, which carries no peer
     /// credentials on macOS, and the app is ad-hoc signed so there is no
@@ -841,6 +842,7 @@ impl AppState {
         let device_registry = Arc::new(crate::device_registry::DeviceRegistry::load(
             crate::device_registry::DeviceRegistry::default_path(),
         ));
+        let media_push = crate::routes::media_push::Apns::configured();
 
         // Activity awareness layer: create Ingester + ContextBuilder if Brain is available.
         // Both subscribe to the global event bus via a long-lived tokio task spawned below.
@@ -1080,6 +1082,7 @@ impl AppState {
             agent_config,
             daemon_token,
             stream_tokens: StreamTokenStore::default(),
+            media_push,
             device_registry,
             peer_gate: Arc::new(crate::middleware::peer_identity::PeerGate::from_env()),
             activity_ingester,
@@ -1103,6 +1106,9 @@ impl AppState {
         // same signals as /api/henry/status and emit agent_state_changed on
         // transition, so World View reacts live instead of polling.
         crate::agent_state_tick::spawn(state.clone());
+        if let Some(sender) = &state.media_push {
+            sender.start(&state);
+        }
 
         Ok(state)
     }

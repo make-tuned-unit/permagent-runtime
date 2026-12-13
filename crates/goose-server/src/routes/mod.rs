@@ -25,6 +25,7 @@ pub mod decisions;
 pub mod desktop_control;
 pub mod dev_roots;
 pub mod devices;
+pub(crate) mod media_push;
 pub mod dictation;
 pub mod errors;
 pub mod events;
