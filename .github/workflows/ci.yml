@@ -32,7 +32,7 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_BUILD_JOBS: ${{ matrix.os == 'ubuntu-latest' && '2' || 'default' }}
+      CARGO_BUILD_JOBS: ${{ matrix.os == 'ubuntu-latest' && '1' || 'default' }}
       CFLAGS: "-g0"
       CXXFLAGS: "-g0"
       RUSTFLAGS: "-C strip=debuginfo"
@@ -54,7 +54,18 @@ jobs:
           haskell: true
           large-packages: false
           docker-images: true
-          swap-storage: true
+          swap-storage: false
+      - name: Reserve memory for native compilation
+        if: runner.os == 'Linux'
+        run: |
+          echo 'CMAKE_BUILD_PARALLEL_LEVEL=1' >> "$GITHUB_ENV"
+          if ! swapon --noheadings --show=NAME | grep -q .; then
+            swapfile="$RUNNER_TEMP/cargo-test.swap"
+            sudo install -m 600 /dev/null "$swapfile"
+            sudo fallocate -l 8G "$swapfile"
+            sudo mkswap "$swapfile"
+            sudo swapon "$swapfile"
+          fi
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
@@ -104,7 +115,18 @@ jobs:
             | tar xj -C "${HOME}/sherpa-onnx-prebuilt"
           ls "${SHERPA_ONNX_LIB_DIR}"
       - name: Unit and integration tests
-        run: cargo test --locked --workspace --exclude permagent-brain-tests --lib --tests
+        shell: bash
+        run: |
+          (
+            while true; do
+              df -h .
+              if [[ "$RUNNER_OS" == Linux ]]; then free -h; fi
+              sleep 60
+            done
+          ) &
+          monitor_pid=$!
+          trap 'kill "$monitor_pid" 2>/dev/null || true' EXIT
+          cargo test --locked --workspace --exclude permagent-brain-tests --lib --tests
         env:
           RUST_BACKTRACE: ${{ matrix.os == 'ubuntu-latest' && 'full' || '0' }}
           RUST_LIB_BACKTRACE: ${{ matrix.os == 'ubuntu-latest' && 'full' || '0' }}
