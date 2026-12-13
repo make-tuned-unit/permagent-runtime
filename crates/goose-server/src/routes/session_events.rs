@@ -1,3 +1,4 @@
+use crate::middleware::auth::AuthPrincipal;
 use crate::routes::errors::ErrorResponse;
 use crate::routes::reply::{get_token_state, track_tool_telemetry, MessageEvent};
 use crate::session_event_bus::{RequestGuard, SessionEventBus, SESSION_CLOSING};
@@ -7,7 +8,7 @@ use axum::{
     http::{self, HeaderMap},
     response::IntoResponse,
     routing::{get, post},
-    Json, Router,
+    Extension, Json, Router,
 };
 use bytes::Bytes;
 use futures::{stream::StreamExt, Stream};
@@ -400,6 +401,27 @@ pub async fn session_events(
 
 // ── POST /sessions/{id}/reply ───────────────────────────────────────────
 
+pub async fn session_reply_with_principal(
+    State(state): State<Arc<AppState>>,
+    Path(session_id): Path<String>,
+    principal: Option<Extension<AuthPrincipal>>,
+    Json(request): Json<SessionReplyRequest>,
+) -> Result<Json<SessionReplyResponse>, ErrorResponse> {
+    session_reply_inner(state, session_id, request, principal.map(|p| p.0), false).await
+}
+
+// The dedicated endpoint prevents an older hub from silently handling an
+// explicitly private turn as general chat. It accepts only marked sessions.
+async fn private_session_reply(
+    State(state): State<Arc<AppState>>,
+    Path(session_id): Path<String>,
+    principal: Option<Extension<AuthPrincipal>>,
+    Json(request): Json<SessionReplyRequest>,
+) -> Result<Json<SessionReplyResponse>, ErrorResponse> {
+    session_reply_inner(state, session_id, request, principal.map(|p| p.0), true).await
+}
+
+// Direct in-process callers have no paired-device identity.
 #[utoipa::path(
     post,
     path = "/sessions/{id}/reply",
@@ -420,6 +442,16 @@ pub async fn session_reply(
     State(state): State<Arc<AppState>>,
     Path(session_id): Path<String>,
     Json(request): Json<SessionReplyRequest>,
+) -> Result<Json<SessionReplyResponse>, ErrorResponse> {
+    session_reply_inner(state, session_id, request, None, false).await
+}
+
+async fn session_reply_inner(
+    state: Arc<AppState>,
+    session_id: String,
+    request: SessionReplyRequest,
+    principal: Option<AuthPrincipal>,
+    private_only: bool,
 ) -> Result<Json<SessionReplyResponse>, ErrorResponse> {
     let request_id = request.request_id.clone();
 
@@ -442,6 +474,76 @@ pub async fn session_reply(
         permagent::owner_handoff::session_turn_refusal(&session_data.extension_data)
     {
         return Err(ErrorResponse::conflict(reason));
+    }
+
+    if private_only && !super::private_media::is_private(&state, &session_id).await? {
+        return Err(ErrorResponse::conflict(
+            "Start a private media conversation before sending.",
+        ));
+    }
+    // This decision precedes model sync, recipe and activity telemetry, attachment
+    // processing, memory recall, titles and all background projections.
+    if let Some(pool) = super::private_media::classify(
+        &state,
+        &session_id,
+        &request.user_message,
+        request.override_conversation.as_deref(),
+    )
+    .await?
+    {
+        let bus = state.get_or_create_event_bus(&session_id).await;
+        let cancel = bus
+            .try_register_request(request_id.clone())
+            .await
+            .map_err(|_| ErrorResponse::conflict("This session already has a pending turn."))?;
+        if let Err(error) =
+            super::private_media::bind_device(&state, &pool, &session_id, principal.as_ref()).await
+        {
+            bus.cleanup_request(&request_id).await;
+            return Err(error);
+        }
+        let id = request_id.clone();
+        tokio::spawn(async move {
+            let mut guard = RequestGuard::new(bus.clone(), id.clone());
+            let result = tokio::select! {
+                _ = cancel.cancelled() => None,
+                answer = super::private_media::respond(&pool,&session_id,&id,&request.user_message,!request.attachment_ids.is_empty()) => Some(answer),
+            };
+            if let Some(answer) = result {
+                match answer {
+                    Ok(message) => {
+                        bus.publish(
+                            Some(id.clone()),
+                            MessageEvent::Message {
+                                message,
+                                token_state: TokenState::default(),
+                            },
+                        )
+                        .await;
+                    }
+                    Err(error) => {
+                        bus.publish(
+                            Some(id.clone()),
+                            MessageEvent::Error {
+                                error: error.message,
+                            },
+                        )
+                        .await;
+                    }
+                }
+            }
+            bus.publish(
+                Some(id.clone()),
+                MessageEvent::Finish {
+                    reason: "stop".into(),
+                    token_state: TokenState::default(),
+                },
+            )
+            .await;
+            guard.disarm();
+            bus.cleanup_request(&id).await;
+        });
+        return Ok(Json(SessionReplyResponse { request_id }));
     }
 
     let expected_chat_route = if let Some(expected) = request.expected_chat_route.as_ref() {
@@ -1289,7 +1391,11 @@ pub fn control_routes(state: Arc<AppState>) -> Router {
     Router::new()
         .route(
             "/sessions/{id}/reply",
-            post(session_reply).layer(DefaultBodyLimit::max(50 * 1024 * 1024)),
+            post(session_reply_with_principal).layer(DefaultBodyLimit::max(50 * 1024 * 1024)),
+        )
+        .route(
+            "/sessions/{id}/private-media/reply",
+            post(private_session_reply).layer(DefaultBodyLimit::max(128 * 1024)),
         )
         .route("/sessions/{id}/cancel", post(session_cancel))
         .with_state(state)

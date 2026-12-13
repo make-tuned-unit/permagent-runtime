@@ -365,6 +365,17 @@ async fn resume_agent(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<ResumeAgentRequest>,
 ) -> Result<Json<ResumeAgentResponse>, ErrorResponse> {
+    if super::private_media::is_private(&state, &payload.session_id).await? {
+        let session = state
+            .session_manager()
+            .get_session(&payload.session_id, true)
+            .await
+            .map_err(|_| ErrorResponse::not_found("Session unavailable."))?;
+        return Ok(Json(ResumeAgentResponse {
+            session,
+            extension_results: None,
+        }));
+    }
     #[cfg(feature = "telemetry")]
     permagent::posthog::set_session_context("desktop", true);
 

@@ -327,15 +327,6 @@ pub async fn reply(
     State(state): State<Arc<AppState>>,
     Json(request): Json<ChatRequest>,
 ) -> Result<SseResponse, ErrorResponse> {
-    let session_start = std::time::Instant::now();
-
-    tracing::info!(
-        monotonic_counter.goose.session_starts = 1,
-        session_type = "app",
-        interface = "ui",
-        "Session started"
-    );
-
     let session_id = request.session_id.clone();
 
     // An owner hand-off's session only carries its goal's contract. A
@@ -351,6 +342,76 @@ pub async fn reply(
             return Err(ErrorResponse::conflict(reason));
         }
     }
+
+    if let Some(pool) = super::private_media::classify(
+        &state,
+        &session_id,
+        &request.user_message,
+        request.override_conversation.as_deref(),
+    )
+    .await?
+    {
+        let id = super::private_media::legacy_request_id(&request.user_message);
+        let bus = state.get_or_create_event_bus(&session_id).await;
+        let cancel = bus
+            .try_register_request(id.clone())
+            .await
+            .map_err(|_| ErrorResponse::conflict("This session already has a pending turn."))?;
+        if let Err(error) =
+            super::private_media::bind_device(&state, &pool, &session_id, None).await
+        {
+            bus.cleanup_request(&id).await;
+            return Err(error);
+        }
+        let (tx, rx) = mpsc::channel(4);
+        tokio::spawn(async move {
+            let mut guard = crate::session_event_bus::RequestGuard::new(bus.clone(), id.clone());
+            if let Ok(message) =
+                super::private_media::respond(&pool, &session_id, &id, &request.user_message, false)
+                    .await
+            {
+                stream_event(
+                    MessageEvent::Message {
+                        message,
+                        token_state: TokenState::default(),
+                    },
+                    &tx,
+                    &cancel,
+                )
+                .await;
+            } else {
+                stream_event(
+                    MessageEvent::Error {
+                        error: "Private media could not be saved. Please retry.".into(),
+                    },
+                    &tx,
+                    &cancel,
+                )
+                .await;
+            }
+            stream_event(
+                MessageEvent::Finish {
+                    reason: "stop".into(),
+                    token_state: TokenState::default(),
+                },
+                &tx,
+                &cancel,
+            )
+            .await;
+            guard.disarm();
+            bus.cleanup_request(&id).await;
+        });
+        return Ok(SseResponse::new(ReceiverStream::new(rx)));
+    }
+
+    let session_start = std::time::Instant::now();
+
+    tracing::info!(
+        monotonic_counter.goose.session_starts = 1,
+        session_type = "app",
+        interface = "ui",
+        "Session started"
+    );
 
     // Activity: chat turn started
     permagent::events::activity::emit_activity(permagent::events::activity::chat_turn_started(
