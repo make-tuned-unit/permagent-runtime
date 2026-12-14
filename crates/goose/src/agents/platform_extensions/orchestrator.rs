@@ -71916,14 +71916,6 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             tmp.path().to_path_buf(),
         ));
         let pool = sm.pool_clone().await.unwrap();
-        let repo = tmp.path().join("project");
-        init_git_repo_for_dispatch_test(&repo);
-        sqlx::query("UPDATE projects SET root_path = ? WHERE id = ?")
-            .bind(repo.to_str().unwrap())
-            .bind(crate::projects::PERSONAL_PROJECT_ID)
-            .execute(&pool)
-            .await
-            .unwrap();
         // Two empty attempts in a row and the one escalation already spent:
         // whatever worker is selected, the breaker's verdict is Park.
         let card = setup_goal_in_state(&pool, "ready", 2).await;
@@ -71999,15 +71991,20 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             );
         }
 
-        // The breaker lets dispatch reach worker selection. The fixture has no extension manager.
+        // A rootless fixture cannot launch a worker. Depending on the selected
+        // route, the next preflight needs a provider or a project directory.
         let err = dispatch_goal_fn(&context, &probe_cache, &card.id, None, None)
             .await
-            .expect_err("the fixture has no extension manager");
+            .expect_err("the fixture has no project directory or attached provider");
         assert!(
-            !err.contains("zero-progress circuit breaker"),
-            "an approved goal must not be parked by the breaker again: {err}"
+            err == "Extension manager not available"
+                || err.contains("no working directory is known"),
+            "the unblocked goal should reach dispatch preflight: {err}"
         );
-        assert_eq!(err, "Extension manager not available");
+        assert_eq!(
+            goal_state_for_card(&pool, &card.id).await.unwrap(),
+            GoalState::Ready
+        );
         assert!(
             decisions::find_open_decision_for_goal(&pool, &card.id, "unblock")
                 .await
