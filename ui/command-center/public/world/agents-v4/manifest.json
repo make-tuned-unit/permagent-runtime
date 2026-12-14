@@ -1,0 +1,1068 @@
+{
+ "version": "agents-kit-v4-preview",
+ "file": "agents-v4-preview-v3.glb",
+ "bytes": 2342516,
+ "sha256": "3699f61e8261668fa4dec1338bd79ffaad9f62fcfdb0923c6f59260401af2f53",
+ "compression": "none (uncompressed GLB; assemble_kit_v3b.py uses neither meshopt nor Draco, compress-world-glb.mjs is a separate step)",
+ "blender": "5.2.1 LTS",
+ "lookSource": "agent-look.json+color-v3",
+ "lookVersion": "v2.0-2026-12-01",
+ "lookPath": "/Users/j/Developer/permagent-runtime/.codex-worktrees/world-c1-agent-look-20261201/assets/world/agents-v4/agent-look.json",
+ "colorMode": "v3",
+ "colorOverlay": null,
+ "colorGuardrails": {
+  "optic": {
+   "henry": {
+    "hue": 42.7,
+    "sat": 0.18,
+    "distToAmberCyanRed": {
+     "amber": 7.4,
+     "cyan": 147.2,
+     "red": 42.7
+    }
+   },
+   "librarian": {
+    "hue": 261.8,
+    "sat": 0.18,
+    "distToAmberCyanRed": {
+     "amber": 133.4,
+     "cyan": 71.9,
+     "red": 98.2
+    }
+   },
+   "reader": {
+    "hue": 158.9,
+    "sat": 0.31,
+    "distToAmberCyanRed": {
+     "amber": 123.7,
+     "cyan": 31.0,
+     "red": 158.9
+    }
+   },
+   "watcher": {
+    "hue": 215.8,
+    "sat": 0.21,
+    "distToAmberCyanRed": {
+     "amber": 179.4,
+     "cyan": 25.9,
+     "red": 144.2
+    }
+   },
+   "steward": {
+    "hue": 143.3,
+    "sat": 0.23,
+    "distToAmberCyanRed": {
+     "amber": 108.1,
+     "cyan": 46.5,
+     "red": 143.3
+    }
+   },
+   "strix": {
+    "hue": 336.5,
+    "sat": 0.19,
+    "distToAmberCyanRed": {
+     "amber": 58.7,
+     "cyan": 146.6,
+     "red": 23.5
+    }
+   },
+   "financier": {
+    "hue": 220.0,
+    "sat": 0.05,
+    "distToAmberCyanRed": {
+     "amber": 175.2,
+     "cyan": 30.1,
+     "red": 140.0
+    }
+   },
+   "forecaster": {
+    "hue": 252.0,
+    "sat": 0.2,
+    "distToAmberCyanRed": {
+     "amber": 143.2,
+     "cyan": 62.1,
+     "red": 108.0
+    }
+   },
+   "council": {
+    "hue": 303.2,
+    "sat": 0.16,
+    "distToAmberCyanRed": {
+     "amber": 92.1,
+     "cyan": 113.3,
+     "red": 56.8
+    }
+   },
+   "polybot": {
+    "hue": 226.5,
+    "sat": 0.25,
+    "distToAmberCyanRed": {
+     "amber": 168.8,
+     "cyan": 36.6,
+     "red": 133.5
+    }
+   },
+   "picker": {
+    "hue": 83.4,
+    "sat": 0.25,
+    "distToAmberCyanRed": {
+     "amber": 48.2,
+     "cyan": 106.5,
+     "red": 83.4
+    }
+   },
+   "growth_measurement": {
+    "hue": 114.5,
+    "sat": 0.23,
+    "distToAmberCyanRed": {
+     "amber": 79.3,
+     "cyan": 75.3,
+     "red": 114.5
+    }
+   }
+  },
+  "garmentBands": {
+   "henry": {
+    "cloth1": {
+     "hex": "#E2D2AE",
+     "hue": 41.5,
+     "sat": 0.23,
+     "val": 0.89,
+     "inAmberBand": true,
+     "inCyanBand": false
+    },
+    "cloth2": {
+     "hex": "#1F3C88",
+     "hue": 223.4,
+     "sat": 0.77,
+     "val": 0.53,
+     "inAmberBand": false,
+     "inCyanBand": false
+    },
+    "accent": {
+     "hex": "#2A4FB0",
+     "hue": 223.4,
+     "sat": 0.76,
+     "val": 0.69,
+     "inAmberBand": false,
+     "inCyanBand": false
+    },
+    "ceramic": {
+     "hex": "#F1DDB0",
+     "hue": 41.5,
+     "sat": 0.27,
+     "val": 0.95,
+     "inAmberBand": true,
+     "inCyanBand": false
+    }
+   },
+   "librarian": {
+    "cloth1": {
+     "hex": "#5E2C86",
+     "hue": 273.3,
+     "sat": 0.67,
+     "val": 0.53,
+     "inAmberBand": false,
+     "inCyanBand": false
+    },
+    "cloth2": {
+     "hex": "#43206A",
+     "hue": 268.4,
+     "sat": 0.7,
+     "val": 0.42,
+     "inAmberBand": false,
+     "inCyanBand": false
+    },
+    "accent": {
+     "hex": "#1F8A6A",
+     "hue": 162.1,
+     "sat": 0.78,
+     "val": 0.54,
+     "inAmberBand": false,
+     "inCyanBand": false
+    },
+    "ceramic": {
+     "hex": "#E4D2EE",
+     "hue": 278.6,
+     "sat": 0.12,
+     "val": 0.93,
+     "inAmberBand": false,
+     "inCyanBand": false
+    }
+   },
+   "reader": {
+    "cloth1": {
+     "hex": "#1C6E5C",
+     "hue": 166.8,
+     "sat": 0.75,
+     "val": 0.43,
+     "inAmberBand": false,
+     "inCyanBand": false
+    },
+    "cloth2": {
+     "hex": "#2E8A72",
+     "hue": 164.3,
+     "sat": 0.67,
+     "val": 0.54,
+     "inAmberBand": false,
+     "inCyanBand": false
+    },
+    "accent": {
+     "hex": "#F0E3B8",
+     "hue": 46.1,
+     "sat": 0.23,
+     "val": 0.94,
+     "inAmberBand": false,
+     "inCyanBand": false
+    },
+    "ceramic": {
+     "hex": "#CDE9DD",
+     "hue": 154.3,
+     "sat": 0.12,
+     "val": 0.91,
+     "inAmberBand": false,
+     "inCyanBand": false
+    }
+   },
+   "watcher": {
+    "cloth1": {
+     "hex": "#343C48",
+     "hue": 216.0,
+     "sat": 0.28,
+     "val": 0.28,
+     "inAmberBand": false,
+     "inCyanBand": false
+    },
+    "cloth2": {
+     "hex": "#262D38",
+     "hue": 216.7,
+     "sat": 0.32,
+     "val": 0.22,
+     "inAmberBand": false,
+     "inCyanBand": false
+    },
+    "accent": {
+     "hex": "#FF5A36",
+     "hue": 10.7,
+     "sat": 0.79,
+     "val": 1.0,
+     "inAmberBand": false,
+     "inCyanBand": false
+    },
+    "ceramic": {
+     "hex": "#CFCAD8",
+     "hue": 261.4,
+     "sat": 0.06,
+     "val": 0.85,
+     "inAmberBand": false,
+     "inCyanBand": false
+    }
+   },
+   "steward": {
+    "cloth1": {
+     "hex": "#6B6A22",
+     "hue": 59.2,
+     "sat": 0.68,
+     "val": 0.42,
+     "inAmberBand": false,
+     "inCyanBand": false
+    },
+    "cloth2": {
+     "hex": "#4D4C18",
+     "hue": 58.9,
+     "sat": 0.69,
+     "val": 0.3,
+     "inAmberBand": false,
+     "inCyanBand": false
+    },
+    "accent": {
+     "hex": "#B5483A",
+     "hue": 6.8,
+     "sat": 0.68,
+     "val": 0.71,
+     "inAmberBand": false,
+     "inCyanBand": false
+    },
+    "ceramic": {
+     "hex": "#E8D2AE",
+     "hue": 37.2,
+     "sat": 0.25,
+     "val": 0.91,
+     "inAmberBand": true,
+     "inCyanBand": false
+    }
+   },
+   "strix": {
+    "cloth1": {
+     "hex": "#2A3036",
+     "hue": 210.0,
+     "sat": 0.22,
+     "val": 0.21,
+     "inAmberBand": false,
+     "inCyanBand": false
+    },
+    "cloth2": {
+     "hex": "#3A424A",
+     "hue": 210.0,
+     "sat": 0.22,
+     "val": 0.29,
+     "inAmberBand": false,
+     "inCyanBand": false
+    },
+    "accent": {
+     "hex": "#A3243F",
+     "hue": 347.2,
+     "sat": 0.78,
+     "val": 0.64,
+     "inAmberBand": false,
+     "inCyanBand": false
+    },
+    "ceramic": {
+     "hex": "#CFA9A8",
+     "hue": 1.5,
+     "sat": 0.19,
+     "val": 0.81,
+     "inAmberBand": false,
+     "inCyanBand": false
+    }
+   },
+   "financier": {
+    "cloth1": {
+     "hex": "#7A1F58",
+     "hue": 322.4,
+     "sat": 0.75,
+     "val": 0.48,
+     "inAmberBand": false,
+     "inCyanBand": false
+    },
+    "cloth2": {
+     "hex": "#531239",
+     "hue": 324.0,
+     "sat": 0.78,
+     "val": 0.33,
+     "inAmberBand": false,
+     "inCyanBand": false
+    },
+    "accent": {
+     "hex": "#E7D9A8",
+     "hue": 46.7,
+     "sat": 0.27,
+     "val": 0.91,
+     "inAmberBand": false,
+     "inCyanBand": false
+    },
+    "ceramic": {
+     "hex": "#EFD4D4",
+     "hue": 0.0,
+     "sat": 0.11,
+     "val": 0.94,
+     "inAmberBand": false,
+     "inCyanBand": false
+    }
+   },
+   "forecaster": {
+    "cloth1": {
+     "hex": "#4B3F9A",
+     "hue": 247.9,
+     "sat": 0.59,
+     "val": 0.6,
+     "inAmberBand": false,
+     "inCyanBand": false
+    },
+    "cloth2": {
+     "hex": "#352C75",
+     "hue": 247.4,
+     "sat": 0.62,
+     "val": 0.46,
+     "inAmberBand": false,
+     "inCyanBand": false
+    },
+    "accent": {
+     "hex": "#C98BE0",
+     "hue": 283.8,
+     "sat": 0.38,
+     "val": 0.88,
+     "inAmberBand": false,
+     "inCyanBand": false
+    },
+    "ceramic": {
+     "hex": "#D6D8F2",
+     "hue": 235.7,
+     "sat": 0.12,
+     "val": 0.95,
+     "inAmberBand": false,
+     "inCyanBand": false
+    }
+   },
+   "council": {
+    "cloth1": {
+     "hex": "#8A3F8F",
+     "hue": 296.2,
+     "sat": 0.56,
+     "val": 0.56,
+     "inAmberBand": false,
+     "inCyanBand": false
+    },
+    "cloth2": {
+     "hex": "#5E2A62",
+     "hue": 295.7,
+     "sat": 0.57,
+     "val": 0.38,
+     "inAmberBand": false,
+     "inCyanBand": false
+    },
+    "accent": {
+     "hex": "#4FB3A6",
+     "hue": 172.2,
+     "sat": 0.56,
+     "val": 0.7,
+     "inAmberBand": false,
+     "inCyanBand": false
+    },
+    "ceramic": {
+     "hex": "#EAD3E4",
+     "hue": 315.7,
+     "sat": 0.1,
+     "val": 0.92,
+     "inAmberBand": false,
+     "inCyanBand": false
+    }
+   },
+   "polybot": {
+    "cloth1": {
+     "hex": "#39424C",
+     "hue": 211.6,
+     "sat": 0.25,
+     "val": 0.3,
+     "inAmberBand": false,
+     "inCyanBand": false
+    },
+    "cloth2": {
+     "hex": "#2A2F36",
+     "hue": 215.0,
+     "sat": 0.22,
+     "val": 0.21,
+     "inAmberBand": false,
+     "inCyanBand": false
+    },
+    "accent": {
+     "hex": "#8BD21F",
+     "hue": 83.8,
+     "sat": 0.85,
+     "val": 0.82,
+     "inAmberBand": false,
+     "inCyanBand": false
+    },
+    "ceramic": {
+     "hex": "#D4DEEA",
+     "hue": 212.7,
+     "sat": 0.09,
+     "val": 0.92,
+     "inAmberBand": false,
+     "inCyanBand": false
+    }
+   },
+   "picker": {
+    "cloth1": {
+     "hex": "#3F7A2C",
+     "hue": 105.4,
+     "sat": 0.64,
+     "val": 0.48,
+     "inAmberBand": false,
+     "inCyanBand": false
+    },
+    "cloth2": {
+     "hex": "#2E5A20",
+     "hue": 105.5,
+     "sat": 0.64,
+     "val": 0.35,
+     "inAmberBand": false,
+     "inCyanBand": false
+    },
+    "accent": {
+     "hex": "#C9622F",
+     "hue": 19.9,
+     "sat": 0.77,
+     "val": 0.79,
+     "inAmberBand": false,
+     "inCyanBand": false
+    },
+    "ceramic": {
+     "hex": "#E3E4B8",
+     "hue": 61.4,
+     "sat": 0.19,
+     "val": 0.89,
+     "inAmberBand": false,
+     "inCyanBand": false
+    }
+   },
+   "growth_measurement": {
+    "cloth1": {
+     "hex": "#2F7D44",
+     "hue": 136.2,
+     "sat": 0.62,
+     "val": 0.49,
+     "inAmberBand": false,
+     "inCyanBand": false
+    },
+    "cloth2": {
+     "hex": "#1F5C30",
+     "hue": 136.7,
+     "sat": 0.66,
+     "val": 0.36,
+     "inAmberBand": false,
+     "inCyanBand": false
+    },
+    "accent": {
+     "hex": "#E26D8F",
+     "hue": 342.6,
+     "sat": 0.52,
+     "val": 0.89,
+     "inAmberBand": false,
+     "inCyanBand": false
+    },
+    "ceramic": {
+     "hex": "#CFE8CB",
+     "hue": 111.7,
+     "sat": 0.13,
+     "val": 0.91,
+     "inAmberBand": false,
+     "inCyanBand": false
+    }
+   }
+  },
+  "enamelVsState": {},
+  "clothCeramicContrast": {
+   "henry": 1.12,
+   "librarian": 6.77,
+   "reader": 4.74,
+   "watcher": 6.94,
+   "steward": 3.84,
+   "strix": 6.28,
+   "financier": 6.95,
+   "forecaster": 6.04,
+   "council": 4.68,
+   "polybot": 7.5,
+   "picker": 3.98,
+   "growth_measurement": 3.88
+  },
+  "fail": [],
+  "flags": [
+   "henry: optic hue 43 is 7 deg from a state hue (sat 0.18)"
+  ],
+  "dominantHues": {
+   "henry": 223.4,
+   "librarian": 273.3,
+   "reader": 166.8,
+   "watcher": 10.7,
+   "steward": 59.2,
+   "strix": 347.2,
+   "financier": 322.4,
+   "forecaster": 247.9,
+   "council": 296.2,
+   "polybot": 83.8,
+   "picker": 105.4,
+   "growth_measurement": 136.2
+  },
+  "neighbourGaps": {
+   "watcher|steward": 48.5,
+   "steward|polybot": 24.6,
+   "polybot|picker": 21.6,
+   "picker|growth_measurement": 30.8,
+   "growth_measurement|reader": 30.6,
+   "reader|henry": 56.6,
+   "henry|forecaster": 24.5,
+   "forecaster|librarian": 25.4,
+   "librarian|council": 22.9,
+   "council|financier": 26.2,
+   "financier|strix": 24.8,
+   "strix|watcher": 23.5
+  },
+  "minNeighbourGap": 21.6,
+  "ok": true
+ },
+ "vertexAO": {
+  "vertices": 20983,
+  "mean": 0.843,
+  "min": 0.45,
+  "channel": "COLOR_0 (float RGB) multiplied into the palette base colour; runtime material needs vertexColors: true"
+ },
+ "agents": [
+  "henry",
+  "librarian",
+  "reader",
+  "watcher",
+  "steward",
+  "strix",
+  "financier",
+  "forecaster",
+  "council",
+  "polybot",
+  "picker",
+  "growth_measurement"
+ ],
+ "chassis": {
+  "parts": {
+   "robot_Ceramic": 1064,
+   "robot_Trim": 1084,
+   "robot_StateLight": 612,
+   "Head_Ceramic": 1368,
+   "Head_Trim": 1844,
+   "Head_Faceplate": 392,
+   "Arm.L_Ceramic": 676,
+   "Arm.L_Trim": 508,
+   "Arm.R_Ceramic": 676,
+   "Arm.R_Trim": 508,
+   "Leg.L_Ceramic": 512,
+   "Leg.L_Trim": 412,
+   "Leg.R_Ceramic": 512,
+   "Leg.R_Trim": 412
+  },
+  "partCount": 14,
+  "trianglesTotal": 10580,
+  "trianglesByPivot": {
+   "robot": 2760,
+   "Head": 3604,
+   "Arm.L": 1184,
+   "Arm.R": 1184,
+   "Leg.L": 924,
+   "Leg.R": 924
+  },
+  "pivots": {
+   "Head": [
+    0.0,
+    1.45,
+    0.0
+   ],
+   "Arm.L": [
+    -0.27,
+    1.07,
+    0.0
+   ],
+   "Arm.R": [
+    0.27,
+    1.07,
+    0.0
+   ],
+   "Leg.L": [
+    -0.125,
+    0.68,
+    0.0
+   ],
+   "Leg.R": [
+    0.125,
+    0.68,
+    0.0
+   ]
+  }
+ },
+ "wardrobes": {
+  "henry": {
+   "meshes": {
+    "henry.Arm.R.detail": 184,
+    "henry.Head.cast": 376,
+    "henry.Head.detail": 480,
+    "henry.root.cast": 2376,
+    "henry.root.detail": 764
+   },
+   "triangles": 4180,
+   "cast": 2752,
+   "detail": 1428,
+   "ao": {
+    "mean": 0.89,
+    "min": 0.45,
+    "shareBelow0.8": 0.203
+   },
+   "budget": {
+    "total": 4500,
+    "cast": 3400
+   },
+   "lightVertices": {
+    "1": 598,
+    "2": 34
+   },
+   "signature": {
+    "topY": 1.849,
+    "halfWidth": 0.574,
+    "appendixB": [
+     1.8,
+     0.48
+    ]
+   }
+  },
+  "librarian": {
+   "meshes": {
+    "librarian.Arm.L.cast": 128,
+    "librarian.Arm.L.detail": 292,
+    "librarian.Head.detail": 240,
+    "librarian.root.cast": 2916,
+    "librarian.root.detail": 620
+   },
+   "triangles": 4196,
+   "cast": 3044,
+   "detail": 1152,
+   "ao": {
+    "mean": 0.763,
+    "min": 0.45,
+    "shareBelow0.8": 0.473
+   },
+   "budget": {
+    "total": 4500,
+    "cast": 3600
+   },
+   "lightVertices": {
+    "1": 224,
+    "2": 24
+   },
+   "signature": {
+    "topY": 2.193,
+    "halfWidth": 0.522,
+    "appendixB": [
+     2.19,
+     0.3
+    ]
+   }
+  },
+  "reader": {
+   "meshes": {
+    "reader.Arm.L.cast": 128,
+    "reader.Arm.L.detail": 220,
+    "reader.Head.detail": 240,
+    "reader.Loupe.cast": 368,
+    "reader.Loupe.detail": 188,
+    "reader.root.cast": 768,
+    "reader.root.detail": 266
+   },
+   "triangles": 2178,
+   "cast": 1264,
+   "detail": 914,
+   "ao": {
+    "mean": 0.855,
+    "min": 0.45,
+    "shareBelow0.8": 0.312
+   },
+   "budget": {
+    "total": 3000,
+    "cast": 2200
+   },
+   "lightVertices": {
+    "1": 60,
+    "2": 168
+   },
+   "signature": {
+    "topY": 1.984,
+    "halfWidth": 0.46,
+    "appendixB": null
+   }
+  },
+  "watcher": {
+   "meshes": {
+    "watcher.Arm.R.cast": 40,
+    "watcher.Arm.R.detail": 40,
+    "watcher.Head.cast": 672,
+    "watcher.Head.detail": 240,
+    "watcher.root.cast": 1016,
+    "watcher.root.detail": 222
+   },
+   "triangles": 2230,
+   "cast": 1728,
+   "detail": 502,
+   "ao": {
+    "mean": 0.92,
+    "min": 0.45,
+    "shareBelow0.8": 0.133
+   },
+   "budget": {
+    "total": 3000,
+    "cast": 2300
+   },
+   "lightVertices": {
+    "1": 48,
+    "2": 52
+   },
+   "signature": {
+    "topY": 2.326,
+    "halfWidth": 0.526,
+    "appendixB": null
+   }
+  },
+  "steward": {
+   "meshes": {
+    "steward.Arm.L.cast": 180,
+    "steward.Arm.L.detail": 60,
+    "steward.Arm.R.cast": 180,
+    "steward.Arm.R.detail": 60,
+    "steward.Head.cast": 884,
+    "steward.Head.detail": 240,
+    "steward.root.cast": 736,
+    "steward.root.detail": 282
+   },
+   "triangles": 2622,
+   "cast": 1980,
+   "detail": 642,
+   "ao": {
+    "mean": 0.847,
+    "min": 0.45,
+    "shareBelow0.8": 0.314
+   },
+   "budget": {
+    "total": 3500,
+    "cast": 2600
+   },
+   "lightVertices": {
+    "1": 60,
+    "2": 38
+   },
+   "signature": {
+    "topY": 1.795,
+    "halfWidth": 0.449,
+    "appendixB": null
+   }
+  },
+  "strix": {
+   "meshes": {
+    "strix.Arm.L.cast": 1076,
+    "strix.Arm.L.detail": 120,
+    "strix.Arm.R.cast": 300,
+    "strix.Head.cast": 832,
+    "strix.Head.detail": 240,
+    "strix.root.cast": 763,
+    "strix.root.detail": 222
+   },
+   "triangles": 3553,
+   "cast": 2971,
+   "detail": 582,
+   "ao": {
+    "mean": 0.784,
+    "min": 0.45,
+    "shareBelow0.8": 0.505
+   },
+   "budget": {
+    "total": 4000,
+    "cast": 3200
+   },
+   "lightVertices": {
+    "1": 160,
+    "2": 24
+   },
+   "signature": {
+    "topY": 2.096,
+    "halfWidth": 0.576,
+    "appendixB": [
+     2,
+     0.45
+    ]
+   }
+  },
+  "financier": {
+   "meshes": {
+    "financier.Arm.L.cast": 132,
+    "financier.Arm.L.detail": 12,
+    "financier.Arm.R.cast": 156,
+    "financier.Arm.R.detail": 104,
+    "financier.Head.detail": 240,
+    "financier.root.cast": 1136,
+    "financier.root.detail": 304
+   },
+   "triangles": 2084,
+   "cast": 1424,
+   "detail": 660,
+   "ao": {
+    "mean": 0.867,
+    "min": 0.45,
+    "shareBelow0.8": 0.267
+   },
+   "budget": {
+    "total": 3500,
+    "cast": 2700
+   },
+   "lightVertices": {
+    "1": 54,
+    "2": 50
+   },
+   "signature": {
+    "topY": 1.766,
+    "halfWidth": 0.513,
+    "appendixB": null
+   }
+  },
+  "forecaster": {
+   "meshes": {
+    "forecaster.Arm.R.cast": 80,
+    "forecaster.Arm.R.detail": 128,
+    "forecaster.Head.detail": 240,
+    "forecaster.root.cast": 2072,
+    "forecaster.root.detail": 806
+   },
+   "triangles": 3326,
+   "cast": 2152,
+   "detail": 1174,
+   "ao": {
+    "mean": 0.862,
+    "min": 0.45,
+    "shareBelow0.8": 0.272
+   },
+   "budget": {
+    "total": 4500,
+    "cast": 3500
+   },
+   "lightVertices": {
+    "1": 60,
+    "2": 128
+   },
+   "signature": {
+    "topY": 1.941,
+    "halfWidth": 0.525,
+    "appendixB": null
+   }
+  },
+  "council": {
+   "meshes": {
+    "council.Diptych.cast": 88,
+    "council.Diptych.detail": 32,
+    "council.Head.cast": 240,
+    "council.Head.detail": 276,
+    "council.root.cast": 1440,
+    "council.root.detail": 62
+   },
+   "triangles": 2138,
+   "cast": 1768,
+   "detail": 370,
+   "ao": {
+    "mean": 0.901,
+    "min": 0.45,
+    "shareBelow0.8": 0.194
+   },
+   "budget": {
+    "total": 3500,
+    "cast": 2800
+   },
+   "lightVertices": {
+    "1": 72,
+    "2": 32
+   },
+   "signature": {
+    "topY": 2.038,
+    "halfWidth": 0.43,
+    "appendixB": null
+   }
+  },
+  "polybot": {
+   "meshes": {
+    "polybot.Arm.L.cast": 132,
+    "polybot.Arm.L.detail": 44,
+    "polybot.Arm.R.cast": 132,
+    "polybot.Arm.R.detail": 44,
+    "polybot.Head.cast": 1020,
+    "polybot.Head.detail": 644,
+    "polybot.root.cast": 1180,
+    "polybot.root.detail": 128
+   },
+   "triangles": 3324,
+   "cast": 2464,
+   "detail": 860,
+   "ao": {
+    "mean": 0.862,
+    "min": 0.45,
+    "shareBelow0.8": 0.298
+   },
+   "budget": {
+    "total": 3500,
+    "cast": 2800
+   },
+   "lightVertices": {
+    "1": 144,
+    "2": 24
+   },
+   "signature": {
+    "topY": 1.795,
+    "halfWidth": 0.443,
+    "appendixB": [
+     1.8,
+     0.35
+    ]
+   }
+  },
+  "picker": {
+   "meshes": {
+    "picker.Arm.L.cast": 132,
+    "picker.Arm.L.detail": 12,
+    "picker.Head.cast": 1528,
+    "picker.Head.detail": 284,
+    "picker.root.cast": 936,
+    "picker.root.detail": 268
+   },
+   "triangles": 3160,
+   "cast": 2596,
+   "detail": 564,
+   "ao": {
+    "mean": 0.909,
+    "min": 0.45,
+    "shareBelow0.8": 0.171
+   },
+   "budget": {
+    "total": 3500,
+    "cast": 2600
+   },
+   "lightVertices": {
+    "1": 90,
+    "2": 24
+   },
+   "signature": {
+    "topY": 1.814,
+    "halfWidth": 0.512,
+    "appendixB": null
+   }
+  },
+  "growth_measurement": {
+   "meshes": {
+    "growth_measurement.Arm.R.cast": 88,
+    "growth_measurement.Arm.R.detail": 256,
+    "growth_measurement.Head.detail": 240,
+    "growth_measurement.root.cast": 1669,
+    "growth_measurement.root.detail": 86
+   },
+   "triangles": 2339,
+   "cast": 1757,
+   "detail": 582,
+   "ao": {
+    "mean": 0.824,
+    "min": 0.45,
+    "shareBelow0.8": 0.331
+   },
+   "budget": {
+    "total": 3500,
+    "cast": 2500
+   },
+   "lightVertices": {
+    "1": 60,
+    "2": 42
+   },
+   "signature": {
+    "topY": 2.229,
+    "halfWidth": 0.464,
+    "appendixB": null
+   }
+  }
+ },
+ "palette": {
+  "wardrobe": "128x128 base + ORM, 8 cols x 16 rows, nearest",
+  "chassisTrim": "64x64 base + ORM, 4 x 4"
+ },
+ "notYetBuilt": [
+  "henry.root.seated.cast (Henry seated mantle variant, C4 follow-up)",
+  "prop bones reader.Loupe / council.Diptych (C2c)"
+ ],
+ "validation": {
+  "ok": true,
+  "errors": [],
+  "warnings": [
+   "henry: halfWidth 0.574 vs Appendix B 0.48 (feed the real value back to agentLook)",
+   "librarian: halfWidth 0.522 vs Appendix B 0.3 (feed the real value back to agentLook)",
+   "watcher: garment within 0.093 m of the swept leg axis (leg radius 0.095)",
+   "strix: signatureTopY 2.096 vs Appendix B 2 (feed the real value back to agentLook)",
+   "strix: halfWidth 0.576 vs Appendix B 0.45 (feed the real value back to agentLook)",
+   "polybot: halfWidth 0.443 vs Appendix B 0.35 (feed the real value back to agentLook)"
+  ]
+ }
+}

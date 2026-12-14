@@ -6,6 +6,7 @@
 //! Heavily "inspired" by the Candle Whisper example:
 //! https://github.com/huggingface/candle/tree/main/candle-examples/whisper
 
+use super::whisper_segments::{decoded_window, timestamp_floor, DecodedWindow};
 use crate::config::paths::Paths;
 
 pub const LOCAL_WHISPER_MODEL_CONFIG_KEY: &str = "LOCAL_WHISPER_MODEL";
@@ -178,10 +179,23 @@ pub fn get_model(id: &str) -> Option<&'static WhisperModel> {
     MODELS.iter().find(|m| m.id == id)
 }
 
-pub fn recommend_model() -> &'static str {
-    let has_gpu_or_metal = Device::new_cuda(0).is_ok() || Device::new_metal(0).is_ok();
+fn whisper_device() -> Device {
+    if let Ok(device) = Device::new_cuda(0) {
+        return device;
+    }
+    // Candle 0.11 indexes its runtime Metal device list without checking its
+    // length. Sandboxed macOS processes can legitimately see an empty list.
+    #[cfg(target_os = "macos")]
+    if !objc2_metal::MTLCopyAllDevices().is_empty() {
+        if let Ok(device) = Device::new_metal(0) {
+            return device;
+        }
+    }
+    Device::Cpu
+}
 
-    if has_gpu_or_metal {
+pub fn recommend_model() -> &'static str {
+    if !whisper_device().is_cpu() {
         "small"
     } else {
         let cpu_count = sys_info::cpu_num().unwrap_or(1) as u64;
@@ -215,16 +229,8 @@ impl WhisperTranscriber {
     ) -> Result<Self> {
         tracing::debug!(model_id, "initializing whisper transcriber");
 
-        let device = if let Ok(device) = Device::new_cuda(0) {
-            tracing::debug!("using CUDA device");
-            device
-        } else if let Ok(device) = Device::new_metal(0) {
-            tracing::debug!("using Metal device");
-            device
-        } else {
-            tracing::debug!("using CPU device");
-            Device::Cpu
-        };
+        let device = whisper_device();
+        tracing::debug!(device = ?device.location(), "selected Whisper inference device");
 
         let model_path_ref = model_path.as_ref();
         tracing::debug!(path = %model_path_ref.display(), "loading model from path");
@@ -313,7 +319,14 @@ impl WhisperTranscriber {
             return Ok(String::new());
         }
 
-        let (mel_tensor, actual_content_frames) = self.prepare_audio_input(audio_data)?;
+        let Some((mel_tensor, actual_content_frames)) = self.prepare_audio_input(audio_data)?
+        else {
+            tracing::debug!(
+                audio_bytes = audio_data.len(),
+                "decoded exact digital silence"
+            );
+            return Ok(String::new());
+        };
         let (_, _, padded_frames) = mel_tensor.dims3()?;
 
         let content_frames = actual_content_frames.min(padded_frames);
@@ -347,15 +360,18 @@ impl WhisperTranscriber {
             let segment_size = usize::min(content_frames - seek, N_FRAMES);
             tracing::debug!(segment_num, segment_size, seek, "processing segment");
 
-            let segment_text_tokens =
+            let segment =
                 self.process_segment(&mel_tensor, seek, segment_size, segment_num, num_segments)?;
 
             tracing::debug!(
-                tokens_in_segment = segment_text_tokens.len(),
+                tokens_in_segment = segment.text_tokens.len(),
+                advance_frames = segment.advance_frames,
                 "segment produced tokens"
             );
-            all_text_tokens.extend(segment_text_tokens);
-            seek += segment_size;
+            all_text_tokens.extend(segment.text_tokens);
+            // Timestamp decoding may stop before the end of this window.
+            // Preserve the remaining audio instead of skipping later speech.
+            seek += segment.advance_frames;
         }
 
         tracing::debug!(
@@ -386,9 +402,12 @@ impl WhisperTranscriber {
         Ok(result)
     }
 
-    fn prepare_audio_input(&self, audio_data: &[u8]) -> Result<(Tensor, usize)> {
+    fn prepare_audio_input(&self, audio_data: &[u8]) -> Result<Option<(Tensor, usize)>> {
         tracing::debug!(audio_bytes = audio_data.len(), "decoding audio to PCM");
         let pcm_data = decode_audio_simple(audio_data)?;
+        if is_exact_digital_silence(&pcm_data) {
+            return Ok(None);
+        }
         let pcm_samples = pcm_data.len();
         tracing::debug!(pcm_samples, "converting PCM to mel spectrogram");
 
@@ -412,7 +431,7 @@ impl WhisperTranscriber {
             &self.device,
         )?;
 
-        Ok((mel_tensor, actual_content_frames))
+        Ok(Some((mel_tensor, actual_content_frames)))
     }
 
     fn process_segment(
@@ -422,7 +441,7 @@ impl WhisperTranscriber {
         segment_size: usize,
         _segment_num: usize,
         _num_segments: usize,
-    ) -> Result<Vec<u32>> {
+    ) -> Result<DecodedWindow> {
         let _time_offset = (seek * 160) as f32 / 16000.0; // HOP_LENGTH = 160
         let _segment_duration = (segment_size * 160) as f32 / 16000.0;
         let mel_segment = mel_tensor.narrow(2, seek, segment_size)?;
@@ -511,20 +530,22 @@ impl WhisperTranscriber {
             "all tokens generated in segment"
         );
 
-        let segment_text_tokens: Vec<u32> = tokens[3..]
-            .iter()
-            .filter(|&&t| t != EOT_TOKEN && t < TIMESTAMP_BEGIN)
-            .copied()
-            .collect();
+        let segment = decoded_window(
+            &tokens[SAMPLE_BEGIN..],
+            segment_size,
+            TIMESTAMP_BEGIN,
+            EOT_TOKEN,
+            N_FRAMES / self.config.max_source_positions,
+        );
 
-        if segment_text_tokens.is_empty() && tokens.len() > 3 {
+        if segment.text_tokens.is_empty() && tokens.len() > 3 {
             tracing::debug!(
                 raw_tokens = ?&tokens[3..],
                 "no text tokens found after filtering (all were EOT or timestamps)"
             );
         }
 
-        Ok(segment_text_tokens)
+        Ok(segment)
     }
 
     fn apply_timestamp_rules(&self, input_logits: &Tensor, tokens: &[u32]) -> Result<Tensor> {
@@ -611,15 +632,7 @@ impl WhisperTranscriber {
             }
         }
 
-        let timestamp_tokens: Vec<u32> = sampled_tokens
-            .iter()
-            .filter(|&&t| t >= TIMESTAMP_BEGIN)
-            .cloned()
-            .collect();
-
-        if !timestamp_tokens.is_empty() {
-            let timestamp_last = timestamp_tokens.last().unwrap() + 1;
-
+        if let Some(timestamp_last) = timestamp_floor(sampled_tokens, TIMESTAMP_BEGIN) {
             for i in 0..vocab_size {
                 mask_buffer[i as usize] = if i >= TIMESTAMP_BEGIN && i < timestamp_last {
                     f32::NEG_INFINITY
@@ -1091,6 +1104,13 @@ fn decode_audio_simple(audio_data: &[u8]) -> Result<Vec<f32>> {
     Ok(resampled)
 }
 
+/// True only when decoded audio contains samples and every decoded sample is
+/// exactly zero. This is a no-inference fast path for digital silence, not a
+/// loudness threshold; quiet speech and low-level noise continue to Whisper.
+fn is_exact_digital_silence(samples: &[f32]) -> bool {
+    !samples.is_empty() && samples.iter().all(|sample| *sample == 0.0)
+}
+
 fn audio_buffer_to_f32(buffer: &AudioBufferRef) -> Vec<f32> {
     let num_channels = buffer.spec().channels.count();
     let num_frames = buffer.frames();
@@ -1331,6 +1351,50 @@ mod tests {
     const AAC_MONO: &[u8] = include_bytes!("testdata/speech_mono_16k_aac.m4a");
     const AAC_STEREO: &[u8] = include_bytes!("testdata/speech_stereo_16k_aac.m4a");
     const ALAC_MONO: &[u8] = include_bytes!("testdata/speech_mono_16k_alac.m4a");
+
+    fn pcm16_mono_wav(samples: &[i16]) -> Vec<u8> {
+        let data_len = (samples.len() * 2) as u32;
+        let mut wav = Vec::with_capacity(44 + data_len as usize);
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes()); // PCM fmt chunk size
+        wav.extend_from_slice(&1u16.to_le_bytes()); // PCM format
+        wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+        wav.extend_from_slice(&16_000u32.to_le_bytes());
+        wav.extend_from_slice(&32_000u32.to_le_bytes()); // byte rate
+        wav.extend_from_slice(&2u16.to_le_bytes()); // block align
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_len.to_le_bytes());
+        for sample in samples {
+            wav.extend_from_slice(&sample.to_le_bytes());
+        }
+        wav
+    }
+
+    #[test]
+    fn exact_silence_detection_uses_decoded_samples_without_thresholding() {
+        let silence_wav = pcm16_mono_wav(&vec![0; 4 * 16_000]);
+        let silence = decode_audio_simple(&silence_wav).expect("valid silent WAV should decode");
+        assert_eq!(silence.len(), 4 * 16_000);
+        assert!(is_exact_digital_silence(&silence));
+
+        let mut tiny_signal = vec![0; 4 * 16_000];
+        tiny_signal[32_000] = 1;
+        let non_silence_wav = pcm16_mono_wav(&tiny_signal);
+        let non_silence = decode_audio_simple(&non_silence_wav)
+            .expect("valid WAV with a nonzero sample should decode");
+        assert!(!is_exact_digital_silence(&non_silence));
+        assert!(non_silence.iter().any(|sample| *sample != 0.0));
+    }
+
+    #[test]
+    fn exact_silence_detection_rejects_empty_and_preserves_signed_zero() {
+        assert!(!is_exact_digital_silence(&[]));
+        assert!(is_exact_digital_silence(&[0.0, -0.0, 0.0]));
+        assert!(!is_exact_digital_silence(&[f32::from_bits(1)]));
+    }
 
     /// What the container alone says, before any decoder exists. This is the
     /// exact information the old guard had to work with.

@@ -2,6 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>ai.permagent.ios.library-refresh</string>
+	</array>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
@@ -20,6 +24,15 @@
 	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>INAlternativeAppNames</key>
+	<array>
+		<dict>
+			<key>INAlternativeAppName</key>
+			<string>Henry</string>
+			<key>INAlternativeAppNamePronunciationHint</key>
+			<string>henry</string>
+		</dict>
+	</array>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>NSAppTransportSecurity</key>
@@ -43,15 +56,12 @@
 	<string>Permagent connects to your Permagent hub on your local network or tailnet.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Permagent uses the microphone to dictate notes, record meetings you choose to record, and talk with your agent.</string>
-	<key>INAlternativeAppNames</key>
-	<array>
-		<dict>
-			<key>INAlternativeAppName</key>
-			<string>Henry</string>
-			<key>INAlternativeAppNamePronunciationHint</key>
-			<string>henry</string>
-		</dict>
-	</array>
+	<key>PermagentAPNsEnvironment</key>
+	<string>$(PERMAGENT_APS_ENVIRONMENT)</string>
+	<key>PermagentGitDirty</key>
+	<string>unknown</string>
+	<key>PermagentGitSHA</key>
+	<string>unknown</string>
 	<key>UIAppFonts</key>
 	<array>
 		<string>Inter-Regular.otf</string>
@@ -66,6 +76,7 @@
 	</array>
 	<key>UIBackgroundModes</key>
 	<array>
+		<string>fetch</string>
 		<string>audio</string>
 	</array>
 	<key>UILaunchScreen</key>

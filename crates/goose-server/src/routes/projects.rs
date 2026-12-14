@@ -18,9 +18,11 @@
 //!   DELETE /api/projects/:id/memories/:memory_id — Disassociate a memory
 //!   GET    /api/projects/:id/notes               — List a project's notes
 //!   POST   /api/projects/:id/notes               — Create a note ({title?, body}), indexed into the Brain
+//!   PUT    /api/projects/:id/notes/:note_id      — Edit a NON-meeting note (body + version token)
 //!   DELETE /api/projects/:id/notes/:note_id      — Delete a note
-//!   POST   /api/projects/:id/index-code          — Parse the project's codebase into a Brain code map
+//!   POST   /api/projects/:id/index-code          — Parse the project's codebase into a Brain code map (?scope=map: map only, knowledge ingest detached)
 //!   GET    /api/projects/:id/stack               — List the project's stack entries (#512)
+//!   GET    /api/projects/:id/stack/detected      — Discover declared stack from connected code
 //!   POST   /api/projects/:id/stack               — Add a stack entry ({serviceName, category?, identity?, notes?, dashboardUrl?})
 //!   PATCH  /api/projects/:id/stack/:entry_id     — Edit a stack entry (double-Option clears for identity/dashboardUrl)
 //!   DELETE /api/projects/:id/stack/:entry_id     — Remove a stack entry
@@ -447,25 +449,40 @@ async fn update_project_handler(
 async fn delete_project_handler(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
-) -> Result<Json<DeleteResponse>, (StatusCode, String)> {
+) -> Result<Json<DeleteResponse>, axum::response::Response> {
+    let internal = |e: String| (StatusCode::INTERNAL_SERVER_ERROR, e).into_response();
     let pool = state
         .session_manager()
         .pool_clone()
         .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        .map_err(|e| internal(e.to_string()))?;
     let project = projects::get_project_by_id_or_slug(&pool, &id)
         .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
-        .ok_or((StatusCode::NOT_FOUND, "Project not found".to_string()))?;
+        .map_err(internal)?
+        .ok_or_else(|| (StatusCode::NOT_FOUND, "Project not found".to_string()).into_response())?;
     if project.id == PERSONAL_PROJECT_ID {
         return Err((
             StatusCode::FORBIDDEN,
             "Cannot delete the Personal project".to_string(),
-        ));
+        )
+            .into_response());
     }
+    // The meetings of the project go first (transcripts, per-person notes, Brain
+    // memory, hidden sessions): deleting the project only cascades its notes and
+    // triage rows. 409 when one is being written up, with nothing deleted.
+    super::meetings::delete_project_meetings(&state, &pool, &project.id)
+        .await
+        .map_err(IntoResponse::into_response)?;
     let deleted = projects::delete_project(&pool, &project.id)
         .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        .map_err(|e| {
+            // A meeting saved while the project was being deleted: nothing was deleted.
+            if e == projects::MEETINGS_REMAIN {
+                let body = serde_json::json!({ "error": e, "reason": "meetings_remain" });
+                return (StatusCode::CONFLICT, Json(body)).into_response();
+            }
+            (StatusCode::INTERNAL_SERVER_ERROR, e).into_response()
+        })?;
     // `projects::delete_project` emits `project_changed(deleted)`.
     Ok(Json(DeleteResponse { deleted }))
 }
@@ -593,6 +610,14 @@ async fn list_project_people_handler(
                 &latest,
             );
         }
+    }
+    // Dag K owner-identity (2026-09-26): the owner's own record can be
+    // associated with a project like any contact, and this list must render it
+    // as "You" too — the People → List directory is not the only surface that
+    // reads `person.is_self`.
+    let owner = permagent::config::agent_identity::load_owner_identity();
+    for pp in &mut people {
+        permagent::people::overlay_owner_self(std::slice::from_mut(&mut pp.person), &owner);
     }
     Ok(Json(people))
 }
@@ -972,14 +997,7 @@ pub(crate) async fn save_project_document(
         ));
     }
 
-    let docs_base = dirs::home_dir()
-        .ok_or((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "no home directory".to_string(),
-        ))?
-        .join(".permagent")
-        .join("project-docs")
-        .join(&project.id);
+    let docs_base = permagent::config::paths::Paths::in_data_dir("project-docs").join(&project.id);
 
     let doc_id = uuid::Uuid::now_v7().to_string();
     let dir = docs_base.join(&doc_id);
@@ -1218,17 +1236,82 @@ struct CreateNoteRequest {
     title: Option<String>,
     body: String,
     /// Optional note kind. `"meeting"` marks a meeting transcript — after the
-    /// note lands, a background pass extracts action items onto the project's
-    /// kanban (see `extract_meeting_todos`). Absent/other kinds change nothing.
+    /// note lands, a durable Orchestrator triage pass extracts action items
+    /// onto the project's kanban (see `meeting_triage`). Absent/other kinds
+    /// change nothing.
     #[serde(default)]
     kind: Option<String>,
+    /// Client-stable recording identity — required for `kind: "meeting"`.
+    #[serde(default, rename = "recordingId")]
+    recording_id: Option<String>,
+    /// Optional meeting details for `kind: "meeting"` (title, times, attendees).
+    /// Absent: the meeting is created from the note title alone. Kept as raw JSON
+    /// and read leniently (`permagent::meetings::parse_meeting_meta`): metadata
+    /// of the wrong shape must never fail the note save.
+    #[serde(default)]
+    meeting: Option<serde_json::Value>,
+}
+
+/// Why a note create failed: the usual `(status, text)`, or a replayed save of a
+/// meeting the owner deleted (410, JSON `{ error, reason: "meeting_deleted" }`).
+enum CreateNoteError {
+    Plain(StatusCode, String),
+    MeetingDeleted(String),
+}
+
+impl From<(StatusCode, String)> for CreateNoteError {
+    fn from((status, message): (StatusCode, String)) -> Self {
+        Self::Plain(status, message)
+    }
+}
+
+impl IntoResponse for CreateNoteError {
+    fn into_response(self) -> axum::response::Response {
+        match self {
+            Self::Plain(status, message) => (status, message).into_response(),
+            Self::MeetingDeleted(message) => (
+                StatusCode::GONE,
+                Json(serde_json::json!({ "error": message, "reason": "meeting_deleted" })),
+            )
+                .into_response(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateNoteResponse {
+    #[serde(flatten)]
+    note: ProjectNote,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    triage: Option<permagent::meeting_triage::MeetingTriageReceipt>,
+    /// The note's version token, for a later `PUT` (`expectedUpdatedAt`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version_token: Option<String>,
+}
+
+/// One entry of the notes list: the note (snake_case fields, as always) plus, for a
+/// meeting note, `kind`, `recording_id` (= the meeting id) and `summary_edited`
+/// (also for notes saved before meetings existed), and `versionToken` for every note.
+#[derive(Serialize)]
+struct NoteListItem {
+    #[serde(flatten)]
+    note: ProjectNote,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recording_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    summary_edited: Option<bool>,
+    #[serde(rename = "versionToken", skip_serializing_if = "Option::is_none")]
+    version_token: Option<String>,
 }
 
 /// GET /api/projects/{id}/notes — notes attached to a project, newest first.
 async fn list_project_notes_handler(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
-) -> Result<Json<Vec<ProjectNote>>, (StatusCode, String)> {
+) -> Result<Json<Vec<NoteListItem>>, (StatusCode, String)> {
     let pool = state
         .session_manager()
         .pool_clone()
@@ -1241,9 +1324,31 @@ async fn list_project_notes_handler(
     let notes = project_notes::list_notes(&pool, &project.id)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let notes: Vec<_> = notes
+    // Both lookups only add fields: a failure is logged and the list still loads.
+    let meeting_fields = permagent::meetings::note_meeting_fields(&pool, &project.id)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!(project = %project.id, error = %e, "meeting fields of the notes list");
+            Default::default()
+        });
+    let tokens = project_notes::note_version_tokens(&pool, &project.id)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!(project = %project.id, error = %e, "version tokens of the notes list");
+            Default::default()
+        });
+    let notes: Vec<NoteListItem> = notes
         .into_iter()
-        .map(|n| project_notes::with_export_path(n, &project.slug))
+        .map(|n| {
+            let fields = meeting_fields.get(&n.id);
+            NoteListItem {
+                kind: fields.map(|_| "meeting"),
+                recording_id: fields.map(|f| f.recording_id.clone()),
+                summary_edited: fields.map(|f| f.summary_edited),
+                version_token: tokens.get(&n.id).cloned(),
+                note: project_notes::with_export_path(n, &project.slug),
+            }
+        })
         .collect();
     Ok(Json(notes))
 }
@@ -1259,9 +1364,9 @@ async fn create_project_note_handler(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
     Json(req): Json<CreateNoteRequest>,
-) -> Result<Json<ProjectNote>, (StatusCode, String)> {
+) -> Result<Json<CreateNoteResponse>, CreateNoteError> {
     if req.body.trim().is_empty() {
-        return Err((StatusCode::BAD_REQUEST, "note body is empty".to_string()));
+        return Err((StatusCode::BAD_REQUEST, "note body is empty".to_string()).into());
     }
 
     let pool = state
@@ -1274,366 +1379,341 @@ async fn create_project_note_handler(
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
         .ok_or((StatusCode::NOT_FOUND, "Project not found".to_string()))?;
 
-    let note = project_notes::create_note_indexed(
+    let is_meeting = req.kind.as_deref() == Some("meeting");
+    let (note, triage) = if is_meeting {
+        let (recording_id, idempotent_recording) =
+            permagent::meeting_triage::resolve_recording_id(req.recording_id.as_deref());
+        let meeting_meta = req
+            .meeting
+            .as_ref()
+            .and_then(permagent::meetings::parse_meeting_meta);
+        let saved = permagent::meeting_triage::save_meeting_note_with_meta(
+            &pool,
+            state.brain.as_ref(),
+            &project.id,
+            &recording_id,
+            idempotent_recording,
+            req.title.as_deref(),
+            &req.body,
+            meeting_meta.as_ref(),
+        )
+        .await
+        .map_err(|e| -> CreateNoteError {
+            match e {
+                permagent::meeting_triage::MeetingSaveError::EmptyBody => {
+                    (StatusCode::BAD_REQUEST, e.message()).into()
+                }
+                permagent::meeting_triage::MeetingSaveError::BodyConflict { .. } => {
+                    (StatusCode::CONFLICT, e.message()).into()
+                }
+                permagent::meeting_triage::MeetingSaveError::Deleted => {
+                    CreateNoteError::MeetingDeleted(e.message())
+                }
+                permagent::meeting_triage::MeetingSaveError::Database(msg) => {
+                    tracing::error!(project = %project.id, error = %msg, "meeting save failed");
+                    (StatusCode::INTERNAL_SERVER_ERROR, msg).into()
+                }
+            }
+        })?;
+        (saved.note, Some(saved.triage))
+    } else {
+        let note = project_notes::create_note_indexed(
+            &pool,
+            state.brain.as_ref(),
+            &project.id,
+            req.title.as_deref(),
+            &req.body,
+        )
+        .await
+        .map_err(|e| {
+            tracing::error!(project = %project.id, error = %e, "project note create failed");
+            (StatusCode::INTERNAL_SERVER_ERROR, e)
+        })?;
+        (note, None)
+    };
+
+    if is_meeting {
+        if triage.as_ref().is_some_and(|t| t.created) {
+            project_notes::write_note_export(
+                &pool,
+                &project.slug,
+                &project.name,
+                &note,
+                req.kind.as_deref(),
+                None,
+            )
+            .await;
+        }
+        permagent::meeting_triage::spawn_drain(pool.clone(), state.brain.clone());
+    } else {
+        project_notes::write_note_export(
+            &pool,
+            &project.slug,
+            &project.name,
+            &note,
+            req.kind.as_deref(),
+            None,
+        )
+        .await;
+    }
+    let note = project_notes::with_export_path(note, &project.slug);
+    let version_token = project_notes::note_version_token(&pool, &project.id, &note.id)
+        .await
+        .ok()
+        .flatten();
+
+    tracing::info!(
+        project = %project.id,
+        note = %note.id,
+        meeting = is_meeting,
+        "project note created"
+    );
+    events::emit(events::project_changed(&project.id, "notes"));
+
+    Ok(Json(CreateNoteResponse {
+        note,
+        triage,
+        version_token,
+    }))
+}
+
+/// Longest note body the edit route accepts (characters).
+const MAX_NOTE_EDIT_CHARS: usize = 200_000;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateNoteRequest {
+    body: Option<String>,
+    /// The `versionToken` the client read, sent back unchanged.
+    expected_updated_at: Option<String>,
+}
+
+#[derive(Serialize)]
+struct SavedNote {
+    #[serde(flatten)]
+    note: ProjectNote,
+    #[serde(rename = "versionToken")]
+    version_token: String,
+}
+
+type JsonError = (StatusCode, Json<serde_json::Value>);
+
+fn json_error(status: StatusCode, message: &str, extra: serde_json::Value) -> JsonError {
+    let mut body = serde_json::json!({ "error": message });
+    if let (Some(target), Some(extra)) = (body.as_object_mut(), extra.as_object()) {
+        for (key, value) in extra {
+            target.insert(key.clone(), value.clone());
+        }
+    }
+    (status, Json(body))
+}
+
+fn note_internal(error: impl std::fmt::Display) -> JsonError {
+    tracing::error!(%error, "note edit failed");
+    json_error(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "the note could not be saved; see the daemon log",
+        serde_json::json!({}),
+    )
+}
+
+fn note_not_found(what: &str) -> JsonError {
+    json_error(StatusCode::NOT_FOUND, what, serde_json::json!({}))
+}
+
+/// PUT /api/projects/{id}/notes/{note_id} `{ body, expectedUpdatedAt }` — edit a
+/// NON-meeting note. 422 for a meeting note (checked first: its text is edited
+/// through `PUT /api/meetings/{id}/summary`); then `expectedUpdatedAt` is the
+/// note's `versionToken` (400 without it); 409 with the current token when the note
+/// changed since. Answers with the saved note and its new `versionToken`. Errors
+/// are `{ "error": ... }`, including a malformed body.
+async fn update_project_note_handler(
+    State(state): State<Arc<AppState>>,
+    Path((id, note_id)): Path<(String, String)>,
+    raw: axum::body::Bytes,
+) -> Result<Json<SavedNote>, JsonError> {
+    let req: UpdateNoteRequest = serde_json::from_slice(&raw).map_err(|e| {
+        json_error(
+            StatusCode::BAD_REQUEST,
+            &format!("the request body is not the expected JSON: {e}"),
+            serde_json::json!({}),
+        )
+    })?;
+    let pool = state
+        .session_manager()
+        .pool_clone()
+        .await
+        .map_err(note_internal)?;
+    let project = projects::get_project_by_id_or_slug(&pool, &id)
+        .await
+        .map_err(note_internal)?
+        .ok_or_else(|| note_not_found("Project not found"))?;
+    let missing = || note_not_found("Note not found");
+    project_notes::get_note(&pool, &project.id, &note_id)
+        .await
+        .map_err(note_internal)?
+        .ok_or_else(missing)?;
+    let meeting_id = permagent::meetings::meeting_id_for_note(&pool, &project.id, &note_id)
+        .await
+        .map_err(note_internal)?;
+    if let Some(meeting_id) = meeting_id {
+        return Err(json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "this is a meeting note: edit its summary with PUT /api/meetings/{id}/summary",
+            serde_json::json!({ "reason": "meeting_note", "meetingId": meeting_id }),
+        ));
+    }
+    let Some(expected) = req
+        .expected_updated_at
+        .as_deref()
+        .filter(|token| !token.trim().is_empty())
+    else {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "expectedUpdatedAt is required: send the versionToken you read",
+            serde_json::json!({}),
+        ));
+    };
+    let Some(body) = req.body.as_deref().filter(|b| !b.trim().is_empty()) else {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "note body is empty",
+            serde_json::json!({}),
+        ));
+    };
+    if body.chars().count() > MAX_NOTE_EDIT_CHARS {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "note body is too long",
+            serde_json::json!({}),
+        ));
+    }
+
+    let outcome =
+        project_notes::update_note_body_if_version(&pool, &project.id, &note_id, body, expected)
+            .await
+            .map_err(note_internal)?;
+    match outcome {
+        project_notes::NoteEdit::Saved => {}
+        project_notes::NoteEdit::Conflict { current } => {
+            return Err(json_error(
+                StatusCode::CONFLICT,
+                "the note changed since it was opened; reload and try again",
+                serde_json::json!({
+                    "reason": "conflict",
+                    "updatedAt": current,
+                    "versionToken": current,
+                }),
+            ));
+        }
+        project_notes::NoteEdit::NotFound => return Err(missing()),
+    }
+
+    let note = project_notes::get_note(&pool, &project.id, &note_id)
+        .await
+        .map_err(note_internal)?
+        .ok_or_else(missing)?;
+    let version_token = project_notes::note_version_token(&pool, &project.id, &note_id)
+        .await
+        .map_err(note_internal)?
+        .unwrap_or_default();
+    // Re-index and re-export the new text, as the other note writes do. The row is
+    // the durable record, so a failure here is logged and the save still stands.
+    if let Err(e) = project_notes::index_note_in_brain(
         &pool,
         state.brain.as_ref(),
         &project.id,
-        req.title.as_deref(),
-        &req.body,
+        &note.id,
+        note.title.as_deref(),
+        &note.body,
     )
     .await
-    .map_err(|e| {
-        tracing::error!(project = %project.id, error = %e, "project note create failed");
-        (StatusCode::INTERNAL_SERVER_ERROR, e)
-    })?;
-
-    project_notes::write_note_export(
-        &project.slug,
-        &project.name,
-        &note,
-        req.kind.as_deref(),
-        None,
-    )
-    .await;
-    let note = project_notes::with_export_path(note, &project.slug);
-
-    tracing::info!(project = %project.id, note = %note.id, "project note created");
-    // #629 liveness: broadcast so other connected clients refresh the notes panel.
-    events::emit(events::project_changed(&project.id, "notes"));
-
-    // Meeting transcripts drive the kanban without being asked (ruling
-    // 2026-08-06): a background fast-model pass pulls the action items out of
-    // the transcript and files each as a card on this project's board. Spawned
-    // detached — the note is already durable, and a model failure must never
-    // affect the save.
-    if req.kind.as_deref() == Some("meeting") {
-        let pool_bg = pool.clone();
-        let project_bg = project.clone();
-        let note_body = req.body.clone();
-        let note_id = note.id.clone();
-        let brain_bg = state.brain.clone();
-        tokio::spawn(async move {
-            extract_meeting_todos(
-                &pool_bg,
-                brain_bg.as_ref(),
-                &project_bg,
-                &note_id,
-                &note_body,
-            )
-            .await;
-        });
-    }
-
-    Ok(Json(note))
-}
-
-/// Split a saved meeting body into (the user's own notes, the transcript).
-/// The recorder writes its notepad content under a `## Your notes` heading
-/// ahead of the transcript; a body without that heading is all transcript.
-///
-/// The two heading literals are a CROSS-LANGUAGE CONTRACT with
-/// `composeMeetingBody` in `ui/command-center/src/hooks/useMeetingDictation.ts`
-/// and are pinned by tests on both sides — changing either heading orphans the
-/// user's own words.
-fn split_meeting_body(body: &str) -> (Option<String>, String) {
-    const MARKER: &str = "## Your notes";
-    const TRANSCRIPT: &str = "## Transcript";
-    let Some(start) = body.find(MARKER) else {
-        return (None, body.to_string());
-    };
-    // `get` rather than byte-indexing: a transcript is arbitrary human speech
-    // and will carry multibyte UTF-8. These offsets come from `find`, so they
-    // ARE char boundaries — but proving that to the reader (and to clippy's
-    // string_slice lint) beats a slice that panics if the invariant ever moves.
-    let Some(after) = body.get(start + MARKER.len()..) else {
-        return (None, body.to_string());
-    };
-    match after.find(TRANSCRIPT) {
-        Some(end) => {
-            let notes = after.get(..end).unwrap_or_default().trim();
-            let rest = after
-                .get(end + TRANSCRIPT.len()..)
-                .unwrap_or_default()
-                .trim();
-            (
-                (!notes.is_empty()).then(|| notes.to_string()),
-                rest.to_string(),
-            )
-        }
-        None => {
-            let notes = after.trim();
-            (
-                (!notes.is_empty()).then(|| notes.to_string()),
-                String::new(),
-            )
-        }
-    }
-}
-
-/// Normalised form used to decide whether two action items are the same one.
-/// Case and inner whitespace vary freely between two model passes over the same
-/// meeting; the words do not.
-fn todo_key(title: &str) -> String {
-    title
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase()
-}
-
-/// Drop action items already on the board, and collapse repeats within the
-/// batch. Pure so the rule is testable without a database.
-fn dedupe_new_todos(
-    existing_titles: &[String],
-    todos: Vec<(String, String)>,
-) -> Vec<(String, String)> {
-    let mut seen: std::collections::HashSet<String> =
-        existing_titles.iter().map(|t| todo_key(t)).collect();
-    todos
-        .into_iter()
-        .filter(|(title, _)| seen.insert(todo_key(title)))
-        .collect()
-}
-
-/// Extract action items from a meeting transcript and file each as a kanban
-/// card on the project. Best-effort by contract: any failure is logged, never
-/// surfaced to the note-save path. Cards are attributed `created_by: "henry"`
-/// (the DB CHECK allows no other agent author) with the true origin in
-/// metadata, and each cites the source note so the card can be traced back.
-async fn extract_meeting_todos(
-    pool: &sqlx::Pool<sqlx::Sqlite>,
-    state_brain: Option<&permagent::brain_handle::SafeBrain>,
-    project: &projects::Project,
-    note_id: &str,
-    transcript: &str,
-) {
-    let config = permagent::config::Config::global();
-    let mut plan = permagent::meeting_writeup::resolve_live_writeup_plan(config);
-    if matches!(plan, permagent::meeting_writeup::MeetingWriteupPlan::Skip) {
-        tracing::info!(
-            project = %project.id,
-            "meeting write-up skipped: meeting_writeup_local_only and no local/mesh route"
-        );
-        return;
-    }
-
-    let (user_notes, transcript_only) = split_meeting_body(transcript);
-    let context_limit = permagent::meeting_writeup::context_limit_for_plan(&plan);
-    let (prompt, truncated) = permagent::meeting_writeup::build_extraction_prompt(
-        &project.name,
-        user_notes.as_deref(),
-        &transcript_only,
-        context_limit,
-    );
-    if truncated {
-        tracing::warn!(
-            project = %project.id,
-            full_chars = transcript_only.chars().count(),
-            kept = prompt.len(),
-            "meeting transcript truncated for extraction to fit model context"
-        );
-    }
-
-    let text = match permagent::meeting_writeup::run_writeup_plan(&plan, &prompt).await {
-        Ok(text) => text,
-        Err(e) => {
-            let local_only = permagent::meeting_writeup::meeting_writeup_local_only(config);
-            let session_fallback = match (local_only, &plan) {
-                (false, permagent::meeting_writeup::MeetingWriteupPlan::ViaMesh { .. }) => {
-                    match (config.get_goose_provider(), config.get_goose_model()) {
-                        (Ok(provider), Ok(model)) => {
-                            Some(permagent::meeting_writeup::MeetingWriteupPlan::ViaSession {
-                                provider,
-                                model,
-                            })
-                        }
-                        _ => None,
-                    }
-                }
-                _ => None,
-            };
-            let Some(fallback) = session_fallback else {
-                tracing::warn!(project = %project.id, "meeting todo extraction: {e}");
-                return;
-            };
-            tracing::warn!(
-                project = %project.id,
-                "meeting local/mesh write-up failed ({e}); falling back to session provider"
-            );
-            plan = fallback;
-            match permagent::meeting_writeup::run_writeup_plan(&plan, &prompt).await {
-                Ok(text) => text,
-                Err(e) => {
-                    tracing::warn!(project = %project.id, "meeting todo extraction: {e}");
-                    return;
-                }
-            }
-        }
-    };
-    let parsed = permagent::meeting_writeup::parse_extraction_response(&text);
-
-    let provenance = match &plan {
-        permagent::meeting_writeup::MeetingWriteupPlan::ViaMesh {
-            route,
-            provider,
-            model,
-        } => permagent::meeting_writeup::provenance_for_mesh_route(provider, model, route),
-        permagent::meeting_writeup::MeetingWriteupPlan::ViaSession { provider, model } => {
-            permagent::meeting_writeup::provenance_for_session(provider, model)
-        }
-        permagent::meeting_writeup::MeetingWriteupPlan::Skip => return,
-    };
-
-    // Rewrite the note into structured form. The raw transcript is preserved
-    // BELOW the summary — provenance by structure, the markdown equivalent of
-    // Granola's black-vs-gray: the reader can always see what was actually
-    // said, and the user's own words stay verbatim in their own section.
-    if let Some(summary) = parsed
-        .as_ref()
-        .and_then(|v| v.get("summary_markdown"))
-        .and_then(|s| s.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
     {
-        let body = permagent::meeting_writeup::build_structured_body(
-            summary,
-            &provenance,
-            user_notes.as_deref(),
-            &transcript_only,
-            truncated,
-        );
-        match permagent::project_notes::update_note_body(
-            pool,
-            state_brain,
-            note_id,
-            &project.id,
-            &body,
-        )
+        tracing::warn!(project = %project.id, note = %note.id, error = %e, "note re-index failed");
+    }
+    project_notes::write_note_export(&pool, &project.slug, &project.name, &note, None, None).await;
+    events::emit(events::project_changed(&project.id, "notes"));
+    Ok(Json(SavedNote {
+        note: project_notes::with_export_path(note, &project.slug),
+        version_token,
+    }))
+}
+
+async fn get_meeting_triage_handler(
+    State(state): State<Arc<AppState>>,
+    Path((id, recording_id)): Path<(String, String)>,
+) -> Result<Json<permagent::meeting_triage::MeetingTriageReceipt>, (StatusCode, String)> {
+    let pool = state
+        .session_manager()
+        .pool_clone()
         .await
-        {
-            Ok(()) => {
-                if let Ok(Some(note)) =
-                    permagent::project_notes::get_note(pool, &project.id, note_id).await
-                {
-                    permagent::project_notes::write_note_export(
-                        &project.slug,
-                        &project.name,
-                        &note,
-                        Some("meeting"),
-                        Some(&provenance),
-                    )
-                    .await;
-                }
-                events::emit(events::project_changed(&project.id, "notes"));
-            }
-            Err(e) => tracing::warn!(
-                project = %project.id,
-                "meeting note enhancement not saved (raw transcript stands): {e}"
-            ),
-        }
-    }
-
-    let todos: Vec<(String, String)> = (|| {
-        let v = parsed.as_ref()?;
-        Some(
-            v.get("todos")?
-                .as_array()?
-                .iter()
-                .filter_map(|t| {
-                    let title = t.get("title")?.as_str()?.trim().to_string();
-                    if title.is_empty() {
-                        return None;
-                    }
-                    let context = t
-                        .get("context")
-                        .and_then(|c| c.as_str())
-                        .unwrap_or_default()
-                        .trim()
-                        .to_string();
-                    Some((title, context))
-                })
-                .collect(),
-        )
-    })()
-    .unwrap_or_default();
-
-    if todos.is_empty() {
-        tracing::info!(project = %project.id, "meeting todo extraction: no action items found");
-        return;
-    }
-
-    // The same meeting can reach this path more than once — a crash-recovered
-    // draft saved alongside a note that was also saved live, or a user saving
-    // the same transcript twice — and the model itself sometimes states one
-    // commitment twice. Either way the user gets a board with the same card on
-    // it repeatedly, which is worse than a missing card because it looks like
-    // real work. Existing titles are read once and the batch is filtered.
-    let existing_titles: Vec<String> = permagent::cards::list_cards(pool, &project.id, None, None)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let project = projects::get_project_by_id_or_slug(&pool, &id)
         .await
-        .unwrap_or_default()
-        .into_iter()
-        .map(|c| c.title)
-        .collect();
-    let before = todos.len();
-    let mut todos = dedupe_new_todos(&existing_titles, todos);
-    if todos.len() < before {
-        tracing::info!(
-            project = %project.id,
-            "meeting todo extraction: {} duplicate action item(s) skipped",
-            before - todos.len()
-        );
-    }
-    // The list is model output driven by transcript text this function itself
-    // treats as untrusted, so its length is not ours to trust either. A real
-    // meeting does not produce fifty commitments; a board flooded with them is
-    // unusable, and unlike a bad card it cannot be undone in one gesture.
-    const MAX_MEETING_TODOS: usize = 20;
-    if todos.len() > MAX_MEETING_TODOS {
-        tracing::warn!(
-            project = %project.id,
-            "meeting todo extraction: {} action items capped at {MAX_MEETING_TODOS}",
-            todos.len()
-        );
-        todos.truncate(MAX_MEETING_TODOS);
-    }
-    if todos.is_empty() {
-        return;
-    }
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
+        .ok_or((StatusCode::NOT_FOUND, "Project not found".to_string()))?;
+    let triage = permagent::meeting_triage::get_triage_receipt(&pool, &project.id, &recording_id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
+        .ok_or((
+            StatusCode::NOT_FOUND,
+            "Meeting triage not found".to_string(),
+        ))?;
+    Ok(Json(triage))
+}
 
-    let mut created = 0usize;
-    for (title, context) in &todos {
-        let card = permagent::cards::CreateCard {
-            project_id: project.id.clone(),
-            title: title.clone(),
-            description: Some(format!(
-                "{context}\n\n— from the meeting note on this project"
-            )),
-            card_type: None,
-            column_id: None,
-            created_by: Some("henry".to_string()),
-            metadata_json: Some(serde_json::json!({
-                "created_by_agent": "henry",
-                "source": "meeting_note",
-                "source_note_id": note_id,
-            })),
-        };
-        match permagent::cards::create_card(pool, card).await {
-            Ok(_) => created += 1,
-            Err(e) => tracing::warn!(project = %project.id, "meeting todo card failed: {e}"),
-        }
-    }
-    tracing::info!(
-        project = %project.id,
-        "meeting todo extraction: {created} card(s) from {} action item(s)",
-        todos.len()
-    );
-    // `cards::create_card` emits `project_changed(.., "cards")` per card; the
-    // client's 250ms liveness debounce coalesces the batch into one refetch.
+async fn retry_meeting_triage_handler(
+    State(state): State<Arc<AppState>>,
+    Path((id, recording_id)): Path<(String, String)>,
+) -> Result<Json<permagent::meeting_triage::MeetingTriageReceipt>, (StatusCode, String)> {
+    let pool = state
+        .session_manager()
+        .pool_clone()
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let project = projects::get_project_by_id_or_slug(&pool, &id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
+        .ok_or((StatusCode::NOT_FOUND, "Project not found".to_string()))?;
+    let triage = permagent::meeting_triage::retry_triage(&pool, &project.id, &recording_id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
+        .ok_or((
+            StatusCode::NOT_FOUND,
+            "Meeting triage not found".to_string(),
+        ))?;
+    permagent::meeting_triage::spawn_drain(pool, state.brain.clone());
+    Ok(Json(triage))
+}
+
+async fn get_meeting_triage_session_handler(
+    State(state): State<Arc<AppState>>,
+    Path((id, recording_id)): Path<(String, String)>,
+) -> Result<Json<permagent::meeting_triage::MeetingTriageSessionView>, (StatusCode, String)> {
+    let pool = state
+        .session_manager()
+        .pool_clone()
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let project = projects::get_project_by_id_or_slug(&pool, &id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
+        .ok_or((StatusCode::NOT_FOUND, "Project not found".to_string()))?;
+    let view =
+        permagent::meeting_triage::get_triage_session_view(&pool, &project.id, &recording_id)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
+            .ok_or((
+                StatusCode::NOT_FOUND,
+                "Meeting triage not found".to_string(),
+            ))?;
+    Ok(Json(view))
 }
 
 /// DELETE /api/projects/{id}/notes/{note_id} — delete a note (+ best-effort
-/// disassociate its Brain memory). 200 on delete, 404 if no such note.
-async fn delete_project_note_handler(
+/// disassociate its Brain memory). 200 on delete, 404 if no such note. A meeting's
+/// note goes through the full meeting delete (see `routes/meetings.rs`).
+pub(crate) async fn delete_project_note_handler(
     State(state): State<Arc<AppState>>,
     Path((id, note_id)): Path<(String, String)>,
 ) -> Result<StatusCode, (StatusCode, String)> {
@@ -1647,10 +1727,35 @@ async fn delete_project_note_handler(
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
         .ok_or((StatusCode::NOT_FOUND, "Project not found".to_string()))?;
 
+    // A meeting's note is not deleted on its own: that left the transcript, the
+    // summary and every attendee's notes behind. The meeting delete removes the
+    // note too (and answers 409 while a write-up is running).
+    if let Some(meeting_id) = permagent::meetings::meeting_id_for_note(&pool, &project.id, &note_id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
+    {
+        let kind =
+            super::meetings::delete_recording_of_project(&state, &pool, &meeting_id, &project.id)
+                .await
+                .map_err(super::meetings::ApiError::into_plain)?;
+        // Another project's meeting shares this recording id: it is untouched, and
+        // this project's note goes by the ordinary path below.
+        if let super::meetings::ProjectDeleteKind::Full = kind {
+            return Ok(StatusCode::OK);
+        }
+    }
+
+    // Read first: the export's path is derived from the note row.
+    let note = project_notes::get_note(&pool, &project.id, &note_id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let deleted = project_notes::delete_note(&pool, &project.id, &note_id)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
         .ok_or((StatusCode::NOT_FOUND, "Note not found".to_string()))?;
+    if let Some(note) = note {
+        project_notes::remove_note_export(&project.slug, &note).await;
+    }
 
     // Best-effort: drop the project↔memory association for the note's memory.
     // The memory itself stays in the Brain (recall is content-addressed and the
@@ -1741,16 +1846,104 @@ impl CodeIndexError {
     }
 }
 
+/// Which parts of a (re)index the caller waits for.
+///
+/// Run 2026-09-29: the harness's launch refresh gave up after 180s and the
+/// stored map stayed weeks old. The map itself builds in about a second; what
+/// took minutes was the project-knowledge ingest that ran BEFORE the map was
+/// written — every changed Markdown/text file gets a model summary
+/// (`reader::summarize`, one mesh/Ollama call of up to 60s each, one file at a
+/// time, up to 48 files) — and when the client gave up, the handler was
+/// dropped with the map still unwritten.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IndexScope {
+    /// The code map, then the project's Markdown/text knowledge, both before
+    /// answering: the UI's "index code" button and the post-landing refresh.
+    Full,
+    /// The code map only, answered as soon as it is written; the knowledge
+    /// ingest runs on a detached task (`?scope=map`, the harness's launch
+    /// refresh).
+    MapOnly,
+}
+
+impl IndexScope {
+    /// `scope=map` asks for [`IndexScope::MapOnly`]; anything else, or no
+    /// `scope` at all, keeps the route's original [`IndexScope::Full`].
+    pub fn from_query(scope: Option<&str>) -> Self {
+        match scope.map(str::trim) {
+            Some(s) if s.eq_ignore_ascii_case("map") => Self::MapOnly,
+            _ => Self::Full,
+        }
+    }
+}
+
+/// One step of a (re)index pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IndexStep {
+    /// Write the code map to the Brain and associate it with the project.
+    WriteMap,
+    /// Ingest the project's Markdown/text knowledge before answering.
+    IngestKnowledgeInline,
+    /// Ingest it on a detached task; the answer does not wait for it.
+    IngestKnowledgeDetached,
+}
+
+/// Pure: the steps of a (re)index pass, in execution order. The map, when
+/// there is one, is always written first, so a slow knowledge ingest can
+/// never hold it back; a map-only pass never waits for the ingest at all.
+pub fn index_plan(scope: IndexScope, has_source_files: bool) -> Vec<IndexStep> {
+    let mut steps = Vec::with_capacity(2);
+    if has_source_files {
+        steps.push(IndexStep::WriteMap);
+    }
+    steps.push(match scope {
+        IndexScope::Full => IndexStep::IngestKnowledgeInline,
+        IndexScope::MapOnly => IndexStep::IngestKnowledgeDetached,
+    });
+    steps
+}
+
+/// Build the map the daemon stores with the SAME file rules as the harness's
+/// live map (`analyze::live_map`): in a git repo, tracked plus
+/// untracked-but-not-ignored files, never hidden paths, lockfiles, minified
+/// bundles, oversized files or binaries; outside git, the analyzer's own
+/// `.gitignore`-aware walker. It also shares the live map's process-wide
+/// parse cache. Falls back to [`analyze::build_code_map`] when the tree cannot
+/// be listed. Blocking and CPU-bound: call it off the async executor.
+fn build_project_code_map(root: &std::path::Path) -> analyze::CodeMap {
+    match analyze::live_map::live_map(root) {
+        Ok(live) => analyze::CodeMap {
+            text: live.tree_text().to_string(),
+            files: live.parsed_files,
+        },
+        Err(e) => {
+            tracing::warn!(root = %root.display(), error = %e, "live map listing failed; using the analyzer walker");
+            analyze::build_code_map(root, 0)
+        }
+    }
+}
+
 /// The indexing core shared by POST /api/projects/{id}/index-code and the
-/// post-landing refresh: validate `root_path`, run the tree-sitter pass
-/// off-thread (CPU-bound — never on the async executor), write the rendered
-/// map to the Brain under [`code_map_memory_key`], and best-effort associate
-/// the memory with the project (logged, not fatal — the map is already durable
-/// in the Brain once written).
+/// post-landing refresh, with the route's original behaviour
+/// ([`IndexScope::Full`]). See [`reindex_project_code_scoped`].
 pub async fn reindex_project_code(
     pool: &sqlx::Pool<sqlx::Sqlite>,
     brain: &permagent::brain_handle::SafeBrain,
     project: &projects::Project,
+) -> Result<CodeIndexOutcome, CodeIndexError> {
+    reindex_project_code_scoped(pool, brain, project, IndexScope::Full).await
+}
+
+/// Validate `root_path`, build the code map off-thread (CPU-bound — never on
+/// the async executor), write it to the Brain under [`code_map_memory_key`]
+/// and best-effort associate it with the project (logged, not fatal — the map
+/// is already durable once written), then ingest the project's Markdown/text
+/// knowledge inline or detached per `scope` ([`index_plan`]).
+pub async fn reindex_project_code_scoped(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    brain: &permagent::brain_handle::SafeBrain,
+    project: &projects::Project,
+    scope: IndexScope,
 ) -> Result<CodeIndexOutcome, CodeIndexError> {
     let root_path = project
         .root_path
@@ -1764,33 +1957,137 @@ pub async fn reindex_project_code(
         )));
     }
 
-    // Tree-sitter parsing is CPU-bound (rayon) — never run it on the async
-    // executor. Build the map off-thread. `max_depth = 0` = the whole tree
-    // (WalkBuilder still skips .gitignore'd artifacts like node_modules/target).
-    let notes_root = root.clone();
-    let map = tokio::task::spawn_blocking(move || analyze::build_code_map(&root, 0))
+    let map_root = root.clone();
+    let map = tokio::task::spawn_blocking(move || build_project_code_map(&map_root))
         .await
         .map_err(|e| {
             tracing::error!(project = %project.id, error = %e, "code index parse task panicked");
             CodeIndexError::ParsePanic(e.to_string())
         })?;
 
-    // Markdown/text project knowledge is useful even when tree-sitter finds no
-    // source language. Run this before the NoSourceFiles decision so a notes-only
-    // project still gets durable, project-scoped Brain memories.
-    //
-    // Unlike a chat turn (where the UI's open project is only a hypothesis
-    // about what the conversation is about — see `permagent::session_wing`),
-    // this ingest IS a property of a known project: `project` is the row
-    // itself, so the slug needs no lookup. Skip the implicit "personal" project
-    // the same way
-    // `crate::wing_rules::project_wing_rules` and `project_notes::resolve_note_wing`
-    // do: its wing would swallow anything mentioning the word "personal", so an
-    // unscoped project should keep falling through to Spectral's classifier
-    // instead of a literal "personal" wing.
-    let wing =
-        (project.slug != permagent::session_wing::PERSONAL_SLUG).then_some(project.slug.as_str());
-    let text_digests = match reader::ingest_tree_for_project(&project.id, &notes_root, wing).await {
+    let memory_key = code_map_memory_key(&project.id);
+    let mut text_digests = Vec::new();
+    for step in index_plan(scope, map.files > 0) {
+        match step {
+            IndexStep::WriteMap => write_code_map(pool, brain, project, &memory_key, &map).await?,
+            IndexStep::IngestKnowledgeInline => {
+                text_digests = ingest_project_knowledge(pool, brain, project, &root).await;
+            }
+            IndexStep::IngestKnowledgeDetached => {
+                let (pool, brain, project, root) =
+                    (pool.clone(), brain.clone(), project.clone(), root.clone());
+                tokio::spawn(async move {
+                    let digests = ingest_project_knowledge(&pool, &brain, &project, &root).await;
+                    tracing::info!(project = %project.id, files = digests.len(), "project knowledge ingested after a map-only index");
+                });
+            }
+        }
+    }
+
+    if map.files == 0 {
+        // Markdown/text project knowledge is useful even when tree-sitter
+        // finds no source language: a notes-only project indexed in full
+        // still reports its durable, project-scoped Brain memories.
+        let Some(first) = text_digests.first() else {
+            return Err(CodeIndexError::NoSourceFiles);
+        };
+        tracing::info!(
+            project = %project.id,
+            files = text_digests.len(),
+            "project text indexed into brain (no parseable source files)"
+        );
+        return Ok(CodeIndexOutcome {
+            files: text_digests.len(),
+            memory_key: first.memory_key.clone(),
+        });
+    }
+
+    Ok(CodeIndexOutcome {
+        files: map.files,
+        memory_key,
+    })
+}
+
+/// Write the rendered map under `memory_key` and scope it to the project.
+async fn write_code_map(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    brain: &permagent::brain_handle::SafeBrain,
+    project: &projects::Project,
+    memory_key: &str,
+    map: &analyze::CodeMap,
+) -> Result<(), CodeIndexError> {
+    let opts = spectral::RememberOpts {
+        source: Some(CODE_MAP_SOURCE.to_string()),
+        visibility: spectral::Visibility::Private,
+        // A project's code map is its own episode (R45): the key is stable per
+        // project and every re-index upserts the same memory, so successive
+        // indexes of one project stay one episode instead of being filed apart
+        // by however long passed between them.
+        episode_id: Some(memory_key.to_string()),
+        wing: project_wing(project).map(str::to_string),
+        ..Default::default()
+    };
+    brain
+        .remember_with(memory_key, &map.text, opts)
+        .await
+        .map_err(|e| {
+            tracing::error!(project = %project.id, error = %e, "code map brain write failed");
+            CodeIndexError::BrainWrite(e.to_string())
+        })?;
+
+    // Resolve the just-written memory's id and scope it to the project.
+    // Best-effort (logged, not fatal): the map is already durable in the Brain.
+    match brain.get_memory_by_key(memory_key).await {
+        Ok(Some(mem)) => {
+            if let Err(e) = project_association::associate_memory(pool, &project.id, &mem.id).await
+            {
+                tracing::warn!(project = %project.id, error = %e, "code map project association failed");
+            } else {
+                tracing::info!(project = %project.id, memory = %mem.id, files = map.files, "project code indexed into brain");
+            }
+        }
+        Ok(None) => {
+            tracing::warn!(project = %project.id, key = %memory_key, "code map written but its memory was not found for association")
+        }
+        Err(e) => {
+            tracing::warn!(project = %project.id, error = %e, "code map memory lookup failed")
+        }
+    }
+    Ok(())
+}
+
+/// The project's Brain wing for its own memories.
+///
+/// Unlike a chat turn (where the UI's open project is only a hypothesis about
+/// what the conversation is about — see `permagent::session_wing`), an index
+/// IS a property of a known project: `project` is the row itself, so the slug
+/// needs no lookup. Skip the implicit "personal" project the same way
+/// `crate::wing_rules::project_wing_rules` and `project_notes::resolve_note_wing`
+/// do: its wing would swallow anything mentioning the word "personal", so an
+/// unscoped project should keep falling through to Spectral's classifier
+/// instead of a literal "personal" wing.
+fn project_wing(project: &projects::Project) -> Option<&str> {
+    (project.slug != permagent::session_wing::PERSONAL_SLUG).then_some(project.slug.as_str())
+}
+
+/// Ingest the project's Markdown/text knowledge into the Brain under
+/// path-stable `doc:` keys and associate each memory with the project.
+/// Best-effort: failures are logged, never returned. SLOW when documents
+/// changed — each changed file gets a model summary — so a caller that must
+/// answer promptly runs this detached ([`IndexScope::MapOnly`]).
+async fn ingest_project_knowledge(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    brain: &permagent::brain_handle::SafeBrain,
+    project: &projects::Project,
+    root: &std::path::Path,
+) -> Vec<reader::Digest> {
+    let text_digests = match reader::ingest_tree_for_project(
+        &project.id,
+        root,
+        project_wing(project),
+    )
+    .await
+    {
         Ok(digests) => digests,
         Err(e) => {
             tracing::warn!(project = %project.id, error = %e, "tree ingest of project notes failed");
@@ -1814,65 +2111,7 @@ pub async fn reindex_project_code(
             }
         }
     }
-
-    if map.files == 0 {
-        let Some(first) = text_digests.first() else {
-            return Err(CodeIndexError::NoSourceFiles);
-        };
-        tracing::info!(
-            project = %project.id,
-            files = text_digests.len(),
-            "project text indexed into brain (no parseable source files)"
-        );
-        return Ok(CodeIndexOutcome {
-            files: text_digests.len(),
-            memory_key: first.memory_key.clone(),
-        });
-    }
-
-    let memory_key = code_map_memory_key(&project.id);
-    let opts = spectral::RememberOpts {
-        source: Some(CODE_MAP_SOURCE.to_string()),
-        visibility: spectral::Visibility::Private,
-        // A project's code map is its own episode (R45): the key is stable per
-        // project and every re-index upserts the same memory, so successive
-        // indexes of one project stay one episode instead of being filed apart
-        // by however long passed between them.
-        episode_id: Some(memory_key.clone()),
-        wing: wing.map(str::to_string),
-        ..Default::default()
-    };
-    brain
-        .remember_with(&memory_key, &map.text, opts)
-        .await
-        .map_err(|e| {
-            tracing::error!(project = %project.id, error = %e, "code map brain write failed");
-            CodeIndexError::BrainWrite(e.to_string())
-        })?;
-
-    // Resolve the just-written memory's id and scope it to the project.
-    // Best-effort (logged, not fatal): the map is already durable in the Brain.
-    match brain.get_memory_by_key(&memory_key).await {
-        Ok(Some(mem)) => {
-            if let Err(e) = project_association::associate_memory(pool, &project.id, &mem.id).await
-            {
-                tracing::warn!(project = %project.id, error = %e, "code map project association failed");
-            } else {
-                tracing::info!(project = %project.id, memory = %mem.id, files = map.files, "project code indexed into brain");
-            }
-        }
-        Ok(None) => {
-            tracing::warn!(project = %project.id, key = %memory_key, "code map written but its memory was not found for association")
-        }
-        Err(e) => {
-            tracing::warn!(project = %project.id, error = %e, "code map memory lookup failed")
-        }
-    }
-
-    Ok(CodeIndexOutcome {
-        files: map.files,
-        memory_key,
-    })
+    text_digests
 }
 
 /// POST /api/projects/{id}/index-code — parse the project's codebase into a
@@ -1895,9 +2134,18 @@ pub async fn reindex_project_code(
 /// status. The project↔memory association is best-effort (logged, not fatal):
 /// the map is already durable in the Brain once written; association only scopes
 /// it to the project.
+/// Query for POST /api/projects/{id}/index-code: `?scope=map` answers once
+/// the code map is written and ingests project knowledge in the background
+/// ([`IndexScope::MapOnly`]); without it the route behaves as it always has.
+#[derive(Debug, Default, Deserialize)]
+pub struct IndexCodeQuery {
+    scope: Option<String>,
+}
+
 async fn index_project_code_handler(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
+    Query(query): Query<IndexCodeQuery>,
 ) -> Result<Json<IndexCodeResponse>, (StatusCode, String)> {
     let pool = state
         .session_manager()
@@ -1917,8 +2165,22 @@ async fn index_project_code_handler(
         "Brain is not available".to_string(),
     ))?;
 
-    let outcome = reindex_project_code(&pool, brain, &project)
+    let scope = IndexScope::from_query(query.scope.as_deref());
+    // On its own task: a client that gives up (the harness's bounded launch
+    // refresh) drops this handler's future, and must not take a half-done
+    // index down with it — the map still gets written.
+    let brain = brain.clone();
+    let outcome =
+        tokio::spawn(
+            async move { reindex_project_code_scoped(&pool, &brain, &project, scope).await },
+        )
         .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("code index task failed: {e}"),
+            )
+        })?
         .map_err(CodeIndexError::http)?;
 
     Ok(Json(IndexCodeResponse {
@@ -2083,6 +2345,39 @@ async fn list_stack_entries_handler(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(entries))
+}
+
+/// GET /api/projects/{id}/stack/detected — infer declarations from local code.
+/// Read known manifests in the connected folder without running project code.
+async fn detect_stack_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<super::project_stack_detection::Detection>, (StatusCode, String)> {
+    let pool = state
+        .session_manager()
+        .pool_clone()
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let project = projects::get_project_by_id_or_slug(&pool, &id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
+        .ok_or((StatusCode::NOT_FOUND, "Project not found".to_string()))?;
+    let root = project.root_path.filter(|p| !p.trim().is_empty()).ok_or((
+        StatusCode::BAD_REQUEST,
+        "Connect a code folder to discover the stack.".to_string(),
+    ))?;
+    tokio::task::spawn_blocking(move || {
+        super::project_stack_detection::detect(std::path::Path::new(&root))
+    })
+    .await
+    .map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Stack discovery could not finish.".to_string(),
+        )
+    })?
+    .map(Json)
+    .map_err(|e| (StatusCode::BAD_REQUEST, e))
 }
 
 /// POST /api/projects/{id}/stack — add a stack entry.
@@ -2454,7 +2749,19 @@ pub fn routes(state: Arc<AppState>) -> Router {
         )
         .route(
             "/api/projects/{id}/notes/{note_id}",
-            delete(delete_project_note_handler),
+            delete(delete_project_note_handler).put(update_project_note_handler),
+        )
+        .route(
+            "/api/projects/{id}/recordings/{recording_id}/triage",
+            get(get_meeting_triage_handler),
+        )
+        .route(
+            "/api/projects/{id}/recordings/{recording_id}/triage/retry",
+            post(retry_meeting_triage_handler),
+        )
+        .route(
+            "/api/projects/{id}/recordings/{recording_id}/triage/session",
+            get(get_meeting_triage_session_handler),
         )
         .route(
             "/api/projects/{id}/index-code",
@@ -2463,6 +2770,10 @@ pub fn routes(state: Arc<AppState>) -> Router {
         .route(
             "/api/projects/{id}/stack",
             get(list_stack_entries_handler).post(create_stack_entry_handler),
+        )
+        .route(
+            "/api/projects/{id}/stack/detected",
+            get(detect_stack_handler),
         )
         .route(
             "/api/projects/{id}/stack/{entry_id}",
@@ -2478,6 +2789,477 @@ mod tests {
     use serial_test::serial;
     use std::path::Path as StdPath;
     use tower::ServiceExt;
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn detected_stack_route_resolves_id_and_slug_without_writing_manual_services() {
+        let _root = crate::test_support::test_root();
+        let state = AppState::new(true).await.unwrap();
+        let pool = state.session_manager().pool_clone().await.unwrap();
+        let code = tempfile::tempdir().unwrap();
+        std::fs::write(
+            code.path().join("package.json"),
+            r#"{"dependencies":{"react":"19","next":"15"},"private_key":"fixture-must-not-leak"}"#,
+        )
+        .unwrap();
+        let project = projects::create_project(
+            &pool,
+            projects::CreateProject {
+                name: format!("Stack route {}", uuid::Uuid::new_v4()),
+                root_path: Some(code.path().to_string_lossy().to_string()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let manual = permagent::project_stack::insert_entry(
+            &pool,
+            &uuid::Uuid::new_v4().to_string(),
+            &project.id,
+            "User-corrected service",
+            "other",
+            Some("fixture@example.test"),
+            "Keep my correction",
+            None,
+        )
+        .await
+        .unwrap();
+        let authorization = format!(
+            "Bearer {}",
+            state.daemon_token.as_ref().expect("isolated test token")
+        );
+        // Use the complete production router, including its auth middleware.
+        let app = crate::routes::configure(state);
+        for header in [None, Some("Bearer invalid-test-token")] {
+            let mut request =
+                Request::builder().uri(format!("/api/projects/{}/stack/detected", project.id));
+            if let Some(value) = header {
+                request = request.header("authorization", value);
+            }
+            assert_eq!(
+                app.clone()
+                    .oneshot(request.body(Body::empty()).unwrap())
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::UNAUTHORIZED
+            );
+        }
+        for id in [&project.id, &project.slug] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("/api/projects/{id}/stack/detected"))
+                        .header("authorization", &authorization)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+                .await
+                .unwrap();
+            let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert!(json["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["service_name"] == "React"));
+            assert!(!String::from_utf8_lossy(&bytes).contains("fixture-must-not-leak"));
+        }
+        let count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM project_stack_entries WHERE project_id=?1")
+                .bind(&project.id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            count, 1,
+            "discovery must never create manual account records"
+        );
+        assert_eq!(
+            permagent::project_stack::get_entry(&pool, &project.id, &manual.id)
+                .await
+                .unwrap(),
+            Some(manual)
+        );
+        projects::update_project(
+            &pool,
+            &project.id,
+            projects::UpdateProject {
+                root_path: Some(None),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let missing_root = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/projects/{}/stack/detected", project.id))
+                    .header("authorization", &authorization)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(missing_root.status(), StatusCode::BAD_REQUEST);
+        let missing = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/projects/missing-stack-fixture/stack/detected")
+                    .header("authorization", &authorization)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    }
+
+    /// Dedicated staging gate. Never falls back to the live daemon or a random
+    /// port. Run explicitly with --ignored; a busy :3002 is a failed preflight.
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    #[ignore = "requires exclusive isolated staging port 3002"]
+    async fn ux_stack_discovery_http_staging() {
+        let root = crate::test_support::test_root();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:3002")
+            .await
+            .expect("staging :3002 must be free; do not stop an unrelated daemon");
+        // The serving application bootstraps this ontology before AppState;
+        // ordinary lib tests deliberately omit it. This isolated acceptance
+        // test needs the real graph to verify person-field persistence.
+        let ontology = permagent::config::paths::Paths::brain_ontology();
+        assert!(
+            ontology.starts_with(&root),
+            "ontology must be inside test_root"
+        );
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(ontology)
+            .unwrap();
+        std::io::Write::write_all(
+            &mut file,
+            crate::brain_bootstrap::BASELINE_ONTOLOGY.as_bytes(),
+        )
+        .unwrap();
+        let state = AppState::new(true).await.unwrap();
+        assert!(
+            state.brain.is_some(),
+            "isolated Brain must mount for People acceptance"
+        );
+        let token = state.daemon_token.clone().expect("isolated staging token");
+        let pool = state.session_manager().pool_clone().await.unwrap();
+        let code = tempfile::tempdir().unwrap();
+        std::fs::write(
+            code.path().join("package.json"),
+            r#"{"dependencies":{"react":"19"}}"#,
+        )
+        .unwrap();
+        let project = projects::create_project(
+            &pool,
+            projects::CreateProject {
+                name: format!("UX HTTP fixture {}", uuid::Uuid::new_v4()),
+                root_path: Some(code.path().to_string_lossy().to_string()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        struct ServerGuard(tokio::task::JoinHandle<()>);
+        impl Drop for ServerGuard {
+            fn drop(&mut self) {
+                self.0.abort();
+            }
+        }
+        let server = ServerGuard(tokio::spawn(async move {
+            axum::serve(listener, crate::routes::configure(state))
+                .await
+                .unwrap();
+        }));
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(std::time::Duration::from_secs(10))
+            .build()
+            .unwrap();
+        let url = format!(
+            "http://127.0.0.1:3002/api/projects/{}/stack/detected",
+            project.id
+        );
+        assert_eq!(
+            client.get(&url).send().await.unwrap().status().as_u16(),
+            401
+        );
+        let response = client.get(&url).bearer_auth(&token).send().await.unwrap();
+        assert_eq!(response.status().as_u16(), 200);
+        let body: serde_json::Value = response.json().await.unwrap();
+        assert!(body["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["service_name"] == "React"));
+        assert!(permagent::project_stack::list_entries(&pool, &project.id)
+            .await
+            .unwrap()
+            .is_empty());
+
+        // Exercise the same authenticated routes used by the selected Project,
+        // People, Automate and History views. All records belong to test_root;
+        // no schedules are started and no communication is sent.
+        let project_url = format!("http://127.0.0.1:3002/api/projects/{}", project.id);
+        let shelved = client
+            .patch(&project_url)
+            .bearer_auth(&token)
+            .json(&serde_json::json!({"status": "paused"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(shelved.status().as_u16(), 200);
+        let reread: serde_json::Value = client
+            .get(&project_url)
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(reread["status"], "paused");
+
+        let cards_url = format!("{project_url}/cards");
+        let created = client
+            .post(&cards_url)
+            .bearer_auth(&token)
+            .json(&serde_json::json!({"title": "Inspect synthetic planting guide"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(created.status().as_u16(), 201);
+        let card: serde_json::Value = created.json().await.unwrap();
+        let card_id = card["id"].as_str().expect("created task id");
+        let listed: serde_json::Value = client
+            .get(&cards_url)
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["id"].as_str() == Some(card_id)));
+
+        let created = client
+            .post("http://127.0.0.1:3002/api/people")
+            .bearer_auth(&token)
+            .json(&serde_json::json!({"display_name": format!("UX fixture {}", uuid::Uuid::new_v4())}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(created.status().as_u16(), 201);
+        let person: serde_json::Value = created.json().await.unwrap();
+        let person_id = person["person"]["entity_uuid"]
+            .as_str()
+            .expect("created person id");
+        let directory: serde_json::Value = client
+            .get("http://127.0.0.1:3002/api/people/directory")
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(directory
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["entity_uuid"].as_str() == Some(person_id)));
+        for (path, field) in [
+            ("/schedule/list", "jobs"),
+            ("/api/sessions?types=user,scheduled,sub_agent", "sessions"),
+        ] {
+            let data: serde_json::Value = client
+                .get(format!("http://127.0.0.1:3002{path}"))
+                .bearer_auth(&token)
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert!(
+                data[field].is_array(),
+                "{path} must preserve the UI list contract"
+            );
+        }
+        // Optional interactive acceptance window. Only the explicit ignored
+        // staging test can enter it, and the outer build guard still applies.
+        if let Ok(directory) = std::env::var("PERMAGENT_UX_BROWSER_DIR") {
+            use std::io::Write;
+            #[cfg(unix)]
+            use std::os::unix::fs::OpenOptionsExt;
+            let directory = std::path::PathBuf::from(directory);
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            options.mode(0o600);
+            let mut file = options.open(directory.join("state.json")).unwrap();
+            file.write_all(
+                serde_json::json!({"token": token, "projectId": project.id, "personId": person_id})
+                    .to_string()
+                    .as_bytes(),
+            )
+            .unwrap();
+            println!("Isolated browser acceptance ready on :3002");
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(600);
+            while !directory.join("finish").is_file() {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "browser acceptance timed out"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            }
+            assert_eq!(
+                projects::get_project_by_id_or_slug(&pool, &project.id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .status,
+                "active",
+                "browser status control must persist its change"
+            );
+            let directory: serde_json::Value = client
+                .get("http://127.0.0.1:3002/api/people/directory")
+                .bearer_auth(&token)
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            let edited = directory
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["entity_uuid"].as_str() == Some(person_id))
+                .unwrap();
+            assert_eq!(
+                edited["notes"], "UX browser wiring verified",
+                "browser person editor must persist its change"
+            );
+            assert!(
+                permagent::project_stack::list_entries(&pool, &project.id)
+                    .await
+                    .unwrap()
+                    .is_empty(),
+                "browser discovery must not create manual service records"
+            );
+        }
+        drop(server);
+    }
+
+    // ── Index plan: the map never waits for the knowledge ingest ────────────
+    //
+    // Run 2026-09-29: the launch refresh timed out at 180s because the slow
+    // Markdown ingest (a model summary per changed file) ran BEFORE the map
+    // was written, and the dropped request never wrote it at all.
+
+    #[test]
+    fn index_plan_writes_the_map_before_any_knowledge_ingest() {
+        for scope in [IndexScope::Full, IndexScope::MapOnly] {
+            let plan = index_plan(scope, true);
+            assert_eq!(plan.first(), Some(&IndexStep::WriteMap), "{scope:?}");
+            assert_eq!(plan.len(), 2, "{scope:?}");
+        }
+    }
+
+    #[test]
+    fn index_plan_map_only_never_waits_for_the_ingest() {
+        assert_eq!(
+            index_plan(IndexScope::MapOnly, true),
+            vec![IndexStep::WriteMap, IndexStep::IngestKnowledgeDetached]
+        );
+        assert!(!index_plan(IndexScope::MapOnly, false).contains(&IndexStep::IngestKnowledgeInline));
+        // The UI's button keeps its original, inline behaviour.
+        assert_eq!(
+            index_plan(IndexScope::Full, true),
+            vec![IndexStep::WriteMap, IndexStep::IngestKnowledgeInline]
+        );
+        assert_eq!(
+            index_plan(IndexScope::Full, false),
+            vec![IndexStep::IngestKnowledgeInline]
+        );
+    }
+
+    #[test]
+    fn index_scope_query_selects_map_only_and_defaults_to_full() {
+        assert_eq!(IndexScope::from_query(Some("map")), IndexScope::MapOnly);
+        assert_eq!(IndexScope::from_query(Some(" MAP ")), IndexScope::MapOnly);
+        assert_eq!(IndexScope::from_query(None), IndexScope::Full);
+        assert_eq!(IndexScope::from_query(Some("full")), IndexScope::Full);
+        assert_eq!(IndexScope::from_query(Some("")), IndexScope::Full);
+    }
+
+    /// The stored map uses the live map's file rules: tracked plus
+    /// untracked-not-ignored files, never ignored or hidden ones.
+    #[test]
+    fn stored_code_map_follows_the_live_map_file_rules() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["config", "user.name", "Test"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir_all(root.join("gen")).unwrap();
+        std::fs::create_dir_all(root.join(".hidden")).unwrap();
+        std::fs::write(root.join(".gitignore"), "gen/\n").unwrap();
+        std::fs::write(root.join("src/lib.rs"), "pub fn tracked_fn() {}\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "seed"]);
+        std::fs::write(root.join("src/fresh.rs"), "pub fn untracked_fn() {}\n").unwrap();
+        std::fs::write(root.join("gen/out.rs"), "pub fn ignored_fn() {}\n").unwrap();
+        std::fs::write(root.join(".hidden/concealed.rs"), "pub fn hidden_fn() {}\n").unwrap();
+
+        let map = build_project_code_map(root);
+        assert_eq!(map.files, 2, "{}", map.text);
+        assert!(map.text.contains("lib.rs"), "{}", map.text);
+        assert!(map.text.contains("fresh.rs"), "{}", map.text);
+        assert!(
+            !map.text.contains("out.rs") && !map.text.contains("gen/"),
+            "{}",
+            map.text
+        );
+        assert!(!map.text.contains("concealed"), "{}", map.text);
+    }
 
     // ── Post-landing reindex decision (pure) ────────────────────────────────
     //
@@ -2572,7 +3354,6 @@ mod tests {
 
         let traversal_name = format!("../../evil-{}", uuid::Uuid::new_v4());
         let traversal_target = test_root
-            .join(".permagent")
             .join("project-docs")
             .join(traversal_name.trim_start_matches("../../"));
         let traversal_doc = save_project_document(
@@ -2766,7 +3547,7 @@ mod tests {
     #[test]
     fn split_meeting_body_inverts_the_ui_compose() {
         let body = "## Your notes\n\npricing objections\n\n## Transcript\n\nthey said 2000";
-        let (notes, transcript) = split_meeting_body(body);
+        let (notes, transcript) = permagent::meeting_triage::split_meeting_body(body);
         assert_eq!(notes.as_deref(), Some("pricing objections"));
         assert_eq!(transcript, "they said 2000");
     }
@@ -2775,7 +3556,8 @@ mod tests {
     /// never mistaken for notes.
     #[test]
     fn split_meeting_body_without_notes_is_all_transcript() {
-        let (notes, transcript) = split_meeting_body("just the words that were said");
+        let (notes, transcript) =
+            permagent::meeting_triage::split_meeting_body("just the words that were said");
         assert!(notes.is_none());
         assert_eq!(transcript, "just the words that were said");
     }
@@ -2785,49 +3567,19 @@ mod tests {
     #[test]
     fn split_meeting_body_keeps_multiline_notes() {
         let body = "## Your notes\n\n- a\n- b??\n- c\n\n## Transcript\n\nx";
-        let (notes, _) = split_meeting_body(body);
+        let (notes, _) = permagent::meeting_triage::split_meeting_body(body);
         assert_eq!(notes.as_deref(), Some("- a\n- b??\n- c"));
     }
 
     #[test]
-    fn dedupe_new_todos_drops_items_already_on_the_board() {
-        // The same meeting reaching this path twice (a recovered draft saved
-        // alongside a live save) must not double the board.
-        let existing = vec!["Send the pricing deck".to_string()];
-        let todos = vec![
-            ("send the  pricing   deck".to_string(), "ctx".to_string()),
-            ("Book the follow-up".to_string(), "ctx".to_string()),
-        ];
-        let kept = dedupe_new_todos(&existing, todos);
-        assert_eq!(kept.len(), 1);
-        assert_eq!(kept[0].0, "Book the follow-up");
-    }
-
-    #[test]
-    fn dedupe_new_todos_collapses_repeats_within_one_batch() {
-        // A model asked for action items will sometimes state one commitment
-        // twice in different words of the same shape.
-        let todos = vec![
-            ("Draft the SOW".to_string(), "first".to_string()),
-            ("draft the SOW".to_string(), "again".to_string()),
-        ];
-        let kept = dedupe_new_todos(&[], todos);
-        assert_eq!(kept.len(), 1);
-        assert_eq!(kept[0].1, "first", "the first mention wins");
-    }
-
-    #[test]
-    fn dedupe_new_todos_keeps_distinct_items() {
-        let todos = vec![
-            ("Send the deck".to_string(), String::new()),
-            ("Send the invoice".to_string(), String::new()),
-        ];
-        assert_eq!(dedupe_new_todos(&[], todos).len(), 2);
-    }
-
-    #[test]
-    fn todo_key_ignores_case_and_whitespace_but_not_words() {
-        assert_eq!(todo_key("  Ship   the Thing "), todo_key("ship the thing"));
-        assert_ne!(todo_key("ship the thing"), todo_key("ship the other thing"));
+    fn item_key_ignores_case_and_whitespace_but_not_words() {
+        assert_eq!(
+            permagent::meeting_triage::item_key(0, "  Ship   the Thing "),
+            permagent::meeting_triage::item_key(0, "ship the thing")
+        );
+        assert_ne!(
+            permagent::meeting_triage::item_key(0, "ship the thing"),
+            permagent::meeting_triage::item_key(0, "ship the other thing")
+        );
     }
 }

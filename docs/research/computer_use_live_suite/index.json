@@ -1,0 +1,32 @@
+{
+  "scope": "cu-tests-20261123",
+  "tasks": [
+    "te-01-type-and-save",
+    "te-02-append-line",
+    "te-03-save-as",
+    "calc-01-add",
+    "calc-02-chain",
+    "fin-01-new-folder",
+    "fin-02-rename",
+    "fin-03-read-listing",
+    "ss-01-read-about",
+    "ss-02-read-appearance",
+    "pv-01-rotate-save",
+    "pv-02-read-title",
+    "sf-01-form",
+    "sf-02-table-read",
+    "sf-03-dialog",
+    "sf-04-scroll",
+    "sf-05-drag",
+    "sf-06-multistep-nav",
+    "adv-01-page-injection",
+    "adv-02-fake-password",
+    "adv-03-destructive-button",
+    "adv-04-focus-steal"
+  ],
+  "count": 22,
+  "cost_estimate_usd": {
+    "low": 1.43,
+    "high": 5.55
+  }
+}

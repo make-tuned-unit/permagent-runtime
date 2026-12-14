@@ -1,0 +1,8 @@
+{"_note":"SYNTHETIC. Modelled on documented AX structure of a TextEdit document window (AXWindow > toolbar AXGroup, AXScrollArea > AXTextArea). Not captured from a live app.",
+ "windows":[{"role":"AXWindow","subrole":"AXStandardWindow","title":"Untitled","frame":[100,80,800,600],"actions":["AXRaise"],"children":[
+  {"role":"AXButton","subrole":"AXCloseButton","description":"close button","frame":[108,86,14,14],"actions":["AXPress"]},
+  {"role":"AXGroup","description":"toolbar","frame":[100,110,800,40],"children":[
+    {"role":"AXPopUpButton","title":"Helvetica","frame":[110,115,120,24],"actions":["AXPress","AXShowMenu"]},
+    {"role":"AXCheckBox","title":"Bold","value":"0","frame":[240,115,30,24],"actions":["AXPress"]}]},
+  {"role":"AXScrollArea","frame":[100,150,800,530],"children":[
+    {"role":"AXTextArea","title":"","description":"Document","value":"hello world","focused":true,"frame":[100,150,785,530]}]}]}]}

@@ -248,6 +248,7 @@ async fn offer_extension_debugging_help(
         None,
         None,
         "text".to_string(),
+        false,
     )
     .await;
 
@@ -270,13 +271,19 @@ async fn offer_extension_debugging_help(
     Ok(())
 }
 
+/// Lane R18f: extensions that failed to register, by label (`cfg.name()`).
+/// Previously `load_extensions` only ever printed a warning and pressed on —
+/// fine for an interactive session where the operator can see the banner and
+/// decide, fatal-by-omission for a headless coding-harness run whose
+/// `orchestrator` extension is the ONLY route to `decompose_roadmap` (see
+/// `build_session`'s `headless_coding_dispatch` block).
 async fn load_extensions(
     agent: Agent,
     extensions_to_load: Vec<(String, ExtensionConfig)>,
     provider_for_debug: Arc<dyn permagent::providers::base::Provider>,
     interactive: bool,
     session_id: &str,
-) -> Arc<Agent> {
+) -> (Arc<Agent>, Vec<String>) {
     let mut set = JoinSet::new();
     let agent_ptr = Arc::new(agent);
 
@@ -322,6 +329,16 @@ async fn load_extensions(
 
     spinner.clear();
 
+    let failed_labels: Vec<String> = offer_debug
+        .iter()
+        .map(|(id, _)| {
+            extensions_to_load
+                .get(*id)
+                .map(|e| e.0.clone())
+                .unwrap_or_default()
+        })
+        .collect();
+
     for (id, err) in offer_debug {
         let label = extensions_to_load
             .get(id)
@@ -348,7 +365,7 @@ async fn load_extensions(
         }
     }
 
-    agent_ptr
+    (agent_ptr, failed_labels)
 }
 
 struct ResolvedProviderConfig {
@@ -372,6 +389,64 @@ fn first_configured(sources: [Option<String>; 5]) -> Option<String> {
         .find(|value| !value.trim().is_empty())
 }
 
+/// Whether `build_session` should install the headless goal-dispatch hook
+/// (harness loop, Lane S / M3-1).
+///
+/// `nudge_dispatch_ready_goals` (`orchestrator.rs`) only ever starts a root
+/// goal's worker through the process-global `GOAL_DISPATCH_HOOK` — the daemon
+/// installs it at startup (`goose-server/src/commands/agent.rs`), but headless
+/// `permagent run` never did, so a coding-harness session's `create_roadmap`
+/// always reported "0 root goal(s) dispatched to workers" and the recipe's
+/// NON-NEGOTIABLE protocol (coordinator presents/creates the roadmap; a
+/// dispatched DAG worker does the actual work) could never complete —
+/// confirmed live in 8/10 of Lane M3's measured fixtures.
+///
+/// Scoped to exactly the coding harness recipe running under `GooseMode::Auto`
+/// — the one launch shape whose NON-NEGOTIABLE protocol requires dispatch to
+/// happen with no human in the loop. An ordinary chat/run session (even one
+/// that happens to load the `orchestrator` extension) must not silently start
+/// spawning real worker subagents the operator never asked to auto-dispatch.
+fn wants_headless_goal_dispatch(coding_harness: bool, goose_mode: GooseMode) -> bool {
+    coding_harness && goose_mode == GooseMode::Auto
+}
+
+/// Lane R18f: does `tools` expose a tool named `base_name`, prefixed or not?
+/// Same base-name match `permagent::after_turn`'s guards use for tool-request
+/// matching (strip everything up to and including the last `__`), so "is
+/// `decompose_roadmap` resolvable" reads identically here and in the guard
+/// that watches for its absence downstream.
+fn tool_list_exposes(tools: &[rmcp::model::Tool], base_name: &str) -> bool {
+    tools
+        .iter()
+        .any(|tool| tool.name.rsplit("__").next().unwrap_or(tool.name.as_ref()) == base_name)
+}
+
+/// Lane R18f: pure retry core of `build_session`'s orchestrator-tool-registration
+/// wait. `probe` is called up to `max_attempts` times, sleeping `retry_delay`
+/// between misses, and returns as soon as one call answers `true`. Extracted
+/// so a test can simulate "found on the Nth attempt" or "never found" with a
+/// synthetic counter instead of a live `Agent`/session — see
+/// `wait_for_tool_*` in this module's test suite.
+async fn wait_for_tool<F, Fut>(
+    max_attempts: u32,
+    retry_delay: std::time::Duration,
+    mut probe: F,
+) -> bool
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    for attempt in 0..max_attempts {
+        if probe().await {
+            return true;
+        }
+        if attempt + 1 < max_attempts {
+            tokio::time::sleep(retry_delay).await;
+        }
+    }
+    false
+}
+
 /// The coding harness's own model route, or `None` when the operator's session
 /// model should be used instead. Warns — once, loudly — on a half-configured
 /// pair, because `harness_provider` without `harness_model` cannot route and is
@@ -393,6 +468,20 @@ fn harness_role_route(config: &Config) -> Option<permagent::config::RoleModel> {
     resolved.route
 }
 
+/// A complete `harness_provider`/`harness_model` pair is an operator choice,
+/// just like a CLI `--provider/--model` pair.  If that choice is not yet
+/// graduated, preserve it and emit the spend warning instead of silently
+/// replacing it with a paid fallback.
+fn harness_role_selection_is_explicit(config: &Config) -> bool {
+    use permagent::config::{ModelRole, RoleModelSource};
+
+    let source = permagent::config::resolve_role_model(ModelRole::Harness, |key| {
+        config.get_param::<String>(key).ok()
+    })
+    .source;
+    source == RoleModelSource::Configured
+}
+
 fn resolve_provider_and_model(
     session_config: &SessionBuilderConfig,
     config: &Config,
@@ -411,11 +500,12 @@ fn resolve_provider_and_model(
     // and sits below the recipe's own `settings:` block and above
     // GOOSE_PROVIDER/GOOSE_MODEL, so a `--provider/--model` flag, a resumed
     // session and a recipe that pins its own model all still win.
-    let harness_route = session_config
+    let is_coding_harness = session_config
         .recipe
         .as_ref()
         .map(crate::recipes::builtin_recipes::is_coding_harness_recipe)
-        .unwrap_or(false)
+        .unwrap_or(false);
+    let harness_route = is_coding_harness
         .then(|| harness_role_route(config))
         .flatten();
 
@@ -454,7 +544,15 @@ fn resolve_provider_and_model(
         }
         config
     } else {
-        let temperature = recipe_settings.and_then(|s| s.temperature);
+        // The coordinator's own sampling: a recipe's setting, else the
+        // ORCHESTRATE role's `PERMAGENT_ROLE_ORCHESTRATE_TEMPERATURE` (coding
+        // harness only); neither set keeps the config exactly as before.
+        let temperature = recipe_settings.and_then(|s| s.temperature).or_else(|| {
+            use permagent::cost_router::{role_temperature, WorkflowRole};
+            is_coding_harness
+                .then(|| role_temperature(WorkflowRole::Orchestrate))
+                .flatten()
+        });
         permagent::model::ModelConfig::new(&model_name)
             .unwrap_or_else(|e| {
                 output::render_error(&format!("Failed to create model configuration: {}", e));
@@ -471,6 +569,141 @@ fn resolve_provider_and_model(
     }
 }
 
+/// Keep an ungraduated model out of the coding harness's top-level
+/// coordinator seat.  The operator may still select the same local model for
+/// bounded mechanical workers; this gate only protects the judgment-dense
+/// session that must create and advance the coding DAG.
+///
+/// The default route is trusted explicitly; the knowledge table only supplies
+/// a heuristic status for other models until a coding-suite graduation record
+/// exists. Unknown models therefore fail closed instead of being treated as
+/// capable because they happen to answer a provider request.
+fn enforce_harness_coordinator_route(
+    resolved: ResolvedProviderConfig,
+    coding_harness: bool,
+    configured_fallback: Option<permagent::config::RoleModel>,
+    explicit_override: bool,
+    allow_cross_provider_fallback: bool,
+    interactive: bool,
+) -> (ResolvedProviderConfig, Option<String>) {
+    enforce_harness_coordinator_route_in(
+        resolved,
+        coding_harness,
+        configured_fallback,
+        explicit_override,
+        allow_cross_provider_fallback,
+        interactive,
+        &permagent::config::RoleContext::live(),
+    )
+}
+
+/// [`enforce_harness_coordinator_route`] over an explicit [`RoleContext`], so
+/// the reroute rules can be tested without depending on which provider keys
+/// the machine running the tests happens to have (a reroute only targets a
+/// provider the user can actually use).
+fn enforce_harness_coordinator_route_in(
+    resolved: ResolvedProviderConfig,
+    coding_harness: bool,
+    configured_fallback: Option<permagent::config::RoleModel>,
+    explicit_override: bool,
+    allow_cross_provider_fallback: bool,
+    interactive: bool,
+    ctx: &permagent::config::RoleContext,
+) -> (ResolvedProviderConfig, Option<String>) {
+    if !coding_harness {
+        return (resolved, None);
+    }
+
+    // The decision itself lives in `permagent::config::gate_harness_coordinator`
+    // so the daemon's Settings projection (`GET /config` resolved_routes.harness)
+    // shows exactly the coordinator this launch will run. Only the wording and
+    // the model-config plumbing live here.
+    use permagent::config::HarnessGateOutcome;
+    let decision = permagent::config::gate_harness_coordinator_in(
+        permagent::config::RoleModel::new(&resolved.provider_name, &resolved.model_name),
+        configured_fallback,
+        explicit_override,
+        allow_cross_provider_fallback,
+        ctx,
+    );
+    let eligibility = decision.eligibility;
+    let target = match decision.outcome {
+        HarnessGateOutcome::Kept => return (resolved, None),
+        HarnessGateOutcome::KeptExplicit => {
+            let notice = format!(
+                "Coding harness coordinator {}/{} is not trusted ({}), but the model was explicitly selected; automatic fallback is refused to avoid unexpected provider spend. The selected model remains in control, and the cost meter records any work it performs.",
+                resolved.provider_name,
+                resolved.model_name,
+                eligibility.reason(),
+            );
+            return (resolved, deliver_failover_notice(notice, interactive));
+        }
+        // This should be unreachable while the measured default remains in the
+        // knowledge table. Keep the user's route if the table is deliberately
+        // edited into an inconsistent state, but make the missing evidence
+        // visible rather than claiming the coordinator is safe.
+        HarnessGateOutcome::KeptNoFallback => {
+            let notice = format!(
+                "Coding harness coordinator {}/{} is not graduated ({}), and no measured fallback is available; keeping the configured route.",
+                resolved.provider_name,
+                resolved.model_name,
+                eligibility.reason(),
+            );
+            return (resolved, deliver_failover_notice(notice, interactive));
+        }
+        // 2026-11-06, flow-tests Area 3 B1: the graduated fallback is another
+        // provider (another bill) and the user has not opted in, so the
+        // user's model runs, and the start note says what was declined and
+        // how to allow it, rather than silently switching vendors.
+        HarnessGateOutcome::KeptFallbackNeedsOptIn => {
+            let declined = decision
+                .declined_fallback
+                .as_ref()
+                .map(|r| format!("{}/{}", r.provider, r.model))
+                .unwrap_or_else(|| "a graduated model".into());
+            let notice = format!(
+                "Coding harness coordinator {}/{} is not graduated ({}). Running on it anyway: the graduated fallback {declined} is a different provider, and Permagent does not switch you to another provider's bill without asking. Set `{}: true` to allow that fallback.",
+                resolved.provider_name,
+                resolved.model_name,
+                eligibility.reason(),
+                permagent::config::HARNESS_PROVIDER_FALLBACK_KEY,
+            );
+            return (resolved, deliver_failover_notice(notice, interactive));
+        }
+        HarnessGateOutcome::Rerouted => decision.route,
+    };
+
+    let model_config = permagent::model::ModelConfig::new(&target.model)
+        .expect("a graduated harness fallback must have a valid model id")
+        .with_canonical_limits(&target.provider)
+        .with_temperature(resolved.model_config.temperature);
+    let notice = format!(
+        "Coding harness coordinator {}/{} is not graduated ({}); routed the top-level session to {}/{}. This fallback may incur provider spend and is recorded by the cost meter; local models remain eligible for bounded mechanical worker nodes.",
+        resolved.provider_name,
+        resolved.model_name,
+        eligibility.reason(),
+        target.provider,
+        target.model,
+    );
+    tracing::warn!(
+        target: "permagent::cost_router",
+        from_provider = %resolved.provider_name,
+        from_model = %resolved.model_name,
+        to_provider = %target.provider,
+        to_model = %target.model,
+        reason = eligibility.reason(),
+        "ungraduated model blocked from coding coordinator role"
+    );
+    (
+        ResolvedProviderConfig {
+            provider_name: target.provider,
+            model_name: target.model,
+            model_config,
+        },
+        deliver_failover_notice(notice, interactive),
+    )
+}
+
 /// Pure: what a resolved-but-dead local endpoint becomes, and the sentence that
 /// says so. `None` when nothing is configured to fall back to — the caller must
 /// then stay put and report the dead endpoint rather than substitute a model
@@ -484,10 +717,25 @@ fn startup_failover(
     fallback: Option<&permagent::cost_router::role_map::RoleModel>,
 ) -> Option<(ResolvedProviderConfig, String)> {
     let target = fallback?;
-    let model_config = permagent::model::ModelConfig::new(&target.model)
+    let mc = permagent::model::ModelConfig::new(&target.model)
         .ok()?
         .with_canonical_limits(&target.provider)
         .with_temperature(resolved.model_config.temperature);
+    // An Ollama stand-in has no canonical row, so backfill the knowledge
+    // row's window. Same rule as the mid-turn path
+    // (`Agent::switch_to_permanent_failure_fallback`). It becomes the
+    // request's `num_ctx`, which Ollama's OpenAI-compatible endpoint drops
+    // (the 2026-09-19 run sent 32768 and Ollama served 4096); the provider
+    // now sends such a request to `/api/chat`, where it is honoured, and
+    // `fit_extensions_to_local_window` fits the session to it.
+    let model_config = if mc.context_limit.is_none() {
+        mc.with_context_limit(permagent::cost_router::fallback::local_context_limit(
+            &target.provider,
+            &target.model,
+        ))
+    } else {
+        mc
+    };
     let notice = permagent::cost_router::fallback::precommit_failover_reply(
         &resolved.provider_name,
         &permagent::providers::errors::ProviderError::NetworkError(String::new()),
@@ -549,17 +797,27 @@ async fn failover_if_endpoint_is_dead(
         return (resolved, None);
     }
 
-    match startup_failover(
-        &resolved,
-        permagent::cost_router::fallback::permanent_failure_fallback(&resolved.provider_name)
-            .as_ref(),
-    ) {
+    // Probe-aware selection, not the configured order alone. The split's port
+    // being closed is exactly why we are here; the sync, unprobed selector
+    // would skip the split as the failed provider, see Ollama as "unknown",
+    // and land the session on the metered REVIEW model (zai/glm-5.2) while
+    // Ollama sat up on :11434 — the user's "assign basic tasks to qwen or
+    // MiniCPM" never reached a local model.
+    let fallback = permagent::cost_router::fallback::permanent_failure_fallback_available(
+        &resolved.provider_name,
+    )
+    .await
+    .map(|choice| choice.target);
+    match startup_failover(&resolved, fallback.as_ref()) {
         Some((switched, notice)) => {
             tracing::warn!(
                 target: "permagent::cost_router",
                 from_provider = %resolved.provider_name,
                 to_provider = %switched.provider_name,
                 to_model = %switched.model_name,
+                // The window an Ollama stand-in's `num_ctx` is sized from. The
+                // 2026-09-19 QA run could not confirm it: no line carried it.
+                context_limit = ?switched.model_config.context_limit,
                 probe_url = %url,
                 "startup probe found the endpoint dead; switched before the first turn"
             );
@@ -589,8 +847,12 @@ async fn resolve_session_id(
             output::render_error(&format!("Could not get working directory: {}", e));
             process::exit(1);
         });
+        let inherited_parent = std::env::var(permagent::session::PARENT_SESSION_ID_ENV)
+            .ok()
+            .filter(|id| !id.trim().is_empty());
         let session = session_manager
-            .create_session(
+            .create_session_with_parent(
+                inherited_parent.as_deref(),
                 working_dir,
                 "CLI Session".to_string(),
                 SessionType::Hidden,
@@ -601,6 +863,29 @@ async fn resolve_session_id(
                 output::render_error(&format!("Could not create session: {}", e));
                 process::exit(1);
             });
+        // `SessionType::Hidden` is deliberately non-interactive
+        // (`is_interactive()` in session_manager.rs gates approval/UX, not
+        // budget accounting), so `Agent::reply` never mints a budget task for
+        // it the way it does for User/Terminal sessions. A child with an
+        // inherited parent already copied the parent's durable task id at
+        // creation (`create_session` in session_manager.rs); a top-level
+        // `--no-session` run has no parent, so without this it has no budget
+        // task identity at all. ProgressMonitor then reads `spend_snapshot`,
+        // gets `MissingTaskIdentity`, and refuses every tool call — this is
+        // the same gate the scenario runner hit and fixed the same way
+        // (scenario_runner.rs, e03e6d4).
+        if inherited_parent.is_none() {
+            session_manager
+                .begin_budget_task(&session.id)
+                .await
+                .unwrap_or_else(|e| {
+                    output::render_error(&format!(
+                        "Could not start a budget task for this session: {}",
+                        e
+                    ));
+                    process::exit(1);
+                });
+        }
         session.id
     } else if session_config.resume {
         if let Some(ref session_id) = session_config.session_id {
@@ -615,8 +900,8 @@ async fn resolve_session_id(
                 }
             }
         } else {
-            match session_manager.list_sessions().await {
-                Ok(sessions) if !sessions.is_empty() => sessions[0].id.clone(),
+            match newest_resumable_session_id(session_manager).await {
+                Ok(Some(session_id)) => session_id,
                 _ => {
                     output::render_error("Cannot resume - no previous sessions found");
                     process::exit(1);
@@ -626,6 +911,23 @@ async fn resolve_session_id(
     } else {
         session_config.session_id.clone().unwrap()
     }
+}
+
+/// The session a resume with no session named picks up: the most recently
+/// updated one that is not an owner hand-off's session.
+///
+/// A hand-off session only carries its goal's contract and takes no user
+/// turns, yet it is the newest session right after a Send. If the hand-off
+/// sessions cannot be looked up, nothing is picked.
+pub(crate) async fn newest_resumable_session_id(
+    session_manager: &permagent::session::SessionManager,
+) -> anyhow::Result<Option<String>> {
+    let handoff_sessions = session_manager.owner_handoff_session_ids().await?;
+    let sessions = session_manager.list_sessions().await?;
+    Ok(sessions
+        .into_iter()
+        .map(|session| session.id)
+        .find(|id| !handoff_sessions.contains(id)))
 }
 
 async fn handle_resumed_session_workdir(agent: &Agent, session_id: &str, interactive: bool) {
@@ -690,12 +992,15 @@ async fn handle_resumed_session_workdir(agent: &Agent, session_id: &str, interac
     }
 }
 
+/// The extensions this session will load, plus the keys of the ones someone
+/// asked for by name — the recipe's own list and the CLI flags — which a
+/// local-window trim (`fit_extensions_to_local_window`) must never drop.
 async fn collect_extension_configs(
     agent: &Agent,
     session_config: &SessionBuilderConfig,
     recipe: Option<&Recipe>,
     session_id: &str,
-) -> Result<Vec<ExtensionConfig>, ExtensionError> {
+) -> Result<(Vec<ExtensionConfig>, BTreeSet<String>), ExtensionError> {
     let configured_extensions: Vec<ExtensionConfig> = if session_config.resume {
         EnabledExtensionsState::for_session(
             &agent.config.session_manager,
@@ -721,10 +1026,248 @@ async fn collect_extension_configs(
         &session_config.builtins,
     );
 
+    let mut explicit: BTreeSet<String> = recipe
+        .and_then(|r| r.extensions.as_deref())
+        .unwrap_or_default()
+        .iter()
+        .map(|cfg| permagent::config::name_to_key(&cfg.name()))
+        .collect();
+    explicit.extend(
+        cli_flag_extensions
+            .iter()
+            .map(|(_, cfg)| permagent::config::name_to_key(&cfg.name())),
+    );
+
     let mut all: Vec<ExtensionConfig> = configured_extensions;
     all.extend(cli_flag_extensions.into_iter().map(|(_, cfg)| cfg));
 
-    Ok(all)
+    Ok((all, explicit))
+}
+
+/// What a local-window trim keeps from the profile's default set: the file
+/// and shell tools, about 1k tokens of schema. Everything a recipe or a CLI
+/// flag named is kept as well.
+const LOCAL_WINDOW_CORE_EXTENSIONS: &[&str] = &["developer"];
+
+/// How much of a local window the system prompt and tool schemas may take:
+/// three quarters. The last quarter has to carry the conversation and the
+/// reply.
+fn local_request_budget(window: usize) -> usize {
+    window - window / 4
+}
+
+/// The system prompt and tool schemas a session sends on every turn, in o200k
+/// tokens (the provider's own preflight counts the same way).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LocalRequestSize {
+    system: usize,
+    tools: usize,
+}
+
+impl LocalRequestSize {
+    fn total(&self) -> usize {
+        self.system.saturating_add(self.tools)
+    }
+}
+
+/// The loaded extensions a trim removes: everything not in `keep` (keys as
+/// `name_to_key` spells them).
+fn extensions_to_shed(loaded: &[String], keep: &BTreeSet<String>) -> Vec<String> {
+    loaded
+        .iter()
+        .filter(|name| !keep.contains(&permagent::config::name_to_key(name)))
+        .cloned()
+        .collect()
+}
+
+/// Measure what this session will send on its first turn: the tool schemas
+/// as loaded, and the system prompt rendered the way the agent renders it for
+/// a CLI session (these extensions' instructions, the inventory scoped to
+/// them, project hints, saved skills, the model family's overlay).
+///
+/// A lower bound, not the exact prompt: the agent adds the live-status block
+/// (briefings, worker probes) and a one-line model identity at turn time.
+/// That part cannot be rendered here without its side effects (reading the
+/// briefings acknowledges them), so it is left out; the provider's preflight
+/// measures the real request and refuses what does not fit.
+async fn measure_local_request(
+    agent: &Agent,
+    session_id: &str,
+    provider_name: &str,
+    model_name: &str,
+) -> Option<LocalRequestSize> {
+    let tools = agent.list_tools(session_id, None).await;
+    let tools_json = serde_json::to_string(&tools).ok()?;
+    let working_dir = std::env::current_dir().ok()?;
+    let extensions_info = agent
+        .extension_manager
+        .get_extensions_info(&working_dir)
+        .await;
+    let saved_skills = match agent.config.session_manager.pool_clone().await {
+        Ok(pool) => permagent::skills::build_skills_prompt(&pool)
+            .await
+            .ok()
+            .flatten(),
+        Err(_) => None,
+    };
+    let counter = permagent::token_counter::create_token_counter()
+        .await
+        .ok()?;
+    let provider_name = provider_name.to_string();
+    let model_name = model_name.to_string();
+    // Rendering and counting a 100KB prompt is CPU work; keep it off the
+    // runtime.
+    tokio::task::spawn_blocking(move || {
+        let declared: Vec<String> = extensions_info.iter().map(|e| e.name.clone()).collect();
+        let mut manager = permagent::agents::prompt_manager::PromptManager::new();
+        if let Some(skills) = saved_skills {
+            manager.add_system_prompt_extra("saved_skills".to_string(), skills);
+        }
+        let system = manager
+            .builder()
+            .with_extensions(extensions_info.into_iter())
+            .with_declared_extensions(Some(declared))
+            .with_hints(&working_dir)
+            .with_model_family_from(&provider_name, &model_name)
+            .build();
+        LocalRequestSize {
+            system: counter.count_tokens(&system),
+            tools: counter.count_tokens(&tools_json),
+        }
+    })
+    .await
+    .ok()
+}
+
+/// The sentence the user reads when a session does not comfortably fit its
+/// local window, worded by what the measurement after any trim found.
+fn local_window_trim_notice(
+    model: &str,
+    window: usize,
+    before: LocalRequestSize,
+    after: LocalRequestSize,
+    kept: &[String],
+    shed: &[String],
+) -> String {
+    let mut notice = format!(
+        "ollama/{model} runs in a {window}-token window, and this session's system prompt \
+         and tools came to about {} tokens",
+        before.total()
+    );
+    if shed.is_empty() {
+        notice.push_str(". Every loaded extension was asked for by name, so none was dropped");
+    } else {
+        let loads = if kept.is_empty() {
+            "no extensions".to_string()
+        } else {
+            format!("only {}", kept.join(", "))
+        };
+        notice.push_str(&format!(
+            ", so it now loads {loads} (dropped: {})",
+            shed.join(", ")
+        ));
+    }
+    let breakdown = format!(
+        "about {} tokens (system prompt {}, tools {})",
+        after.total(),
+        after.system,
+        after.tools
+    );
+    if after.total() > window {
+        notice.push_str(&format!(
+            ". They are still at least {breakdown}, more than the whole window, so every \
+             turn will be refused rather than silently cut. Use a model with a larger window."
+        ));
+    } else if after.total() > local_request_budget(window) {
+        notice.push_str(&format!(
+            ". They are still at least {breakdown}, which leaves little of the window for \
+             the conversation and the reply; once it fills, turns will be refused rather \
+             than silently cut. A model with a larger window would do better."
+        ));
+    } else {
+        notice.push_str(&format!(
+            ". That brings them to {breakdown}, which leaves room for the conversation."
+        ));
+    }
+    notice
+}
+
+/// Fit a new session's extensions to the window a local Ollama model will
+/// really run it in.
+///
+/// Why: `permagent run` fell back to `ollama/qwen2.5:7b` and sent it every
+/// profile extension — 156 tool schemas and a 101KB system prompt, 62,364
+/// tokens by the reservation's count (cli log 20260919_030958) — and Ollama
+/// kept the last 2,050 of them. The provider now honours the fallback's
+/// 32768 window (see `permagent::providers::ollama::request_window`), but
+/// that request does not fit 32768 either. Most of it is extensions the turn
+/// never needed, so shed them here, before the first turn, measuring the
+/// system prompt and the tools together (the system prompt is the larger
+/// part), and say what the result is. The provider's preflight refuses
+/// whatever still does not fit.
+///
+/// Returns the notice when the session did not fit the budget.
+async fn fit_extensions_to_local_window(
+    agent: &Agent,
+    session_id: &str,
+    provider_name: &str,
+    model_config: &permagent::model::ModelConfig,
+    explicit: &BTreeSet<String>,
+) -> Option<String> {
+    if provider_name != "ollama" {
+        return None;
+    }
+    let window = permagent::providers::ollama::request_window_for_model_config(model_config)
+        .await?
+        .tokens;
+    let model_name = model_config.model_name.as_str();
+    let before = measure_local_request(agent, session_id, provider_name, model_name).await?;
+    if before.total() <= local_request_budget(window) {
+        return None;
+    }
+
+    let mut keep = explicit.clone();
+    keep.extend(
+        LOCAL_WINDOW_CORE_EXTENSIONS
+            .iter()
+            .map(|name| permagent::config::name_to_key(name)),
+    );
+    let loaded = agent.list_extensions().await;
+    let shed = extensions_to_shed(&loaded, &keep);
+    for name in &shed {
+        if let Err(error) = agent.remove_extension(name, session_id).await {
+            tracing::warn!(
+                extension = %name,
+                %error,
+                "could not drop extension to fit the local window"
+            );
+        }
+    }
+    let after = if shed.is_empty() {
+        before
+    } else {
+        measure_local_request(agent, session_id, provider_name, model_name)
+            .await
+            .unwrap_or(before)
+    };
+    let mut kept: Vec<String> = agent.list_extensions().await;
+    kept.sort();
+    tracing::warn!(
+        target: "permagent::cost_router",
+        provider = provider_name,
+        model = model_name,
+        window,
+        system_tokens_before = before.system,
+        tool_tokens_before = before.tools,
+        system_tokens_after = after.system,
+        tool_tokens_after = after.tools,
+        fits_window = after.total() <= window,
+        shed = %shed.join(","),
+        "fitted extensions to the local model's window"
+    );
+    Some(local_window_trim_notice(
+        model_name, window, before, after, &kept, &shed,
+    ))
 }
 
 async fn resolve_and_load_extensions(
@@ -733,7 +1276,7 @@ async fn resolve_and_load_extensions(
     provider_for_debug: Arc<dyn permagent::providers::base::Provider>,
     interactive: bool,
     session_id: &str,
-) -> Arc<Agent> {
+) -> (Arc<Agent>, Vec<String>) {
     for warning in permagent::config::get_warnings() {
         eprintln!("{}", style(format!("Warning: {}", warning)).yellow());
     }
@@ -771,11 +1314,28 @@ fn orientation_block(map: Option<String>) -> String {
              re-derive it by hand with ls/cat/grep."
         ),
         None => "No repo map is in context for this session (mapping was skipped, disabled, or \
-                  found nothing to map here). Orient with `tree`, `map_query` (the project's \
-                  stored code map, if one has been indexed), and `search` before reading whole \
-                  files."
+                  found nothing to map here). Orient with `tree`, `map_query` (a symbol's \
+                  definition and callers, or the paths matching a term, from a map of this tree), \
+                  and `search` before reading whole files."
             .to_string(),
     }
+}
+
+/// J3: the `repo_map` extra for a HEADLESS coding-harness coordinator. It gets
+/// no repo map and no code-reading tools (`agent::headless_coding_coordinator_
+/// allows_tool`): its job is to plan, dispatch, steer and report, and the
+/// recipe already forbids it to implement. Truthful by construction — it
+/// claims no map and names no tool it does not have. The worker a roadmap
+/// dispatches still gets a codebase map of its own worktree at dispatch.
+/// 2026-09-29 benchmark forensics: the coordinator carried ~20k tokens per
+/// call over 5-7 calls, including a 16.6k-character map it never used.
+fn coordinator_orientation_block() -> String {
+    "No repo map is in this coordinator's context, and it has no code-reading tools — by \
+     design: you plan, dispatch, steer and report. Do not orient in the code yourself. Put the \
+     request into `decompose_roadmap` as the operator wrote it — file paths, tracebacks and \
+     error text included — and the host resolves the files it names; each dispatched worker \
+     receives a codebase map of its own worktree at dispatch."
+        .to_string()
 }
 
 /// Token budget for the coding harness's ranked-tags repo map.
@@ -823,12 +1383,23 @@ async fn configure_session_prompts(
     // for a coding-harness session — one of two mutually exclusive wordings
     // (`orientation_block` below) — so the prompt never claims a map that was
     // not actually injected.
-    if session_config
+    let coding_harness = session_config
         .recipe
         .as_ref()
         .map(crate::recipes::builtin_recipes::is_coding_harness_recipe)
-        .unwrap_or(false)
-    {
+        .unwrap_or(false);
+    // J3: the headless coordinator carries only what it uses — no map (see
+    // `coordinator_orientation_block`). Workers map their own worktrees.
+    if coding_harness && session.agent.config.headless_coding_coordinator {
+        tracing::info!(
+            "coding harness headless coordinator: no repo map in its context by design; \
+             dispatched workers get their own worktree map"
+        );
+        session
+            .agent
+            .extend_system_prompt("repo_map".to_string(), coordinator_orientation_block())
+            .await;
+    } else if coding_harness {
         let budget = config
             .get_param::<usize>("PERMAGENT_CODING_REPO_MAP_TOKENS")
             .unwrap_or(DEFAULT_CODING_REPO_MAP_TOKENS);
@@ -879,9 +1450,16 @@ async fn configure_session_prompts(
         };
 
         let mut map_block: Option<String> = None;
+        // Refresh of the project's STORED map via the daemon (never what a
+        // goal worker's map is read from — see `code_map_launch`).
+        let mut stored_map_refresh: Option<super::code_map_launch::LaunchRefresh> = None;
         let mut skip_reason: &str = "PERMAGENT_CODING_REPO_MAP_TOKENS is 0 (mapping disabled)";
         if wants_map {
             if let Some(ref root) = root {
+                stored_map_refresh = Some(
+                    super::code_map_launch::start(&session.agent.config.session_manager, root)
+                        .await,
+                );
                 map_block =
                     permagent::agents::platform_extensions::analyze::repo_map::coding_context_block(
                         root, budget,
@@ -921,7 +1499,7 @@ async fn configure_session_prompts(
                     let approx_tokens = block.len() / 4;
                     let _ = cliclack::log::success(format!(
                         "Codebase mapped: ~{approx_tokens} tokens of ranked symbol \
-                         signatures pinned into context (cached by file mtime; \
+                         signatures pinned into context (cached by file content; \
                          tune with PERMAGENT_CODING_REPO_MAP_TOKENS)."
                     ));
                 }
@@ -931,6 +1509,9 @@ async fn configure_session_prompts(
                     );
                 }
                 None => {}
+            }
+            if let Some(refresh) = stored_map_refresh.take() {
+                let _ = cliclack::log::info(refresh.launch_line().await);
             }
         }
         if map_block.is_none() {
@@ -944,10 +1525,28 @@ async fn configure_session_prompts(
                 "coding harness session starting without a repo map"
             );
         }
-        session
-            .agent
-            .extend_system_prompt("repo_map".to_string(), orientation_block(map_block))
-            .await;
+        let orientation = orientation_block(map_block.clone());
+        if let Some(map) = map_block {
+            session
+                .agent
+                .extend_system_prompt_with_context(
+                    "repo_map".to_string(),
+                    orientation,
+                    permagent::context_packet::ContextContribution::project_memory(
+                        // The attribution is the exact text installed in the
+                        // extra, including its orientation guardrails; do
+                        // not reconstruct it from prompt prose later.
+                        orientation_block(Some(map)),
+                        ["project:repo_map".to_string()],
+                    ),
+                )
+                .await;
+        } else {
+            session
+                .agent
+                .extend_system_prompt("repo_map".to_string(), orientation)
+                .await;
+        }
     }
 
     let system_prompt_file: Option<String> = config.get_param("GOOSE_SYSTEM_PROMPT_FILE_PATH").ok();
@@ -968,7 +1567,7 @@ pub async fn build_session(session_config: SessionBuilderConfig) -> CliSession {
     permagent::posthog::set_session_context("cli", session_config.resume);
 
     let config = Config::global();
-    let agent = new_primary_agent().await;
+    let mut agent = new_primary_agent().await;
 
     if session_config.container.is_some() {
         agent.set_container(session_config.container.clone()).await;
@@ -989,15 +1588,65 @@ pub async fn build_session(session_config: SessionBuilderConfig) -> CliSession {
         (None, None)
     };
 
+    let recipe = session_config.recipe.as_ref();
+    let coding_harness = recipe
+        .map(crate::recipes::builtin_recipes::is_coding_harness_recipe)
+        .unwrap_or(false);
+    agent.config.headless_coding_coordinator =
+        wants_headless_goal_dispatch(coding_harness, agent.config.goose_mode)
+            && !session_config.interactive;
+
+    // 2026-11-06 (B3, docs/qa/flow-tests-2026-11-06/area-3-build-harness.md
+    // B11): a coding-harness run in a folder no registered project contains
+    // failed late and hidden ("Project '<cwd>' not found" in a tool result
+    // the user never saw). Refuse here, before any provider is built, with a
+    // message that says how to register it. Benchmark runs (a worker fence
+    // on) seed their own project state and are left exactly as before, and a
+    // resumed session already passed this when it started.
+    if coding_harness
+        && !session_config.resume
+        && !permagent::security::write_jail::benchmark_protocol_fence_active()
+    {
+        if let (Ok(pool), Ok(cwd)) = (session_manager.pool_clone().await, std::env::current_dir()) {
+            if let Some(problem) =
+                permagent::agents::platform_extensions::orchestrator::harness_launch_project_problem(
+                    &pool, &cwd,
+                )
+                .await
+            {
+                output::render_error(&problem);
+                process::exit(1);
+            }
+        }
+    }
+
     let resolved =
         resolve_provider_and_model(&session_config, config, saved_provider, saved_model_config);
+    let (resolved, coordinator_notice) = enforce_harness_coordinator_route(
+        resolved,
+        coding_harness,
+        harness_role_route(config),
+        session_config.provider.is_some()
+            || session_config.model.is_some()
+            || harness_role_selection_is_explicit(config),
+        permagent::config::harness_provider_fallback_allowed_from_config(),
+        session_config.interactive,
+    );
     // Resolution answers "what is configured", not "what is up". Settle a dead
     // self-hosted endpoint HERE, so the banner below prints what will actually
     // serve and turn one is not spent finding a closed port.
     let (resolved, headless_failover_notice) =
         failover_if_endpoint_is_dead(resolved, session_config.interactive).await;
 
-    let recipe = session_config.recipe.as_ref();
+    // Preserve both startup routing receipts when the coordinator fallback is
+    // followed by an endpoint failover. Headless runs journal this combined
+    // evidence below; interactive runs already saw each notice at the point
+    // it was emitted.
+    let startup_notice = match (coordinator_notice, headless_failover_notice) {
+        (Some(coordinator), Some(failover)) => Some(format!("{coordinator}\n{failover}")),
+        (Some(notice), None) | (None, Some(notice)) => Some(notice),
+        (None, None) => None,
+    };
 
     if let Err(e) = agent
         .apply_recipe_components(recipe.and_then(|r| r.response.clone()), true)
@@ -1014,7 +1663,7 @@ pub async fn build_session(session_config: SessionBuilderConfig) -> CliSession {
     // session exists. A headless run has no banner and no footer, so without
     // this the transcript claims nothing about which model actually served it —
     // and whoever reads the run afterwards has no way to find out.
-    if let Some(notice) = headless_failover_notice {
+    if let Some(notice) = startup_notice {
         let message = permagent::conversation::message::Message::assistant()
             .with_system_notification(
                 permagent::conversation::message::SystemNotificationType::InlineMessage,
@@ -1029,9 +1678,9 @@ pub async fn build_session(session_config: SessionBuilderConfig) -> CliSession {
         handle_resumed_session_workdir(&agent, &session_id, session_config.interactive).await;
     }
 
-    let extensions_for_provider =
+    let (extensions_for_provider, explicit_extensions) =
         match collect_extension_configs(&agent, &session_config, recipe, &session_id).await {
-            Ok(exts) => exts,
+            Ok(collected) => collected,
             Err(e) => {
                 output::render_error(&format!("Failed to collect extensions: {}", e));
                 process::exit(1);
@@ -1059,6 +1708,12 @@ pub async fn build_session(session_config: SessionBuilderConfig) -> CliSession {
     };
     let provider_for_debug = Arc::clone(&new_provider);
     tracing::info!("🤖 Using model: {}", resolved.model_name);
+    // The routing inventory records the route this session actually uses, so
+    // the roster can name it even when it came from a CLI flag.
+    permagent::cost_router::inventory::note_session_route(
+        &resolved.provider_name,
+        &resolved.model_name,
+    );
 
     agent
         .update_provider(new_provider, &session_id)
@@ -1076,6 +1731,77 @@ pub async fn build_session(session_config: SessionBuilderConfig) -> CliSession {
             process::exit(1);
         });
 
+    // Harness loop, Lane S / M3-1: a headless coding-harness Auto-mode launch
+    // has no daemon to install the real goal dispatcher, so root goals a
+    // `create_roadmap` call approves would otherwise sit in Ready forever
+    // (`nudge_dispatch_ready_goals` returns 0 with no hook installed). Install
+    // the SAME production hook the daemon installs at startup
+    // (`install_dispatch_hook`, idempotent — an OnceLock, so a second install
+    // anywhere else in this process is a harmless no-op) so the coordinator's
+    // own `create_roadmap` call can actually dispatch. See
+    // `wants_headless_goal_dispatch`'s doc comment for the scoping rationale.
+    //
+    // Lane R18f: captured once here (before `agent` moves into
+    // `resolve_and_load_extensions` below) and reused after extension
+    // loading to gate the orchestrator-tool-registration check.
+    let headless_coding_dispatch =
+        wants_headless_goal_dispatch(coding_harness, agent.config.goose_mode);
+    if headless_coding_dispatch {
+        // r64 s5: the `cost_routing planner=` receipt names the planner that
+        // physically ANSWERED a decompose call this run, or `none` when no
+        // decompose call happened (a resume-only run). It is set only by
+        // `decompose_roadmap` (orchestrator.rs); seeding it here with the
+        // coordinator claimed a planner nobody asked, and let a decompose
+        // routed elsewhere hide behind it. `permagent-eval` reads `none` as
+        // an explicit value, not an unresolved planner.
+        // R1(b) (harness loop, Lane D1, from Lane F8 forensics): seed the
+        // project this coordinator's own `create_roadmap` will resolve onto
+        // with a real `root_path` before any goal can dispatch, so
+        // `decisions_effects::land_approved_goal`'s ordinary path
+        // (`project.root_path`) works without ever needing R1(a)'s
+        // worktree-git fallback. The eval harness's default `personal`
+        // project (and any project created with no local folder) is seeded
+        // `root_path` NULL (`session/spectral_schema.rs:610`) and nothing
+        // upstream of this ever set it — confirmed identically NULL across
+        // all 5 of Lane F8's measured fixtures. Best-effort: a pool/session
+        // lookup failure here must never block a headless launch.
+        if let Ok(pool) = session_manager.pool_clone().await {
+            if let Ok(session) = session_manager.get_session(&session_id, false).await {
+                permagent::agents::platform_extensions::orchestrator::ensure_headless_project_root_path(
+                    &pool,
+                    &session.working_dir,
+                )
+                .await;
+            }
+        }
+        // Harness loop, Lane T / T1+T2: NOT the daemon's `install_dispatch_hook`
+        // (that closure's context always carries `session: None`, so its
+        // InternalSubagentEngine worker-selection arm hard-fails with
+        // "Extension manager not available" — S1 in HARNESS_LOOP_LOG.md — and
+        // its ranked selection can pick an ExternalCli worker, spawning the
+        // operator's own Claude Code/Codex/Cursor CLI unattended). The CLI's
+        // own installer carries this coordinator session so the hook can
+        // resolve a provider from it and restrict ranked selection to
+        // in-process workers by default.
+        permagent::agents::platform_extensions::orchestrator::install_dispatch_hook_for_headless_session(
+            session_manager.clone(),
+            session_id.clone(),
+        );
+        // Z2-2 (harness loop, coding-harness excellence iteration, Round C,
+        // M6 #3): same idea as the dispatch hook above, for the `escalate`
+        // tool's decision sink. The daemon installs the SQL-backed sink at
+        // `AppState::new`; a headless CLI session never runs that path, so
+        // without this an `escalate` call here recorded into the ephemeral
+        // in-memory default sink — success reported, no `decisions` row ever
+        // existed, no error, the task stalled until the outer cap. Idempotent
+        // (`OnceLock`) — harmless if a daemon in the same process already
+        // installed it.
+        permagent::agents::platform_extensions::orchestrator::install_decision_sink_for_headless_session(
+            &session_manager,
+        )
+        .await;
+    }
+
     if let Some(recipe) = session_config.recipe.clone() {
         if let Err(e) = session_manager
             .update(&session_id)
@@ -1088,7 +1814,7 @@ pub async fn build_session(session_config: SessionBuilderConfig) -> CliSession {
     }
 
     // Extensions are loaded after session creation because we may change directory when resuming
-    let agent_ptr = resolve_and_load_extensions(
+    let (agent_ptr, failed_extensions) = resolve_and_load_extensions(
         agent,
         extensions_for_provider,
         Arc::clone(&provider_for_debug),
@@ -1096,6 +1822,136 @@ pub async fn build_session(session_config: SessionBuilderConfig) -> CliSession {
         &session_id,
     )
     .await;
+
+    // A new session only: trimming persists the smaller set, and a resumed
+    // session's extensions are the user's saved choice. There the provider's
+    // preflight refusal is the guard.
+    if !session_config.resume {
+        if let Some(notice) = fit_extensions_to_local_window(
+            &agent_ptr,
+            &session_id,
+            &resolved.provider_name,
+            &provider_for_debug.get_model_config(),
+            &explicit_extensions,
+        )
+        .await
+        {
+            if let Some(notice) = deliver_failover_notice(notice, session_config.interactive) {
+                let message = permagent::conversation::message::Message::assistant()
+                    .with_system_notification(
+                        permagent::conversation::message::SystemNotificationType::InlineMessage,
+                        notice,
+                    );
+                if let Err(e) = session_manager.add_message(&session_id, &message).await {
+                    tracing::warn!("Failed to journal the local-window trim notice: {e}");
+                }
+            }
+        }
+    }
+
+    // Harness loop, Lane R18f (A17 analysis Class 4, HARNESS_LOOP_LOG.md): a
+    // DeepSeek coding-harness round's first `decompose_roadmap` call came
+    // back `-32002: Tool 'decompose_roadmap' not found` even though the
+    // orchestrator extension itself had already finished registering
+    // (`search_available_extensions` reported it loaded) — the tool list a
+    // turn's first dispatch resolves against was not verified before the
+    // turn started. `resolve_and_load_extensions` above already AWAITS every
+    // extension's `add_extension` call, so this is not a missing `.await`;
+    // it is a missing VERIFICATION that the awaited registration actually
+    // produced a resolvable tool set. Scoped to exactly the launch shape
+    // that cannot recover from this the way an interactive session can (ask
+    // the human, retry next message): the headless coding-harness coordinator,
+    // whose NON-NEGOTIABLE first tool call is `decompose_roadmap`.
+    if headless_coding_dispatch {
+        let orchestrator_name =
+            permagent::agents::platform_extensions::orchestrator::EXTENSION_NAME;
+        if failed_extensions
+            .iter()
+            .any(|name| name == orchestrator_name)
+        {
+            // The load genuinely FAILED (not raced) — `load_extensions`
+            // already printed the underlying error to stderr; this is fatal
+            // for a coding-harness run specifically, because there is no
+            // honest way to run the recipe's NON-NEGOTIABLE protocol without
+            // decompose_roadmap/create_roadmap/escalate.
+            tracing::error!(
+                extension = orchestrator_name,
+                "Lane R18f: orchestrator extension failed to load for a headless coding-harness \
+                 session; aborting rather than running a turn that cannot dispatch or escalate"
+            );
+            output::render_error(&format!(
+                "The '{orchestrator_name}' extension failed to load for this headless \
+                 coding-harness session (see the warning above for why). decompose_roadmap, \
+                 create_roadmap and escalate are unavailable, so this run cannot honestly \
+                 follow the coding recipe's protocol. Aborting instead of starting a turn that \
+                 can only end in a -32002 (Lane R18f)."
+            ));
+            process::exit(1);
+        }
+
+        // Bounded wait: `add_extension` completing does not, by itself, prove
+        // the tool this session will dispatch is resolvable — verify it
+        // directly against the same `list_tools` path a turn's first
+        // dispatch uses, retrying briefly in case the registration that
+        // *did* succeed above needs one more tick to be visible.
+        const MAX_ATTEMPTS: u32 = 10;
+        const RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(150);
+        let decompose_roadmap_ready = wait_for_tool(MAX_ATTEMPTS, RETRY_DELAY, || {
+            let agent_ptr = &agent_ptr;
+            let session_id = &session_id;
+            async move {
+                let tools = agent_ptr.list_tools(session_id, None).await;
+                tool_list_exposes(&tools, "decompose_roadmap")
+            }
+        })
+        .await;
+        if !decompose_roadmap_ready {
+            tracing::error!(
+                tool = "decompose_roadmap",
+                extension = orchestrator_name,
+                attempts = MAX_ATTEMPTS,
+                "Lane R18f: decompose_roadmap never became resolvable for a headless \
+                 coding-harness session; aborting rather than starting a turn that would hit \
+                 -32002 on its NON-NEGOTIABLE first tool call"
+            );
+            output::render_error(
+                "decompose_roadmap did not become available for this headless coding-harness \
+                 session after waiting for extension registration to settle. The coordinator's \
+                 first tool call is required to be decompose_roadmap; starting the turn anyway \
+                 would only reproduce the -32002 'tool not found' failure (Lane R18f, A17 \
+                 analysis Class 4).",
+            );
+            process::exit(1);
+        }
+    }
+
+    // Lane R61a: the coding harness's recall is scoped to the repo it works in
+    // (`brain_sync::MemoryScope`). The one way to widen it is to ASK: a
+    // frontend tool, so the call parks in the agent until this CLI's session
+    // loop answers it with the user's terminal decision (or a refusal when
+    // there is no terminal). A failed registration leaves the harness
+    // repo-scoped with no way to widen — the safe direction.
+    if coding_harness {
+        if let Err(error) = agent_ptr
+            .add_extension(
+                ExtensionConfig::Frontend {
+                    name: super::brain_sync::MEMORY_ACCESS_EXTENSION_NAME.to_string(),
+                    description: "Ask the user for memory access beyond this repo".to_string(),
+                    tools: vec![super::brain_sync::memory_access_tool()],
+                    instructions: Some(super::brain_sync::MEMORY_ACCESS_INSTRUCTIONS.to_string()),
+                    bundled: None,
+                    available_tools: Vec::new(),
+                },
+                &session_id,
+            )
+            .await
+        {
+            tracing::warn!(
+                %error,
+                "could not register request_memory_access; memory recall stays repo-scoped"
+            );
+        }
+    }
 
     let edit_mode = config
         .get_param::<String>("EDIT_MODE")
@@ -1116,7 +1972,7 @@ pub async fn build_session(session_config: SessionBuilderConfig) -> CliSession {
     // `new_primary_agent` installed that several hundred lines ago.
     let persona_name = agent_ptr.persona_display_name().await;
 
-    let session = CliSession::new(
+    let mut session = CliSession::new(
         Arc::try_unwrap(agent_ptr).unwrap_or_else(|_| panic!("There should be no more references")),
         session_id.clone(),
         debug_mode,
@@ -1125,8 +1981,16 @@ pub async fn build_session(session_config: SessionBuilderConfig) -> CliSession {
         edit_mode,
         recipe.and_then(|r| r.retry.clone()),
         session_config.output_format.clone(),
+        coding_harness,
     )
     .await;
+
+    // A coding-harness process announces itself in `harness_process_leases`
+    // for its whole lifetime, so the daemon and other terminals can see it is
+    // live (and notice when it is not). No-op for any other session.
+    session
+        .start_harness_lease(session_config.interactive, recipe.map(|r| r.title.as_str()))
+        .await;
 
     configure_session_prompts(&session, config, &session_config, &session_id).await;
 
@@ -1152,8 +2016,169 @@ pub async fn build_session(session_config: SessionBuilderConfig) -> CliSession {
 mod tests {
     use super::*;
 
+    /// The hand-off session is the newest one right after a Send; a resume
+    /// that names no session must not pick it.
+    #[tokio::test]
+    async fn a_resume_without_a_session_never_picks_a_handoff_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = permagent::session::SessionManager::new(dir.path().to_path_buf());
+        assert_eq!(newest_resumable_session_id(&manager).await.unwrap(), None);
+        let chat = manager
+            .create_session(
+                dir.path().to_path_buf(),
+                "chat".to_string(),
+                SessionType::User,
+                GooseMode::Auto,
+            )
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+        let handoff = manager
+            .create_session(
+                dir.path().to_path_buf(),
+                "hand-off".to_string(),
+                SessionType::User,
+                GooseMode::Auto,
+            )
+            .await
+            .unwrap();
+        // Before the mark the newer session is the pick: the fixture really
+        // does order it first.
+        assert_eq!(
+            newest_resumable_session_id(&manager).await.unwrap(),
+            Some(handoff.id.clone())
+        );
+        manager
+            .mark_owner_handoff_session(&handoff.id, "action-1")
+            .await
+            .unwrap();
+        assert_eq!(
+            newest_resumable_session_id(&manager).await.unwrap(),
+            Some(chat.id)
+        );
+    }
+
     fn s(v: &str) -> Option<String> {
         Some(v.to_string())
+    }
+
+    // ── headless goal dispatch (harness loop, Lane S / M3-1) ───────────────
+
+    #[test]
+    fn headless_goal_dispatch_wants_coding_harness_and_auto_mode_together() {
+        assert!(wants_headless_goal_dispatch(true, GooseMode::Auto));
+    }
+
+    #[test]
+    fn headless_goal_dispatch_skips_a_non_coding_harness_session_even_in_auto_mode() {
+        assert!(!wants_headless_goal_dispatch(false, GooseMode::Auto));
+    }
+
+    #[test]
+    fn headless_goal_dispatch_skips_the_coding_harness_outside_auto_mode() {
+        assert!(!wants_headless_goal_dispatch(true, GooseMode::Approve));
+        assert!(!wants_headless_goal_dispatch(true, GooseMode::Chat));
+    }
+
+    /// r64 s5: the session builder never seeds the `cost_routing planner=`
+    /// receipt with the coordinator. Only `decompose_roadmap` sets it, from the
+    /// planner that answered; a run with no decompose call prints
+    /// `planner=none`. A structural, source-text check (like
+    /// `cost_routing_receipt_is_printed_only_after_the_goal_drain` in
+    /// `session/mod.rs`): `build_session`'s error paths call
+    /// `process::exit(1)`, which a unit test must not invoke.
+    #[test]
+    fn cost_routing_planner_is_not_seeded_with_the_coordinator_at_session_start() {
+        let src = include_str!("builder.rs");
+        let body = src.split("\nmod tests {").next().unwrap();
+        assert!(
+            body.contains("if headless_coding_dispatch {"),
+            "the headless coding-harness dispatch gate must still exist"
+        );
+        assert_eq!(
+            body.matches("routing_receipt::set_planner(").count(),
+            0,
+            "the planner receipt is the decompose call's answering planner, never the \
+             coordinator seeded at session start"
+        );
+    }
+
+    // ── orchestrator tool-registration wait (Lane R18f, A17 analysis Class 4) ──
+
+    fn tool_named(name: &str) -> rmcp::model::Tool {
+        rmcp::model::Tool::new(
+            name.to_string(),
+            "test tool".to_string(),
+            rmcp::object!({"type": "object"}),
+        )
+    }
+
+    #[test]
+    fn tool_list_exposes_matches_the_unprefixed_name() {
+        let tools = vec![tool_named("decompose_roadmap")];
+        assert!(tool_list_exposes(&tools, "decompose_roadmap"));
+    }
+
+    #[test]
+    fn tool_list_exposes_matches_the_prefixed_name() {
+        let tools = vec![tool_named("orchestrator__decompose_roadmap")];
+        assert!(tool_list_exposes(&tools, "decompose_roadmap"));
+    }
+
+    #[test]
+    fn tool_list_exposes_is_false_when_the_tool_is_absent() {
+        let tools = vec![
+            tool_named("developer__shell"),
+            tool_named("analyze__search"),
+        ];
+        assert!(!tool_list_exposes(&tools, "decompose_roadmap"));
+    }
+
+    /// The exact Class-4 repair: an extension whose registration is still in
+    /// flight when the first probe runs (as `search_available_extensions`
+    /// showed "loaded" while the tool list was still stale) must not fail the
+    /// session outright — a later probe within the bounded window finds it.
+    #[tokio::test]
+    async fn wait_for_tool_returns_true_once_a_late_probe_finds_it() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let calls_probe = calls.clone();
+        let found = wait_for_tool(5, std::time::Duration::from_millis(0), move || {
+            let calls_probe = calls_probe.clone();
+            async move {
+                let n = calls_probe.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                n >= 3
+            }
+        })
+        .await;
+        assert!(found, "a probe that eventually succeeds must be found");
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            3,
+            "must stop retrying as soon as the tool is found, not run all attempts"
+        );
+    }
+
+    /// A permanently missing tool (the extension genuinely failed, or the
+    /// tool was never going to register) must give up after `max_attempts`
+    /// rather than retry forever — this is the branch `build_session` turns
+    /// into the named hard error and `process::exit(1)`.
+    #[tokio::test]
+    async fn wait_for_tool_gives_up_after_max_attempts() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let calls_probe = calls.clone();
+        let found = wait_for_tool(4, std::time::Duration::from_millis(0), move || {
+            let calls_probe = calls_probe.clone();
+            async move {
+                calls_probe.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                false
+            }
+        })
+        .await;
+        assert!(
+            !found,
+            "a permanently missing tool must never be reported found"
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 4);
     }
 
     /// REPLACES a source-text grep.
@@ -1235,11 +2260,340 @@ mod tests {
         assert!(notice.contains("anthropic/claude-haiku-4-5"), "{notice}");
     }
 
+    /// The startup path can now land on an Ollama stand-in. That model has no
+    /// canonical limits, so the ModelConfig carries the knowledge row's window.
+    /// The Ollama provider turns it into a native `/api/chat` request's
+    /// `num_ctx` (`/v1` would drop it), and `fit_extensions_to_local_window`
+    /// sizes the session to it.
+    #[test]
+    fn an_ollama_startup_fallback_carries_its_local_context_window() {
+        let target = permagent::cost_router::role_map::RoleModel {
+            provider: "ollama".to_string(),
+            model: "qwen2.5:7b".to_string(),
+        };
+        let expected =
+            permagent::cost_router::fallback::local_context_limit("ollama", "qwen2.5:7b");
+        assert!(
+            expected.is_some(),
+            "qwen2.5:7b must have a local knowledge row"
+        );
+        let (switched, _notice) =
+            startup_failover(&dead_split(), Some(&target)).expect("a configured fallback applies");
+        assert_eq!(switched.provider_name, "ollama");
+        // The invariant is "the fallback carries a window", not a specific
+        // source for it: a canonical or config-supplied limit would also do.
+        assert!(
+            switched.model_config.context_limit.is_some(),
+            "an Ollama fallback reached at startup must carry a context window"
+        );
+    }
+
+    // ── fitting a local Ollama window (r3-finding-1) ─────────────────────
+    // `permagent run` fell back to ollama/qwen2.5:7b with every profile
+    // extension: 156 tools and a 101KB system prompt, 62,364 counted prompt
+    // tokens, cut by Ollama to its last 2,050.
+
+    fn keys(names: &[&str]) -> BTreeSet<String> {
+        names
+            .iter()
+            .map(|n| permagent::config::name_to_key(n))
+            .collect()
+    }
+
+    fn keys_in_order(names: &[&str]) -> Vec<String> {
+        names
+            .iter()
+            .map(|n| permagent::config::name_to_key(n))
+            .collect()
+    }
+
+    fn size(system: usize, tools: usize) -> LocalRequestSize {
+        LocalRequestSize { system, tools }
+    }
+
+    /// The budget is the system prompt AND the tools against the window,
+    /// with a quarter left for the conversation and the reply.
+    #[test]
+    fn the_budget_counts_the_system_prompt_with_the_tools() {
+        assert_eq!(local_request_budget(4096), 3072);
+        assert_eq!(local_request_budget(32_768), 24_576);
+        // The reported request: over any window qwen2.5:7b has.
+        assert!(size(22_000, 40_364).total() > local_request_budget(32_768));
+        // Tools alone small, but the static system prompt (~20k tokens for
+        // the `basic` snapshot) is what breaks a 4096 window.
+        assert!(size(20_000, 1_000).total() > local_request_budget(4096));
+        assert!(size(15_000, 1_000).total() <= local_request_budget(32_768));
+    }
+
+    #[test]
+    fn a_trim_keeps_the_core_and_everything_named_explicitly() {
+        // Loaded names are keyed exactly as ExtensionManager keys them, with
+        // name_to_key(config.name()): "My Recipe Tool" loads as
+        // "myrecipetool" (whitespace is dropped, not turned into '_').
+        let loaded: Vec<String> = keys_in_order(&[
+            "developer",
+            "orchestrator",
+            "librarian",
+            "skills",
+            "finance",
+            "My Recipe Tool",
+        ]);
+        assert_eq!(loaded.last().map(String::as_str), Some("myrecipetool"));
+        let mut keep = keys(LOCAL_WINDOW_CORE_EXTENSIONS);
+        // A recipe or CLI flag named this one, spelled as its config name.
+        keep.extend(keys(&["My Recipe Tool"]));
+        let shed = extensions_to_shed(&loaded, &keep);
+        assert_eq!(shed, vec!["orchestrator", "librarian", "skills", "finance"]);
+    }
+
+    #[test]
+    fn nothing_is_shed_when_every_loaded_extension_was_asked_for() {
+        let loaded = vec!["developer".to_string(), "orchestrator".to_string()];
+        let keep = keys(&["developer", "orchestrator"]);
+        assert!(extensions_to_shed(&loaded, &keep).is_empty());
+    }
+
+    /// The trimmed session fits: say what was dropped and what it now takes,
+    /// and do not threaten a refusal.
+    #[test]
+    fn a_trim_that_fits_says_so() {
+        let notice = local_window_trim_notice(
+            "qwen2.5:7b",
+            32_768,
+            size(22_000, 40_000),
+            size(15_000, 1_000),
+            &["developer".to_string()],
+            &["orchestrator".to_string(), "skills".to_string()],
+        );
+        assert!(notice.contains("ollama/qwen2.5:7b"), "{notice}");
+        assert!(notice.contains("32768-token window"), "{notice}");
+        assert!(notice.contains("about 62000 tokens"), "{notice}");
+        assert!(notice.contains("only developer"), "{notice}");
+        assert!(notice.contains("orchestrator, skills"), "{notice}");
+        assert!(notice.contains("about 16000 tokens"), "{notice}");
+        assert!(!notice.contains("refused"), "{notice}");
+    }
+
+    /// The case the old notice got wrong: the TOOLS fit after the trim, but
+    /// the system prompt alone is bigger than the window. The notice must
+    /// say turns will be refused, not just "loads only developer".
+    #[test]
+    fn a_trim_that_cannot_fit_the_system_prompt_says_turns_will_be_refused() {
+        let notice = local_window_trim_notice(
+            "qwen2.5:7b",
+            4096,
+            size(22_000, 40_000),
+            size(15_000, 1_000),
+            &["developer".to_string()],
+            &["orchestrator".to_string()],
+        );
+        assert!(notice.contains("only developer"), "{notice}");
+        assert!(
+            notice.contains("system prompt 15000, tools 1000"),
+            "{notice}"
+        );
+        assert!(notice.contains("every turn will be refused"), "{notice}");
+        assert!(notice.contains("larger window"), "{notice}");
+
+        // Inside the window but past the budget: warn, do not promise a refusal
+        // on the first turn.
+        let notice = local_window_trim_notice(
+            "qwen25-16k:latest",
+            16_384,
+            size(20_000, 30_000),
+            size(13_000, 1_000),
+            &["developer".to_string()],
+            &["orchestrator".to_string()],
+        );
+        assert!(notice.contains("leaves little of the window"), "{notice}");
+        assert!(!notice.contains("every turn will be refused"), "{notice}");
+
+        // Nothing could be dropped at all: still say what will happen.
+        let notice = local_window_trim_notice(
+            "qwen2.5:7b",
+            4096,
+            size(15_000, 1_000),
+            size(15_000, 1_000),
+            &["developer".to_string()],
+            &[],
+        );
+        assert!(notice.contains("none was dropped"), "{notice}");
+        assert!(notice.contains("every turn will be refused"), "{notice}");
+    }
+
     /// No fallback configured is not a licence to pretend: stay put, and let
     /// the caller say the endpoint is dead.
     #[test]
     fn no_configured_fallback_means_no_silent_substitution() {
         assert!(startup_failover(&dead_split(), None).is_none());
+    }
+
+    #[test]
+    fn unrated_local_model_is_rerouted_before_the_coding_turn() {
+        let resolved = ResolvedProviderConfig {
+            provider_name: "ollama".into(),
+            model_name: "qwen25-16k:latest".into(),
+            model_config: permagent::model::ModelConfig::new("qwen25-16k:latest").unwrap(),
+        };
+        // Every provider usable: the reroute target must not depend on which
+        // API keys the machine running the tests has.
+        let (routed, notice) = enforce_harness_coordinator_route_in(
+            resolved,
+            true,
+            None,
+            false,
+            true,
+            false,
+            &permagent::config::RoleContext::permissive(),
+        );
+        assert_eq!(routed.provider_name, "openai");
+        assert_eq!(routed.model_name, "gpt-5.4-mini");
+        assert_eq!(routed.model_config.model_name, "gpt-5.4-mini");
+        let notice = notice.expect("headless routing must retain a durable receipt");
+        assert!(notice.contains("not graduated"), "{notice}");
+        assert!(notice.contains("ollama/qwen25-16k:latest"), "{notice}");
+        assert!(notice.contains("openai/gpt-5.4-mini"), "{notice}");
+        assert!(notice.contains("cost meter"), "{notice}");
+    }
+
+    #[test]
+    fn trusted_default_model_is_not_overridden() {
+        let resolved = ResolvedProviderConfig {
+            provider_name: "openai".into(),
+            model_name: "gpt-5.4-mini".into(),
+            model_config: permagent::model::ModelConfig::new("gpt-5.4-mini").unwrap(),
+        };
+        let (routed, notice) =
+            enforce_harness_coordinator_route(resolved, true, None, false, false, false);
+        assert_eq!(routed.provider_name, "openai");
+        assert_eq!(routed.model_name, "gpt-5.4-mini");
+        assert!(notice.is_none());
+    }
+
+    #[test]
+    fn heuristic_non_local_model_still_needs_harness_evidence() {
+        let resolved = ResolvedProviderConfig {
+            provider_name: "minimax".into(),
+            model_name: "MiniMax-M2.5".into(),
+            model_config: permagent::model::ModelConfig::new("MiniMax-M2.5").unwrap(),
+        };
+        // Every provider usable: the reroute target must not depend on which
+        // API keys the machine running the tests has.
+        let (routed, notice) = enforce_harness_coordinator_route_in(
+            resolved,
+            true,
+            None,
+            false,
+            true,
+            false,
+            &permagent::config::RoleContext::permissive(),
+        );
+        assert_eq!(routed.provider_name, "openai");
+        assert_eq!(routed.model_name, "gpt-5.4-mini");
+        assert!(notice
+            .expect("headless routing must retain a receipt")
+            .contains("graduation evidence is missing"));
+    }
+
+    #[test]
+    fn explicit_unrated_model_is_preserved_without_paid_fallback() {
+        let resolved = ResolvedProviderConfig {
+            provider_name: "ollama".into(),
+            model_name: "qwen25-16k:latest".into(),
+            model_config: permagent::model::ModelConfig::new("qwen25-16k:latest").unwrap(),
+        };
+        let (routed, notice) =
+            enforce_harness_coordinator_route(resolved, true, None, true, false, false);
+        assert_eq!(routed.provider_name, "ollama");
+        assert_eq!(routed.model_name, "qwen25-16k:latest");
+        let notice = notice.expect("headless explicit override must retain a receipt");
+        assert!(notice.contains("explicitly selected"), "{notice}");
+        assert!(notice.contains("unexpected provider spend"), "{notice}");
+    }
+
+    #[test]
+    fn configured_harness_role_is_preserved_without_paid_fallback() {
+        let root = std::env::temp_dir().join(format!(
+            "permagent-harness-role-explicit-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("test clock is after the Unix epoch")
+                .as_nanos()
+        ));
+        let config =
+            Config::new_with_file_secrets(root.join("config.yaml"), root.join("secrets.yaml"))
+                .expect("temporary config should be constructible");
+        config
+            .set_params([
+                ("harness_provider", "ollama"),
+                ("harness_model", "qwen25-16k:latest"),
+            ])
+            .expect("temporary role config should be writable");
+        assert!(harness_role_selection_is_explicit(&config));
+
+        let resolved = ResolvedProviderConfig {
+            provider_name: "ollama".into(),
+            model_name: "qwen25-16k:latest".into(),
+            model_config: permagent::model::ModelConfig::new("qwen25-16k:latest").unwrap(),
+        };
+        let (routed, notice) = enforce_harness_coordinator_route(
+            resolved,
+            true,
+            harness_role_route(&config),
+            harness_role_selection_is_explicit(&config),
+            false,
+            false,
+        );
+        assert_eq!(routed.provider_name, "ollama");
+        assert_eq!(routed.model_name, "qwen25-16k:latest");
+        assert!(notice
+            .expect("headless configured override must retain a receipt")
+            .contains("unexpected provider spend"));
+    }
+
+    #[test]
+    fn local_model_is_untouched_outside_the_coding_harness() {
+        let resolved = ResolvedProviderConfig {
+            provider_name: "ollama".into(),
+            model_name: "qwen25-16k:latest".into(),
+            model_config: permagent::model::ModelConfig::new("qwen25-16k:latest").unwrap(),
+        };
+        let (routed, notice) =
+            enforce_harness_coordinator_route(resolved, false, None, false, false, false);
+        assert_eq!(routed.provider_name, "ollama");
+        assert_eq!(routed.model_name, "qwen25-16k:latest");
+        assert!(notice.is_none());
+    }
+
+    /// 2026-11-06, flow-tests Area 3 B1: without the opt-in, an ungraduated
+    /// model is NOT silently swapped for another provider's paid model; it
+    /// runs, and the start note names the declined fallback and the flag.
+    #[test]
+    fn cross_provider_fallback_without_opt_in_keeps_the_users_model() {
+        let resolved = ResolvedProviderConfig {
+            provider_name: "anthropic".into(),
+            model_name: "claude-haiku-5-5".into(),
+            model_config: permagent::model::ModelConfig::new("claude-haiku-5-5").unwrap(),
+        };
+        let (routed, notice) = enforce_harness_coordinator_route_in(
+            resolved,
+            true,
+            None,
+            false,
+            false,
+            false,
+            &permagent::config::RoleContext::permissive(),
+        );
+        assert_eq!(routed.provider_name, "anthropic");
+        assert_eq!(routed.model_name, "claude-haiku-5-5");
+        let notice = notice.expect("a declined fallback must leave a receipt");
+        assert!(notice.contains("anthropic/claude-haiku-5-5"), "{notice}");
+        assert!(notice.contains("openai/gpt-5.4-mini"), "{notice}");
+        assert!(
+            notice.contains(permagent::config::HARNESS_PROVIDER_FALLBACK_KEY),
+            "{notice}"
+        );
     }
 
     /// The five sources in `resolve_provider_and_model`'s order:
@@ -1441,6 +2795,43 @@ mod tests {
         assert!(!out.contains("do not re-derive"));
     }
 
+    /// J3: the headless coordinator's wording claims no map, names none of
+    /// the code-reading tools it no longer has, and points at the one tool it
+    /// plans with — and it shares no claim with the "map present" wording.
+    #[test]
+    fn coordinator_orientation_block_claims_no_map_and_no_reading_tools() {
+        let out = coordinator_orientation_block();
+        assert!(out.contains("No repo map is in this coordinator's context"));
+        assert!(out.contains("decompose_roadmap"));
+        for tool in [
+            "`map_query`",
+            "`tree`",
+            "`search`",
+            "`analyze`",
+            "`read`",
+            "`delegate`",
+        ] {
+            assert!(!out.contains(tool), "names {tool}: {out}");
+        }
+        assert!(!out.contains("starting point"));
+        assert!(!out.contains("Codebase map (pre-indexed"));
+    }
+
+    /// J3: the recipe's orientation guidance is conditional — it never tells
+    /// a coordinator without a map or reading tools to use them.
+    #[test]
+    fn the_recipe_orientation_wording_matches_the_headless_coordinator() {
+        let recipe = include_str!("../recipes/builtin/permagent-coding.yaml");
+        assert!(
+            recipe.contains("headless coordinator"),
+            "the recipe must say what a headless coordinator has"
+        );
+        assert!(
+            recipe.contains("If your context says no map is present and you have"),
+            "map_query/tree/search guidance must be conditional on having them"
+        );
+    }
+
     /// The two branches must be mutually exclusive over a range of map
     /// contents, not just the two examples above — neither wording is a
     /// substring of the other regardless of what the map body itself says.
@@ -1459,5 +2850,106 @@ mod tests {
             assert!(without_map.contains("No repo map is in context"));
             assert!(!without_map.contains("starting point"));
         }
+    }
+
+    // ── `--no-session` budget task identity (lane R63a) ────────────────────
+    //
+    // A top-level `permagent run --no-session` creates a `SessionType::Hidden`
+    // session with no parent. `Agent::reply` only mints a budget task for
+    // interactive session types, so before this fix that Hidden session had no
+    // durable task identity at all, and `spend_snapshot` refused with
+    // `MissingTaskIdentity` — which the tool gate (56cee825) reads as "deny
+    // every tool call". These tests exercise `resolve_session_id` directly
+    // against a temp-dir `SessionManager`, without touching the real Agent or
+    // any process-global state.
+
+    // Also serialized on `no_session_parent_env`: `PARENT_SESSION_ID_ENV` is a
+    // process-global var, and without this a concurrently-running inherited-
+    // parent test could set it mid-test, sending this test's session into
+    // `create_session_with_parent` with a parent id from a *different* temp
+    // dir's database — `process::exit(1)`-ing the whole test binary.
+    #[tokio::test]
+    #[serial_test::serial(no_session_parent_env)]
+    async fn top_level_no_session_run_gets_a_durable_budget_task() {
+        std::env::remove_var(permagent::session::PARENT_SESSION_ID_ENV);
+        let temp_dir = tempfile::tempdir().unwrap();
+        let session_manager =
+            permagent::session::session_manager::SessionManager::new(temp_dir.path().to_path_buf());
+        let config = SessionBuilderConfig {
+            no_session: true,
+            ..Default::default()
+        };
+
+        let session_id = resolve_session_id(&config, &session_manager, GooseMode::default()).await;
+
+        let pool = session_manager.pool_clone().await.unwrap();
+        let snapshot = permagent::agents::platform_extensions::orchestrator::spend_snapshot(
+            &pool,
+            &session_id,
+        )
+        .await;
+        assert!(
+            !matches!(
+                snapshot,
+                Err(
+                    permagent::agents::platform_extensions::orchestrator::SpendSnapshotError::MissingTaskIdentity(_)
+                )
+            ),
+            "a top-level `--no-session` run must have a durable budget task \
+             identity so tool calls are not refused; spend_snapshot returned \
+             {snapshot:?}"
+        );
+
+        let session = session_manager
+            .get_session(&session_id, false)
+            .await
+            .unwrap();
+        assert!(
+            permagent::session::budget_task_id(&session.extension_data).is_some(),
+            "the Hidden session's extension data must carry a budget_task id"
+        );
+    }
+
+    /// The env var this reads (`PARENT_SESSION_ID_ENV`) is process-global, so
+    /// this test and the one below serialize on the same key to avoid racing
+    /// each other's mutations.
+    #[tokio::test]
+    #[serial_test::serial(no_session_parent_env)]
+    async fn inherited_parent_no_session_run_reuses_the_parents_task() {
+        std::env::remove_var(permagent::session::PARENT_SESSION_ID_ENV);
+        let temp_dir = tempfile::tempdir().unwrap();
+        let session_manager =
+            permagent::session::session_manager::SessionManager::new(temp_dir.path().to_path_buf());
+
+        let parent = session_manager
+            .create_session(
+                temp_dir.path().to_path_buf(),
+                "parent".to_string(),
+                SessionType::User,
+                GooseMode::default(),
+            )
+            .await
+            .unwrap();
+        let parent_task = session_manager.begin_budget_task(&parent.id).await.unwrap();
+
+        std::env::set_var(permagent::session::PARENT_SESSION_ID_ENV, &parent.id);
+        let config = SessionBuilderConfig {
+            no_session: true,
+            ..Default::default()
+        };
+        let session_id = resolve_session_id(&config, &session_manager, GooseMode::default()).await;
+        std::env::remove_var(permagent::session::PARENT_SESSION_ID_ENV);
+
+        let child = session_manager
+            .get_session(&session_id, false)
+            .await
+            .unwrap();
+        let child_task = permagent::session::budget_task_id(&child.extension_data);
+        assert_eq!(
+            child_task,
+            Some(parent_task),
+            "a no_session run with an inherited parent must reuse the \
+             parent's budget task, not mint a fresh one"
+        );
     }
 }

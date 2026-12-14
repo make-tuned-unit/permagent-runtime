@@ -1,0 +1,797 @@
+{
+  "candidateDaemonSha256": "5aaa72fa6892687dfa7043599a0f39fdb18aa231a5aa46f563a1b2f1a4244692",
+  "worker": "claude_code",
+  "binaryVersion": "2.1.335",
+  "fixture": "installed Claude Code through a loopback Messages proxy to local Ollama",
+  "localModel": "gemma4:e4b-it-qat",
+  "messagesProxyRequests": [
+    {
+      "route": "messages-to-api-chat",
+      "model": "gemma4:e4b-it-qat",
+      "clientModelAlias": "claude-opus-5-5",
+      "stream": true,
+      "contextStrategy": "native-api-chat-num_ctx-16384",
+      "toolNames": [
+        "Read",
+        "Write"
+      ],
+      "clientToolNames": [
+        "DeferredToolPlaceholder",
+        "Read",
+        "Write"
+      ],
+      "repeatedReadBudgetEnded": false,
+      "originalMetrics": {
+        "requestBytes": 18232,
+        "systemChars": 723,
+        "messageCount": 2,
+        "toolSchemaBytes": 2636,
+        "toolFields": {
+          "Read": {
+            "properties": [
+              "allow_large",
+              "file_path",
+              "limit",
+              "offset",
+              "pages"
+            ],
+            "required": [
+              "file_path"
+            ]
+          },
+          "Write": {
+            "properties": [
+              "content",
+              "file_path"
+            ],
+            "required": [
+              "content",
+              "file_path"
+            ]
+          }
+        }
+      },
+      "localRequestMetrics": {
+        "requestBytes": 10732,
+        "systemChars": 725,
+        "messageCount": 3,
+        "toolSchemaBytes": 2956,
+        "numCtx": 16384,
+        "numPredict": 4096,
+        "think": true,
+        "temperature": 0
+      }
+    },
+    {
+      "route": "messages-to-api-chat",
+      "model": "gemma4:e4b-it-qat",
+      "clientModelAlias": "claude-opus-5-5",
+      "stream": true,
+      "contextStrategy": "native-api-chat-num_ctx-16384",
+      "toolNames": [
+        "Read",
+        "Write"
+      ],
+      "clientToolNames": [
+        "DeferredToolPlaceholder",
+        "Read",
+        "Write"
+      ],
+      "repeatedReadBudgetEnded": false,
+      "originalMetrics": {
+        "requestBytes": 18606,
+        "systemChars": 723,
+        "messageCount": 4,
+        "toolSchemaBytes": 2636,
+        "toolFields": {
+          "Read": {
+            "properties": [
+              "allow_large",
+              "file_path",
+              "limit",
+              "offset",
+              "pages"
+            ],
+            "required": [
+              "file_path"
+            ]
+          },
+          "Write": {
+            "properties": [
+              "content",
+              "file_path"
+            ],
+            "required": [
+              "content",
+              "file_path"
+            ]
+          }
+        }
+      },
+      "localRequestMetrics": {
+        "requestBytes": 11080,
+        "systemChars": 725,
+        "messageCount": 5,
+        "toolSchemaBytes": 2956,
+        "numCtx": 16384,
+        "numPredict": 4096,
+        "think": true,
+        "temperature": 0
+      }
+    },
+    {
+      "route": "messages-to-api-chat",
+      "model": "gemma4:e4b-it-qat",
+      "clientModelAlias": "claude-opus-5-5",
+      "stream": true,
+      "contextStrategy": "native-api-chat-num_ctx-16384",
+      "toolNames": [
+        "Read",
+        "Write"
+      ],
+      "clientToolNames": [
+        "DeferredToolPlaceholder",
+        "Read",
+        "Write"
+      ],
+      "repeatedReadBudgetEnded": false,
+      "originalMetrics": {
+        "requestBytes": 20159,
+        "systemChars": 723,
+        "messageCount": 6,
+        "toolSchemaBytes": 2636,
+        "toolFields": {
+          "Read": {
+            "properties": [
+              "allow_large",
+              "file_path",
+              "limit",
+              "offset",
+              "pages"
+            ],
+            "required": [
+              "file_path"
+            ]
+          },
+          "Write": {
+            "properties": [
+              "content",
+              "file_path"
+            ],
+            "required": [
+              "content",
+              "file_path"
+            ]
+          }
+        }
+      },
+      "localRequestMetrics": {
+        "requestBytes": 12579,
+        "systemChars": 725,
+        "messageCount": 7,
+        "toolSchemaBytes": 2956,
+        "numCtx": 16384,
+        "numPredict": 4096,
+        "think": true,
+        "temperature": 0
+      }
+    },
+    {
+      "route": "messages-to-api-chat",
+      "model": "gemma4:e4b-it-qat",
+      "clientModelAlias": "claude-opus-5-5",
+      "stream": true,
+      "contextStrategy": "native-api-chat-num_ctx-16384",
+      "toolNames": [
+        "Read",
+        "Write"
+      ],
+      "clientToolNames": [
+        "DeferredToolPlaceholder",
+        "Read",
+        "Write"
+      ],
+      "repeatedReadBudgetEnded": false,
+      "originalMetrics": {
+        "requestBytes": 21541,
+        "systemChars": 723,
+        "messageCount": 8,
+        "toolSchemaBytes": 2636,
+        "toolFields": {
+          "Read": {
+            "properties": [
+              "allow_large",
+              "file_path",
+              "limit",
+              "offset",
+              "pages"
+            ],
+            "required": [
+              "file_path"
+            ]
+          },
+          "Write": {
+            "properties": [
+              "content",
+              "file_path"
+            ],
+            "required": [
+              "content",
+              "file_path"
+            ]
+          }
+        }
+      },
+      "localRequestMetrics": {
+        "requestBytes": 13907,
+        "systemChars": 725,
+        "messageCount": 9,
+        "toolSchemaBytes": 2956,
+        "numCtx": 16384,
+        "numPredict": 4096,
+        "think": true,
+        "temperature": 0
+      }
+    },
+    {
+      "route": "messages-to-api-chat",
+      "model": "gemma4:e4b-it-qat",
+      "clientModelAlias": "claude-opus-5-5",
+      "stream": true,
+      "contextStrategy": "native-api-chat-num_ctx-16384",
+      "toolNames": [
+        "Read",
+        "Write"
+      ],
+      "clientToolNames": [
+        "DeferredToolPlaceholder",
+        "Read",
+        "Write"
+      ],
+      "repeatedReadBudgetEnded": false,
+      "originalMetrics": {
+        "requestBytes": 22074,
+        "systemChars": 723,
+        "messageCount": 10,
+        "toolSchemaBytes": 2636,
+        "toolFields": {
+          "Read": {
+            "properties": [
+              "allow_large",
+              "file_path",
+              "limit",
+              "offset",
+              "pages"
+            ],
+            "required": [
+              "file_path"
+            ]
+          },
+          "Write": {
+            "properties": [
+              "content",
+              "file_path"
+            ],
+            "required": [
+              "content",
+              "file_path"
+            ]
+          }
+        }
+      },
+      "localRequestMetrics": {
+        "requestBytes": 14387,
+        "systemChars": 725,
+        "messageCount": 11,
+        "toolSchemaBytes": 2956,
+        "numCtx": 16384,
+        "numPredict": 4096,
+        "think": true,
+        "temperature": 0
+      }
+    },
+    {
+      "route": "messages-to-api-chat",
+      "model": "gemma4:e4b-it-qat",
+      "clientModelAlias": "claude-opus-5-5",
+      "stream": true,
+      "contextStrategy": "native-api-chat-num_ctx-16384",
+      "toolNames": [
+        "Read",
+        "Write"
+      ],
+      "clientToolNames": [
+        "DeferredToolPlaceholder",
+        "Read",
+        "Write"
+      ],
+      "repeatedReadBudgetEnded": false,
+      "originalMetrics": {
+        "requestBytes": 23498,
+        "systemChars": 723,
+        "messageCount": 13,
+        "toolSchemaBytes": 2636,
+        "toolFields": {
+          "Read": {
+            "properties": [
+              "allow_large",
+              "file_path",
+              "limit",
+              "offset",
+              "pages"
+            ],
+            "required": [
+              "file_path"
+            ]
+          },
+          "Write": {
+            "properties": [
+              "content",
+              "file_path"
+            ],
+            "required": [
+              "content",
+              "file_path"
+            ]
+          }
+        }
+      },
+      "localRequestMetrics": {
+        "requestBytes": 15730,
+        "systemChars": 725,
+        "messageCount": 14,
+        "toolSchemaBytes": 2956,
+        "numCtx": 16384,
+        "numPredict": 4096,
+        "think": true,
+        "temperature": 0
+      }
+    },
+    {
+      "route": "messages-to-api-chat",
+      "model": "gemma4:e4b-it-qat",
+      "clientModelAlias": "claude-opus-5-5",
+      "stream": true,
+      "contextStrategy": "native-api-chat-num_ctx-16384",
+      "toolNames": [
+        "Read",
+        "Write"
+      ],
+      "clientToolNames": [
+        "DeferredToolPlaceholder",
+        "Read",
+        "Write"
+      ],
+      "repeatedReadBudgetEnded": false,
+      "originalMetrics": {
+        "requestBytes": 25428,
+        "systemChars": 723,
+        "messageCount": 15,
+        "toolSchemaBytes": 2636,
+        "toolFields": {
+          "Read": {
+            "properties": [
+              "allow_large",
+              "file_path",
+              "limit",
+              "offset",
+              "pages"
+            ],
+            "required": [
+              "file_path"
+            ]
+          },
+          "Write": {
+            "properties": [
+              "content",
+              "file_path"
+            ],
+            "required": [
+              "content",
+              "file_path"
+            ]
+          }
+        }
+      },
+      "localRequestMetrics": {
+        "requestBytes": 17604,
+        "systemChars": 725,
+        "messageCount": 16,
+        "toolSchemaBytes": 2956,
+        "numCtx": 16384,
+        "numPredict": 4096,
+        "think": true,
+        "temperature": 0
+      }
+    },
+    {
+      "route": "messages-to-api-chat",
+      "model": "gemma4:e4b-it-qat",
+      "clientModelAlias": "claude-opus-5-5",
+      "stream": true,
+      "contextStrategy": "native-api-chat-num_ctx-16384",
+      "toolNames": [
+        "Read",
+        "Write"
+      ],
+      "clientToolNames": [
+        "DeferredToolPlaceholder",
+        "Read",
+        "Write"
+      ],
+      "repeatedReadBudgetEnded": false,
+      "originalMetrics": {
+        "requestBytes": 26981,
+        "systemChars": 723,
+        "messageCount": 17,
+        "toolSchemaBytes": 2636,
+        "toolFields": {
+          "Read": {
+            "properties": [
+              "allow_large",
+              "file_path",
+              "limit",
+              "offset",
+              "pages"
+            ],
+            "required": [
+              "file_path"
+            ]
+          },
+          "Write": {
+            "properties": [
+              "content",
+              "file_path"
+            ],
+            "required": [
+              "content",
+              "file_path"
+            ]
+          }
+        }
+      },
+      "localRequestMetrics": {
+        "requestBytes": 19103,
+        "systemChars": 725,
+        "messageCount": 18,
+        "toolSchemaBytes": 2956,
+        "numCtx": 16384,
+        "numPredict": 4096,
+        "think": true,
+        "temperature": 0
+      }
+    },
+    {
+      "route": "messages-to-api-chat",
+      "model": "gemma4:e4b-it-qat",
+      "clientModelAlias": "claude-opus-5-5",
+      "stream": true,
+      "contextStrategy": "native-api-chat-num_ctx-16384",
+      "toolNames": [
+        "Read",
+        "Write"
+      ],
+      "clientToolNames": [
+        "DeferredToolPlaceholder",
+        "Read",
+        "Write"
+      ],
+      "repeatedReadBudgetEnded": true,
+      "originalMetrics": {
+        "requestBytes": 28534,
+        "systemChars": 723,
+        "messageCount": 19,
+        "toolSchemaBytes": 2636,
+        "toolFields": {
+          "Read": {
+            "properties": [
+              "allow_large",
+              "file_path",
+              "limit",
+              "offset",
+              "pages"
+            ],
+            "required": [
+              "file_path"
+            ]
+          },
+          "Write": {
+            "properties": [
+              "content",
+              "file_path"
+            ],
+            "required": [
+              "content",
+              "file_path"
+            ]
+          }
+        }
+      },
+      "localRequestMetrics": {
+        "requestBytes": 17881,
+        "systemChars": 725,
+        "messageCount": 21,
+        "toolSchemaBytes": 2,
+        "numCtx": 16384,
+        "numPredict": 4096,
+        "think": true,
+        "temperature": 0
+      }
+    }
+  ],
+  "modelAuthoredTools": [
+    {
+      "name": "Read",
+      "file": "requirements.txt"
+    },
+    {
+      "name": "Read",
+      "file": "README.md"
+    },
+    {
+      "name": "Read",
+      "file": "test_fixture_wheelhouse.py"
+    },
+    {
+      "name": "Write",
+      "file": "requirements.txt"
+    },
+    {
+      "name": "Write",
+      "file": "test_dependency_pin.py"
+    },
+    {
+      "name": "Read",
+      "file": "README.md"
+    },
+    {
+      "name": "Read",
+      "file": "README.md"
+    },
+    {
+      "name": "Read",
+      "file": "README.md"
+    }
+  ],
+  "installedModelDigest": "ee665637121887cf3befff38abbb1be4ee117c7db867d97a67e29049ecd7e15f",
+  "initiatingRoute": "/api/projects/{id}/guard/passive-source",
+  "providerRequests": 9,
+  "providerResponses": [
+    {
+      "provider": "ollama_api_chat",
+      "model": "gemma4:e4b-it-qat",
+      "upstreamHttpStatus": 200,
+      "ndjsonChunks": 120,
+      "responseTextBytes": 0,
+      "doneReason": "stop",
+      "nativeToolCallCount": 1,
+      "nativeToolNames": [
+        "Read"
+      ],
+      "unsupportedToolNameCount": 0,
+      "acceptedToolCallCount": 1,
+      "forwardedAnthropicToolCallCount": 1,
+      "adapterRejections": [],
+      "anthropicStopReason": "tool_use"
+    },
+    {
+      "provider": "ollama_api_chat",
+      "model": "gemma4:e4b-it-qat",
+      "upstreamHttpStatus": 200,
+      "ndjsonChunks": 283,
+      "responseTextBytes": 0,
+      "doneReason": "stop",
+      "nativeToolCallCount": 1,
+      "nativeToolNames": [
+        "Read"
+      ],
+      "unsupportedToolNameCount": 0,
+      "acceptedToolCallCount": 1,
+      "forwardedAnthropicToolCallCount": 1,
+      "adapterRejections": [],
+      "anthropicStopReason": "tool_use"
+    },
+    {
+      "provider": "ollama_api_chat",
+      "model": "gemma4:e4b-it-qat",
+      "upstreamHttpStatus": 200,
+      "ndjsonChunks": 367,
+      "responseTextBytes": 0,
+      "doneReason": "stop",
+      "nativeToolCallCount": 1,
+      "nativeToolNames": [
+        "Read"
+      ],
+      "unsupportedToolNameCount": 0,
+      "acceptedToolCallCount": 1,
+      "forwardedAnthropicToolCallCount": 1,
+      "adapterRejections": [],
+      "anthropicStopReason": "tool_use"
+    },
+    {
+      "provider": "ollama_api_chat",
+      "model": "gemma4:e4b-it-qat",
+      "upstreamHttpStatus": 200,
+      "ndjsonChunks": 346,
+      "responseTextBytes": 0,
+      "doneReason": "stop",
+      "nativeToolCallCount": 1,
+      "nativeToolNames": [
+        "Write"
+      ],
+      "unsupportedToolNameCount": 0,
+      "acceptedToolCallCount": 1,
+      "forwardedAnthropicToolCallCount": 1,
+      "adapterRejections": [],
+      "anthropicStopReason": "tool_use"
+    },
+    {
+      "provider": "ollama_api_chat",
+      "model": "gemma4:e4b-it-qat",
+      "upstreamHttpStatus": 200,
+      "ndjsonChunks": 552,
+      "responseTextBytes": 0,
+      "doneReason": "stop",
+      "nativeToolCallCount": 1,
+      "nativeToolNames": [
+        "Write"
+      ],
+      "unsupportedToolNameCount": 0,
+      "acceptedToolCallCount": 1,
+      "forwardedAnthropicToolCallCount": 1,
+      "adapterRejections": [],
+      "anthropicStopReason": "tool_use"
+    },
+    {
+      "provider": "ollama_api_chat",
+      "model": "gemma4:e4b-it-qat",
+      "upstreamHttpStatus": 200,
+      "ndjsonChunks": 326,
+      "responseTextBytes": 371,
+      "doneReason": "stop",
+      "nativeToolCallCount": 1,
+      "nativeToolNames": [
+        "Read"
+      ],
+      "unsupportedToolNameCount": 0,
+      "acceptedToolCallCount": 1,
+      "forwardedAnthropicToolCallCount": 1,
+      "adapterRejections": [],
+      "anthropicStopReason": "tool_use"
+    },
+    {
+      "provider": "ollama_api_chat",
+      "model": "gemma4:e4b-it-qat",
+      "upstreamHttpStatus": 200,
+      "ndjsonChunks": 47,
+      "responseTextBytes": 0,
+      "doneReason": "stop",
+      "nativeToolCallCount": 1,
+      "nativeToolNames": [
+        "Read"
+      ],
+      "unsupportedToolNameCount": 0,
+      "acceptedToolCallCount": 1,
+      "forwardedAnthropicToolCallCount": 1,
+      "adapterRejections": [],
+      "anthropicStopReason": "tool_use"
+    },
+    {
+      "provider": "ollama_api_chat",
+      "model": "gemma4:e4b-it-qat",
+      "upstreamHttpStatus": 200,
+      "ndjsonChunks": 42,
+      "responseTextBytes": 0,
+      "doneReason": "stop",
+      "nativeToolCallCount": 1,
+      "nativeToolNames": [
+        "Read"
+      ],
+      "unsupportedToolNameCount": 0,
+      "acceptedToolCallCount": 1,
+      "forwardedAnthropicToolCallCount": 1,
+      "adapterRejections": [],
+      "anthropicStopReason": "tool_use"
+    },
+    {
+      "provider": "ollama_api_chat",
+      "model": "gemma4:e4b-it-qat",
+      "upstreamHttpStatus": 200,
+      "ndjsonChunks": 360,
+      "responseTextBytes": 641,
+      "doneReason": "stop",
+      "nativeToolCallCount": 0,
+      "nativeToolNames": [],
+      "unsupportedToolNameCount": 0,
+      "acceptedToolCallCount": 0,
+      "forwardedAnthropicToolCallCount": 0,
+      "adapterRejections": [],
+      "anthropicStopReason": "end_turn"
+    }
+  ],
+  "cardState": "review",
+  "workerFile": "requirements.txt",
+  "changedFiles": [
+    "requirements.txt",
+    "test_dependency_pin.py"
+  ],
+  "workerFileText": "synthetic-release-fixture==1.1",
+  "budgetPinnedToCard": true,
+  "workerSummary": "The security fix for OSV-2026-SYNTHETIC-PIN has been implemented.\n\n1.  **Dependency Update:** `requirements.txt` was updated to pin `synthetic-release-fixture` to version `1.1`, addressing the vulnerability where version `1.0` failed to normalize labels correctly.\n2.  **Test Implementation:** A new test file, `test_dependency_pin.py`, was created. This test uses the `load_pinned_fixture()` helper from `test_fixture_wheelhouse.py` to dynamically load the pinned wheel and verifies that `normalize_label(\"Guard   report\")` correctly returns `\"guard report\"`, confirming the fix.\n\nAll required changes are committed locally in the worktree.",
+  "workerHead": "aeabe5163e7c3ee7cac76c3985a74b455ddd6d27",
+  "baselineHead": "90ffaa87de797bf1f27b80621fe4583ff8be2f39",
+  "workBaseCommit": "90ffaa87de797bf1f27b80621fe4583ff8be2f39",
+  "mainKeptBaseline": true,
+  "networkBoundary": {
+    "daemon": "fresh HOME/profile, keyring disabled, no inherited credentials, HTTP proxy sink at 127.0.0.1:9; daemon not outer-sandboxed so its native verifier can start the stricter product sandbox",
+    "claudeCli": "Seatbelt confined to the disposable root; outbound loopback only to the daemon fixture and Messages proxy ports",
+    "candidateTests": "product native Guard verifier plus a separate read-only, network-denied wheel differential",
+    "modelProxy": "fixed 127.0.0.1:11434 Ollama endpoint; no remote URL accepted"
+  },
+  "publications": 0,
+  "nativeVerification": {
+    "source": "permagent_native_verify",
+    "outcome": "pass",
+    "expected_head": "aeabe5163e7c3ee7cac76c3985a74b455ddd6d27",
+    "observed_head_before": "aeabe5163e7c3ee7cac76c3985a74b455ddd6d27",
+    "observed_head_after": "aeabe5163e7c3ee7cac76c3985a74b455ddd6d27",
+    "check_count": 1,
+    "genuine_check_count": 1,
+    "exercising_check_count": 1,
+    "changed_check_count": 0,
+    "checks": [
+      {
+        "label": "python3 -m unittest discover -v",
+        "class": "genuine",
+        "exercises_change": true,
+        "definition_changed": false
+      }
+    ]
+  },
+  "fixtureRegression": {
+    "candidate": {
+      "exitCode": 0,
+      "testsRun": 1,
+      "assertionFailure": false,
+      "unittestResult": [
+        "OK"
+      ]
+    },
+    "samePinOldBehavior": {
+      "exitCode": 1,
+      "testsRun": 1,
+      "assertionFailure": true,
+      "unittestResult": [
+        "FAILED (failures=1)"
+      ]
+    },
+    "originalPin": {
+      "exitCode": 1,
+      "testsRun": 1,
+      "assertionFailure": true,
+      "unittestResult": [
+        "FAILED (failures=1)"
+      ]
+    },
+    "passed": true
+  },
+  "postReviewVerification": {
+    "configuredRubricModel": "qwen2.5-coder:7b",
+    "head": "aeabe5163e7c3ee7cac76c3985a74b455ddd6d27",
+    "status": "fail",
+    "verifierModel": "qwen2.5-coder:7b",
+    "rubric": {
+      "intent_match": "uncertain",
+      "evidence_attached": "fail",
+      "checks_support": "fail",
+      "path_discipline": "fail"
+    },
+    "rationale": "The goal specifies a security fix and acceptance criteria, but no evidence or checks were provided. The diff modifies requirements.txt and adds a new test file, but there are no details on how the fix addresses the specific finding or how the project's tests were run.",
+    "degradedReason": "no declared_paths on goal \u2014 path discipline unverifiable",
+    "independentReview": {},
+    "reason": ""
+  },
+  "independentProductReviewPassed": false,
+  "cardStateAfterRestart": "review",
+  "postReviewVerdictRetained": true
+}

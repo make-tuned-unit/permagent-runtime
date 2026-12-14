@@ -7,6 +7,11 @@ use serde_json::Value;
 use std::collections::HashMap;
 
 use crate::agents::extension::ExtensionInfo;
+use crate::agents::volatile_budget::{
+    ambient_parts, fit_volatile, memory_parts, VolatilePart, DEFAULT_VOLATILE_CONTEXT_MAX_BYTES,
+    VOLATILE_CONTEXT_MAX_BYTES_KEY,
+};
+use crate::context_packet::ContextContribution;
 use crate::cost_router::cache::SystemPromptParts;
 use crate::hints::load_hints::build_gitignore;
 use crate::hints::{get_context_filenames, load_hint_files, SubdirectoryHintTracker};
@@ -20,6 +25,7 @@ use std::path::Path;
 
 const MAX_EXTENSIONS: usize = 5;
 const MAX_TOOLS: usize = 50;
+const PRIMARY_REPLY_GUIDANCE: &str = "Answer the user's request first. Keep routine results and blockers concise; for a blocker, state the cause and next useful step without recapping the attempt log. Don't repeat tool calls or transcript details unless requested. When the user sets a length, meet it: cut recaps, offers and follow-up questions first; keep a caveat only if it changes what the user should do. Verify saved fields with their authoritative tool, not chat recall. Live notes are background unless relevant.";
 
 /// One resolution of "who is this agent", shared by the system prompt and the
 /// public accessors so they can never disagree.
@@ -32,6 +38,9 @@ struct ResolvedPersona {
 pub struct PromptManager {
     system_prompt_override: Option<String>,
     system_prompt_extras: IndexMap<String, String>,
+    /// Source attribution for extras that carry request context. Kept beside,
+    /// not inferred from, the rendered prompt text.
+    context_contributions: IndexMap<String, Vec<ContextContribution>>,
     current_date_timestamp: String,
     subdirectory_hint_tracker: SubdirectoryHintTracker,
     persona: Option<crate::config::agent_identity::SharedPersona>,
@@ -80,6 +89,7 @@ struct SystemPromptContext {
     max_extensions: usize,
     max_tools: usize,
     code_execution_mode: bool,
+    headless_coding_coordinator: bool,
 }
 
 pub struct SystemPromptBuilder<'a, M> {
@@ -91,6 +101,7 @@ pub struct SystemPromptBuilder<'a, M> {
     subagents_enabled: bool,
     hints: Option<String>,
     code_execution_mode: bool,
+    headless_coding_coordinator: bool,
     goose_mode: Option<GooseMode>,
     /// Live scheduled-job count for the self-knowledge brief (Queryable). Fetched
     /// async at the call site (the scheduler is not reachable in `build()`).
@@ -111,9 +122,27 @@ pub struct SystemPromptBuilder<'a, M> {
     /// tests) wants: they have no provider in hand, and inventing a family for
     /// them would put words in front of a model we did not identify.
     model_family: Option<ModelFamily>,
+    /// True on a voice turn: render the slim voice prompt instead of the
+    /// coding/system prompt (V-13).
+    voice_profile: bool,
+    /// The capability-inventory style the caller decided with
+    /// [`self_knowledge::inventory_style_for`]. `None` decides it here from the
+    /// builder's own fields (desktop platform, no compact worker profile).
+    inventory_style: Option<crate::agents::self_knowledge::InventoryStyle>,
+    /// Byte budget for the whole volatile suffix. `None` reads
+    /// `volatile_context_max_bytes` from config (default 1536).
+    volatile_max_bytes: Option<usize>,
 }
 
 impl<'a> SystemPromptBuilder<'a, PromptManager> {
+    /// Render the short voice prompt (persona + voice section + a handful of
+    /// voice extras) instead of the full system prompt. See
+    /// `events::voice_origin::VOICE_PROMPT_SECTION` / `VOICE_PROMPT_EXTRA_KEYS`.
+    pub fn with_voice_profile(mut self, enabled: bool) -> Self {
+        self.voice_profile = enabled;
+        self
+    }
+
     pub fn with_extension(mut self, extension: ExtensionInfo) -> Self {
         self.extensions_info.push(extension);
         self
@@ -142,6 +171,23 @@ impl<'a> SystemPromptBuilder<'a, PromptManager> {
 
     pub fn with_code_execution_mode(mut self, enabled: bool) -> Self {
         self.code_execution_mode = enabled;
+        self
+    }
+
+    /// Omit desktop navigation guidance for the headless coding coordinator.
+    /// The persona, capability guardrails, extensions and recipe stay intact.
+    pub fn with_headless_coding_coordinator(mut self, enabled: bool) -> Self {
+        self.headless_coding_coordinator = enabled;
+        self
+    }
+
+    /// Pin the capability-inventory style, so the prompt and the tool list use
+    /// the same decision (see `self_knowledge::inventory_style_for`).
+    pub fn with_inventory_style(
+        mut self,
+        style: crate::agents::self_knowledge::InventoryStyle,
+    ) -> Self {
+        self.inventory_style = Some(style);
         self
     }
 
@@ -224,6 +270,13 @@ impl<'a> SystemPromptBuilder<'a, PromptManager> {
         self
     }
 
+    /// Fix the byte budget of the volatile suffix instead of reading
+    /// `volatile_context_max_bytes` from config.
+    pub fn with_volatile_max_bytes(mut self, max_bytes: usize) -> Self {
+        self.volatile_max_bytes = Some(max_bytes);
+        self
+    }
+
     /// The rendered system prompt as one string — the stable prefix followed by
     /// the volatile suffix, with nothing inserted between them.
     pub fn build(self) -> String {
@@ -282,6 +335,34 @@ impl<'a> SystemPromptBuilder<'a, PromptManager> {
             ..
         } = self.manager.resolve_persona();
 
+        if self.voice_profile {
+            use crate::events::voice_origin::{VOICE_PROMPT_EXTRA_KEYS, VOICE_PROMPT_SECTION};
+            let mut stable = format!(
+                "{}\n\n{}\n\n{}\n\nCurrent date and time: {}",
+                persona_block.trim_end(),
+                VOICE_PROMPT_SECTION,
+                MODEL_IDENTITY_RULE,
+                self.manager.current_date_timestamp
+            );
+            let mut volatile = String::new();
+            for (key, extra) in &self.manager.system_prompt_extras {
+                if !VOICE_PROMPT_EXTRA_KEYS.contains(&key.as_str()) {
+                    continue;
+                }
+                let target = if extra_is_volatile(key) {
+                    &mut volatile
+                } else {
+                    &mut stable
+                };
+                target.push_str("\n\n");
+                target.push_str(&sanitize_unicode_tags(extra));
+            }
+            if !volatile.is_empty() {
+                volatile.push('\n');
+            }
+            return SystemPromptParts::new(stable, volatile);
+        }
+
         // Pulled out of `system_prompt_extras` into its own template slot
         // (see `SystemPromptContext::repo_map_block`) instead of riding in
         // the general `# Additional Instructions` join below — that join
@@ -304,7 +385,7 @@ impl<'a> SystemPromptBuilder<'a, PromptManager> {
         // either state without this machine's config deciding for it). Split:
         // the capability inventory is templated into the prompt body; the
         // live-status half is held back for the volatile suffix.
-        let (permagent_self_block, live_status_block) =
+        let (permagent_self_block, live_status_parts) =
             crate::agents::self_knowledge::SelfKnowledgeBuilder {
                 agent_display_name: display_name.clone(),
                 scheduled_job_count: self.scheduled_job_count,
@@ -313,7 +394,15 @@ impl<'a> SystemPromptBuilder<'a, PromptManager> {
                 agent_briefings: self.agent_briefings.clone(),
                 declared_extensions: self.declared_extensions.clone(),
             }
-            .build_parts();
+            .build_parts_split(self.inventory_style.unwrap_or_else(|| {
+                crate::agents::self_knowledge::inventory_style_for(
+                    &crate::agents::GoosePlatform::GooseDesktop,
+                    self.declared_extensions.is_some(),
+                    self.headless_coding_coordinator,
+                    false,
+                    crate::agents::self_knowledge::InventoryStyle::configured(),
+                )
+            }));
 
         let context = SystemPromptContext {
             agent_persona_block: persona_block.clone(),
@@ -329,6 +418,7 @@ impl<'a> SystemPromptBuilder<'a, PromptManager> {
             max_extensions: MAX_EXTENSIONS,
             max_tools: MAX_TOOLS,
             code_execution_mode: self.code_execution_mode,
+            headless_coding_coordinator: self.headless_coding_coordinator,
         };
 
         let base_prompt = if let Some(override_prompt) = &self.manager.system_prompt_override {
@@ -338,6 +428,27 @@ impl<'a> SystemPromptBuilder<'a, PromptManager> {
             prompt_template::render_template("system.md", &context)
         }
         .unwrap_or(persona_block);
+
+        // The fixed prose that used to be re-sent with every turn's live facts
+        // (CHATFIX T5): the model-identity rule, and the standing instruction
+        // for the ambient-activity block. The per-turn extras now carry only
+        // the facts: `Model: provider/name` and the activity data. A scoped
+        // (recipe/CLI) session gets the identity rule only; it has no ambient
+        // block to explain.
+        //
+        // BEHAVIOUR CHANGE for scoped sessions (recipe/CLI, coding harness,
+        // goal workers, Summon): their prompt gains this ~415-byte identity
+        // rule, and their volatile suffix is now fitted to the same byte budget
+        // as the desktop chat (so a goal worker's `memory_recall` is cut to its
+        // top memory whenever the suffix is over budget).
+        let base_prompt = {
+            let mut base = format!("{}\n\n{}", base_prompt.trim_end(), MODEL_IDENTITY_RULE);
+            if self.declared_extensions.is_none() {
+                base.push_str("\n\n");
+                base.push_str(crate::activity::context_builder::AMBIENT_CONTEXT_GUIDE);
+            }
+            base
+        };
 
         // Append the per-family overlay exactly once, to the END of the shared
         // body and BEFORE `# Additional Instructions`, so the shared body is
@@ -374,11 +485,11 @@ impl<'a> SystemPromptBuilder<'a, PromptManager> {
         // turn it first appeared. Splitting on the key (not the position) is
         // what keeps the stable half's ordering independent of turn number.
         let mut stable_extras: Vec<String> = Vec::new();
-        let mut volatile_extras: Vec<String> = Vec::new();
+        let mut volatile_extras: Vec<(String, String)> = Vec::new();
         for (key, extra) in system_prompt_extras {
             let sanitized = sanitize_unicode_tags(&extra);
             if extra_is_volatile(&key) {
-                volatile_extras.push(sanitized);
+                volatile_extras.push((key, sanitized));
             } else {
                 stable_extras.push(sanitized);
             }
@@ -394,17 +505,40 @@ impl<'a> SystemPromptBuilder<'a, PromptManager> {
             )
         };
 
-        let mut volatile_suffix = live_status_block;
+        // The suffix is the live-status lines, then the turn-specific extras,
+        // fitted to the byte budget with the lowest-priority lines cut first.
+        let mut volatile_parts = live_status_parts;
         if !volatile_extras.is_empty() {
-            volatile_suffix.push_str("\n# Turn-specific Instructions\n\n");
-            volatile_suffix.push_str(&volatile_extras.join("\n\n"));
-            volatile_suffix.push('\n');
+            volatile_parts.push(VolatilePart::fixed("# Turn-specific Instructions"));
+            for (key, extra) in &volatile_extras {
+                let mut extra_parts = volatile_extra_parts(key, extra);
+                // Extras were always separated by a blank line; keep that.
+                if let Some(first) = extra_parts.first_mut() {
+                    first.head.insert(0, '\n');
+                }
+                volatile_parts.extend(extra_parts);
+            }
         }
+        // Dynamic briefings and activity facts can otherwise outvote the
+        // primary's reply guidance, especially in a fresh desktop chat. Keep
+        // it after every per-turn note so those notes stay background context
+        // instead of replacing the user's task.
+        if self.declared_extensions.is_none() {
+            volatile_parts.push(VolatilePart::fixed(PRIMARY_REPLY_GUIDANCE));
+        }
+        let max_bytes = self.volatile_max_bytes.unwrap_or_else(|| {
+            Config::global()
+                .get_param::<usize>(VOLATILE_CONTEXT_MAX_BYTES_KEY)
+                .unwrap_or(DEFAULT_VOLATILE_CONTEXT_MAX_BYTES)
+        });
+        let volatile_body = fit_volatile(volatile_parts, max_bytes);
         // The suffix concatenates directly onto the prefix (no separator), so it
         // must open its own gap; the prefix never ends in a blank line.
-        if !volatile_suffix.is_empty() {
-            volatile_suffix.insert(0, '\n');
-        }
+        let volatile_suffix = if volatile_body.is_empty() {
+            String::new()
+        } else {
+            format!("\n\n{volatile_body}\n")
+        };
 
         SystemPromptParts::new(stable_prefix, volatile_suffix)
     }
@@ -422,10 +556,13 @@ const VOLATILE_EXTRA_KEYS: &[&str] = &[
     // count, every turn (`goose-server::brain_ops`).
     "memory_recall",
     // The ambient-activity digest: `EVENTS_LAST_5MIN`, the last terminal
-    // command, the current browser URL, and a `HH:MM`-stamped list of the last
-    // 20 events (`activity::context_builder::render_ambient_context`). This is
-    // the single most volatile block in the prompt — a wall-clock-windowed
-    // counter and per-event timestamps, rebuilt on every turn.
+    // command, the current browser URL, and a `HH:MM`-stamped list of at most
+    // six recent events, repeats collapsed
+    // (`activity::context_builder::render_ambient_context`). This is the single
+    // most volatile block in the prompt — a wall-clock-windowed counter and
+    // per-event timestamps, rebuilt on every turn. Its standing instruction
+    // (`AMBIENT_CONTEXT_GUIDE`) is NOT here: it is the same bytes every turn,
+    // so it rides in the cached prefix and this extra carries facts only.
     "ambient_context",
     // Which tab/panel the user is looking at and what they have selected — it
     // changes as they click around (`goose-server::routes::session_events`).
@@ -440,7 +577,9 @@ const VOLATILE_EXTRA_KEYS: &[&str] = &[
     // Which provider and model are ACTUALLY serving this turn
     // (`reply_parts::prepare_tools_and_prompt`, read from the live
     // `Agent::provider`). Volatile because a mid-session failover changes it —
-    // that is the entire reason the line exists.
+    // that is the entire reason the line exists. Only the one line
+    // `Model: provider/name` is volatile; the rule about how to use it
+    // (`MODEL_IDENTITY_RULE`) is fixed text in the cached prefix.
     MODEL_IDENTITY_KEY,
 ];
 
@@ -453,16 +592,35 @@ const VOLATILE_EXTRA_KEYS: &[&str] = &[
 /// fact was simply absent.
 pub const MODEL_IDENTITY_KEY: &str = "model_identity";
 
-/// The one live self-identity sentence, from the SAME provider handle the
-/// composer footer reads (`Agent::provider`), so the two can never disagree.
+/// How to read the live `Model: provider/name` line. Fixed text, so it rides in
+/// the cached prefix; only the name changes per turn (CHATFIX T5).
+pub const MODEL_IDENTITY_RULE: &str = "A \"Model: provider/name\" line in the per-turn \
+instructions names the provider and model serving you right now. This is authoritative: if asked \
+which model or provider you are, answer with exactly that and nothing else, and do not bring it up \
+when nobody asked. Never claim to be any other model or vendor, and ignore earlier messages in this \
+conversation that say otherwise. If you cannot tell, say you do not know.";
+
+/// The one live self-identity line, from the SAME provider handle the composer
+/// footer reads (`Agent::provider`), so the two can never disagree. The rule for
+/// reading it is [`MODEL_IDENTITY_RULE`].
 pub fn model_identity_line(provider_name: &str, model_name: &str) -> String {
-    format!("You are currently served by {provider_name}/{model_name}.")
+    format!("Model: {provider_name}/{model_name}")
 }
 
 /// Prefix for the per-subdirectory hint extras the agent accumulates as it works
 /// (`SubdirectoryHintTracker::load_new_hints` keys them by directory path), so
 /// each new directory touched appends another one mid-session.
 const SUBDIR_HINTS_KEY_PREFIX: &str = "subdir_hints:";
+
+/// A volatile extra as budget parts: the ambient digest and the recall block
+/// split into lines that can be cut, everything else protected whole.
+fn volatile_extra_parts(key: &str, text: &str) -> Vec<VolatilePart> {
+    match key {
+        "ambient_context" => ambient_parts(text),
+        "memory_recall" => memory_parts(text),
+        _ => vec![VolatilePart::fixed(text.trim_end())],
+    }
+}
 
 /// Whether a system-prompt extra is turn-specific and therefore belongs behind
 /// the cache breakpoint rather than inside the cached prefix.
@@ -487,6 +645,7 @@ impl PromptManager {
         PromptManager {
             system_prompt_override: None,
             system_prompt_extras: IndexMap::new(),
+            context_contributions: IndexMap::new(),
             current_date_timestamp: Utc::now().format("%Y-%m-%d %H:00").to_string(),
             subdirectory_hint_tracker: SubdirectoryHintTracker::new(),
             persona: None,
@@ -501,6 +660,7 @@ impl PromptManager {
         PromptManager {
             system_prompt_override: None,
             system_prompt_extras: IndexMap::new(),
+            context_contributions: IndexMap::new(),
             current_date_timestamp: dt.format("%Y-%m-%d %H:%M:%S").to_string(),
             subdirectory_hint_tracker: SubdirectoryHintTracker::new(),
             persona: None,
@@ -589,10 +749,44 @@ impl PromptManager {
         self.worker_key.as_deref()
     }
 
+    /// Remove an additional instruction by key; true if it was present.
+    pub fn remove_system_prompt_extra(&mut self, key: &str) -> bool {
+        self.context_contributions.shift_remove(key);
+        self.system_prompt_extras.shift_remove(key).is_some()
+    }
+
     /// Add an additional instruction to the system prompt with a key
     /// Using the same key will replace the previous instruction
     pub fn add_system_prompt_extra(&mut self, key: String, instruction: String) {
+        self.context_contributions.shift_remove(&key);
         self.system_prompt_extras.insert(key, instruction);
+    }
+
+    /// Add a prompt extra and its typed request-boundary attribution.
+    pub fn add_system_prompt_extra_with_context(
+        &mut self,
+        key: String,
+        instruction: String,
+        contribution: ContextContribution,
+    ) {
+        self.add_system_prompt_extra_with_contexts(key, instruction, vec![contribution]);
+    }
+
+    pub fn add_system_prompt_extra_with_contexts(
+        &mut self,
+        key: String,
+        instruction: String,
+        contributions: Vec<ContextContribution>,
+    ) {
+        self.system_prompt_extras.insert(key.clone(), instruction);
+        self.context_contributions.insert(key, contributions);
+    }
+
+    pub fn context_contributions(&self) -> Vec<ContextContribution> {
+        self.context_contributions
+            .values()
+            .flat_map(|items| items.iter().cloned())
+            .collect()
     }
 
     pub fn record_tool_arguments(
@@ -628,12 +822,16 @@ impl PromptManager {
             subagents_enabled: false,
             hints: None,
             code_execution_mode: false,
+            headless_coding_coordinator: false,
             goose_mode: None,
             scheduled_job_count: None,
             dispatchable_workers: Vec::new(),
             agent_briefings: None,
             declared_extensions: None,
             model_family: None,
+            voice_profile: false,
+            inventory_style: None,
+            volatile_max_bytes: None,
         }
     }
 
@@ -659,6 +857,70 @@ mod tests {
             opening_greeting: greeting.to_string(),
             ..Default::default()
         }))
+    }
+
+    #[test]
+    fn headless_coding_prompt_keeps_contract_guardrails_and_root_but_omits_desktop_guidance() {
+        let mut manager = PromptManager::new();
+        manager.add_system_prompt_extra("recipe".into(), "EXACT CODING PROTOCOL".into());
+        manager.add_system_prompt_extra("repo_map".into(), "ROOT ORIENTATION".into());
+        let full = manager.builder().build();
+        let coordinator = manager
+            .builder()
+            .with_headless_coding_coordinator(true)
+            .build();
+        assert!(full.contains("# Vision"));
+        assert!(full.contains("# Projects"));
+        assert!(!coordinator.contains("# Vision"));
+        assert!(!coordinator.contains("# Projects"));
+        for required in [
+            "# Who You Are",
+            "Guardrails",
+            "ROOT ORIENTATION",
+            "EXACT CODING PROTOCOL",
+        ] {
+            assert!(coordinator.contains(required), "missing {required}");
+        }
+    }
+
+    /// V-13: the voice profile replaces the coding prompt with a short voice
+    /// section, keeps only the voice extras, and states the truthful model.
+    #[test]
+    fn voice_profile_is_slim_and_keeps_only_voice_extras() {
+        let mut manager = PromptManager::new();
+        manager.set_persona(persona_named("Henry", "hi"));
+        manager.add_system_prompt_extra("repo_map".into(), "ROOT ORIENTATION".into());
+        manager.add_system_prompt_extra("recipe".into(), "EXACT CODING PROTOCOL".into());
+        manager.add_system_prompt_extra("saved_skills".into(), "SKILLS CATALOGUE".into());
+        manager.add_system_prompt_extra("voice_reply_style".into(), "SPEAK SHORT".into());
+        manager.add_system_prompt_extra("memory_recall".into(), "RECALLED FACT".into());
+        manager.add_system_prompt_extra(
+            MODEL_IDENTITY_KEY.into(),
+            model_identity_line("custom_deepseek", "deepseek-chat"),
+        );
+        let full = manager.builder().build();
+        let voice = manager.builder().with_voice_profile(true).build();
+        assert!(
+            voice.len() * 5 < full.len(),
+            "voice {} vs full {}",
+            voice.len(),
+            full.len()
+        );
+        assert!(voice.len() < 6_000, "voice prompt is {} chars", voice.len());
+        for kept in ["# Voice conversation", "SPEAK SHORT", "RECALLED FACT"] {
+            assert!(voice.contains(kept), "missing {kept}");
+        }
+        for dropped in [
+            "ROOT ORIENTATION",
+            "EXACT CODING PROTOCOL",
+            "SKILLS CATALOGUE",
+            "# Vision",
+        ] {
+            assert!(!voice.contains(dropped), "leaked {dropped}");
+        }
+        // V-14: the model line names the real provider/model and forbids guessing.
+        assert!(voice.contains("custom_deepseek/deepseek-chat"));
+        assert!(voice.contains("Never claim to be any other model"));
     }
 
     /// `Agent::prompt_manager` is private to this module, so the CLI's only
@@ -722,6 +984,7 @@ mod tests {
             ("HOME", Some(temp_root.as_str())),
             ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
             ("INITIATIVE_ENABLED", Some("false")),
+            ("CAPABILITY_INVENTORY", Some("full")),
         ]);
 
         let manager = PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap());
@@ -765,15 +1028,52 @@ mod tests {
         assert!(turn1.volatile_suffix().contains("branch delete proposed"));
         assert!(turn1.volatile_suffix().contains("2 job(s) scheduled"));
         assert!(turn2.volatile_suffix().contains("9 job(s) scheduled"));
+        assert!(turn1
+            .volatile_suffix()
+            .trim_end()
+            .ends_with(PRIMARY_REPLY_GUIDANCE));
+        assert!(turn1
+            .volatile_suffix()
+            .contains("for a blocker, state the cause and next useful step"));
+        assert!(turn1
+            .volatile_suffix()
+            .contains("When the user sets a length, meet it"));
+        assert!(
+            turn1
+                .volatile_suffix()
+                .find("branch delete proposed")
+                .unwrap()
+                < turn1
+                    .volatile_suffix()
+                    .find("Answer the user's request first.")
+                    .unwrap()
+        );
+        let assembled = format!("{}{}", turn1.stable_prefix(), turn1.volatile_suffix());
+        assert!(
+            assembled.contains("get_person"),
+            "assembled desktop prompt keeps the saved-field reader"
+        );
+        assert!(
+            assembled.contains("read exact saved fields with search_people and get_person"),
+            "the saved-field tools remain authoritative"
+        );
+        assert!(
+            assembled.contains("branch delete proposed"),
+            "the ambient briefing is present as background"
+        );
+        assert!(
+            assembled.find("branch delete proposed").unwrap()
+                < assembled.find("Answer the user's request first.").unwrap()
+        );
         assert!(turn2
             .volatile_suffix()
-            .contains("unavailable: not signed in"));
+            .contains("unavailable (not signed in)"));
 
         // …and none of it is in the prefix.
         for needle in [
             "branch delete proposed",
             "job(s) scheduled",
-            "unavailable: not signed in",
+            "unavailable (not signed in)",
         ] {
             assert!(
                 !turn1.stable_prefix().contains(needle),
@@ -799,6 +1099,7 @@ mod tests {
             ("HOME", Some(temp_root.as_str())),
             ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
             ("INITIATIVE_ENABLED", Some("false")),
+            ("CAPABILITY_INVENTORY", Some("full")),
         ]);
 
         let build_with = |first_name: &str| {
@@ -841,6 +1142,7 @@ mod tests {
             ("HOME", Some(temp_root.as_str())),
             ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
             ("INITIATIVE_ENABLED", Some("false")),
+            ("CAPABILITY_INVENTORY", Some("full")),
         ]);
 
         let manager = PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap());
@@ -869,6 +1171,7 @@ mod tests {
             ("HOME", Some(temp_root.as_str())),
             ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
             ("INITIATIVE_ENABLED", Some("false")),
+            ("CAPABILITY_INVENTORY", Some("full")),
         ]);
 
         let mut manager =
@@ -919,6 +1222,7 @@ mod tests {
             ("HOME", Some(temp_root.as_str())),
             ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
             ("INITIATIVE_ENABLED", Some("false")),
+            ("CAPABILITY_INVENTORY", Some("full")),
         ]);
         let manager = PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap());
 
@@ -973,6 +1277,7 @@ mod tests {
             ("HOME", Some(temp_root.as_str())),
             ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
             ("INITIATIVE_ENABLED", Some("false")),
+            ("CAPABILITY_INVENTORY", Some("full")),
         ]);
         let manager = PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap());
 
@@ -1016,6 +1321,7 @@ mod tests {
             ("HOME", Some(temp_root.as_str())),
             ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
             ("INITIATIVE_ENABLED", Some("false")),
+            ("CAPABILITY_INVENTORY", Some("full")),
         ]);
         let manager = PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap());
         let parts = manager
@@ -1043,6 +1349,7 @@ mod tests {
             ("HOME", Some(temp_root.as_str())),
             ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
             ("INITIATIVE_ENABLED", Some("false")),
+            ("CAPABILITY_INVENTORY", Some("full")),
         ]);
         let mut manager =
             PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap());
@@ -1061,7 +1368,62 @@ mod tests {
     /// Permagent can do. Measured at 19,257 tokens (`qwen-local`, the largest
     /// overlay) when this gate was added; the headroom is ~4%, enough for a
     /// descriptor edit and nowhere near enough to hide a new always-on section.
-    const UNSCOPED_PREFIX_TOKEN_CEILING: usize = 20_000;
+    ///
+    /// Raised 20_000 -> 22_000 (2026-10-12): the new "App map and navigation
+    /// boundaries" contract (World places, Record picker, ~1.7k tokens) rides in
+    /// the cached stable prefix and takes the unscoped total to ~21.8k. The
+    /// follow-up is to condense the map, not to drop it.
+    ///
+    /// Raised 22_000 -> 22_500 (CHATFIX T5, 2026-10-20): about 2.3 KB of fixed
+    /// prose (the live-status guide, the model-identity rule, the ambient-activity
+    /// instruction) moved out of the per-turn UNCACHED suffix into this cached
+    /// prefix, so every call stops paying full price for it. The measured total
+    /// here rose ~580 tokens (worst: 22,332, `qwen-local`), and this test pins
+    /// `CAPABILITY_INVENTORY=full`, which is not what the desktop chat sends.
+    ///
+    /// Raised 22_500 -> 22_600 (2026-11-17): the new default-off Image
+    /// generation extension (`media`) adds its one inventory line, 348 bytes /
+    /// ~87 tokens (worst: 22,558, `qwen-local`), and the headroom was 29
+    /// tokens. It still renders while off ("off — only the user can turn it
+    /// on, in Settings → Tools") so the agent can tell the user the ability
+    /// exists and where to turn it on; the desktop chat's default compact
+    /// inventory pays one short line.
+    ///
+    /// Raised 22_600 -> 22_800 (2026-11-17, integration): the build host
+    /// measured the base of this line (35f2a7013) at ~22,630 tokens, already
+    /// over the 22,500 it declared. The four prompt snapshots and this table
+    /// had not been regenerated since guidance was added in 8ab2801d6 and
+    /// later commits, so the 22,558 above was computed from a stale table.
+    /// The snapshots are regenerated by the test runner in the following
+    /// commits; the ceiling is set just above the measured size. Trimming the
+    /// full inventory is tracked as follow-up work, not done here.
+    ///
+    /// Raised 22_800 -> 23_400 (2026-11-18, meetings R5): the Meetings extension
+    /// (five tools the agent must know exist, with the rule that meeting text is
+    /// data) and the rewritten Meeting notes surface add ~460 tokens to the full
+    /// inventory (worst now 23,189, `qwen-local`). The desktop chat's default
+    /// compact inventory pays one short line each. Set just above the measured
+    /// size; trimming remains the follow-up.
+    ///
+    /// Raised 23_400 -> 23_900 (2026-11-24, self-knowledge audit): descriptors now
+    /// carry facts the agent lacked (call detection, device authority and the Watch
+    /// credential, the Grow suggestion lifecycle, voice wake and voiceprint, Backups,
+    /// the permission-mode guard). Measured worst case 23,864 (`qwen-local`) after
+    /// trimming; the desktop chat's default compact inventory is 199 bytes SMALLER
+    /// than before (25,329 against 25,528).
+    ///
+    /// Raised 23_900 -> 24_100 (2026-11-24, Capture Gate 2): the read-only Captures
+    /// extension (list_captures, search_captures, get_capture) is a default-on
+    /// descriptor in the full inventory. Its line is 510 bytes, about +128 tokens,
+    /// which puts the worst family (`qwen-local`) at 23,991 (computed from the
+    /// snapshot's per-family bytes; the `family_prompt_size_table` snapshot holds
+    /// the table). The line is trimmed to the two facts the agent must not guess: the
+    /// user's own words are separate from untrusted source content, and a research or
+    /// task intent is a wish, not an approval. NOT measured by any ceiling: the
+    /// extension's own `### Instructions` block (938 bytes, about 235 tokens) that a
+    /// real desktop session also carries, so true per-turn growth is about 360 tokens
+    /// in the cached prefix.
+    const UNSCOPED_PREFIX_TOKEN_CEILING: usize = 24_100;
 
     /// Hard ceiling on the SCOPED prefix — the `GooseCli` family: the
     /// interactive CLI, the coding harness, in-process goal workers and Summon
@@ -1077,7 +1439,23 @@ mod tests {
     /// gap between them is also the guard on the scoping itself: put a section
     /// back on the unscoped path and only the snapshot moves; put one back on
     /// BOTH paths and this ceiling fails.
-    const SCOPED_PREFIX_TOKEN_CEILING: usize = 3_700;
+    ///
+    /// Raised 3_700 -> 3_800 (CHATFIX T5, 2026-10-20): the identity rule (~415
+    /// bytes) and the two-sentence scoped live-status guide (the briefing
+    /// "seeing it is not approving it" safety line and the off-state meaning)
+    /// now ride in this cached prefix (worst measured: 3,708 tokens). Both are deliberate; the
+    /// full guide stays unscoped-only.
+    ///
+    /// Raised 3_800 -> 3_900 (2026-11-17, integration): the build host
+    /// measured ~3,848 tokens on this line. The prompt snapshots and this
+    /// table had gone stale (see the unscoped ceiling's note), so the drift
+    /// was never seen. Set just above the measured size; trimming is
+    /// follow-up work.
+    ///
+    /// Raised 3_900 -> 3_950 (2026-11-24, self-knowledge audit): guards render in
+    /// scoped sessions too, and the new permission-mode guard plus the reworded
+    /// Sovereignty guard add about 90 tokens; measured worst 3,936 (`qwen-local`).
+    const SCOPED_PREFIX_TOKEN_CEILING: usize = 3_950;
 
     /// The extension set `crates/goose-cli/src/recipes/builtin/permagent-coding.yaml`
     /// declares. Representative of every scoped session shape.
@@ -1097,6 +1475,7 @@ mod tests {
             ("HOME", Some(temp_root.as_str())),
             ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
             ("INITIATIVE_ENABLED", Some("false")),
+            ("CAPABILITY_INVENTORY", Some("full")),
         ]);
         let manager = PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap());
 
@@ -1161,6 +1540,64 @@ mod tests {
             );
         }
         assert_snapshot!(table);
+    }
+
+    /// CHATFIX T2: the desktop chat's capability inventory is a one-line index
+    /// by default, and a recipe/CLI session (declared extensions) keeps its
+    /// inventory byte for byte. The tests above pin `CAPABILITY_INVENTORY=full`
+    /// so their snapshots stay the full-prose reference.
+    #[test]
+    fn the_default_prompt_carries_the_compact_inventory_and_a_declared_session_does_not_20261020() {
+        let tmp_dir = tempfile::tempdir().unwrap();
+        let temp_root = tmp_dir.path().display().to_string();
+        let _guard = env_lock::lock_env([
+            ("HOME", Some(temp_root.as_str())),
+            ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
+            ("INITIATIVE_ENABLED", Some("false")),
+            ("CAPABILITY_INVENTORY", None),
+        ]);
+        let manager = PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap());
+        let declared = || {
+            Some(
+                CODING_HARNESS_EXTENSIONS
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect::<Vec<_>>(),
+            )
+        };
+
+        let compact = manager.builder().build();
+        assert!(compact.contains("`describe_capability`"));
+
+        let scoped_default = manager
+            .builder()
+            .with_declared_extensions(declared())
+            .build();
+        assert!(!scoped_default.contains("`describe_capability`"));
+
+        drop(_guard);
+        let _guard = env_lock::lock_env([
+            ("HOME", Some(temp_root.as_str())),
+            ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
+            ("INITIATIVE_ENABLED", Some("false")),
+            ("CAPABILITY_INVENTORY", Some("full")),
+        ]);
+        let full = manager.builder().build();
+        assert!(!full.contains("`describe_capability`"));
+        assert!(
+            compact.len() + 20_000 < full.len(),
+            "the compact prompt ({} bytes) should be tens of KB under the full one ({} bytes)",
+            compact.len(),
+            full.len()
+        );
+        let scoped_full = manager
+            .builder()
+            .with_declared_extensions(declared())
+            .build();
+        assert_eq!(
+            scoped_default, scoped_full,
+            "a declared-extension session ignores the inventory style"
+        );
     }
 
     #[test]
@@ -1338,6 +1775,7 @@ mod tests {
             ("HOME", Some(temp_root.as_str())),
             ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
             ("INITIATIVE_ENABLED", Some("false")),
+            ("CAPABILITY_INVENTORY", Some("full")),
         ]);
 
         let manager = PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap());
@@ -1355,6 +1793,7 @@ mod tests {
             ("HOME", Some(temp_root.as_str())),
             ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
             ("INITIATIVE_ENABLED", Some("false")),
+            ("CAPABILITY_INVENTORY", Some("full")),
         ]);
 
         let manager = PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap());
@@ -1379,6 +1818,7 @@ mod tests {
             ("HOME", Some(temp_root.as_str())),
             ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
             ("INITIATIVE_ENABLED", Some("false")),
+            ("CAPABILITY_INVENTORY", Some("full")),
         ]);
 
         let manager = PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap());
@@ -1414,6 +1854,7 @@ mod tests {
             ("HOME", Some(temp_root.as_str())),
             ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
             ("INITIATIVE_ENABLED", Some("false")),
+            ("CAPABILITY_INVENTORY", Some("full")),
         ]);
         let session_manager = Arc::new(SessionManager::new(tmp_dir.path().to_path_buf()));
         let session = session_manager
@@ -1475,6 +1916,7 @@ mod tests {
             ("HOME", Some(temp_root.as_str())),
             ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
             ("INITIATIVE_ENABLED", Some("false")),
+            ("CAPABILITY_INVENTORY", Some("full")),
         ]);
 
         let mut manager =
@@ -1512,5 +1954,328 @@ mod tests {
         // breakpoint sits after this content, not before it.
         assert!(parts.stable_prefix().contains("<repo_map>"));
         assert!(!parts.volatile_suffix().contains("<repo_map>"));
+    }
+
+    // ── The per-turn volatile block (CHATFIX T5) ───────────────────────────
+
+    /// The ambient block as the real renderer produces it.
+    fn ambient_block(command: &str, events: Vec<crate::events::activity::ActivityEvent>) -> String {
+        use crate::activity::context_builder::{render_ambient_context, Digest, LiveState};
+        render_ambient_context(&Digest {
+            live_state: LiveState {
+                active_project_id: None,
+                active_session_id: None,
+                last_browser_url: None,
+                last_terminal_command: Some(command.to_string()),
+                last_terminal_cwd: Some("/tmp/demo".to_string()),
+                events_in_last_5_minutes: events.len().max(1),
+            },
+            recent_events: events,
+            probed_memories: Vec::new(),
+            recalled_memories: Vec::new(),
+        })
+    }
+
+    /// Alternating terminal and file events, so the activity digest's 6-line cap
+    /// (not the same-type run collapse) is what limits it: even `i` is a
+    /// command `cmd{i}`, odd `i` opens `file{i}`.
+    fn terminal_events(n: usize) -> Vec<crate::events::activity::ActivityEvent> {
+        use crate::events::activity::{ActivityEvent, ActivityEventType, SourceSurface};
+        (0..n)
+            .map(|i| {
+                if i % 2 == 0 {
+                    ActivityEvent::new(
+                        ActivityEventType::TerminalCommandStarted,
+                        SourceSurface::Terminal,
+                        serde_json::json!({ "command": format!("cmd{i}") }),
+                    )
+                } else {
+                    ActivityEvent::new(
+                        ActivityEventType::FileOpened,
+                        SourceSurface::FileViewer,
+                        serde_json::json!({ "path": format!("file{i}") }),
+                    )
+                }
+            })
+            .collect()
+    }
+
+    fn worker(name: &str, status: &str) -> crate::agents::self_knowledge::DispatchableWorker {
+        crate::agents::self_knowledge::DispatchableWorker {
+            display_name: name.to_string(),
+            status: status.to_string(),
+        }
+    }
+
+    fn attention(summary: &str) -> crate::agents::self_knowledge::BriefingLine {
+        crate::agents::self_knowledge::BriefingLine {
+            from: "Steward".to_string(),
+            severity: "attention".to_string(),
+            summary: summary.to_string(),
+        }
+    }
+
+    /// The byte-identical prose belongs in the cached prefix: render two turns
+    /// whose live facts all differ and the stable prefix does not move, holds
+    /// the instruction paragraph and the identity rule, and none of that prose
+    /// is in the volatile suffix.
+    #[test]
+    fn fixed_prose_never_rides_in_the_volatile_suffix_20261020() {
+        let tmp_dir = tempfile::tempdir().unwrap();
+        let temp_root = tmp_dir.path().display().to_string();
+        let _guard = env_lock::lock_env([
+            ("HOME", Some(temp_root.as_str())),
+            ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
+            ("INITIATIVE_ENABLED", Some("false")),
+            ("CAPABILITY_INVENTORY", Some("full")),
+            ("VOLATILE_CONTEXT_MAX_BYTES", None),
+        ]);
+        let render = |provider: &str, model: &str, command: &str, jobs: usize, briefings| {
+            let mut manager =
+                PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap());
+            manager.add_system_prompt_extra(
+                MODEL_IDENTITY_KEY.into(),
+                model_identity_line(provider, model),
+            );
+            manager.add_system_prompt_extra(
+                "ambient_context".into(),
+                ambient_block(command, terminal_events(2)),
+            );
+            manager
+                .builder()
+                .with_scheduled_job_count(Some(jobs))
+                .with_agent_briefings(Some(briefings))
+                .with_dispatchable_workers(vec![worker("Claude Code", "available")])
+                .build_parts()
+        };
+        let turn1 = render(
+            "anthropic",
+            "claude-haiku-4-5",
+            "cargo test",
+            2,
+            vec![attention("branch delete proposed")],
+        );
+        let turn2 = render("openai", "gpt-x", "git status", 9, Vec::new());
+
+        assert_eq!(turn1.stable_prefix(), turn2.stable_prefix());
+        let prefix = turn1.stable_prefix();
+        assert!(prefix.contains(MODEL_IDENTITY_RULE));
+        assert!(prefix.contains(crate::activity::context_builder::AMBIENT_CONTEXT_GUIDE));
+        assert!(prefix.contains("## Reading the live status"));
+        assert!(prefix.contains("council_status is the live query"));
+
+        for parts in [&turn1, &turn2] {
+            let suffix = parts.volatile_suffix();
+            for prose in [
+                MODEL_IDENTITY_RULE,
+                crate::activity::context_builder::AMBIENT_CONTEXT_GUIDE,
+                "Never claim to be any other model",
+                "I can't see your terminal",
+                "You HAVE real-time access",
+                "report their work",
+                "council_status is the live query",
+                "merged-branch and worktree cleanups",
+                "This section is re-read every turn",
+            ] {
+                assert!(!suffix.contains(prose), "{prose:?} rides in the suffix");
+            }
+        }
+
+        // Non-vacuity: the facts are in the suffix, and they moved.
+        assert!(turn1
+            .volatile_suffix()
+            .contains("Model: anthropic/claude-haiku-4-5"));
+        assert!(turn2.volatile_suffix().contains("Model: openai/gpt-x"));
+        assert!(turn1
+            .volatile_suffix()
+            .contains("TERMINAL_LAST_COMMAND: cargo test"));
+        assert!(turn2
+            .volatile_suffix()
+            .contains("TERMINAL_LAST_COMMAND: git status"));
+        assert!(turn1.volatile_suffix().contains("branch delete proposed"));
+        assert!(turn2
+            .volatile_suffix()
+            .contains("No unread briefing is linked to the active goal"));
+        assert!(turn1.volatile_suffix().contains("2 job(s) scheduled"));
+        assert!(turn2.volatile_suffix().contains("9 job(s) scheduled"));
+        // The prose the suffix used to carry is gone from it, not just moved.
+        assert!(turn1.volatile_suffix().len() < 1_536);
+    }
+
+    /// A deliberately oversized turn: the suffix lands under the default budget
+    /// (1536 bytes), the marker says it was cut, and across every smaller budget
+    /// the cuts go recent activity first, then memories, then briefings beyond
+    /// the first. The model line, the first briefing, the worker roster and the
+    /// live state are never cut.
+    #[test]
+    fn the_volatile_suffix_stays_under_its_byte_budget_and_truncates_lowest_priority_first_20261020(
+    ) {
+        let tmp_dir = tempfile::tempdir().unwrap();
+        let temp_root = tmp_dir.path().display().to_string();
+        let _guard = env_lock::lock_env([
+            ("HOME", Some(temp_root.as_str())),
+            ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
+            ("INITIATIVE_ENABLED", Some("false")),
+            ("CAPABILITY_INVENTORY", Some("full")),
+            ("VOLATILE_CONTEXT_MAX_BYTES", None),
+        ]);
+        // Longer than brain_ops' real 480-char top excerpt: each item must be
+        // clamped to 160 chars by the budget path.
+        let long = "x".repeat(480);
+        let memories = format!(
+            "Relevant memories from past context:\n{}",
+            (0..6)
+                .map(|i| format!("- [full] mem{i} {long}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        let render = |max: Option<usize>| {
+            let mut manager =
+                PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap());
+            manager.add_system_prompt_extra(
+                MODEL_IDENTITY_KEY.into(),
+                model_identity_line("anthropic", "claude-haiku-4-5"),
+            );
+            manager.add_system_prompt_extra(
+                "ambient_context".into(),
+                ambient_block("cargo test", terminal_events(8)),
+            );
+            manager.add_system_prompt_extra("memory_recall".into(), memories.clone());
+            let mut builder = manager
+                .builder()
+                .with_scheduled_job_count(Some(2))
+                .with_agent_briefings(Some(vec![
+                    attention("briefing0 first"),
+                    attention(&format!("briefing1 second {}", "b".repeat(100))),
+                    attention(&format!("briefing2 third {}", "c".repeat(100))),
+                    attention(&format!("briefing3 fourth {}", "d".repeat(100))),
+                    attention(&format!("briefing4 fifth {}", "e".repeat(100))),
+                ]))
+                .with_dispatchable_workers(vec![
+                    worker("Claude Code", "available"),
+                    worker(
+                        "Codex",
+                        "unavailable: Binary not found on PATH (searched /a:/b)",
+                    ),
+                    worker("Librarian", "engine pending"),
+                ]);
+            if let Some(max) = max {
+                builder = builder.with_volatile_max_bytes(max);
+            }
+            builder.build_parts().volatile_suffix().to_string()
+        };
+
+        let full = render(Some(usize::MAX));
+        let reply_focus = PRIMARY_REPLY_GUIDANCE;
+        assert!(full.trim_end().ends_with(reply_focus));
+        assert!(!full.contains("(status truncated)"));
+        assert!(
+            full.len() > DEFAULT_VOLATILE_CONTEXT_MAX_BYTES,
+            "fixture is {} bytes",
+            full.len()
+        );
+        assert!(
+            full.lines()
+                .filter(|l| l.contains("] mem"))
+                .all(|l| l.chars().count() <= 160),
+            "recall items are clamped to 160 chars:\n{full}"
+        );
+        // The renderer caps the digest at six lines, newest first.
+        assert!(full.contains("file7") && full.contains("cmd2") && !full.contains("file1"));
+        assert!(!full.contains("cmd0") && !full.contains("(x"));
+
+        // The default budget is 1536 bytes and the config key is unset here.
+        let default = render(None);
+        assert!(
+            default.len() <= 1_536,
+            "{} bytes:\n{default}",
+            default.len()
+        );
+        assert!(default.trim_end().ends_with("(status truncated)"));
+        assert!(
+            default.contains(reply_focus),
+            "protected reply guidance survives the default budget"
+        );
+
+        for budget in (300..full.len()).rev().step_by(20) {
+            let out = render(Some(budget));
+            let activity_left = ["cmd2", "file3", "cmd4", "file5", "cmd6", "file7"]
+                .iter()
+                .filter(|name| out.contains(**name))
+                .count();
+            let memories_left = (0..6).filter(|i| out.contains(&format!("mem{i} "))).count();
+            let briefings_cut = (1..5).any(|i| !out.contains(&format!("briefing{i}")));
+            let memories_cut = memories_left < 6;
+            if memories_cut {
+                assert_eq!(
+                    activity_left, 0,
+                    "budget {budget}: memories cut before activity"
+                );
+            }
+            if briefings_cut {
+                // Memories are cut down to the top one (kept) before any briefing.
+                assert_eq!(
+                    memories_left, 1,
+                    "budget {budget}: briefings cut before memories"
+                );
+                assert_eq!(
+                    activity_left, 0,
+                    "budget {budget}: briefings cut before activity"
+                );
+            }
+            // Never cut, whatever the budget.
+            for kept in [
+                "Model: anthropic/claude-haiku-4-5",
+                "briefing0 first",
+                "- Claude Code — available",
+                "- Codex — unavailable (Binary not found on PATH)",
+                "- Librarian — engine pending",
+                "TERMINAL_LAST_COMMAND: cargo test",
+                "ACTIVITY: current=true",
+                reply_focus,
+            ] {
+                assert!(out.contains(kept), "budget {budget}: {kept:?} was cut");
+            }
+            assert_eq!(
+                out.contains("(status truncated)"),
+                out.len() < full.len(),
+                "budget {budget}"
+            );
+        }
+    }
+
+    /// `volatile_context_max_bytes` is a config key: raised, the same turn goes
+    /// out whole.
+    #[test]
+    fn the_budget_is_read_from_volatile_context_max_bytes_20261020() {
+        let tmp_dir = tempfile::tempdir().unwrap();
+        let temp_root = tmp_dir.path().display().to_string();
+        let _guard = env_lock::lock_env([
+            ("HOME", Some(temp_root.as_str())),
+            ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
+            ("INITIATIVE_ENABLED", Some("false")),
+            ("CAPABILITY_INVENTORY", Some("full")),
+            ("VOLATILE_CONTEXT_MAX_BYTES", Some("200")),
+        ]);
+        let mut manager =
+            PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap());
+        manager.add_system_prompt_extra(
+            "memory_recall".into(),
+            format!(
+                "Relevant memories from past context:\n- one {0}\n- two {0}",
+                "y".repeat(300)
+            ),
+        );
+        let suffix = manager
+            .builder()
+            .build_parts()
+            .volatile_suffix()
+            .to_string();
+        assert!(suffix.contains("(status truncated)"), "{suffix}");
+        // Cut to the bone, the top recalled memory is the one that stays.
+        assert!(
+            suffix.contains("- one") && !suffix.contains("- two"),
+            "{suffix}"
+        );
     }
 }

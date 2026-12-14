@@ -49,7 +49,7 @@
  */
 
 import type { CSSProperties, ReactNode } from 'react';
-import { font, radius, space, tabularNums } from '../../styles/tokens';
+import { alpha, font, radius, space, tabularNums, textSize } from '../../styles/tokens';
 import { useTheme, type ThemeColors } from '../../styles/useTheme';
 import { useFreshness } from '../../hooks/useFreshness';
 import { Tooltip } from './Tooltip';
@@ -126,9 +126,13 @@ const SHELL: CSSProperties = {
   padding: `${space.xxs}px ${space.md}px`,
   borderRadius: radius.pill,
   fontFamily: font.body,
-  fontSize: 10,
-  fontWeight: 700,
-  letterSpacing: '0.08em',
+  // B10: 11px (`micro`), was 10. Chips sit on glass and in dense rows; the
+  // spec's floor for a label is 11px at >= 500 weight (§3.2).
+  // read at render, so it follows the text-size setting (M2)
+  get fontSize() { return textSize.micro; },
+  // R1-D1: no 0.08em tracking and 600, not 700 — the HIG voice, not a badge
+  // stamp. 11px at 600 is still above the spec's on-glass floor (§3.2).
+  fontWeight: 600,
   whiteSpace: 'nowrap',
 };
 
@@ -153,9 +157,12 @@ export function Chip(props: ChipProps) {
   const filled = !quiet
     && kind !== 'static'
     && !(kind === 'filter' && !props.pressed);
-  const background = filled ? withAlpha(accent, 0.14) : 'transparent';
-  const borderColor = withAlpha(accent, quiet ? 0.22 : kind === 'static' ? 0.28 : 0.42);
-  const foreground = quiet ? withAlpha(accent, 0.78) : accent;
+  const background = filled ? alpha(accent, 0.14) : 'transparent';
+  const borderColor = alpha(accent, quiet ? 0.22 : kind === 'static' ? 0.28 : 0.42);
+  // A8/B10: the accent tone's LABEL takes accentText (cyan as text is 2.17:1
+  // on silver); its fill tint, hairline and dot stay the accent itself.
+  const ink = tone === 'accent' && !color ? colors.accentText : accent;
+  const foreground = quiet ? alpha(ink, 0.78) : ink;
 
   const shell: CSSProperties = {
     ...SHELL,
@@ -167,12 +174,12 @@ export function Chip(props: ChipProps) {
     ...(interactive
       ? {
         '--pa-btn-bg': background,
-        '--pa-btn-bg-hover': withAlpha(accent, filled ? 0.22 : 0.12),
+        '--pa-btn-bg-hover': alpha(accent, filled ? 0.22 : 0.12),
         '--pa-btn-border': borderColor,
-        '--pa-btn-border-hover': withAlpha(accent, quiet ? 0.42 : 0.6),
+        '--pa-btn-border-hover': alpha(accent, quiet ? 0.42 : 0.6),
         '--pa-btn-fg': foreground,
         // A quiet chip comes back up to full when you reach for it.
-        '--pa-btn-fg-hover': accent,
+        '--pa-btn-fg-hover': ink,
         '--pa-btn-pad': SHELL.padding,
         '--pa-btn-radius': `${radius.pill}px`,
         '--pa-btn-weight': quiet ? 600 : 700,
@@ -243,19 +250,4 @@ function defaultTitle(kind: ChipKind, asOfLabel: string): string | undefined {
   if (kind === 'static') return 'A fixed label — not a live status';
   if (kind === 'state' && asOfLabel) return `Last confirmed ${asOfLabel}`;
   return undefined;
-}
-
-function withAlpha(color: string, alpha: number): string {
-  if (color.startsWith('#') && (color.length === 7 || color.length === 4)) {
-    const hex = color.length === 4
-      ? color.slice(1).split('').map(c => c + c).join('')
-      : color.slice(1);
-    const r = parseInt(hex.slice(0, 2), 16);
-    const g = parseInt(hex.slice(2, 4), 16);
-    const b = parseInt(hex.slice(4, 6), 16);
-    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-  }
-  // Already an rgba()/named colour — layer the alpha via color-mix rather than
-  // guessing at its channels.
-  return `color-mix(in srgb, ${color} ${Math.round(alpha * 100)}%, transparent)`;
 }

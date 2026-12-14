@@ -1,0 +1,2 @@
+Extract owner, due_date, and ticket. Use empty strings for missing fields. Do not infer.
+Source: Ticket CORE-17 is assigned to Priya. Due date is 2026-12-18. Omar reviews it.

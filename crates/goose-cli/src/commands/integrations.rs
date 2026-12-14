@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use comfy_table::{presets, ContentArrangement, Table};
-use std::io::Write;
+use dialoguer::Password;
 use std::path::PathBuf;
 
 fn secrets_dir() -> PathBuf {
@@ -8,10 +8,7 @@ fn secrets_dir() -> PathBuf {
 }
 
 fn config_path() -> PathBuf {
-    dirs::home_dir()
-        .expect("home dir required")
-        .join(".permagent")
-        .join("config.yaml")
+    permagent::config::paths::Paths::in_config_dir("config.yaml")
 }
 
 fn ensure_secrets_dir() -> Result<()> {
@@ -26,6 +23,38 @@ fn ensure_secrets_dir() -> Result<()> {
             .context("Failed to write secrets .gitignore")?;
     }
     Ok(())
+}
+
+const SLACK_VALIDATION_NOTICE: &str = "Slack auth.test validates the token. Permagent stores it on this device. Message delivery is untested.";
+
+fn slack_token_record(token: &str, team: &str, user: &str) -> serde_json::Value {
+    serde_json::json!({
+        "access_token": token,
+        "team": team,
+        "user": user,
+    })
+}
+
+fn integration_status_label(provider: &str, enabled: bool, token_exists: bool) -> &'static str {
+    if provider == "gmail" {
+        return if token_exists {
+            "legacy credential stored"
+        } else {
+            "disconnected"
+        };
+    }
+    if provider == "slack" {
+        return match (enabled, token_exists) {
+            (true, true) => "token stored; delivery untested",
+            (true, false) => "no token",
+            (false, _) => "disconnected",
+        };
+    }
+    match (enabled, token_exists) {
+        (true, true) => "connected",
+        (true, false) => "no token",
+        (false, _) => "disconnected",
+    }
 }
 
 /// Read the config.yaml integrations section
@@ -43,72 +72,12 @@ fn read_config_integrations() -> Result<serde_yaml::Value> {
         .unwrap_or(serde_yaml::Value::Mapping(serde_yaml::Mapping::new())))
 }
 
-/// Update or insert an integration entry in config.yaml
-fn upsert_config_integration(provider: &str, enabled: bool) -> Result<()> {
-    let path = config_path();
-    let mut doc: serde_yaml::Value = if path.exists() {
-        let content = std::fs::read_to_string(&path).context("Failed to read config.yaml")?;
-        serde_yaml::from_str(&content)
-            .unwrap_or(serde_yaml::Value::Mapping(serde_yaml::Mapping::new()))
-    } else {
-        serde_yaml::Value::Mapping(serde_yaml::Mapping::new())
-    };
-
-    let root = doc
-        .as_mapping_mut()
-        .ok_or_else(|| anyhow::anyhow!("config.yaml root is not a mapping"))?;
-
-    let integrations_key = serde_yaml::Value::String("integrations".into());
-    if !root.contains_key(&integrations_key) {
-        root.insert(
-            integrations_key.clone(),
-            serde_yaml::Value::Mapping(serde_yaml::Mapping::new()),
-        );
-    }
-
-    let integrations = root
-        .get_mut(&integrations_key)
-        .unwrap()
-        .as_mapping_mut()
-        .ok_or_else(|| anyhow::anyhow!("integrations section is not a mapping"))?;
-
-    let provider_key = serde_yaml::Value::String(provider.into());
-
-    let token_path = secrets_dir()
-        .join(format!("{}_token.json", provider))
-        .display()
-        .to_string();
-
-    let mut entry = serde_yaml::Mapping::new();
-    entry.insert(
-        serde_yaml::Value::String("type".into()),
-        serde_yaml::Value::String("stdio".into()),
-    );
-    entry.insert(
-        serde_yaml::Value::String("cmd".into()),
-        serde_yaml::Value::String(format!("permagent-{}-mcp", provider)),
-    );
-    entry.insert(
-        serde_yaml::Value::String("enabled".into()),
-        serde_yaml::Value::Bool(enabled),
-    );
-    entry.insert(
-        serde_yaml::Value::String("token_path".into()),
-        serde_yaml::Value::String(token_path),
-    );
-
-    integrations.insert(provider_key, serde_yaml::Value::Mapping(entry));
-
-    let yaml = serde_yaml::to_string(&doc).context("Failed to serialize config.yaml")?;
-    std::fs::write(&path, yaml).context("Failed to write config.yaml")?;
-    Ok(())
-}
-
-/// Remove an integration's tokens and mark it disabled in config.yaml
+/// Remove the locally stored credential for an integration.
 fn remove_integration_tokens(provider: &str) -> Result<bool> {
     if provider == "gmail" {
         // Keyring-first (also removes any legacy plaintext file).
-        let existed = permagent::config::gmail_oauth::load_token().is_some();
+        let existed = permagent::config::gmail_oauth::legacy_token_path().is_file()
+            || permagent::config::gmail_oauth::token_present();
         permagent::config::gmail_oauth::delete_token()
             .context("Failed to remove Gmail token from secret storage")?;
         return Ok(existed);
@@ -134,8 +103,9 @@ pub async fn handle_integrations_list() -> Result<()> {
             println!("No integrations configured.");
             println!();
             println!("Connect one with:");
-            println!("  permagent integrations connect gmail");
             println!("  permagent integrations connect slack");
+            println!("Existing Gmail access can be removed with:");
+            println!("  permagent integrations disconnect gmail");
             return Ok(());
         }
     };
@@ -172,13 +142,7 @@ pub async fn handle_integrations_list() -> Result<()> {
             token_path.as_ref().map(|p| p.exists()).unwrap_or(false)
         };
 
-        let status = if enabled && token_exists {
-            "connected"
-        } else if enabled && !token_exists {
-            "no token"
-        } else {
-            "disconnected"
-        };
+        let status = integration_status_label(provider, enabled, token_exists);
 
         table.add_row(vec![
             provider.to_string(),
@@ -194,11 +158,13 @@ pub async fn handle_integrations_list() -> Result<()> {
 
 pub async fn handle_integrations_connect(provider: &str) -> Result<()> {
     match provider {
-        "gmail" => connect_gmail().await,
         "slack" => connect_slack().await,
+        "gmail" => anyhow::bail!(
+            "To read mail, open Gmail in the Command Center browser. Use `permagent integrations disconnect gmail` to remove a previously stored credential from this device."
+        ),
         _ => {
             anyhow::bail!(
-                "Unknown provider: '{}'. Supported providers: gmail, slack",
+                "Unknown provider: '{}'. Supported providers for connect: slack",
                 provider
             );
         }
@@ -210,14 +176,14 @@ pub async fn handle_integrations_disconnect(provider: &str) -> Result<()> {
         "gmail" | "slack" => {}
         _ => {
             anyhow::bail!(
-                "Unknown provider: '{}'. Supported providers: gmail, slack",
+                "Unknown provider: '{}'. Supported providers for disconnect: gmail, slack",
                 provider
             );
         }
     }
 
+    permagent::config::Config::global().set_integration_credential(provider, None)?;
     let removed = remove_integration_tokens(provider)?;
-    upsert_config_integration(provider, false)?;
 
     if removed {
         println!(
@@ -233,107 +199,24 @@ pub async fn handle_integrations_disconnect(provider: &str) -> Result<()> {
     Ok(())
 }
 
-// ---- Gmail OAuth Flow ----
-
-async fn connect_gmail() -> Result<()> {
-    ensure_secrets_dir()?;
-
-    println!("Connecting Gmail...");
-    println!();
-    println!("You need Google Cloud OAuth credentials (client_id and client_secret).");
-    println!("Create them at: https://console.cloud.google.com/apis/credentials");
-    println!("Required scope: https://www.googleapis.com/auth/gmail.readonly");
-    println!();
-
-    // Prompt for credentials
-    print!("Client ID: ");
-    std::io::stdout().flush()?;
-    let mut client_id = String::new();
-    std::io::stdin().read_line(&mut client_id)?;
-    let client_id = client_id.trim().to_string();
-    if client_id.is_empty() {
-        anyhow::bail!("Client ID is required");
-    }
-
-    print!("Client Secret: ");
-    std::io::stdout().flush()?;
-    let mut client_secret = String::new();
-    std::io::stdin().read_line(&mut client_secret)?;
-    let client_secret = client_secret.trim().to_string();
-    if client_secret.is_empty() {
-        anyhow::bail!("Client Secret is required");
-    }
-
-    // Start local callback server
-    let callback_port = 8095u16;
-    let redirect_uri = format!("http://localhost:{}/callback", callback_port);
-    let scopes = "https://www.googleapis.com/auth/gmail.readonly";
-
-    let auth_url = format!(
-        "https://accounts.google.com/o/oauth2/v2/auth?\
-         client_id={}&redirect_uri={}&response_type=code&scope={}&access_type=offline&prompt=consent",
-        urlencoding::encode(&client_id),
-        urlencoding::encode(&redirect_uri),
-        urlencoding::encode(scopes),
-    );
-
-    println!();
-    println!("Opening browser for Google authorization...");
-    println!("If it doesn't open, visit this URL:");
-    println!("{}", auth_url);
-    println!();
-
-    let _ = webbrowser::open(&auth_url);
-
-    // Listen for OAuth callback using a one-shot axum server
-    let auth_code = listen_for_oauth_callback(callback_port).await?;
-
-    println!("Received authorization code, exchanging for tokens...");
-
-    // Exchange code for tokens
-    let token_response =
-        exchange_google_code(&auth_code, &client_id, &client_secret, &redirect_uri).await?;
-
-    // Save token keyring-first. Include client credentials + token_uri so the
-    // Gmail MCP extension can refresh the access token itself.
-    let token_json = serde_json::json!({
-        "token": token_response.access_token,
-        "refresh_token": token_response.refresh_token,
-        "token_type": token_response.token_type,
-        "expires_in": token_response.expires_in,
-        "client_id": client_id,
-        "client_secret": client_secret,
-        "token_uri": "https://oauth2.googleapis.com/token",
-        "scopes": [scopes],
-    });
-    permagent::config::gmail_oauth::store_token(&serde_json::to_string_pretty(&token_json)?)
-        .context("Failed to store Gmail token")?;
-
-    // Update config.yaml
-    upsert_config_integration("gmail", true)?;
-
-    println!("Gmail connected successfully!");
-    println!("Token stored in the system keyring.");
-    Ok(())
-}
-
 // ---- Slack Connect ----
 
 async fn connect_slack() -> Result<()> {
     ensure_secrets_dir()?;
 
-    println!("Connecting Slack...");
+    println!("Slack token validation...");
     println!();
+    println!("{SLACK_VALIDATION_NOTICE}");
     println!("You need a Slack Bot User OAuth Token (xoxb-...).");
     println!("Create a Slack app at: https://api.slack.com/apps");
-    println!("Required scopes: chat:write, channels:read, search:read, reminders:write");
     println!();
 
-    print!("Slack Bot Token: ");
-    std::io::stdout().flush()?;
-    let mut token = String::new();
-    std::io::stdin().read_line(&mut token)?;
-    let token = token.trim().to_string();
+    let token = Password::new()
+        .with_prompt("Slack Bot Token")
+        .interact()
+        .context("Failed to read Slack bot token")?
+        .trim()
+        .to_string();
     if token.is_empty() {
         anyhow::bail!("Slack token is required");
     }
@@ -373,12 +256,7 @@ async fn connect_slack() -> Result<()> {
 
     // Save token — atomic write, 0600 from the first byte.
     let token_path = secrets_dir().join("slack_token.json");
-    let token_json = serde_json::json!({
-        "access_token": token,
-        "team": team,
-        "user": user,
-        "scopes": "chat:write,channels:read,search:read,reminders:write",
-    });
+    let token_json = slack_token_record(&token, team, user);
     permagent::config::secure_fs::write_private_file(
         &token_path,
         serde_json::to_string_pretty(&token_json)?.as_bytes(),
@@ -386,109 +264,50 @@ async fn connect_slack() -> Result<()> {
     .context("Failed to write slack_token.json")?;
 
     // Update config.yaml
-    upsert_config_integration("slack", true)?;
+    permagent::config::Config::global().set_integration_credential("slack", Some(&token_path))?;
 
-    println!("Slack connected successfully!");
+    println!("Slack token validated and stored on this device. Message delivery is untested.");
     println!("  Team: {}", team);
     println!("  User: {}", user);
     println!("Token stored at: {}", token_path.display());
     Ok(())
 }
 
-// ---- OAuth Callback Server ----
+#[cfg(test)]
+mod tests {
+    use super::{
+        handle_integrations_connect, integration_status_label, slack_token_record,
+        SLACK_VALIDATION_NOTICE,
+    };
 
-async fn listen_for_oauth_callback(port: u16) -> Result<String> {
-    use axum::{extract::Query, response::Html, routing::get, Router};
-    use std::collections::HashMap;
-    use tokio::sync::oneshot;
+    #[test]
+    fn slack_cli_copy_and_metadata_do_not_claim_delivery_or_unrequested_scopes() {
+        assert!(SLACK_VALIDATION_NOTICE.contains("auth.test"));
+        assert!(SLACK_VALIDATION_NOTICE.contains("Message delivery is untested"));
 
-    let (tx, rx) = oneshot::channel::<String>();
-    let tx = std::sync::Arc::new(tokio::sync::Mutex::new(Some(tx)));
+        let stored = slack_token_record("xoxb-fixture-secret", "Fixture Team", "fixture-user");
+        assert_eq!(stored["access_token"], "xoxb-fixture-secret");
+        assert_eq!(stored["team"], "Fixture Team");
+        assert_eq!(stored["user"], "fixture-user");
+        assert!(stored.get("scopes").is_none());
 
-    let app = Router::new().route(
-        "/callback",
-        get({
-            let tx = tx.clone();
-            move |Query(params): Query<HashMap<String, String>>| {
-                let tx = tx.clone();
-                async move {
-                    if let Some(code) = params.get("code") {
-                        if let Some(sender) = tx.lock().await.take() {
-                            let _ = sender.send(code.clone());
-                        }
-                        Html("<html><body><h2>Authorization received!</h2><p>You can close this tab and return to the terminal.</p></body></html>".to_string())
-                    } else {
-                        let error = params.get("error").cloned().unwrap_or_else(|| "unknown".into());
-                        Html(format!("<html><body><h2>Authorization failed</h2><p>Error: {}</p></body></html>", error))
-                    }
-                }
-            }
-        }),
-    );
-
-    let listener = tokio::net::TcpListener::bind(format!("127.0.0.1:{}", port))
-        .await
-        .with_context(|| format!("Failed to bind OAuth callback server on port {}", port))?;
-
-    println!(
-        "Listening for OAuth callback on http://127.0.0.1:{}...",
-        port
-    );
-
-    // Spawn the server
-    let server_handle = tokio::spawn(async move {
-        axum::serve(listener, app).await.ok();
-    });
-
-    // Wait for the auth code with a timeout
-    let code = tokio::time::timeout(std::time::Duration::from_secs(120), rx)
-        .await
-        .context("OAuth callback timed out after 120 seconds")?
-        .context("OAuth callback channel closed unexpectedly")?;
-
-    server_handle.abort();
-    Ok(code)
-}
-
-// ---- Google Token Exchange ----
-
-#[derive(serde::Deserialize)]
-struct GoogleTokenResponse {
-    access_token: String,
-    refresh_token: Option<String>,
-    token_type: String,
-    expires_in: u64,
-}
-
-async fn exchange_google_code(
-    code: &str,
-    client_id: &str,
-    client_secret: &str,
-    redirect_uri: &str,
-) -> Result<GoogleTokenResponse> {
-    let client = reqwest::Client::new();
-    let resp = client
-        .post("https://oauth2.googleapis.com/token")
-        .form(&[
-            ("code", code),
-            ("client_id", client_id),
-            ("client_secret", client_secret),
-            ("redirect_uri", redirect_uri),
-            ("grant_type", "authorization_code"),
-        ])
-        .send()
-        .await
-        .context("Failed to exchange authorization code")?;
-
-    if !resp.status().is_success() {
-        let body = resp.text().await.unwrap_or_default();
-        anyhow::bail!("Token exchange failed: {}", body);
+        assert_eq!(
+            integration_status_label("slack", true, true),
+            "token stored; delivery untested"
+        );
+        assert_eq!(
+            integration_status_label("gmail", true, true),
+            "legacy credential stored"
+        );
     }
 
-    let token: GoogleTokenResponse = resp
-        .json()
-        .await
-        .context("Failed to parse token response")?;
-
-    Ok(token)
+    #[tokio::test]
+    async fn gmail_setup_is_refused_without_touching_legacy_credentials() {
+        let error = handle_integrations_connect("gmail")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("Command Center browser"));
+        assert!(error.contains("disconnect gmail"));
+    }
 }

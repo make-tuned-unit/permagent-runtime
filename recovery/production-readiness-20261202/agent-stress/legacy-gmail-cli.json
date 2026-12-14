@@ -1,0 +1,9 @@
+{
+  "candidateCliSha256": "1ff730d82adfda5a5fb0e6109c865c3e4b49ad486343281ab3dbed73f08c2d48",
+  "connect": "directed to Command Center browser",
+  "before": "legacy credential stored",
+  "cleanup": "two successful local disconnects",
+  "after": "disconnected",
+  "ownerSettingsPreserved": true,
+  "network": "denied"
+}

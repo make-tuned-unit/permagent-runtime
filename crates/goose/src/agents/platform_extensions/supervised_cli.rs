@@ -57,9 +57,9 @@ use once_cell::sync::Lazy;
 use tokio::sync::oneshot;
 
 use super::goal_engine::{
-    collect_evidence, create_goal_worktree, install_work_base_hooks, push_clean_work,
-    scan_committed_changes, worker_git_env, DispatchedWork, GoalEngine, GoalKill, GoalOutcome,
-    GoalTask, COMMIT_ONLY_BRIEF,
+    collect_evidence, create_goal_worktree, credential_scan_disposition, install_work_base_hooks,
+    push_clean_work, scan_committed_changes, scan_committed_changes_graded, worker_git_env,
+    DispatchedWork, GoalEngine, GoalKill, GoalOutcome, GoalTask, COMMIT_ONLY_BRIEF,
 };
 
 /// Prefix of every supervised-session id (`sup-<uuid>`). Distinct from #424's
@@ -335,6 +335,23 @@ impl SupervisedCliEngine {
 #[async_trait]
 impl GoalEngine for SupervisedCliEngine {
     async fn spawn(&self, task: GoalTask) -> Result<DispatchedWork, String> {
+        self.prepare(task).await?.start().await
+    }
+    async fn prepare(&self, task: GoalTask) -> Result<super::goal_engine::PreparedWork, String> {
+        let mut slot: Option<super::goal_engine::PreparedWork> = None;
+        match self.prepare_into(task, &mut slot).await {
+            Ok(prepared) => Ok(prepared),
+            Err(error) => Err(super::goal_engine::finish_failed_prepare(slot.take(), error).await),
+        }
+    }
+}
+
+impl SupervisedCliEngine {
+    async fn prepare_into(
+        &self,
+        task: GoalTask,
+        slot: &mut Option<super::goal_engine::PreparedWork>,
+    ) -> Result<super::goal_engine::PreparedWork, String> {
         let baseline = task.baseline_commit.clone().ok_or_else(|| {
             "Supervised-CLI dispatch requires a git baseline commit, but the project root is not \
              a git repository"
@@ -342,7 +359,32 @@ impl GoalEngine for SupervisedCliEngine {
         })?;
 
         let session_id = format!("{SUPERVISED_SESSION_PREFIX}{}", uuid::Uuid::new_v4());
+        let prepared = slot.insert(super::goal_engine::PreparedWork {
+            run_id: session_id.clone(),
+            start: None,
+            cleanup: Some(super::goal_engine::PreparedCleanup::new(
+                task.working_dir.clone(),
+                session_id.clone(),
+                None,
+                task.start_permit.clone(),
+            )),
+        });
+        if let Some(cleanup) = prepared.cleanup.as_mut() {
+            cleanup.worktree = Some(
+                task.working_dir
+                    .parent()
+                    .unwrap_or(&task.working_dir)
+                    .join(super::goal_engine::GOAL_WORKTREES_DIR)
+                    .join(&session_id),
+            );
+            cleanup.baseline = Some(baseline.clone());
+        }
         let worktree = create_goal_worktree(&task.working_dir, &baseline, &session_id).await?;
+        if let Some(cleanup) = prepared.cleanup.as_mut() {
+            cleanup.worktree = Some(worktree.clone());
+            cleanup.created = true;
+            cleanup.baseline = Some(baseline.clone());
+        }
 
         // #523 work-base hooks + #522 push block, exactly as the external
         // engine installs them — evidence and the Permagent-owned push depend
@@ -351,49 +393,80 @@ impl GoalEngine for SupervisedCliEngine {
         let hooks_dir = install_work_base_hooks(&worktree).await;
         let git_env = worker_git_env(hooks_dir.as_ref());
 
-        let prompt = self.build_prompt(&task.instructions);
+        // K1: a supervised session is gated by the person in its terminal, so
+        // the bootstrap policy treats it as an approval-asking worker: the host
+        // installs nothing on its behalf, and the brief says so (plus the
+        // scratch directory and the install rules).
+        let environment = super::worktree_env::bootstrap_worktree(
+            &worktree,
+            &session_id,
+            crate::config::GooseMode::Approve,
+        )
+        .await;
+        let code_map = super::goal_engine::worktree_code_map_section(&task, &worktree).await;
+        let prompt = self.build_prompt(&format!(
+            "{}\n\n{}{}",
+            environment.brief_section(),
+            task.instructions,
+            code_map
+        ));
         let prompt_file = write_prompt_file(&session_id, &prompt).await?;
         let shell_command = compose_supervised_command(&self.bin, Some(&prompt_file), &git_env)?;
 
-        let rx = register_completion_hook(&session_id);
+        if let Some(permit) = &task.start_permit {
+            permit
+                .prepare_worker(&session_id, &worktree, task.budget_task_id.as_deref())
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        let project_slug = self.project_slug.clone();
+        let bin = self.bin.clone();
+        prepared.start = Some(Box::new(move || {
+            Box::pin(async move {
+                let rx = register_completion_hook(&session_id);
+                // S2 (#428): register with the supervision registry BEFORE the launch
+                // event goes out (attach must never race an unknown session). The
+                // session id doubles as the goal's run_id/worker_session_id.
+                super::terminal_supervision::register_session(
+                    &session_id,
+                    super::terminal_supervision::SupervisedSessionKind::DispatchedGoal,
+                    &project_slug,
+                    &worktree.to_string_lossy(),
+                );
 
-        // S2 (#428): register with the supervision registry BEFORE the launch
-        // event goes out (attach must never race an unknown session). The
-        // session id doubles as the goal's run_id/worker_session_id.
-        super::terminal_supervision::register_session(
-            &session_id,
-            super::terminal_supervision::SupervisedSessionKind::DispatchedGoal,
-            &self.project_slug,
-            &worktree.to_string_lossy(),
-        );
+                let label = format!("{} · {} (supervised)", project_slug, bin);
+                let reason = format!(
+                    "Supervised {} session for goal \"{}\" — gates will surface here",
+                    bin, task.card_title
+                );
+                crate::events::emit(crate::events::project_launch(
+                    &worktree.to_string_lossy(),
+                    &label,
+                    Some(&shell_command),
+                    &project_slug,
+                    &reason,
+                    Some(&session_id),
+                ));
 
-        let label = format!("{} · {} (supervised)", self.project_slug, self.bin);
-        let reason = format!(
-            "Supervised {} session for goal \"{}\" — gates will surface here",
-            self.bin, task.card_title
-        );
-        crate::events::emit(crate::events::project_launch(
-            &worktree.to_string_lossy(),
-            &label,
-            Some(&shell_command),
-            &self.project_slug,
-            &reason,
-            Some(&session_id),
-        ));
+                let timeout = task.timeout;
+                let join_session_id = session_id.clone();
+                let join = tokio::spawn(async move {
+                    await_supervised_completion(join_session_id, rx, worktree, baseline, timeout)
+                        .await
+                });
 
-        let timeout = task.timeout;
-        let join_session_id = session_id.clone();
-        let join = tokio::spawn(async move {
-            await_supervised_completion(join_session_id, rx, worktree, baseline, timeout).await
-        });
-
-        Ok(DispatchedWork {
-            run_id: session_id,
-            join,
-            kill: GoalKill::None,
-            // Supervised sessions are steered by the human IN the terminal.
-            steer: None,
-        })
+                Ok(DispatchedWork {
+                    run_id: session_id,
+                    process_id: None,
+                    join,
+                    kill: GoalKill::None,
+                    // Supervised sessions are steered by the human IN the terminal.
+                    steer: None,
+                    served_model: None,
+                })
+            })
+        }));
+        Ok(slot.take().expect("prepared work was just inserted"))
     }
 }
 
@@ -411,10 +484,19 @@ async fn await_supervised_completion(
 ) -> GoalOutcome {
     match tokio::time::timeout(timeout, rx).await {
         Ok(Ok(SupervisedOutcome::Completed { summary })) => {
-            if let Some(reason) = scan_committed_changes(&worktree, &baseline).await {
-                return GoalOutcome::Blocked { reason };
+            let review_note = match credential_scan_disposition(
+                scan_committed_changes_graded(&worktree, &baseline).await,
+            ) {
+                Ok(note) => note,
+                Err(reason) => return GoalOutcome::Blocked { reason },
+            };
+            if review_note.is_none() {
+                push_clean_work(&worktree, &baseline).await;
             }
-            push_clean_work(&worktree, &baseline).await;
+            let summary = match review_note {
+                Some(note) => format!("{summary}{note}"),
+                None => summary,
+            };
             let evidence = collect_evidence(&worktree, &baseline, summary).await;
             GoalOutcome::Success(Some(evidence))
         }
@@ -712,6 +794,7 @@ mod tests {
 
     fn task(working_dir: PathBuf, baseline: Option<String>, timeout: Duration) -> GoalTask {
         GoalTask {
+            start_permit: None,
             card_title: "Fix flaky test".to_string(),
             instructions: "Goal: fix it".to_string(),
             working_dir,
@@ -719,7 +802,14 @@ mod tests {
             timeout,
             output_tx: None,
             parent_session_id: None,
+            goal_id: None,
+            budget_task_id: None,
+            billing_class: Some(crate::config::agent_identity::WorkerBillingClass::Subscription),
+            provider: Some("anthropic".to_string()),
+            model: None,
+            cli_identity: Some("claude".to_string()),
             project_id: None,
+            code_map: None,
         }
     }
 

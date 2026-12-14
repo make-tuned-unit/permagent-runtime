@@ -1,12 +1,16 @@
+mod agent_health_sweep;
 mod agent_state_tick;
 mod analytics;
 mod analytics_drain;
+mod analytics_sessions;
 mod app_catalog;
 mod automation;
 pub(crate) use permagent::backup;
 mod brain_ops;
 mod chat_model;
 mod commands;
+// Legacy inbox payloads and draft fixtures are retained for compatibility tests.
+#[cfg(test)]
 mod concierge;
 mod configuration;
 mod council_sweep;
@@ -14,12 +18,17 @@ mod device_registry;
 mod error;
 mod event_at_backfill;
 mod forecaster_sweep;
+mod growth_diagnosis;
 mod growth_sweep;
+mod guard_passive_source;
 mod logging;
 mod middleware;
+mod model_discovery;
 mod notification_router;
 mod openapi;
+mod pricing_refresh;
 mod proactive;
+mod profile_backup;
 /// Pin this test binary's config to a temp root before any test body runs.
 ///
 /// `lib.rs` arms the identical initialiser (#1017) and this file did not — but
@@ -41,9 +50,16 @@ fn pin_config_for_daemon_bin_tests() {
     permagent::config::base::pin_config_to_temp_root_for_tests();
 }
 
+/// `main.rs` re-declares `mod routes`, so route tests that name
+/// `crate::brain_bootstrap` need it at this crate's root too. It is the
+/// library's module, not a second copy.
+#[cfg(test)]
+use permagent_daemon::brain_bootstrap;
+
 mod finance_rsi_sweep;
 mod picker_close_scan;
 mod routes;
+mod security_autopatch;
 mod session_event_bus;
 mod state;
 mod steward_sweep;
@@ -60,6 +76,8 @@ mod tunnel;
 #[allow(dead_code)]
 mod verification;
 mod voice;
+#[allow(dead_code)]
+mod voice_gateway;
 mod wal_checkpoint;
 
 use std::path::PathBuf;
@@ -90,6 +108,16 @@ enum Commands {
         #[arg(long)]
         port: Option<u16>,
     },
+    /// Save the stopped profile, including local credentials, into a new private directory.
+    ProfileBackup {
+        /// New directory outside the active profile (use an encrypted volume).
+        output: PathBuf,
+    },
+    /// Recover a profile backup at its original path. Move the old profile aside first.
+    ProfileRestore {
+        /// Directory previously created by profile-backup.
+        backup: PathBuf,
+    },
     /// Run the MCP server
     Mcp {
         #[arg(value_parser = clap::value_parser!(McpCommand))]
@@ -116,8 +144,26 @@ enum Commands {
     },
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+// The runtime comes from `permagent::runtime::build_runtime`, not `#[tokio::main]`:
+// a headless reviewer round needs more than tokio's default 2 MiB worker stack
+// (see that module's documentation).
+fn main() -> anyhow::Result<()> {
+    permagent::runtime::build_runtime()?.block_on(async_main())
+}
+
+async fn async_main() -> anyhow::Result<()> {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--permagent-code-mode-worker")
+    {
+        #[cfg(feature = "code-mode")]
+        return permagent::agents::platform_extensions::code_mode_worker::run_worker_stdio()
+            .await
+            .map_err(anyhow::Error::msg);
+        #[cfg(not(feature = "code-mode"))]
+        anyhow::bail!("Code Mode worker requested from a binary built without code-mode");
+    }
+
     // Capture panics to local crash reports for diagnostics (#299). Installed
     // first so a panic anywhere in startup is recorded. Bundling is consent-gated.
     permagent::session::crash_capture::install_panic_hook();
@@ -127,6 +173,15 @@ async fn main() -> anyhow::Result<()> {
     match cli.command {
         Commands::Agent { host, port } => {
             commands::agent::run(host, port).await?;
+        }
+        Commands::ProfileBackup { output } => {
+            profile_backup::create(&permagent::config::paths::Paths::data_dir(), &output)?;
+            println!("Created profile backup at {}", output.display());
+        }
+        Commands::ProfileRestore { backup } => {
+            let root = permagent::config::paths::Paths::data_dir();
+            profile_backup::restore(&backup, &root)?;
+            println!("Restored profile at {}", root.display());
         }
         Commands::Mcp { server } => {
             logging::setup_logging(Some(&format!("mcp-{}", server.name())))?;

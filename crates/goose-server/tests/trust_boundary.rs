@@ -78,7 +78,10 @@ async fn the_token_gates_the_control_plane_and_the_audit_records_the_use() {
 
     let state = permagent_daemon::state::AppState::new(true).await.unwrap();
     let master_token = state.daemon_token.clone().unwrap();
-    let (device_token, device) = state.device_registry.pair("Trust boundary test device");
+    let (device_token, device) = state
+        .device_registry
+        .pair("Trust boundary test device")
+        .expect("pair test device");
     let pool = state.session_manager().pool_clone().await.unwrap();
 
     assert!(
@@ -246,17 +249,17 @@ async fn the_token_gates_the_control_plane_and_the_audit_records_the_use() {
     );
 
     // ── 6. Execute-class routes are audited as `execute` ────────────────────
-    // `/agent/call_tool` dispatches straight through
-    // `ExtensionManager::dispatch_tool_call`, bypassing the confirmation router
-    // that gates model-initiated calls. It is the highest-consequence route
-    // behind the token and must never be recorded as an ordinary mutation.
+    // `/agent/add_extension` starts code (an extension process) behind the
+    // token and must never be recorded as an ordinary mutation. (This used to
+    // probe `/agent/call_tool`, which dispatched tools around the inspection
+    // path; that route is gone.)
     let response = app
         .clone()
-        .oneshot(post_json("/agent/call_tool", None, "{}"))
+        .oneshot(post_json("/agent/add_extension", None, "{}"))
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    let rows = rows_for(&pool, "/agent/call_tool").await;
+    let rows = rows_for(&pool, "/agent/add_extension").await;
     assert_eq!(rows.len(), 1);
     assert_eq!(
         (rows[0].0.as_str(), rows[0].1.as_str()),

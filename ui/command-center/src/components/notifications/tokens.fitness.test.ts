@@ -84,7 +84,7 @@ describe('components/notifications — no hardcoded colors/radii/shadows (gate 1
     expect(offenders, 'boxShadow must reference glass.boxShadow / colors.elevation*, not a literal').toEqual([]);
   });
 
-  it('the outer floating surfaces (tray + toast) use radius.glass, not a bare number', () => {
+  it('the outer floating surfaces (tray + toast) take a radius token (shape.popover), not a bare number', () => {
     const offenders: string[] = [];
     for (const file of sourceFiles(DIR)) {
       if (file === THIS_FILE) continue;

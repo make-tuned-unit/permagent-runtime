@@ -117,3 +117,11 @@ fn manage_extensions_persists_and_says_so_honestly() {
         "a change that could not be saved was reported as if it had been: {text}"
     );
 }
+
+/// Test binaries and examples never act on real machine state (launchd,
+/// LaunchAgent plists, the user's trading bot): see
+/// `permagent::config::base::real_side_effects_forbidden`.
+#[ctor::ctor(unsafe)]
+fn forbid_real_side_effects_in_this_binary() {
+    permagent::config::base::forbid_real_side_effects();
+}

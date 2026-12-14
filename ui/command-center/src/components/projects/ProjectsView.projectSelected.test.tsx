@@ -20,6 +20,7 @@ vi.mock('../../lib/api', () => ({
   api: { readConfig: vi.fn(() => new Promise(() => {})) },
   apiFetch: vi.fn(),
   extractText: vi.fn(() => ''),
+  extractSystemNotice: vi.fn(() => null),
   extractThinking: vi.fn(() => ''),
   fileToBase64: vi.fn(),
   readerIngest: vi.fn(),
@@ -32,6 +33,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke }));
 import { ProjectsView } from './ProjectsView';
 import { useCommandCenter } from '../../lib/store';
 import { apiFetch } from '../../lib/api';
+import { WorkspaceVisible } from '../../lib/workspaceVisibility';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 const apiFetchMock = vi.mocked(apiFetch);
@@ -61,17 +63,19 @@ let container: HTMLDivElement;
 let root: Root;
 
 beforeEach(() => {
+  (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
   storage = {};
-  invoke.mockClear();
+  invoke.mockReset().mockResolvedValue(undefined);
   apiFetchMock.mockReset();
   serveProjects([project('p1', 'permagent', 'Permagent')]);
-  useCommandCenter.setState({ pendingProjectNavigation: null, workspaces: [] });
+  useCommandCenter.setState({ pendingProjectNavigation: null, currentProjectId: null, workspaces: [] });
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
 });
 
 afterEach(() => {
+  delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
   act(() => root.unmount());
   container.remove();
 });
@@ -81,7 +85,137 @@ async function renderView() {
   for (let i = 0; i < 4; i++) await act(async () => { await Promise.resolve(); });
 }
 
+function setInputValue(input: HTMLInputElement, value: string) {
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value')?.set?.call(input, value);
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
 describe('project_selected — session id (or its explicit absence)', () => {
+  it('does not load while its workspace is hidden, then refreshes as it becomes visible', async () => {
+    useCommandCenter.setState({ pendingProjectNavigation: 'p1', currentProjectId: null });
+    await act(async () => {
+      root.render(<WorkspaceVisible.Provider value={false}><ProjectsView /></WorkspaceVisible.Provider>);
+      await Promise.resolve();
+    });
+    expect(apiFetchMock.mock.calls.filter(([url]) => url === '/api/projects')).toHaveLength(0);
+    expect(useCommandCenter.getState().pendingProjectNavigation).toBe('p1');
+    await act(async () => {
+      root.render(<WorkspaceVisible.Provider value><ProjectsView /></WorkspaceVisible.Provider>);
+      await Promise.resolve();
+    });
+    expect(apiFetchMock.mock.calls.filter(([url]) => url === '/api/projects')).toHaveLength(1);
+    expect(useCommandCenter.getState().pendingProjectNavigation).toBeNull();
+    expect(useCommandCenter.getState().currentProjectId).toBe('p1');
+  });
+
+  it('creates a project from the empty state and opens its workspace from the returned id', async () => {
+    serveProjects([]);
+    const created = { ...project('garden-new', 'garden-new', 'Garden New'), description: '', rootPath: null, siteUrl: null, repoUrl: null, tags: [], metadataJson: {}, createdAt: '', updatedAt: '', lastOpenedAt: '' };
+    apiFetchMock.mockImplementation(async (url, options) => {
+      if (url === '/api/projects' && options?.method === 'POST') return created as never;
+      if (url === '/api/projects') return [created] as never;
+      return [] as never;
+    });
+    await renderView();
+    await act(async () => { Array.from(container.querySelectorAll('button')).find(button => button.textContent?.trim() === 'New project')?.click(); });
+    const name = container.querySelector<HTMLInputElement>('input[aria-label="Project name"]')!;
+    expect(name).toBeTruthy();
+    await act(async () => setInputValue(name, 'Garden New'));
+    await act(async () => container.querySelector<HTMLFormElement>('form[aria-label="Create project"]')!.requestSubmit());
+    const post = apiFetchMock.mock.calls.find(([url, options]) => url === '/api/projects' && options?.method === 'POST');
+    expect(JSON.parse(String(post?.[1]?.body))).toEqual({ name: 'Garden New' });
+    expect(useCommandCenter.getState().currentProjectId).toBe('garden-new');
+  });
+
+  it('retains the typed name after a create error and permits retry', async () => {
+    serveProjects([]);
+    const created = { ...project('garden-new', 'garden-new', 'Garden New'), description: '', rootPath: null, siteUrl: null, repoUrl: null, tags: [], metadataJson: {}, createdAt: '', updatedAt: '', lastOpenedAt: '' };
+    apiFetchMock.mockImplementation(async (url, options) => {
+      if (url === '/api/projects' && options?.method === 'POST') {
+        if (apiFetchMock.mock.calls.filter(([path, opts]) => path === url && opts?.method === 'POST').length === 1) throw new Error('Project name already exists');
+        return created as never;
+      }
+      if (url === '/api/projects') return [created] as never;
+      return [] as never;
+    });
+    await renderView();
+    await act(async () => { Array.from(container.querySelectorAll('button')).find(button => button.textContent?.trim() === 'New project')?.click(); });
+    const name = container.querySelector<HTMLInputElement>('input[aria-label="Project name"]')!;
+    await act(async () => setInputValue(name, 'Garden New'));
+    const form = container.querySelector<HTMLFormElement>('form[aria-label="Create project"]')!;
+    await act(async () => form.requestSubmit());
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('already exists');
+    expect(name.value).toBe('Garden New');
+    await act(async () => form.requestSubmit());
+    expect(apiFetchMock.mock.calls.filter(([url, options]) => url === '/api/projects' && options?.method === 'POST')).toHaveLength(2);
+    expect(useCommandCenter.getState().currentProjectId).toBe('garden-new');
+  });
+
+  it('ignores a second create submit while the first POST is pending', async () => {
+    serveProjects([]);
+    const created = { ...project('garden-new', 'garden-new', 'Garden New'), description: '', rootPath: null, siteUrl: null, repoUrl: null, tags: [], metadataJson: {}, createdAt: '', updatedAt: '', lastOpenedAt: '' };
+    let resolveCreate!: (value: unknown) => void;
+    apiFetchMock.mockImplementation((async (url, options) => {
+      if (url === '/api/projects' && options?.method === 'POST') return new Promise<unknown>(resolve => { resolveCreate = resolve; });
+      if (url === '/api/projects') return [created] as never;
+      return [] as never;
+    }) as typeof apiFetch);
+    await renderView();
+    await act(async () => { Array.from(container.querySelectorAll('button')).find(button => button.textContent?.trim() === 'New project')?.click(); });
+    const name = container.querySelector<HTMLInputElement>('input[aria-label="Project name"]')!;
+    await act(async () => setInputValue(name, 'Garden New'));
+    const submit = container.querySelector<HTMLButtonElement>('form[aria-label="Create project"] button[type="submit"]')!;
+    await act(async () => { submit.click(); submit.click(); });
+    expect(apiFetchMock.mock.calls.filter(([url, options]) => url === '/api/projects' && options?.method === 'POST')).toHaveLength(1);
+    await act(async () => resolveCreate(created));
+    expect(useCommandCenter.getState().currentProjectId).toBe('garden-new');
+  });
+
+  it('leaves a newer shared project selected when creation finishes offscreen', async () => {
+    const created = project('created', 'created', 'Created');
+    let finish!: (value: unknown) => void;
+    apiFetchMock.mockImplementation((async (url, options) => {
+      if (url === '/api/projects' && options?.method === 'POST') {
+        return new Promise<unknown>(resolve => { finish = resolve; });
+      }
+      return url === '/api/projects' ? [project('old', 'old', 'Old')] : [];
+    }) as typeof apiFetch);
+    const show = (visible: boolean) => act(async () => {
+      root.render(<WorkspaceVisible.Provider value={visible}><ProjectsView /></WorkspaceVisible.Provider>);
+    });
+    await show(true);
+    await act(async () => { Array.from(container.querySelectorAll('button')).find(b => b.textContent?.trim() === 'New project')!.click(); });
+    const name = container.querySelector<HTMLInputElement>('input[aria-label="Project name"]')!;
+    await act(async () => setInputValue(name, 'Created'));
+    await act(async () => { container.querySelector<HTMLFormElement>('form[aria-label="Create project"]')!.requestSubmit(); });
+    await show(false);
+    await act(async () => useCommandCenter.getState().setCurrentProject('other-device-project'));
+    expect(useCommandCenter.getState().currentProjectId).toBe('other-device-project');
+    const callsBefore = apiFetchMock.mock.calls.filter(([url]) => url === '/api/projects').length;
+    await act(async () => finish(created));
+    expect(useCommandCenter.getState().currentProjectId).toBe('other-device-project');
+    expect(apiFetchMock.mock.calls.filter(([url]) => url === '/api/projects')).toHaveLength(callsBefore);
+  });
+
+  it('opens a project in the browser without attempting the native activity signal', async () => {
+    delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+    await renderView();
+    const card = container.querySelector('[aria-label="Open project Permagent"]') as HTMLElement;
+    await act(async () => { card.click(); });
+    expect(useCommandCenter.getState().currentProjectId).toBe('p1');
+    expect(invoke.mock.calls.some(([cmd]) => cmd === 'emit_activity')).toBe(false);
+  });
+
+  it('contains a rejected native activity signal without undoing project navigation', async () => {
+    invoke.mockImplementation(cmd => cmd === 'emit_activity'
+      ? Promise.reject(new Error('native bridge unavailable')) : Promise.resolve());
+    await renderView();
+    const card = container.querySelector('[aria-label="Open project Permagent"]') as HTMLElement;
+    await act(async () => { card.click(); });
+    expect(useCommandCenter.getState().currentProjectId).toBe('p1');
+    expect(invoke).toHaveBeenCalledWith('emit_activity', expect.any(Object));
+  });
+
   it('opening a project board with no chat session sends session_id: null explicitly', async () => {
     await renderView();
 

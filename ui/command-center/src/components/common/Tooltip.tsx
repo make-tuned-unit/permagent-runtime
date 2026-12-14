@@ -29,38 +29,39 @@ import { createPortal } from 'react-dom';
 
 import { useTheme } from '../../styles/useTheme';
 import {
-  concentric, duration, ease, font, radius, space, textSize,
+  concentric, duration, ease, font, radius, space, textSize, tooltipDelay, tooltipSkip, z,
 } from '../../styles/tokens';
+import { tooltipGroup } from '../../lib/motion';
 import { glassSurface } from './Glass';
 import {
   placeViewportTooltip,
+  type TipSize,
   type TooltipSide,
   type ViewportPlacement,
 } from './tooltipPlacement';
 
-/** Deliberate on first entry — matches the sidebar's cold delay. */
-export const TOOLTIP_COLD_DELAY_MS = 260;
-/** Once the pointer is clearly browsing, subsequent tips appear instantly. */
-export const TOOLTIP_WARM_WINDOW_MS = 700;
-
-/** Shared across every Tooltip on the page (and the sidebar controller). */
-let lastHiddenAt = 0;
+/** Deliberate on first entry (rule 8: `tooltipDelay`, 400 ms). */
+export const TOOLTIP_COLD_DELAY_MS = tooltipDelay;
+/** A neighbour reached within this of the last hide shows at once, with no
+ *  animation (rule 8: `tooltipSkip`, 300 ms). The shared `tooltipGroup`
+ *  (lib/motion.ts) owns the window. */
+export const TOOLTIP_WARM_WINDOW_MS = tooltipSkip;
 
 /** Test/sidebar seam: record a hide so the next show is warm. */
 export function _markTooltipHiddenForTests(at = Date.now()): void {
-  lastHiddenAt = at;
+  tooltipGroup.notifyHidden(at);
 }
 
 export function _resetTooltipWarmForTests(): void {
-  lastHiddenAt = 0;
+  tooltipGroup.reset();
 }
 
 export function isTooltipWarm(now = Date.now()): boolean {
-  return now - lastHiddenAt < TOOLTIP_WARM_WINDOW_MS;
+  return tooltipGroup.isWarm(now);
 }
 
 export function noteTooltipHidden(now = Date.now()): void {
-  lastHiddenAt = now;
+  tooltipGroup.notifyHidden(now);
 }
 
 // ── Bubble (shared glass chrome) ─────────────────────────────────────
@@ -74,10 +75,14 @@ const INNER_R = concentric(OUTER_R, PAD_Y);
 export interface TooltipBubbleProps {
   id: string;
   children: ReactNode;
+  /** Measuring seam: the placer needs the bubble's real box to flip honestly. */
+  bubbleRef?: (el: HTMLDivElement | null) => void;
   left: number;
   top: number;
   transform: string;
   fromTransform?: string;
+  /** Rule 8: a tip reached from a neighbour appears with no animation. */
+  instant?: boolean;
   maxWidth?: number;
   shortcut?: string;
   /** When maxWidth is tight (sidebar vs browser), wrap instead of truncating. */
@@ -93,10 +98,12 @@ export interface TooltipBubbleProps {
 export function TooltipBubble({
   id,
   children,
+  bubbleRef,
   left,
   top,
   transform,
   fromTransform,
+  instant,
   maxWidth,
   shortcut,
   wrap,
@@ -105,19 +112,19 @@ export function TooltipBubble({
 }: TooltipBubbleProps) {
   const { colors, glass, reduceTransparency, reduceMotion } = useTheme();
   const material = glassSurface(glass.glass, reduceTransparency);
-  const [entered, setEntered] = useState(reduceMotion || !fromTransform);
+  const [entered, setEntered] = useState(reduceMotion || instant || !fromTransform);
 
   useLayoutEffect(() => {
-    if (reduceMotion || !fromTransform) {
+    if (reduceMotion || instant || !fromTransform) {
       setEntered(true);
       return;
     }
     setEntered(false);
     const raf = requestAnimationFrame(() => setEntered(true));
     return () => cancelAnimationFrame(raf);
-  }, [reduceMotion, fromTransform, left, top, transform]);
+  }, [reduceMotion, instant, fromTransform, left, top, transform]);
 
-  const motion: CSSProperties = reduceMotion || !fromTransform
+  const motion: CSSProperties = reduceMotion || instant || !fromTransform
     ? { opacity: 1, transform }
     : {
         opacity: entered ? 1 : 0,
@@ -132,11 +139,12 @@ export function TooltipBubble({
     <div
       id={id}
       role={role}
+      ref={bubbleRef}
       style={{
         position: 'fixed',
         top,
         left,
-        zIndex: 9999,
+        zIndex: z.tooltip,
         pointerEvents: 'none',
         display: 'flex',
         alignItems: 'center',
@@ -145,7 +153,9 @@ export function TooltipBubble({
         maxWidth,
         padding: `${PAD_Y}px ${PAD_X}px`,
         borderRadius: OUTER_R,
-        border: `1px solid ${colors.borderHi}`,
+        // The glass tier's own rim is the edge (A5); a cyan border on top of
+        // it was decoration. Transparent, so the bubble's box is unchanged.
+        border: '1px solid transparent',
         ...material,
         fontFamily: font.body,
         fontSize: textSize.caption,
@@ -162,8 +172,7 @@ export function TooltipBubble({
         <span style={{
           fontSize: textSize.micro,
           fontWeight: 600,
-          letterSpacing: '0.04em',
-          color: colors.textDim,
+          color: colors.textMutedOnGlass,
           border: `1px solid ${colors.border}`,
           borderRadius: INNER_R,
           padding: `1px ${space.xs}px`,
@@ -224,11 +233,20 @@ export function Tooltip({
   const tipId = `pa-tip-${reactId.replace(/:/g, '')}`;
   const [open, setOpen] = useState(false);
   const [anchor, setAnchor] = useState<DOMRect | null>(null);
-  const timer = useRef<ReturnType<typeof setTimeout>>();
+  // Rule 8: shown straight from a neighbour's skip window, so it does not animate.
+  const [instant, setInstant] = useState(false);
+  // The bubble's own box. Null for exactly one frame (before it is laid out),
+  // during which `placeViewportTooltip` falls back to its size-free heuristic.
+  // Without this the placer guessed 48px of needed clearance, so a label that
+  // wrapped to two lines was placed "above" a trigger 50px down the window and
+  // rendered up through the chat header onto the icon row (2026-09-18).
+  const [tipSize, setTipSize] = useState<TipSize | null>(null);
+  const pendingShow = useRef<(() => void) | undefined>();
   const triggerRef = useRef<HTMLElement | null>(null);
 
   const clear = useCallback(() => {
-    clearTimeout(timer.current);
+    pendingShow.current?.();
+    pendingShow.current = undefined;
   }, []);
 
   const hide = useCallback(() => {
@@ -238,25 +256,72 @@ export function Tooltip({
       return false;
     });
     setAnchor(null);
+    // Next open may carry different content, so never place it on a stale box.
+    setTipSize(null);
   }, [clear]);
 
-  const commit = useCallback((el: HTMLElement) => {
+  /**
+   * Ref on the portalled bubble: the one place its real size exists. A zero
+   * box means "not laid out" (jsdom always, a browser never once painted), and
+   * is dropped so the fallback heuristic stays in charge rather than the placer
+   * flipping on a measurement that never happened.
+   */
+  const measureBubble = useCallback((el: HTMLDivElement | null) => {
+    if (!el) return;
+    const { width, height } = el.getBoundingClientRect();
+    if (width <= 0 || height <= 0) return;
+    setTipSize(prev => (
+      prev && Math.abs(prev.width - width) < 0.5 && Math.abs(prev.height - height) < 0.5
+        ? prev
+        : { width, height }
+    ));
+  }, []);
+
+  const commit = useCallback((el: HTMLElement, skipAnimation = false) => {
     setAnchor(el.getBoundingClientRect());
+    setInstant(skipAnimation);
     setOpen(true);
   }, []);
 
   const show = useCallback((el: HTMLElement | null, immediate: boolean) => {
     if (!el || disabled || content == null || content === false || content === '') return;
     clear();
-    if (immediate || isTooltipWarm() || delayMs <= 0) {
+    if (delayMs <= 0) {
       commit(el);
       return;
     }
-    timer.current = setTimeout(() => commit(el), delayMs);
+    // The shared group decides: keyboard focus shows at once (animated), a
+    // neighbour inside the skip window shows at once (instant), else wait.
+    pendingShow.current = tooltipGroup.schedule(skip => commit(el, skip), { immediate, delay: delayMs });
   }, [disabled, content, clear, commit, delayMs]);
 
   useEffect(() => () => clear(), [clear]);
   useTooltipDismiss(open, hide);
+
+  // The anchor box is read once, when the tooltip opens. A control that opens
+  // while its container is still settling (a modal's close button, focused on
+  // mount) moves right after, leaving the bubble stranded far from it — "Close"
+  // floated ~100px under the X in the card dialog. Re-read the box while open.
+  useEffect(() => {
+    if (!open) return;
+    let raf = 0;
+    let frames = 0;
+    const resync = () => {
+      const el = triggerRef.current;
+      if (el) {
+        const next = el.getBoundingClientRect();
+        setAnchor(prev => (
+          prev && Math.abs(prev.top - next.top) < 0.5 && Math.abs(prev.left - next.left) < 0.5
+            && Math.abs(prev.width - next.width) < 0.5 && Math.abs(prev.height - next.height) < 0.5
+            ? prev
+            : next
+        ));
+      }
+      if (++frames < 30) raf = requestAnimationFrame(resync);
+    };
+    raf = requestAnimationFrame(resync);
+    return () => cancelAnimationFrame(raf);
+  }, [open]);
 
   const child = Children.only(children);
   const childProps = child.props as Record<string, unknown>;
@@ -297,7 +362,7 @@ export function Tooltip({
 
   let placementPos: ViewportPlacement | null = null;
   if (open && anchor) {
-    placementPos = placeViewportTooltip(anchor, placement);
+    placementPos = placeViewportTooltip(anchor, placement, undefined, undefined, tipSize ?? undefined);
   }
 
   return (
@@ -315,10 +380,12 @@ export function Tooltip({
       {open && placementPos && content != null && content !== false && content !== '' && createPortal(
         <TooltipBubble
           id={tipId}
+          bubbleRef={measureBubble}
           left={placementPos.left}
           top={placementPos.top}
           transform={placementPos.transform}
           fromTransform={placementPos.fromTransform}
+          instant={instant}
           shortcut={shortcut}
         >
           {content}

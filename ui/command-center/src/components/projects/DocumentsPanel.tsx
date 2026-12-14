@@ -16,9 +16,10 @@ import { FiFile, FiTrash2, FiUploadCloud } from 'react-icons/fi';
 import { api } from '../../lib/api';
 import { useCommandCenter } from '../../lib/store';
 import { projectMemoryPreview } from '../brain/brainMemoryFocus';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, radius, space, textSize, transition } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
+import { IconButton } from '../common/IconButton';
 import { Panel } from './Panel';
 import { DocumentViewer, formatSize } from './DocumentViewer';
 import type { Project, ProjectDocument } from './types';
@@ -116,14 +117,14 @@ export function DocumentsPanel({ project }: { project: Project }) {
       <Panel
         title="Documents"
         action={
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="bare"
             className="hover:underline"
             onClick={() => fileInput.current?.click()}
             disabled={busy}
             style={{
-              '--pa-btn-fg': colors.cyan,
+              '--pa-btn-fg': colors.accentText,
               '--pa-btn-bg-hover': 'transparent',
               '--pa-btn-pad': '0',
               '--pa-btn-weight': 'inherit',
@@ -164,10 +165,10 @@ export function DocumentsPanel({ project }: { project: Project }) {
             display: 'flex', alignItems: 'center', justifyContent: 'center', gap: space.md,
             padding: `${space.lg}px ${space.xl}px`, marginBottom: docs.length ? 8 : 0, cursor: 'pointer',
             borderRadius: radius.md, fontSize: textSize.micro,
-            color: dragging ? colors.cyan : colors.textDim,
+            color: dragging ? colors.accentText : colors.textDim,
             border: `1px dashed ${dragging ? colors.cyan : colors.border}`,
             background: dragging ? colors.cyanSoft : 'transparent',
-            transition: 'all 150ms',
+            transition: transition('hover', 'color', 'border-color', 'background-color'),
           }}
         >
           <FiUploadCloud size={14} />
@@ -185,13 +186,13 @@ export function DocumentsPanel({ project }: { project: Project }) {
         {status === 'error' && (
           <div style={{ display: 'flex', alignItems: 'center', gap: space.lg }}>
             <span style={{ fontSize: textSize.micro, color: colors.danger }}>Couldn't load documents.</span>
-            <Button
+            <Button size="legacy"
               colors={colors}
               variant="bare"
               className="hover:underline"
               onClick={load}
               style={{
-                '--pa-btn-fg': colors.cyan,
+                '--pa-btn-fg': colors.accentText,
                 '--pa-btn-bg-hover': 'transparent',
                 '--pa-btn-pad': '0',
                 '--pa-btn-weight': 600,
@@ -207,18 +208,20 @@ export function DocumentsPanel({ project }: { project: Project }) {
         {status === 'ready' && docs.length > 0 && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: space.xs }}>
             {docs.map(doc => (
+              // C4: a hover group — fillSubtle -> fillHover on hover and while
+              // focus is in the row, instantly (was a JS border-colour swap).
               <div
                 key={doc.id}
+                className="pa-hover-group"
                 style={{
+                  '--pa-hover-bg': rowVeil,
+                  '--pa-hover-fill': colors.fillHover,
                   display: 'flex', alignItems: 'center', gap: space.md, padding: `${space.sm}px ${space.md}px`,
-                  borderRadius: radius.md, background: rowVeil, border: `1px solid ${colors.border}`,
-                  transition: 'border-color 150ms',
-                }}
-                onMouseEnter={e => { (e.currentTarget as HTMLElement).style.borderColor = colors.borderHi; }}
-                onMouseLeave={e => { (e.currentTarget as HTMLElement).style.borderColor = colors.border; }}
+                  borderRadius: radius.md, border: `1px solid ${colors.border}`,
+                } as CSSProperties}
               >
                 <Tooltip content="Open">
-                  <Button
+                  <Button size="legacy"
                     colors={colors}
                     variant="bare"
                     onClick={() => setViewing(doc)}
@@ -228,7 +231,7 @@ export function DocumentsPanel({ project }: { project: Project }) {
                                       style={{
                       '--pa-btn-fg': colors.text,
                       '--pa-btn-bg-hover': 'transparent',
-                      '--pa-btn-fg-hover': colors.cyan,
+                      '--pa-btn-fg-hover': colors.accentText,
                       '--pa-btn-pad': '0',
                       justifyContent: 'flex-start',
                       textAlign: 'left',
@@ -242,25 +245,19 @@ export function DocumentsPanel({ project }: { project: Project }) {
                     <span style={{ fontSize: textSize.caption, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                       {doc.filename}
                     </span>
-                    <span style={{ fontSize: 10, color: colors.textDim, flexShrink: 0 }}>{formatSize(doc.size_bytes)}</span>
+                    <span style={{ fontSize: textSize.micro, color: colors.textDim, flexShrink: 0 }}>{formatSize(doc.size_bytes)}</span>
                   </Button>
                 </Tooltip>
                 <Tooltip content="Delete">
-                  <Button
+                  <IconButton
                     colors={colors}
-                    variant="bare"
+                    size="small"
                     onClick={() => remove(doc)}
-                    aria-label="Delete"
-                    style={{
-                      '--pa-btn-fg': colors.textDim,
-                      '--pa-btn-fg-hover': colors.danger,
-                      '--pa-btn-bg-hover': 'transparent',
-                      '--pa-btn-pad': '2px',
-                      flexShrink: 0,
-                    } as CSSProperties}
+                    label="Delete"
+                    style={{ '--pa-btn-fg-hover': colors.danger } as CSSProperties}
                   >
                     <FiTrash2 size={13} />
-                  </Button>
+                  </IconButton>
                 </Tooltip>
               </div>
             ))}

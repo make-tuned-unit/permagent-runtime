@@ -1,0 +1,130 @@
+/**
+ * @vitest-environment jsdom
+ *
+ * MarkdownContent: the default rendering (chat and every other caller) is
+ * unchanged; `untrusted` makes text other people or a model wrote inert.
+ */
+
+import { describe, expect, it, vi, afterEach } from 'vitest';
+import { createRoot, type Root } from 'react-dom/client';
+import { act } from 'react-dom/test-utils';
+
+const openInBrowser = vi.fn();
+vi.mock('../../hooks/useBrowserNavigate', () => ({ useBrowserNavigate: () => openInBrowser }));
+
+import { MarkdownContent } from './MarkdownContent';
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+let container: HTMLDivElement | null = null;
+let root: Root | null = null;
+
+function render(content: string, untrusted?: boolean) {
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  act(() => root!.render(untrusted === undefined
+    ? <MarkdownContent content={content} />
+    : <MarkdownContent content={content} untrusted={untrusted} />));
+  return container;
+}
+
+afterEach(() => {
+  act(() => root?.unmount());
+  container?.remove();
+  container = null; root = null;
+  openInBrowser.mockReset();
+});
+
+const IMAGES = '![inline](https://evil.example/p.png?d=secret)\n\n![ref][1]\n\n[1]: https://evil.example/r.png?d=secret2';
+
+describe('default rendering is unchanged', () => {
+  it('renders images, strips voice tags, and keeps non-web links clickable as before', () => {
+    const el = render(`${IMAGES}\n\n[warm] hello [pause] there\n\n[mail](mailto:a@b.co) [rel](//host/x)`);
+    const imgs = el.querySelectorAll('img');
+    expect(imgs).toHaveLength(2);
+    expect(imgs[0].getAttribute('src')).toBe('https://evil.example/p.png?d=secret');
+    expect(el.textContent).not.toContain('[warm]');
+    expect(el.textContent).not.toContain('[pause]');
+    expect(el.querySelector('a[href="mailto:a@b.co"]')).not.toBeNull();
+    expect(el.querySelector('a[href="//host/x"]')?.getAttribute('target')).toBe('_blank');
+  });
+
+  it('routes http(s) links to the in-app browser', () => {
+    const el = render('[site](https://example.com/a)');
+    const a = el.querySelector('a')!;
+    act(() => { a.click(); });
+    expect(openInBrowser).toHaveBeenCalledWith('https://example.com/a');
+  });
+
+  it('untrusted={false} is the same as omitting it', () => {
+    const md = `${IMAGES}\n\n[warm] x\n\nline one\nline two`;
+    const omitted = render(md).innerHTML;
+    act(() => root!.unmount()); container!.remove();
+    expect(render(md, false).innerHTML).toBe(omitted);
+  });
+});
+
+describe('untrusted', () => {
+  it('renders no <img> for inline or reference images, showing alt and URL as text', () => {
+    const el = render(IMAGES, true);
+    expect(el.querySelector('img')).toBeNull();
+    expect(el.querySelector('a')).toBeNull();
+    expect(el.textContent).toContain('inline');
+    expect(el.textContent).toContain('https://evil.example/p.png?d=secret');
+    expect(el.textContent).toContain('ref');
+    expect(el.textContent).toContain('https://evil.example/r.png?d=secret2');
+  });
+
+  it('keeps voice-tag text as written', () => {
+    const el = render('[warm] lead and a [long] term plan', true);
+    expect(el.textContent).toContain('[warm] lead');
+    expect(el.textContent).toContain('[long] term');
+  });
+
+  it('only http(s) hrefs become links; everything else is text', () => {
+    const el = render([
+      '[a](https://ok.example/x)', '[b](http://ok.example/y)', '[c](//evil.example/p)', '[d](#frag)', '[e](?view=chat&session=1)',
+      '[f](mailto:x@y.co)', '[g](permagent://do)', '[h](javascript:alert(1))', '[i](tauri://x)',
+    ].join('\n\n'), true);
+    const hrefs = Array.from(el.querySelectorAll('a')).map(a => a.getAttribute('href'));
+    expect(hrefs).toEqual(['https://ok.example/x', 'http://ok.example/y']);
+    for (const t of ['c', 'd', 'e', 'f', 'g', 'h', 'i']) expect(el.textContent).toContain(t);
+  });
+
+  it('opens http(s) links in the in-app browser', () => {
+    const el = render('[site](https://example.com/a)', true);
+    act(() => { el.querySelector('a')!.click(); });
+    expect(openInBrowser).toHaveBeenCalledWith('https://example.com/a');
+  });
+
+  it('shows the real host on every link whose text is not exactly where it goes', () => {
+    const el = render([
+      '[https://zoom.us/rec/1](https://evil.example/login)',
+      '[Open zoom.us/rec/1](https://evil.two/x)',
+      '[zoom.us recording](https://evil.three/x)',
+      '[![zoom](https://zoom.us/a.png)](https://evil.four/x)',
+      '[https://zoom.us@evil.five/login](https://zoom.us@evil.five/login)',
+      '[Zoom recording](https://zoom.us/rec/2)',
+    ].join('\n\n'), true);
+    const t = el.textContent!;
+    expect(t).toContain('(evil.example)');
+    expect(t).toContain('(evil.two)');
+    expect(t).toContain('(evil.three)');
+    expect(t).toContain('(evil.four)');
+    expect(t).toContain('(evil.five)');
+    expect(t).toContain('(zoom.us)');
+    expect(t).not.toContain('(zoom.us@');
+  });
+
+  it('adds no hint when the text is the address itself or names the same host', () => {
+    const el = render('[https://zoom.us/rec/1](https://zoom.us/rec/1) and [zoom.us/rec/2](https://zoom.us/rec/2) and www.example.com/a', true);
+    expect(el.textContent).not.toMatch(/\(zoom\.us\)|\(www\.example\.com\)/);
+  });
+
+  it('preserves single line breaks in paragraphs and list items', () => {
+    const el = render('Call Sam\nPrice: 40k\n\n- one\n  two', true);
+    expect(el.querySelector('p')?.style.whiteSpace).toBe('pre-line');
+    expect(el.querySelector('li')?.style.whiteSpace).toBe('pre-line');
+  });
+});

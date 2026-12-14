@@ -54,13 +54,18 @@ struct NotesView: View {
 
                 if let errorText {
                     HubErrorCard(text: errorText) { await loadProjects() }
+                        .transition(.enterScaleFade)
                 }
 
                 notesSection
             }
             .padding()
+            .motion(Motion.enter, value: errorText)
+            .motion(Motion.enter, value: notesLoaded)
+            .motion(Motion.enter, value: projectsLoaded)
+            .motion(Motion.expand, value: notes.map(\.id))
         }
-        .background(ChatSurface.bg.ignoresSafeArea())
+        .background { AppBackdrop() }
         .navigationTitle("Notes")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
@@ -127,20 +132,24 @@ struct NotesView: View {
                 caption: "Create one on the desktop (or ask \(identity.name)), then jot or dictate notes to it from here."
             )
             .padding(.top, 60)
+            .transition(.enterScaleFade)
         } else if !notesLoaded && selected != nil {
             ProgressView()
                 .tint(ChatSurface.spark)
                 .frame(maxWidth: .infinity)
                 .padding(.top, 30)
+                .transition(.enterScaleFade)
         } else if notesLoaded && notes.isEmpty {
             SparkEmptyState(
                 line: "No notes yet.",
                 caption: "Tap the compose button to write — or dictate — your first note for this project."
             )
             .padding(.top, 60)
+            .transition(.enterScaleFade)
         } else {
             ForEach(notes) { note in
                 noteCard(note)
+                    .transition(.enterScaleFade)
             }
         }
     }
@@ -218,6 +227,8 @@ struct NoteComposer: View {
     @State private var saving = false
     @State private var transcribing = false
     @State private var errorText: String?
+    /// Bumped by a failed save only — shakes the form beside the red error text.
+    @State private var shakeCount = 0
 
     private var canSave: Bool {
         !saving && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -268,9 +279,14 @@ struct NoteComposer: View {
                         Text(errorText)
                             .font(.brandCaption)
                             .foregroundStyle(Brand.danger)
+                            .transition(.enterScaleFade)
                     }
                 }
                 .padding()
+                .shake(trigger: shakeCount)
+                .motion(Motion.enter, value: errorText)
+                .motion(Motion.enter, value: recorder.isRecording)
+                .motion(Motion.enter, value: transcribing)
             }
             .background(ChatSurface.bg.ignoresSafeArea())
             .navigationTitle("New note")
@@ -324,13 +340,14 @@ struct NoteComposer: View {
                         .strokeBorder(recorder.isRecording ? Brand.danger.opacity(0.5) : ChatSurface.border, lineWidth: 1)
                 )
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.pressable)
             .disabled(transcribing)
 
             if recorder.permissionDenied {
                 Text("Microphone access is off — enable it in Settings › Permagent to dictate.")
                     .font(.caption2)
                     .foregroundStyle(Brand.warning)
+                    .transition(.enterScaleFade)
             }
         }
     }
@@ -377,6 +394,7 @@ struct NoteComposer: View {
                 await onSaved()
                 dismiss()
             } catch {
+                shakeCount += 1
                 errorText = "Couldn't save the note — is your hub reachable?"
                 saving = false
             }

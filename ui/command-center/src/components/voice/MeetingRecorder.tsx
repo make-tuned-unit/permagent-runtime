@@ -1,722 +1,868 @@
+import { useAppNavigationRequests, consumeNavigationRequest } from '../../lib/appNavigationRequests';
 /**
- * MeetingRecorder — the sidebar "Record" button + confirm-first project picker
- * + always-visible recording panel (call-notes MVP 1A).
+ * MeetingRecorder — the sidebar Meetings row and the surfaces it drives
+ * (spec docs/design/MEETINGS_EXPERIENCE_DESIGN_2026-11-18.md §4a-4c, plus the
+ * library that used to be a second rail row under Record):
  *
- * Flow (ratified rulings baked into the UI):
- *  1. Toolbar button (NOT push-to-talk — spacebar PTT dies when the embedded
- *     webview holds focus; a click-to-toggle toolbar button does not).
- *  2. Confirm-first: clicking Record opens a project picker; nothing records
- *     until the user picks a project and explicitly starts. The modal states
- *     plainly what will happen: which sides are captured, that transcription is
- *     LOCAL, and that the result lands as a note on the chosen project.
- *  3. While recording, a fixed panel stays visible — elapsed time, live proof
- *     that each side is actually being heard, the notepad, and Stop & save with
- *     a two-step Discard.
- *  4. Stop → useMeetingDictation flushes, transcribes the tail, and saves the
- *     note via the existing notes path; success lands as a toast. A failed
- *     save keeps the transcript and offers Retry — words are never dropped.
+ *  Start        a popover beside the row (MeetingStartPopover): project
+ *               pre-filled, one Start, Options for title / people / sides,
+ *               and "All meetings" into the library.
+ *  In the call  a fixed-size panel (LivePanel) — floating, or docked in the chat
+ *               column when the dock is open (the in-app browser paints over
+ *               anything that floats).
+ *  Just after   the same panel becomes a card (AfterCard) that follows the
+ *               write-up; the app does not navigate and no toast is shown.
+ *  Library      expanded-rail list control, Start's "All meetings", or
+ *               right-click on the row — same Meetings panel as before.
  *
- * The notepad is the surface the user actually looks at during a call, so it
- * gets room to write in: the panel expands to a real editor and remembers that
- * choice for the session. Granola's insight is that what the user types STEERS
- * the summary — a three-line box in the corner quietly says "don't bother".
+ * This file is the container: it owns the recorder hook and maps what the hook
+ * truly knows onto the props-only components. It never invents data — the level
+ * bars and the 20-second hint wait for the recorder pipeline (see SidesIndicator
+ * / LiveHint); today's interim forms are driven from the hook's per-side counts.
  *
  * Lives inside the Sidebar (which never unmounts in the main window), so a
- * recording survives workspace/overlay switches. Modal + panel render through
+ * recording survives workspace/overlay switches. Surfaces render through
  * portals so the collapsed sidebar never clips them.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactElement } from 'react';
 import { createPortal } from 'react-dom';
-import { useCommandCenter } from '../../lib/store';
-import { apiFetch } from '../../lib/api';
-import { toast } from '../../lib/notifications';
-import { duration, ease, font, radius, space, textSize } from '../../styles/tokens';
+import { useCommandCenter, navigateToTool } from '../../lib/store';
+import { api, apiFetch, apiFetchOptional, type MeetingTriageReceipt } from '../../lib/api';
+import { duration, font, metrics, radius, shape, space, textSize, transition } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
-import { useMeetingDictation, formatElapsed } from '../../hooks/useMeetingDictation';
-import { FiChevronDown, FiMic } from 'react-icons/fi';
+import {
+  useMeetingDictation, formatElapsed, appAvailability, meetingNoteTitle, meetingSidesOf,
+  type MeetingDictationState, type MeetingDraft, type MeetingFailureCode, type MeetingTriageView, type RecordingSources,
+} from '../../hooks/useMeetingDictation';
+import type { SystemAudioApp } from '../../lib/systemAudio';
+import { FiList, FiMic } from 'react-icons/fi';
 import { Button } from '../common/Button';
 import { Tooltip } from '../common/Tooltip';
-import { useGlass } from '../common/Glass';
 import type { Project } from '../projects/types';
+import { AfterCardBody, type AfterStatus } from './AfterCard';
+import { type LiveHintValue } from './LiveHint';
+import { CouldNotStartBody, LivePanel, StartingBody } from './LivePanel';
+import { SYSTEM_SETTING_NAME, backfillNotice, recoveredNotice, startFailureCopy, systemSettingName } from './meetingFailureCopy';
+import { nativeHint } from '../../hooks/nativeMeeting';
+import { useExitFrame } from './meetingMotion';
+import { MeetingStartPopover } from './MeetingStartPopover';
+import { PanelFrame } from './PanelFrame';
+import { SurfaceSignal } from '../common/SurfaceSignal';
+import { feedActivity, useSurfaceMotion } from '../common/useSurfaceMotion';
 
-/** Above this many projects the picker gets a filter field — scrolling a long
- *  list to start a recording is friction at exactly the wrong moment. */
-const FILTER_THRESHOLD = 6;
+const isMeetingActivity = (t: { source: string }) => t.source === 'meetings';
+let meetingSeq = 0;
 
-export function MeetingRecorder({ open }: { open: boolean }) {
-  const { colors, gradient, reduceMotion } = useTheme();
-  // Hook form, so the Reduce-Transparency bridge is started by the surface
-  // that asks for glass rather than being inherited from whoever mounted first.
-  const floatingGlass = useGlass('glass');
+/**
+ * Tell the motion layer when a meeting really starts or stops recording. The
+ * first snapshot (idle or already recording on mount) is a silent baseline;
+ * only a later idle -> live edge is a start, and only a terminal state
+ * (saving / idle) after live is a confirmed stop.
+ */
+function useMeetingActivity(live: boolean, state: string) {
+  const was = useRef<boolean | null>(null);
+  const idRef = useRef(`meeting-${meetingSeq}`);
+  useEffect(() => {
+    if (live && was.current === false) { meetingSeq += 1; idRef.current = `meeting-${meetingSeq}`; }
+    const id = idRef.current;
+    const finished = !live && was.current === true && (state === 'finishing' || state === 'idle');
+    feedActivity({ source: 'meetings', entities: live ? [{ id, revision: 'live' }] : [], ok: true, terminalIds: finished ? [id] : undefined });
+    was.current = live;
+  }, [live, state]);
+}
+import { RecoveredMeetingCardBody, recoveredSummary } from './RecoveredMeetingCard';
+import { openMeeting } from './openMeeting';
+import { anchorFromRect, onNewMeeting, type NewMeetingAnchor } from '../meetings/newMeeting';
+import { meetingSoundBlocked, subscribeMeetingSound } from '../../lib/meetingRecorder';
+import { panelVisibleFor, prefillForEvent, prefillForOffer, type StartPrefill } from '../../lib/callDecider';
+import { useCallDecision, useCallOfferStore } from '../../lib/callOfferStore';
+import { FadePresence, useLastValue } from './CallOfferSurfaces';
+
+const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [href], [tabindex]:not([tabindex="-1"])';
+
+/** Tabbable elements inside `root`, in DOM order. Exported for tests. */
+export function focusables(root: HTMLElement): HTMLElement[] {
+  return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE));
+}
+
+/** Stable JSON payload for taking a recovery copy off this device. */
+export function meetingDraftExportJson(draft: MeetingDraft): string {
+  return JSON.stringify(draft, null, 2);
+}
+
+/** Exact frozen content retained in memory after a failed live save. */
+export function unsavedMeetingExportJson(draft: { title: string; body: string; recordingId: string; meeting?: unknown }): string {
+  return JSON.stringify(draft, null, 2);
+}
+
+/** Seconds of "no words" before the interim hint (today's threshold; the
+ *  recorder pipeline's level events will bring it to the spec's 20). */
+export const INTERIM_SILENCE_SECONDS = 60;
+
+/**
+ * The hint line the recorder can truly justify today. Driven by typed failure
+ * codes and the per-side counts, never by the recorder's prose. No words from a
+ * side is a useful nudge, not proof of silence: transcription may still be
+ * pending, so the line says "yet" and clears itself when words arrive. A single
+ * piece that could not be transcribed is not mentioned during the call (spec).
+ * First match wins. Pure; tested.
+ */
+export function interimHint(o: {
+  state: MeetingDictationState; sources: RecordingSources | null; seconds: number; near: number; far: number;
+  draftPersistenceError: string | null; systemAudioCode: MeetingFailureCode | null; errorCode: MeetingFailureCode | null;
+}): LiveHintValue | null {
+  if (o.state === 'stop-unconfirmed') return { code: 'stop-unconfirmed' };
+  if (o.draftPersistenceError) return { code: 'save-failing' };
+  // Today's helper needs Screen Recording; the new helper will say System Audio Recording.
+  // A failed pause or resume comes first, from either code: the other-side lines
+  // describe a meeting that is recording, and this one is not.
+  if (o.errorCode === 'pause-resume-failed' || o.systemAudioCode === 'pause-resume-failed') return { code: 'pause-resume-failed' };
+  if (o.systemAudioCode === 'other-side-refused') return { code: 'no-system-audio', detail: SYSTEM_SETTING_NAME, ...(o.state === 'recording' ? null : { paused: true }) };
+  if (o.systemAudioCode) return { code: 'other-side-lost', ...(o.state === 'recording' ? null : { paused: true }) };
+  if (o.state !== 'recording' || !o.sources || o.seconds < INTERIM_SILENCE_SECONDS) return null;
+  if (o.sources.system && o.far === 0) return { code: 'far-silent' };
+  if (o.sources.mic && o.near === 0) return { code: 'near-silent' };
+  return null;
+}
+
+/**
+ * Where the write-up stands, in the card's own terms. Nothing here claims more
+ * than the receipt says: "ready" only for `completed`. Pure; tested.
+ */
+export function afterStatusOf(view: MeetingTriageView): AfterStatus {
+  const r: MeetingTriageReceipt | null = view.receipt;
+  if (!r) return view.unavailable ? 'unknown' : 'writing';
+  switch (r.status) {
+    case 'pending':
+    case 'running': return view.stalled ? 'slow' : 'writing';
+    case 'completed': return 'ready';
+    case 'failed': return 'failed';
+    case 'skipped': return r.privacyRoute === 'local_unreachable' ? 'local-unreachable' : 'no-model';
+  }
+}
+
+/** The first lines of a write-up, as plain sentences (markdown stripped). Pure; tested. */
+export function summaryLeadLines(markdown: string | null | undefined, max = 2): string[] {
+  const out: string[] = [];
+  for (const raw of (markdown ?? '').split('\n')) {
+    const t = raw.trim();
+    if (!t || /^#{1,6}\s/.test(t) || /^[-*_]{3,}$/.test(t)) continue;
+    const plain = t.replace(/^([-*+]|\d+[.)])\s+/, '').replace(/\*\*|__|`/g, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').trim();
+    if (plain) out.push(plain);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+/** What the rail row will actually do. While a meeting is live it SURFACES the
+ *  panel (a misclick must never end a live meeting). */
+export function recordButtonTooltip(state: MeetingDictationState, hint?: { dot?: string | null; event?: string | null }): string {
+  if (state === 'idle' || state === 'error') {
+    if (hint?.dot) return `${hint.dot} Take notes?`;
+    if (hint?.event) return `${hint.event}. Start a meeting`;
+  }
+  if (state === 'recording' || state === 'pausing' || state === 'paused' || state === 'stop-unconfirmed' || state === 'resuming') return 'Show the meeting';
+  if (state === 'finishing') return 'Saving the meeting…';
+  return 'Start a meeting';
+}
+
+/** The rail control's accessible name: the visible state text first (WCAG 2.5.3,
+ *  so "click Recording" works), then what pressing it does right now. Pure; tested. */
+export function recordRailLabel(state: MeetingDictationState, stateText: string | null, hint?: { dot?: string | null; event?: string | null }): string {
+  if (state === 'finishing') return 'Saving… The meeting is being saved';
+  const action = recordButtonTooltip(state, hint);
+  return stateText ? `${stateText}. ${action}` : action;
+}
+
+/** "2:00 PM": the event's start in the owner's own clock. */
+export function eventTime(ms: number): string {
+  try { return new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); } catch { return ''; }
+}
+
+const LIVE_STATES: MeetingDictationState[] = ['recording', 'pausing', 'paused', 'stop-unconfirmed', 'resuming'];
+const LAST_PROJECT_KEY = 'permagent-meeting-last-project';
+const LAST_LISTEN_KEY = 'permagent-meeting-last-listen';
+const read = (k: string): string | null => { try { return localStorage.getItem(k); } catch { return null; } };
+const write = (k: string, v: string) => { try { localStorage.setItem(k, v); } catch { /* storage unavailable */ } };
+
+function download(name: string, json: string) {
+  const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+  const link = document.createElement('a');
+  link.href = url; link.download = name; link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+/** The write-up's lead lines, once the receipt says it is done. */
+function useSummaryLines(view: MeetingTriageView | null): { lines: string[]; state: 'idle' | 'loading' | 'done' | 'failed' } {
+  const done = view?.receipt?.status === 'completed';
+  const id = view?.meeting.recordingId;
+  const [res, setRes] = useState<{ id: string; lines: string[]; ok: boolean } | null>(null);
+  useEffect(() => {
+    if (!done || !id) return;
+    let live = true;
+    api.getMeeting(id).then(m => { if (live) setRes({ id, lines: summaryLeadLines(m?.summaryMarkdown), ok: m !== null && m !== undefined }); })
+      .catch(() => { if (live) setRes({ id, lines: [], ok: false }); });
+    return () => { live = false; };
+  }, [done, id]);
+  if (!done) return { lines: [], state: 'idle' };
+  if (!res || res.id !== id) return { lines: [], state: 'loading' };
+  return { lines: res.lines, state: res.ok ? 'done' : 'failed' };
+}
+
+/** Counts failure events across the app's life, so each one has its own shake key. */
+let failureEvents = 0;
+
+/** The recorder hook, or a stand-in for it (tests and the design harness mount the
+ *  real container over a mocked recorder). */
+export type DictationSource = typeof useMeetingDictation;
+
+export function MeetingRecorder({ open, dictation = useMeetingDictation }: { open: boolean; dictation?: DictationSource }) {
+  const { colors, reduceMotion } = useTheme();
+  const useDictation = dictation;
   const {
-    state, error, elapsedSeconds, failedChunks, target, hasUnsavedTranscript,
-    start, stop, retrySave, discard,
-    systemAudio, setSystemAudio, systemAudioError, systemAudioAvailable,
-    farChunksHeard, nearChunksHeard,
-    recoveredDrafts, recoverDraft, dismissDraft,
+    state, elapsedSeconds, target, hasUnsavedTranscript, unsavedRecovery, stopRequested, dictationReadiness,
+    start, pause, resume, stop, retrySave, discard, errorCode, systemAudioErrorCode, draftKept,
+    systemAudio, setSystemAudio, recordMic, setRecordMic, systemAudioApp, setSystemAudioApp, systemAudioAvailable, listSystemAudioApps, activeSources,
+    farChunksHeard, nearChunksHeard, liveTranscript,
+    recoveredDrafts, recoverDraft, dismissDraft, draftPersistenceError, captureRecoveryWriteFailed,
     userNotes, setUserNotes,
-  } = useMeetingDictation();
+    meetingTitle, setMeetingTitle, attendees, addAttendee, removeAttendee, clearMeetingFields,
+    triage, retryTriage, refreshTriage, dismissTriage,
+    pipeline, liveLines, levels, nativeWarnings, nativeHeard, nativeStarting, pausedTimeKnown,
+  } = useDictation();
+  /** The native recorder is in charge (levels, warnings and the other-side setting's name come from it). */
+  const recorder = pipeline === 'recorder';
   const [recovering, setRecovering] = useState<string | null>(null);
+  /** Whether the card on screen is the B12 card (a recorder that stopped by itself), so a failed Write notes keeps it. */
+  const stoppedCardRef = useRef(false);
+  /** A Write notes save is out (a ref: two clicks in one frame both see the same render). */
+  const writingRef = useRef(false);
   // Whether this build carries the capture helper at all. Checked rather than
-  // assumed so the toggle is never offered where it cannot work.
+  // assumed so the other side is never offered where it cannot work.
   const [canCaptureSystem, setCanCaptureSystem] = useState(false);
   useEffect(() => { void systemAudioAvailable().then(setCanCaptureSystem); }, [systemAudioAvailable]);
 
-  const [pickerOpen, setPickerOpen] = useState(false);
+  const recordRef = useRef<HTMLButtonElement>(null);
+  /** What the Start popover anchors to: the Record row, or the library's New meeting button. */
+  const popoverAnchor = useRef<HTMLElement | null>(null);
+  const [popoverPlacement, setPopoverPlacement] = useState<'right-end' | 'bottom-end'>('right-end');
+  const notepadRef = useRef<HTMLTextAreaElement | null>(null);
+  const [startOpen, setStartOpen] = useState(false);
+  // Closing the popover without starting abandons that session: the title and
+  // people chosen in it must not ride into the NEXT meeting (a wrong person
+  // would be filed on it). Starting keeps them; every other way out clears.
+  // `closeStart` is stable: the popover re-runs its focus effect when it changes.
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  const closeStart = useCallback(() => {
+    setStartOpen(false);
+    setPrefill(null);
+    // Only when no meeting is in hand: a paused or live meeting's title and
+    // people belong to IT, not to this popover session.
+    if (stateRef.current === 'idle' || stateRef.current === 'error') clearMeetingFields();
+  }, [clearMeetingFields]);
+
+  const live = LIVE_STATES.includes(state);
+  const busy = live || state === 'finishing';
+  /** Open Start beside the Record row, or beside `anchor` when a caller names one. */
+  // What a call offer or a calendar event put in Start (design 3.8); null for a plain Start.
+  const [prefill, setPrefill] = useState<StartPrefill | null>(null);
+  const prefillRef = useRef<StartPrefill | null>(null);
+  prefillRef.current = prefill;
+  const openStart = useCallback((anchor?: NewMeetingAnchor, withPrefill: StartPrefill | null = null) => {
+    popoverAnchor.current = anchor instanceof HTMLElement ? anchor : anchor ? anchorFromRect(anchor) : recordRef.current;
+    // Beside the rail row; under any other element (the library's button, the offer's own button).
+    setPopoverPlacement(anchor ? 'bottom-end' : 'right-end');
+    setPrefill(withPrefill);
+    setStartOpen(true);
+  }, []);
+  // "New meeting" from the library: with no meeting in hand, open Start there;
+  // with one in hand, surface the panel instead (never start a second meeting).
+  const liveRef = useRef(live);
+  liveRef.current = live;
+  const finishingRef = useRef(state === 'finishing');
+  finishingRef.current = state === 'finishing';
+  useEffect(() => onNewMeeting(anchor => {
+    if (liveRef.current) useCommandCenter.getState().openChatDock();
+    else if (!finishingRef.current) openStart(anchor);
+  }), [openStart]);
+  const recordOpenRequest = useAppNavigationRequests(s => s.recordOpen);
+  useEffect(() => {
+    if (!recordOpenRequest) return;
+    // Match the rail's navigation behavior. Never call start/stop or acquire media.
+    if (live) useCommandCenter.getState().openChatDock();
+    else if (state !== 'finishing') openStart();
+    consumeNavigationRequest('recordOpen', recordOpenRequest);
+  }, [recordOpenRequest, state, live, openStart]);
+
+  // `Take notes` on an offer (in the Browser's strip or the rail block): open Start with the call in it.
+  // Detection never starts anything; with a meeting in hand the panel is surfaced instead.
+  const callRequest = useCallOfferStore(s => s.request);
+  useEffect(() => {
+    if (!callRequest) return;
+    if (liveRef.current) useCommandCenter.getState().openChatDock();
+    else if (!finishingRef.current) openStart(callRequest.anchor ?? undefined, callRequest.prefill);
+    useCallOfferStore.getState().consumeRequest(callRequest.seq);
+  }, [callRequest, openStart]);
+
   // The native browser webview composites above ALL DOM (the corner-cede
-  // trap) — without this, the picker modal opens BEHIND an open web call.
+  // trap) — without this, the popover opens BEHIND an open web call.
   const pushBrowserOverlay = useCommandCenter(s => s.pushBrowserOverlay);
   const popBrowserOverlay = useCommandCenter(s => s.popBrowserOverlay);
   useEffect(() => {
-    if (!pickerOpen) return;
+    if (!startOpen) return;
     pushBrowserOverlay();
     return () => popBrowserOverlay();
-  }, [pickerOpen, pushBrowserOverlay, popBrowserOverlay]);
+  }, [startOpen, pushBrowserOverlay, popBrowserOverlay]);
+
+  // Apps the native can listen to on their own: undefined while asking, null
+  // when it cannot target an app. A chosen app that has gone away is KEPT,
+  // shown as not open, and blocks Start — never silently widened.
+  const [captureApps, setCaptureApps] = useState<SystemAudioApp[] | null | undefined>(undefined);
+  useEffect(() => {
+    if (!startOpen || !systemAudio) return;
+    let alive = true;
+    setCaptureApps(undefined);
+    void listSystemAudioApps().then(apps => { if (alive) setCaptureApps(apps); });
+    return () => { alive = false; };
+  }, [startOpen, systemAudio, listSystemAudioApps]);
+  const chosenApp = systemAudio ? systemAudioApp : null;
+  const chosenAppState = chosenApp ? appAvailability(chosenApp, captureApps) : 'available';
+  const appProblem = chosenApp && chosenAppState === 'unavailable'
+    ? (captureApps === null
+      ? `Permagent cannot listen to ${chosenApp.name} alone on this Mac. Choose Everything this Mac plays.`
+      : `${chosenApp.name} is not open. Open it, or choose Everything this Mac plays.`)
+    : null;
+
   const [projects, setProjects] = useState<Project[] | null>(null);
-  const [loadError, setLoadError] = useState(false);
+  const [projectsState, setProjectsState] = useState<'loading' | 'error' | 'ready'>('loading');
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [filter, setFilter] = useState('');
-  const [confirmDiscard, setConfirmDiscard] = useState(false);
-  /** The notepad given room to write in. Sticky for the session. */
-  const [expanded, setExpanded] = useState(false);
-  const notepadRef = useRef<HTMLTextAreaElement | null>(null);
-  const filterRef = useRef<HTMLInputElement | null>(null);
+  // "Write notes on this Mac only": read when Start opens; the row is absent when the
+  // service has no such route (404/405) or the read fails.
+  const [localOnly, setLocalOnly] = useState<{ value: boolean; forced: boolean } | null>(null);
+  const [localOnlyError, setLocalOnlyError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!startOpen) return;
+    let alive = true;
+    setLocalOnlyError(null);
+    Promise.resolve()
+      .then(() => apiFetchOptional<{ localOnly?: boolean; overriddenByEnv?: boolean } | null>('/api/meetings/settings'))
+      .then(r => { if (alive) setLocalOnly(r && typeof r.localOnly === 'boolean' ? { value: r.localOnly, forced: Boolean(r.overriddenByEnv) } : null); })
+      .catch(() => { if (alive) setLocalOnly(null); });
+    return () => { alive = false; };
+  }, [startOpen]);
+  const [localOnlySaving, setLocalOnlySaving] = useState(false);
+  const changeLocalOnly = useCallback(async (next: boolean): Promise<boolean> => {
+    setLocalOnlyError(null);
+    setLocalOnlySaving(true);
+    try {
+      const r = await apiFetch<{ localOnly: boolean; overriddenByEnv?: boolean }>('/api/meetings/settings', { method: 'PUT', body: JSON.stringify({ localOnly: next }) });
+      setLocalOnly({ value: r.localOnly, forced: Boolean(r.overriddenByEnv) });
+      return true;
+    } catch (e) {
+      // 403: a paired device may not change it; the switch goes back where it was.
+      setLocalOnlyError((e as { status?: number }).status === 403 ? 'Only the Mac that runs Permagent can change this.' : 'Could not change this. Try again.');
+      // Resolves normally so the switch settles back on the stored value; the reason is
+      // our own line under the row (the switch's built-in message would squeeze the row).
+      return true;
+    } finally {
+      setLocalOnlySaving(false);
+    }
+  }, []);
+  const [autoTitle, setAutoTitle] = useState(() => meetingNoteTitle(new Date()));
+  const loadProjects = useCallback(() => {
+    setProjectsState('loading');
+    apiFetch<Project[]>('/api/projects')
+      .then(list => { setProjects(list.filter(p => p.status !== 'archived')); setProjectsState('ready'); })
+      .catch(() => { setProjects(null); setProjectsState('error'); });
+  }, []);
 
-  const busy = state === 'recording' || state === 'finishing';
+  // On open: fresh project list, automatic title, and what was used last time.
+  useEffect(() => {
+    if (!startOpen) return;
+    loadProjects();
+    setAutoTitle(meetingNoteTitle(new Date()));
+    const stored = read(LAST_LISTEN_KEY);
+    if (prefillRef.current?.detected) {
+      // A detected call has two sides, heard through everything this Mac plays; the owner can change it in Options.
+      setRecordMic(true); setSystemAudioApp(null); if (canCaptureSystem) setSystemAudio(true);
+    } else if (stored) {
+      try { const l = JSON.parse(stored) as { mic?: boolean; system?: boolean }; if (typeof l.mic === 'boolean') setRecordMic(l.mic); if (typeof l.system === 'boolean') setSystemAudio(l.system); } catch { /* ignore */ }
+    } else if (canCaptureSystem) setSystemAudio(true); // first time: both sides where this Mac can
+  }, [startOpen, loadProjects, canCaptureSystem, setRecordMic, setSystemAudio, setSystemAudioApp]);
 
-  // Dock the live panel into the chat sidebar when it's open: the dock is a
-  // flex SIBLING of <main>, so it sits beside the native browser webview
-  // rather than under it — the floating bottom-right card was invisible
-  // during a web call (the corner-cede trap) and collided with the chat pill.
+  // Pre-fill, in order: the project open in Projects now; the last meeting's
+  // project; the only project. Otherwise empty ("Choose a project").
+  useEffect(() => {
+    if (!startOpen || !projects || selectedId) return;
+    const s = useCommandCenter.getState();
+    const open = s.currentProjectId && projects.some(p => p.id === s.currentProjectId) ? s.currentProjectId : null;
+    const last = read(LAST_PROJECT_KEY);
+    const pick = open ?? (last && projects.some(p => p.id === last) ? last : null) ?? (projects.length === 1 ? projects[0].id : null);
+    if (pick) setSelectedId(pick);
+  }, [startOpen, projects, selectedId]);
+
+  // The title and people from the call's calendar event, or the tab's cleaned title. Applied once per
+  // opening; closing without starting forgets them (closeStart).
+  const appliedPrefill = useRef<StartPrefill | null>(null);
+  useEffect(() => {
+    if (!startOpen || !prefill || appliedPrefill.current === prefill) return;
+    appliedPrefill.current = prefill;
+    clearMeetingFields();
+    if (prefill.title) setMeetingTitle(prefill.title);
+    for (const p of prefill.people) addAttendee({ displayName: p.displayName, email: p.email });
+  }, [startOpen, prefill, clearMeetingFields, setMeetingTitle, addAttendee]);
+  useEffect(() => { if (!startOpen) appliedPrefill.current = null; }, [startOpen]);
+
+  // Dock the panel into the chat sidebar when it's open: the dock is a flex
+  // SIBLING of <main>, so it sits beside the native browser webview rather than
+  // under it — a floating card is invisible during a web call.
+  const newestDraft = recoveredDrafts[0];
+  const showAfter = triage !== null && !newestDraft && state === 'idle';
+  const showRecovered = Boolean(newestDraft) && state === 'idle';
+  const starting = Boolean(nativeStarting) && state !== 'recording';
+  const showPanel = busy || starting || state === 'error' || showAfter || showRecovered;
   const chatDockOpen = useCommandCenter(s => s.chatDockOpen);
   const [dockSlot, setDockSlot] = useState<HTMLElement | null>(null);
   useEffect(() => {
-    const wantDock = chatDockOpen && (busy || state === 'error');
-    if (!wantDock) { setDockSlot(null); return; }
+    // The slot outlives the panel by its exit fade, so a docked panel leaves in place.
+    if (!chatDockOpen) { setDockSlot(null); return; }
+    if (!showPanel) {
+      const t = setTimeout(() => setDockSlot(null), duration.exit + 50);
+      return () => clearTimeout(t);
+    }
     // The dock mounts in the same commit as chatDockOpen flips — look for the
     // slot now and once more on the next tick.
     const find = () => setDockSlot(document.getElementById('meeting-dock-slot'));
     find();
     const t = setTimeout(find, 50);
     return () => clearTimeout(t);
-  }, [chatDockOpen, busy, state]);
+  }, [chatDockOpen, showPanel]);
   const docked = dockSlot !== null;
 
-  const loadProjects = useCallback(() => {
-    setLoadError(false);
-    apiFetch<Project[]>('/api/projects')
-      .then(list => setProjects(list.filter(p => p.status !== 'archived')))
-      .catch(() => { setProjects(null); setLoadError(true); });
-  }, []);
+  // Tell the Decider what the recorder is doing: no offer while a meeting exists, and where the live
+  // panel can be read (a floating one sits under the in-app browser). The own-sound gate counts too.
+  const browserOnScreen = useCallOfferStore(s => s.state.env.buildVisible);
+  const meetingExists = state !== 'idle' && state !== 'error';
+  const panelOn = panelVisibleFor({ live, docked, browserOnScreen, documentVisible: typeof document === 'undefined' || document.visibilityState !== 'hidden' });
+  // The own-sound gate is followed, not just read: it closes the moment any window's recorder starts.
+  const soundBlocked = useSyncExternalStore(subscribeMeetingSound, meetingSoundBlocked, () => false);
+  useEffect(() => {
+    useCallOfferStore.getState().patchEnv({ recorderIdle: !meetingExists && !soundBlocked, panelVisible: panelOn });
+  }, [meetingExists, soundBlocked, panelOn]);
+  useEffect(() => { useCallOfferStore.getState().patchEnv({ startOpen }); }, [startOpen]);
+  // A finished or failed meeting forgets its call.
+  const wasBusy = useRef(false);
+  useEffect(() => {
+    if (meetingExists) { wasBusy.current = true; return; }
+    if (wasBusy.current || state === 'error') { wasBusy.current = false; useCallOfferStore.getState().dispatch({ type: 'unbind' }); }
+  }, [meetingExists, state]);
 
-  useEffect(() => { if (pickerOpen) loadProjects(); }, [pickerOpen, loadProjects]);
-  useEffect(() => { if (state !== 'recording') setConfirmDiscard(false); }, [state]);
-
-  const visibleProjects = useMemo(() => {
-    if (!projects) return [];
-    const needle = filter.trim().toLowerCase();
-    return needle ? projects.filter(p => p.name.toLowerCase().includes(needle)) : projects;
-  }, [projects, filter]);
-
+  const canStartNow = Boolean(selectedId) && (recordMic || systemAudio) && chosenAppState === 'available' && dictationReadiness.status === 'ready';
   const handleStart = useCallback(async () => {
-    const project = visibleProjects.find(p => p.id === selectedId);
-    if (!project) return;
-    setPickerOpen(false);
-    setFilter('');
+    const project = projects?.find(p => p.id === selectedId);
+    // No side, an unavailable app or unready transcription never leaves the popover.
+    if (!project || !canStartNow) return;
+    write(LAST_PROJECT_KEY, project.id);
+    // A detected call's two sides are this meeting's choice, not the owner's standing one.
+    if (!prefillRef.current?.detected) write(LAST_LISTEN_KEY, JSON.stringify({ mic: recordMic, system: systemAudio }));
+    // The meeting is bound to the call it was offered for, or to the call heard in the last 6 seconds.
+    const calls = useCallOfferStore.getState();
+    const binding = prefillRef.current?.binding ?? null;
+    calls.dispatch(binding ? { type: 'bind', binding } : { type: 'bindRecent' });
+    setStartOpen(false);
+    setPrefill(null);
+    // The in-app browser covers a floating panel: a call in a tab is taken notes on in the docked panel.
+    if (binding?.kind === 'tab' || useCallOfferStore.getState().state.binding?.kind === 'tab') useCommandCenter.getState().openChatDock();
     await start({ projectId: project.id, projectName: project.name });
     // The notepad is the point of the panel — put the cursor in it.
     requestAnimationFrame(() => notepadRef.current?.focus());
-  }, [visibleProjects, selectedId, start]);
-
-  // Escape closes the picker and Enter starts with the current selection: a
-  // modal you can only leave with the mouse is the one that feels stuck.
-  useEffect(() => {
-    if (!pickerOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { e.stopPropagation(); setPickerOpen(false); setFilter(''); }
-      if (e.key === 'Enter' && selectedId) { e.preventDefault(); void handleStart(); }
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [pickerOpen, selectedId, handleStart]);
-
-  // A single match after filtering is unambiguous — preselect it so Enter works.
-  useEffect(() => {
-    if (visibleProjects.length === 1) setSelectedId(visibleProjects[0].id);
-    else if (selectedId && !visibleProjects.some(p => p.id === selectedId)) setSelectedId(null);
-  }, [visibleProjects, selectedId]);
-
-  useEffect(() => {
-    if (pickerOpen && projects && projects.length > FILTER_THRESHOLD) filterRef.current?.focus();
-  }, [pickerOpen, projects]);
+  }, [projects, selectedId, start, canStartNow, recordMic, systemAudio]);
 
   const onButton = () => {
-    if (state === 'recording') {
-      // While recording, the rail button SURFACES the panel (docked in the
-      // chat sidebar) instead of stop-saving — a collapsed-rail misclick must
-      // never end a live meeting. Stop & save lives on the panel.
+    if (live) {
+      // While a meeting is live or paused, the rail row SURFACES the panel
+      // (docked in the chat sidebar) instead of ending it.
       useCommandCenter.getState().openChatDock();
       return;
     }
     if (state === 'finishing') return; // saving — let it finish
-    setPickerOpen(true);
+    if (startOpen) { closeStart(); return; }
+    // The rail dot, or the calendar's line, opens Start with what it knows; a plain Record opens it empty.
+    const d = useCallOfferStore.getState().decision;
+    if (d.surface === 'rail-dot' && d.offer) openStart(undefined, prefillForOffer(d.offer));
+    else if (d.calendarLine && !d.offer) openStart(undefined, prefillForEvent(d.calendarLine.event));
+    else openStart();
   };
 
-  /** Deep-link toast: clicking it lands on the note, expanded, in Projects. */
-  const savedToast = (body: string, saved: { projectId: string; noteId: string }) => {
-    toast('Meeting note saved', body, () =>
-      useCommandCenter.getState().focusProjectNote(saved.projectId, saved.noteId));
+  // Both resolve to whether a note actually landed: `stop`/`retrySave` report
+  // failure by returning null and setting `error`.
+  const handleStop = async () => (await stop()) !== null;
+  const handleRetry = async () => (await retrySave()) !== null;
+
+  const summary = useSummaryLines(triage);
+  const title = meetingTitle || autoTitle;
+  // "Heard" means since Start or the last Resume: remember the counts when the
+  // state returns to recording, and treat a side as heard once its count moved.
+  const lastState = useRef(state);
+  const baseline = useRef({ near: 0, far: 0 });
+  if (lastState.current !== state) {
+    if (state === 'recording') baseline.current = { near: nearChunksHeard, far: farChunksHeard };
+    lastState.current = state;
+  }
+  const youHeard = recorder ? Boolean(nativeHeard?.you) : nearChunksHeard > baseline.current.near;
+  const themHeard = recorder ? Boolean(nativeHeard?.them) : farChunksHeard > baseline.current.far;
+  const hint: LiveHintValue | null = recorder
+    ? (draftPersistenceError ? { code: 'save-failing' }
+      : live && errorCode === 'pause-resume-failed' ? { code: 'pause-resume-failed' }
+      : live && errorCode === 'end-failed' ? { code: 'end-failed' }
+      : nativeHint({
+        warnings: nativeWarnings ?? [], sides: meetingSidesOf(activeSources) ?? 'mic', paused: state !== 'recording' && state !== 'resuming',
+        now: Date.now(), heard: nativeHeard ?? { you: false, them: false, since: Date.now() }, settingName: systemSettingName(true),
+      }))
+    : interimHint({
+      state, sources: activeSources, seconds: elapsedSeconds, near: nearChunksHeard, far: farChunksHeard,
+      draftPersistenceError, systemAudioCode: live ? systemAudioErrorCode : null, errorCode: live ? errorCode : null,
+    });
+
+  // Call detection's two lines (design 4d). The countdown outranks everything (it must never run
+  // unseen); "the call looks over" sits below the failing-recording lines.
+  const call = useCallDecision();
+  const calLine = useLastValue(call.calendarLine);
+  const keep = () => useCallOfferStore.getState().dispatch({ type: 'keep' });
+  // Hint table rows 1 to 3 (cannot hear the other side, cannot hear you, no safety copy) and the other lines that say the
+  // recording itself is at risk outrank "the call looks over"; rows 4 to 8 (soft, self-clearing) sit below it.
+  const failing = hint && ['no-system-audio', 'no-mic', 'save-failing', 'stop-unconfirmed', 'pause-resume-failed', 'end-failed', 'other-side-lost', 'audio-not-saved', 'transcription-unavailable'].includes(hint.code);
+  const shownHint: LiveHintValue | null = call.hint?.code === 'tab-closed'
+    ? { code: 'tab-closed', detail: String(call.hint.seconds ?? 8), action: { label: 'Keep recording', onClick: keep } }
+    : failing ? hint : call.hint?.code === 'call-over' ? { code: 'call-over' } : hint;
+  // The countdown reached zero while its line was on screen: end the meeting as End meeting would.
+  const handleStopRef = useRef<() => Promise<boolean>>(async () => false);
+  useEffect(() => {
+    if (!call.endMeeting) return;
+    useCallOfferStore.getState().endIssued();
+    void handleStopRef.current();
+  }, [call.endMeeting]);
+  handleStopRef.current = handleStop;
+  const boundHost = useCallOfferStore(s => (s.state.binding?.kind === 'tab' ? s.state.binding.host : null));
+
+  // One shake per failure: a card that merely remounts (the dock opening) stays still.
+  const failureSeq = useRef(0);
+  const lastWasError = useRef(false);
+  if (lastWasError.current !== (state === 'error')) { if (state === 'error') failureSeq.current = ++failureEvents; lastWasError.current = state === 'error'; }
+
+  const settings = () => useCommandCenter.getState().setActivePanel('settings');
+  const meetingsOpen = useCommandCenter(s => s.activePanel === 'meetings');
+  const openLibrary = useCallback(() => {
+    closeStart();
+    // Always the list: from a meeting's page it returns to the library, and it
+    // never toggles the owner away to chat.
+    const cc = useCommandCenter.getState();
+    cc.closeMeeting();
+    cc.setActivePanel('meetings');
+  }, [closeStart]);
+  const openLast = () => {
+    if (!triage) return;
+    const m = triage.meeting;
+    openMeeting(m.recordingId, m.noteId, m.projectId);
+    dismissTriage();
   };
 
-  // Both of these resolve to whether a note actually landed: `stop`/`retrySave`
-  // report failure by returning null and setting `error`, so a button that
-  // ticked on a null would be claiming a save that did not happen.
-  const handleStop = async () => {
-    const name = target?.projectName;
-    const saved = await stop();
-    if (saved && name) {
-      savedToast(`Writing up the notes for "${name}" now — click to open the note.`, saved);
+  /** The surface content for whichever meeting surface is due. */
+  const panel: ReactElement | null = (() => {
+    if (live) {
+      return (
+        <PanelFrame docked={docked} label="Meeting in progress" signal>
+          <LivePanel
+            state={state as 'recording' | 'pausing' | 'paused' | 'stop-unconfirmed' | 'resuming'}
+            title={meetingTitle} autoTitle={autoTitle} onTitle={setMeetingTitle}
+            elapsed={pausedTimeKnown === false && state !== 'recording' && state !== 'resuming' ? '' : formatElapsed(elapsedSeconds)}
+            notes={userNotes} onNotes={setUserNotes} notepadRef={notepadRef}
+            sides={meetingSidesOf(activeSources) ?? 'mic'}
+            youHeard={youHeard} themHeard={themHeard}
+            hint={shownHint}
+            transcript={liveTranscript}
+            lines={recorder ? liveLines : undefined}
+            levels={recorder && levels ? levels : undefined}
+            attendees={attendees} onAddAttendee={addAttendee} onRemoveAttendee={removeAttendee}
+            appName={activeSources?.app?.name ?? null}
+            callLabel={boundHost}
+            canResume={!stopRequested && !draftPersistenceError && !captureRecoveryWriteFailed}
+            onEnd={handleStop} onOpenLibrary={openLibrary} onPause={pause} onResume={resume} onDiscard={discard}
+          />
+        </PanelFrame>
+      );
     }
-    return saved !== null;
-  };
+    if (starting) {
+      return (
+        <PanelFrame docked={docked} label="Starting the meeting">
+          <StartingBody meetingTitle={meetingTitle || autoTitle} />
+        </PanelFrame>
+      );
+    }
+    if (state === 'finishing') {
+      return (
+        <PanelFrame docked={docked} label="Saving the meeting">
+          <AfterCardBody meeting={{ title, durationSeconds: elapsedSeconds }} status="finishing" />
+        </PanelFrame>
+      );
+    }
+    if (state === 'error') {
+      if (hasUnsavedTranscript) {
+        return (
+          <PanelFrame docked={docked} label="The meeting could not be saved">
+            <AfterCardBody
+              meeting={{ title: target ? title : 'Meeting', durationSeconds: elapsedSeconds }} status="save-failed"
+              onRetry={handleRetry}
+              onSaveCopy={unsavedRecovery ? () => download(`meeting-transcript-${unsavedRecovery.recordingId}.json`, unsavedMeetingExportJson(unsavedRecovery)) : undefined}
+              onDelete={() => { void discard(); }}
+            />
+          </PanelFrame>
+        );
+      }
+      if (errorCode === 'meeting-deleted') {
+        // Final: the meeting is gone elsewhere. No retry; the words stay as a draft on this Mac.
+        return (
+          <PanelFrame docked={docked} label="The meeting was deleted">
+            <AfterCardBody meeting={{ title: target ? title : 'Meeting', durationSeconds: elapsedSeconds }} status="meeting-deleted" onDismiss={() => { void discard(); }} />
+          </PanelFrame>
+        );
+      }
+      if (errorCode === 'nothing-said') {
+        // The meeting ran and ended with nothing to write: an after-card outcome, not a failed start.
+        return (
+          <PanelFrame docked={docked} label="Nothing was said">
+            <AfterCardBody meeting={{ title, durationSeconds: elapsedSeconds }} status="nothing-said" onDismiss={() => { void discard(); }} />
+          </PanelFrame>
+        );
+      }
+      // The B12 card stays when Write notes fails to save: it is still the card of a meeting that stopped by itself.
+      const keptCard = (errorCode === 'recorder-failed' || (stoppedCardRef.current && errorCode === 'recovered-save-failed')) && Boolean(draftKept) && Boolean(newestDraft);
+      stoppedCardRef.current = keptCard;
+      const failure = startFailureCopy(keptCard ? 'recorder-failed' : errorCode, elapsedSeconds, Boolean(draftKept), recorder, formatElapsed(elapsedSeconds));
+      const savedNotice = keptCard && errorCode === 'recovered-save-failed' ? recoveredNotice(errorCode) : null;
+      const writeFromKept = keptCard && failure.stopped;
+      return (
+        <PanelFrame docked={docked} label={failure.title}>
+          <CouldNotStartBody
+            title={failure.title} body={savedNotice ? `${failure.body} ${savedNotice}` : failure.body} shakeKey={`failure-${failureSeq.current}`}
+            // A meeting that stopped by itself keeps its words: Try again would discard them.
+            onTryAgain={failure.stopped ? undefined : () => { void discard(); openStart(); }}
+            onDismiss={discard}
+            primary={writeFromKept ? { label: 'Write notes', onClick: async () => {
+              // One save at a time: a second click while it is out sends nothing (the same guard as the recovered card).
+              if (!newestDraft || recovering || writingRef.current) return;
+              writingRef.current = true;
+              setRecovering(newestDraft.startedAt);
+              const saved = await recoverDraft(newestDraft);
+              writingRef.current = false;
+              setRecovering(null);
+              if (saved !== null) discard();
+            } } : undefined}
+            secondary={writeFromKept ? { label: 'Start again', onClick: () => { discard(); openStart(); } } : undefined}
+          />
+        </PanelFrame>
+      );
+    }
+    if (showRecovered && newestDraft) {
+      const name = newestDraft.meetingTitle || newestDraft.title || meetingNoteTitle(new Date(newestDraft.startedAt));
+      return (
+        <PanelFrame docked={docked} label="A meeting ended before it was saved">
+          <RecoveredMeetingCardBody
+            title={name} summary={recoveredSummary(newestDraft)} index={1} count={recoveredDrafts.length}
+            saving={recovering === newestDraft.startedAt} notice={recoveredNotice(errorCode)}
+            onSave={async () => { setRecovering(newestDraft.startedAt); const saved = await recoverDraft(newestDraft); setRecovering(null); return saved !== null; }}
+            onSaveCopy={() => download(`meeting-draft-${newestDraft.startedAt.replace(/[:.]/g, '-')}.json`, meetingDraftExportJson(newestDraft))}
+            onDelete={() => dismissDraft(newestDraft)}
+          />
+        </PanelFrame>
+      );
+    }
+    if (showAfter && triage) {
+      let status = afterStatusOf(triage);
+      // "Ready" is shown only once the notes were read back; nothing in them is
+      // "nothing was said", and an unreadable service says only "Saved.".
+      if (status === 'ready') status = summary.state === 'loading' ? 'writing' : summary.state === 'failed' ? 'unknown' : summary.lines.length === 0 ? 'empty' : 'ready';
+      const cards = triage.receipt?.cardIds.length;
+      return (
+        <PanelFrame docked={docked} label={status === 'ready' ? 'Notes are ready' : 'Your notes'} role={status === 'ready' ? 'status' : 'group'}>
+          <AfterCardBody
+            meeting={{ title: triage.meeting.title || 'Meeting', durationSeconds: triage.meeting.durationSeconds }}
+            status={status} lines={summary.lines} todoCount={cards} notice={backfillNotice(triage.meeting.backfill)}
+            onOpen={openLast} onRetry={retryTriage} onCheckAgain={refreshTriage} onDismiss={dismissTriage} onChooseModel={settings}
+          />
+        </PanelFrame>
+      );
+    }
+    return null;
+  })();
 
-  const handleRetry = async () => {
-    const name = target?.projectName;
-    const saved = await retrySave();
-    if (saved && name) savedToast(`The transcript was saved as a note on "${name}" — click to open it.`, saved);
-    return saved !== null;
-  };
-
-  const active = busy || state === 'error';
-  const panelWidth = expanded ? 520 : 360;
-
-  /** Shared button look — the panel had five near-identical inline copies, and
-   *  an inline style cannot express hover or press. Same three faces, now fed
-   *  to `.pa-btn` as custom properties so the states come with them. */
-  const btnVars = (kind: 'primary' | 'quiet' | 'danger'): CSSProperties => {
-    const fill = kind === 'primary' ? colors.cyanSoft : kind === 'danger' ? colors.danger + '24' : 'transparent';
-    const line = kind === 'primary' ? colors.borderHi : kind === 'danger' ? colors.danger : colors.border;
-    const ink = kind === 'primary' ? colors.cyan : kind === 'danger' ? colors.danger : colors.textMuted;
-    return {
-      '--pa-btn-bg': fill,
-      '--pa-btn-fg': ink,
-      '--pa-btn-border': line,
-      '--pa-btn-bg-hover': kind === 'quiet' ? colors.surfaceHi : kind === 'danger' ? colors.danger + '38' : fill,
-      '--pa-btn-border-hover': kind === 'quiet' ? colors.borderHi : kind === 'primary' ? colors.cyan : line,
-      '--pa-btn-fg-hover': kind === 'quiet' ? colors.text : ink,
-      '--pa-btn-bg-active': fill,
-      '--pa-btn-pad': `${space.sm}px ${space.xl}px`,
-      '--pa-btn-radius': `${radius.sm}px`,
-      '--pa-btn-weight': kind === 'primary' ? 600 : 400,
-      fontFamily: font.body,
-      fontSize: textSize.micro,
-    } as CSSProperties;
-  };
-
-  /**
-   * The card the recovery prompt and the live panel sit in.
-   *
-   * Floating, it is real glass now: a fixed card at z-index 999 pinned to the
-   * window corner over whatever screen happens to be underneath is the floating
-   * control layer by definition (D1). It was `gradient.dropdown` — a
-   * near-opaque 0.98 fill — under a hand-written `blur(16px)`, which is the
-   * standing bug the glass tokens exist to stop: the filter sampled the
-   * backdrop and the fill painted over it, so the blur cost a compositing pass
-   * every frame and never reached a pixel.
-   *
-   * DOCKED, it is not: it becomes a block inside the chat dock's opaque column,
-   * where there is nothing behind it to refract and glass would just be a
-   * second material on the same plane. So the docked branch takes the flat
-   * surface, and takes the ambient shadow off with it.
-   */
-  const cardStyle = (accent: string, floating: boolean) => ({
-    ...(floating
-      ? {
-          position: 'fixed' as const, right: space.xxl, bottom: space.xxl, zIndex: 999,
-          ...floatingGlass,
-        }
-      : { background: colors.surface }),
-    border: `1px solid ${accent}`, borderRadius: radius.lg,
-    padding: `${space.lg}px ${space.xxl}px`, fontFamily: font.body,
-    display: 'flex', flexDirection: 'column' as const, gap: space.md,
-  });
-
-  /** What the panel can honestly claim about capture right now. */
-  const captureLine = () => {
-    const near = nearChunksHeard > 0 ? 'hearing you ✓' : 'listening…';
-    if (!systemAudio) return `Your voice — ${near}`;
-    const far = farChunksHeard > 0 ? 'hearing the call ✓' : 'waiting for call audio…';
-    return `Both sides — you: ${near} · call: ${far}`;
-  };
-
-  const newestDraft = recoveredDrafts[0];
-
+  const recording = state === 'recording';
+  const paused = state === 'paused' || state === 'pausing' || state === 'stop-unconfirmed' || state === 'resuming';
+  const railActive = startOpen || meetingsOpen;
+  useMeetingActivity(live, state);
+  const railSignal = useSurfaceMotion('meeting-rail', isMeetingActivity);
+  // What the row says about the meeting; the accessible name leads with the same words.
+  const railText = recording ? `Recording ${formatElapsed(elapsedSeconds)}`
+    : paused ? (pausedTimeKnown === false ? 'Paused' : `Paused ${formatElapsed(elapsedSeconds)}`)
+    : state === 'finishing' ? 'Saving…' : open ? 'Meetings' : null;
+  const railHint = { dot: call.surface === 'rail-dot' && call.offer ? call.offer.line1 + '.' : null, event: call.calendarLine ? `${call.calendarLine.event.title}, ${eventTime(call.calendarLine.event.startMs)}` : null };
+  const frame = useExitFrame(panel);
+  // Collapsed, the rail shows only the mic cell; the library is a link inside Start (idle)
+  // or an item in the live panel's menu. Expanded, the visible list button is beside the row.
+  const startFromCollapsedRail = !open && popoverPlacement === 'right-end';
+  // The mic cell wears the selected fill for Start, and for the library when the rail has no list button.
+  // Collapsed, the mic cell stands in for the library, so it is the current page while the library is open and Start is not.
+  const libraryIsPage = !open && meetingsOpen && !startOpen;
+  const micSelected = startOpen || (meetingsOpen && !open);
   return (
     <>
-      {/* Sidebar row (mirrors SidebarRow styling; red while recording). The
-          hover it never had now comes from `.pa-btn`, matching SidebarRow's
-          (lift toward the selected look) rather than inventing a third one.
-          `` dissolves the primitive's label wrapper
-          so the icon, the text and the REC beacon stay direct flex children of
-          the row, exactly as before. `transition` stays inline and stays
-          `all`: the rail's collapse animates width, padding and margin, which
-          `.pa-btn`'s own transition list does not cover. */}
-      <Tooltip content={
-        state === 'recording' ? 'Stop recording and save the note'
-          : state === 'finishing' ? 'Transcribing & saving…'
-          : 'Record a meeting to a project note'
-      } placement="right">
-        <Button
-          colors={colors}
-          variant="bare"
-          onClick={onButton}
-          aria-label="Record meeting"
+      {/* One Meetings control: the mic row starts, shows or surfaces the meeting.
+          Expanded, a list control beside it is the library (the only aria-current).
+          Collapsed there is only the mic cell: the library is a link in Start, an
+          item in the live panel's menu, or a right-click. The mic row is neutral
+          (the only red is the 8px dot on the mic while a meeting runs) and wears
+          the accent fill while Start is open, or the library is open in the
+          collapsed rail. */}
+      <div
+        ref={railSignal as (el: HTMLDivElement | null) => void}
+        data-testid="meetings-rail"
+        className="pa-meetings-rail"
+        style={{
+          display: 'flex', alignItems: 'center', gap: open ? space.xs : 0,
+          width: open ? `calc(100% - ${space.xxl}px)` : 40,
+          margin: open ? `0 ${space.md}px` : '0 auto',
+          position: 'relative',
+        }}
+      >
+        <SurfaceSignal radius={`${shape.selection}px`} />
+        <span
+          aria-hidden
           style={{
-            '--pa-btn-bg': state === 'recording' ? colors.danger + '24' : active ? colors.cyanSoft : 'transparent',
-            '--pa-btn-fg': state === 'recording' ? colors.danger : active ? colors.cyan : colors.textMuted,
-            '--pa-btn-border': state === 'recording' ? colors.danger : active ? colors.borderHi : 'transparent',
-            '--pa-btn-bg-hover': state === 'recording' ? colors.danger + '24' : active ? colors.cyanSoft : colors.borderHi,
-            '--pa-btn-border-hover': state === 'recording' ? colors.danger : active ? colors.borderHi : 'transparent',
-            '--pa-btn-fg-hover': state === 'recording' ? colors.danger : colors.cyan,
-            '--pa-btn-bg-active': state === 'recording' ? colors.danger + '24' : active ? colors.cyanSoft : colors.borderHi,
-            '--pa-btn-pad': open ? `0 ${space.xl}px` : '0',
-            // 10px, deliberately not `radius.md`: this row IS a SidebarRow
-            // visually, and that radius is written at Sidebar.tsx:129. It moves
-            // when the rail moves, not before.
-            '--pa-btn-radius': '10px',
-            '--pa-btn-weight': active ? 600 : 500,
-            width: open ? `calc(100% - ${space.xxl}px)` : 40,
-            height: 40,
-            gap: space.xl,
-            justifyContent: open ? 'flex-start' : 'center',
-            margin: open ? `0 ${space.md}px` : '0 auto',
-            cursor: state === 'finishing' ? 'default' : 'pointer',
-            // The rail's collapse animates width, padding and margin at once, so
-            // this one stays `all` — but on the spring, not the old bezier.
-            transition: reduceMotion ? 'none' : `all ${duration.smooth}ms ${ease.smooth}`,
-            fontFamily: font.body, fontSize: textSize.small,
-            textAlign: 'left',
-          } as CSSProperties}
-        >
-          <FiMic size={18} style={{ flexShrink: 0 }} />
-          {open && (
-            <span style={{ whiteSpace: 'nowrap' }}>
-              {state === 'recording' ? `Recording ${formatElapsed(elapsedSeconds)}`
-                : state === 'finishing' ? 'Saving…'
-                : 'Record'}
-            </span>
-          )}
-          {/* Collapsed-rail REC beacon: the rail is real DOM outside <main>, so
-              unlike a floating chip it can never be buried by the browser. */}
-          {!open && state === 'recording' && (
-            <span className="pa-rec-dot" style={{
-              position: 'absolute', top: space.xs, right: space.xs, width: 7, height: 7,
-              borderRadius: radius.pill, background: colors.danger,
-              animation: 'pa-rec-pulse 1.4s ease-in-out infinite',
-            }} />
-          )}
-        </Button>
-      </Tooltip>
-
-      {/* Confirm-first project picker. */}
-      {pickerOpen && createPortal(
-        <div
-          onMouseDown={e => { if (e.target === e.currentTarget) { setPickerOpen(false); setFilter(''); } }}
-          style={{
-            position: 'fixed', inset: 0, zIndex: 1000,
-            // The theme's own scrim. `rgba(0,0,0,0.45)` is a blackout on the
-            // pearl theme and the wrong weight on the void; `veil` is the
-            // token that knows which ground it is dimming.
-            background: colors.veil,
-            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            position: 'absolute', left: -8, top: '50%',
+            width: 3, height: 18, marginTop: -9,
+            borderRadius: shape.mark, background: colors.cyan,
+            opacity: railActive ? 1 : 0,
+            transform: railActive ? 'scaleY(1)' : 'scaleY(0)',
+            // Same grow-from-centre as SidebarRow's mark.
+            transition: reduceMotion ? 'none' : `${transition('selection', 'transform')}, ${transition('hover', 'opacity')}`,
+            pointerEvents: 'none',
           }}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Record a meeting"
+        />
+        <Tooltip content={recordButtonTooltip(state, railHint)} placement="right">
+          <Button
+            ref={recordRef}
+            colors={colors}
+            variant="bare"
+            size="regular"
+            className="pa-rail-row"
+            data-testid="meetings-rail-button"
+            onClick={onButton}
+            onContextMenu={e => { e.preventDefault(); openLibrary(); }}
+            aria-label={recordRailLabel(state, railText ?? (libraryIsPage ? 'Meetings' : null), railHint)}
+            aria-haspopup="dialog"
+            aria-expanded={startOpen}
+            aria-current={libraryIsPage ? 'page' : undefined}
             style={{
-              width: 380, maxWidth: `calc(100vw - ${space.huge * 2}px)`, maxHeight: '70vh',
-              display: 'flex', flexDirection: 'column',
-              // A modal BODY is content, not chrome — Apple's own list, and the
-              // reason the blur that used to be here is gone rather than made
-              // real (D1). The dimming behind it is the `veil` above; this
-              // surface is simply opaque, and reads the same on every theme.
-              background: gradient.dropdownSolid,
-              border: `1px solid ${colors.borderHi}`, borderRadius: radius.lg,
-              boxShadow: colors.elevationFloating,
-              padding: space.xxl, fontFamily: font.body,
-            }}
+              '--pa-btn-bg': micSelected ? colors.cyanSoft : 'transparent',
+              '--pa-btn-fg': micSelected ? colors.accentText : colors.textMuted,
+              '--pa-btn-border': micSelected ? colors.borderHi : 'transparent',
+              '--pa-btn-bg-hover': micSelected ? colors.cyanSoft : colors.fillHover,
+              '--pa-btn-border-hover': micSelected ? colors.borderHi : 'transparent',
+              '--pa-btn-fg-hover': colors.accentText,
+              '--pa-btn-bg-active': micSelected ? colors.cyanSoft : colors.fillActive,
+              '--pa-btn-pad': open ? `0 ${space.xl}px` : '0',
+              '--pa-btn-radius': `${shape.selection}px`,
+              '--pa-btn-weight': busy || micSelected ? 600 : 500,
+              flex: open ? 1 : undefined,
+              minWidth: 0,
+              width: open ? undefined : 40,
+              height: metrics.row.sidebarLarge,
+              gap: space.xl,
+              justifyContent: open ? 'flex-start' : 'center',
+              cursor: state === 'finishing' ? 'default' : 'pointer',
+              fontFamily: font.body, fontSize: textSize.small,
+              textAlign: 'left',
+            } as CSSProperties}
           >
-            <div style={{ fontSize: textSize.body, fontWeight: 600, color: colors.text, marginBottom: space.xs }}>
-              Record a meeting
-            </div>
-            <div style={{ fontSize: textSize.micro, color: colors.textMuted, lineHeight: 1.5, marginBottom: space.lg }}>
-              {systemAudio
-                ? "Records BOTH sides — your microphone and this Mac's audio output, which is the other participants. The audio is transcribed on this device and never uploaded. Saved as a note on the project you pick."
-                : "Records your own voice from this machine's microphone (not the other side of a call), transcribes it on this device — the audio is never uploaded — and saves the transcript as a note on the project you pick when you stop."}
-            </div>
-
-            {/* The transcript is written up by the configured model, and that
-                is a separate question from where the audio was transcribed.
-                Saying only "transcribed locally" here read as a blanket privacy
-                guarantee and was not one: the write-up sends the transcript
-                text to whichever provider the user has configured, which is a
-                cloud provider unless they have set a local one. A user
-                recording a private meeting deserves to be told that at the
-                moment they record it, not to find it in an egress log. */}
-            {/* Stated unconditionally rather than computed. The signals the UI
-                can cheaply reach — `localProviderAvailable` from the
-                sovereignty endpoint — say a local provider EXISTS, not that it
-                is the configured one, and a privacy line that is right most of
-                the time is worse than one that is always right. */}
-            <div style={{ fontSize: textSize.micro, color: colors.textMuted, lineHeight: 1.5, marginBottom: space.lg }}>
-              Afterwards the transcript text is sent to your configured model to
-              write the summary and pull out to-dos. Configure a local model, or
-              turn on Sovereign mode, to keep the text on this device too.
-            </div>
-
-            {/* Far-side capture. Off by default and stated plainly: recording
-                the other participants is a materially different act from
-                recording yourself, and it should never be a silent default.
-                macOS asks for Screen Recording the first time — that grant is
-                what makes system audio reachable at all. */}
-            {canCaptureSystem && (
-              <label style={{
-                display: 'flex', alignItems: 'flex-start', gap: space.md, marginBottom: space.lg,
-                fontSize: textSize.micro, color: colors.textMuted, lineHeight: 1.5, cursor: 'pointer',
-              }}>
-                <input
-                  type="checkbox"
-                  checked={systemAudio}
-                  onChange={e => setSystemAudio(e.target.checked)}
-                  style={{ marginTop: space.xs / 2, accentColor: colors.cyan }}
-                />
-                <span>
-                  <span style={{ color: colors.text, fontWeight: 600 }}>Also record the other participants</span>
-                  {' '}— captures this Mac's audio output so the transcript has both
-                  sides of the call. macOS will ask for Screen Recording permission
-                  the first time. Check that everyone on the call is happy to be
-                  recorded.
-                </span>
-              </label>
-            )}
-
-            {systemAudioError && (
-              <div style={{
-                fontSize: textSize.micro, color: colors.danger, marginBottom: space.md, lineHeight: 1.5,
-              }}>{systemAudioError}</div>
-            )}
-
-            {loadError && (
-              <div style={{ fontSize: textSize.micro, color: colors.danger, marginBottom: space.md, display: 'flex', gap: space.md, alignItems: 'center' }}>
-                Couldn't load projects.
-                <Button
-                  colors={colors}
-                  variant="bare"
-                  onClick={loadProjects}
-                  style={{
-                    '--pa-btn-fg': colors.cyan,
-                    '--pa-btn-bg-hover': 'transparent',
-                    '--pa-btn-pad': '0',
-                    '--pa-btn-weight': 600,
-                    fontFamily: font.body, fontSize: textSize.micro,
-                  } as CSSProperties}
-                >Retry</Button>
-              </div>
-            )}
-            {!loadError && projects === null && (
-              <div style={{ fontSize: textSize.micro, color: colors.textDim, marginBottom: space.md }}>Loading projects…</div>
-            )}
-
-            {projects !== null && projects.length > FILTER_THRESHOLD && (
-              <input
-                ref={filterRef}
-                value={filter}
-                onChange={e => setFilter(e.target.value)}
-                placeholder="Filter projects…"
-                aria-label="Filter projects"
-                style={{
-                  marginBottom: space.md, padding: `${space.sm}px ${space.md}px`, borderRadius: radius.sm,
-                  background: colors.inputBg, color: colors.text,
-                  border: `1px solid ${colors.border}`, outline: 'none',
-                  fontFamily: font.body, fontSize: textSize.caption,
-                }}
-              />
-            )}
-
-            {projects !== null && (
-              <div style={{ overflow: 'auto', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: space.xs, marginBottom: space.xl }}>
-                {visibleProjects.length === 0 && (
-                  <div style={{ fontSize: textSize.micro, color: colors.textDim }}>
-                    {projects.length === 0 ? 'No projects available.' : 'No project matches that.'}
-                  </div>
-                )}
-                {visibleProjects.map(p => (
-                  <Button
-                    key={p.id}
-                    colors={colors}
-                    onClick={() => setSelectedId(p.id)}
-                    onDoubleClick={() => { setSelectedId(p.id); void handleStart(); }}
-                    aria-pressed={selectedId === p.id}
-                    style={{
-                      '--pa-btn-bg': selectedId === p.id ? colors.cyanSoft : 'transparent',
-                      '--pa-btn-fg': selectedId === p.id ? colors.cyan : colors.text,
-                      '--pa-btn-border': selectedId === p.id ? colors.borderHi : colors.border,
-                      '--pa-btn-bg-hover': selectedId === p.id ? colors.cyanSoft : colors.surfaceHi,
-                      '--pa-btn-border-hover': selectedId === p.id ? colors.borderHi : colors.borderHi,
-                      '--pa-btn-fg-hover': selectedId === p.id ? colors.cyan : colors.text,
-                      '--pa-btn-bg-active': selectedId === p.id ? colors.cyanSoft : colors.surface,
-                      '--pa-btn-pad': `${space.md}px ${space.lg}px`,
-                      '--pa-btn-radius': `${radius.md}px`,
-                      '--pa-btn-weight': selectedId === p.id ? 600 : 400,
-                      // The list is a column of full-width rows: the name reads
-                      // from the left edge, not from the middle of the row.
-                      justifyContent: 'flex-start',
-                      textAlign: 'left', fontSize: textSize.caption, fontFamily: font.body,
-                    } as CSSProperties}
-                  >
-                    {p.name}
-                  </Button>
-                ))}
-              </div>
-            )}
-
-            <div style={{ display: 'flex', gap: space.md, justifyContent: 'flex-end', alignItems: 'center' }}>
-              <span style={{ fontSize: 10, color: colors.textDim, marginRight: 'auto' }}>
-                Esc to cancel · Enter to start
-              </span>
-              <Button
-                colors={colors}
-                onClick={() => { setPickerOpen(false); setFilter(''); }}
-                style={{
-                  '--pa-btn-bg': 'transparent',
-                  '--pa-btn-fg': colors.textMuted,
-                  '--pa-btn-border': colors.border,
-                  '--pa-btn-bg-hover': colors.surfaceHi,
-                  '--pa-btn-border-hover': colors.borderHi,
-                  '--pa-btn-fg-hover': colors.text,
-                  '--pa-btn-pad': `${space.md}px ${space.xl}px`,
-                  '--pa-btn-radius': `${radius.sm}px`,
-                  fontFamily: font.body, fontSize: textSize.caption,
-                } as CSSProperties}
-              >
-                Cancel
-              </Button>
-              <Button
-                colors={colors}
-                onClick={handleStart}
-                disabled={!selectedId}
-                style={{
-                  '--pa-btn-bg': colors.cyanSoft,
-                  '--pa-btn-fg': colors.cyan,
-                  '--pa-btn-border': colors.borderHi,
-                  '--pa-btn-bg-hover': colors.cyanSoft,
-                  '--pa-btn-border-hover': colors.cyan,
-                  '--pa-btn-bg-active': colors.cyanSoft,
-                  '--pa-btn-pad': `${space.md}px ${space.xl}px`,
-                  '--pa-btn-radius': `${radius.sm}px`,
-                  '--pa-btn-weight': 600,
-                  fontFamily: font.body, fontSize: textSize.caption,
-                } as CSSProperties}
-              >
-                Start recording
-              </Button>
-            </div>
-          </div>
-        </div>,
-        document.body,
-      )}
-
-      {/* A transcript stranded by a crash/quit mid-recording: offer it back
-          before it can be forgotten. One card at a time, newest first, so a
-          stack of interrupted meetings is worked through rather than buried.
-          Renders only while idle so it never competes with a live recording. */}
-      {newestDraft && state === 'idle' && createPortal(
-        <div style={{ ...cardStyle(colors.borderHi, true), maxWidth: 340 }}>
-          <div style={{ display: 'flex', alignItems: 'baseline', gap: space.md }}>
-            <div style={{ fontSize: textSize.caption, fontWeight: 600, color: colors.text }}>
-              Interrupted recording recovered
-            </div>
-            {recoveredDrafts.length > 1 && (
-              <span style={{ fontSize: 10, color: colors.textDim }}>
-                1 of {recoveredDrafts.length}
+            <span className="pa-rail-glyph" style={{ display: 'inline-flex', flexShrink: 0, position: 'relative' }}>
+              <FiMic size={18} />
+              <FadePresence show={call.surface === 'rail-dot' && !recording && !paused}>
+                <span aria-hidden data-call-dot="" style={{ position: 'absolute', top: -2, right: -3, width: 6, height: 6, borderRadius: radius.pill, background: colors.cyan }} />
+              </FadePresence>
+              {(recording || paused) && (
+                <span aria-hidden data-rec-dot="" data-live-dot style={{
+                  position: 'absolute', top: -2, right: -3, width: 8, height: 8, borderRadius: radius.pill,
+                  background: recording ? colors.dangerStrong : colors.textMutedOnGlass,
+                }} />
+              )}
+            </span>
+            {open && (
+              <span style={{ display: 'flex', flexDirection: 'column', minWidth: 0, textAlign: 'left', lineHeight: 1.2 }}>
+                <span data-live-state style={{ whiteSpace: 'nowrap' }}>{railText}</span>
+                {/* The calendar's quiet line (design 3.5): a meeting with a call link, 2 minutes before to 10 after. */}
+                <FadePresence show={Boolean(call.calendarLine) && !recording && !paused && state !== 'finishing'}>
+                  <span data-calendar-line="" style={{ display: 'flex', minWidth: 0, marginRight: -space.xl, fontSize: textSize.micro, fontWeight: 400, color: colors.textMuted, whiteSpace: 'nowrap' }}>
+                    {/* The time is the part that matters: the title gives way first. It may run into the row's right padding. */}
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}>{calLine?.event.title}</span>
+                    <span style={{ flexShrink: 0 }}>, {calLine ? eventTime(calLine.event.startMs) : ''}</span>
+                  </span>
+                </FadePresence>
               </span>
             )}
-          </div>
-          <div style={{ fontSize: textSize.micro, color: colors.textDim, lineHeight: 1.5 }}>
-            A recording for "{newestDraft.projectName}" was cut off before it was
-            saved. The transcribed part survived — save it as the meeting note,
-            or let it go.
-          </div>
-          {/* A failed recovery save used to set an error that nothing on screen
-              could render: the button simply sprang back to "Save the
-              transcript" and the user had no idea why. */}
-          {error && (
-            <div style={{ fontSize: textSize.micro, color: colors.danger, lineHeight: 1.4 }}>{error}</div>
-          )}
-          <div style={{ display: 'flex', gap: space.md }}>
+          </Button>
+        </Tooltip>
+        {open && (
+          <Tooltip content="All meetings" placement="right">
             <Button
               colors={colors}
-              onClick={async () => {
-                setRecovering(newestDraft.startedAt);
-                const saved = await recoverDraft(newestDraft);
-                setRecovering(null);
-                if (saved) savedToast(`The recovered transcript was saved as a note on "${newestDraft.projectName}" — click to open it.`, saved);
-                // `recoverDraft` reports failure by returning null (and setting
-                // `error`, rendered above) — never tick on that.
-                return saved !== null;
-              }}
-              disabled={recovering === newestDraft.startedAt}
-              style={{ ...btnVars('primary'), cursor: recovering ? 'default' : 'pointer' } as CSSProperties}
+              variant="bare"
+              size="regular"
+              data-testid="meetings-library-rail"
+              aria-label="All meetings"
+              aria-current={meetingsOpen ? 'page' : undefined}
+              onClick={openLibrary}
+              style={{
+                '--pa-btn-bg': meetingsOpen ? colors.cyanSoft : 'transparent',
+                '--pa-btn-fg': meetingsOpen ? colors.accentText : colors.textMuted,
+                '--pa-btn-border': 'transparent',
+                '--pa-btn-bg-hover': meetingsOpen ? colors.cyanSoft : colors.fillHover,
+                '--pa-btn-fg-hover': colors.accentText,
+                '--pa-btn-bg-active': meetingsOpen ? colors.cyanSoft : colors.fillActive,
+                '--pa-btn-pad': '0',
+                '--pa-btn-radius': `${shape.selection}px`,
+                width: 32, height: metrics.row.sidebarLarge, flexShrink: 0,
+                justifyContent: 'center',
+              } as CSSProperties}
             >
-              {recovering === newestDraft.startedAt ? 'Saving…' : 'Save the transcript'}
+              <FiList size={16} />
             </Button>
-            <Button colors={colors} onClick={() => dismissDraft(newestDraft)} style={btnVars('quiet')}>
-              Discard
-            </Button>
-          </div>
-        </div>,
-        document.body,
-      )}
+          </Tooltip>
+        )}
+      </div>
 
-      {/* Always-visible recording / saving / error panel. Docks into the chat
-          sidebar's slot when the dock is open; floats bottom-right otherwise. */}
-      {(busy || state === 'error') && createPortal(
-        <div style={{
-          ...cardStyle(state === 'recording' ? colors.danger : colors.borderHi, !docked),
-          width: state === 'recording' ? panelWidth : 340,
-          maxWidth: `calc(100vw - ${space.huge + space.md}px)`,
-          transition: reduceMotion ? 'none' : `width ${duration.smooth}ms ${ease.smooth}`,
-          ...(docked ? {
-            position: 'relative' as const, right: 'auto', bottom: 'auto', zIndex: 1,
-            width: '100%', maxWidth: '100%', boxShadow: 'none', borderRadius: radius.md,
-          } : null),
-        }}>
-          <style>{
-            '@keyframes pa-rec-pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.25; } }' +
-            '@media (prefers-reduced-motion: reduce) { .pa-rec-dot { animation: none !important; } }'
-          }</style>
-          <div style={{ display: 'flex', alignItems: 'center', gap: space.md }}>
-            {state === 'recording' && (
-              <span className="pa-rec-dot" style={{
-                width: 9, height: 9, borderRadius: '50%', background: colors.danger,
-                animation: 'pa-rec-pulse 1.4s ease-in-out infinite', flexShrink: 0,
-              }} />
-            )}
-            <span style={{ fontSize: textSize.caption, fontWeight: 600, color: state === 'error' ? colors.danger : colors.text }}>
-              {state === 'recording' && `Recording ${formatElapsed(elapsedSeconds)}`}
-              {state === 'finishing' && 'Transcribing & writing your notes…'}
-              {state === 'error' && 'Meeting dictation'}
-            </span>
-            {target && (
-              <span style={{ fontSize: textSize.micro, color: colors.textDim, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                → {target.projectName}
-              </span>
-            )}
-            {state === 'recording' && !docked && (
-              <Tooltip content={expanded ? 'Collapse the notepad' : 'Give the notepad more room'}>
-                <Button
-                  colors={colors}
-                  variant="bare"
-                  onClick={() => setExpanded(v => !v)}
-                  aria-label={expanded ? 'Collapse the notepad' : 'Expand the notepad'}
-                  style={{
-                    '--pa-btn-fg': colors.textMuted,
-                    '--pa-btn-fg-hover': colors.text,
-                    '--pa-btn-pad': `${space.xs / 2}px`,
-                    '--pa-btn-radius': `${radius.xs}px`,
-                    marginLeft: 'auto',
-                  } as CSSProperties}
-                >
-                  <FiChevronDown size={14}
-                    style={{ transform: expanded ? 'rotate(180deg)' : 'none', transition: reduceMotion ? 'none' : `transform ${duration.snappy}ms ${ease.snappy}` }} />
-                </Button>
-              </Tooltip>
-            )}
-          </div>
+      <MeetingStartPopover
+        anchorRef={popoverAnchor} placement={popoverPlacement} open={startOpen}
+        localOnly={localOnly} localOnlyError={localOnlyError} localOnlySaving={localOnlySaving} onLocalOnly={changeLocalOnly} onClose={closeStart}
+        projects={projects ? projects.map(p => ({ id: p.id, name: p.name })) : null}
+        projectsState={projectsState} onRetryProjects={loadProjects}
+        onNewProject={() => { closeStart(); navigateToTool('projects'); }}
+        projectId={selectedId} onProjectId={setSelectedId}
+        readiness={dictationReadiness.status === 'ready' ? 'ready' : dictationReadiness.status === 'checking' ? 'checking' : 'unavailable'}
+        onSetUp={() => { void dictationReadiness.retry(); settings(); }}
+        canHearOtherSide={canCaptureSystem}
+        listenYou={recordMic} listenThem={systemAudio && canCaptureSystem}
+        onListen={(you, them) => { setRecordMic(you); setSystemAudio(them); }}
+        apps={captureApps} app={chosenApp} appProblem={appProblem} onApp={setSystemAudioApp}
+        title={meetingTitle} onTitle={setMeetingTitle} autoTitle={autoTitle}
+        heading={prefill ? { title: prefill.heading, sub: prefill.sub } : null}
+        attendees={attendees} onAddAttendee={addAttendee} onRemoveAttendee={removeAttendee}
+        onStart={handleStart}
+        onOpenLibrary={startFromCollapsedRail ? openLibrary : undefined}
+      />
 
-          {state === 'recording' && (
-            <div style={{ fontSize: 10, color: colors.textDim }}>
-              {captureLine()}
-              {' · transcribed locally on this device'}
-              {failedChunks > 0 && ` · ${failedChunks} segment${failedChunks > 1 ? 's' : ''} failed to transcribe`}
-            </div>
-          )}
-
-          {/* The notepad. Granola's core insight: while the meeting runs the
-              surface is the user's own cursor, not the machine's output — and
-              what they jot STEERS the summary rather than merely bookmarking
-              it. Sparse by design; empty is fine and changes nothing. */}
-          {state === 'recording' && (
-            <>
-              <textarea
-                ref={notepadRef}
-                value={userNotes}
-                onChange={e => setUserNotes(e.target.value)}
-                placeholder="Jot what matters — I'll build the notes around it"
-                aria-label="Meeting notepad"
-                style={{
-                  width: '100%', resize: 'vertical',
-                  height: expanded ? 260 : 96,
-                  background: colors.inputBg, color: colors.text,
-                  border: `1px solid ${colors.border}`, borderRadius: radius.md,
-                  padding: `${space.md}px ${space.lg}px`, fontFamily: font.body, fontSize: textSize.caption,
-                  lineHeight: 1.6, outline: 'none',
-                  transition: reduceMotion ? 'none' : `height ${duration.smooth}ms ${ease.smooth}`,
-                }}
-              />
-              <div style={{ fontSize: 10, color: colors.textDim }}>
-                {userNotes.trim()
-                  ? 'Your notes stay verbatim and steer the write-up · saved as you type'
-                  : 'Optional — the transcript is captured either way'}
-              </div>
-            </>
-          )}
-
-          {/* A far-side failure mid-recording (e.g. Screen Recording permission
-              missing) used to be set only where the closed picker would have
-              shown it — the user recorded a whole call believing both sides
-              were captured. Surface it here, where they are looking. */}
-          {state === 'recording' && systemAudioError && (
-            <div style={{ fontSize: textSize.micro, color: colors.danger, lineHeight: 1.4 }}>{systemAudioError}</div>
-          )}
-
-          {error && (
-            <div style={{ fontSize: textSize.micro, color: colors.danger, lineHeight: 1.4 }}>{error}</div>
-          )}
-
-          <div style={{ display: 'flex', gap: space.md }}>
-            {state === 'recording' && (
-              <>
-                {/* Stopping is confirmed by the panel changing to "Transcribing
-                    & writing your notes…" and then going away — a tick on top
-                    of that would be a second, later claim about the same act. */}
-                <Button colors={colors} onClick={handleStop} flashSuccess={false} style={btnVars('primary')}>
-                  Stop &amp; save
-                </Button>
-                <Button
-                  colors={colors}
-                  onClick={() => (confirmDiscard ? discard() : setConfirmDiscard(true))}
-                  style={confirmDiscard ? btnVars('danger') : btnVars('quiet')}
-                >
-                  {confirmDiscard ? 'Discard — sure?' : 'Discard'}
-                </Button>
-              </>
-            )}
-            {state === 'error' && (
-              <>
-                {hasUnsavedTranscript && (
-                  <Button colors={colors} onClick={handleRetry} style={btnVars('primary')}>Retry save</Button>
-                )}
-                <Button colors={colors} onClick={discard} style={btnVars('quiet')}>Dismiss</Button>
-              </>
-            )}
-          </div>
-        </div>,
-        dockSlot ?? document.body,
-      )}
+      {frame && createPortal(frame, dockSlot ?? document.body)}
     </>
   );
 }

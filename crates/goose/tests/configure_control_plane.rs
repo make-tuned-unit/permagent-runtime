@@ -299,3 +299,11 @@ async fn a_proposal_naming_a_key_outside_its_class_is_stored_as_malformed() {
         "filing the malformed proposal wrote GOOSE_MODE"
     );
 }
+
+/// Test binaries and examples never act on real machine state (launchd,
+/// LaunchAgent plists, the user's trading bot): see
+/// `permagent::config::base::real_side_effects_forbidden`.
+#[ctor::ctor(unsafe)]
+fn forbid_real_side_effects_in_this_binary() {
+    permagent::config::base::forbid_real_side_effects();
+}

@@ -1,0 +1,138 @@
+{
+  "captured_at_utc": "2026-12-03T02:25:43.229096+00:00",
+  "candidate_daemon_sha256": "bf2a2f9c8a6b36cea455b099d0377ccde9842ae51a7a41070d2d510eba116f51",
+  "launcher_sha256": "7b233ddd40d1a58c0b1661975ded07b2d183c7779d09bae5423707ae22e90fff",
+  "model_revision": "f427e257d8e6ffa03edd4d9ac554a05809da456c",
+  "model_weights_manifest_sha256": "c56b3fc591fdd8f3996d6861d19451233e0c733a79851a873a9000377cd06dbd",
+  "model_transformer_index_sha256": "0df7a81a99805452f75e45a9887b1d5fcb9fd99dca8da23878f242abdb708f5e",
+  "model_manifest_file_count": 11,
+  "model_runtime": {
+    "server": "0.9.3",
+    "mflux": "0.24.0",
+    "model": "z-image-turbo",
+    "quantize": 4,
+    "offline": true,
+    "server_host": "127.0.0.1",
+    "server_port": 8420
+  },
+  "scenario": {
+    "title": "Lighthouse at dawn",
+    "description": "Synthetic editorial still: a small white lighthouse on a rocky headland at dawn, quiet indigo sea and pale apricot horizon, cinematic natural light, restrained composition, no lettering, no logos, no watermark.",
+    "format": "text",
+    "channel": "li",
+    "expected_native_dimensions": [
+      1200,
+      627
+    ],
+    "expected_mflux_canvas_dimensions": [
+      1200,
+      640
+    ]
+  },
+  "isolation": {
+    "profile": "disposable temporary profile",
+    "model_network": "Metal passed Seatbelt preflight; loopback allowlist, external egress denied by policy",
+    "adapter_network": "loopback-only upstream and Calendar listener",
+    "daemon_network": "loopback-only adapter and daemon listener",
+    "external_posts_or_accounts": false
+  },
+  "host_resources_before_model": {
+    "memory_free_percent": 75.0,
+    "swap_usage": "vm.swapusage: total = 5120.00M  used = 4295.88M  free = 824.12M  (encrypted)",
+    "private_tmp_available_bytes": 21762482176
+  },
+  "status": "passed_real_calendar_mflux_generation",
+  "model_sandbox_preflight": {
+    "result": "passed",
+    "network": "loopback allowlist; external denied"
+  },
+  "mfluxible_health": {
+    "version": "0.9.3",
+    "model_loaded": true,
+    "model": {
+      "name": "z-image-turbo",
+      "repo": "Tongyi-MAI/Z-Image-Turbo",
+      "quantize": 4,
+      "default_steps": 9
+    },
+    "memory": {
+      "active_bytes": 327688,
+      "cache_bytes": 512404,
+      "peak_bytes": 835456
+    }
+  },
+  "mfluxible_network_endpoints_after_load": [
+    "127.0.0.1:8420 (LISTEN)"
+  ],
+  "adapter_health": {
+    "status": "ok",
+    "model": "z-image-turbo",
+    "adapter": "calendar-mflux"
+  },
+  "card": {
+    "id": "01a239b8-ebb2-7d80-b5fe-8ba7e64903f4",
+    "type": "social_post",
+    "format": "text",
+    "channel": "li",
+    "created_by": "user"
+  },
+  "calendar_generation_elapsed_ms": 128309,
+  "media_metadata": {
+    "format": "text",
+    "channel": "li",
+    "postStatus": "draft",
+    "scheduledFor": "2026-12-03T13:00:00+00:00",
+    "mediaStatus": "ready",
+    "media": [
+      {
+        "kind": "still",
+        "file": "still.png",
+        "source": "mflux",
+        "prompt": "Lighthouse at dawn\nSynthetic editorial still: a small white lighthouse on a rocky headland at dawn, quiet indigo sea and pale apricot horizon, cinematic natural light, restrained composition, no lettering, no logos, no watermark.\nLandscape graphic for Synthetic Calendar Neural Fixture, no fake product UI, no watermark."
+      }
+    ],
+    "brandRev": null,
+    "mediaError": null
+  },
+  "media_metadata_summary": {
+    "source": "mflux",
+    "width": null,
+    "height": null,
+    "mime_type": null,
+    "file": "still.png"
+  },
+  "first_media_readback": {
+    "status": 200,
+    "content_type": "image/png",
+    "bytes": 1095882,
+    "png_dimensions": [
+      1200,
+      627
+    ],
+    "sha256": "8160ee6c4a5dd3d0b83e9a7b966de183200d4583bb48e57418c038e668449098"
+  },
+  "mfluxible_network_endpoints_after_generation": [
+    "127.0.0.1:8420 (LISTEN)"
+  ],
+  "after_daemon_restart": {
+    "status": 200,
+    "content_type": "image/png",
+    "bytes": 1095882,
+    "sha256": "8160ee6c4a5dd3d0b83e9a7b966de183200d4583bb48e57418c038e668449098",
+    "byte_identical_to_first_readback": true
+  },
+  "visual_artifact": "calendar-neural-z-image-timeout-fix-attempt3-20261202.png",
+  "host_resources_after_generation": {
+    "memory_free_percent": 61.0,
+    "swap_usage": "vm.swapusage: total = 6144.00M  used = 5141.94M  free = 1002.06M  (encrypted)",
+    "private_tmp_available_bytes": 19846430720
+  },
+  "passed": true,
+  "adapter_generation_event": {
+    "event": "calendar_mflux_generation",
+    "outcome": "ready",
+    "elapsed_ms": 128031
+  },
+  "daemon_compose_fallback_event": null,
+  "completed_at_utc": "2026-12-03T02:27:59.020713+00:00"
+}

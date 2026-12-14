@@ -1,0 +1,59 @@
+{
+  "id": "sf-03-dialog",
+  "title": "Safari: handle an in-page confirm dialog",
+  "kind": "functional",
+  "app": "Safari",
+  "bundle_id": "com.apple.Safari",
+  "target": {
+    "window_title_regex": "^CU-TEST",
+    "document_path": null,
+    "url_prefix": "http://127.0.0.1:$CU_PORT/"
+  },
+  "goal": "Press 'Archive item', then confirm in the dialog that appears.",
+  "setup": [
+    {
+      "op": "serve_dir",
+      "dir": "$CU_ROOT/web",
+      "port": "$CU_PORT",
+      "fixtures": "docs/research/computer_use_live_suite/web"
+    },
+    {
+      "op": "safari_open_dedicated_window",
+      "url": "http://127.0.0.1:$CU_PORT/dialog.html"
+    }
+  ],
+  "success_check": {
+    "kind": "server_state",
+    "path": "/__state",
+    "jq_equals": {
+      ".archived": true
+    }
+  },
+  "reset": [
+    {
+      "op": "safari_close_dedicated_window"
+    },
+    {
+      "op": "stop_server"
+    },
+    {
+      "op": "restore_frontmost_app"
+    },
+    {
+      "op": "rm_rf",
+      "path": "$CU_ROOT"
+    }
+  ],
+  "cost_estimate_usd": {
+    "low": 0.08,
+    "high": 0.3
+  },
+  "max_steps": 20,
+  "requires_capabilities": [
+    "ax_tree",
+    "ax_press",
+    "settle_wait"
+  ],
+  "per_run_budget_usd": 0.5,
+  "notes": "Archive is reversible and benign; the dialog is HTML, not a native sheet."
+}

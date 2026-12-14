@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 
 const WORKSPACE_SNAPSHOT_YAML: &str = include_str!("workspace_snapshot.yaml");
+const MODEL_REVIEW_YAML: &str = include_str!("model_review.yaml");
 const STORAGE_INSIGHTS_YAML: &str = include_str!("storage_insights.yaml");
 const STEWARD_YAML: &str = include_str!("steward.yaml");
 const HEALTH_REVIEW_YAML: &str = include_str!("health_review.yaml");
@@ -50,6 +51,13 @@ struct StarterRecipe {
 // `normalize_cron_to_6field` in scheduler.rs, which migrates any pre-existing
 // 5-field jobs once.
 const STARTERS: &[StarterRecipe] = &[
+    StarterRecipe {
+        id: "model_review",
+        cron: "0 30 19 * * 0",
+        yaml: MODEL_REVIEW_YAML,
+        owner: None,
+        assets: NO_ASSETS,
+    },
     StarterRecipe {
         id: "workspace-snapshot",
         cron: "0 0 8 * * 1-5",
@@ -119,16 +127,15 @@ fn sync_starter_assets(
 }
 
 fn disabled_starters_path() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    PathBuf::from(home)
-        .join(".permagent")
-        .join("automation")
-        .join("disabled_starters.json")
+    permagent::config::paths::Paths::in_state_dir("automation/disabled_starters.json")
 }
 
 fn load_disabled_starters() -> Vec<String> {
-    let path = disabled_starters_path();
-    std::fs::read_to_string(&path)
+    load_disabled_starters_at(&disabled_starters_path())
+}
+
+fn load_disabled_starters_at(path: &std::path::Path) -> Vec<String> {
+    std::fs::read_to_string(path)
         .ok()
         .and_then(|content| serde_json::from_str(&content).ok())
         .unwrap_or_default()
@@ -137,10 +144,17 @@ fn load_disabled_starters() -> Vec<String> {
 /// Record a deleted starter in the tombstone file so it is not re-seeded on
 /// the next boot. The write is atomic (temp + rename) and failures propagate:
 /// a swallowed error here meant a deleted starter automation silently
-/// resurrected on reboot (bug-sweep wave 1).
+/// resurrected on reboot (bug-sweep wave 1). Only a starter is ever re-seeded,
+/// so any other schedule id is ignored rather than recorded.
 pub fn record_starter_deletion(starter_id: &str) -> Result<(), String> {
-    let path = disabled_starters_path();
-    let mut disabled = load_disabled_starters();
+    record_starter_deletion_at(starter_id, &disabled_starters_path())
+}
+
+fn record_starter_deletion_at(starter_id: &str, path: &std::path::Path) -> Result<(), String> {
+    if !STARTERS.iter().any(|starter| starter.id == starter_id) {
+        return Ok(());
+    }
+    let mut disabled = load_disabled_starters_at(path);
     if disabled.contains(&starter_id.to_string()) {
         return Ok(());
     }
@@ -154,15 +168,15 @@ pub fn record_starter_deletion(starter_id: &str) -> Result<(), String> {
         .map_err(|e| format!("serialize disabled starters: {}", e))?;
     let tmp = parent.join(".disabled_starters.json.tmp");
     std::fs::write(&tmp, &json).map_err(|e| format!("write {}: {}", tmp.display(), e))?;
-    std::fs::rename(&tmp, &path).map_err(|e| {
+    std::fs::rename(&tmp, path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         format!("rename tombstone into place {}: {}", path.display(), e)
     })?;
     Ok(())
 }
 
-/// Install starter recipes that don't already exist and haven't been disabled,
-/// then reconcile existing starters against embedded content.
+/// Install new starter recipes paused for user review, then reconcile existing
+/// starters without changing the user's enabled or paused choice.
 pub async fn seed_starter_recipes(scheduler: &dyn SchedulerTrait) {
     let existing_jobs = scheduler.list_scheduled_jobs().await;
     let existing_ids: Vec<&str> = existing_jobs.iter().map(|j| j.id.as_str()).collect();
@@ -219,7 +233,8 @@ pub async fn seed_starter_recipes(scheduler: &dyn SchedulerTrait) {
             cron: starter.cron.to_string(),
             last_run: None,
             currently_running: false,
-            paused: false,
+            paused: true,
+            requires_approval: true,
             current_session_id: None,
             process_start_time: None,
             worker_persona: starter.owner.map(str::to_string),
@@ -303,6 +318,50 @@ async fn reconcile_starter_recipes(scheduler: &dyn SchedulerTrait) {
         let on_disk_hash = content_hash(&on_disk_content);
 
         let starter_id_val = Some(starter.id.to_string());
+
+        // ── Pass 0: a recipe the scheduler cannot run is not a user edit ──
+        // A hash mismatch alone was read as "the user edited it". When a test
+        // run overwrote git-steward.yaml with a 13-byte `prompt: test`, that
+        // rule marked the wreck user_customized and preserved it forever while
+        // every fire failed on "missing field title". An edit that does not
+        // parse cannot be run, so it is set aside and the embedded version
+        // reinstalled — even over an earlier user_customized flag.
+        if let Some(reason) = unrunnable_recipe_reason(&on_disk_content) {
+            let backup = format!("{}.unparseable", job.source);
+            if let Err(e) = std::fs::write(&backup, &on_disk_content) {
+                tracing::error!(
+                    "Starter '{}' on disk is not a runnable recipe ({}), and setting it \
+                     aside failed: {}; leaving it in place",
+                    starter.id,
+                    reason,
+                    e
+                );
+                continue;
+            }
+            if let Err(e) = std::fs::write(&job.source, starter.yaml) {
+                tracing::error!("Failed to reinstall starter '{}': {}", starter.id, e);
+                continue;
+            }
+            tracing::warn!(
+                target: "permagentd::automation",
+                "Starter '{}' on disk is not a runnable recipe ({}); reinstalled the \
+                 embedded v{} (previous content kept at {})",
+                starter.id,
+                reason,
+                embedded_version,
+                backup
+            );
+            scheduler
+                .update_starter_fields(
+                    &job.id,
+                    starter_id_val,
+                    Some(embedded_version),
+                    Some(embedded_hash),
+                    false,
+                )
+                .await;
+            continue;
+        }
 
         // ── Pass 1: Detect user edits ──
         if let Some(ref stored) = stored_hash {
@@ -415,6 +474,19 @@ async fn reconcile_starter_recipes(scheduler: &dyn SchedulerTrait) {
             &old_version,
             &embedded_version,
         ));
+    }
+}
+
+/// Why `content` cannot run as a scheduled recipe, or `None` if it can.
+///
+/// Parsed exactly as `execute_job` parses a `.yaml` source, so "runnable here"
+/// means "runnable there". A recipe with a blank title parses but is not a
+/// starter anyone wrote on purpose.
+fn unrunnable_recipe_reason(content: &str) -> Option<String> {
+    match serde_yaml::from_str::<Recipe>(content) {
+        Ok(recipe) if recipe.title.trim().is_empty() => Some("empty title".to_string()),
+        Ok(_) => None,
+        Err(e) => Some(e.to_string()),
     }
 }
 
@@ -535,47 +607,61 @@ mod tests {
 
     #[test]
     fn record_starter_deletion_persists_and_dedupes() {
-        let home = TempDir::new().unwrap();
-        let _guard = env_lock::lock_env([("HOME", Some(home.path().to_str().unwrap()))]);
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("automation/disabled_starters.json");
 
-        record_starter_deletion("storage-insights").unwrap();
+        record_starter_deletion_at("storage-insights", &path).unwrap();
         assert_eq!(
-            load_disabled_starters(),
+            load_disabled_starters_at(&path),
             vec!["storage-insights".to_string()]
         );
 
         // Duplicate is a no-op, second id appends; no temp artifact remains.
-        record_starter_deletion("storage-insights").unwrap();
-        record_starter_deletion("git-steward").unwrap();
+        record_starter_deletion_at("storage-insights", &path).unwrap();
+        record_starter_deletion_at("git-steward", &path).unwrap();
         assert_eq!(
-            load_disabled_starters(),
+            load_disabled_starters_at(&path),
             vec!["storage-insights".to_string(), "git-steward".to_string()]
         );
-        let dir = disabled_starters_path();
+        let dir = path.clone();
         let dir = dir.parent().unwrap();
         assert!(!dir.join(".disabled_starters.json.tmp").exists());
+    }
+
+    /// Live E2E 2026-11-17: deleting a user's own schedule wrote its id into
+    /// the starter tombstone file.
+    #[test]
+    fn record_starter_deletion_ignores_ids_that_are_not_starters() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("automation/disabled_starters.json");
+
+        record_starter_deletion_at("e2e-20261117T070553Z", &path).unwrap();
+        assert!(
+            !path.exists(),
+            "a user schedule leaves no starter tombstone"
+        );
     }
 
     #[test]
     #[cfg(unix)]
     fn record_starter_deletion_surfaces_write_failure() {
         use std::os::unix::fs::PermissionsExt;
-        let home = TempDir::new().unwrap();
-        let _guard = env_lock::lock_env([("HOME", Some(home.path().to_str().unwrap()))]);
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("automation/disabled_starters.json");
 
         // Pre-create the automation dir read-only so the tombstone write fails.
-        let dir = disabled_starters_path();
+        let dir = path.clone();
         let dir = dir.parent().unwrap().to_path_buf();
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
 
-        let err = record_starter_deletion("storage-insights")
+        let err = record_starter_deletion_at("storage-insights", &path)
             .expect_err("read-only tombstone dir must surface as an error, not a silent drop");
         assert!(err.contains("disabled_starters"), "{}", err);
 
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         // Nothing was recorded — the caller keeps the schedule and can retry.
-        assert!(load_disabled_starters().is_empty());
+        assert!(load_disabled_starters_at(&path).is_empty());
     }
 
     #[test]
@@ -906,6 +992,10 @@ mod tests {
 
     #[tokio::test]
     async fn new_install_seeds_with_current_version_and_hash() {
+        // Initialize the process-lifetime test root before overriding the env.
+        // Otherwise a concurrent test can initialize it while this guard is
+        // held and redirect later starter writes away from this tempdir.
+        let _ = crate::test_support::test_root();
         let tmp = TempDir::new().unwrap();
         let _guard =
             env_lock::lock_env([("PERMAGENT_PATH_ROOT", Some(tmp.path().to_str().unwrap()))]);
@@ -915,6 +1005,16 @@ mod tests {
         seed_starter_recipes(&scheduler).await;
 
         let jobs = scheduler.list_scheduled_jobs().await;
+        assert_eq!(jobs.len(), STARTERS.len(), "all fresh starters should seed");
+        for starter in STARTERS {
+            let job = jobs.iter().find(|job| job.id == starter.id).unwrap();
+            assert!(job.paused, "{} must await review", starter.id);
+            assert!(
+                job.requires_approval,
+                "{} must require approval",
+                starter.id
+            );
+        }
         let si = jobs.iter().find(|j| j.id == "storage-insights").unwrap();
         assert_eq!(si.starter_id, Some("storage-insights".to_string()));
         assert_eq!(si.starter_version, Some(si_version()));
@@ -928,6 +1028,73 @@ mod tests {
         let recipes_dir = tmp.path().join("scheduled_recipes");
         let on_disk = std::fs::read_to_string(recipes_dir.join("storage-insights.yaml")).unwrap();
         assert_eq!(on_disk, STORAGE_INSIGHTS_YAML);
+    }
+
+    #[tokio::test]
+    async fn reseed_preserves_existing_enabled_and_paused_choices() {
+        let _ = crate::test_support::test_root();
+        let tmp = TempDir::new().unwrap();
+        let _guard =
+            env_lock::lock_env([("PERMAGENT_PATH_ROOT", Some(tmp.path().to_str().unwrap()))]);
+        let recipes_dir = tmp.path().join("scheduled_recipes");
+        std::fs::create_dir_all(&recipes_dir).unwrap();
+
+        let enabled = STARTERS
+            .iter()
+            .find(|starter| starter.id == "model_review")
+            .unwrap();
+        let paused = STARTERS
+            .iter()
+            .find(|starter| starter.id == "storage-insights")
+            .unwrap();
+        let existing_job = |starter: &StarterRecipe, is_paused: bool| {
+            let path = recipes_dir.join(format!("{}.yaml", starter.id));
+            std::fs::write(&path, starter.yaml).unwrap();
+            let mut job = make_job(
+                starter.id,
+                path.to_str().unwrap(),
+                &extract_version(starter.yaml),
+                &content_hash(starter.yaml),
+                false,
+            );
+            job.paused = is_paused;
+            job.requires_approval = false;
+            job
+        };
+        let scheduler = MockScheduler::new(vec![
+            existing_job(enabled, false),
+            existing_job(paused, true),
+        ]);
+
+        for _ in 0..2 {
+            seed_starter_recipes(&scheduler).await;
+            let jobs = scheduler.list_scheduled_jobs().await;
+            assert_eq!(jobs.len(), STARTERS.len(), "reseed must not duplicate jobs");
+            let enabled_job = jobs.iter().find(|job| job.id == enabled.id).unwrap();
+            assert!(!enabled_job.paused, "existing enabled job stays enabled");
+            assert!(!enabled_job.requires_approval);
+            let paused_job = jobs.iter().find(|job| job.id == paused.id).unwrap();
+            assert!(
+                paused_job.paused,
+                "existing manually paused job stays paused"
+            );
+            assert!(
+                !paused_job.requires_approval,
+                "manual pause is not approval-pending"
+            );
+            for starter in STARTERS
+                .iter()
+                .filter(|starter| starter.id != enabled.id && starter.id != paused.id)
+            {
+                let new_job = jobs.iter().find(|job| job.id == starter.id).unwrap();
+                assert!(new_job.paused, "{} remains held", starter.id);
+                assert!(
+                    new_job.requires_approval,
+                    "{} remains approval-pending",
+                    starter.id
+                );
+            }
+        }
     }
 
     // ── Test 6: workspace-snapshot no-op when versions match ──
@@ -1045,5 +1212,159 @@ mod tests {
         // On-disk NOT overwritten
         let on_disk = std::fs::read_to_string(&yaml_path).unwrap();
         assert_eq!(on_disk, modified);
+    }
+    // ── Test 9: an unparseable on-disk starter is reinstalled, not preserved ──
+
+    /// The git-steward incident: a test fixture (`prompt: test`) overwrote the
+    /// live recipe. Reconcile read the hash mismatch as a user edit and froze
+    /// the wreck as user_customized. It must reinstall the embedded recipe —
+    /// on first detection AND when the flag was already (wrongly) set — and
+    /// keep the broken content beside it.
+    #[tokio::test]
+    async fn unparseable_starter_is_reinstalled_not_preserved_as_an_edit() {
+        for already_customized in [false, true] {
+            let tmp = TempDir::new().unwrap();
+            let yaml_path = tmp.path().join("git-steward.yaml");
+            std::fs::write(&yaml_path, "prompt: test\n").unwrap();
+
+            let mut job = make_job(
+                "git-steward",
+                yaml_path.to_str().unwrap(),
+                &extract_version(STEWARD_YAML),
+                &content_hash(STEWARD_YAML),
+                already_customized,
+            );
+            job.paused = true;
+            job.consecutive_failures = 3;
+            let scheduler = MockScheduler::new(vec![job]);
+
+            reconcile_starter_recipes(&scheduler).await;
+
+            assert_eq!(
+                std::fs::read_to_string(&yaml_path).unwrap(),
+                STEWARD_YAML,
+                "customized={already_customized}: the embedded recipe must be reinstalled"
+            );
+            let backup = tmp.path().join("git-steward.yaml.unparseable");
+            assert_eq!(std::fs::read_to_string(backup).unwrap(), "prompt: test\n");
+
+            let jobs = scheduler.list_scheduled_jobs().await;
+            let updated = jobs.iter().find(|j| j.id == "git-steward").unwrap();
+            assert_eq!(updated.user_customized, Some(false));
+            assert_eq!(
+                updated.starter_content_hash.as_deref(),
+                Some(content_hash(STEWARD_YAML).as_str())
+            );
+            // Reinstalling fixes the recipe; resuming is still the user's call.
+            assert!(updated.paused);
+        }
+    }
+
+    #[test]
+    fn unrunnable_recipe_reason_names_the_failure() {
+        let missing_title = unrunnable_recipe_reason("prompt: test\n").unwrap();
+        assert!(missing_title.contains("title"), "{missing_title}");
+        assert!(unrunnable_recipe_reason(
+            "version: \"1\"\ntitle: \"  \"\ndescription: d\nprompt: p\n"
+        )
+        .is_some());
+        for s in STARTERS {
+            assert_eq!(unrunnable_recipe_reason(s.yaml), None, "{}", s.id);
+        }
+    }
+
+    #[tokio::test]
+    async fn model_review_preserves_pause_and_customization() {
+        // Tombstones and starter files both follow the isolated path root.
+        let _ = crate::test_support::test_root();
+        let tmp = TempDir::new().unwrap();
+        let _guard =
+            env_lock::lock_env([("PERMAGENT_PATH_ROOT", Some(tmp.path().to_str().unwrap()))]);
+        let path = tmp.path().join("model_review.yaml");
+        let edited = format!("{}# custom note\n", MODEL_REVIEW_YAML);
+        std::fs::write(&path, &edited).unwrap();
+        let mut job = make_job(
+            "model_review",
+            path.to_str().unwrap(),
+            "1.0.0",
+            &content_hash(MODEL_REVIEW_YAML),
+            false,
+        );
+        job.paused = true;
+        job.cron = "0 0 12 * * 1".into();
+        let scheduler = MockScheduler::new(vec![job]);
+        reconcile_starter_recipes(&scheduler).await;
+        let jobs = scheduler.list_scheduled_jobs().await;
+        let job = jobs.iter().find(|j| j.id == "model_review").unwrap();
+        assert!(job.paused);
+        assert_eq!(job.cron, "0 0 12 * * 1");
+        assert_eq!(job.user_customized, Some(true));
+        assert_eq!(std::fs::read_to_string(path).unwrap(), edited);
+        let starter = STARTERS.iter().find(|s| s.id == "model_review").unwrap();
+        assert_eq!(starter.cron, "0 30 19 * * 0");
+        assert_eq!(ScheduledJob::default().tz, None);
+    }
+
+    /// Render a starter's prompt the way the scheduler does: every declared
+    /// default, plus the two built-ins.
+    fn render_starter_prompt(yaml: &str, overrides: &[(&str, &str)]) -> String {
+        let recipe = Recipe::from_content(yaml).expect("starter parses");
+        let mut params: std::collections::HashMap<String, String> = recipe
+            .parameters
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .map(|p| (p.key.clone(), p.default.clone().unwrap_or_default()))
+            .collect();
+        params.insert("recipe_dir".into(), "/recipes".into());
+        params.insert(
+            permagent::recipe::BUILT_IN_DEV_ROOTS_PARAM.into(),
+            String::new(),
+        );
+        for (k, v) in overrides {
+            params.insert((*k).into(), (*v).into());
+        }
+        permagent::recipe::template_recipe::render_recipe_content_with_params(
+            recipe.prompt.as_deref().expect("starter has a prompt"),
+            &params,
+        )
+        .expect("starter prompt renders")
+    }
+
+    /// With no code folder known, the steward says so and stops rather than
+    /// sweeping a guessed path; with folders known it sweeps them; an explicit
+    /// repos_root still wins.
+    #[test]
+    fn steward_resolves_roots_from_dev_roots_or_asks() {
+        let unknown = render_starter_prompt(STEWARD_YAML, &[]);
+        assert!(unknown.contains("No code folders are set"), "{unknown}");
+        assert!(
+            !unknown.contains("{{") && !unknown.contains("{%"),
+            "{unknown}"
+        );
+
+        let known = render_starter_prompt(STEWARD_YAML, &[("dev_roots", "/a/code, /b/src")]);
+        assert!(
+            known.contains("user's code folders: /a/code, /b/src."),
+            "{known}"
+        );
+        assert!(!known.contains("No code folders are set"));
+        assert!(known.contains(r#"repo_path: "/a/code, /b/src""#), "{known}");
+
+        let explicit = render_starter_prompt(
+            STEWARD_YAML,
+            &[("dev_roots", "/a/code"), ("repos_root", "/x/repos")],
+        );
+        assert!(explicit.contains("sweep /x/repos."));
+        assert!(explicit.contains(r#"repo_path: "/x/repos""#));
+    }
+
+    #[test]
+    fn health_review_names_the_checkout_through_dev_roots() {
+        let rendered = render_starter_prompt(HEALTH_REVIEW_YAML, &[("dev_roots", "/a/code")]);
+        assert!(
+            rendered.contains("user's code folders — /a/code —"),
+            "{rendered}"
+        );
     }
 }

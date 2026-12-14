@@ -39,73 +39,256 @@ fn strip_xml_tags(text: &str) -> String {
 /// Derive a session title from the first user lines without calling a model.
 /// Housekeeping must not pay: titles are local unless there is no usable text.
 pub fn local_session_title(messages: &Conversation) -> Option<String> {
+    // Join with newlines, not spaces: the title picker reads line structure
+    // (headings, a `## Task` section, boilerplate preambles).
     let joined = messages
         .iter()
         .filter(|m| m.role == rmcp::model::Role::User)
         .take(MSG_COUNT_FOR_SESSION_NAME_GENERATION)
         .map(|m| m.as_concat_text())
         .collect::<Vec<_>>()
-        .join(" ");
-    let cleaned = strip_xml_tags(&joined)
+        .join("\n");
+    let stripped = strip_xml_tags(&joined);
+    stripped.split_whitespace().next()?;
+    Some(safe_truncate(&extract_short_title(&stripped), 100))
+}
+
+/// Deterministic title used by the session manager. Empty or attachment-only
+/// conversations remain local as well; they do not justify a provider call.
+pub fn local_session_title_or_default(messages: &Conversation) -> String {
+    local_session_title(messages).unwrap_or_else(|| "New Session".to_string())
+}
+
+/// The title of the generic coding-harness recipe. It names the harness, not
+/// the task, so sessions running it are titled from their prompt instead.
+/// Mirrors `PERMAGENT_CODING_RECIPE_TITLE` in goose-cli's builtin_recipes.rs.
+const GENERIC_RECIPE_TITLES: &[&str] = &[crate::tool_inspection::CODING_HARNESS_RECIPE_TITLE];
+
+/// A session's name taken from its recipe, when the recipe title names the
+/// job (e.g. "Nightly Health Review"). `None` for a missing, blank, templated
+/// or generic (coding-harness) title, so the caller falls back to the prompt.
+pub fn recipe_session_title(recipe: Option<&crate::recipe::Recipe>) -> Option<String> {
+    let title = recipe?
+        .title
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    if cleaned.is_empty() {
+    if title.is_empty()
+        || title.contains("{{")
+        || GENERIC_RECIPE_TITLES
+            .iter()
+            .any(|generic| title.eq_ignore_ascii_case(generic))
+    {
         return None;
     }
-    Some(safe_truncate(&extract_short_title(&cleaned), 100))
+    Some(safe_truncate(&title, 100))
 }
 
+const TITLE_MAX_CHARS: usize = 80;
+
+/// Pick a short title from (possibly long, multi-line) user text.
+///
+/// Order of preference: the first line of a `## Task` section or a `Goal:`
+/// line; otherwise the first line that is not boilerplate (a "You are …"
+/// preamble, "Working directory:", a bare heading). Each candidate is cut at
+/// its first sentence end or ~80 chars, and one that is mostly punctuation or
+/// braces (a code literal) is skipped for the next candidate.
 fn extract_short_title(text: &str) -> String {
-    let word_count = text.split_whitespace().count();
-    if word_count <= 8 {
-        return text.to_string();
+    let lines: Vec<String> = text
+        .lines()
+        .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect();
+
+    let mut candidates: Vec<String> = Vec::new();
+
+    // 1. A `## Task` section's lines, up to the next heading.
+    if let Some(start) = lines.iter().position(|l| is_task_heading(l)) {
+        candidates.extend(
+            lines[start + 1..]
+                .iter()
+                .take_while(|l| !is_heading(l))
+                .filter(|l| !l.is_empty())
+                .cloned(),
+        );
     }
-
-    {
-        let mut results = Vec::new();
-        let mut quote_char: Option<char> = None;
-        let mut current = String::new();
-        let mut prev_char: Option<char> = None;
-
-        for ch in text.chars() {
-            match quote_char {
-                None => {
-                    if matches!(ch, '"' | '\'' | '`') {
-                        let after_alnum = prev_char.map(|p| p.is_alphanumeric()).unwrap_or(false);
-                        if !after_alnum {
-                            quote_char = Some(ch);
-                            current.clear();
-                        }
-                    }
-                }
-                Some(q) => {
-                    if ch == q {
-                        let trimmed = current.trim().to_string();
-                        let wc = trimmed.split_whitespace().count();
-                        if (2..=8).contains(&wc) {
-                            results.push(trimmed);
-                        }
-                        quote_char = None;
-                        current.clear();
-                    } else {
-                        current.push(ch);
-                    }
+    // 1b. `Goal:` / `Task:` lines (text after the label, else the next line).
+    for (i, line) in lines.iter().enumerate() {
+        if let Some(rest) = strip_label(line, &["goal:", "task:"]) {
+            if !rest.is_empty() {
+                candidates.push(rest.to_string());
+            } else if let Some(next) = lines[i + 1..].iter().find(|l| !l.is_empty()) {
+                if !is_heading(next) {
+                    candidates.push(next.clone());
                 }
             }
-            prev_char = Some(ch);
         }
+    }
+    // 2. Every other non-boilerplate line, in order.
+    candidates.extend(
+        lines
+            .iter()
+            .filter(|l| !l.is_empty() && !is_boilerplate_line(l))
+            .cloned(),
+    );
 
-        if let Some(title) = results.last() {
-            return title.clone();
+    for candidate in &candidates {
+        let title = shorten_title_line(candidate);
+        if is_meaningful_title(&title) {
+            return title;
         }
     }
 
-    if let Some(last) = text.lines().rev().find(|l| !l.trim().is_empty()) {
-        return last.trim().to_string();
-    }
+    // Nothing reads like a title: first non-empty line, shortened, so the
+    // result is at least stable and bounded.
+    lines
+        .iter()
+        .find(|l| !l.is_empty())
+        .map(|l| shorten_title_line(l.trim_start_matches('#').trim()))
+        .unwrap_or_default()
+}
 
-    text.to_string()
+/// A markdown ATX heading: one or more `#` then a space (or nothing).
+fn is_heading(line: &str) -> bool {
+    line.starts_with('#') && {
+        let rest = line.trim_start_matches('#');
+        rest.is_empty() || rest.starts_with(' ')
+    }
+}
+
+fn is_task_heading(line: &str) -> bool {
+    if !is_heading(line) {
+        return false;
+    }
+    let name = line
+        .trim_start_matches('#')
+        .trim()
+        .trim_end_matches(':')
+        .trim();
+    name.eq_ignore_ascii_case("task")
+}
+
+/// `Some(rest)` when `line` starts with one of `labels` (case-insensitive).
+fn strip_label<'a>(line: &'a str, labels: &[&str]) -> Option<&'a str> {
+    labels.iter().find_map(|label| {
+        let head = line.get(..label.len())?;
+        let rest = line.get(label.len()..)?;
+        head.eq_ignore_ascii_case(label).then(|| rest.trim())
+    })
+}
+
+fn is_boilerplate_line(line: &str) -> bool {
+    let lower = line.to_lowercase();
+    is_heading(line)
+        || lower.starts_with("you are ")
+        || lower.starts_with("working directory:")
+        || lower.starts_with("```")
+        || line.chars().all(|c| matches!(c, '-' | '=' | '*' | '_'))
+}
+
+/// Strip list markers and wrapping quotes, cut at the first sentence end, then
+/// cap at ~80 chars on a word boundary with "…".
+fn shorten_title_line(line: &str) -> String {
+    let mut s = line.trim();
+    // List markers: "- ", "* ", "+ ", "1. ", "2) ".
+    for marker in ["- ", "* ", "+ "] {
+        if let Some(rest) = s.strip_prefix(marker) {
+            s = rest.trim_start();
+        }
+    }
+    if let Some(idx) = s.find(|c: char| !c.is_ascii_digit()) {
+        if let Some(tail) = s.get(idx..) {
+            if idx > 0 && (tail.starts_with(". ") || tail.starts_with(") ")) {
+                s = tail.get(2..).unwrap_or("").trim_start();
+            }
+        }
+    }
+    let s = strip_wrapping_quotes(s);
+    let s = cut_at_first_sentence(s);
+    cap_title_chars(s, TITLE_MAX_CHARS)
+}
+
+fn strip_wrapping_quotes(mut s: &str) -> &str {
+    loop {
+        let trimmed = s.trim();
+        let mut chars = trimmed.chars();
+        match (chars.next(), chars.next_back()) {
+            (Some(a), Some(b))
+                if trimmed.chars().count() >= 2 && a == b && matches!(a, '"' | '\'' | '`') =>
+            {
+                s = trimmed
+                    .get(a.len_utf8()..trimmed.len() - b.len_utf8())
+                    .unwrap_or("");
+            }
+            _ => return trimmed,
+        }
+    }
+}
+
+/// Cut at the first ". ", "! " or "? " that ends a sentence of 2+ words.
+/// Skips list numbers ("1."), single-letter initials and common abbreviations.
+fn cut_at_first_sentence(s: &str) -> &str {
+    const ABBREVIATIONS: &[&str] = &["e.g.", "i.e.", "etc.", "vs.", "mr.", "mrs.", "dr."];
+    let bytes = s.as_bytes();
+    for (i, c) in s.char_indices() {
+        if !matches!(c, '.' | '!' | '?') {
+            continue;
+        }
+        let end = i + 1;
+        if end >= bytes.len() || !bytes[end].is_ascii_whitespace() {
+            continue;
+        }
+        let Some(head) = s.get(..end) else {
+            continue;
+        };
+        let last_word = head.split_whitespace().last().unwrap_or("");
+        let stem = last_word.trim_end_matches(['.', '!', '?']);
+        if c == '.'
+            && (ABBREVIATIONS.contains(&last_word.to_lowercase().as_str())
+                || stem.chars().count() <= 1
+                || stem.chars().all(|ch| ch.is_ascii_digit()))
+        {
+            continue;
+        }
+        if head.split_whitespace().count() < 2 {
+            continue;
+        }
+        return if c == '.' {
+            s.get(..i).unwrap_or(head)
+        } else {
+            head
+        };
+    }
+    s
+}
+
+fn cap_title_chars(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        return s.to_string();
+    }
+    let prefix: String = s.chars().take(max_chars).collect();
+    let cut = match prefix.rfind(char::is_whitespace) {
+        Some(idx) if idx > 0 => prefix.get(..idx).unwrap_or(prefix.as_str()),
+        _ => prefix.as_str(),
+    };
+    let cut = cut.trim_end_matches(|c: char| {
+        c.is_whitespace() || matches!(c, ',' | ':' | ';' | '-' | '–' | '—' | '→' | '(' | '[')
+    });
+    format!("{cut}…")
+}
+
+/// A title must start with a letter or digit, carry some letters, and be
+/// mostly alphanumeric — never a brace/punctuation-heavy code literal.
+fn is_meaningful_title(title: &str) -> bool {
+    let Some(first) = title.chars().next() else {
+        return false;
+    };
+    if !first.is_alphanumeric() {
+        return false;
+    }
+    let letters = title.chars().filter(|c| c.is_alphabetic()).count();
+    let visible = title.chars().filter(|c| !c.is_whitespace()).count();
+    let alnum = title.chars().filter(|c| c.is_alphanumeric()).count();
+    letters >= 2 && alnum * 10 >= visible * 6
 }
 
 /// A global store for the current model being used, we use this as when a provider returns, it tells us the real model, not an alias
@@ -393,11 +576,46 @@ impl ConfigKey {
 pub struct ProviderUsage {
     pub model: String,
     pub usage: Usage,
+    /// Provider-returned model ID, distinct from the requested/pricing identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub served_model_observed: Option<String>,
+    /// Stable identity for the logical provider invocation that produced this
+    /// usage. Provider adapters do not have to know about accounting; the
+    /// Agent assigns this once per stream and carries it through retries.
+    #[serde(default)]
+    pub invocation_id: Option<String>,
+    /// Set when the provider stopped this response early and said why (the
+    /// Responses API's `incomplete_details.reason`, e.g. `max_output_tokens`).
+    /// `None` is an ordinary completion. The agent reads it to tell a turn cut
+    /// off by the output cap from one the model chose to end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incomplete_reason: Option<String>,
 }
 
 impl ProviderUsage {
     pub fn new(model: String, usage: Usage) -> Self {
-        Self { model, usage }
+        Self {
+            model,
+            usage,
+            served_model_observed: None,
+            invocation_id: None,
+            incomplete_reason: None,
+        }
+    }
+
+    pub fn with_served_model_observed(mut self, model: Option<String>) -> Self {
+        self.served_model_observed = model.filter(|model| !model.trim().is_empty());
+        self
+    }
+
+    pub fn with_incomplete_reason(mut self, reason: Option<String>) -> Self {
+        self.incomplete_reason = reason;
+        self
+    }
+
+    pub fn with_invocation_id(mut self, invocation_id: impl Into<String>) -> Self {
+        self.invocation_id = Some(invocation_id.into());
+        self
     }
 
     /// Ensures this ProviderUsage has token counts, estimating them if necessary
@@ -425,6 +643,23 @@ impl ProviderUsage {
         ProviderUsage {
             model: self.model.clone(),
             usage: self.usage + other.usage,
+            served_model_observed: match (
+                self.served_model_observed.as_deref(),
+                other.served_model_observed.as_deref(),
+            ) {
+                (Some(left), Some(right)) if left == right => Some(left.to_string()),
+                // Combining usage with a missing or conflicting response identity
+                // makes aggregate attribution ambiguous; keep it absent.
+                _ => None,
+            },
+            invocation_id: self
+                .invocation_id
+                .clone()
+                .or_else(|| other.invocation_id.clone()),
+            incomplete_reason: self
+                .incomplete_reason
+                .clone()
+                .or_else(|| other.incomplete_reason.clone()),
         }
     }
 }
@@ -512,6 +747,126 @@ impl Usage {
     }
 }
 
+/// How calls through an adapter are billed, declared by the adapter itself and
+/// never guessed from a provider or model NAME (Astra ruling 2026-10-12, Q5).
+/// Independent of [`AdapterLocality`]: a loopback proxy is not proof of free
+/// usage, and a subscription service is not local.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BillingClass {
+    /// Runs on hardware the operator owns; marginal API cost is zero (wall time
+    /// and resource cost are still real).
+    SelfHosted,
+    /// Pay-per-token API. The fail-closed default for an adapter that says
+    /// nothing, matching [`Provider::cost_tier`]'s `PaidApi` default.
+    #[default]
+    MeteredApi,
+    /// Flat subscription / quota: no per-call charge.
+    Subscription,
+    /// The adapter cannot say (for example an Ollama host that is not
+    /// loopback and has no declared billing). Never treated as free.
+    Unknown,
+}
+
+impl BillingClass {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BillingClass::SelfHosted => "self_hosted",
+            BillingClass::MeteredApi => "metered_api",
+            BillingClass::Subscription => "subscription",
+            BillingClass::Unknown => "unknown",
+        }
+    }
+}
+
+/// Where an adapter's inference physically runs, as the adapter declares it.
+/// Three-valued so "cannot tell" is representable; the sovereignty guard's
+/// two-valued [`crate::sovereignty::DataLocality`] stays fail-closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AdapterLocality {
+    Local,
+    /// Fail-closed default: anything not proven local ships the prompt off box.
+    #[default]
+    Remote,
+    Unknown,
+}
+
+impl AdapterLocality {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AdapterLocality::Local => "local",
+            AdapterLocality::Remote => "remote",
+            AdapterLocality::Unknown => "unknown",
+        }
+    }
+}
+
+/// How an adapter authenticates. Different mechanisms, not different rights to
+/// be considered: a missing API-key variable must never exclude an adapter whose
+/// auth is a session, OAuth grant or nothing at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AdapterAuth {
+    /// A configured API key (config/keyring/env), checked via the adapter's
+    /// own `inventory_configured`.
+    ApiKey,
+    /// OAuth grant, keychain or CLI-held session: not detectable from a key.
+    Session,
+    /// Keyless server (local runtime).
+    Keyless,
+    #[default]
+    Unknown,
+}
+
+/// The adapter-declared, non-secret facts the model inventory needs. The
+/// defaults are fail-closed: metered, remote, unknown auth, no endpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct AdapterContract {
+    pub billing: BillingClass,
+    pub locality: AdapterLocality,
+    pub auth: AdapterAuth,
+    /// True for adapters that drive a vendor CLI rather than call an API.
+    pub is_cli: bool,
+    /// Normalized, non-secret `scheme://host:port` of the deployment this
+    /// adapter talks to, when the adapter can name one. `None` for a vendor's
+    /// default hosted API.
+    pub endpoint: Option<String>,
+}
+
+/// Reduce a URL or bare `host[:port]` to a normalized, non-secret
+/// `scheme://host:port` (no userinfo, path or query; lowercase host; the
+/// scheme's default port made explicit). `None` when it does not parse or holds
+/// an unexpanded `${...}` placeholder. Pure.
+pub fn normalize_endpoint(raw: &str, default_port: Option<u16>) -> Option<String> {
+    let raw = raw.trim();
+    if raw.is_empty() || raw.contains("${") {
+        return None;
+    }
+    let with_scheme = if raw.starts_with("http://") || raw.starts_with("https://") {
+        raw.to_string()
+    } else {
+        format!("http://{raw}")
+    };
+    let url = url::Url::parse(&with_scheme).ok()?;
+    let host = url.host_str()?.to_ascii_lowercase();
+    let port = url
+        .port()
+        .or(default_port)
+        .or_else(|| url.port_or_known_default())?;
+    Some(format!("{}://{}:{}", url.scheme(), host, port))
+}
+
+/// Whether a normalized endpoint is loopback (this machine). Fail-closed:
+/// anything not clearly loopback is not local.
+pub fn endpoint_locality(endpoint: Option<&str>) -> AdapterLocality {
+    match endpoint {
+        None => AdapterLocality::Unknown,
+        Some(e) if crate::mesh::endpoint_is_loopback(e) => AdapterLocality::Local,
+        Some(_) => AdapterLocality::Remote,
+    }
+}
+
 pub trait ProviderDef: Send + Sync {
     type Provider: Provider + 'static;
 
@@ -553,6 +908,49 @@ pub trait ProviderDef: Send + Sync {
         let metadata = Self::metadata();
         super::inventory::default_inventory_configured(&metadata.config_keys, Config::global())
     }
+
+    /// Whether this adapter's static catalogue (its `known_models` and the
+    /// shipped knowledge-base rows for its id) describes the endpoint it will
+    /// call. An adapter pointed at a custom host answers false: the catalogue says
+    /// nothing about what that server serves, so the model inventory keeps only
+    /// models the endpoint advertised, pinned models and the active session route.
+    fn catalogue_describes_endpoint() -> bool
+    where
+        Self: Sized,
+    {
+        true
+    }
+
+    /// Routing-only fact, separate from `inventory_configured` (which Settings
+    /// and the model picker read and which this does not change): true when this
+    /// adapter reads as configured only because its required keys have compiled
+    /// defaults and none of its evidence keys is explicitly set. The routing
+    /// inventory then routes to its models only where an observation (an
+    /// installed listing, a fresh advertisement) or a pin names them. An adapter
+    /// whose `inventory_configured` checks its own evidence (a credential, a
+    /// custom host, an installed executable) overrides this to `false`.
+    fn configured_only_by_defaults() -> bool
+    where
+        Self: Sized,
+    {
+        let metadata = Self::metadata();
+        super::inventory::default_configured_only_by_defaults(
+            &metadata.config_keys,
+            Config::global(),
+        )
+    }
+
+    /// The adapter-declared billing, locality, auth and endpoint facts the
+    /// model inventory (`cost_router::inventory`) classifies candidates by.
+    /// Override per adapter in its own file; never infer these from a name.
+    ///
+    /// Fail-closed default: metered API, remote, unknown auth, no endpoint.
+    fn adapter_contract() -> AdapterContract
+    where
+        Self: Sized,
+    {
+        AdapterContract::default()
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -564,8 +962,24 @@ pub enum PermissionRouting {
 /// Base trait for AI providers (OpenAI, Anthropic, etc)
 #[async_trait]
 pub trait Provider: Send + Sync {
+    /// Opt in only for source-audited request adapters whose physical operations
+    /// await ProviderRetry inside the native gate scope. Custom/spawned adapters
+    /// are ineligible until they carry and re-enter that required scope.
+    fn supports_native_pretransport_gate(&self) -> bool {
+        false
+    }
+
     /// Get the name of this provider instance
     fn get_name(&self) -> &str;
+
+    /// Billing classification for calls through this provider.
+    ///
+    /// This is independent of [`data_locality`](Provider::data_locality):
+    /// locality does not prove that an endpoint is free, and a subscription
+    /// service is not local. Unknown providers fail closed as chargeable.
+    fn cost_tier(&self) -> crate::session::CostTier {
+        crate::session::CostTier::PaidApi
+    }
 
     /// Primary streaming method that all providers must implement.
     ///
@@ -623,6 +1037,57 @@ pub trait Provider: Send + Sync {
         collect_stream(stream).await
     }
 
+    /// [`Self::complete`] with the system prompt split into its byte-stable
+    /// prefix and its turn-volatile suffix — the non-streaming counterpart of
+    /// [`Self::stream_split`], for callers that go through
+    /// `AccountedFastCompletion` (`agents::reply_parts`) rather than the
+    /// interactive turn loop.
+    ///
+    /// 2026-09-25 DAG K cost fix (HARNESS_COST_TRACE.md fix 8): this method
+    /// exists so a caller that has separated live/volatile content out of
+    /// its system prompt CAN get a real prompt-cache breakpoint on the
+    /// stable prefix instead of re-merging everything into one blob (a
+    /// single byte of volatile content anywhere in that blob invalidates the
+    /// cached read for everything after it — the pattern that would show up
+    /// as `cost_ledger.cache_read_tokens` staying flat while `input_tokens`
+    /// keeps growing turn over turn).
+    ///
+    /// NOT YET WIRED: no caller invokes `complete_split` (or the provider
+    /// override, e.g. `AnthropicProvider::complete_split`) today. Every
+    /// `AccountedFastCompletion` call (the planner, the independent
+    /// reviewer, the conversation summarizer) still goes through
+    /// `agents::reply_parts::AccountedFastCompletion::complete_one` /
+    /// `complete_fast_inner`, which call [`Self::complete`] directly with a
+    /// flat `system: &str`. So the cache-invalidation regression described
+    /// above is NOT fixed by this method's existence alone — it is
+    /// currently dead code from those callers' point of view, exercised
+    /// only by its own unit tests and by any provider override.
+    ///
+    /// TODO(DAG K): wire `AccountedFastCompletion::complete_one` /
+    /// `complete_fast_inner` (`crates/goose/src/agents/reply_parts.rs`) to
+    /// build a `SystemPromptParts` and call `complete_split` instead of
+    /// `complete`, so the planner/reviewer/summarizer callers above actually
+    /// benefit. Measure the effect on `cost_ledger.cache_read_tokens` before
+    /// and after wiring it — this is a behavior change to cost accounting,
+    /// not just plumbing, and should not land right before a release without
+    /// that measurement.
+    ///
+    /// Additive on purpose, exactly like [`Self::stream_split`]: the default
+    /// flattens the split via [`SystemPromptParts::render`] and calls
+    /// [`Self::complete`], so a provider that does not override it is
+    /// byte-for-byte unchanged.
+    async fn complete_split(
+        &self,
+        model_config: &ModelConfig,
+        session_id: &str,
+        system: &SystemPromptParts,
+        messages: &[Message],
+        tools: &[Tool],
+    ) -> Result<(Message, ProviderUsage), ProviderError> {
+        self.complete(model_config, session_id, &system.render(), messages, tools)
+            .await
+    }
+
     /// Try fast model first, fall back to regular model on failure.
     async fn complete_fast(
         &self,
@@ -635,6 +1100,7 @@ pub trait Provider: Send + Sync {
         let fast_config = model_config.use_fast_model();
 
         let result = self
+            // permagent-dispatch: seam=provider_base_fast_transport_v1 class=excluded reason=caller_owned_fast_accounting authority=accounted_fast_completion
             .complete(&fast_config, session_id, system, messages, tools)
             .await;
 
@@ -648,6 +1114,7 @@ pub trait Provider: Send + Sync {
                         e,
                         model_config.model_name
                     );
+                    // permagent-dispatch: seam=provider_base_fast_fallback_transport_v1 class=excluded reason=caller_owned_fast_accounting authority=accounted_fast_completion
                     self.complete(&model_config, session_id, system, messages, tools)
                         .await
                 } else {
@@ -692,51 +1159,17 @@ pub trait Provider: Send + Sync {
             return Ok(all_models);
         }
 
-        let registry = CanonicalModelRegistry::bundled().map_err(|e| {
+        // `current()` (refreshed copy when usable, else bundled) so a model only the
+        // refreshed price table knows is not filtered out of the picker.
+        let registry = crate::providers::canonical::current_registry().map_err(|e| {
             ProviderError::ExecutionError(format!("Failed to load canonical registry: {}", e))
         })?;
-
-        let provider_name = self.get_name();
-
-        // Get all text-capable models with their release dates
-        let mut models_with_dates: Vec<(String, Option<String>)> = all_models
-            .iter()
-            .filter_map(|model| {
-                let canonical_id = map_to_canonical_model(provider_name, model, registry)?;
-
-                let (provider, model_name) = canonical_id.split_once('/')?;
-                let canonical_model = registry.get(provider, model_name)?;
-
-                if !canonical_model
-                    .modalities
-                    .input
-                    .contains(&crate::providers::canonical::Modality::Text)
-                {
-                    return None;
-                }
-
-                if !canonical_model.tool_call && !self.get_model_config().toolshim {
-                    return None;
-                }
-
-                let release_date = canonical_model.release_date.clone();
-
-                Some((model.clone(), release_date))
-            })
-            .collect();
-
-        // Sort by release date (most recent first), then alphabetically for models without dates
-        models_with_dates.sort_by(|a, b| match (&a.1, &b.1) {
-            (Some(date_a), Some(date_b)) => date_b.cmp(date_a),
-            (Some(_), None) => std::cmp::Ordering::Less,
-            (None, Some(_)) => std::cmp::Ordering::Greater,
-            (None, None) => a.0.cmp(&b.0),
-        });
-
-        let inventory_models: Vec<String> = models_with_dates
-            .into_iter()
-            .map(|(name, _)| name)
-            .collect();
+        let inventory_models = recommended_from_registry(
+            self.get_name(),
+            &all_models,
+            self.get_model_config().toolshim,
+            registry.as_ref(),
+        );
 
         if inventory_models.is_empty() {
             Ok(all_models)
@@ -749,14 +1182,14 @@ pub trait Provider: Send + Sync {
         &self,
         provider_model: &str,
     ) -> Result<Option<String>, ProviderError> {
-        let registry = CanonicalModelRegistry::bundled().map_err(|e| {
+        let registry = crate::providers::canonical::current_registry().map_err(|e| {
             ProviderError::ExecutionError(format!("Failed to load canonical registry: {}", e))
         })?;
 
         Ok(map_to_canonical_model(
             self.get_name(),
             provider_model,
-            registry,
+            registry.as_ref(),
         ))
     }
 
@@ -774,6 +1207,38 @@ pub trait Provider: Send + Sync {
 
     async fn supports_cache_control(&self) -> bool {
         false
+    }
+
+    /// The context window, in tokens, this provider will really run
+    /// `model_config`'s requests in, when it can know that for certain before
+    /// sending — a local server whose loaded window is fixed (Ollama reads it
+    /// from `/api/show`). `None` when it cannot tell, which is every cloud
+    /// provider: their overflow is a normal 400 that compaction answers.
+    ///
+    /// Routing reads this to keep a goal off a local model whose window
+    /// cannot hold the worker's first request. Decorators must forward it.
+    async fn request_context_window(&self, _model_config: &ModelConfig) -> Option<usize> {
+        None
+    }
+
+    /// Refuse, before anything is sent, a request this provider already
+    /// knows it cannot serve whole — the same `ContextLengthExceeded` its
+    /// `stream` would return for the same request. `Ok(())` when it fits or
+    /// the provider cannot tell (the default).
+    ///
+    /// A dispatched worker runs this on its first request so a refusal ends
+    /// the attempt at once with a classified `context_exceeded`, which the
+    /// orchestrator's local→cloud fallback acts on, instead of the agent loop
+    /// compacting a conversation that has nothing in it yet. Decorators must
+    /// forward it.
+    async fn preflight_request(
+        &self,
+        _model_config: &ModelConfig,
+        _system: &str,
+        _messages: &[Message],
+        _tools: &[Tool],
+    ) -> Result<(), ProviderError> {
+        Ok(())
     }
 
     /// Create embeddings if supported. Default implementation returns an error.
@@ -797,50 +1262,17 @@ pub trait Provider: Send + Sync {
             .collect()
     }
 
-    /// Generate a session name/description based on the conversation history
-    /// Creates a prompt asking for a concise description in 4 words or less.
+    /// Generate a session name from conversation history without model spend.
+    ///
+    /// Session naming is housekeeping, not user-requested inference. Keeping it
+    /// local prevents an empty/attachment-only first turn from bypassing the
+    /// task budget through a background `complete_fast` call.
     async fn generate_session_name(
         &self,
-        session_id: &str,
+        _session_id: &str,
         messages: &Conversation,
     ) -> Result<String, ProviderError> {
-        if let Some(title) = local_session_title(messages) {
-            return Ok(title);
-        }
-        let context = self.get_initial_user_messages(messages);
-        let system = crate::prompt_template::render_template(
-            "session_name.md",
-            &std::collections::HashMap::<String, String>::new(),
-        )
-        .map_err(|e| ProviderError::ContextLengthExceeded(e.to_string()))?;
-
-        use super::cli_common::{
-            SESSION_NAME_BEGIN_MARKER, SESSION_NAME_END_MARKER, SESSION_NAME_SUFFIX,
-        };
-        let user_text = format!(
-            "{}\n{}\n{}\n\n{}",
-            SESSION_NAME_BEGIN_MARKER,
-            context.join("\n"),
-            SESSION_NAME_END_MARKER,
-            SESSION_NAME_SUFFIX,
-        );
-        let message = Message::user().with_text(&user_text);
-        let result = self
-            .complete_fast(session_id, &system, &[message], &[])
-            .await?;
-
-        let raw: String = result
-            .0
-            .content
-            .iter()
-            .filter_map(|c| c.as_text())
-            .collect();
-        let description = strip_xml_tags(&raw)
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-
-        Ok(safe_truncate(&extract_short_title(&description), 100))
+        Ok(local_session_title_or_default(messages))
     }
 
     /// Configure OAuth authentication for this provider
@@ -947,6 +1379,58 @@ pub async fn collect_stream(
     }
 }
 
+/// The canonical-registry filter behind `fetch_recommended_models`: keep the
+/// text-capable, tool-calling (or toolshimmed) models the registry knows, newest
+/// release first. Takes the registry so a test can supply one that knows a model
+/// the bundled table does not. An empty result means "nothing survived" and the
+/// caller falls back to the unfiltered list.
+fn recommended_from_registry(
+    provider_name: &str,
+    all_models: &[String],
+    toolshim: bool,
+    registry: &CanonicalModelRegistry,
+) -> Vec<String> {
+    // Get all text-capable models with their release dates
+    let mut models_with_dates: Vec<(String, Option<String>)> = all_models
+        .iter()
+        .filter_map(|model| {
+            let canonical_id = map_to_canonical_model(provider_name, model, registry)?;
+
+            let (provider, model_name) = canonical_id.split_once('/')?;
+            let canonical_model = registry.get(provider, model_name)?;
+
+            if !canonical_model
+                .modalities
+                .input
+                .contains(&crate::providers::canonical::Modality::Text)
+            {
+                return None;
+            }
+
+            if !canonical_model.tool_call && !toolshim {
+                return None;
+            }
+
+            let release_date = canonical_model.release_date.clone();
+
+            Some((model.clone(), release_date))
+        })
+        .collect();
+
+    // Sort by release date (most recent first), then alphabetically for models without dates
+    models_with_dates.sort_by(|a, b| match (&a.1, &b.1) {
+        (Some(date_a), Some(date_b)) => date_b.cmp(date_a),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => a.0.cmp(&b.0),
+    });
+
+    models_with_dates
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -954,6 +1438,44 @@ mod tests {
     use test_case::test_case;
 
     use serde_json::json;
+
+    #[test]
+    fn provider_usage_deserializes_legacy_records_without_served_model() {
+        let usage: ProviderUsage = serde_json::from_value(json!({
+            "model": "requested-model",
+            "usage": {}
+        }))
+        .expect("legacy ProviderUsage JSON remains readable");
+        assert_eq!(usage.served_model_observed, None);
+    }
+
+    /// A model only the refreshed registry knows must survive the picker filter
+    /// (the point of reading `current()` instead of `bundled()`).
+    #[test]
+    fn recommended_keeps_a_model_only_the_supplied_registry_knows() {
+        let mut registry = CanonicalModelRegistry::new();
+        let model: crate::providers::canonical::CanonicalModel = serde_json::from_value(json!({
+            "id": "openai/zz-only-in-refreshed-snapshot",
+            "name": "Only in refreshed",
+            "tool_call": true,
+            "modalities": {"input": ["text"], "output": ["text"]},
+            "release_date": "2099-01-01"
+        }))
+        .unwrap();
+        registry.register("openai", "zz-only-in-refreshed-snapshot", model);
+
+        let all = vec![
+            "zz-only-in-refreshed-snapshot".to_string(),
+            "zz-unknown-anywhere".to_string(),
+        ];
+        let kept = recommended_from_registry("openai", &all, false, &registry);
+        assert_eq!(kept, vec!["zz-only-in-refreshed-snapshot".to_string()]);
+
+        // Nothing known -> empty (the caller then returns the unfiltered list).
+        let empty =
+            recommended_from_registry("openai", &all, false, &CanonicalModelRegistry::new());
+        assert!(empty.is_empty());
+    }
 
     #[test]
     fn test_strip_xml_tags() {
@@ -997,6 +1519,26 @@ mod tests {
     fn local_session_title_none_when_user_text_empty() {
         let conv = Conversation::new_unvalidated(vec![Message::user().with_text("   ")]);
         assert_eq!(local_session_title(&conv), None);
+        assert_eq!(local_session_title_or_default(&conv), "New Session");
+    }
+
+    #[test]
+    fn session_name_generation_has_no_provider_dispatch_fallback() {
+        let source = include_str!("base.rs");
+        let method = source
+            .split("async fn generate_session_name")
+            .nth(1)
+            .and_then(|tail| tail.split("/// Configure OAuth authentication").next())
+            .expect("generate_session_name method body");
+        assert!(
+            !method.contains(".complete("),
+            "session naming dispatched a full model"
+        );
+        assert!(
+            !method.contains(".complete_fast("),
+            "session naming dispatched a fast model"
+        );
+        assert!(method.contains("local_session_title_or_default"));
     }
 
     #[test]
@@ -1012,56 +1554,162 @@ mod tests {
 
     #[test]
     fn test_extract_short_title() {
+        // Short plain text stays as-is.
         assert_eq!(extract_short_title("List files"), "List files");
+        assert_eq!(extract_short_title("Hello world"), "Hello world");
+        // Line structure is kept: the first real line wins, not the last.
         assert_eq!(
-            extract_short_title(
-                r#"blah blah blah blah blah blah blah blah blah "List files in folder""#
-            ),
+            extract_short_title("List files in folder\nand then some more words here"),
             "List files in folder"
         );
+        // Wrapping quotes/backticks are stripped.
         assert_eq!(
-            extract_short_title(
-                "blah blah blah blah blah blah blah blah blah `View current files`"
-            ),
+            extract_short_title("`View current files`"),
             "View current files"
         );
         assert_eq!(
-            extract_short_title(
-                r#"stuff stuff stuff stuff stuff stuff stuff stuff "Abc title" "Zzz title""#
-            ),
-            "Zzz title"
-        );
-        assert_eq!(
-            extract_short_title(
-                "long long long long long long long long long\nList files in folder"
-            ),
-            "List files in folder"
-        );
-        assert_eq!(
-            extract_short_title(
-                r#"lots of words here and there and more and more "single" final line here"#
-            ),
-            "lots of words here and there and more and more \"single\" final line here"
-        );
-        assert_eq!(extract_short_title("Hello world"), "Hello world");
-        assert_eq!(
-            extract_short_title(
-                r#"1. Analyze the request. 2. The user's message says list files. 3. "List current folder files" fits perfectly. Result: List current folder files"#
-            ),
-            "List current folder files"
-        );
-        assert_eq!(
-            extract_short_title(
-                r#"the user's phrasing is about listing files and the user's intent is clear. "List folder files" is best"#
-            ),
+            extract_short_title("\"List folder files\""),
             "List folder files"
         );
+        // Quoted spans inside long text are NOT picked as the title.
         assert_eq!(
             extract_short_title(
-                "lots of reasoning here about what to call it\nList current folder files"
+                r#"Summarise the release notes and mention "Abc title" and "Zzz title" at the end"#
             ),
-            "List current folder files"
+            "Summarise the release notes and mention \"Abc title\" and \"Zzz title\" at the end"
         );
+        // Cut at the first sentence end.
+        assert_eq!(
+            extract_short_title("Rename the build step. Then rerun the tests and report back."),
+            "Rename the build step"
+        );
+        // List numbers and abbreviations are not sentence ends.
+        assert_eq!(
+            extract_short_title("1. Compare e.g. two routers"),
+            "Compare e.g. two routers"
+        );
+        // Over ~80 chars: cut on a word boundary with an ellipsis.
+        let long = "word ".repeat(40);
+        let title = extract_short_title(&long);
+        assert!(title.ends_with('…'), "{title}");
+        assert!(title.chars().count() <= TITLE_MAX_CHARS + 1, "{title}");
+        // Boilerplate preambles and bare headings are skipped.
+        assert_eq!(
+            extract_short_title(
+                "You are a helpful agent.\n# Heading\nWorking directory: /tmp\nDo the thing"
+            ),
+            "Do the thing"
+        );
+        // A `Goal:` line wins over earlier prose.
+        assert_eq!(
+            extract_short_title("Some context first\nGoal: ship the watch app"),
+            "ship the watch app"
+        );
+        // A punctuation/brace-heavy line is never the title.
+        assert_eq!(
+            extract_short_title("{name: 'x', depth: 25|50}\nAdd scroll depth tracking"),
+            "Add scroll depth tracking"
+        );
+        // A markdown heading as the only line still yields readable text.
+        assert_eq!(extract_short_title("# Fix login"), "Fix login");
+    }
+
+    /// (a) The Grow coding-agent prompt shape (codingAgentDirective.ts): a
+    /// "You are …" preamble, a working directory, then a `## Task` section, with
+    /// a code literal in a later bullet that the old heuristic picked.
+    #[test]
+    fn local_session_title_uses_task_section_of_grow_prompt() {
+        let prompt = "You are a coding agent working in the repository for \"example.com\".\n\
+Working directory: /Users/me/dev/example\n\
+Implement the growth action below in this repo. Do not stop at drafting copy in chat — write the change into the right files.\n\
+\n\
+## Task\n\
+Fix event_cta_click funnel leak: 3,836 impressions → 940 clicks (24.5% CTR) suggests either CTA placement or copy issues\n\
+Category: conversion\n\
+\n\
+## What to do\n\
+Move the CTA above the fold and test new copy.\n\
+\n\
+## Steps\n\
+1. Add a scroll-depth event.\n\
+- Track `{name: 'scroll_depth', depth: 25|50|75|100, event_id: '[event-id]'}` on the event page\n\
+\n\
+## Deliverable\n\
+Commit the change.";
+        let conv = Conversation::new_unvalidated(vec![Message::user().with_text(prompt)]);
+        let title = local_session_title(&conv).expect("grow prompt yields a title");
+        assert!(
+            title.starts_with("Fix event_cta_click funnel leak: 3,836 impressions → 940 clicks"),
+            "{title}"
+        );
+        assert!(title.ends_with('…'), "{title}");
+        assert!(!title.contains('{'), "{title}");
+        assert!(!title.contains("scroll_depth"), "{title}");
+    }
+
+    /// (b) A health-review-like prompt with a quoted phrase deep inside: the
+    /// title comes from the opening sentence, not the quoted phrase.
+    #[test]
+    fn local_session_title_ignores_quoted_phrase_in_health_review_prompt() {
+        let prompt = "Review Permagent's own logs for the exact last 24 hours. This is a\n\
+diagnostic job, not a free-form log hunt: the bundled evidence collector owns\n\
+file enumeration, timestamps, mirror de-duplication, aggregation, and latency\n\
+pairing.\n\
+\n\
+## Diagnostic rules\n\
+\n\
+- Session 20260827_1's 129 warnings were the sanitizer dropping Top-of-Mind\n\
+  because `\"Merged text content\"` was treated as unexpected.\n";
+        let conv = Conversation::new_unvalidated(vec![Message::user().with_text(prompt)]);
+        let title = local_session_title(&conv).expect("health prompt yields a title");
+        assert_eq!(
+            title,
+            "Review Permagent's own logs for the exact last 24 hours"
+        );
+        assert!(!title.contains("Merged text content"), "{title}");
+    }
+
+    /// (c) A short plain chat message stays as typed.
+    #[test]
+    fn local_session_title_keeps_short_chat_message() {
+        let conv = Conversation::new_unvalidated(vec![
+            Message::user().with_text("what's the weather in Lisbon today")
+        ]);
+        assert_eq!(
+            local_session_title(&conv).as_deref(),
+            Some("what's the weather in Lisbon today")
+        );
+    }
+
+    /// (d) A specific recipe title names the session; the generic coding
+    /// harness title does not, so those sessions fall back to the prompt.
+    #[test]
+    fn recipe_session_title_uses_specific_titles_only() {
+        let recipe = |title: &str| {
+            crate::recipe::Recipe::builder()
+                .version("1.0.0")
+                .title(title)
+                .description("d")
+                .prompt("p")
+                .build()
+                .unwrap()
+        };
+        assert_eq!(
+            recipe_session_title(Some(&recipe("Nightly Health Review"))).as_deref(),
+            Some("Nightly Health Review")
+        );
+        assert_eq!(
+            recipe_session_title(Some(&recipe(
+                crate::tool_inspection::CODING_HARNESS_RECIPE_TITLE
+            ))),
+            None
+        );
+        assert_eq!(recipe_session_title(Some(&recipe("   "))), None);
+        assert_eq!(
+            recipe_session_title(Some(&recipe("Review {{ name }}"))),
+            None
+        );
+        assert_eq!(recipe_session_title(None), None);
     }
 
     #[test]
@@ -1194,7 +1842,7 @@ mod tests {
     #[test]
     fn test_provider_metadata_context_limits() {
         // Test that ProviderMetadata::new correctly sets context limits
-        let test_models = vec!["gpt-4o", "claude-sonnet-4-20250514", "unknown-model"];
+        let test_models = vec!["gpt-4o", "claude-haiku-4-5-20251001", "unknown-model"];
         let metadata = ProviderMetadata::new(
             "test",
             "Test Provider",
@@ -1214,9 +1862,10 @@ mod tests {
         // gpt-4o should have 128k limit
         assert_eq!(*model_info.get("gpt-4o").unwrap(), 128_000);
 
-        // claude-sonnet-4-20250514 should have 200k limit
+        // claude-haiku-4-5-20251001 should have 200k limit (the claude-sonnet-4
+        // row this used to pin left the registry on 2026-10-02)
         assert_eq!(
-            *model_info.get("claude-sonnet-4-20250514").unwrap(),
+            *model_info.get("claude-haiku-4-5-20251001").unwrap(),
             200_000
         );
 
@@ -1283,5 +1932,179 @@ mod tests {
         assert_eq!(combined.total_tokens, Some(178));
         assert_eq!(combined.cache_read_input_tokens, Some(14));
         assert_eq!(combined.cache_write_input_tokens, Some(6));
+    }
+
+    /// A minimal provider that only implements `stream` (every other method
+    /// on the trait is the default) and records the exact `system` string it
+    /// was handed, so the default `complete_split` -> `complete` -> `stream`
+    /// chain can be verified without a real network call.
+    struct RecordingProvider {
+        seen_system: std::sync::Mutex<Option<String>>,
+    }
+
+    #[async_trait]
+    impl Provider for RecordingProvider {
+        fn get_name(&self) -> &str {
+            "recording-fixture"
+        }
+
+        fn get_model_config(&self) -> ModelConfig {
+            ModelConfig::new("test-model").unwrap()
+        }
+
+        async fn stream(
+            &self,
+            _model_config: &ModelConfig,
+            _session_id: &str,
+            system: &str,
+            _messages: &[Message],
+            _tools: &[Tool],
+        ) -> Result<MessageStream, ProviderError> {
+            *self.seen_system.lock().unwrap() = Some(system.to_string());
+            Ok(stream_from_single_message(
+                Message::assistant().with_text("ok"),
+                ProviderUsage::new("test-model".to_string(), Usage::default()),
+            ))
+        }
+    }
+
+    /// 2026-09-25 DAG K cost fix (HARNESS_COST_TRACE.md fix 8): a provider
+    /// that does not override `complete_split` gets the trait default's
+    /// `system.render()` — the stable prefix and volatile suffix
+    /// concatenated back into one flat string — proving the additive
+    /// contract documented on `Provider::complete_split` (byte-for-byte the
+    /// same as calling `complete` with that flat string directly).
+    #[tokio::test]
+    async fn complete_split_default_flattens_stable_and_volatile_via_render() {
+        let provider = RecordingProvider {
+            seen_system: std::sync::Mutex::new(None),
+        };
+        let parts = SystemPromptParts::new(
+            "STABLE: persona and tools".to_string(),
+            "VOLATILE: 3 jobs scheduled right now".to_string(),
+        );
+        let expected = parts.render();
+
+        provider
+            .complete_split(
+                &ModelConfig::new("test-model").unwrap(),
+                "session-1",
+                &parts,
+                &[Message::user().with_text("hi")],
+                &[],
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            provider.seen_system.lock().unwrap().as_deref(),
+            Some(expected.as_str()),
+            "complete_split's default must hand the provider system.render(), \
+             not the stable prefix alone or the two halves out of order"
+        );
+    }
+
+    /// A provider IS free to override `complete_split` to keep the split
+    /// intact for its own request builder (exactly what `AnthropicProvider`
+    /// now does, routing it through `stream_split` instead of flattening) —
+    /// this fixture proves the trait allows that override to run instead of
+    /// the default, which is the actual fix: a provider's non-streaming path
+    /// can place its cache breakpoint on the true stable prefix alone.
+    struct SplitAwareProvider {
+        seen_stable: std::sync::Mutex<Option<String>>,
+        seen_volatile: std::sync::Mutex<Option<String>>,
+    }
+
+    #[async_trait]
+    impl Provider for SplitAwareProvider {
+        fn get_name(&self) -> &str {
+            "split-aware-fixture"
+        }
+
+        fn get_model_config(&self) -> ModelConfig {
+            ModelConfig::new("test-model").unwrap()
+        }
+
+        async fn stream(
+            &self,
+            model_config: &ModelConfig,
+            session_id: &str,
+            system: &str,
+            messages: &[Message],
+            tools: &[Tool],
+        ) -> Result<MessageStream, ProviderError> {
+            // A caller with no split to offer: same fallback every provider's
+            // `stream` gets (mirrors `AnthropicProvider::stream`).
+            self.stream_split(
+                model_config,
+                session_id,
+                &SystemPromptParts::all_stable(system.to_string()),
+                messages,
+                tools,
+            )
+            .await
+        }
+
+        async fn stream_split(
+            &self,
+            _model_config: &ModelConfig,
+            _session_id: &str,
+            system: &SystemPromptParts,
+            _messages: &[Message],
+            _tools: &[Tool],
+        ) -> Result<MessageStream, ProviderError> {
+            *self.seen_stable.lock().unwrap() = Some(system.stable_prefix().to_string());
+            *self.seen_volatile.lock().unwrap() = Some(system.volatile_suffix().to_string());
+            Ok(stream_from_single_message(
+                Message::assistant().with_text("ok"),
+                ProviderUsage::new("test-model".to_string(), Usage::default()),
+            ))
+        }
+
+        async fn complete_split(
+            &self,
+            model_config: &ModelConfig,
+            session_id: &str,
+            system: &SystemPromptParts,
+            messages: &[Message],
+            tools: &[Tool],
+        ) -> Result<(Message, ProviderUsage), ProviderError> {
+            let stream = self
+                .stream_split(model_config, session_id, system, messages, tools)
+                .await?;
+            collect_stream(stream).await
+        }
+    }
+
+    #[tokio::test]
+    async fn complete_split_override_keeps_the_stable_and_volatile_halves_separate() {
+        let provider = SplitAwareProvider {
+            seen_stable: std::sync::Mutex::new(None),
+            seen_volatile: std::sync::Mutex::new(None),
+        };
+        let parts = SystemPromptParts::new(
+            "STABLE: persona and tools".to_string(),
+            "VOLATILE: 3 jobs scheduled right now".to_string(),
+        );
+
+        provider
+            .complete_split(
+                &ModelConfig::new("test-model").unwrap(),
+                "session-1",
+                &parts,
+                &[Message::user().with_text("hi")],
+                &[],
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            provider.seen_stable.lock().unwrap().as_deref(),
+            Some("STABLE: persona and tools")
+        );
+        assert_eq!(
+            provider.seen_volatile.lock().unwrap().as_deref(),
+            Some("VOLATILE: 3 jobs scheduled right now")
+        );
     }
 }

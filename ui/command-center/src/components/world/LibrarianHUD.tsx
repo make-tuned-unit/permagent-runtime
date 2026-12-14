@@ -3,7 +3,7 @@ import { COLORS } from './constants';
 import { api, eventsWsUrl } from '../../lib/api';
 import { wireEventType } from '../../lib/wireEvent';
 import { HudShell, Section, StatRow } from './HudShell';
-import { duration, ease, radius, space, textSize } from '../../styles/tokens';
+import { duration, ease, radius, space, textSize, alpha, font } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 
@@ -48,7 +48,7 @@ function phaseColors(c: {
     warming: { bg: c.staleSoft, text: c.warning, border: c.warning },
     describing: { bg: c.cyanSoft, text: c.cyan, border: c.borderHi },
     batch_complete: { bg: c.cyanSoft, text: c.cyan, border: c.borderHi },
-    error: { bg: `${c.dangerStrong}26`, text: c.dangerStrong, border: c.dangerStrong },
+    error: { bg: alpha(c.dangerStrong, 0.149), text: c.dangerStrong, border: c.dangerStrong },
   } as const;
 }
 
@@ -136,11 +136,11 @@ function formatRelativeTime(iso: string | null): string {
 
 function phaseName(phase: LibrarianPhase): string {
   switch (phase) {
-    case 'idle': return 'IDLE';
-    case 'warming': return 'WARMING';
-    case 'describing': return 'DESCRIBING';
-    case 'batch_complete': return 'COMPLETE';
-    case 'error': return 'ERROR';
+    case 'idle': return 'Idle';
+    case 'warming': return 'Warming';
+    case 'describing': return 'Describing';
+    case 'batch_complete': return 'Complete';
+    case 'error': return 'Error';
   }
 }
 
@@ -251,7 +251,6 @@ export function LibrarianHUD({ visible, onClose }: LibrarianHUDProps) {
       borderRadius: radius.xs,
       fontSize: textSize.micro,
       fontWeight: 700,
-      letterSpacing: '0.08em',
       background: colors.bg,
       color: colors.text,
       border: `1px solid ${colors.border}`,
@@ -264,7 +263,7 @@ export function LibrarianHUD({ visible, onClose }: LibrarianHUDProps) {
     <HudShell
       visible={visible}
       onClose={onClose}
-      title="THE LIBRARIAN"
+      title="The Librarian"
       statusPill={statusPill}
     >
       {/* Phase task description */}
@@ -276,7 +275,7 @@ export function LibrarianHUD({ visible, onClose }: LibrarianHUDProps) {
 
       {/* Current memory + streaming tokens */}
       {(status.current_memory || stream.tokens) && (
-        <Section title="CURRENT MEMORY" trimColor={COLORS.neonAmber}>
+        <Section title="Current Memory" trimColor={COLORS.neonAmber}>
           {status.current_memory && (
             <div style={{ fontSize: textSize.micro, color: theme.text, marginBottom: space.xs }}>
               <span style={{ color: COLORS.neonAmber, fontWeight: 600 }}>
@@ -316,7 +315,7 @@ export function LibrarianHUD({ visible, onClose }: LibrarianHUDProps) {
       )}
 
       {/* Stats */}
-      <Section title="MEMORY STATS" trimColor={COLORS.neonCyan}>
+      <Section title="Memory Stats" trimColor={COLORS.neonCyan}>
         <StatRow label="Total memories" value={lt.total_memories} />
         <StatRow label="Described" value={`${lt.described} (${descPct}%)`} />
         <StatRow label="Pending" value={lt.pending} />
@@ -324,17 +323,19 @@ export function LibrarianHUD({ visible, onClose }: LibrarianHUDProps) {
         <div style={{ marginTop: space.sm, height: 4, background: theme.fillSubtle, borderRadius: radius.xs }}>
           <div style={{
             height: '100%',
-            width: `${descPct}%`,
-            background: `linear-gradient(90deg, ${COLORS.neonCyan}80, ${COLORS.neonCyan})`,
+            width: '100%',
+            transform: `scaleX(${descPct / 100})`,
+            transformOrigin: 'left',
+            background: `linear-gradient(90deg, ${alpha(COLORS.neonCyan, 0.502)}, ${COLORS.neonCyan})`,
             borderRadius: radius.xs,
-            transition: `width ${duration.smooth}ms ${ease.smooth}`,
+            transition: `transform ${duration.smooth}ms ${ease.smooth}`,
           }} />
         </div>
       </Section>
 
       {/* Session */}
       {ss.batch_started_at && (
-        <Section title="SESSION" trimColor={COLORS.neonAmber}>
+        <Section title="Session" trimColor={COLORS.neonAmber}>
           <StatRow label="Described this session" value={ss.memories_described_this_session} />
           <StatRow
             label="Avg per memory"
@@ -344,7 +345,7 @@ export function LibrarianHUD({ visible, onClose }: LibrarianHUDProps) {
       )}
 
       {/* Schedule */}
-      <Section title="SCHEDULE" trimColor={COLORS.marbleVeining}>
+      <Section title="Schedule" trimColor={COLORS.marbleVeining}>
         <StatRow label="Model" value={status.model} />
         <StatRow label="Provider" value={status.provider} />
         <StatRow label="Next window" value={formatRelativeTime(schedule.next_window_start)} />
@@ -353,7 +354,7 @@ export function LibrarianHUD({ visible, onClose }: LibrarianHUDProps) {
 
       {/* Error */}
       {status.error_message && (
-        <Section title="ERROR" trimColor={theme.dangerStrong}>
+        <Section title="Error" trimColor={theme.dangerStrong}>
           <div style={{ fontSize: textSize.micro, color: theme.dangerStrong, wordBreak: 'break-word' }}>
             {status.error_message}
           </div>
@@ -367,7 +368,7 @@ export function LibrarianHUD({ visible, onClose }: LibrarianHUDProps) {
             {runMessage}
           </div>
         )}
-        <Button
+        <Button size="legacy"
           colors={theme}
           type="button"
           onClick={handleRunNow}
@@ -384,19 +385,19 @@ export function LibrarianHUD({ visible, onClose }: LibrarianHUDProps) {
 // ── Styles ───────────────────────────────────────────────────────────
 
 const actionBtnVars = {
-  '--pa-btn-bg': `${COLORS.neonCyan}15`,
+  '--pa-btn-bg': alpha(COLORS.neonCyan, 0.082),
   '--pa-btn-fg': COLORS.neonCyan,
-  '--pa-btn-border': `${COLORS.neonCyan}40`,
-  '--pa-btn-bg-hover': `${COLORS.neonCyan}26`,
-  '--pa-btn-border-hover': `${COLORS.neonCyan}70`,
-  '--pa-btn-bg-active': `${COLORS.neonCyan}15`,
+  '--pa-btn-border': alpha(COLORS.neonCyan, 0.251),
+  '--pa-btn-bg-hover': alpha(COLORS.neonCyan, 0.149),
+  '--pa-btn-border-hover': alpha(COLORS.neonCyan, 0.439),
+  '--pa-btn-bg-active': alpha(COLORS.neonCyan, 0.082),
   '--pa-btn-pad': '6px 0',
   '--pa-btn-radius': `${radius.xs}px`,
   '--pa-btn-weight': 600,
   width: '100%',
-  fontSize: textSize.micro,
-  fontFamily: 'monospace',
-  letterSpacing: '0.05em',
+  // read at render, so it follows the text-size setting (M2)
+  get fontSize() { return textSize.micro; },
+  fontFamily: font.mono,
 } as CSSProperties;
 
 const cursorStyle: React.CSSProperties = {

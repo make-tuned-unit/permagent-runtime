@@ -372,11 +372,13 @@ async fn chart(symbol: &str, range: &str) -> Result<serde_json::Value, String> {
     Ok(body)
 }
 
+const QUOTE_RANGE: &str = "1d";
+
 /// Fetch one symbol. `Err` means we could not get an answer — the caller must
 /// say so rather than substituting anything it remembers.
 pub async fn quote(symbol: &str) -> Result<Quote, String> {
     let symbol = normalize_symbol(symbol)?;
-    let body = chart(&symbol, "5d").await?;
+    let body = chart(&symbol, QUOTE_RANGE).await?;
     parse_quote(&body, &symbol)
 }
 
@@ -501,6 +503,25 @@ pub async fn daily_bars(symbol: &str, range: &str) -> Result<Vec<DailyBar>, Bars
     parse_bars(&body)
 }
 
+/// Holdings scans need the adjusted bars and optional year-high metadata from
+/// the same chart response. Keep one request in flight across overlapping
+/// scans so a larger portfolio does not fan out in the background.
+pub async fn holding_bars(symbol: &str) -> Result<(Vec<DailyBar>, Option<f64>), BarsError> {
+    static HOLDING_REQUEST: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let symbol = normalize_symbol(symbol).map_err(BarsError::Fetch)?;
+    let _request = HOLDING_REQUEST
+        .acquire()
+        .await
+        .expect("holding semaphore is never closed");
+    let body = chart(&symbol, DEFAULT_BARS_RANGE)
+        .await
+        .map_err(BarsError::Fetch)?;
+    let high = body
+        .pointer("/chart/result/0/meta/fiftyTwoWeekHigh")
+        .and_then(serde_json::Value::as_f64);
+    Ok((parse_bars(&body)?, high))
+}
+
 /// Pull an adjusted OHLCV series out of a chart response. Testable without
 /// the network.
 ///
@@ -596,9 +617,28 @@ pub fn parse_quote(body: &serde_json::Value, symbol: &str) -> Result<Quote, Stri
         .ok_or("the market data source returned no result for that symbol")?;
     let meta = result.get("meta").unwrap_or(&serde_json::Value::Null);
 
-    let f = |key: &str| meta.get(key).and_then(|v| v.as_f64());
+    let f = |key: &str| {
+        meta.get(key)
+            .and_then(|v| v.as_f64())
+            .filter(|v| v.is_finite())
+    };
     let price = f("regularMarketPrice");
-    let previous_close = f("chartPreviousClose").or_else(|| f("previousClose"));
+    let is_single_day_chart = meta
+        .get("range")
+        .and_then(|v| v.as_str())
+        .is_some_and(|r| r.eq_ignore_ascii_case("1d"));
+    // Prefer an explicit daily session previous-close field when present.
+    // `chartPreviousClose` is the baseline before the requested chart range, so
+    // it is only a valid daily previous close when the payload proves a 1d
+    // single-session chart; on multi-day or unknown-range payloads, keep it
+    // unknown rather than reporting multi-day movement as daily movement.
+    let previous_close = f("regularMarketPreviousClose")
+        .or_else(|| f("previousClose"))
+        .or_else(|| {
+            is_single_day_chart
+                .then(|| f("chartPreviousClose"))
+                .flatten()
+        });
 
     let (change, change_percent) = match (price, previous_close) {
         (Some(p), Some(pc)) if pc != 0.0 => (Some(p - pc), Some((p - pc) / pc * 100.0)),
@@ -753,9 +793,10 @@ mod tests {
         let v = chart(serde_json::json!({
             "symbol": "AAPL", "longName": "Apple Inc.", "currency": "USD",
             "fullExchangeName": "NasdaqGS", "regularMarketPrice": 210.0,
-            "chartPreviousClose": 200.0, "regularMarketDayHigh": 212.0,
-            "regularMarketDayLow": 205.0, "fiftyTwoWeekHigh": 260.0,
-            "fiftyTwoWeekLow": 164.0, "regularMarketVolume": 51_000_000,
+            "range": "1d", "chartPreviousClose": 200.0,
+            "regularMarketDayHigh": 212.0, "regularMarketDayLow": 205.0,
+            "fiftyTwoWeekHigh": 260.0, "fiftyTwoWeekLow": 164.0,
+            "regularMarketVolume": 51_000_000,
             "regularMarketTime": 1_754_000_000i64, "marketState": "REGULAR"
         }));
         let q = parse_quote(&v, "AAPL").unwrap();
@@ -766,6 +807,110 @@ mod tests {
         assert_eq!(q.change_percent, Some(5.0));
         assert!(!q.market_closed);
         assert!(q.quoted_at.is_some());
+    }
+
+    #[test]
+    fn quote_requests_single_day_range_while_history_stays_multi_day() {
+        assert_eq!(QUOTE_RANGE, "1d");
+        assert_eq!(DEFAULT_BARS_RANGE, "300d");
+    }
+
+    #[test]
+    fn daily_previous_close_wins_over_multiday_chart_baseline() {
+        // Reproduces the 2026-12-03 AAPL bug: a 5d chart carries a 5-day
+        // `chartPreviousClose` (355.58) distinct from the real prior session
+        // close (`previousClose` = 350.95).
+        let v = chart(serde_json::json!({
+            "symbol": "AAPL",
+            "range": "5d",
+            "regularMarketPrice": 345.445,
+            "previousClose": 350.95,
+            "chartPreviousClose": 355.58,
+            "marketState": "REGULAR"
+        }));
+        let q = parse_quote(&v, "AAPL").unwrap();
+        assert_eq!(q.previous_close, Some(350.95));
+        let expected_change = 345.445 - 350.95;
+        let expected_pct = expected_change / 350.95 * 100.0;
+        assert!((q.change.unwrap() - expected_change).abs() < 1e-9);
+        assert!((q.change_percent.unwrap() - expected_pct).abs() < 1e-9);
+
+        // `regularMarketPreviousClose` takes precedence over both if present.
+        let v_reg = chart(serde_json::json!({
+            "symbol": "AAPL",
+            "range": "5d",
+            "regularMarketPrice": 345.445,
+            "regularMarketPreviousClose": 350.95,
+            "previousClose": 351.00,
+            "chartPreviousClose": 355.58
+        }));
+        let q_reg = parse_quote(&v_reg, "AAPL").unwrap();
+        assert_eq!(q_reg.previous_close, Some(350.95));
+    }
+
+    #[test]
+    fn multiday_or_unknown_range_chart_baseline_is_not_used_for_daily_movement() {
+        // Multi-day payload with null `previousClose` and only a 5d baseline:
+        // must stay honestly unknown rather than reporting a 5d move as daily.
+        let five_day = chart(serde_json::json!({
+            "symbol": "AAPL",
+            "range": "5d",
+            "regularMarketPrice": 345.445,
+            "previousClose": null,
+            "chartPreviousClose": 355.58,
+            "marketState": "REGULAR"
+        }));
+        let q5 = parse_quote(&five_day, "AAPL").unwrap();
+        assert_eq!(q5.price, Some(345.445));
+        assert_eq!(q5.previous_close, None);
+        assert_eq!(q5.change, None);
+        assert_eq!(q5.change_percent, None);
+
+        // Absent/null range cannot prove `chartPreviousClose` is same-session.
+        let unknown_range = chart(serde_json::json!({
+            "symbol": "AAPL",
+            "regularMarketPrice": 345.445,
+            "chartPreviousClose": 355.58
+        }));
+        let qu = parse_quote(&unknown_range, "AAPL").unwrap();
+        assert_eq!(qu.previous_close, None);
+        assert_eq!(qu.change, None);
+        assert_eq!(qu.change_percent, None);
+    }
+
+    #[test]
+    fn single_day_chart_uses_chart_previous_close_across_sessions_without_series_arrays() {
+        // After-hours and closed-market 1d payloads may omit `previousClose`
+        // and carry no `timestamp`/`indicators` arrays; `range: "1d"` proves
+        // `chartPreviousClose` is the prior session baseline.
+        for state in ["POST", "CLOSED"] {
+            let v = chart(serde_json::json!({
+                "symbol": "AAPL",
+                "range": "1d",
+                "regularMarketPrice": 345.445,
+                "previousClose": null,
+                "chartPreviousClose": 350.95,
+                "marketState": state
+            }));
+            let q = parse_quote(&v, "AAPL").unwrap();
+            assert!(q.market_closed, "state {state} should mark market_closed");
+            assert_eq!(q.previous_close, Some(350.95));
+            assert!((q.change.unwrap() - (345.445 - 350.95)).abs() < 1e-9);
+        }
+
+        // If a 1d payload has both fields null/missing, movement remains unknown.
+        let missing = chart(serde_json::json!({
+            "symbol": "AAPL",
+            "range": "1d",
+            "regularMarketPrice": 345.445,
+            "previousClose": null,
+            "chartPreviousClose": null,
+            "marketState": "CLOSED"
+        }));
+        let qm = parse_quote(&missing, "AAPL").unwrap();
+        assert_eq!(qm.previous_close, None);
+        assert_eq!(qm.change, None);
+        assert_eq!(qm.change_percent, None);
     }
 
     #[test]
@@ -793,12 +938,22 @@ mod tests {
         // A zero previous close must not divide.
         let q0 = parse_quote(
             &chart(serde_json::json!({
-                "symbol": "X", "regularMarketPrice": 10.0, "chartPreviousClose": 0.0
+                "symbol": "X", "regularMarketPrice": 10.0, "range": "1d", "chartPreviousClose": 0.0
             })),
             "X",
         )
         .unwrap();
+        assert_eq!(q0.change, None);
         assert_eq!(q0.change_percent, None);
+        let q0_prev = parse_quote(
+            &chart(serde_json::json!({
+                "symbol": "X", "regularMarketPrice": 10.0, "previousClose": 0.0
+            })),
+            "X",
+        )
+        .unwrap();
+        assert_eq!(q0_prev.change, None);
+        assert_eq!(q0_prev.change_percent, None);
     }
 
     #[test]

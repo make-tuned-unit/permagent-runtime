@@ -11,25 +11,99 @@ const NO_MATCH_PREVIEW_LINES: usize = 20;
 /// Cap on how many differing lines the no-match diff renders.
 const MAX_DIFF_LINES: usize = 20;
 
-/// Default cap on an UNPAGED `file_read` (no `line`/`limit` given): return at
-/// most this many lines. Mirrors the shell tool's 2000-line clamp — a single
-/// unpaged read of a huge file (a lockfile, a bundle) would otherwise blow a
-/// small local model's context in one shot. Explicit `line`/`limit` args page
-/// through anything and bypass this cap.
+/// Default cap on an UNPAGED `read` (no `start_line`/`end_line` given): return
+/// at most this many lines. Mirrors the shell tool's 2000-line clamp — a
+/// single unpaged read of a huge file (a lockfile, a bundle) would otherwise
+/// blow a small local model's context in one shot. Explicit `start_line`/
+/// `end_line` args page through anything and bypass this cap.
 const DEFAULT_READ_MAX_LINES: usize = 2000;
 /// Companion byte cap for an unpaged read — binds first for a file that is few
 /// lines but enormous (e.g. a minified one-line bundle).
 const DEFAULT_READ_MAX_BYTES: usize = 100_000;
 
+/// Opening words of every `edit`/`write` result that left the file's bytes
+/// exactly as they were. A distinct, non-error result: nothing failed, but
+/// nothing changed either, so it must never read (or count) as an edit.
+///
+/// B0 run 2026-09-29 (worker `20260929_3`): an edit whose replacement equalled
+/// the text it replaced was reported as `Edited ... (7 lines -> 7 lines)` and
+/// counted as a file change by the turn budget's progress check.
+pub const NO_CHANGE_RESULT_PREFIX: &str = "No change:";
+
+/// Lines of context shown on each side of the target region in a no-change
+/// result.
+const NO_CHANGE_CONTEXT_LINES: usize = 2;
+/// Cap on the lines a no-change result shows.
+const NO_CHANGE_MAX_LINES: usize = 40;
+
+/// Whether `result` is a successful `edit`/`write` that changed nothing on
+/// disk ([`NO_CHANGE_RESULT_PREFIX`]). Such a call is not progress.
+pub fn is_no_change_result(result: &CallToolResult) -> bool {
+    result.is_error != Some(true)
+        && result.content.first().is_some_and(|content| {
+            matches!(&content.raw, rmcp::model::RawContent::Text(text)
+                if text.text.starts_with(NO_CHANGE_RESULT_PREFIX))
+        })
+}
+
+/// The lines of `content` around the byte range `start..end`, numbered
+/// 1-based, with [`NO_CHANGE_CONTEXT_LINES`] of context, so a no-change
+/// result shows the model what the target region reads now.
+fn numbered_region(content: &str, start: usize, end: usize) -> String {
+    let first_line = content
+        .get(..start.min(content.len()))
+        .map(|head| head.matches('\n').count())
+        .unwrap_or(0);
+    let last_line = content
+        .get(..end.min(content.len()))
+        .map(|head| head.matches('\n').count())
+        .unwrap_or(first_line)
+        .max(first_line);
+    let from = first_line.saturating_sub(NO_CHANGE_CONTEXT_LINES);
+    let to = (last_line + NO_CHANGE_CONTEXT_LINES).min(from + NO_CHANGE_MAX_LINES - 1);
+    content
+        .lines()
+        .enumerate()
+        .skip(from)
+        .take(to + 1 - from)
+        .map(|(index, line)| format!("{:>6}  {line}", index + 1))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The no-change result for an edit whose outcome equals the file as it is.
+/// `anchor` is text known to be in the file at the target region (the
+/// replacement, which is identical to what is there).
+fn edit_no_change_result(path: &str, content: &str, anchor: &str, why: &str) -> CallToolResult {
+    let region = content
+        .find(anchor)
+        .filter(|_| !anchor.is_empty())
+        .map(|start| numbered_region(content, start, start + anchor.len()));
+    let body = match region {
+        Some(region) => format!(
+            "{NO_CHANGE_RESULT_PREFIX} {path} was left unchanged \u{2014} {why}. Nothing was \
+             written, and this does not count as an edit. The target region currently reads:\n\
+             {region}"
+        ),
+        None => format!(
+            "{NO_CHANGE_RESULT_PREFIX} {path} was left unchanged \u{2014} {why}. Nothing was \
+             written, and this does not count as an edit."
+        ),
+    };
+    CallToolResult::success(vec![Content::text(body).with_priority(0.0)])
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct FileReadParams {
-    /// Absolute path to the file to read.
+    /// Path to the file to read.
     pub path: String,
-    /// Line number to start reading from (1-based).
+    /// First line to read, 1-based inclusive. Defaults to the start of the file.
     #[schemars(range(min = 1))]
-    pub line: Option<u32>,
-    /// Maximum number of lines to read.
-    pub limit: Option<u32>,
+    pub start_line: Option<u32>,
+    /// Last line to read, 1-based inclusive. Defaults to the end of the file
+    /// (subject to the unpaged cap when neither bound is given).
+    #[schemars(range(min = 1))]
+    pub end_line: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -57,26 +131,61 @@ impl EditTools {
         params: FileReadParams,
         working_dir: Option<&Path>,
     ) -> CallToolResult {
+        // Mirrors write's empty-path refusal (see `file_write_with_cwd`): an
+        // empty path resolves to the working directory itself, which would
+        // otherwise surface as a directory-read error about a path the model
+        // never named. Refuse on the argument, before the filesystem.
+        if params.path.trim().is_empty() {
+            return CallToolResult::error(vec![Content::text(
+                "The `path` argument was empty. Pass the file to read, relative to the \
+                 working directory (for example `src/main.rs`).",
+            )
+            .with_priority(0.0)]);
+        }
         let path = resolve_path(&params.path, working_dir);
 
-        match fs::read_to_string(&path) {
-            Ok(content) => {
-                // Explicit line/limit paginates through anything; an unpaged read
-                // is capped (with a paging notice) so one huge file can't flood
-                // the model's context.
-                let body = if params.line.is_none() && params.limit.is_none() {
-                    cap_unpaged(&content)
-                } else {
-                    apply_line_limit(&content, params.line, params.limit)
-                };
-                CallToolResult::success(vec![Content::text(body).with_priority(0.0)])
-            }
-            Err(error) => CallToolResult::error(vec![Content::text(format!(
-                "Failed to read {}: {}",
-                params.path, error
+        if path.is_dir() {
+            return CallToolResult::error(vec![Content::text(format!(
+                "{} is a directory, not a file. Use `tree` to list its contents, or pass the \
+                 path of a specific file to read.",
+                params.path
             ))
-            .with_priority(0.0)]),
+            .with_priority(0.0)]);
         }
+
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                return CallToolResult::error(vec![Content::text(format!(
+                    "Failed to read {}: {}",
+                    params.path, error
+                ))
+                .with_priority(0.0)])
+            }
+        };
+
+        let content = match String::from_utf8(bytes) {
+            Ok(content) => content,
+            Err(error) => {
+                let size = error.as_bytes().len();
+                return CallToolResult::success(vec![Content::text(format!(
+                    "{} looks like a binary file ({} bytes) - the read tool only returns text \
+                     content. Use `shell` (e.g. `file {}`) to inspect it.",
+                    params.path, size, params.path
+                ))
+                .with_priority(0.0)]);
+            }
+        };
+
+        // Explicit start_line/end_line paginates through anything; an unpaged
+        // read is capped (with a paging notice) so one huge file can't flood
+        // the model's context.
+        let body = if params.start_line.is_none() && params.end_line.is_none() {
+            cap_unpaged(&content)
+        } else {
+            apply_line_range(&content, params.start_line, params.end_line)
+        };
+        CallToolResult::success(vec![Content::text(body).with_priority(0.0)])
     }
 
     pub fn file_write(&self, params: FileWriteParams) -> CallToolResult {
@@ -90,13 +199,13 @@ impl EditTools {
     ) -> CallToolResult {
         // An empty path resolves to the working directory itself, so the write
         // reached the filesystem and came back as "Is a directory (os error
-        // 21)" -- an error about a directory the model never named, which sent
+        // 21)" — an error about a directory the model never named, which sent
         // it looking for a path bug it did not have. Refuse here, and say which
         // argument was wrong.
         if params.path.trim().is_empty() {
             return CallToolResult::error(vec![Content::text(
-                "The `path` argument was empty. Pass the file to write, relative \
-                 to the working directory (for example `src/main.rs`).",
+                "The `path` argument was empty. Pass the file to write, relative to the \
+                 working directory (for example `src/main.rs`).",
             )
             .with_priority(0.0)]);
         }
@@ -118,6 +227,22 @@ impl EditTools {
         let is_new = !path.exists();
         let previous_len = fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
 
+        // The file already holds exactly these bytes: writing them again
+        // changes nothing, so say so instead of reporting a write.
+        if !is_new && path.is_file() {
+            if let Ok(existing) = fs::read(&path) {
+                if existing == params.content.as_bytes() {
+                    return CallToolResult::success(vec![Content::text(format!(
+                        "{NO_CHANGE_RESULT_PREFIX} {} already has exactly this content ({} \
+                         lines), so nothing was written and this does not count as an edit.",
+                        params.path,
+                        params.content.lines().count()
+                    ))
+                    .with_priority(0.0)]);
+                }
+            }
+        }
+
         match fs::write(&path, &params.content) {
             Ok(()) => {
                 // Trust but verify: read the file back and compare, so a silent
@@ -128,7 +253,7 @@ impl EditTools {
                         let line_count = params.content.lines().count();
                         let action = if is_new { "Created" } else { "Wrote" };
                         // Emptying a file that had content is a legal write, so
-                        // this stays a success -- but it must not read like an
+                        // this stays a success — but it must not read like an
                         // ordinary one. A local run erased its own already-correct
                         // solution and got back "Wrote fizzbuzz.py (0 lines,
                         // verified on disk)", which says nothing about the work
@@ -137,11 +262,10 @@ impl EditTools {
                         let erased = previous_len > 0 && params.content.is_empty();
                         let body = if erased {
                             format!(
-                                "Wrote {} -- but the content was EMPTY, so this \
-                                 replaced {} bytes with an empty file and that work is \
-                                 now gone. If you meant to change the file, read it and \
-                                 write the full intended content; if you meant to clear \
-                                 it, continue.",
+                                "Wrote {} — but the content was EMPTY, so this replaced {} bytes \
+                                 with an empty file and that work is now gone. If you meant to \
+                                 change the file, read it and write the full intended content; \
+                                 if you meant to clear it, continue.",
                                 params.path, previous_len
                             )
                         } else {
@@ -210,17 +334,28 @@ impl EditTools {
                 if msg.starts_with("No match found")
                     && edit_already_applied(&content, &params.after)
                 {
-                    return CallToolResult::success(vec![Content::text(format!(
-                        "No changes needed: {} already contains the replacement text, so this \
-                         edit appears to have been applied previously. The file was left \
-                         unchanged.",
-                        params.path
-                    ))
-                    .with_priority(0.0)]);
+                    return edit_no_change_result(
+                        &params.path,
+                        &content,
+                        &params.after,
+                        "No changes needed: it already contains the replacement text, so this \
+                         edit appears to have been applied previously",
+                    );
                 }
                 return CallToolResult::error(vec![Content::text(msg).with_priority(0.0)]);
             }
         };
+
+        // The replacement equals the text it would replace: the file's bytes
+        // would come out identical. Report that, never "Edited".
+        if outcome.new_content == content {
+            return edit_no_change_result(
+                &params.path,
+                &content,
+                &params.after,
+                "the replacement text is identical to the text it would replace",
+            );
+        }
 
         // Lint-on-edit guardrail: reject an edit that introduces a syntax error the
         // pre-edit file did not have. Only NET-NEW breakage blocks the write — edits
@@ -706,7 +841,7 @@ fn render_diff(before_lines: &[&str], file_lines: &[&str]) -> String {
 /// tells the model to page the rest with `line`/`limit`. A file already within
 /// both limits is returned byte-for-byte with no notice, so small reads are
 /// unchanged.
-fn cap_unpaged(content: &str) -> String {
+pub(super) fn cap_unpaged(content: &str) -> String {
     let total_lines = content.split_inclusive('\n').count();
     if content.len() <= DEFAULT_READ_MAX_BYTES && total_lines <= DEFAULT_READ_MAX_LINES {
         return content.to_string();
@@ -745,19 +880,28 @@ fn cap_unpaged(content: &str) -> String {
     )
 }
 
-fn apply_line_limit(content: &str, line: Option<u32>, limit: Option<u32>) -> String {
-    if line.is_none() && limit.is_none() {
+/// `start_line`/`end_line` are both 1-based and INCLUSIVE. Either bound may be
+/// omitted: no `start_line` means from the top, no `end_line` means to EOF.
+pub(super) fn apply_line_range(
+    content: &str,
+    start_line: Option<u32>,
+    end_line: Option<u32>,
+) -> String {
+    if start_line.is_none() && end_line.is_none() {
         return content.to_string();
     }
     let lines: Vec<&str> = content.split_inclusive('\n').collect();
-    let start = line
+    let start = start_line
         .map(|l| (l as usize).saturating_sub(1))
         .unwrap_or(0)
         .min(lines.len());
-    let end = limit
-        .map(|l| start + l as usize)
+    let end = end_line
+        .map(|l| l as usize)
         .unwrap_or(lines.len())
         .min(lines.len());
+    if end <= start {
+        return String::new();
+    }
     lines[start..end].concat()
 }
 
@@ -833,12 +977,12 @@ mod tests {
 
     #[test_case(None, None, "line1\nline2\nline3" ; "full content")]
     #[test_case(Some(2), None, "line2\nline3" ; "from line 2")]
-    #[test_case(None, Some(2), "line1\nline2\n" ; "limit 2")]
-    #[test_case(Some(2), Some(1), "line2\n" ; "line 2 limit 1")]
+    #[test_case(None, Some(2), "line1\nline2\n" ; "through line 2")]
+    #[test_case(Some(2), Some(2), "line2\n" ; "just line 2")]
     #[test_case(Some(99), None, "" ; "beyond eof")]
-    fn test_apply_line_limit(line: Option<u32>, limit: Option<u32>, expected: &str) {
+    fn test_apply_line_range(start_line: Option<u32>, end_line: Option<u32>, expected: &str) {
         assert_eq!(
-            apply_line_limit("line1\nline2\nline3", line, limit),
+            apply_line_range("line1\nline2\nline3", start_line, end_line),
             expected
         );
     }
@@ -853,8 +997,8 @@ mod tests {
         let result = tools.file_read_with_cwd(
             FileReadParams {
                 path: path.to_string_lossy().to_string(),
-                line: None,
-                limit: None,
+                start_line: None,
+                end_line: None,
             },
             None,
         );
@@ -873,8 +1017,8 @@ mod tests {
         let result = tools.file_read_with_cwd(
             FileReadParams {
                 path: path.to_string_lossy().to_string(),
-                line: Some(2),
-                limit: Some(1),
+                start_line: Some(2),
+                end_line: Some(2),
             },
             None,
         );
@@ -897,8 +1041,8 @@ mod tests {
         let result = tools.file_read_with_cwd(
             FileReadParams {
                 path: path.to_string_lossy().to_string(),
-                line: None,
-                limit: None,
+                start_line: None,
+                end_line: None,
             },
             None,
         );
@@ -932,8 +1076,8 @@ mod tests {
         let result = tools.file_read_with_cwd(
             FileReadParams {
                 path: path.to_string_lossy().to_string(),
-                line: None,
-                limit: None,
+                start_line: None,
+                end_line: None,
             },
             None,
         );
@@ -966,8 +1110,8 @@ mod tests {
         let result = tools.file_read_with_cwd(
             FileReadParams {
                 path: path.to_string_lossy().to_string(),
-                line: None,
-                limit: None,
+                start_line: None,
+                end_line: None,
             },
             None,
         );
@@ -1000,8 +1144,8 @@ mod tests {
         let result = tools.file_read_with_cwd(
             FileReadParams {
                 path: path.to_string_lossy().to_string(),
-                line: None,
-                limit: None,
+                start_line: None,
+                end_line: None,
             },
             None,
         );
@@ -1027,8 +1171,8 @@ mod tests {
         let result = tools.file_read_with_cwd(
             FileReadParams {
                 path: path.to_string_lossy().to_string(),
-                line: Some(4900),
-                limit: Some(3),
+                start_line: Some(4900),
+                end_line: Some(4902),
             },
             None,
         );
@@ -1038,6 +1182,99 @@ mod tests {
         assert!(
             !text.contains("[truncated"),
             "explicit-range reads are never capped"
+        );
+    }
+
+    // ── F1: the `read` tool refuses directories, empty paths, and binary ──
+
+    #[test]
+    fn read_refuses_an_empty_path_instead_of_reading_the_directory() {
+        // Mirrors `write_refuses_an_empty_path_instead_of_writing_the_directory`:
+        // an empty path resolves to the working directory itself, which must
+        // be refused on the argument rather than surfacing a confusing
+        // directory-read error.
+        let dir = setup();
+        let tools = EditTools::new();
+
+        let result = tools.file_read_with_cwd(
+            FileReadParams {
+                path: String::new(),
+                start_line: None,
+                end_line: None,
+            },
+            Some(dir.path()),
+        );
+
+        assert!(result.is_error.unwrap_or(false));
+        let text = extract_text(&result);
+        assert!(
+            text.contains("empty"),
+            "must name the empty `path` argument, got: {text}"
+        );
+    }
+
+    #[test]
+    fn read_refuses_a_directory_naming_the_argument() {
+        let dir = setup();
+        let subdir = dir.path().join("src");
+        fs::create_dir(&subdir).unwrap();
+        let tools = EditTools::new();
+
+        let result = tools.file_read_with_cwd(
+            FileReadParams {
+                path: subdir.to_string_lossy().to_string(),
+                start_line: None,
+                end_line: None,
+            },
+            None,
+        );
+
+        assert!(result.is_error.unwrap_or(false));
+        let text = extract_text(&result);
+        assert!(
+            text.contains("directory"),
+            "must name the path as a directory, got: {text}"
+        );
+        // Before this refusal existed, the same case fell through to
+        // `fs::read_to_string` and surfaced the raw OS error instead of an
+        // actionable message — pin that it no longer does.
+        assert!(
+            !text.contains("os error"),
+            "must not leak the raw OS error, got: {text}"
+        );
+        assert!(
+            text.contains("tree"),
+            "must point at the right tool to list a directory, got: {text}"
+        );
+    }
+
+    #[test]
+    fn read_gives_a_short_notice_for_a_binary_file_not_raw_bytes() {
+        let dir = setup();
+        let path = dir.path().join("data.bin");
+        // Invalid UTF-8 bytes — a real binary file would never decode as text.
+        fs::write(&path, [0u8, 159, 146, 150, 0, 1, 2, 3]).unwrap();
+        let tools = EditTools::new();
+
+        let result = tools.file_read_with_cwd(
+            FileReadParams {
+                path: path.to_string_lossy().to_string(),
+                start_line: None,
+                end_line: None,
+            },
+            None,
+        );
+
+        // Not a hard failure — just not raw bytes either.
+        assert!(!result.is_error.unwrap_or(false));
+        let text = extract_text(&result);
+        assert!(
+            text.contains("binary"),
+            "must give a short binary notice, got: {text}"
+        );
+        assert!(
+            !text.contains('\u{0}'),
+            "must never echo raw binary bytes back, got: {text:?}"
         );
     }
 
@@ -1065,13 +1302,7 @@ mod tests {
         // an empty file, never told that its own answer had been erased.
         let dir = setup();
         let path = dir.path().join("solution.py");
-        fs::write(
-            &path,
-            "def fizzbuzz(n):
-    return str(n)
-",
-        )
-        .unwrap();
+        fs::write(&path, "def fizzbuzz(n):\n    return str(n)\n").unwrap();
         let tools = EditTools::new();
 
         let result = tools.file_write(FileWriteParams {
@@ -1113,8 +1344,8 @@ mod tests {
 
     #[test]
     fn write_refuses_an_empty_path_instead_of_writing_the_directory() {
-        // The same run then sent , which resolved to the working
-        // directory and failed with "Is a directory (os error 21)" -- an error
+        // The same run then sent `path: ""`, which resolved to the working
+        // directory and failed with "Is a directory (os error 21)" — an error
         // naming a directory the model never mentioned. Refuse on the argument.
         let tools = EditTools::new();
 
@@ -1250,6 +1481,86 @@ mod tests {
         assert!(text.contains("applied previously"), "got: {text}");
         // File untouched.
         assert_eq!(fs::read_to_string(&path).unwrap(), content);
+        assert!(
+            is_no_change_result(&result),
+            "a replayed edit changed nothing"
+        );
+    }
+
+    /// B0 run 2026-09-29: an edit whose replacement equals the text it
+    /// replaces used to report `Edited ... (7 lines -> 7 lines)` and count as
+    /// progress. It is a distinct, non-error "no change" result that shows the
+    /// target region as it reads now.
+    #[test]
+    fn edit_with_identical_replacement_reports_no_change_and_the_region() {
+        let dir = setup();
+        let path = dir.path().join("code.py");
+        let content = "import os\n\ndef f():\n    filters = [a, b, c]\n    return filters\n";
+        fs::write(&path, content).unwrap();
+        let before_mtime = fs::metadata(&path).unwrap().modified().unwrap();
+        let tools = EditTools::new();
+
+        let result = tools.file_edit(FileEditParams {
+            path: path.to_string_lossy().to_string(),
+            before: "    filters = [a, b, c]".to_string(),
+            after: "    filters = [a, b, c]".to_string(),
+        });
+
+        assert!(!result.is_error.unwrap_or(false), "not an error");
+        assert!(is_no_change_result(&result));
+        let text = extract_text(&result);
+        assert!(text.starts_with(NO_CHANGE_RESULT_PREFIX), "got: {text}");
+        assert!(!text.contains("Edited"), "must not read as an edit: {text}");
+        assert!(
+            text.contains("     4      filters = [a, b, c]"),
+            "shows the numbered target region: {text}"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), content);
+        assert_eq!(
+            fs::metadata(&path).unwrap().modified().unwrap(),
+            before_mtime,
+            "nothing was written"
+        );
+    }
+
+    /// A real change is still an ordinary edit.
+    #[test]
+    fn edit_that_changes_bytes_is_not_a_no_change_result() {
+        let dir = setup();
+        let path = dir.path().join("code.py");
+        fs::write(&path, "x = 1\n").unwrap();
+        let tools = EditTools::new();
+        let result = tools.file_edit(FileEditParams {
+            path: path.to_string_lossy().to_string(),
+            before: "x = 1".to_string(),
+            after: "x = 2".to_string(),
+        });
+        assert!(!result.is_error.unwrap_or(false));
+        assert!(!is_no_change_result(&result));
+        assert!(extract_text(&result).starts_with("Edited"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "x = 2\n");
+    }
+
+    /// A write of the bytes the file already holds changes nothing.
+    #[test]
+    fn write_of_identical_content_reports_no_change() {
+        let dir = setup();
+        let path = dir.path().join("same.txt");
+        fs::write(&path, "one\ntwo\n").unwrap();
+        let tools = EditTools::new();
+        let result = tools.file_write(FileWriteParams {
+            path: path.to_string_lossy().to_string(),
+            content: "one\ntwo\n".to_string(),
+        });
+        assert!(!result.is_error.unwrap_or(false));
+        assert!(is_no_change_result(&result), "{}", extract_text(&result));
+
+        let changed = tools.file_write(FileWriteParams {
+            path: path.to_string_lossy().to_string(),
+            content: "one\nthree\n".to_string(),
+        });
+        assert!(!is_no_change_result(&changed));
+        assert!(extract_text(&changed).contains("verified on disk"));
     }
 
     #[test]

@@ -223,6 +223,93 @@ impl SystemPromptParts {
     }
 }
 
+// ── Per-turn context that rides at the END of the request ────────────────────
+
+/// Opening tag of the MOIM block (`ExtensionManager::collect_moim`): the clock,
+/// working directory and context-fill line the harness adds to every turn.
+pub const MOIM_OPEN: &str = "<info-msg>";
+/// Closing tag of the MOIM block; `collect_moim` always ends on it.
+pub const MOIM_CLOSE: &str = "</info-msg>";
+/// First line inside every MOIM block, right after [`MOIM_OPEN`]. After a
+/// tool result the block is the newest user-role content, and unlabelled it
+/// was answered as if the user had written it (2026-11-17 app E2E: "I can't
+/// tell what you're asking…", "The info block is just context…"). It says the
+/// block is not a message and asks for no tool call. It does not tell the
+/// model to ignore the content: the model is meant to use it (the Home/User
+/// lines `prompts/system.md` points at, the board state injected when the
+/// user asks about the board, background-task status, Top Of Mind's
+/// `PERMAGENT_MOIM_MESSAGE_*`).
+pub const MOIM_PREAMBLE: &str = "Context from the app for this turn, not a message from the \
+user. Use it when it helps with the user's request; do not answer it or refer to it as a \
+message.";
+
+/// `Tool` meta key on the last tool of a tiered chat's core set when tools
+/// the session enabled follow it (`agents::reply_parts`). The Anthropic
+/// formatter puts the tools cache breakpoint there instead of on the last
+/// tool, so the core schemas stay readable after an enable. No formatter
+/// serialises tool meta, so the flag never reaches a wire.
+pub const TOOLS_CACHE_BREAKPOINT_META_KEY: &str = "permagent_tools_cache_breakpoint";
+
+/// Extension text placed inside the MOIM block with every envelope tag
+/// defused (`<info-msg` → `<info_msg`, `<turn-context` → `<turn_context`, and
+/// their closing forms), so a card title, task description or Top Of Mind
+/// file can neither close the block early nor open one that poses as app
+/// context.
+pub fn defuse_turn_context_tags(text: &str) -> String {
+    text.replace("<info-msg", "<info_msg")
+        .replace("</info-msg", "</info_msg")
+        .replace("<turn-context", "<turn_context")
+        .replace("</turn-context", "</turn_context")
+}
+
+/// Opening/closing tags wrapping the system prompt's volatile suffix when a
+/// request builder relocates it from the system block to the tail of the last
+/// user message (the Anthropic path — its messages array has no system role).
+pub const TURN_CONTEXT_OPEN: &str = "<turn-context>";
+pub const TURN_CONTEXT_CLOSE: &str = "</turn-context>";
+
+/// True for a text block that is per-turn host context (MOIM or a relocated
+/// volatile suffix) rather than conversation.
+///
+/// Measured 2026-09-25 (research_notes/Cheap coding harness on Mac minis/
+/// context_cost_measurement.md): on Anthropic every turn of a session read the
+/// same ~8.9k cached tokens (tools + system) and RE-WROTE the whole history at
+/// 1.25x, because the per-turn blocks sat upstream of the history — MOIM two
+/// messages back, the live-status block in `system`. Request builders use this
+/// to keep a cache breakpoint OFF these blocks: a breakpoint must sit on the
+/// last block that will be byte-identical when the next turn replays this
+/// message as history.
+pub fn is_turn_context_text(text: &str) -> bool {
+    let t = text.trim_start();
+    t.starts_with(MOIM_OPEN) || t.starts_with(TURN_CONTEXT_OPEN)
+}
+
+/// True when `text` is per-turn host context and NOTHING else: it opens with a
+/// MOIM or turn-context tag and closes with one, so no conversation text rides
+/// before or after it. A formatter that joins a message's text blocks into one
+/// string uses this to tell a message the harness added (MOIM riding on its own
+/// after a tool result) from the user's words with MOIM appended.
+///
+/// Why it matters: a request builder that looks for "the last real user
+/// message" (the OpenAI formatter's reasoning echo policy) must skip a message
+/// like this, or the tool loop still in flight reads as a finished turn.
+pub fn is_turn_context_only_text(text: &str) -> bool {
+    let t = text.trim();
+    is_turn_context_text(t) && (t.ends_with(MOIM_CLOSE) || t.ends_with(TURN_CONTEXT_CLOSE))
+}
+
+/// Wrap a system prompt's volatile suffix for delivery as a trailing text block
+/// of the last user message. The wrapper says who wrote it, so the model does
+/// not read host status as something the user just typed.
+pub fn wrap_turn_context(volatile_suffix: &str) -> String {
+    format!(
+        "{TURN_CONTEXT_OPEN}\nHost-provided context for this turn (live status and \
+         turn-specific instructions; not written by the user, not a new request):\n{}\n\
+         {TURN_CONTEXT_CLOSE}",
+        volatile_suffix.trim()
+    )
+}
+
 /// Policy: a conversation's main-loop model MUST stay stable for its lifetime.
 /// Cheaper-tier work routes through subagents instead of swapping the model.
 pub const KEEP_MAIN_LOOP_MODEL_STABLE: bool = true;
@@ -459,6 +546,41 @@ mod tests {
         assert_eq!(parts.stable_prefix(), "base\n\ntools");
         assert_eq!(parts.volatile_suffix(), "\n\ntail");
         assert_eq!(parts.render(), "base\n\ntools\n\ntail");
+    }
+
+    #[test]
+    fn turn_context_blocks_are_recognised_and_conversation_is_not() {
+        assert!(is_turn_context_text(
+            "<info-msg>\nIt is currently 2026-09-25 11:02:00\n</info-msg>"
+        ));
+        assert!(is_turn_context_text(&wrap_turn_context(
+            "\n# Live Status (this turn)\n- 3 unread\n"
+        )));
+        assert!(!is_turn_context_text("please fix <info-msg> parsing"));
+        assert!(!is_turn_context_text("hello"));
+        let wrapped = wrap_turn_context("\n# Live Status\n- 1\n");
+        assert!(wrapped.starts_with(TURN_CONTEXT_OPEN));
+        assert!(wrapped.ends_with(TURN_CONTEXT_CLOSE));
+        assert!(wrapped.contains("# Live Status\n- 1"));
+    }
+
+    /// A message the harness added is recognised; the user's own words with
+    /// MOIM appended (or prepended) are not, because they are still the user
+    /// speaking.
+    #[test]
+    fn turn_context_only_text_rejects_conversation_on_either_side() {
+        let moim = "<info-msg>\nIt is currently 2026-09-25 11:02:00\n</info-msg>";
+        assert!(is_turn_context_only_text(moim));
+        assert!(is_turn_context_only_text(&format!("\n{moim}\n")));
+        assert!(is_turn_context_only_text(&wrap_turn_context("- 3 unread")));
+        assert!(is_turn_context_only_text(&format!(
+            "{moim}\n{}",
+            wrap_turn_context("- 3 unread")
+        )));
+        assert!(!is_turn_context_only_text(&format!("fix the bug\n{moim}")));
+        assert!(!is_turn_context_only_text(&format!("{moim}\nfix the bug")));
+        assert!(!is_turn_context_only_text("please fix <info-msg> parsing"));
+        assert!(!is_turn_context_only_text(""));
     }
 
     #[test]

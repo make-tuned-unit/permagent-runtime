@@ -6,24 +6,28 @@
  * Holdings, household, watchlist, and notes are the default surface.
  */
 
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { Fragment, createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type { CSSProperties, FormEvent, ReactNode } from 'react';
-import { concentric, duration, ease, font, inkOnTrim, radius, space, tabularNums, type, textSize } from '../../styles/tokens';
+import { concentric, duration, ease, font, inkOnTrim, radius, space, tabularNums, type, textSize, pageInset } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
+import { getOnGlassColors } from '../../styles/tokens';
 import type { ThemeColors } from '../../styles/tokens';
 import { api, apiFetch, uploadFinanceStatement } from '../../lib/api';
 import { ViewHeader } from '../common/ViewHeader';
 import { AsOf } from '../common/AsOf';
 import { Button, SUCCESS_FLASH_MS } from '../common/Button';
 import { Chip } from '../common/Chip';
+import { Select, TextArea, TextField } from '../common/Field';
 import { JobProgress } from '../common/JobProgress';
 import { useLongRunningJob, pollingRunner, type LongRunningJob } from '../../hooks/useLongRunningJob';
-import { navigateToTool, useCommandCenter } from '../../lib/store';
+import { useCommandCenter } from '../../lib/store';
+import { useWorkspaceVisible } from '../../lib/workspaceVisibility';
+import { usePollWhenVisible } from '../../lib/usePollWhenVisible';
+import { consumeNavigationRequest, useAppNavigationRequests } from '../../lib/appNavigationRequests';
 import { GLOSSARY } from '../../lib/vocabulary';
 import { AGENT_TRIM } from '../world/shared/palette';
 import { PolybotKeys } from './PolybotKeys';
 import { FundamentalsKey } from './FundamentalsKey';
-import { sparklinePolyline, sparklineZeroY } from '../grow/growthTrend';
 import {
   BASE_CURRENCY,
   DISPLAY_CURRENCIES,
@@ -55,6 +59,36 @@ import {
 } from './financeLabs';
 
 import { Tooltip } from '../common/Tooltip';
+import { classifyQuoteError, unknownSymbolHint } from './quoteError';
+import { Expand } from '../common/Expand';
+import { GlassView } from '../common/GlassView';
+import { SolidPlane } from '../common/SolidPlane';
+import { Slab } from '../common/Slab';
+import { cardAttrs, cardSurface } from '../common/Card';
+import { FiUploadCloud } from 'react-icons/fi';
+import { HeroStat } from './FinanceHero';
+import { ChangedValue } from '../common/ChangedValue';
+import { useEnteringIds } from '../common/useEnteringIds';
+import { useFlipDisclosure } from '../common/useFlipDisclosure';
+import { AskAriaButton } from '../common/AskAriaButton';
+import { CategoryBreakdown } from './FinanceCategories';
+
+/** Keep each selected area readable at the width left by docked panels. */
+const FINANCE_CSS = `
+.pa-fin-scroll { container-type: inline-size; }
+.pa-fin-layout { max-width: 1120px; margin: 0 auto; width: 100%; }
+`;
+
+function ensureFinanceStyles(): void {
+  if (typeof document === 'undefined') return;
+  if (document.getElementById('pa-finance-view')) return;
+  const el = document.createElement('style');
+  el.id = 'pa-finance-view';
+  el.textContent = FINANCE_CSS;
+  document.head.appendChild(el);
+}
+ensureFinanceStyles();
+
 interface Quote {
   symbol: string;
   name?: string | null;
@@ -385,36 +419,68 @@ function toneFor(n: number | null | undefined, colors: ThemeColors): string {
 }
 
 export function FinanceView() {
-  const { colors } = useTheme();
+  // Everything below the GlassView is printed on glass: use the on-glass inks.
+  useTheme();
+  const colors = getOnGlassColors();
   const [board, setBoard] = useState<FinanceBoard | null>(null);
+  const workspaceVisible = useWorkspaceVisible();
+  const workspaceVisibleRef = useRef(workspaceVisible);
+  workspaceVisibleRef.current = workspaceVisible;
+  const readGeneration = useRef(0);
+  const optInReadGeneration = useRef(0);
+  const optInEditGeneration = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [draft, setDraft] = useState<TradeDraft>(emptyDraft);
+  const [area, setArea] = useState<'household' | 'holdings' | 'research'>('household');
+  const requestedArea = useAppNavigationRequests(s => s.financeArea);
+  useEffect(() => {
+    if (!requestedArea) return;
+    setArea(requestedArea.area);
+    consumeNavigationRequest('financeArea', requestedArea);
+  }, [requestedArea]);
   const [optIn, setOptIn] = useState({ polybot: false, picker: false });
   const [currency, setCurrency] = useDisplayCurrency();
-  const fx = useFxRates(currency);
+  const fx = useFxRates(currency, workspaceVisible);
   const money = makeMoney(currency, fx.rates);
 
-  const load = useCallback(async () => {
+  const readBoard = useCallback(async (): Promise<FinanceBoard | null> => {
+    if (!workspaceVisibleRef.current) return null;
+    const generation = ++readGeneration.current;
     try {
       const next = await apiFetch<FinanceBoard>('/api/finance');
+      if (!workspaceVisibleRef.current || generation !== readGeneration.current) return null;
       setBoard(next);
       setError(null);
+      return next;
     } catch (e) {
+      if (!workspaceVisibleRef.current || generation !== readGeneration.current) return null;
       setError(e instanceof Error ? e.message : 'Could not load the Finance tab');
+      throw e;
     }
   }, []);
 
+  const load = useCallback(async () => {
+    try { return await readBoard(); } catch { return null; }
+  }, [readBoard]);
+
   useEffect(() => {
-    let live = true;
+    if (!workspaceVisible) {
+      optInReadGeneration.current++;
+      return;
+    }
+    const readId = ++optInReadGeneration.current;
+    const editId = optInEditGeneration.current;
     void Promise.all([
       api.readConfig(POLYBOT_ENABLED_KEY).then((v) => v === true).catch(() => false),
       api.readConfig(PICKER_ENABLED_KEY).then((v) => v === true).catch(() => false),
     ]).then(([polybot, picker]) => {
-      if (live) setOptIn({ polybot, picker });
+      if (workspaceVisibleRef.current && readId === optInReadGeneration.current && editId === optInEditGeneration.current) {
+        setOptIn({ polybot, picker });
+      }
     });
-    return () => { live = false; };
-  }, []);
+    return () => { optInReadGeneration.current++; };
+  }, [workspaceVisible]);
 
   /**
    * The Picker scan, as a job rather than a boolean.
@@ -446,9 +512,10 @@ export function FinanceView() {
         let sawRunning = false;
         let quiet = 0;
         return async () => {
-          const next = await apiFetch<FinanceBoard>('/api/finance');
-          setBoard(next);
-          setError(null);
+          const next = await readBoard();
+          // A hidden or superseded read must not publish an obsolete board or
+          // conclude a still-running job from stale state.
+          if (!next) return { done: false, reading: { stage: 'scanning', status: 'Scan is still running' } };
           const p = next.picker;
           if (!p.reachable) {
             return { done: true, error: p.detail ?? 'the scanner stopped answering' };
@@ -483,10 +550,15 @@ export function FinanceView() {
   // scanner's progress, neither of which emits).
   const financeRev = useCommandCenter(s => s.financeRev);
   useEffect(() => {
+    if (!workspaceVisible) {
+      // Invalidate any request started before this workspace was hidden.
+      readGeneration.current++;
+      return;
+    }
     void load();
-    const t = setInterval(() => { void load(); }, scanRunning ? 10_000 : POLL_MS);
-    return () => clearInterval(t);
-  }, [load, scanRunning, financeRev]);
+    return () => { readGeneration.current++; };
+  }, [load, scanRunning, financeRev, workspaceVisible]);
+  usePollWhenVisible(load, scanRunning ? 10_000 : POLL_MS, workspaceVisible, false);
 
   // Returns whether the action actually succeeded. The error is still shown in
   // the banner, but the boolean is what lets a Button decide between a success
@@ -515,19 +587,41 @@ export function FinanceView() {
     fundamentalsConfigured: board.fundamentalsConfigured ?? false,
   };
 
-  const setLab = (key: typeof POLYBOT_ENABLED_KEY | typeof PICKER_ENABLED_KEY, on: boolean) =>
-    mutate(async () => {
+  const setLab = (key: typeof POLYBOT_ENABLED_KEY | typeof PICKER_ENABLED_KEY, on: boolean) => {
+    // A config read begun before this user action must not be allowed to win
+    // after the write completes (or while it is in flight).
+    optInEditGeneration.current++;
+    return mutate(async () => {
       await api.upsertConfig(key, on);
       setOptIn((s) => (
         key === POLYBOT_ENABLED_KEY ? { ...s, polybot: on } : { ...s, picker: on }
       ));
     });
+  };
 
   return (
     <MoneyContext.Provider value={money}>
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', fontFamily: font.body, color: colors.text }}>
+    {/* Finance was the one workspace that painted no background of its own, so
+        it showed whatever the shell happened to be and read as a different
+        colour from every other tab. `gradient.workspace` is what Projects,
+        Grow and Brain all use.
+
+        Written as a JSX comment, because the `//` form here is not a comment
+        at all — in child position it is a text node, and it rendered as four
+        lines of source across the top of the Finance tab in the shipped app.
+        tsc is happy with it; only looking at the screen catches it. */}
+    <GlassView style={{ display: 'flex', flexDirection: 'column', height: '100%', fontFamily: font.body, color: colors.text }}>
       <ViewHeader
         title="Finance"
+        tabs={view ? (
+          <nav aria-label="Finance views" style={{ display: 'flex', flexWrap: 'wrap', gap: space.md }}>
+              {(['household', 'holdings', 'research'] as const).map(value => <Button key={value} colors={colors} size="regular"
+                variant={area === value ? 'ghostOn' : 'ghost'} aria-pressed={area === value}
+                aria-controls={`finance-view-${value}`} onClick={() => setArea(value)}>
+                {{ household: 'Household', holdings: 'Holdings', research: 'Research' }[value]}
+              </Button>)}
+            </nav>
+        ) : undefined}
         subtitle="Holdings, household, and research. Optional desks stay off until you turn them on."
         actions={
           <>
@@ -537,13 +631,13 @@ export function FinanceView() {
               fx={fx}
               onChange={setCurrency}
             />
-            <Button colors={colors} type="button" onClick={() => load()}>
+            <Button colors={colors} size="regular" type="button" onClick={() => load()}>
               Refresh
             </Button>
           </>
         }
       />
-      <div style={{ flex: 1, overflow: 'auto', padding: `${space.xxxl}px ${space.huge}px 48px` }}>
+      <div className="pa-fin-scroll" style={{ flex: 1, overflow: 'auto', padding: `${space.xxxl}px ${pageInset.x}px 48px` }}>
         {error && (
           <div style={{
             ...type.small,
@@ -562,55 +656,38 @@ export function FinanceView() {
           <div style={{ ...type.small, color: colors.textMuted }}>Loading…</div>
         )}
         {view && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: space.xxl, maxWidth: 1120 }}>
-            <SummaryStrip
-              board={view}
-              colors={colors}
-              busy={busy}
-              scanJob={scanJob}
-              mutate={mutate}
-              setLab={setLab}
-            />
-            <div style={{ display: 'flex', flexDirection: 'column', gap: space.xxl }}>
-              <HoldingsSection
-                holdings={view.holdings}
-                rsiThreshold={view.rsiThreshold}
-                picker={view.picker}
-                colors={colors}
-                busy={busy}
-                mutate={mutate}
-                draft={draft}
-                setDraft={setDraft}
-                onRecorded={(hint) => { if (hint) setError(hint); }}
-              />
-              {view.pickerEnabled && (
-                <PicksSection
-                  board={view}
-                  colors={colors}
-                  onPrefill={(next) => {
-                    setDraft(next);
-                    requestAnimationFrame(() => {
-                      document.getElementById('finance-holdings-form')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                    });
-                  }}
-                />
-              )}
-            </div>
-            <HouseholdSection
-              household={view.household}
-              colors={colors}
-              busy={busy}
-              mutate={mutate}
-              setError={setError}
-            />
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: space.xxl }}>
-              <WatchlistSection board={view} colors={colors} busy={busy} mutate={mutate} />
-              <NotesSection board={view} colors={colors} busy={busy} mutate={mutate} />
-            </div>
+          <div className="pa-fin-layout" style={{ display: 'flex', flexDirection: 'column', gap: space.xxl }}>
+            <section id="finance-view-household" hidden={area !== 'household'}>
+              <div data-testid="finance-col-household">
+                <HouseholdSection household={view.household} colors={colors} busy={busy} mutate={mutate} setError={setError} />
+              </div>
+            </section>
+            <section id="finance-view-holdings" hidden={area !== 'holdings'}>
+              <div data-testid="finance-col-holdings" style={{ display: 'grid', gap: space.xxl }}>
+                <HoldingsSummary board={view} colors={colors} />
+                <HoldingsSection holdings={view.holdings} rsiThreshold={view.rsiThreshold} picker={view.picker}
+                  colors={colors} busy={busy} mutate={mutate} draft={draft} setDraft={setDraft}
+                  onRecorded={hint => { if (hint) setError(hint); }} />
+              </div>
+            </section>
+            <section id="finance-view-research" hidden={area !== 'research'}>
+              <div style={{ display: 'grid', gap: space.xxl }}>
+                <WatchlistSection board={view} colors={colors} busy={busy} mutate={mutate} />
+                {view.pickerEnabled && <PicksSection board={view} colors={colors} onPrefill={next => {
+                  setDraft(next); setArea('holdings');
+                  requestAnimationFrame(() => document.getElementById('finance-holdings-form')?.scrollIntoView({ block: 'center' }));
+                }} />}
+                <NotesSection board={view} colors={colors} busy={busy} mutate={mutate} />
+                <details>
+                  <summary style={{ cursor: 'pointer', padding: space.md }}>Research connections and optional desks</summary>
+                  <SummaryStrip board={view} colors={colors} busy={busy} scanJob={scanJob} mutate={mutate} setLab={setLab} />
+                </details>
+              </div>
+            </section>
           </div>
         )}
       </div>
-    </div>
+    </GlassView>
     </MoneyContext.Provider>
   );
 }
@@ -641,17 +718,19 @@ function CurrencyControl({
       <label style={{ display: 'flex', alignItems: 'center', gap: space.sm, ...type.label, color: colors.textMuted }}>
         Show in
         <Tooltip content={GLOSSARY.displayCurrency}>
-          <select
+          {/* C6: the Field primitive's Select (24px, rim, hover rim, the
+              ring; the token chevron). The tooltip attaches to the select
+              element itself (Select forwards its ref and handlers). */}
+          <Select
             data-testid="finance-currency"
             aria-label="Display currency"
             value={money.requested}
             onChange={(e) => onChange(e.target.value)}
-            style={{ ...inputStyle(colors), ...type.caption, padding: `${space.xs}px ${space.md}px`, minWidth: 0 }}
           >
             {DISPLAY_CURRENCIES.map((c) => (
               <option key={c.code} value={c.code}>{c.code}</option>
             ))}
-          </select>
+          </Select>
         </Tooltip>
       </label>
       {money.requested !== BASE_CURRENCY && (
@@ -748,20 +827,7 @@ function SummaryStrip({
           </Card>
         )}
 
-        <Card colors={colors} testId="finance-holdings-card">
-          <Eyebrow colors={colors}>Holdings</Eyebrow>
-          <Hero colors={colors} value={money.signed(board.holdings.netPnl)} tone={toneFor(board.holdings.netPnl, colors)} />
-          <div style={{ ...type.caption, color: colors.textMuted, marginTop: space.xs }}>
-            Net P&amp;L · {board.holdings.openCount} open
-            {' · '}
-            {board.holdings.source === 'picker' ? 'Picker journal' : 'local ledger'}
-          </div>
-          <div style={{ display: 'flex', gap: 14, marginTop: space.lg, flexWrap: 'wrap' }}>
-            <Mini colors={colors} label="Unrealized" value={money.signed(board.holdings.netUnrealized)} tone={toneFor(board.holdings.netUnrealized, colors)} />
-            <Mini colors={colors} label="Realized" value={money.signed(board.holdings.netRealized)} tone={toneFor(board.holdings.netRealized, colors)} />
-          </div>
-          <HoldingsSparkline values={board.holdings.trend ?? []} colors={colors} />
-        </Card>
+
 
         {board.pickerEnabled && (
           <Card colors={colors} warn={!board.picker.reachable && (board.pickerUniverse?.length ?? 0) === 0} testId="finance-picker-card">
@@ -791,12 +857,12 @@ function SummaryStrip({
                 ? `Your tickers · ${board.pickerUniverse?.length} you added`
                 : 'Your tickers · none yet, so picks come from the whole pool'}
               {(board.pickerUniverse?.length ?? 0) === 0 && (
-                <Button
+                <Button size="legacy"
                   colors={colors}
                   variant="bare"
                   type="button"
                   data-testid="picker-add-hint"
-                  style={{ color: colors.cyan, textDecoration: 'underline', padding: 0 }}
+                  style={{ color: colors.accentText, textDecoration: 'underline', padding: 0 }}
                   onClick={() => setShowPickerAdd(() => true)}
                 >
                   Add ticker
@@ -833,6 +899,44 @@ function SummaryStrip({
   );
 }
 
+function HoldingsSummary({ board, colors }: { board: FinanceBoard; colors: ThemeColors }) {
+  const money = useMoney();
+  const h = board.holdings;
+  const trend = h.trend ?? [];
+  const empty = h.rows.length === 0;
+  const change = trend.length >= 2 ? trend[trend.length - 1] - trend[trend.length - 2] : null;
+  const caption = (
+    <>
+      Net P&amp;L · {h.openCount} open
+      {' · '}
+      {h.source === 'picker' ? 'Picker journal' : 'local ledger'}
+    </>
+  );
+  return (
+    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: space.xl }}>
+      <HeroStat
+        colors={colors}
+        testId="finance-holdings-card"
+        label="Holdings"
+        value={empty ? '—' : money.signed(h.netPnl)}
+        tone={empty ? undefined : toneFor(h.netPnl, colors)}
+        caption={empty
+          ? 'No trades recorded. This ledger does not represent a connected portfolio. Record one under Lots below and the P&L and its trend land here.'
+          : caption}
+        delta={change == null ? null : {
+          text: money.signed(change), up: change >= 0, tone: change === 0 ? 'flat' : change > 0 ? 'good' : 'bad', label: 'latest move',
+        }}
+        series={trend}
+        seriesLabel="Holdings net P&L trend"
+        seriesTestId="holdings-sparkline"
+        style={{ gridColumn: 'span 2', minWidth: 'min(100%, 320px)' }}
+      />
+      <HeroStat colors={colors} label="Unrealized" value={money.signed(h.netUnrealized)} tone={toneFor(h.netUnrealized, colors)} caption="Open lots, at the last quote" />
+      <HeroStat colors={colors} label="Realized" value={money.signed(h.netRealized)} tone={toneFor(h.netRealized, colors)} caption="Closed lots" />
+    </div>
+  );
+}
+
 function LabsRow({
   polybotOn, pickerOn, colors, busy, setLab,
 }: {
@@ -857,6 +961,7 @@ function LabsRow({
         {!polybotOn && (
           <Button
             colors={colors}
+            size="regular"
             type="button"
             data-testid="finance-enable-polybot"
             disabled={busy}
@@ -868,6 +973,7 @@ function LabsRow({
         {!pickerOn && (
           <Button
             colors={colors}
+            size="regular"
             type="button"
             data-testid="finance-enable-picker"
             disabled={busy}
@@ -952,6 +1058,7 @@ function DisclaimerDialog({
       <div style={{ display: 'flex', gap: space.md, marginTop: space.xl }}>
         <Button
           colors={colors}
+          size="regular"
           variant="primary"
           type="button"
           pending={busy}
@@ -960,7 +1067,7 @@ function DisclaimerDialog({
         >
           {confirmLabel}
         </Button>
-        <Button colors={colors} type="button" disabled={busy} onClick={onCancel}>
+        <Button colors={colors} size="regular" type="button" disabled={busy} onClick={onCancel}>
           Cancel
         </Button>
       </div>
@@ -983,6 +1090,7 @@ function PolybotControls({
       <div style={{ display: 'flex', gap: space.sm, flexWrap: 'wrap', alignItems: 'center' }}>
         <Button
           colors={colors}
+          size="regular"
           variant={polybot.running && !polybot.paused ? 'ghost' : 'primary'}
           type="button"
           data-testid="polybot-start"
@@ -995,6 +1103,7 @@ function PolybotControls({
         </Button>
         <Button
           colors={colors}
+          size="regular"
           type="button"
           data-testid="polybot-pause"
           disabled={busy || !polybot.running || polybot.paused}
@@ -1006,6 +1115,7 @@ function PolybotControls({
         </Button>
         <Button
           colors={colors}
+          size="regular"
           type="button"
           data-testid="polybot-scan"
           disabled={busy || polybot.paused || polybot.scanRequested}
@@ -1017,6 +1127,7 @@ function PolybotControls({
         </Button>
         <Button
           colors={colors}
+          size="regular"
           type="button"
           aria-expanded={showKeys}
           onClick={() => setShowKeys((v) => !v)}
@@ -1025,6 +1136,7 @@ function PolybotControls({
         </Button>
         <Button
           colors={colors}
+          size="regular"
           type="button"
           disabled={busy}
           onClick={() => setLab(POLYBOT_ENABLED_KEY, false)}
@@ -1032,9 +1144,9 @@ function PolybotControls({
           Turn off
         </Button>
       </div>
-      {showKeys && (
-        <PolybotKeys compact onChanged={() => void mutate(async () => undefined)} />
-      )}
+      <Expand open={showKeys}>
+<PolybotKeys compact onChanged={() => void mutate(async () => undefined)} />
+</Expand>
     </div>
   );
 }
@@ -1066,6 +1178,7 @@ function PickerControls({
       <div style={{ display: 'flex', gap: space.sm, flexWrap: 'wrap', alignItems: 'center' }}>
         <Button
           colors={colors}
+          size="regular"
           type="button"
           data-testid="picker-start"
           disabled={busy || picker.reachable}
@@ -1077,6 +1190,7 @@ function PickerControls({
         </Button>
         <Button
           colors={colors}
+          size="regular"
           type="button"
           data-testid="picker-scan"
           disabled={busy || picker.scanInProgress || scanJob.running}
@@ -1090,6 +1204,7 @@ function PickerControls({
         </Button>
         <Button
           colors={colors}
+          size="regular"
           variant={showAdd ? 'ghostOn' : 'ghost'}
           type="button"
           id="picker-add-ticker"
@@ -1101,6 +1216,7 @@ function PickerControls({
         </Button>
         <Button
           colors={colors}
+          size="regular"
           type="button"
           disabled={busy}
           onClick={() => setLab(PICKER_ENABLED_KEY, false)}
@@ -1126,7 +1242,7 @@ function PickerControls({
               }}
             >
               {t}
-              <Button
+              <Button size="legacy"
                 colors={colors}
                 variant="bare"
                 type="button"
@@ -1147,8 +1263,8 @@ function PickerControls({
           ))}
         </div>
       )}
-      {showAdd && (
-        <form
+      <Expand open={showAdd}>
+<form
           data-testid="picker-universe"
           onSubmit={(e) => {
             e.preventDefault();
@@ -1162,14 +1278,16 @@ function PickerControls({
           }}
           style={{ display: 'flex', gap: space.sm, flexWrap: 'wrap', alignItems: 'center' }}
         >
-          <input
+          <TextField
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             placeholder="AAPL, SHOP.TO — names you want ranked"
-            style={{ ...inputStyle(colors), flex: 1, minWidth: 140 }}
+            aria-label="Names to rank"
+            style={{ flex: 1, minWidth: 140 }}
           />
           <Button
             colors={colors}
+            size="regular"
             variant="primary"
             type="submit"
             data-testid="picker-universe-add"
@@ -1180,8 +1298,69 @@ function PickerControls({
             Add
           </Button>
         </form>
-      )}
+</Expand>
     </div>
+  );
+}
+
+/** The trade-entry/edit form's card look — shared by the top-of-section "new
+ *  trade" form and each row's inline "edit this trade" expansion, so the two
+ *  read as the same control rather than a form that looks different depending
+ *  on where it opened. */
+function tradeFormCardStyle(colors: ThemeColors): CSSProperties {
+  return {
+    border: `1px solid ${colors.border}`,
+    borderRadius: radius.sm,
+    padding: space.xl,
+    display: 'flex',
+    flexDirection: 'column',
+    gap: space.lg,
+    background: colors.bgDeeper,
+  };
+}
+
+/** The ticker/company/dates/prices/notes fields, shared between the top
+ *  "record a new trade" form and a row's inline "edit this trade" form —
+ *  one field set, so the two can never drift apart. */
+function TradeFormFields({
+  draft, setDraft, money, colors,
+}: {
+  draft: TradeDraft;
+  setDraft: (d: TradeDraft) => void;
+  money: ReturnType<typeof useMoney>;
+  colors: ThemeColors;
+}) {
+  return (
+    <>
+      <div style={{ display: 'flex', gap: space.lg, flexWrap: 'wrap' }}>
+        <Field colors={colors} label="Ticker">
+          <TextField value={draft.ticker} onChange={(e) => setDraft({ ...draft, ticker: e.target.value })} placeholder="SHOP.TO" style={FIELD_MIN} required />
+        </Field>
+        <Field colors={colors} label="Company">
+          <TextField value={draft.company} onChange={(e) => setDraft({ ...draft, company: e.target.value })} placeholder="defaults to ticker" style={FIELD_MIN} />
+        </Field>
+        <Field colors={colors} label="Entry date">
+          <TextField value={draft.date} onChange={(e) => setDraft({ ...draft, date: e.target.value })} placeholder="YYYY-MM-DD" style={FIELD_MIN} required />
+        </Field>
+        <Field colors={colors} label={money.converting ? `Entry price (${BASE_CURRENCY})` : 'Entry price'}>
+          <TextField value={draft.price} onChange={(e) => setDraft({ ...draft, price: e.target.value })} placeholder="0.00" style={FIELD_MIN} required />
+        </Field>
+        <Field colors={colors} label="Shares">
+          <TextField value={draft.shares} onChange={(e) => setDraft({ ...draft, shares: e.target.value })} placeholder="0" style={FIELD_MIN} required />
+        </Field>
+      </div>
+      <div style={{ display: 'flex', gap: space.lg, flexWrap: 'wrap' }}>
+        <Field colors={colors} label="Exit date">
+          <TextField value={draft.exitDate} onChange={(e) => setDraft({ ...draft, exitDate: e.target.value })} placeholder="YYYY-MM-DD" style={FIELD_MIN} />
+        </Field>
+        <Field colors={colors} label={money.converting ? `Exit price (${BASE_CURRENCY})` : 'Exit price'}>
+          <TextField value={draft.exitPrice} onChange={(e) => setDraft({ ...draft, exitPrice: e.target.value })} placeholder="0.00" style={FIELD_MIN} />
+        </Field>
+        <Field colors={colors} label="Notes" wide>
+          <TextField value={draft.notes} onChange={(e) => setDraft({ ...draft, notes: e.target.value })} placeholder="Why you took it" style={{ minWidth: 220 }} />
+        </Field>
+      </div>
+    </>
   );
 }
 
@@ -1229,23 +1408,45 @@ function HoldingsSection({
     });
   };
 
+  // Benchmark research §9 (dagK 2026-09-25, Finance lots): Edit used to jump
+  // the whole card's attention to a form pinned above the table — one lot's
+  // detail rendered on a "separate surface" from the row it belonged to, and
+  // on a long list that meant scrolling away from what you clicked. Editing
+  // now expands THAT row, in place, the same way Close already does just
+  // below it (`LotActions`) — so the top form is reserved for a brand-new
+  // trade and never doubles as the edit surface.
   const onEdit = (row: HoldingRow) => {
     setDraft(draftFromRow(row));
-    setShowForm(true);
-    requestAnimationFrame(() => {
-      document.getElementById('finance-holdings-form')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    });
+    // The top form and a row's inline edit are mutually exclusive surfaces
+    // (see the comment above `onSubmit`) — closing this out here, not just
+    // relying on the `showForm && !editing` render guard to hide it, is what
+    // stops a stale `showForm=true` from popping the top form back open,
+    // freshly blanked, the moment this edit is later cancelled.
+    setShowForm(false);
+    // The edit form expands INSIDE its row now, so the row has to stay in the
+    // filtered list for it to have anywhere to render — a closed lot edited
+    // while "Open" is selected would otherwise vanish along with its form.
+    if (filter === 'open' && row.exitDate) setFilter('all');
   };
 
   return (
-    <Card colors={colors}>
+    <Card colors={colors} solid>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: space.xl, marginBottom: space.xl }}>
         <SectionTitle colors={colors}>Lots</SectionTitle>
         <Button
           colors={colors}
+          size="regular"
           type="button"
           aria-expanded={showForm || editing}
-          onClick={() => { setShowForm((s) => !s); if (editing) setDraft(emptyDraft()); }}
+          onClick={() => {
+            // Editing already expands its own row; this button's job here is
+            // only to cancel that, never to also pop the new-trade form open
+            // (`showForm` is reset too, defensively — `onEdit` already clears
+            // it on entry, but a stale `true` here would otherwise reopen the
+            // top form the instant `editing` goes back to false).
+            if (editing) { setDraft(emptyDraft()); setShowForm(false); return; }
+            setShowForm((s) => !s);
+          }}
         >
           {showForm || editing ? 'Hide form' : 'Record a trade'}
         </Button>
@@ -1254,61 +1455,18 @@ function HoldingsSection({
         Journal of trades already made. Does not buy or sell
         {!picker.reachable ? ' — scanner is down, lots stay on this tab.' : '.'}
       </p>
-      {(showForm || editing) && (
+      {showForm && !editing && (
         <form
           id="finance-holdings-form"
           onSubmit={onSubmit}
-          style={{
-            border: `1px solid ${colors.border}`,
-            borderRadius: radius.sm,
-            padding: space.xl,
-            marginBottom: 14,
-            display: 'flex',
-            flexDirection: 'column',
-            gap: space.lg,
-            background: colors.bgDeeper,
-          }}
+          style={tradeFormCardStyle(colors)}
         >
-          <div style={{ ...type.label, color: colors.textMuted }}>
-            {editing ? 'Edit trade' : 'Record a trade already made'}
-          </div>
-          <div style={{ display: 'flex', gap: space.lg, flexWrap: 'wrap' }}>
-            <Field colors={colors} label="Ticker">
-              <input value={draft.ticker} onChange={(e) => setDraft({ ...draft, ticker: e.target.value })} placeholder="SHOP.TO" style={inputStyle(colors)} required />
-            </Field>
-            <Field colors={colors} label="Company">
-              <input value={draft.company} onChange={(e) => setDraft({ ...draft, company: e.target.value })} placeholder="defaults to ticker" style={inputStyle(colors)} />
-            </Field>
-            <Field colors={colors} label="Entry date">
-              <input value={draft.date} onChange={(e) => setDraft({ ...draft, date: e.target.value })} placeholder="YYYY-MM-DD" style={inputStyle(colors)} required />
-            </Field>
-            <Field colors={colors} label={money.converting ? `Entry price (${BASE_CURRENCY})` : 'Entry price'}>
-              <input value={draft.price} onChange={(e) => setDraft({ ...draft, price: e.target.value })} placeholder="0.00" style={inputStyle(colors)} required />
-            </Field>
-            <Field colors={colors} label="Shares">
-              <input value={draft.shares} onChange={(e) => setDraft({ ...draft, shares: e.target.value })} placeholder="0" style={inputStyle(colors)} required />
-            </Field>
-          </div>
-          <div style={{ display: 'flex', gap: space.lg, flexWrap: 'wrap' }}>
-            <Field colors={colors} label="Exit date">
-              <input value={draft.exitDate} onChange={(e) => setDraft({ ...draft, exitDate: e.target.value })} placeholder="YYYY-MM-DD" style={inputStyle(colors)} />
-            </Field>
-            <Field colors={colors} label={money.converting ? `Exit price (${BASE_CURRENCY})` : 'Exit price'}>
-              <input value={draft.exitPrice} onChange={(e) => setDraft({ ...draft, exitPrice: e.target.value })} placeholder="0.00" style={inputStyle(colors)} />
-            </Field>
-            <Field colors={colors} label="Notes" wide>
-              <input value={draft.notes} onChange={(e) => setDraft({ ...draft, notes: e.target.value })} placeholder="Why you took it" style={{ ...inputStyle(colors), minWidth: 220 }} />
-            </Field>
-          </div>
+          <div style={{ ...type.label, color: colors.textMuted }}>Record a trade already made</div>
+          <TradeFormFields draft={draft} setDraft={setDraft} money={money} colors={colors} />
           <div style={{ display: 'flex', gap: space.md }}>
-            <Button colors={colors} variant="primary" type="submit" pending={busy} disabled={busy}>
-              {editing ? 'Save trade' : 'Record trade'}
+            <Button colors={colors} size="regular" variant="primary" type="submit" pending={busy} disabled={busy}>
+              Record trade
             </Button>
-            {editing && (
-              <Button colors={colors} type="button" disabled={busy} onClick={() => { setDraft(emptyDraft()); setShowForm(false); }}>
-                Cancel
-              </Button>
-            )}
           </div>
         </form>
       )}
@@ -1319,15 +1477,32 @@ function HoldingsSection({
       ) : (
         <>
           <div style={{ display: 'flex', gap: space.sm, marginBottom: space.lg }}>
-            <Button colors={colors} variant={filter === 'open' ? 'ghostOn' : 'ghost'} type="button" aria-pressed={filter === 'open'} onClick={() => setFilter('open')}>
+            <Button colors={colors} size="regular" variant={filter === 'open' ? 'ghostOn' : 'ghost'} type="button" aria-pressed={filter === 'open'} onClick={() => setFilter('open')}>
               Open ({holdings.openCount})
             </Button>
-            <Button colors={colors} variant={filter === 'all' ? 'ghostOn' : 'ghost'} type="button" aria-pressed={filter === 'all'} onClick={() => setFilter('all')}>
+            <Button colors={colors} size="regular" variant={filter === 'all' ? 'ghostOn' : 'ghost'} type="button" aria-pressed={filter === 'all'} onClick={() => setFilter('all')}>
               All ({holdings.rows.length})
             </Button>
           </div>
           <div style={{ overflowX: 'auto', minWidth: 0 }}>
-          <table style={{ ...tableStyle(), tableLayout: 'fixed' }}>
+          {/* Only this table takes a floor: it is the one inside an
+              `overflowX: auto` wrapper, so below the floor the wrapper
+              scrolls. The household and watchlist tables have no wrapper —
+              a floor there would push them out of their card. */}
+          <table style={{ ...tableStyle(), tableLayout: 'fixed', minWidth: LOTS_TABLE_MIN_WIDTH }}>
+            {/* Measured at a 530px table (the ~570px Finance column, QA
+                2026-09-24): share count and RSI are short, the signed P&L in
+                a converted currency ("+CA$1,926.06") is the widest figure, and
+                the actions column holds Edit / Close / Remove on one line.
+                Symbol and mark split what is left. */}
+            <colgroup>
+              <col />
+              <col style={{ width: LOTS_SHARES_COL }} />
+              <col />
+              <col style={{ width: LOTS_PNL_COL }} />
+              <col style={{ width: LOTS_RSI_COL }} />
+              <col style={{ width: LOTS_ACTIONS_COL }} />
+            </colgroup>
             <thead>
               <tr>
                 <th style={th(colors)}>Symbol</th>
@@ -1343,34 +1518,46 @@ function HoldingsSection({
                 const closed = Boolean(p.exitDate);
                 const rsiHot = Boolean(p.sellSignal) || (!closed && p.rsi != null && p.rsi >= rsiThreshold);
                 const pnl = closed ? p.realized : p.unrealized;
+                // A closed lot's mark is its exit price, so a failed quote only
+                // matters (and only gets a fix-it line) while the lot is open.
+                const quoteFailed = !closed && Boolean(p.quoteError);
+                const symbolHint = quoteFailed && classifyQuoteError(p.quoteError) === 'unknown-symbol'
+                  ? unknownSymbolHint(p.symbol)
+                  : null;
+                const isEditingRow = editing && draft.editingId === p.id;
+                // The hint row (or the inline edit form) sits under its lot,
+                // so the lot's own cells drop their rule and the pair reads
+                // as one row.
+                const cell: CSSProperties = symbolHint || isEditingRow ? { ...td(colors), borderBottom: 'none' } : td(colors);
                 return (
-                  <tr key={p.id} style={closed ? { opacity: 0.55 } : undefined}>
-                    <td style={td(colors)}>
+                  <Fragment key={p.id}>
+                  <tr style={closed ? { opacity: 0.55 } : undefined}>
+                    <td style={cell}>
                       <div style={{ fontWeight: 600 }}>{p.symbol}</div>
                       <div style={{ ...type.caption, color: colors.textMuted }}>
                         {closed ? `${p.entryDate} → ${p.exitDate}` : p.entryDate}
                       </div>
                     </td>
-                    <td style={{ ...td(colors), textAlign: 'right', ...tabularNums }}>{p.shares}</td>
-                    <td style={{ ...td(colors), textAlign: 'right', ...tabularNums }}>
-                      {p.quoteError ? (
-                        <span style={{ color: colors.textMuted }}>{p.quoteError}</span>
-                      ) : closed ? (
+                    <td style={{ ...cell, textAlign: 'right', ...tabularNums }}>{p.shares}</td>
+                    <td style={{ ...cell, textAlign: 'right', ...tabularNums }}>
+                      {closed ? (
                         money.fmt(p.exitPrice)
+                      ) : quoteFailed ? (
+                        <NoPrice reason={p.quoteError ?? ''} colors={colors} />
                       ) : (
                         money.fmt(p.last, { source: p.quote?.currency })
                       )}
                     </td>
-                    <td style={{ ...td(colors), textAlign: 'right', ...tabularNums, color: toneFor(pnl, colors), fontWeight: 600 }}>
+                    <td style={{ ...cell, textAlign: 'right', ...tabularNums, color: toneFor(pnl, colors), fontWeight: 600 }}>
                       {money.signed(pnl)}
                       {!closed && p.unrealizedPct != null ? (
                         <div style={{ ...type.caption, color: colors.textMuted, fontWeight: 400 }}>{money.pct(p.unrealizedPct)}</div>
                       ) : null}
                     </td>
-                    <td style={{ ...td(colors), textAlign: 'right', ...tabularNums, color: rsiHot ? colors.danger : colors.text }}>
+                    <td style={{ ...cell, textAlign: 'right', ...tabularNums, color: rsiHot ? colors.danger : colors.text }}>
                       {p.rsi != null ? p.rsi.toFixed(1) : '—'}
                     </td>
-                    <td style={td(colors)}>
+                    <td style={{ ...cell, paddingRight: 0 }}>
                       <LotActions
                         row={p}
                         colors={colors}
@@ -1380,6 +1567,37 @@ function HoldingsSection({
                       />
                     </td>
                   </tr>
+                  {symbolHint && (
+                    <tr data-testid="lot-symbol-hint">
+                      <td colSpan={6} style={{ ...td(colors), ...type.caption, color: colors.textMuted, paddingTop: 0 }}>
+                        {symbolHint}
+                      </td>
+                    </tr>
+                  )}
+                  {isEditingRow && (
+                    // Benchmark research §9: the lot's detail expands IN this
+                    // row rather than opening on a separate surface — same
+                    // fields, same submit path (`onSubmit` above already
+                    // branches on `draft.editingId`), just anchored to the
+                    // lot it edits instead of the top of the card.
+                    <tr data-testid="lot-edit-row">
+                      <td colSpan={6} style={{ ...td(colors), paddingTop: 0 }}>
+                        <form onSubmit={onSubmit} style={tradeFormCardStyle(colors)}>
+                          <div style={{ ...type.label, color: colors.textMuted }}>Edit trade</div>
+                          <TradeFormFields draft={draft} setDraft={setDraft} money={money} colors={colors} />
+                          <div style={{ display: 'flex', gap: space.md }}>
+                            <Button colors={colors} size="regular" variant="primary" type="submit" pending={busy} disabled={busy}>
+                              Save trade
+                            </Button>
+                            <Button colors={colors} size="regular" type="button" disabled={busy} onClick={() => { setDraft(emptyDraft()); setShowForm(false); }}>
+                              Cancel
+                            </Button>
+                          </div>
+                        </form>
+                      </td>
+                    </tr>
+                  )}
+                  </Fragment>
                 );
               })}
             </tbody>
@@ -1414,18 +1632,29 @@ function LotActions({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: space.sm, alignItems: 'flex-end', minWidth: 0 }}>
-      <div style={{ display: 'flex', gap: space.sm, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-        <Button colors={colors} type="button" disabled={busy} onClick={onEdit}>Edit</Button>
+      {/* One line at the lots table's working width (QA 2026-09-24: at a
+          ~570px column the three full-size buttons wrapped and doubled every
+          row). Compact padding, not hidden actions — Remove stays a visible,
+          danger-inked button rather than moving into a menu. */}
+      <div data-testid="lot-actions" style={{ display: 'flex', gap: space.xs, flexWrap: 'nowrap', justifyContent: 'flex-end', whiteSpace: 'nowrap' }}>
+        <Button size="legacy" colors={colors} type="button" disabled={busy} onClick={onEdit} style={LOT_ACTION_PAD}>Edit</Button>
         {!row.exitDate && (
-          <Button colors={colors} type="button" disabled={busy} aria-expanded={closing} onClick={() => setClosing((c) => !c)}>
+          <Button size="legacy" colors={colors} type="button" disabled={busy} aria-expanded={closing} onClick={() => setClosing((c) => !c)} style={LOT_ACTION_PAD}>
             Close
           </Button>
         )}
-        <Button
+        <Button size="legacy"
           colors={colors}
           type="button"
           disabled={busy}
+          aria-label={`Remove ${row.symbol} lot`}
           onClick={() => mutate(() => apiFetch(deletePath, { method: 'DELETE' }))}
+          style={{
+            ...LOT_ACTION_PAD,
+            '--pa-btn-fg': colors.danger,
+            '--pa-btn-border-hover': colors.danger,
+            '--pa-btn-bg-hover': warnFill(colors.danger, 0.1),
+          } as CSSProperties}
         >
           Remove
         </Button>
@@ -1444,22 +1673,46 @@ function LotActions({
           }}
           style={{ display: 'flex', gap: space.sm }}
         >
-          <input value={exitDate} onChange={(e) => setExitDate(e.target.value)} aria-label="Exit date" style={{ ...inputStyle(colors), minWidth: 110 }} required />
+          <TextField value={exitDate} onChange={(e) => setExitDate(e.target.value)} aria-label="Exit date" style={{ minWidth: 110 }} required />
           {/* The journal is recorded, not converted — the number typed here is
               the one that gets stored, so the field says which currency it is
               in whenever the board around it is showing another. */}
-          <input
+          <TextField
             value={exitPrice}
             onChange={(e) => setExitPrice(e.target.value)}
             aria-label={money.converting ? `Exit price (${BASE_CURRENCY})` : 'Exit price'}
             placeholder={money.converting ? `Exit price (${BASE_CURRENCY})` : 'Exit price'}
-            style={{ ...inputStyle(colors), minWidth: 80 }}
+            style={{ minWidth: 80 }}
             required
           />
-          <Button colors={colors} variant="primary" type="submit" pending={busy} disabled={busy}>Mark closed</Button>
+          <Button colors={colors} size="regular" variant="primary" type="submit" pending={busy} disabled={busy}>Mark closed</Button>
         </form>
       )}
     </div>
+  );
+}
+
+/** A lot action button's compact padding — see `LotActions`. */
+const LOT_ACTION_PAD = { '--pa-btn-pad': `${space.xs}px ${space.sm}px` } as CSSProperties;
+
+/**
+ * The mark cell when the quote could not be fetched. The backend's reason is a
+ * full sentence and the mark column is a number's width, so the cell says
+ * "No price" and the reason rides on the shared Tooltip (hover/focus) and in
+ * screen-reader text, never inline where it wraps the row to seven lines.
+ */
+function NoPrice({ reason, colors }: { reason: string; colors: ThemeColors }) {
+  return (
+    <Tooltip content={reason}>
+      <span
+        tabIndex={0}
+        data-testid="quote-no-price"
+        style={{ color: colors.textMuted, cursor: 'help', borderBottom: `1px dotted ${colors.border}`, whiteSpace: 'nowrap' }}
+      >
+        No price
+        <span className="sr-only">: {reason}</span>
+      </span>
+    </Tooltip>
   );
 }
 
@@ -1477,7 +1730,7 @@ function PicksSection({
   const hidden = ranked.length - visible.length;
 
   return (
-    <Card colors={colors} testId="finance-picks-card">
+    <Card colors={colors} testId="finance-picks-card" solid>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: space.md, marginBottom: space.md }}>
         <SectionTitle colors={colors}>Picks</SectionTitle>
         {/* A bare agent name is not a label — it says who, never what pressing
@@ -1487,9 +1740,10 @@ function PicksSection({
         <Tooltip content="Open the World view, where the Financier's panel lives">
           <Button
             colors={colors}
+            size="regular"
             type="button"
             data-testid="picks-world-link"
-            onClick={() => navigateToTool('world')}
+            onClick={() => useCommandCenter.getState().focusWorldAgent('financier')}
           >
             View in World
           </Button>
@@ -1537,6 +1791,7 @@ function PicksSection({
           {hidden > 0 && (
             <Button
               colors={colors}
+              size="regular"
               type="button"
               style={{ alignSelf: 'flex-start', marginTop: space.md }}
               onClick={() => setShowAll(true)}
@@ -1632,7 +1887,7 @@ function PickRow({
         </button>
         {approved && (
           <Tooltip content={GLOSSARY.financierApproved}>
-            <span tabIndex={0} style={{ outline: 'none' }}>
+            <span tabIndex={0}>
               <span
                 data-testid="pick-financier-badge"
                 style={{
@@ -1640,13 +1895,11 @@ function PickRow({
                   color: inkOnTrim(AGENT_TRIM.financier),
                   background: AGENT_TRIM.financier,
                   fontWeight: 700,
-                  letterSpacing: '0.04em',
-                  textTransform: 'uppercase',
                   padding: `${space.xxs}px ${space.sm}px`,
                   borderRadius: radius.pill,
                 }}
               >
-                Agent approved
+                Agent Approved
               </span>
             </span>
           </Tooltip>
@@ -1683,6 +1936,7 @@ function PickRow({
         </span>
         <Button
           colors={colors}
+          size="regular"
           type="button"
           onClick={() => onPrefill({
             ticker: pick.ticker,
@@ -1700,8 +1954,8 @@ function PickRow({
           Prefill
         </Button>
       </div>
-      {open && (
-        <div id={rowId} style={{ ...type.caption, color: colors.textMuted, marginTop: space.sm, display: 'flex', flexDirection: 'column', gap: space.xs }}>
+      <Expand open={open}>
+<div id={rowId} style={{ ...type.caption, color: colors.textMuted, marginTop: space.sm, display: 'flex', flexDirection: 'column', gap: space.xs }}>
           <div style={{ display: 'flex', gap: space.xl, flexWrap: 'wrap', ...tabularNums }}>
             <span>Scan {money.fmt(pick.pickerPrice)}</span>
             <span>Yahoo {pick.quoteError ? pick.quoteError : money.fmt(yahoo, { source: pick.quote?.currency })}</span>
@@ -1720,7 +1974,7 @@ function PickRow({
                   precisely what the filter above it acted on. */}
               <span style={{ opacity: 0.75 }} data-testid="pick-loop-metrics">
                 <Tooltip content={GLOSSARY.icir}>
-                  <span tabIndex={0} style={{ outline: 'none' }}>
+                  <span tabIndex={0}>
                     <span style={{ cursor: 'help', borderBottom: `1px dotted ${colors.border}` }}>
                       ICIR
                     </span>
@@ -1728,7 +1982,7 @@ function PickRow({
                 </Tooltip>
                 {' '}{fmtNum(loop.icir)} ·{' '}
                 <Tooltip content={GLOSSARY.halfLife}>
-                  <span tabIndex={0} style={{ outline: 'none' }}>
+                  <span tabIndex={0}>
                     <span style={{ cursor: 'help', borderBottom: `1px dotted ${colors.border}` }}>
                       half-life
                     </span>
@@ -1739,7 +1993,7 @@ function PickRow({
             </p>
           )}
         </div>
-      )}
+</Expand>
     </article>
   );
 }
@@ -1763,6 +2017,8 @@ function HouseholdSection({
   const fileRef = useRef<HTMLInputElement>(null);
   const [hint, setHint] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
+  const [openCategory, setOpenCategory] = useState<string | null>(null);
+  const { rootRef, run } = useFlipDisclosure<HTMLDivElement>();
 
   const onFiles = (files: FileList | File[]) => {
     const file = Array.from(files)[0];
@@ -1781,102 +2037,179 @@ function HouseholdSection({
     });
   };
 
+  // Nothing imported is not the same as spending nothing: CA$0.00 would read
+  // as a measured zero, so the figures say "—" until there is something to
+  // measure (QA 2026-09-24).
+  const noData = household.recent.length === 0;
+  const spendSeries = dailySpend(household.recent);
+  // Rows that arrive after the first list enter once; the first read, a poll
+  // that returns the same lines and a remount enter nothing.
+  const entering = useEnteringIds('finance-household-lines', household.recent.map(t => t.id));
+  const span = spendSpan(household.recent);
+  const peak = spendSeries.length > 0 ? Math.max(...spendSeries) : 0;
+
+  const dropZone = (
+    <div
+      onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
+      onDragLeave={() => setDragOver(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setDragOver(false);
+        if (e.dataTransfer.files.length) onFiles(e.dataTransfer.files);
+      }}
+      style={{
+        border: `1px dashed ${dragOver ? colors.cyan : colors.border}`,
+        borderRadius: radius.md,
+        padding: noData ? `${space.xl}px ${space.xxl}px` : `${space.sm}px ${space.lg}px`,
+        transition: reduceMotion ? 'none' : `border-color ${duration.fast}ms ${ease.out}`,
+        display: 'flex', alignItems: 'center', gap: space.lg, flexWrap: 'wrap',
+      }}
+    >
+      <span style={{ ...type.small, color: colors.textMuted }}>
+        {noData ? 'Drop a CSV, OFX, QFX, or a PDF/screenshot' : 'Drop another statement'}
+      </span>
+      <Button colors={colors} size="regular" type="button" variant={noData ? 'primary' : 'ghost'} disabled={busy} onClick={() => fileRef.current?.click()}>
+        {noData ? 'Choose file' : 'Add statement'}
+      </Button>
+      <input
+        ref={fileRef}
+        type="file"
+        hidden
+        accept=".csv,.ofx,.qfx,.pdf,.png,.jpg,.jpeg,.webp,.txt"
+        onChange={(e) => {
+          if (e.target.files?.length) onFiles(e.target.files);
+          e.target.value = '';
+        }}
+      />
+      {hint && <p role="status" style={{ ...type.caption, color: colors.textMuted, margin: 0, flexBasis: '100%' }}>{hint}</p>}
+    </div>
+  );
+
   return (
-    <Card colors={colors}>
-      <SectionTitle colors={colors}>Household</SectionTitle>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: space.xl, margin: '12px 0 16px' }}>
-        <Mini colors={colors} label="30-day run-rate" value={money.fmt(household.forecast.runRate30d)} large />
-        <Mini colors={colors} label="90-day run-rate" value={money.fmt(household.forecast.runRate90d)} large />
-        <Mini colors={colors} label="Spent (window)" value={money.fmt(household.forecast.spend90d)} large />
-        <Mini colors={colors} label="Days" value={String(household.forecast.daysUsed)} large />
+    <div ref={rootRef} style={{ display: 'flex', flexDirection: 'column', gap: space.xl }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: space.lg, flexWrap: 'wrap' }}>
+        <SectionTitle colors={colors}>Household</SectionTitle>
+        {!noData && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: space.md, flexWrap: 'wrap' }}>
+            <AskAriaButton
+              subject="household spending"
+              question={`Look at my household spending: ${money.fmt(household.forecast.spend90d)} across ${household.forecast.daysUsed} days of statements, about ${money.fmt(household.forecast.runRate30d)} a month at that pace. What stands out?`}
+            />
+            {dropZone}
+          </div>
+        )}
       </div>
-      <div
-        onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
-        onDragLeave={() => setDragOver(false)}
-        onDrop={(e) => {
-          e.preventDefault();
-          setDragOver(false);
-          if (e.dataTransfer.files.length) onFiles(e.dataTransfer.files);
-        }}
-        style={{
-          border: `1px dashed ${dragOver ? colors.cyan : colors.border}`,
-          borderRadius: radius.sm,
-          padding: `${space.xl}px 14px`,
-          marginBottom: 14,
-          transition: reduceMotion ? 'none' : `border-color ${duration.fast}ms ${ease.out}`,
-        }}
-      >
-        <span style={{ ...type.small, color: colors.textMuted }}>
-          Drop a CSV, OFX, QFX, or a PDF/screenshot
-        </span>
-        {' '}
-        <Button colors={colors} type="button" disabled={busy} onClick={() => fileRef.current?.click()}>
-          Choose file
-        </Button>
-        <input
-          ref={fileRef}
-          type="file"
-          hidden
-          accept=".csv,.ofx,.qfx,.pdf,.png,.jpg,.jpeg,.webp,.txt"
-          onChange={(e) => {
-            if (e.target.files?.length) onFiles(e.target.files);
-            e.target.value = '';
-          }}
+      <div data-flip style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: space.xl }}>
+        {/* Both run-rates are the same daily average x 30 and x 90 (the hub's own
+            arithmetic), so there is no trend to chart between them: no delta chip. */}
+        <HeroStat
+          colors={colors}
+          label="30-day run-rate"
+          value={noData ? '—' : money.fmt(household.forecast.runRate30d)}
+          caption={noData ? undefined : `A month at your average pace over ${household.forecast.daysUsed} days of statements`}
+          series={spendSeries}
+          seriesLabel={span ? `Daily spend, ${span.from} to ${span.to}` : 'Daily spend across the imported window'}
+          seriesCaption={span ? (
+            <span data-testid="finance-spark-caption">
+              Daily spend on days with a statement line, {span.from} – {span.to}. Points are not evenly dated: the line shows shape, not scale. Highest day: {money.fmt(peak)}.
+            </span>
+          ) : undefined}
+          seriesColor={colors.textMuted}
+          style={{ gridColumn: 'span 2', minWidth: 'min(100%, 320px)' }}
         />
-        {hint && <p style={{ ...type.caption, color: colors.textMuted, margin: '8px 0 0' }}>{hint}</p>}
+        <HeroStat colors={colors} label="90-day run-rate" value={noData ? '—' : money.fmt(household.forecast.runRate90d)}
+          caption={noData ? undefined : 'Three months at that same average pace'} />
+        <HeroStat colors={colors} label="Spent (window)" value={noData ? '—' : money.fmt(household.forecast.spend90d)}
+          caption={noData ? undefined : `Everything spent across ${household.forecast.daysUsed} days of statements`} />
       </div>
+      {noData && (
+        <Slab style={{ textAlign: 'center', padding: space.huge, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: space.md }}>
+          <FiUploadCloud size={28} aria-hidden="true" style={{ color: colors.textMuted }} />
+          <p style={{ ...type.body, margin: 0, color: colors.text }}>No imported transactions yet.</p>
+          <p style={{ ...type.caption, margin: 0, color: colors.textMuted }}>Add a statement and the run-rate, pace and categories fill in.</p>
+          <div style={{ width: '100%', maxWidth: 560, marginTop: space.md }}>{dropZone}</div>
+        </Slab>
+      )}
       {household.forecast.byCategory.length > 0 && (
-        <div style={{ display: 'flex', gap: space.xxl, flexWrap: 'wrap', marginBottom: space.xl }}>
-          {household.forecast.byCategory.slice(0, 6).map((c) => (
-            <Mini key={c.category} colors={colors} label={c.category} value={money.fmt(c.amount)} />
-          ))}
+        <CategoryBreakdown
+          categories={household.forecast.byCategory}
+          recent={household.recent}
+          daysUsed={household.forecast.daysUsed}
+          open={openCategory}
+          onToggle={(c) => run(() => setOpenCategory(cur => (cur === c ? null : c)))}
+          colors={colors}
+          fmt={(n) => money.fmt(n)}
+          signed={(n) => money.signed(n)}
+        />
+      )}
+      {!noData && (
+        <div data-flip>
+        <SolidPlane tone="surface" padding={space.xxl}>
+          <table style={tableStyle()}>
+            <thead>
+              <tr>
+                <th style={th(colors)}>Date</th>
+                <th style={th(colors)}>Payee</th>
+                <th style={{ ...th(colors), textAlign: 'right' }}>Amount</th>
+                <th style={th(colors)}>Category</th>
+              </tr>
+            </thead>
+            <tbody>
+              {household.recent.map((t) => (
+                <tr key={t.id} className={entering.has(t.id) ? 'pa-row-in' : undefined} data-testid={entering.has(t.id) ? 'finance-new-row' : undefined}>
+                  <td style={{ ...td(colors), ...tabularNums, color: colors.textMuted }}>{t.date}</td>
+                  <td style={td(colors)}>{t.payee}</td>
+                  <td style={{ ...td(colors), textAlign: 'right', ...tabularNums, color: toneFor(t.amount, colors) }}>
+                    <ChangedValue text={money.signed(t.amount)} />
+                  </td>
+                  <td style={td(colors)}>
+                    <Select
+                      value={t.category}
+                      disabled={busy}
+                      onChange={(e) => void mutate(() =>
+                        apiFetch(`/api/finance/transactions/${encodeURIComponent(t.id)}`, {
+                          method: 'PATCH',
+                          headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({ category: e.target.value }),
+                        }),
+                      )}
+                      wrapperStyle={FIELD_MIN}
+                    >
+                      {CATEGORIES.map((c) => (
+                        <option key={c} value={c}>{c}</option>
+                      ))}
+                    </Select>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </SolidPlane>
         </div>
       )}
-      {household.recent.length === 0 ? (
-        <p style={{ ...type.small, color: colors.textMuted, margin: 0 }}>No imported transactions yet.</p>
-      ) : (
-        <table style={tableStyle()}>
-          <thead>
-            <tr>
-              <th style={th(colors)}>Date</th>
-              <th style={th(colors)}>Payee</th>
-              <th style={{ ...th(colors), textAlign: 'right' }}>Amount</th>
-              <th style={th(colors)}>Category</th>
-            </tr>
-          </thead>
-          <tbody>
-            {household.recent.map((t) => (
-              <tr key={t.id}>
-                <td style={{ ...td(colors), ...tabularNums, color: colors.textMuted }}>{t.date}</td>
-                <td style={td(colors)}>{t.payee}</td>
-                <td style={{ ...td(colors), textAlign: 'right', ...tabularNums, color: toneFor(t.amount, colors) }}>
-                  {money.signed(t.amount)}
-                </td>
-                <td style={td(colors)}>
-                  <select
-                    value={t.category}
-                    disabled={busy}
-                    onChange={(e) => void mutate(() =>
-                      apiFetch(`/api/finance/transactions/${encodeURIComponent(t.id)}`, {
-                        method: 'PATCH',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ category: e.target.value }),
-                      }),
-                    )}
-                    style={inputStyle(colors)}
-                  >
-                    {CATEGORIES.map((c) => (
-                      <option key={c} value={c}>{c}</option>
-                    ))}
-                  </select>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-    </Card>
+    </div>
   );
+}
+
+/** The first and last day the spend line covers, as the dates the lines carry. */
+function spendSpan(recent: Transaction[]): { from: string; to: string; days: number } | null {
+  const dates = [...new Set(recent.map(t => t.date))].sort();
+  if (dates.length < 2) return null;
+  const a = Date.parse(dates[0]); const b = Date.parse(dates[dates.length - 1]);
+  const days = Number.isFinite(a) && Number.isFinite(b) ? Math.round((b - a) / 86_400_000) + 1 : dates.length;
+  return { from: dates[0], to: dates[dates.length - 1], days };
+}
+
+/** Daily spend over the imported transactions, oldest first. Expenses are the
+ *  negative amounts; a statement with none negative is read by magnitude. */
+function dailySpend(recent: Transaction[]): number[] {
+  const anyNeg = recent.some((t) => t.amount < 0);
+  const byDay = new Map<string, number>();
+  for (const t of recent) {
+    const v = anyNeg ? (t.amount < 0 ? -t.amount : 0) : Math.abs(t.amount);
+    byDay.set(t.date, (byDay.get(t.date) ?? 0) + v);
+  }
+  return [...byDay.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, v]) => v);
 }
 
 function WatchlistSection({
@@ -1907,7 +2240,7 @@ function WatchlistSection({
   };
 
   return (
-    <Card colors={colors}>
+    <Card colors={colors} solid>
       <SectionTitle colors={colors}>Watchlist</SectionTitle>
       {board.watchlist.length === 0 && (
         <p style={{ ...type.small, color: colors.textMuted, margin: '0 0 12px' }}>
@@ -1934,7 +2267,7 @@ function WatchlistSection({
                   </td>
                   <td style={{ ...td(colors), textAlign: 'right', ...tabularNums }}>
                     {row.quoteError ? (
-                      <span style={{ color: colors.textMuted }}>{row.quoteError}</span>
+                      <NoPrice reason={row.quoteError} colors={colors} />
                     ) : (
                       <>
                         <div>{money.fmt(q?.price, { source: q?.currency })}</div>
@@ -1947,6 +2280,7 @@ function WatchlistSection({
                   <td style={{ ...td(colors), textAlign: 'right' }}>
                     <Button
                       colors={colors}
+                      size="regular"
                       type="button"
                       disabled={busy}
                       flashSuccess={false}
@@ -1963,10 +2297,14 @@ function WatchlistSection({
           </tbody>
         </table>
       )}
-      <form onSubmit={onAdd} style={{ display: 'flex', gap: space.md, marginTop: space.xl, flexWrap: 'wrap' }}>
-        <input value={symbol} onChange={(e) => setSymbol(e.target.value)} placeholder="AAPL" style={inputStyle(colors)} />
-        <input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Name" style={inputStyle(colors)} />
-        <Button colors={colors} type="submit" pending={busy} disabled={busy || !symbol.trim()}>Add</Button>
+      {/* One row: ticker, name and Add together read as one action. Each
+          input shrinks before the row wraps, and Add never shrinks — a
+          disabled Add crammed onto its own line under two full-width inputs
+          (QA 2026-09-25) read as a text link rather than the row's control. */}
+      <form onSubmit={onAdd} style={{ display: 'flex', gap: space.md, marginTop: space.xl }}>
+        <TextField value={symbol} onChange={(e) => setSymbol(e.target.value)} placeholder="AAPL" aria-label="Watchlist symbol" style={{ flex: '1 1 80px', minWidth: 0 }} />
+        <TextField value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Name" aria-label="Watchlist name" style={{ flex: '1 1 80px', minWidth: 0 }} />
+        <Button colors={colors} size="regular" type="submit" pending={busy} disabled={busy || !symbol.trim()} style={{ flexShrink: 0 }}>Add</Button>
       </form>
     </Card>
   );
@@ -1999,7 +2337,7 @@ function NotesSection({
   };
 
   return (
-    <Card colors={colors}>
+    <Card colors={colors} solid>
       <SectionTitle colors={colors}>Notes</SectionTitle>
       <div style={{ display: 'flex', flexDirection: 'column', gap: space.lg }}>
         {board.notes.map((n) => (
@@ -2011,6 +2349,7 @@ function NotesSection({
               </div>
               <Button
                 colors={colors}
+                size="regular"
                 type="button"
                 disabled={busy}
                 flashSuccess={false}
@@ -2027,89 +2366,43 @@ function NotesSection({
       </div>
       <form onSubmit={onAdd} style={{ display: 'flex', flexDirection: 'column', gap: space.md, marginTop: space.xl }}>
         <div style={{ display: 'flex', gap: space.md, flexWrap: 'wrap' }}>
-          <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Title" style={inputStyle(colors)} required />
-          <input value={symbol} onChange={(e) => setSymbol(e.target.value)} placeholder="Ticker" style={inputStyle(colors)} />
+          <TextField value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Title" aria-label="Note title" style={FIELD_MIN} required />
+          <TextField value={symbol} onChange={(e) => setSymbol(e.target.value)} placeholder="Ticker" aria-label="Note ticker" style={FIELD_MIN} />
         </div>
-        <textarea value={body} onChange={(e) => setBody(e.target.value)} placeholder="Observation — not a recommendation" style={{ ...inputStyle(colors), minHeight: 64 }} required />
-        <Button colors={colors} type="submit" pending={busy} disabled={busy} style={{ alignSelf: 'flex-start' }}>Add note</Button>
+        <TextArea value={body} onChange={(e) => setBody(e.target.value)} placeholder="Observation — not a recommendation" aria-label="Note" style={{ ...FIELD_MIN, minHeight: 64 }} required />
+        <Button colors={colors} size="regular" type="submit" pending={busy} disabled={busy} style={{ alignSelf: 'flex-start' }}>Add note</Button>
       </form>
     </Card>
   );
 }
 
-function HoldingsSparkline({ values, colors }: { values: number[]; colors: ThemeColors }) {
-  if (values.length < 2) return null;
-  const W = 240;
-  const H = 40;
-  const poly = sparklinePolyline(values, W, H);
-  const zeroY = sparklineZeroY(values, H);
-  const n = values.length;
-  let sumX = 0;
-  let sumY = 0;
-  let sumXY = 0;
-  let sumXX = 0;
-  values.forEach((y, i) => {
-    sumX += i;
-    sumY += y;
-    sumXY += i * y;
-    sumXX += i * i;
-  });
-  const denom = n * sumXX - sumX * sumX || 1;
-  const slope = (n * sumXY - sumX * sumY) / denom;
-  const intercept = (sumY - slope * sumX) / n;
-  const fitted = values.map((_, i) => intercept + slope * i);
-  const min = Math.min(0, ...values);
-  const max = Math.max(0, ...values);
-  const span = max - min || 1;
-  const pad = 2;
-  const innerW = Math.max(1, W - pad * 2);
-  const innerH = Math.max(1, H - pad * 2);
-  const yOf = (v: number) => pad + innerH - ((v - min) / span) * innerH;
-  const x0 = pad;
-  const x1 = pad + innerW;
-  const trend = `${x0.toFixed(1)},${yOf(fitted[0]).toFixed(1)} ${x1.toFixed(1)},${yOf(fitted[n - 1]).toFixed(1)}`;
-
-  return (
-    <svg
-      data-testid="holdings-sparkline"
-      viewBox={`0 0 ${W} ${H}`}
-      preserveAspectRatio="none"
-      width="100%"
-      height={40}
-      role="img"
-      aria-label="Holdings net P&L trend"
-      style={{ marginTop: space.lg, display: 'block' }}
-    >
-      {zeroY != null && (
-        <line x1={0} x2={W} y1={zeroY} y2={zeroY} stroke={colors.border} strokeWidth={1} vectorEffect="non-scaling-stroke" />
-      )}
-      {poly && (
-        <polyline points={poly} fill="none" stroke={colors.success} strokeWidth={1.5} strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
-      )}
-      <polyline points={trend} fill="none" stroke={AGENT_TRIM.financier} strokeWidth={1.25} strokeDasharray="3 3" vectorEffect="non-scaling-stroke" />
-    </svg>
-  );
-}
-
 function Card({
-  children, colors, warn, testId,
+  children, colors, warn, testId, solid,
 }: {
   children: ReactNode;
   colors: ThemeColors;
   warn?: boolean;
   testId?: string;
+  /** A reading surface (a table, a long list, a form): a SolidPlane, not glass. */
+  solid?: boolean;
 }) {
+  const edge = warn ? `1px solid ${warnFill(colors.warning, 0.45)}` : undefined;
+  if (solid) {
+    return (
+      <SolidPlane as="section" tone="surface" padding={space.xxl} data-testid={testId}
+        style={edge ? { border: edge } : undefined}>
+        {children}
+      </SolidPlane>
+    );
+  }
   return (
     <section
+      {...cardAttrs}
       data-testid={testId}
       style={{
-        // Resting tint, not a hand-rolled per-theme rgba ternary — the same
-        // white-alpha-idiom replacement Reduce Transparency and every hover
-        // fill in the app already read from (see fillSubtle in tokens.ts).
-        background: colors.fillSubtle,
-        border: `1px solid ${warn ? warnFill(colors.warning, 0.45) : colors.border}`,
-        borderRadius: radius.lg,
-        padding: `14px ${space.xxl}px`,
+        ...cardSurface(colors),
+        ...(edge ? { border: edge } : {}),
+        padding: space.xxl,
         overflow: 'hidden',
         minWidth: 0,
       }}
@@ -2150,7 +2443,7 @@ function Mini({
     <div>
       <div style={{ ...type.label, color: colors.textMuted }}>{label}</div>
       <div style={{ ...(large ? type.heading : type.body), ...tabularNums, color: tone ?? colors.text, marginTop: space.xxs }}>
-        {value}
+        <ChangedValue text={value} />
       </div>
     </div>
   );
@@ -2182,8 +2475,6 @@ function SectionTitle({ children, colors }: { children: string; colors: ThemeCol
       fontSize: textSize.micro,
       fontWeight: 600,
       color: colors.textMuted,
-      textTransform: 'uppercase',
-      letterSpacing: '0.06em',
       margin: 0,
     }}
     >
@@ -2202,6 +2493,22 @@ function warnFill(hex: string, a = 0.12): string {
   return `rgba(${r},${g},${b},${a})`;
 }
 
+/** The lots table's narrowest readable width, in px.
+ *
+ *  QA 2026-09-20 with the chat dock open: `tableLayout: fixed` shrank the
+ *  columns until the mark ran into the P&L ("CA$196.7" over "CA$1,405.88").
+ *  Every cell here is a number that must not be clipped or overlapped, so
+ *  below this the wrapper scrolls instead. */
+export const LOTS_TABLE_MIN_WIDTH = 520;
+/** The SHARES header (wider than a four-digit count) plus the gutter. */
+const LOTS_SHARES_COL = 62;
+/** `77.4` plus the gutter. */
+const LOTS_RSI_COL = 42;
+/** A signed, converted P&L (`+CA$1,926.06`, bold) plus the gutter. */
+const LOTS_PNL_COL = 112;
+/** Edit / Close / Remove at compact padding on one line (QA 2026-09-24). */
+const LOTS_ACTIONS_COL = 144;
+
 function tableStyle(): CSSProperties {
   return { width: '100%', borderCollapse: 'collapse', fontFamily: font.body };
 }
@@ -2211,16 +2518,9 @@ function th(colors: ThemeColors): CSSProperties {
 function td(colors: ThemeColors): CSSProperties {
   return { ...type.body, padding: '10px 10px 10px 0', borderBottom: `1px solid ${colors.border}`, verticalAlign: 'top' };
 }
-function inputStyle(colors: ThemeColors): CSSProperties {
-  return {
-    ...type.body,
-    background: colors.inputBg,
-    color: colors.text,
-    border: `1px solid ${colors.border}`,
-    borderRadius: radius.sm,
-    padding: `${space.sm}px ${space.lg}px`,
-    fontFamily: font.body,
-    minWidth: 100,
-  };
-}
+/** C6: every field here is the Field primitive (24px, 13px, rim, hover rim,
+ *  the global ring hard on its edge) — the hand-set `inputStyle()` box (a
+ *  14px, 1px-bordered recipe) is retired. What it carried for layout stays:
+ *  a field never narrower than this. */
+const FIELD_MIN: CSSProperties = { minWidth: 100 };
 

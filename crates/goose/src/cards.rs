@@ -7,7 +7,7 @@
 //! sole legal mutator is [`crate::goal_transition::advance_goal_checked`]
 //! (and its audited sibling paths), which performs its own guarded writes.
 
-use sqlx::{Pool, Row, Sqlite};
+use sqlx::{Pool, Row, Sqlite, Transaction};
 use uuid::Uuid;
 
 use crate::goal_transition::PROTECTED_GOAL_METADATA_KEYS;
@@ -220,6 +220,93 @@ pub async fn seed_goal_columns(pool: &Pool<Sqlite>, project_id: &str) -> Result<
     cleanup_duplicate_manual_columns(pool).await?;
 
     Ok(())
+}
+
+/// Seed the goal lifecycle columns using a caller-owned transaction.  Unlike
+/// [`seed_goal_columns`], this deliberately emits no board event and never
+/// commits: roadmap materialization needs columns, cards, and root promotion
+/// to succeed or roll back together.
+pub(crate) async fn seed_goal_columns_in_tx(
+    tx: &mut Transaction<'_, Sqlite>,
+    project_id: &str,
+) -> Result<(), String> {
+    for (state_binding, name, position) in GOAL_COLUMNS {
+        let present: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM board_columns WHERE project_id = ? AND state_binding = ?)",
+        )
+        .bind(project_id)
+        .bind(state_binding)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|e| e.to_string())?;
+        if present {
+            continue;
+        }
+        sqlx::query(
+            "INSERT INTO board_columns (id, project_id, name, position, column_kind, state_binding)
+             VALUES (?, ?, ?, ?, 'state', ?)",
+        )
+        .bind(Uuid::now_v7().to_string())
+        .bind(project_id)
+        .bind(name)
+        .bind(position)
+        .bind(state_binding)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+
+    // Match normal seeding's data-safe cleanup: only empty manual columns are
+    // removed, and cards in legacy columns are never touched here.
+    sqlx::query(
+        "DELETE FROM board_columns
+         WHERE column_kind = 'manual' AND project_id = ?
+           AND id NOT IN (SELECT column_id FROM cards WHERE column_id IS NOT NULL)",
+    )
+    .bind(project_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Insert a goal card into a caller-owned transaction.  This is intentionally
+/// narrower than the public CRUD API: the roadmap handler has already built
+/// and validated the protected goal metadata and lifecycle column.
+pub(crate) async fn create_goal_card_in_tx(
+    tx: &mut Transaction<'_, Sqlite>,
+    project_id: &str,
+    title: &str,
+    description: &str,
+    column_id: &str,
+    metadata_json: &serde_json::Value,
+    created_by: &str,
+) -> Result<String, String> {
+    let max_pos: Option<i32> = sqlx::query_scalar(
+        "SELECT MAX(position) FROM cards WHERE column_id = ? AND archived_at IS NULL",
+    )
+    .bind(column_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    let id = Uuid::now_v7().to_string();
+    let metadata = serde_json::to_string(metadata_json).map_err(|e| e.to_string())?;
+    sqlx::query(
+        "INSERT INTO cards (id, project_id, card_type, title, description, column_id, position, created_by, metadata_json)
+         VALUES (?, ?, 'goal', ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&id)
+    .bind(project_id)
+    .bind(title)
+    .bind(description)
+    .bind(column_id)
+    .bind(max_pos.unwrap_or(-1) + 1)
+    .bind(created_by)
+    .bind(metadata)
+    .execute(&mut **tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(id)
 }
 
 /// Backfill the `cancelled` lifecycle column (#490) for existing boards.
@@ -669,13 +756,20 @@ pub async fn list_cards(
 }
 
 pub async fn get_card(pool: &Pool<Sqlite>, card_id: &str) -> Result<Option<Card>, String> {
+    get_card_with_executor(pool, card_id).await
+}
+
+async fn get_card_with_executor<'e>(
+    executor: impl sqlx::Executor<'e, Database = Sqlite>,
+    card_id: &str,
+) -> Result<Option<Card>, String> {
     let row = sqlx::query(
         "SELECT id, project_id, card_type, title, description, column_id, position,
                 created_by, assigned_to, metadata_json, created_at, updated_at, archived_at
          FROM cards WHERE id = ?",
     )
     .bind(card_id)
-    .fetch_optional(pool)
+    .fetch_optional(executor)
     .await
     .map_err(|e| e.to_string())?;
 
@@ -789,29 +883,48 @@ pub async fn create_card(pool: &Pool<Sqlite>, input: CreateCard) -> Result<Card,
         .await?
         .ok_or_else(|| "Failed to read created card".to_string())?;
 
+    announce_created_card(pool, &card, &card.created_by).await?;
+    Ok(card)
+}
+
+pub(crate) async fn announce_created_card(
+    pool: &Pool<Sqlite>,
+    card: &Card,
+    actor: &str,
+) -> Result<(), String> {
     // Live push so a newly-created goal appears on the board / dashboard
     // without a reload. Non-goal cards don't drive the goal surfaces.
-    if card_type == "goal" {
+    if card.card_type == "goal" {
         let to_binding: Option<String> =
             sqlx::query_scalar("SELECT state_binding FROM board_columns WHERE id = ?")
-                .bind(&column_id)
+                .bind(&card.column_id)
                 .fetch_optional(pool)
                 .await
                 .map_err(|e| e.to_string())?
                 .flatten();
         crate::events::emit(crate::events::goal_state_changed(
-            &id,
-            Some(&input.project_id),
+            &card.id,
+            Some(&card.project_id),
             None,
             to_binding.as_deref().unwrap_or("triage"),
-            &card.created_by,
+            actor,
         ));
     }
 
     // Every card, goal or not: the Kanban board is what changed, and
     // `goal_state_changed` only reaches the goal surfaces.
     announce_board_change(&card.project_id);
-    Ok(card)
+
+    crate::brain_feed::feed_for_project(
+        pool,
+        crate::brain_feed::FeedSource::Card,
+        crate::brain_feed::feed_key("card", &card.id, "created"),
+        &card.project_id,
+        format!("Card '{}' ({}) created.", card.title, card.card_type),
+    )
+    .await;
+
+    Ok(())
 }
 
 /// Metadata key holding a to-do's due date (ISO-8601 date, `YYYY-MM-DD`).
@@ -839,16 +952,16 @@ pub const DUE_DISMISSED_KEY: &str = "dueDismissedAt";
 /// key, so the ordinary `update_card` path may write it.
 pub const POST_SCHEDULED_FOR_KEY: &str = "scheduledFor";
 
-/// Metadata key holding a `social_post`'s lifecycle status:
-/// `"draft"` | `"scheduled"` | `"posted"`.
-///
-/// Same rationale as [`POST_SCHEDULED_FOR_KEY`]: metadata rather than a column
-/// so the field can land without a migration and be withdrawn cheaply. Not a
-/// protected goal key — ordinary `update_card` may write it.
+/// Calendar lifecycle. An unconfirmed submission must be checked in Postiz.
 pub const POST_STATUS_KEY: &str = "postStatus";
-
-/// Accepted `postStatus` values for [`POST_STATUS_KEY`].
-const POST_STATUSES: &[&str] = &["draft", "scheduled", "posted"];
+pub const POST_RETRY_SAFE_KEY: &str = "publishRetrySafe";
+const POST_STATUSES: &[&str] = &[
+    "draft",
+    "scheduled",
+    "posted",
+    "publish_failed",
+    "publish_unconfirmed",
+];
 
 /// `social_post` format: `"text"` | `"carousel"` | `"reel"` | `"compose"`.
 pub const POST_FORMAT_KEY: &str = "format";
@@ -873,6 +986,15 @@ pub const POST_MEDIA_FEEDBACK_KEY: &str = "mediaFeedback";
 pub const POST_PUBLISHER_POST_ID_KEY: &str = "publisherPostId";
 /// Postiz integration id the post was scheduled against.
 pub const POST_PUBLISHER_INTEGRATION_KEY: &str = "publisherIntegrationId";
+/// The error from the most recent failed publish attempt, verbatim. Present
+/// only while [`POST_STATUS_KEY`] is `"publish_failed"`; cleared (set to JSON
+/// null) the moment a later attempt succeeds — never left around to be
+/// mistaken for the current state once the post is actually scheduled.
+pub const POST_LAST_PUBLISH_ERROR_KEY: &str = "lastPublishError";
+/// RFC-3339 instant of the most recent publish attempt, success or failure.
+/// Pairs with [`POST_LAST_PUBLISH_ERROR_KEY`] so the Calendar can say WHEN a
+/// publish failed, not just that it did; cleared alongside it on success.
+pub const POST_LAST_PUBLISH_ATTEMPT_AT_KEY: &str = "lastPublishAttemptAt";
 
 /// Keys the Grow media job owns. HTTP and agent patches keep the existing
 /// values so a stale calendar poll cannot wipe a finished still.
@@ -884,6 +1006,16 @@ pub const SOCIAL_POST_MEDIA_KEYS: &[&str] = &[
     POST_MEDIA_FEEDBACK_KEY,
     POST_PUBLISHER_POST_ID_KEY,
     POST_PUBLISHER_INTEGRATION_KEY,
+    POST_LAST_PUBLISH_ERROR_KEY,
+    POST_LAST_PUBLISH_ATTEMPT_AT_KEY,
+    POST_RETRY_SAFE_KEY,
+    "publisherSubmission",
+    "publisherState",
+    "publisherError",
+    "publisherPublishDate",
+    "publisherReleaseUrl",
+    "publisherLastCheckedAt",
+    "publisherRefreshError",
 ];
 
 const POST_FORMATS: &[&str] = &["text", "carousel", "reel", "compose"];
@@ -896,10 +1028,25 @@ pub fn preserve_media_keys(
     existing: &serde_json::Value,
     mut incoming: serde_json::Value,
 ) -> serde_json::Value {
-    let Some(obj) = incoming.as_object_mut() else {
-        return incoming;
-    };
-    for key in SOCIAL_POST_MEDIA_KEYS {
+    if !incoming.is_object() {
+        incoming = serde_json::json!({});
+    }
+    let obj = incoming.as_object_mut().expect("initialized object");
+    let bound = existing[POST_PUBLISHER_POST_ID_KEY].is_string()
+        || matches!(
+            existing[POST_STATUS_KEY].as_str(),
+            Some("publish_unconfirmed" | "publish_failed")
+        );
+    let locked_fields = [
+        POST_STATUS_KEY,
+        POST_SCHEDULED_FOR_KEY,
+        POST_CHANNEL_KEY,
+        POST_FORMAT_KEY,
+    ];
+    for key in SOCIAL_POST_MEDIA_KEYS
+        .iter()
+        .chain(locked_fields.iter().filter(|_| bound))
+    {
         match existing.get(*key) {
             Some(v) => {
                 obj.insert((*key).to_string(), v.clone());
@@ -921,34 +1068,76 @@ pub async fn merge_card_metadata(
     patch: serde_json::Value,
     replace_media_keys: bool,
 ) -> Result<Option<Card>, String> {
-    let Some(existing) = get_card(pool, card_id).await? else {
-        return Ok(None);
-    };
-    let mut map = existing
-        .metadata_json
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
-    if let Some(patch_obj) = patch.as_object() {
-        for (k, v) in patch_obj {
-            if !replace_media_keys
-                && existing.card_type == "social_post"
-                && SOCIAL_POST_MEDIA_KEYS.contains(&k.as_str())
-            {
-                continue;
-            }
-            map.insert(k.clone(), v.clone());
-        }
-    }
-    update_card(
+    update_card_with_metadata(
         pool,
         card_id,
         UpdateCard {
-            metadata_json: Some(serde_json::Value::Object(map)),
+            metadata_json: Some(patch),
             ..Default::default()
+        },
+        MetadataWrite::Merge {
+            server_media: replace_media_keys,
         },
     )
     .await
+}
+
+enum MetadataWrite<'a> {
+    Replace,
+    Merge {
+        server_media: bool,
+    },
+    FinishPublish,
+    ClaimPublish {
+        project_id: &'a str,
+        expected: &'a str,
+    },
+}
+
+/// A receipt linked by the operator wins over a late response from the submitter.
+pub(crate) async fn finish_social_publish(
+    pool: &Pool<Sqlite>,
+    card_id: &str,
+    patch: serde_json::Value,
+) -> Result<Card, String> {
+    update_card_with_metadata(
+        pool,
+        card_id,
+        UpdateCard {
+            metadata_json: Some(patch),
+            ..Default::default()
+        },
+        MetadataWrite::FinishPublish,
+    )
+    .await?
+    .ok_or_else(|| "Post no longer exists.".to_string())
+}
+
+/// Commit the reservation and return exactly the contents approved under the writer lock.
+pub(crate) async fn claim_social_publish(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+    card_id: &str,
+    expected: &str,
+    attempted_at: &str,
+) -> Result<Card, String> {
+    update_card_with_metadata(
+        pool,
+        card_id,
+        UpdateCard {
+            metadata_json: Some(serde_json::json!({
+                POST_STATUS_KEY: "publish_unconfirmed", POST_RETRY_SAFE_KEY: false,
+                POST_LAST_PUBLISH_ERROR_KEY: null, POST_LAST_PUBLISH_ATTEMPT_AT_KEY: attempted_at,
+            })),
+            ..Default::default()
+        },
+        MetadataWrite::ClaimPublish {
+            project_id,
+            expected,
+        },
+    )
+    .await?
+    .ok_or_else(|| format!("Card '{card_id}' not found"))
 }
 
 pub fn validate_social_format(format: &str) -> Result<(), String> {
@@ -1010,8 +1199,9 @@ pub fn assert_ready_to_schedule(metadata: &serde_json::Value) -> Result<(), Stri
 /// Validate social-post scheduling metadata before it is written.
 ///
 /// `scheduled_for`, when present, must parse as RFC-3339. `status`, when
-/// present, must be one of `draft` / `scheduled` / `posted`. Either argument
-/// may be `None` (partial updates); absent fields are not checked.
+/// present, must be one of `draft` / `scheduled` / `posted` / `publish_failed`.
+/// Either argument may be `None` (partial updates); absent fields are not
+/// checked.
 pub fn validate_post_metadata(
     scheduled_for: Option<&str>,
     status: Option<&str>,
@@ -1019,7 +1209,7 @@ pub fn validate_post_metadata(
     if let Some(status) = status {
         if !POST_STATUSES.contains(&status) {
             return Err(format!(
-                "postStatus must be one of \"draft\", \"scheduled\", or \"posted\", got '{status}'"
+                "postStatus must be one of \"draft\", \"scheduled\", \"posted\", or \"publish_failed\", got '{status}'"
             ));
         }
     }
@@ -1113,6 +1303,39 @@ pub fn title_similarity(a: &str, b: &str) -> f64 {
 
 const TERMINAL_COLUMN_NAMES: &[&str] = &["done", "complete", "completed", "cancelled", "canceled"];
 
+/// `state_binding` values of the board's own terminal columns (finished or dropped).
+const TERMINAL_STATE_BINDINGS: &[&str] = &["complete", "cancelled"];
+
+/// Whether a card in this column is finished: the column is bound to a terminal
+/// state, or (for a manual column) is named like one. The ONE rule behind a
+/// to-do's `done` status, whatever a column is called.
+pub fn is_terminal_column(name: Option<&str>, state_binding: Option<&str>) -> bool {
+    state_binding.is_some_and(|binding| TERMINAL_STATE_BINDINGS.contains(&binding))
+        || name.is_some_and(|name| {
+            TERMINAL_COLUMN_NAMES.contains(&name.trim().to_lowercase().as_str())
+        })
+}
+
+/// The same rule as an SQL condition over a joined `board_columns` row aliased
+/// `alias` (a LEFT JOIN is fine: a missing column is not terminal). Built from
+/// constants only.
+pub fn terminal_column_sql(alias: &str) -> String {
+    let names = TERMINAL_COLUMN_NAMES
+        .iter()
+        .map(|name| format!("'{name}'"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let bindings = TERMINAL_STATE_BINDINGS
+        .iter()
+        .map(|binding| format!("'{binding}'"))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        "(lower(trim(COALESCE({alias}.name, ''))) IN ({names}) \
+         OR COALESCE({alias}.state_binding, '') IN ({bindings}))"
+    )
+}
+
 /// A to-do with a due date, resolved across every project for the dashboard.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct DueCard {
@@ -1142,7 +1365,6 @@ pub struct DueCard {
 /// Overdue items sort first naturally, since the ordering is by date ascending
 /// and the caller groups by comparing against today.
 pub async fn list_due_cards(pool: &Pool<Sqlite>) -> Result<Vec<DueCard>, String> {
-    let placeholders = vec!["?"; TERMINAL_COLUMN_NAMES.len()].join(", ");
     let sql = format!(
         "SELECT c.id, c.title, c.project_id, c.column_id, c.assigned_to, c.updated_at, \
                 bc.name AS column_name, \
@@ -1155,19 +1377,18 @@ pub async fn list_due_cards(pool: &Pool<Sqlite>) -> Result<Vec<DueCard>, String>
            AND c.archived_at IS NULL \
            AND json_extract(c.metadata_json, '$.{due}') IS NOT NULL \
            AND json_extract(c.metadata_json, '$.{dismissed}') IS NULL \
-           AND lower(bc.name) NOT IN ({terminal}) \
+           AND NOT {terminal} \
          ORDER BY due_date ASC, c.updated_at DESC",
         due = DUE_DATE_KEY,
         dismissed = DUE_DISMISSED_KEY,
-        terminal = placeholders,
+        terminal = terminal_column_sql("bc"),
     );
-    // `sql` interpolates only the const keys above and "?" placeholders
-    // (count = TERMINAL_COLUMN_NAMES.len()) — no external data in the SQL text.
-    let mut q = sqlx::query(sqlx::AssertSqlSafe(sql));
-    for name in TERMINAL_COLUMN_NAMES {
-        q = q.bind(*name);
-    }
-    let rows = q.fetch_all(pool).await.map_err(|e| e.to_string())?;
+    // `sql` interpolates only const keys and the shared terminal-column condition
+    // — no external data in the SQL text.
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .fetch_all(pool)
+        .await
+        .map_err(|e| e.to_string())?;
     Ok(rows
         .into_iter()
         .map(|r| DueCard {
@@ -1334,6 +1555,18 @@ pub struct ActiveGoal {
     pub routing_note: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hold_note: Option<String>,
+    /// Coordinator ruling (dagK): the same per-goal Review-skip opt-in the
+    /// goal detail modal already reads from raw metadata
+    /// (`goal_transition::set_goal_auto_approve`) — surfaced here too so
+    /// Home's "In flight" rows can show the identical Auto-approve / Needs
+    /// review chip without a second source of truth for it.
+    #[serde(default)]
+    pub auto_approve: bool,
+    /// The session that created this goal (its coordinator), so a surface can
+    /// show only its own run's goals. Build's cost bar printed the hold note of
+    /// whichever live goal came first, from any run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by_session_id: Option<String>,
 }
 
 /// All goals Henry is actively working — the single source of truth for the
@@ -1374,23 +1607,37 @@ fn active_goal_from_row(r: &sqlx::sqlite::SqliteRow) -> ActiveGoal {
         .and_then(crate::cost_router::RoutingSnapshot::from_metadata)
         .map(|s| s.note)
         .filter(|n| !n.is_empty());
+    let state: String = r
+        .get::<Option<String>, _>("state_binding")
+        .unwrap_or_default();
+    // Not `last_plan` itself: that text is written to the worker, not the user.
+    // A hold describes the attempt that was held; once the goal is back in
+    // progress on a new attempt, the note is history (the hold count stays).
     let hold_note = obj
-        .and_then(|m| m.get(crate::cost_router::HOLD_METADATA_KEY))
-        .and_then(|v| v.get("last_plan"))
+        .filter(|_| state != "in_progress")
+        .map(crate::cost_router::HoldState::from_metadata)
+        .and_then(|h| crate::cost_router::hold_user_note(&h));
+    let auto_approve = obj
+        .and_then(|o| o.get("auto_approve"))
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let created_by_session_id = obj
+        .and_then(|o| o.get("created_by_session_id"))
         .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     ActiveGoal {
         id: r.get("id"),
         title: r.get("title"),
         project_id: r.get("project_id"),
-        state: r
-            .get::<Option<String>, _>("state_binding")
-            .unwrap_or_default(),
+        state,
         assigned_to: r.get("assigned_to"),
         created_at: r.get("created_at"),
         updated_at: r.get("updated_at"),
         routing_note,
         hold_note,
+        auto_approve,
+        created_by_session_id,
     }
 }
 
@@ -1420,6 +1667,199 @@ pub async fn list_goals_for_worker(
     Ok(rows.into_iter().map(|r| active_goal_from_row(&r)).collect())
 }
 
+/// One of this session's own goal cards, with just enough state to answer
+/// "is this roadmap actually dispatched" — never the full [`Card`], since the
+/// state that matters here is the CURRENT column's `state_binding` (the same
+/// source [`sweep_orphaned_goal_worktrees`](crate::agents::platform_extensions::orchestrator::sweep_orphaned_goal_worktrees)
+/// treats as canonical), not the `metadata_json.goal_state` field, which is
+/// stamped once at creation and never updated on transition.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionGoalCard {
+    pub card_id: String,
+    pub state_binding: String,
+    /// No `depends_on` entries — a root goal, per `goal_state::topological_order`'s
+    /// own definition of one.
+    pub is_root: bool,
+    /// A worker session id (`metadata_json.worker_session_id`/`worker_session_ids`,
+    /// stamped by `dispatch_goal_fn`'s Ready→InProgress transition, in the SAME
+    /// transaction as the state change) has been recorded for at least one
+    /// dispatch attempt.
+    pub has_worker_session: bool,
+    /// The card's title. Lane R25a: `goal_advance`/`check_worker`'s
+    /// omitted-id resolution and the `goal_list` tool (both in
+    /// `agents/platform_extensions/orchestrator.rs`) both need it to show a
+    /// human a candidate list (`{id, title, state}`) — without it they would
+    /// have had to re-query per card or duplicate this function's SQL.
+    pub title: String,
+}
+
+/// Every non-archived goal card `session_id` created
+/// (`metadata_json.created_by_session_id`, stamped by
+/// `materialize_roadmap_transaction_with_budget` at roadmap creation — see
+/// X-dag-1, coding-harness excellence iteration). Backs two independent
+/// decisions off the SAME read, so the "does this session have a live
+/// roadmap" answer can never disagree between them:
+///   - [`session_has_an_active_roadmap`] — X-dag-1: gate a coordinator's
+///     `delegate` call to non-mutating tools while its own roadmap is open.
+///   - [`first_undispatched_goal`] — X-dag-2: refuse a false "dispatched"
+///     completion claim.
+///
+/// Deliberately narrow to cards THIS session created — correct for both
+/// callers above, which specifically ask "did MY OWN dispatch attempt
+/// happen". A caller that instead needs "does ANY roadmap exist for the
+/// project this session is working in" (a RESUMED or pre-seeded roadmap
+/// this session never created) wants
+/// [`goal_cards_for_project_matching_cwd`] instead, or both unioned — see
+/// its own doc comment (Lane R20c-c).
+pub async fn goal_cards_created_by_session(
+    pool: &Pool<Sqlite>,
+    session_id: &str,
+) -> Result<Vec<SessionGoalCard>, String> {
+    let rows = sqlx::query(
+        "SELECT c.id, c.title, bc.state_binding, c.metadata_json \
+         FROM cards c JOIN board_columns bc ON c.column_id = bc.id \
+         WHERE c.card_type = 'goal' AND c.archived_at IS NULL \
+           AND json_extract(c.metadata_json, '$.created_by_session_id') = ?",
+    )
+    .bind(session_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    Ok(rows.into_iter().map(session_goal_card_from_row).collect())
+}
+
+/// Shared row -> [`SessionGoalCard`] mapping for
+/// [`goal_cards_created_by_session`] and
+/// [`goal_cards_for_project_matching_cwd`] (Lane R20c-c) — the same four
+/// columns (`id`, `title`, `state_binding`, `metadata_json`), the same
+/// `depends_on`/`worker_session_id(s)` derivation, so the two queries can
+/// never quietly disagree on what a row means.
+fn session_goal_card_from_row(r: sqlx::sqlite::SqliteRow) -> SessionGoalCard {
+    let card_id: String = r.get("id");
+    let title: String = r.get::<Option<String>, _>("title").unwrap_or_default();
+    let state_binding: String = r
+        .get::<Option<String>, _>("state_binding")
+        .unwrap_or_default();
+    let meta_text: Option<String> = r.get("metadata_json");
+    let meta: serde_json::Value = meta_text
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or(serde_json::Value::Null);
+    let is_root = meta
+        .get("depends_on")
+        .and_then(|v| v.as_array())
+        .is_none_or(|a| a.is_empty());
+    let has_worker_session = meta
+        .get("worker_session_id")
+        .and_then(|v| v.as_str())
+        .is_some_and(|s| !s.is_empty())
+        || meta
+            .get("worker_session_ids")
+            .and_then(|v| v.as_array())
+            .is_some_and(|a| !a.is_empty());
+    SessionGoalCard {
+        card_id,
+        title,
+        state_binding,
+        is_root,
+        has_worker_session,
+    }
+}
+
+/// Every non-archived goal card in the ACTIVE project whose `root_path`
+/// best matches `working_dir` — regardless of who created or dispatched
+/// them. Lane R20c-c: the project-scoped counterpart to
+/// [`goal_cards_created_by_session`].
+///
+/// That function is correct for the two decisions it backs (X-dag-1/
+/// X-dag-2: did THIS session's own roadmap creation/dispatch actually
+/// happen) but wrong for a RESUMED or otherwise pre-existing roadmap: a
+/// session that resumes a roadmap it never created stamped none of its
+/// cards' `created_by_session_id`, so `goal_cards_created_by_session` reads
+/// empty for it even while a real, active roadmap is running under it
+/// (harness loop, "Lane R20c-c": `select-existing-roadmap-resumes-not-
+/// redecomposes` — the coordinator correctly resumed a seeded roadmap,
+/// dispatched goals, closed with a summary, and both after-turn guards
+/// still read "no roadmap" and parked the run).
+///
+/// Uses the SAME cwd-match precedence
+/// `resolve_decompose_project`/`resolve_resume_project`
+/// (`agents/platform_extensions/orchestrator.rs`) already use to answer
+/// "which project is this session working in": canonicalize `working_dir`,
+/// then the ACTIVE project whose `root_path` is an exact match or a
+/// `root_path/`-prefix match, longest `root_path` wins on a tie. No match
+/// -> empty (never guesses a project, matching those two functions'
+/// documented fallback: a session with no cwd match backs off to
+/// `created_by_session_id` alone in its caller, never to "any project").
+pub async fn goal_cards_for_project_matching_cwd(
+    pool: &Pool<Sqlite>,
+    working_dir: &std::path::Path,
+) -> Result<Vec<SessionGoalCard>, String> {
+    let canonical_dir = working_dir
+        .canonicalize()
+        .unwrap_or_else(|_| working_dir.to_path_buf());
+    let dir_str = canonical_dir.to_string_lossy().into_owned();
+
+    let mut candidates: Vec<crate::projects::Project> =
+        crate::projects::list_projects(pool, Some("active"))
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| {
+                p.root_path.as_deref().is_some_and(|root| {
+                    !root.is_empty()
+                        && (dir_str == root || dir_str.starts_with(&format!("{root}/")))
+                })
+            })
+            .collect();
+    candidates
+        .sort_by_key(|p| std::cmp::Reverse(p.root_path.as_deref().map(str::len).unwrap_or(0)));
+    let Some(project) = candidates.into_iter().next() else {
+        return Ok(Vec::new());
+    };
+
+    let rows = sqlx::query(
+        "SELECT c.id, c.title, bc.state_binding, c.metadata_json \
+         FROM cards c JOIN board_columns bc ON c.column_id = bc.id \
+         WHERE c.card_type = 'goal' AND c.archived_at IS NULL AND c.project_id = ?",
+    )
+    .bind(&project.id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    Ok(rows.into_iter().map(session_goal_card_from_row).collect())
+}
+
+/// X-dag-1: is `session_id`'s own roadmap still active — any of its goal
+/// cards not yet in a terminal state? Terminal = Complete/Cancelled only;
+/// Failed is deliberately NOT terminal (see `goal_state::GoalState`'s own
+/// doc — answering its open `unblock` decision retries it). An empty
+/// roadmap (no cards — this session never called `create_roadmap`) is not
+/// active.
+pub fn session_has_an_active_roadmap(cards: &[SessionGoalCard]) -> bool {
+    cards
+        .iter()
+        .any(|c| !matches!(c.state_binding.as_str(), "complete" | "cancelled"))
+}
+
+/// X-dag-2: the first goal card among `cards` that backs up a "dispatched" /
+/// "in progress" claim with nothing real behind it —
+///   - a ROOT goal sitting Ready with no worker session ever recorded (Lane
+///     M3's Defect M3-2: the roadmap was created, no dispatch call ever
+///     landed, and the coordinator claimed otherwise anyway), or
+///   - ANY goal (root or not) claiming InProgress with no worker session
+///     recorded — a state that should be unreachable through the sanctioned
+///     `dispatch_goal_fn` transition, which stamps `worker_session_id` in the
+///     SAME transaction as the Ready→InProgress move, so seeing one without
+///     the other means the claim did not go through it.
+pub fn first_undispatched_goal(cards: &[SessionGoalCard]) -> Option<&SessionGoalCard> {
+    cards.iter().find(|c| {
+        (c.is_root && c.state_binding == "ready" && !c.has_worker_session)
+            || (c.state_binding == "in_progress" && !c.has_worker_session)
+    })
+}
+
 #[derive(Debug, Default)]
 pub struct UpdateCard {
     pub title: Option<String>,
@@ -1436,7 +1876,23 @@ pub async fn update_card(
     card_id: &str,
     input: UpdateCard,
 ) -> Result<Option<Card>, String> {
-    let existing = get_card(pool, card_id).await?;
+    update_card_with_metadata(pool, card_id, input, MetadataWrite::Replace).await
+}
+
+async fn update_card_with_metadata(
+    pool: &Pool<Sqlite>,
+    card_id: &str,
+    input: UpdateCard,
+    mode: MetadataWrite<'_>,
+) -> Result<Option<Card>, String> {
+    // Validate current protected state and apply every field under one
+    // writer lock. A stale snapshot must not roll back a goal transition,
+    // budget counter, or trusted verifier receipt.
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|error| error.to_string())?;
+    let existing = get_card_with_executor(&mut *tx, card_id).await?;
     if existing.is_none() {
         return Ok(None);
     }
@@ -1446,7 +1902,7 @@ pub async fn update_card(
         sqlx::query("UPDATE cards SET title = ? WHERE id = ?")
             .bind(title)
             .bind(card_id)
-            .execute(pool)
+            .execute(&mut *tx)
             .await
             .map_err(|e| e.to_string())?;
     }
@@ -1454,7 +1910,7 @@ pub async fn update_card(
         sqlx::query("UPDATE cards SET description = ? WHERE id = ?")
             .bind(desc)
             .bind(card_id)
-            .execute(pool)
+            .execute(&mut *tx)
             .await
             .map_err(|e| e.to_string())?;
     }
@@ -1464,7 +1920,15 @@ pub async fn update_card(
         if card.card_type == "goal" && col != &card.column_id {
             return Err(GOAL_MOVE_REFUSAL.to_string());
         }
-        let target_col = get_column(pool, col).await?;
+        let target_row = sqlx::query(
+            "SELECT id, project_id, name, position, column_kind, state_binding, wip_limit, created_at
+             FROM board_columns WHERE id = ?",
+        )
+        .bind(col)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|error| error.to_string())?;
+        let target_col = target_row.as_ref().map(row_to_column);
         match target_col {
             Some(c) if c.project_id == card.project_id => {}
             Some(_) => return Err("Target column belongs to a different project".to_string()),
@@ -1473,7 +1937,7 @@ pub async fn update_card(
         sqlx::query("UPDATE cards SET column_id = ? WHERE id = ?")
             .bind(col)
             .bind(card_id)
-            .execute(pool)
+            .execute(&mut *tx)
             .await
             .map_err(|e| e.to_string())?;
     }
@@ -1481,7 +1945,7 @@ pub async fn update_card(
         sqlx::query("UPDATE cards SET position = ? WHERE id = ?")
             .bind(pos)
             .bind(card_id)
-            .execute(pool)
+            .execute(&mut *tx)
             .await
             .map_err(|e| e.to_string())?;
     }
@@ -1489,20 +1953,68 @@ pub async fn update_card(
         sqlx::query("UPDATE cards SET assigned_to = ? WHERE id = ?")
             .bind(assigned.as_deref())
             .bind(card_id)
-            .execute(pool)
+            .execute(&mut *tx)
             .await
             .map_err(|e| e.to_string())?;
     }
     if let Some(ref meta) = input.metadata_json {
         let card = existing.as_ref().unwrap();
-        if card.card_type == "goal" {
-            check_protected_metadata(&card.metadata_json, meta)?;
+        let mut metadata = match mode {
+            MetadataWrite::Replace => meta.clone(),
+            _ => {
+                let mut map = card.metadata_json.as_object().cloned().unwrap_or_default();
+                if let Some(fields) = meta.as_object() {
+                    map.extend(fields.clone());
+                }
+                serde_json::Value::Object(map)
+            }
+        };
+        match mode {
+            MetadataWrite::ClaimPublish {
+                project_id,
+                expected,
+            } => {
+                if card.project_id != project_id
+                    || card.card_type != "social_post"
+                    || card.archived_at.is_some()
+                {
+                    return Err("This project has no active social post with that ID.".into());
+                }
+                let state = card.metadata_json[POST_STATUS_KEY]
+                    .as_str()
+                    .unwrap_or("draft");
+                if state != expected || card.metadata_json[POST_PUBLISHER_POST_ID_KEY].is_string() {
+                    return Err(format!("This action requires {expected}; the post is {state}. Reload the calendar."));
+                }
+                if state == "publish_failed" && card.metadata_json[POST_RETRY_SAFE_KEY] != true {
+                    return Err("Check the scheduled and published posts in Postiz. This earlier attempt has no confirmed outcome.".into());
+                }
+                assert_ready_to_schedule(&card.metadata_json)?;
+            }
+            MetadataWrite::FinishPublish => {
+                if card.card_type != "social_post"
+                    || card.metadata_json[POST_STATUS_KEY] != "publish_unconfirmed"
+                {
+                    return Err(
+                        "The delivery record has changed. Reload the calendar to see its receipt."
+                            .into(),
+                    );
+                }
+            }
+            MetadataWrite::Merge { server_media: true } if card.card_type == "social_post" => {}
+            _ if card.card_type == "social_post" => {
+                metadata = preserve_media_keys(&card.metadata_json, metadata);
+            }
+            _ if card.card_type == "goal" => {
+                check_protected_metadata(&card.metadata_json, &metadata)?
+            }
+            _ => {}
         }
-        let meta_str = serde_json::to_string(meta).map_err(|e| e.to_string())?;
+        let meta_str = serde_json::to_string(&metadata).map_err(|e| e.to_string())?;
         sqlx::query("UPDATE cards SET metadata_json = ? WHERE id = ?")
             .bind(&meta_str)
             .bind(card_id)
-            .execute(pool)
+            .execute(&mut *tx)
             .await
             .map_err(|e| e.to_string())?;
     }
@@ -1510,14 +2022,33 @@ pub async fn update_card(
         sqlx::query("UPDATE cards SET archived_at = ? WHERE id = ?")
             .bind(archived.as_deref())
             .bind(card_id)
-            .execute(pool)
+            .execute(&mut *tx)
             .await
             .map_err(|e| e.to_string())?;
     }
 
-    let updated = get_card(pool, card_id).await?;
+    let updated = get_card_with_executor(&mut *tx, card_id).await?;
+    tx.commit().await.map_err(|error| error.to_string())?;
     if let Some(project_id) = project_id {
         announce_board_change(&project_id);
+        if let Some(ref card) = updated {
+            crate::brain_feed::feed_for_project(
+                pool,
+                crate::brain_feed::FeedSource::Card,
+                crate::brain_feed::feed_key("card", card_id, "summary"),
+                &project_id,
+                format!(
+                    "Card '{}': {}",
+                    card.title,
+                    if card.description.trim().is_empty() {
+                        "(no description)".to_string()
+                    } else {
+                        card.description.clone()
+                    }
+                ),
+            )
+            .await;
+        }
     }
     Ok(updated)
 }
@@ -1610,6 +2141,20 @@ pub async fn move_card(
 
     let moved = get_card(pool, card_id).await?;
     announce_board_change(&card.project_id);
+
+    // Feed only real status (column) transitions, not a same-column
+    // reposition — a card sliding within its own column is not a fact.
+    if column_id != card.column_id {
+        crate::brain_feed::feed_for_project(
+            pool,
+            crate::brain_feed::FeedSource::Card,
+            crate::brain_feed::feed_key("card", card_id, "status"),
+            &card.project_id,
+            format!("Card '{}' moved to '{}'.", card.title, target_col.name),
+        )
+        .await;
+    }
+
     Ok(moved)
 }
 
@@ -1665,32 +2210,132 @@ pub async fn set_goal_verdict(
     card_id: &str,
     verdict: serde_json::Value,
 ) -> Result<(), String> {
-    let card = get_card(pool, card_id)
-        .await?
-        .ok_or_else(|| format!("Card '{}' not found", card_id))?;
-    if card.card_type != "goal" {
+    set_goal_verdict_and_program_receipts_inner(pool, card_id, Some(verdict), None, true).await
+}
+
+/// Narrow API for the trusted completion verifier: writes ONLY the typed
+/// program gate receipts produced from declared deterministic checks. Generic
+/// workers and ordinary metadata patches cannot mint this protected evidence.
+pub async fn set_goal_program_receipts(
+    pool: &Pool<Sqlite>,
+    card_id: &str,
+    receipts: serde_json::Value,
+) -> Result<(), String> {
+    set_goal_verdict_and_program_receipts_inner(pool, card_id, None, Some(receipts), false).await
+}
+
+/// Atomically persist the verifier verdict and the optional ProgramDag gate
+/// receipts.  These values are produced by the same trusted verification run:
+/// splitting them into two read/modify/write calls creates a race in which an
+/// approval can observe a PASS before its gate receipts exist, or one writer
+/// can clobber metadata written by the other.  The immediate transaction keeps
+/// the read and CAS update together; the original JSON predicate also makes a
+/// stale writer fail closed if this code is ever used with a non-locking
+/// SQLite connection.
+pub async fn set_goal_verdict_and_program_receipts(
+    pool: &Pool<Sqlite>,
+    card_id: &str,
+    verdict: serde_json::Value,
+    receipts: Option<serde_json::Value>,
+) -> Result<(), String> {
+    set_goal_verdict_and_program_receipts_inner(pool, card_id, Some(verdict), receipts, true).await
+}
+
+async fn set_goal_verdict_and_program_receipts_inner(
+    pool: &Pool<Sqlite>,
+    card_id: &str,
+    verdict: Option<serde_json::Value>,
+    receipts: Option<serde_json::Value>,
+    clear_receipts_when_missing: bool,
+) -> Result<(), String> {
+    if let Some(receipts) = receipts.as_ref() {
+        if !receipts.is_array() {
+            return Err("program receipts must be an array".to_string());
+        }
+    }
+
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|error| error.to_string())?;
+    let row = sqlx::query(
+        "SELECT card_type, metadata_json FROM cards WHERE id = ? AND archived_at IS NULL",
+    )
+    .bind(card_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?
+    .ok_or_else(|| format!("Card '{}' not found", card_id))?;
+    let card_type: String = row.get("card_type");
+    if card_type != "goal" {
         return Err(format!("Card '{}' is not a goal", card_id));
     }
-    let mut meta = card.metadata_json.as_object().cloned().unwrap_or_default();
+    let original_json: String = row.get("metadata_json");
+    let mut meta: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str::<serde_json::Value>(&original_json)
+            .map_err(|error| format!("goal metadata is invalid JSON: {error}"))?
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
     let mut evidence = meta
         .get("dispatch_evidence")
-        .and_then(|v| v.as_object())
+        .and_then(|value| value.as_object())
         .cloned()
         .unwrap_or_default();
-    evidence.insert("verdict".to_string(), verdict);
-    meta.insert(
-        "dispatch_evidence".to_string(),
-        serde_json::Value::Object(evidence),
-    );
-    let meta_str =
-        serde_json::to_string(&serde_json::Value::Object(meta)).map_err(|e| e.to_string())?;
-    sqlx::query("UPDATE cards SET metadata_json = ? WHERE id = ?")
-        .bind(&meta_str)
-        .bind(card_id)
-        .execute(pool)
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(())
+    if let Some(verdict) = verdict {
+        evidence.insert("verdict".to_string(), verdict);
+        meta.insert(
+            "dispatch_evidence".to_string(),
+            serde_json::Value::Object(evidence),
+        );
+    }
+    if let Some(receipts) = receipts {
+        meta.insert("program_receipts".to_string(), receipts);
+    } else if clear_receipts_when_missing {
+        // A new verifier verdict without a fresh gate set must not inherit
+        // receipts from an earlier run.  Keeping them would let a later
+        // automatic handoff consume stale evidence for the new verdict.
+        meta.remove("program_receipts");
+    }
+    let updated_json = serde_json::to_string(&serde_json::Value::Object(meta))
+        .map_err(|error| error.to_string())?;
+    let result = sqlx::query(
+        "UPDATE cards
+            SET metadata_json = ?, updated_at = CURRENT_TIMESTAMP
+          WHERE id = ? AND metadata_json = ? AND archived_at IS NULL",
+    )
+    .bind(&updated_json)
+    .bind(card_id)
+    .bind(&original_json)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
+    if result.rows_affected() != 1 {
+        return Err(format!(
+            "goal '{}' metadata changed while persisting verification; retry required",
+            card_id
+        ));
+    }
+    tx.commit().await.map_err(|error| error.to_string())
+}
+
+/// Narrow API (allowlist): writes ONLY the `owner_review_required` metadata
+/// key on a goal card, atomically: why an automatic path left the goal's
+/// `approve_review` open for the owner (`goal_candidates::
+/// record_owner_review_required`). Never moves cards; the goal transition
+/// guard drops the key when the goal leaves Review.
+pub async fn set_goal_owner_review_note(
+    pool: &Pool<Sqlite>,
+    card_id: &str,
+    note: serde_json::Value,
+) -> Result<(), String> {
+    set_goal_metadata_key_atomic(
+        pool,
+        card_id,
+        crate::goal_candidates::OWNER_REVIEW_REQUIRED_METADATA_KEY,
+        note,
+    )
+    .await
 }
 
 /// Narrow API for the orchestrator's completion tracker (allowlist): writes
@@ -1703,23 +2348,7 @@ pub async fn set_goal_dispatch_evidence(
     card_id: &str,
     evidence: serde_json::Value,
 ) -> Result<(), String> {
-    let card = get_card(pool, card_id)
-        .await?
-        .ok_or_else(|| format!("Card '{}' not found", card_id))?;
-    if card.card_type != "goal" {
-        return Err(format!("Card '{}' is not a goal", card_id));
-    }
-    let mut meta = card.metadata_json.as_object().cloned().unwrap_or_default();
-    meta.insert("dispatch_evidence".to_string(), evidence);
-    let meta_str =
-        serde_json::to_string(&serde_json::Value::Object(meta)).map_err(|e| e.to_string())?;
-    sqlx::query("UPDATE cards SET metadata_json = ? WHERE id = ?")
-        .bind(&meta_str)
-        .bind(card_id)
-        .execute(pool)
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(())
+    set_goal_metadata_key_atomic(pool, card_id, "dispatch_evidence", evidence).await
 }
 
 /// Narrow API for the orchestrator's dispatch/heartbeat path (#210): writes
@@ -1732,23 +2361,90 @@ pub async fn set_goal_execution_receipt(
     card_id: &str,
     receipt: serde_json::Value,
 ) -> Result<(), String> {
-    let card = get_card(pool, card_id)
-        .await?
-        .ok_or_else(|| format!("Card '{}' not found", card_id))?;
-    if card.card_type != "goal" {
+    set_goal_metadata_key_atomic(pool, card_id, "execution_receipt", receipt).await
+}
+
+/// dagK Q2 ("Worker's plan"): writes ONLY the `worker_plan` metadata key on a
+/// goal card — the worker's own first plan-shaped assistant turn, captured by
+/// `goal_engine::worker_first_plan` / `worker_plan_from_message` and shaped as
+/// `{ text, attempt, session_id, captured_at }` by the orchestrator's
+/// completion tracker, right beside its `set_goal_dispatch_evidence` call.
+/// Never moves cards, never touches protected keys. Mirrors
+/// [`set_goal_dispatch_evidence`]; only ever called when a plan was actually
+/// captured — absent otherwise, so `GoalDetailModal` renders nothing rather
+/// than a guess.
+pub async fn set_goal_worker_plan(
+    pool: &Pool<Sqlite>,
+    card_id: &str,
+    plan: serde_json::Value,
+) -> Result<(), String> {
+    set_goal_metadata_key_atomic(pool, card_id, "worker_plan", plan).await
+}
+
+/// Writes ONLY the `anti_gaming_release` metadata key on a goal card: the note
+/// the anti-gaming guard leaves when it stood down after denying too many
+/// consecutive calls, so the review step can see it. Mirrors
+/// [`set_goal_worker_plan`].
+pub async fn set_goal_anti_gaming_release(
+    pool: &Pool<Sqlite>,
+    card_id: &str,
+    note: serde_json::Value,
+) -> Result<(), String> {
+    set_goal_metadata_key_atomic(pool, card_id, "anti_gaming_release", note).await
+}
+
+/// Atomically patch one narrow, non-lifecycle metadata key while preserving
+/// all other goal metadata. This is shared by completion evidence and receipt
+/// writers because those writes frequently race with verifier/program writes.
+async fn set_goal_metadata_key_atomic(
+    pool: &Pool<Sqlite>,
+    card_id: &str,
+    key: &str,
+    value: serde_json::Value,
+) -> Result<(), String> {
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|error| error.to_string())?;
+    let row = sqlx::query(
+        "SELECT card_type, metadata_json FROM cards WHERE id = ? AND archived_at IS NULL",
+    )
+    .bind(card_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?
+    .ok_or_else(|| format!("Card '{}' not found", card_id))?;
+    let card_type: String = row.get("card_type");
+    if card_type != "goal" {
         return Err(format!("Card '{}' is not a goal", card_id));
     }
-    let mut meta = card.metadata_json.as_object().cloned().unwrap_or_default();
-    meta.insert("execution_receipt".to_string(), receipt);
-    let meta_str =
-        serde_json::to_string(&serde_json::Value::Object(meta)).map_err(|e| e.to_string())?;
-    sqlx::query("UPDATE cards SET metadata_json = ? WHERE id = ?")
-        .bind(&meta_str)
-        .bind(card_id)
-        .execute(pool)
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(())
+    let original_json: String = row.get("metadata_json");
+    let mut metadata = serde_json::from_str::<serde_json::Value>(&original_json)
+        .map_err(|error| format!("goal metadata is invalid JSON: {error}"))?
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    metadata.insert(key.to_string(), value);
+    let updated_json = serde_json::to_string(&serde_json::Value::Object(metadata))
+        .map_err(|error| error.to_string())?;
+    let result = sqlx::query(
+        "UPDATE cards
+            SET metadata_json = ?, updated_at = CURRENT_TIMESTAMP
+          WHERE id = ? AND metadata_json = ? AND archived_at IS NULL",
+    )
+    .bind(&updated_json)
+    .bind(card_id)
+    .bind(&original_json)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
+    if result.rows_affected() != 1 {
+        return Err(format!(
+            "goal '{}' metadata changed while persisting '{}'; retry required",
+            card_id, key
+        ));
+    }
+    tx.commit().await.map_err(|error| error.to_string())
 }
 
 /// Read the `execution_receipt` off a goal card's metadata, if present (#210).
@@ -1823,6 +2519,35 @@ pub async fn active_worker_load(
     Ok(load)
 }
 
+/// Count goal dispatches per `worker_key` over the last 24 hours across all
+/// non-archived goal cards. Used by worker selection to balance work across
+/// equal-tier subscription CLIs (e.g. `antigravity`, `claude_code`, `codex`,
+/// `cursor`) instead of always breaking idle ties alphabetically.
+pub async fn recent_worker_dispatches_24h(
+    pool: &Pool<Sqlite>,
+) -> Result<std::collections::HashMap<String, usize>, String> {
+    let rows = sqlx::query_as::<_, (String,)>(
+        "SELECT metadata_json FROM cards
+         WHERE card_type = 'goal'
+           AND archived_at IS NULL
+           AND updated_at >= datetime('now', '-24 hours')",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for (meta_str,) in rows {
+        let Ok(meta) = serde_json::from_str::<serde_json::Value>(&meta_str) else {
+            continue;
+        };
+        if let Some(worker) = meta.get("worker_key").and_then(|v| v.as_str()) {
+            *counts.entry(worker.to_string()).or_insert(0) += 1;
+        }
+    }
+    Ok(counts)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1895,6 +2620,7 @@ mod tests {
             validate_post_metadata(Some("2026-08-15T18:00:00+00:00"), Some("scheduled")).is_ok()
         );
         assert!(validate_post_metadata(None, Some("posted")).is_ok());
+        assert!(validate_post_metadata(None, Some("publish_failed")).is_ok());
     }
 
     #[test]
@@ -2756,6 +3482,116 @@ mod tests {
         assert!(!states.contains(&"triage"));
     }
 
+    /// Coordinator ruling (dagK): Home's "In flight" rows and the goal detail
+    /// modal must show the identical Auto-approve / Needs review chip, off
+    /// the same data — `list_active_goals` is that shared source, so its
+    /// `auto_approve` field has to reflect the card's real metadata rather
+    /// than defaulting true or being silently dropped.
+    #[tokio::test]
+    async fn list_active_goals_reports_the_per_goal_auto_approve_flag() {
+        let pool = test_pool().await;
+        seed_goal_columns(&pool, PERSONAL_PROJECT_ID).await.unwrap();
+        let col = get_goal_column(&pool, PERSONAL_PROJECT_ID, "ready")
+            .await
+            .unwrap()
+            .unwrap();
+
+        let mk = |auto_approve: Option<bool>| {
+            let pool = &pool;
+            let col_id = col.id.clone();
+            async move {
+                let mut meta = serde_json::Map::new();
+                meta.insert("goal_state".to_string(), serde_json::json!("ready"));
+                if let Some(v) = auto_approve {
+                    meta.insert("auto_approve".to_string(), serde_json::json!(v));
+                }
+                create_card(
+                    pool,
+                    CreateCard {
+                        project_id: PERSONAL_PROJECT_ID.to_string(),
+                        title: format!("goal-auto-approve-{auto_approve:?}"),
+                        description: None,
+                        card_type: Some("goal".to_string()),
+                        column_id: Some(col_id),
+                        created_by: None,
+                        metadata_json: Some(serde_json::Value::Object(meta)),
+                    },
+                )
+                .await
+                .unwrap()
+            }
+        };
+
+        let on = mk(Some(true)).await;
+        let off = mk(Some(false)).await;
+        let unset = mk(None).await;
+
+        let active = list_active_goals(&pool).await.unwrap();
+        let flag = |id: &str| active.iter().find(|g| g.id == id).unwrap().auto_approve;
+        assert!(flag(&on.id), "auto_approve: true must read true");
+        assert!(!flag(&off.id), "auto_approve: false must read false");
+        assert!(
+            !flag(&unset.id),
+            "absent auto_approve must default false, never true"
+        );
+    }
+
+    /// A held goal back in progress on a new attempt must not keep showing
+    /// the old hold note (Build's cost bar printed "held" beside a fresh
+    /// attempt). The note still shows while the goal waits in Ready. The goal's
+    /// creator session is exposed so a surface can scope to its own run.
+    #[tokio::test]
+    async fn active_goal_hold_note_is_hidden_once_the_goal_is_back_in_progress() {
+        let pool = test_pool().await;
+        seed_goal_columns(&pool, PERSONAL_PROJECT_ID).await.unwrap();
+        for state in ["ready", "in_progress"] {
+            let col = get_goal_column(&pool, PERSONAL_PROJECT_ID, state)
+                .await
+                .unwrap()
+                .unwrap();
+            let mut meta = serde_json::Map::new();
+            meta.insert("goal_state".to_string(), serde_json::json!(state));
+            meta.insert(
+                "created_by_session_id".to_string(),
+                serde_json::json!("coord-1"),
+            );
+            crate::cost_router::HoldState {
+                count: 1,
+                last_plan: Some("Run verify first".to_string()),
+            }
+            .write_into(&mut meta);
+            create_card(
+                &pool,
+                CreateCard {
+                    project_id: PERSONAL_PROJECT_ID.to_string(),
+                    title: format!("held-{state}"),
+                    description: None,
+                    card_type: Some("goal".to_string()),
+                    column_id: Some(col.id),
+                    created_by: None,
+                    metadata_json: Some(serde_json::Value::Object(meta)),
+                },
+            )
+            .await
+            .unwrap();
+        }
+        let active = list_active_goals(&pool).await.unwrap();
+        let by = |state: &str| active.iter().find(|g| g.state == state).unwrap();
+        assert!(
+            by("ready").hold_note.is_some(),
+            "a held goal waiting in Ready says so"
+        );
+        assert_eq!(
+            by("in_progress").hold_note,
+            None,
+            "a new attempt is not held"
+        );
+        assert_eq!(
+            by("in_progress").created_by_session_id.as_deref(),
+            Some("coord-1")
+        );
+    }
+
     #[tokio::test]
     async fn create_goal_card_seeds_columns_and_places_in_triage() {
         let pool = test_pool().await;
@@ -2854,6 +3690,152 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn guarded_card_update_rejected_metadata_rolls_back_other_fields() {
+        let pool = test_pool().await;
+        let goal = make_goal(&pool).await;
+        let mut metadata = goal.metadata_json.clone();
+        metadata["attempt_count"] = serde_json::json!(999);
+        let result = update_card(
+            &pool,
+            &goal.id,
+            UpdateCard {
+                title: Some("must not persist".into()),
+                description: Some("must not persist either".into()),
+                metadata_json: Some(metadata),
+                ..Default::default()
+            },
+        )
+        .await;
+        assert!(result.unwrap_err().contains("attempt_count"));
+        let after = get_card(&pool, &goal.id).await.unwrap().unwrap();
+        assert_eq!(after.title, goal.title);
+        assert_eq!(after.description, goal.description);
+        assert_eq!(after.metadata_json, goal.metadata_json);
+    }
+
+    #[tokio::test]
+    async fn guarded_card_update_rejected_transition_rolls_back_title() {
+        let pool = test_pool().await;
+        let goal = make_goal(&pool).await;
+        let complete = get_goal_column(&pool, PERSONAL_PROJECT_ID, "complete")
+            .await
+            .unwrap()
+            .unwrap();
+        let result = update_card(
+            &pool,
+            &goal.id,
+            UpdateCard {
+                title: Some("must not persist".into()),
+                column_id: Some(complete.id),
+                ..Default::default()
+            },
+        )
+        .await;
+        assert!(result.is_err());
+        let after = get_card(&pool, &goal.id).await.unwrap().unwrap();
+        assert_eq!(after.title, goal.title);
+        assert_eq!(after.column_id, goal.column_id);
+    }
+
+    #[tokio::test]
+    async fn guarded_card_update_waiting_writer_cannot_restore_stale_protected_state() {
+        use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+        use std::time::Duration;
+
+        let directory = tempfile::tempdir().unwrap();
+        let options = SqliteConnectOptions::new()
+            .filename(directory.path().join("cards.sqlite3"))
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            .busy_timeout(Duration::from_secs(5));
+        let pool = SqlitePoolOptions::new()
+            .max_connections(3)
+            .connect_with(options)
+            .await
+            .unwrap();
+        crate::session::spectral_schema::init_spectral_db(&pool)
+            .await
+            .unwrap();
+
+        for key in ["attempt_count", "program_receipts"] {
+            let goal = make_goal(&pool).await;
+            let mut stale = goal.metadata_json.clone();
+            stale["worker_note"] = serde_json::json!("ordinary update");
+            let mut authoritative = goal.metadata_json.clone();
+            authoritative[key] = if key == "attempt_count" {
+                serde_json::json!(17)
+            } else {
+                serde_json::json!([{"gate": "trusted", "passed": true}])
+            };
+
+            // A trusted writer owns the database while the generic API is
+            // called with an older projection. WAL still permits reads of
+            // that old projection; only a guarded write transaction makes
+            // the eventual protected-key check see the committed claim.
+            let mut claim = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+            sqlx::query("UPDATE cards SET metadata_json = ? WHERE id = ?")
+                .bind(authoritative.to_string())
+                .bind(&goal.id)
+                .execute(&mut *claim)
+                .await
+                .unwrap();
+            let update = update_card(
+                &pool,
+                &goal.id,
+                UpdateCard {
+                    title: Some("must roll back".into()),
+                    metadata_json: Some(stale),
+                    ..Default::default()
+                },
+            );
+            tokio::pin!(update);
+            assert!(
+                tokio::time::timeout(Duration::from_millis(100), &mut update)
+                    .await
+                    .is_err()
+            );
+            claim.commit().await.unwrap();
+            let result = tokio::time::timeout(Duration::from_secs(10), &mut update)
+                .await
+                .expect("generic update must finish after the writer releases its lock");
+            assert!(result.unwrap_err().contains(key));
+            let after = get_card(&pool, &goal.id).await.unwrap().unwrap();
+            assert_eq!(after.metadata_json, authoritative);
+            assert_eq!(after.title, goal.title);
+        }
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn guarded_card_update_commits_allowed_fields_together() {
+        let pool = test_pool().await;
+        let goal = make_goal(&pool).await;
+        let mut metadata = goal.metadata_json.clone();
+        metadata["worker_note"] = serde_json::json!("keep this note");
+        let updated = update_card(
+            &pool,
+            &goal.id,
+            UpdateCard {
+                title: Some("Updated title".into()),
+                description: Some("Updated description".into()),
+                column_id: Some(goal.column_id.clone()),
+                metadata_json: Some(metadata.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(updated.title, "Updated title");
+        assert_eq!(updated.description, "Updated description");
+        assert_eq!(updated.column_id, goal.column_id);
+        assert_eq!(updated.metadata_json, metadata);
+        let retained = get_card(&pool, &goal.id).await.unwrap().unwrap();
+        assert_eq!(retained.title, updated.title);
+        assert_eq!(retained.metadata_json, metadata);
+    }
+
+    #[tokio::test]
     async fn update_card_refuses_protected_metadata_writes() {
         let pool = test_pool().await;
         let goal = make_goal(&pool).await;
@@ -2939,6 +3921,146 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn verifier_combined_write_preserves_metadata_and_persists_receipts_atomically() {
+        let pool = test_pool().await;
+        let goal = make_goal(&pool).await;
+        sqlx::query("UPDATE cards SET metadata_json = json_set(metadata_json, '$.dispatch_evidence', json(?), '$.worker_note', 'keep') WHERE id = ?")
+            .bind(serde_json::json!({"head_commit": "abc"}).to_string())
+            .bind(&goal.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        set_goal_verdict_and_program_receipts(
+            &pool,
+            &goal.id,
+            serde_json::json!({"status": "pass"}),
+            Some(serde_json::json!([{"gate": "checks", "passed": true}])),
+        )
+        .await
+        .unwrap();
+
+        let after = get_card(&pool, &goal.id).await.unwrap().unwrap();
+        assert_eq!(after.metadata_json["worker_note"], "keep");
+        assert_eq!(
+            after.metadata_json["dispatch_evidence"]["head_commit"],
+            "abc"
+        );
+        assert_eq!(
+            after.metadata_json["dispatch_evidence"]["verdict"]["status"],
+            "pass"
+        );
+        assert_eq!(after.metadata_json["program_receipts"][0]["gate"], "checks");
+    }
+
+    #[tokio::test]
+    async fn verifier_new_verdict_clears_receipts_from_an_older_run() {
+        let pool = test_pool().await;
+        let goal = make_goal(&pool).await;
+        set_goal_verdict_and_program_receipts(
+            &pool,
+            &goal.id,
+            serde_json::json!({"status": "pass", "finished_at": "old-run"}),
+            Some(serde_json::json!([{
+                "gate": "checks",
+                "passed": true,
+                "verification_id": "old-run"
+            }])),
+        )
+        .await
+        .unwrap();
+
+        // A new verdict without a freshly derived gate set is deliberately
+        // incomplete; stale receipts must not survive it.
+        set_goal_verdict(
+            &pool,
+            &goal.id,
+            serde_json::json!({"status": "uncertain", "finished_at": "new-run"}),
+        )
+        .await
+        .unwrap();
+        let after = get_card(&pool, &goal.id).await.unwrap().unwrap();
+        assert!(after.metadata_json.get("program_receipts").is_none());
+        assert_eq!(
+            after.metadata_json["dispatch_evidence"]["verdict"]["finished_at"],
+            "new-run"
+        );
+    }
+
+    #[tokio::test]
+    async fn narrow_metadata_writers_preserve_protected_program_state() {
+        let pool = test_pool().await;
+        let goal = make_goal(&pool).await;
+        sqlx::query("UPDATE cards SET metadata_json = json_set(metadata_json, '$.program_receipts', json(?), '$.program_transition', json(?)) WHERE id = ?")
+            .bind(serde_json::json!([{"gate": "old", "passed": true}]).to_string())
+            .bind(serde_json::json!({"digest": "keep"}).to_string())
+            .bind(&goal.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        set_goal_dispatch_evidence(&pool, &goal.id, serde_json::json!({"files_changed": 0}))
+            .await
+            .unwrap();
+        set_goal_execution_receipt(&pool, &goal.id, serde_json::json!({"state": "Completed"}))
+            .await
+            .unwrap();
+        set_goal_worker_plan(
+            &pool,
+            &goal.id,
+            serde_json::json!({"text": "Add a regression test, then fix the root cause."}),
+        )
+        .await
+        .unwrap();
+        let after = get_card(&pool, &goal.id).await.unwrap().unwrap();
+        assert_eq!(after.metadata_json["program_receipts"][0]["gate"], "old");
+        assert_eq!(after.metadata_json["program_transition"]["digest"], "keep");
+        assert_eq!(after.metadata_json["dispatch_evidence"]["files_changed"], 0);
+        assert_eq!(
+            after.metadata_json["execution_receipt"]["state"],
+            "Completed"
+        );
+        assert_eq!(
+            after.metadata_json["worker_plan"]["text"],
+            "Add a regression test, then fix the root cause."
+        );
+    }
+
+    /// dagK Q2: `set_goal_worker_plan` writes ONLY the `worker_plan` key —
+    /// evidence and the receipt from an earlier point in the same attempt must
+    /// both survive it, mirroring the other narrow metadata writers.
+    #[tokio::test]
+    async fn set_goal_worker_plan_preserves_other_goal_metadata() {
+        let pool = test_pool().await;
+        let goal = make_goal(&pool).await;
+        set_goal_dispatch_evidence(&pool, &goal.id, serde_json::json!({"files_changed": 3}))
+            .await
+            .unwrap();
+
+        set_goal_worker_plan(
+            &pool,
+            &goal.id,
+            serde_json::json!({
+                "text": "I'll reproduce the bug with a failing test first, then patch it.",
+                "attempt": 1,
+                "session_id": "sess-1",
+                "captured_at": "2026-09-26T00:00:00Z",
+            }),
+        )
+        .await
+        .unwrap();
+
+        let after = get_card(&pool, &goal.id).await.unwrap().unwrap();
+        assert_eq!(after.metadata_json["dispatch_evidence"]["files_changed"], 3);
+        assert_eq!(
+            after.metadata_json["worker_plan"]["text"],
+            "I'll reproduce the bug with a failing test first, then patch it."
+        );
+        assert_eq!(after.metadata_json["worker_plan"]["attempt"], 1);
+        assert_eq!(after.metadata_json["worker_plan"]["session_id"], "sess-1");
+    }
+
+    #[tokio::test]
     async fn reorder_refuses_goal_column_change_whole_batch() {
         let pool = test_pool().await;
         // Create the standard card first so its manual column holds a card and
@@ -3021,6 +4143,170 @@ mod tests {
             .await
             .unwrap();
         assert!(nonexistent.is_none());
+    }
+
+    // ── X-dag-1 / X-dag-2: session-attributed goal cards ────────────────────
+
+    fn goal_card(state_binding: &str, is_root: bool, has_worker_session: bool) -> SessionGoalCard {
+        SessionGoalCard {
+            card_id: "c1".to_string(),
+            title: "goal card".to_string(),
+            state_binding: state_binding.to_string(),
+            is_root,
+            has_worker_session,
+        }
+    }
+
+    #[test]
+    fn session_has_an_active_roadmap_is_false_for_no_cards_or_all_terminal() {
+        assert!(!session_has_an_active_roadmap(&[]));
+        assert!(!session_has_an_active_roadmap(&[
+            goal_card("complete", true, true),
+            goal_card("cancelled", false, false),
+        ]));
+    }
+
+    #[test]
+    fn session_has_an_active_roadmap_is_true_for_any_non_terminal_card() {
+        assert!(session_has_an_active_roadmap(&[
+            goal_card("complete", true, true),
+            goal_card("ready", false, false),
+        ]));
+        // Failed is deliberately not terminal.
+        assert!(session_has_an_active_roadmap(&[goal_card(
+            "failed", true, false
+        )]));
+    }
+
+    #[test]
+    fn first_undispatched_goal_flags_a_ready_root_with_no_worker() {
+        let cards = [goal_card("ready", true, false)];
+        assert_eq!(
+            first_undispatched_goal(&cards).map(|c| c.card_id.as_str()),
+            Some("c1")
+        );
+    }
+
+    #[test]
+    fn first_undispatched_goal_flags_an_in_progress_goal_with_no_worker_even_if_not_root() {
+        let cards = [goal_card("in_progress", false, false)];
+        assert_eq!(
+            first_undispatched_goal(&cards).map(|c| c.card_id.as_str()),
+            Some("c1")
+        );
+    }
+
+    #[test]
+    fn first_undispatched_goal_ignores_a_ready_non_root_goal() {
+        // A non-root goal sitting Ready is normal (waiting on its
+        // dependency) — only ROOT Ready goals are ever flagged.
+        let cards = [goal_card("ready", false, false)];
+        assert!(first_undispatched_goal(&cards).is_none());
+    }
+
+    #[test]
+    fn first_undispatched_goal_ignores_dispatched_or_terminal_cards() {
+        let cards = [
+            goal_card("ready", true, true),
+            goal_card("in_progress", true, true),
+            goal_card("complete", true, false),
+            goal_card("triage", true, false),
+        ];
+        assert!(first_undispatched_goal(&cards).is_none());
+    }
+
+    #[tokio::test]
+    async fn goal_cards_created_by_session_reads_back_the_stamped_attribution() {
+        let pool = test_pool().await;
+        seed_goal_columns(&pool, PERSONAL_PROJECT_ID).await.unwrap();
+        let ready_column: String = sqlx::query_scalar(
+            "SELECT id FROM board_columns WHERE project_id = ? AND state_binding = 'ready'",
+        )
+        .bind(PERSONAL_PROJECT_ID)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO cards (id, project_id, card_type, title, description, column_id, \
+                                 position, created_by, metadata_json) \
+             VALUES ('card-1', ?, 'goal', 'root', '', ?, 0, 'user', ?)",
+        )
+        .bind(PERSONAL_PROJECT_ID)
+        .bind(&ready_column)
+        .bind(serde_json::json!({"depends_on": [], "created_by_session_id": "sess-x"}).to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let mine = goal_cards_created_by_session(&pool, "sess-x")
+            .await
+            .unwrap();
+        assert_eq!(mine.len(), 1);
+        assert_eq!(mine[0].card_id, "card-1");
+        assert_eq!(mine[0].state_binding, "ready");
+        assert!(mine[0].is_root);
+        assert!(!mine[0].has_worker_session);
+
+        let others = goal_cards_created_by_session(&pool, "sess-y")
+            .await
+            .unwrap();
+        assert!(others.is_empty());
+    }
+
+    /// Lane R20c-c: `goal_cards_for_project_matching_cwd` finds a project's
+    /// goal cards purely by cwd match, regardless of `created_by_session_id`
+    /// — the exact shape a RESUMED roadmap's cards have (seeded/dispatched
+    /// by a session that is not the one now closing the turn).
+    #[tokio::test]
+    async fn goal_cards_for_project_matching_cwd_finds_cards_by_project_not_creator() {
+        let pool = test_pool().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let project = crate::projects::create_project(
+            &pool,
+            crate::projects::CreateProject {
+                name: "R20c-c cwd match".to_string(),
+                root_path: Some(tmp.path().to_string_lossy().into_owned()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        seed_goal_columns(&pool, &project.id).await.unwrap();
+        let ready_column: String = sqlx::query_scalar(
+            "SELECT id FROM board_columns WHERE project_id = ? AND state_binding = 'ready'",
+        )
+        .bind(&project.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        // No `created_by_session_id` at all in this card's metadata — the
+        // fixture-seeded / resumed-roadmap shape.
+        sqlx::query(
+            "INSERT INTO cards (id, project_id, card_type, title, description, column_id, \
+                                 position, created_by, metadata_json) \
+             VALUES ('resumed-card-1', ?, 'goal', 'resumed goal', '', ?, 0, 'user', '{}')",
+        )
+        .bind(&project.id)
+        .bind(&ready_column)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let found = goal_cards_for_project_matching_cwd(&pool, tmp.path())
+            .await
+            .unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].card_id, "resumed-card-1");
+        assert_eq!(found[0].title, "resumed goal");
+        assert_eq!(found[0].state_binding, "ready");
+
+        // A cwd that matches NO project's root_path finds nothing — never
+        // guesses a project.
+        let unrelated = tempfile::tempdir().unwrap();
+        let none_found = goal_cards_for_project_matching_cwd(&pool, unrelated.path())
+            .await
+            .unwrap();
+        assert!(none_found.is_empty());
     }
 }
 

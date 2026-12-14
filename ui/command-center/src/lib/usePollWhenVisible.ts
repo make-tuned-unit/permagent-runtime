@@ -24,8 +24,10 @@ import { useEffect, useRef } from 'react';
  *   and for the window in which a live event stream is already covering it.
  *   Flipping it back to `true` fires the callback once immediately, the same
  *   catch-up a tab gets when it regains visibility.
+ * @param catchUpOnEnable Set false when a visibility effect performs its own
+ *   single catch-up read as the workspace becomes active.
  */
-export function usePollWhenVisible(callback: () => void, intervalMs: number, enabled = true) {
+export function usePollWhenVisible(callback: () => void, intervalMs: number, enabled = true, catchUpOnEnable = true) {
   const cbRef = useRef(callback);
   cbRef.current = callback;
   // Seeded from the first `enabled` so mounting enabled is not itself treated
@@ -61,7 +63,7 @@ export function usePollWhenVisible(callback: () => void, intervalMs: number, ena
     if (document.visibilityState === 'visible') {
       // Coming back on screen is the same catch-up as a tab regaining
       // visibility — whatever landed while we were away lands now.
-      if (reEnabled) cbRef.current();
+      if (reEnabled && catchUpOnEnable) cbRef.current();
       start();
     }
     document.addEventListener('visibilitychange', handleVisibilityChange);
@@ -70,5 +72,5 @@ export function usePollWhenVisible(callback: () => void, intervalMs: number, ena
       stop();
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [intervalMs, enabled]);
+  }, [intervalMs, enabled, catchUpOnEnable]);
 }

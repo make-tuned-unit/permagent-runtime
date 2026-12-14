@@ -124,6 +124,17 @@ impl AppleFoundationModelsProvider {
 impl ProviderDef for AppleFoundationModelsProvider {
     type Provider = Self;
 
+    /// Adapter contract: declared here, never inferred from the provider name.
+    fn adapter_contract() -> crate::providers::base::AdapterContract {
+        crate::providers::base::AdapterContract {
+            billing: crate::providers::base::BillingClass::SelfHosted,
+            locality: crate::providers::base::AdapterLocality::Local,
+            auth: crate::providers::base::AdapterAuth::Keyless,
+            is_cli: false,
+            endpoint: None,
+        }
+    }
+
     fn metadata() -> ProviderMetadata {
         ProviderMetadata::new(
             PROVIDER_NAME,
@@ -156,6 +167,10 @@ impl ProviderDef for AppleFoundationModelsProvider {
 impl Provider for AppleFoundationModelsProvider {
     fn get_name(&self) -> &str {
         PROVIDER_NAME
+    }
+
+    fn cost_tier(&self) -> crate::session::CostTier {
+        crate::session::CostTier::LocalFree
     }
 
     fn get_model_config(&self) -> ModelConfig {

@@ -1,0 +1,142 @@
+{
+  "candidateDaemonSha256": "f90db5af061c6e6b16aff38e85489cb417d899f855daf6d9e1dbbc1e6de4221a",
+  "limitations": [
+    "The 0.5B quantized checkpoint is a local evaluation model; one short synthetic prompt does not establish general answer quality.",
+    "The exact assistant output and quality are recorded; passing requires persisted history to match the split model and answer the fixed arithmetic prompt.",
+    "Adapter prompt prefill is chunked at 512 tokens; system content is preserved and requests above 32,752 prompt tokens are rejected rather than truncated.",
+    "The Add Custom Provider UI payload has no cost-tier field; the harness set local_free only in its isolated provider file before the normal update route.",
+    "One local adapter handles plain system/user/assistant text only; image and structured content are rejected.",
+    "Tool schemas are accepted as metadata but not interpreted by this text-only adapter; no tool execution or fixed/canned response path exists.",
+    "This demonstrates ordinary product Chat routing to a single user-configured split endpoint, not Mesh group job dispatch.",
+    "A single local Mac with loopback ranks is protocol and computation evidence, not a multi-device speed claim."
+  ],
+  "machine": {
+    "platform": "macOS Apple Silicon; one physical host",
+    "topology": "two local MLX rank processes; no second device"
+  },
+  "model": {
+    "downloadedBytes": 289554588,
+    "layers": 24,
+    "maxOutputTokens": 16,
+    "maxPositionEmbeddings": 32768,
+    "prefillChunkTokens": 512,
+    "processCount": 2,
+    "rank0Layers": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "rank1Layers": [
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23
+    ],
+    "repo": "mlx-community/Qwen2.5-0.5B-Instruct-4bit",
+    "revision": "a5339a4131f135d0fdc6a5c8b5bbed2753bbe0f3",
+    "transport": "MLX ring, loopback only",
+    "weightResidency": "both ranks load the full model and then retain their contiguous 12-layer partition",
+    "weightSha256": "ddffab9cbc7bf6dde941c6724841eeca8981fcfa81ca20ff8efff1396326d153"
+  },
+  "ordinaryProductPath": [
+    "POST /config/custom-providers (OpenAI-compatible, local no-auth endpoint)",
+    "POST /config/model-route (Chat role)",
+    "POST /api/sessions",
+    "POST /sessions/{id}/reply",
+    "GET /sessions/{id}/events (Finish)",
+    "GET /api/sessions/{id} (persisted assistant message)"
+  ],
+  "parity": {
+    "endToEndChatSucceeded": false,
+    "fixedPromptAnswerWasCorrect": false,
+    "persistedAssistantMatchesSplit": true,
+    "sameActualProductMessages": true,
+    "sameDecodedText": true,
+    "sameGreedyTokenIds": true,
+    "sameTokenization": true
+  },
+  "persistence": {
+    "assistantMessageCountAfterPrompt": 1,
+    "assistantText": "```\nAnswer the user's request first. Keep routine results and blockers concise;",
+    "finishEventReceived": true,
+    "sessionId": "20261202_1",
+    "storedModel": "qwen25-05b-split",
+    "storedProvider": "custom_split_chat_acceptance_fixture"
+  },
+  "productContextLimit": {
+    "fixtureContextLimit": 32768,
+    "rejectedProviderRequests": 0,
+    "withinFixtureContext": true
+  },
+  "profileConfiguration": {
+    "mode": "default",
+    "optionalExtensionsDisabled": 0
+  },
+  "provider": {
+    "costTier": "local_free",
+    "endpointHost": "127.0.0.1",
+    "endpointPort": 59056,
+    "id": "custom_split_chat_acceptance_fixture",
+    "localCostTierSetup": "isolated provider definition set to local_free then persisted through ordinary provider-update API",
+    "model": "qwen25-05b-split",
+    "source": "user-defined local OpenAI-compatible provider",
+    "supportsStreaming": false
+  },
+  "requests": [
+    {
+      "activationBytesReceivedByRank1": 29903104,
+      "activationBytesSentToRank1": 29903104,
+      "activationDtype": "mlx.core.float16",
+      "finishReason": "length",
+      "generatedTokenIdsSha256": "ca15b855c8633d57b6244648ec4dc67a127b2c8d8ddce8b9afbf7b57fb3abd51",
+      "outputText": "```\nAnswer the user's request first. Keep routine results and blockers concise;",
+      "promptTokenCount": 16672,
+      "promptTokenIdsSha256": "14fca222d74b4808048453a08a7958e834d3753ca3f10c5a63b98f2d9ca28eb3",
+      "renderedPromptSha256": "36d6fa68bc512a2aefd5f5ed1e6f616399c4aa84f70b77172bb671ae98580f57",
+      "requestIndex": 1,
+      "serialGeneratedTokenIdsSha256": "ca15b855c8633d57b6244648ec4dc67a127b2c8d8ddce8b9afbf7b57fb3abd51",
+      "serialOutputText": "```\nAnswer the user's request first. Keep routine results and blockers concise;",
+      "toolSchemaCountReceivedButNotInterpreted": 67
+    }
+  ],
+  "result": "model_output_unhelpful",
+  "schema": "permagent-split-chat-qwen-acceptance-v1",
+  "serialReferences": [
+    {
+      "elapsedMs": 8279.276,
+      "generatedTokenIdsSha256": "ca15b855c8633d57b6244648ec4dc67a127b2c8d8ddce8b9afbf7b57fb3abd51",
+      "outputText": "```\nAnswer the user's request first. Keep routine results and blockers concise;",
+      "path": "mlx_lm.generate_step with make_prompt_cache(model.model); same captured messages as ordinary product request"
+    }
+  ],
+  "split": {
+    "activationDtype": "mlx.core.float16",
+    "elapsedMs": 8555.932,
+    "rank0ActivationBytesSent": 29903104,
+    "rank1ActivationBytesReceived": 29903104,
+    "requestCount": 1,
+    "workerActivationBytesReceived": 29903104,
+    "workerCount": 1,
+    "workerDecodeSteps": 15,
+    "workerPrefillChunks": 33,
+    "workerPrefillTokens": 16672,
+    "workerProducedTokenIds": true
+  }
+}

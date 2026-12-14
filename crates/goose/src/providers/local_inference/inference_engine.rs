@@ -298,8 +298,8 @@ pub(super) fn create_and_prefill_multimodal<'model>(
 ) -> Result<(llama_cpp_2::context::LlamaContext<'model>, usize, usize), ProviderError> {
     let mtmd_ctx = loaded.mtmd_ctx.as_ref().ok_or_else(|| {
         ProviderError::ExecutionError(
-            "This model does not have vision support. Download the vision encoder from \
-             Settings > Local Inference, or use a text-only message."
+            "This model has no vision encoder loaded. Use a text-only message, or pick a \
+             vision-capable model in Settings → Models → Local models (GGUF)."
                 .to_string(),
         )
     })?;

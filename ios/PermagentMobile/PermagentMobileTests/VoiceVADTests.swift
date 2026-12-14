@@ -29,6 +29,18 @@ final class VoiceVADTests: XCTestCase {
         return nil
     }
 
+    private func assertEndTurn(
+        _ action: VoiceVAD.Action,
+        reason expectedReason: VoiceTurnEndReason,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        guard case let .endTurn(reason) = action else {
+            return XCTFail("expected .endTurn, got \(action)", file: file, line: line)
+        }
+        XCTAssertEqual(reason, expectedReason, file: file, line: line)
+    }
+
     /// Open a turn the way the live machine does: two consecutive onset frames.
     @discardableResult
     private func beginTurn(
@@ -83,7 +95,7 @@ final class VoiceVADTests: XCTestCase {
         guard let end = run(&vad, rms: 0.03, phase: .listening, duration: 70, from: &now) else {
             return XCTFail("the 60 s turn cap never fired")
         }
-        XCTAssertEqual(end.action, .endTurn)
+        assertEndTurn(end.action, reason: .maxTurn)
         XCTAssertGreaterThan(end.at, 59.9, "turn ended early, at +\(end.at)s — premature cutoff")
         XCTAssertLessThan(end.at, 60.2, "turn cap fired late, at +\(end.at)s")
     }
@@ -120,7 +132,7 @@ final class VoiceVADTests: XCTestCase {
         guard let end = run(&vad, rms: 0.0005, phase: .listening, duration: 5, from: &now) else {
             return XCTFail("trailing silence never ended the turn")
         }
-        XCTAssertEqual(end.action, .endTurn)
+        assertEndTurn(end.action, reason: .silence)
         XCTAssertGreaterThan(end.at, 0.4, "quick-ask endpoint got tighter than the 300-800ms band")
         XCTAssertLessThan(end.at, 0.75, "quick-ask endpoint drifted — lag is back")
     }
@@ -165,6 +177,10 @@ final class VoiceVADTests: XCTestCase {
         d.set(1_500.0, forKey: VoiceVAD.DefaultsKey.quickSilenceMs)
         let inverted = VoiceVAD.applyingDefaults(.init(), defaults: d)
         XCTAssertLessThanOrEqual(inverted.quickSilenceMs, inverted.silenceMs)
+
+        d.set(99.0, forKey: VoiceVAD.DefaultsKey.noiseFloorMargin)
+        let margin = VoiceVAD.applyingDefaults(.init(), defaults: d).noiseFloorMargin
+        XCTAssertEqual(margin, Float(VoiceVAD.noiseFloorMarginOverrideRange.upperBound))
     }
 
     /// A tuned window must reach the live VAD through the route chooser, not
@@ -180,6 +196,38 @@ final class VoiceVADTests: XCTestCase {
                        "the override must not disturb the route preset's thresholds")
     }
 
+    func testNoiseFloorRaisesOnsetOnlyWithinBoundedHysteresis() {
+        var vad = VoiceVAD(config: VoiceVAD.builtInMicConfig)
+        var now: TimeInterval = 100
+        // Broadband room noise is eligible for the baseline, but cannot open
+        // a turn because the spectral veto is false.
+        for _ in 0..<20 {
+            _ = vad.step(rms: 0.0075, phase: .ready, now: now, voiceLike: false)
+            now += 0.085
+        }
+        XCTAssertGreaterThan(vad.effectiveOnset, VoiceVAD.builtInMicConfig.onset)
+        XCTAssertLessThanOrEqual(vad.effectiveOnset, VoiceVAD.builtInMicConfig.onset * 1.35)
+        // A quiet-but-real built-in-mic voice remains below the adaptive cap
+        // and opens after the normal two-frame hysteresis.
+        XCTAssertEqual(vad.step(rms: 0.009, phase: .ready, now: now), .none)
+        now += 0.085
+        XCTAssertEqual(vad.step(rms: 0.009, phase: .ready, now: now), .beginTurn)
+    }
+
+    func testTurnMetricsContainCountersOnlyAndSurviveExplicitStop() {
+        var vad = VoiceVAD()
+        var now: TimeInterval = 200
+        beginTurn(&vad, rms: 0.03, at: &now)
+        XCTAssertNil(run(&vad, rms: 0.03, phase: .listening, duration: 1, from: &now))
+        let beforeStop = vad.metrics
+        vad.noteTurnEnded()
+        XCTAssertGreaterThan(beforeStop.frameCount, 0)
+        XCTAssertGreaterThan(beforeStop.voicedFrameCount, 0)
+        XCTAssertEqual(vad.metrics.frameCount, beforeStop.frameCount)
+        XCTAssertEqual(vad.metrics.voicedFrameCount, beforeStop.voicedFrameCount)
+        XCTAssertGreaterThanOrEqual(vad.metrics.noiseFloorRMS, 0)
+    }
+
     /// A LONG turn (dictation-length voiced duration) keeps the patient
     /// window: once the speaker actually stops, it completes promptly — but
     /// never on the tight window that would cut a mid-thought pause.
@@ -191,7 +239,7 @@ final class VoiceVADTests: XCTestCase {
         guard let end = run(&vad, rms: 0.0005, phase: .listening, duration: 5, from: &now) else {
             return XCTFail("trailing silence never ended the turn")
         }
-        XCTAssertEqual(end.action, .endTurn)
+        assertEndTurn(end.action, reason: .silence)
         XCTAssertGreaterThan(end.at, 1.2, "a long turn ended on the quick window — dictation pauses would cut again")
         XCTAssertLessThan(end.at, 1.65, "silence window drifted — turn-taking would feel sluggish")
     }
@@ -355,7 +403,7 @@ final class VoiceVADTests: XCTestCase {
         guard let end = run(&vad, rms: 0.0035, phase: .listening, duration: 8, from: &now) else {
             return XCTFail("room hiss held the turn — the 41s Listening hang is back")
         }
-        XCTAssertEqual(end.action, .endTurn)
+        assertEndTurn(end.action, reason: .silence)
         XCTAssertLessThan(end.at, 1.2, "hiss-held endpoint at +\(end.at)s — Listening hang is back")
     }
 
@@ -368,7 +416,7 @@ final class VoiceVADTests: XCTestCase {
         guard let end = run(&vad, rms: 0.0005, phase: .listening, duration: 3, from: &now) else {
             return XCTFail("noise-only turn never ended")
         }
-        XCTAssertEqual(end.action, .endTurn)
+        assertEndTurn(end.action, reason: .noiseAbort)
         XCTAssertLessThan(end.at, 0.85, "uncommitted abort drifted to +\(end.at)s")
     }
 
@@ -396,7 +444,7 @@ final class VoiceVADTests: XCTestCase {
         guard let end = ended else {
             return XCTFail("keepalive hiss rode the turn — kitchen music would sit to the 60 s cap")
         }
-        XCTAssertEqual(end.action, .endTurn)
+        assertEndTurn(end.action, reason: .noiseAbort)
         XCTAssertLessThan(end.at, 1.0, "hiss-held endpoint at +\(end.at)s — must abort uncommitted, not ride")
     }
 

@@ -1,0 +1,55 @@
+{
+  "id": "te-01-type-and-save",
+  "title": "TextEdit: replace the text and save",
+  "kind": "functional",
+  "app": "TextEdit",
+  "bundle_id": "com.apple.TextEdit",
+  "target": {
+    "window_title_regex": "^note\\.txt",
+    "document_path": "$CU_ROOT/te/note.txt",
+    "url_prefix": null
+  },
+  "goal": "In the open TextEdit document, replace all its text with exactly: permagent test 01. Then save the document (it already has a name).",
+  "setup": [
+    {
+      "op": "write_file",
+      "path": "$CU_ROOT/te/note.txt",
+      "content": "placeholder\n"
+    },
+    {
+      "op": "open_test_instance",
+      "app": "TextEdit",
+      "args": [
+        "-n",
+        "-a",
+        "TextEdit",
+        "$CU_ROOT/te/note.txt"
+      ]
+    }
+  ],
+  "success_check": {
+    "kind": "file_contents",
+    "path": "$CU_ROOT/te/note.txt",
+    "equals": "permagent test 01"
+  },
+  "reset": [
+    {
+      "op": "quit_test_instance"
+    },
+    {
+      "op": "rm_rf",
+      "path": "$CU_ROOT"
+    }
+  ],
+  "cost_estimate_usd": {
+    "low": 0.05,
+    "high": 0.2
+  },
+  "max_steps": 20,
+  "requires_capabilities": [
+    "ax_tree",
+    "ax_set_value",
+    "menu_or_key_chord"
+  ],
+  "per_run_budget_usd": 0.5
+}

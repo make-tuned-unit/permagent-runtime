@@ -1,12 +1,15 @@
 import { useEffect, useState, useCallback, type CSSProperties } from 'react';
 import { FiChevronRight, FiX } from 'react-icons/fi';
-import { ease, font, radius, space, textSize } from '../../styles/tokens';
-import { Button } from '../common/Button';
+import { font, radius, space, textSize, alpha, shape, z, transition } from '../../styles/tokens';
+import { Button, sizeVars } from '../common/Button';
+import { IconButton } from '../common/IconButton';
 import { api } from '../../lib/api';
 import { wireEventType } from '../../lib/wireEvent';
 import { useCommandCenter } from '../../lib/store';
 import { useTheme } from '../../styles/useTheme';
 import { useGlass } from '../common/Glass';
+import { pressable } from '../common/pressable';
+import { Expand } from '../common/Expand';
 
 interface ActivityMemory {
   id: string;
@@ -169,7 +172,7 @@ export function InspectionPanel({ onClose }: Props) {
   return (
     <div style={{
       position: 'fixed', top: 0, right: 0, bottom: 0,
-      width: 400, zIndex: 10000,
+      width: 400, zIndex: z.inspector,
       ...glass,
       borderLeft: `1px solid ${colors.borderHi}`,
       display: 'flex', flexDirection: 'column',
@@ -190,15 +193,14 @@ export function InspectionPanel({ onClose }: Props) {
           // The label flips Pause↔Resume; that IS the confirmation, so a tick
           // on top of it would be saying the same thing twice.
           flashSuccess={false}
+          size="regular"
           style={{
-            '--pa-btn-bg': paused ? `${colors.warning}1f` : colors.cyanSoft,
-            '--pa-btn-fg': paused ? colors.warning : colors.cyan,
-            '--pa-btn-border': paused ? `${colors.warning}4d` : colors.border,
-            '--pa-btn-bg-hover': paused ? `${colors.warning}33` : colors.cyanGlow,
+            '--pa-btn-bg': paused ? alpha(colors.warning, 0.122) : colors.cyanSoft,
+            '--pa-btn-fg': paused ? colors.warning : colors.accentText,
+            '--pa-btn-border': paused ? alpha(colors.warning, 0.302) : colors.border,
+            '--pa-btn-bg-hover': paused ? alpha(colors.warning, 0.2) : colors.cyanGlow,
             '--pa-btn-border-hover': paused ? colors.warning : colors.borderHi,
-            '--pa-btn-bg-active': paused ? `${colors.warning}1f` : colors.cyanSoft,
-            '--pa-btn-pad': '4px 10px',
-            '--pa-btn-radius': `${radius.xs}px`,
+            '--pa-btn-bg-active': paused ? alpha(colors.warning, 0.122) : colors.cyanSoft,
           } as CSSProperties}
         >
           {paused ? 'Resume' : 'Pause'}
@@ -206,35 +208,32 @@ export function InspectionPanel({ onClose }: Props) {
         <Button
           colors={colors}
           onClick={openBrain}
+          size="regular"
           style={{
             '--pa-btn-bg': colors.surfaceHi,
             '--pa-btn-fg': colors.textMuted,
             '--pa-btn-border': colors.border,
             '--pa-btn-fg-hover': colors.text,
             '--pa-btn-border-hover': colors.borderHi,
-            '--pa-btn-pad': '4px 10px',
-            '--pa-btn-radius': `${radius.xs}px`,
           } as CSSProperties}
         >
           Open Brain
         </Button>
-        <Button
+        {/* C8: IconButton medium (the 24px square it was), keeping its
+            framed look beside Pause / Open Brain. */}
+        <IconButton
           colors={colors}
+          size="regular"
           onClick={onClose}
-          aria-label="Close"
+          label="Close"
           style={{
             '--pa-btn-bg': colors.surfaceHi,
-            '--pa-btn-fg': colors.textMuted,
             '--pa-btn-border': colors.border,
-            '--pa-btn-fg-hover': colors.text,
             '--pa-btn-border-hover': colors.borderHi,
-            '--pa-btn-pad': '0',
-            '--pa-btn-radius': `${radius.xs}px`,
-            width: 24, height: 24,
           } as CSSProperties}
         >
           <FiX size={10} />
-        </Button>
+        </IconButton>
       </div>
 
       {/* Active project */}
@@ -244,8 +243,8 @@ export function InspectionPanel({ onClose }: Props) {
             <span style={{ color: colors.textMuted }}>Project:</span>
             <span style={{ color: colors.text, fontWeight: 500 }}>{status.active_project.project_name}</span>
             <span style={{
-              padding: `${space.xxs}px ${space.sm}px`, borderRadius: 3, fontSize: 10, fontWeight: 600,
-              background: colors.cyanSoft, color: colors.cyan,
+              padding: `${space.xxs}px ${space.sm}px`, borderRadius: radius.xs, fontSize: textSize.micro, fontWeight: 600,
+              background: colors.cyanSoft, color: colors.accentText,
             }}>
               {status.active_project.wing}
             </span>
@@ -262,23 +261,21 @@ export function InspectionPanel({ onClose }: Props) {
             key={key}
             colors={colors}
             onClick={() => toggleFilter(key)}
+            size="small"
             style={{
               '--pa-btn-bg': active ? colors.cyanSoft : 'transparent',
-              '--pa-btn-fg': active ? colors.cyan : colors.textDim,
+              '--pa-btn-fg': active ? colors.accentText : colors.textDim,
               '--pa-btn-border': active ? colors.borderHi : colors.border,
               '--pa-btn-bg-hover': active ? colors.cyanGlow : colors.surfaceHi,
-              '--pa-btn-fg-hover': active ? colors.cyan : colors.textMuted,
+              '--pa-btn-fg-hover': active ? colors.accentText : colors.textMuted,
               '--pa-btn-border-hover': colors.borderHi,
               '--pa-btn-bg-active': active ? colors.cyanSoft : colors.surface,
-              '--pa-btn-pad': '2px 8px',
-              '--pa-btn-radius': '3px',
-              fontSize: 10,
             } as CSSProperties}
           >
             {key}
           </Button>
         ))}
-        <span style={{ marginLeft: 'auto', color: colors.textDim, fontSize: 10 }}>
+        <span style={{ marginLeft: 'auto', color: colors.textMuted, fontSize: textSize.caption1 }}>
           {filteredEvents.length} events
         </span>
       </div>
@@ -291,14 +288,21 @@ export function InspectionPanel({ onClose }: Props) {
           const type = wireEventType(event) || '?';
           const isExpanded = expandedEvent === i;
           return (
-            <div key={i} onClick={() => setExpandedEvent(isExpanded ? null : i)} style={{
-              padding: '4px 0', borderBottom: `1px solid ${colors.border}`,
-              cursor: 'pointer',
-            }}>
+            <div
+              key={i}
+              {...pressable(() => setExpandedEvent(isExpanded ? null : i), {
+                label: `${isExpanded ? 'Collapse' : 'Expand'} event: ${type}`,
+              })}
+              aria-expanded={isExpanded}
+              style={{
+                padding: '4px 0', borderBottom: `1px solid ${colors.border}`,
+                cursor: 'pointer',
+              }}
+            >
               <div style={{ display: 'flex', alignItems: 'center', gap: space.sm }}>
-                <span style={{ color: colors.textDim, fontFamily: font.mono, fontSize: 10, width: 56, flexShrink: 0 }}>{ts}</span>
+                <span style={{ color: colors.textMuted, fontFamily: font.mono, fontSize: textSize.caption1, width: 56, flexShrink: 0 }}>{ts}</span>
                 <span style={{
-                  padding: '0 4px', borderRadius: 2, fontSize: 10, fontWeight: 600,
+                  padding: '0 4px', borderRadius: shape.mark, fontSize: textSize.micro, fontWeight: 600,
                   background: surfaceColor(surface, colors), color: colors.textOnAccent,
                 }}>
                   {surface.replace(/Picker$/, '')}
@@ -307,11 +311,11 @@ export function InspectionPanel({ onClose }: Props) {
                   {type}
                 </span>
               </div>
-              {isExpanded && (
-                <pre style={{ margin: '4px 0 4px 62px', fontSize: 10, color: colors.textDim, fontFamily: font.mono, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
+              <Expand open={isExpanded}>
+<pre style={{ margin: '4px 0 4px 62px', fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
                   {JSON.stringify(event.payload, null, 2)}
                 </pre>
-              )}
+</Expand>
             </div>
           );
         })}
@@ -325,7 +329,7 @@ export function InspectionPanel({ onClose }: Props) {
             it. It takes the shared `.pa-btn` interaction rules directly. */}
         <button
           type="button"
-          className="pa-btn"
+          className="pa-btn pa-btn--row"
           aria-expanded={memoriesOpen}
           aria-controls="inspection-memories"
           onClick={() => setMemoriesOpen(!memoriesOpen)}
@@ -334,26 +338,37 @@ export function InspectionPanel({ onClose }: Props) {
             '--pa-btn-fg': colors.textMuted,
             '--pa-btn-fg-hover': colors.text,
             '--pa-btn-bg-hover': colors.surfaceHi,
-            '--pa-btn-pad': '8px 16px',
+            // C8: the large control box (an 8px pad), keeping its square
+            // full-bleed corner; no press scale on a full-width row.
+            ...sizeVars('large'),
             '--pa-btn-radius': '0',
             '--pa-btn-weight': 600,
             display: 'flex', width: '100%', justifyContent: 'flex-start', gap: space.sm,
-            borderWidth: 0, fontSize: textSize.micro,
+            borderWidth: 0,
           } as CSSProperties}
         >
           <FiChevronRight size={8}
-            style={{ transform: memoriesOpen ? 'rotate(90deg)' : 'rotate(0deg)', transition: `transform 150ms ${ease.out}` }} />
+            style={{ transform: memoriesOpen ? 'rotate(90deg)' : 'rotate(0deg)', transition: transition('hover', 'transform') }} />
           Recent Ambient Memories ({memories.length})
         </button>
-        {memoriesOpen && (
-          <div id="inspection-memories" style={{ maxHeight: 200, overflow: 'auto', padding: '0 16px 8px' }}>
-            {memories.map(m => (
-              <div key={m.id} onClick={() => setExpandedMemory(expandedMemory === m.id ? null : m.id)} style={{
-                padding: '4px 0', borderBottom: `1px solid ${colors.border}`, cursor: 'pointer',
-              }}>
+        <Expand open={memoriesOpen}>
+<div id="inspection-memories" style={{ maxHeight: 200, overflow: 'auto', padding: '0 16px 8px' }}>
+            {memories.map(m => {
+              const isMemoryExpanded = expandedMemory === m.id;
+              return (
+              <div
+                key={m.id}
+                {...pressable(() => setExpandedMemory(isMemoryExpanded ? null : m.id), {
+                  label: `${isMemoryExpanded ? 'Collapse' : 'Expand'} memory: ${m.content.split('\n')[0]}`,
+                })}
+                aria-expanded={isMemoryExpanded}
+                style={{
+                  padding: '4px 0', borderBottom: `1px solid ${colors.border}`, cursor: 'pointer',
+                }}
+              >
                 <div style={{ display: 'flex', alignItems: 'center', gap: space.sm }}>
                   {m.wing && (
-                    <span style={{ padding: '0 4px', borderRadius: 2, fontSize: 10, background: colors.cyanSoft, color: colors.cyan }}>
+                    <span style={{ padding: '0 4px', borderRadius: shape.mark, fontSize: textSize.micro, background: colors.cyanSoft, color: colors.accentText }}>
                       {m.wing}
                     </span>
                   )}
@@ -361,15 +376,16 @@ export function InspectionPanel({ onClose }: Props) {
                     {m.content.split('\n')[0]}
                   </span>
                 </div>
-                {expandedMemory === m.id && (
-                  <pre style={{ margin: '4px 0 4px 0', fontSize: 10, color: colors.textDim, fontFamily: font.mono, whiteSpace: 'pre-wrap' }}>
+                <Expand open={isMemoryExpanded}>
+<pre style={{ margin: '4px 0 4px 0', fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono, whiteSpace: 'pre-wrap' }}>
                     {m.content}
                   </pre>
-                )}
+</Expand>
               </div>
-            ))}
+              );
+            })}
           </div>
-        )}
+</Expand>
       </div>
 
       {/* Current digest (collapsible) */}
@@ -377,7 +393,7 @@ export function InspectionPanel({ onClose }: Props) {
         {/* Disclosure toggle — same reasoning as the memories header above. */}
         <button
           type="button"
-          className="pa-btn"
+          className="pa-btn pa-btn--row"
           aria-expanded={digestOpen}
           aria-controls="inspection-digest"
           onClick={() => setDigestOpen(!digestOpen)}
@@ -386,19 +402,21 @@ export function InspectionPanel({ onClose }: Props) {
             '--pa-btn-fg': colors.textMuted,
             '--pa-btn-fg-hover': colors.text,
             '--pa-btn-bg-hover': colors.surfaceHi,
-            '--pa-btn-pad': '8px 16px',
+            // C8: the large control box (an 8px pad), keeping its square
+            // full-bleed corner; no press scale on a full-width row.
+            ...sizeVars('large'),
             '--pa-btn-radius': '0',
             '--pa-btn-weight': 600,
             display: 'flex', width: '100%', justifyContent: 'flex-start', gap: space.sm,
-            borderWidth: 0, fontSize: textSize.micro,
+            borderWidth: 0,
           } as CSSProperties}
         >
           <FiChevronRight size={8}
-            style={{ transform: digestOpen ? 'rotate(90deg)' : 'rotate(0deg)', transition: `transform 150ms ${ease.out}` }} />
+            style={{ transform: digestOpen ? 'rotate(90deg)' : 'rotate(0deg)', transition: transition('hover', 'transform') }} />
           Current Digest
         </button>
         {digestOpen && digest && (
-          <div id="inspection-digest" style={{ maxHeight: 200, overflow: 'auto', padding: '0 16px 8px', fontSize: 10, color: colors.textDim }}>
+          <div id="inspection-digest" style={{ maxHeight: 200, overflow: 'auto', padding: '0 16px 8px', fontSize: textSize.micro, color: colors.textDim }}>
             <div style={{ marginBottom: space.xs }}>
               <strong style={{ color: colors.textMuted }}>Live State:</strong>
               <pre style={{ fontFamily: font.mono, whiteSpace: 'pre-wrap', margin: '2px 0' }}>
@@ -413,7 +431,7 @@ export function InspectionPanel({ onClose }: Props) {
                 <strong style={{ color: colors.textMuted }}>Probed Memories ({digest.probed_memories.length}):</strong>
                 {digest.probed_memories.map((m, i) => (
                   <div key={i} style={{ padding: '2px 0', borderBottom: `1px solid ${colors.border}` }}>
-                    <span style={{ color: colors.cyan, fontSize: 10 }}>relevance: {m.relevance?.toFixed(2)}</span>{' '}
+                    <span style={{ color: colors.accentText, fontSize: textSize.micro }}>relevance: {m.relevance?.toFixed(2)}</span>{' '}
                     {m.content?.slice(0, 120)}
                   </div>
                 ))}

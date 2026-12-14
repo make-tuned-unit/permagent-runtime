@@ -9,12 +9,12 @@
  * source (see `motionDisabled` in Mobius.tsx).
  */
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react-dom/test-utils';
 
 import { Mobius, type MobiusState } from './Mobius';
-import { setReduceMotion } from '../../styles/tokens';
+import { setIdleAnim, setReduceMotion } from '../../styles/tokens';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -25,6 +25,10 @@ afterEach(() => {
   if (root) act(() => root.unmount());
   container?.remove();
   setReduceMotion(false);
+  try { localStorage.removeItem('permagent-idle-anim'); } catch { /* none */ }
+  vi.restoreAllMocks();
+  Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+  document.dispatchEvent(new Event('visibilitychange'));
 });
 
 function render(state: MobiusState) {
@@ -58,5 +62,36 @@ describe('Mobius reduce-motion gate', () => {
   it('sleeping is always the static logo, motion setting aside', () => {
     const img = render('sleeping');
     expect(img?.getAttribute('src')).toContain('mobius/logo.webp');
+  });
+});
+
+describe('Mobius idle default and window activity', () => {
+  it('nothing moves on its own: the default idle logo is still, with no rAF loop', () => {
+    const raf = vi.spyOn(globalThis, 'requestAnimationFrame');
+    const img = render('idle');
+    expect(img?.getAttribute('src')).toContain('mobius/logo.webp');
+    expect(raf).not.toHaveBeenCalled();
+  });
+
+  it('breathing is opt-in and runs the idle frames', () => {
+    setIdleAnim('breathing');
+    const raf = vi.spyOn(globalThis, 'requestAnimationFrame');
+    const img = render('idle');
+    expect(img?.getAttribute('src')).toContain('mobius-idle/frame_00.webp');
+    expect(raf).toHaveBeenCalled();
+  });
+
+  it('breathing stops requesting frames while the window is hidden, and resumes when it is back', () => {
+    setIdleAnim('breathing');
+    const raf = vi.spyOn(globalThis, 'requestAnimationFrame');
+    const cancel = vi.spyOn(globalThis, 'cancelAnimationFrame');
+    render('idle');
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+    act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    expect(cancel).toHaveBeenCalled();
+    const before = raf.mock.calls.length;
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+    act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    expect(raf.mock.calls.length).toBeGreaterThan(before);
   });
 });

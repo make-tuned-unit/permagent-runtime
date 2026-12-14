@@ -1,0 +1,594 @@
+{
+  "version": 1,
+  "source": "../home-ui/APP_UX_REVIEW_2026-10-15.md",
+  "execution": "Sequential dependency order; no node complete until all listed acceptance checks have evidence. Existing passing tests are baseline, not a claim of new E2E acceptance.",
+  "boundaries": [
+    "Live app/profile and :3001 observe-only",
+    "Mutable HTTP acceptance only isolated staging :3002",
+    "External guarded build launcher only",
+    "No install/deploy/send/capture/worker activation"
+  ],
+  "nodes": [
+    {
+      "id": "D00",
+      "depends_on": [],
+      "title": "Research and contracts",
+      "status": "verified",
+      "acceptance": [
+        "All primary pages and 13 Settings pages inventoried; source versus native evidence labeled",
+        "Preserve People centered graph and World; derive available facts; manual corrections remain authoritative"
+      ],
+      "evidence": [
+        "../home-ui/APP_UX_REVIEW_2026-10-15.md"
+      ]
+    },
+    {
+      "id": "D01",
+      "depends_on": [
+        "D00"
+      ],
+      "title": "Home and Projects foundation",
+      "status": "verified",
+      "acceptance": [
+        "Bounded previews with full collection destinations",
+        "Detected stack: UI \u2192 authenticated route \u2192 bounded scanner \u2192 source evidence",
+        "Missing, partial, failed, stale response and project-switch regressions"
+      ],
+      "evidence": [
+        "verification.md"
+      ],
+      "implementation": "implemented"
+    },
+    {
+      "id": "D02",
+      "depends_on": [
+        "D00"
+      ],
+      "title": "Truthful loading and notification state",
+      "status": "verified",
+      "acceptance": [
+        "History loading distinct from empty; failed refresh retains existing records",
+        "Opening one notification marks only that item; dismissing tray preserves unread items",
+        "Explicit Mark all read does not resolve decisions"
+      ],
+      "evidence": [
+        "verification.md"
+      ],
+      "implementation": "implemented"
+    },
+    {
+      "id": "D03",
+      "depends_on": [
+        "D01"
+      ],
+      "title": "Watcher meaningful changes",
+      "status": "verified",
+      "acceptance": [
+        "Ignore terminal and archived work",
+        "Unchanged evidence produces no model call, memory entry or briefing",
+        "Stable evidence identity and canonical task destinations; failures never claim all clear"
+      ],
+      "evidence": [
+        "verification.md"
+      ],
+      "implementation": "implemented"
+    },
+    {
+      "id": "D04",
+      "depends_on": [
+        "D01",
+        "D02"
+      ],
+      "title": "Projects collection and board",
+      "status": "verified",
+      "acceptance": [
+        "Search and active/history scope with truthful counts",
+        "Keyboard alternative to shelving; selected card links retain project",
+        "Keep all tasks reachable and guard actions unchanged"
+      ],
+      "evidence": [
+        "verification.md"
+      ],
+      "implementation": "implemented"
+    },
+    {
+      "id": "D05",
+      "depends_on": [
+        "D02"
+      ],
+      "title": "People read-first inspector",
+      "status": "verified",
+      "acceptance": [
+        "Centered You graph stays primary; list remains available",
+        "Context, meetings, relationships and projects before intentional contact editing",
+        "Unsaved edits and provenance preserved; enrichment and merge remain deliberate"
+      ],
+      "evidence": [
+        "verification.md"
+      ],
+      "implementation": "implemented"
+    },
+    {
+      "id": "D06",
+      "depends_on": [
+        "D02"
+      ],
+      "title": "Automate information architecture",
+      "status": "verified",
+      "acceptance": [
+        "Actual Automations, Activity and Skills views",
+        "Active runs distinct from idle schedules; urgent failures once",
+        "Preserve run/resume/delete/detail wiring and schedule review"
+      ],
+      "evidence": [
+        "verification.md"
+      ],
+      "implementation": "implemented"
+    },
+    {
+      "id": "D07",
+      "depends_on": [
+        "D01",
+        "D02"
+      ],
+      "title": "Grow information architecture",
+      "status": "verified",
+      "acceptance": [
+        "Compact selectable actions; configured execution destination",
+        "Separate project/all-project results scopes; uncertainty visible",
+        "Strategy sections, calendar editor and analytics details disclosed intentionally"
+      ],
+      "evidence": [
+        "verification.md"
+      ],
+      "implementation": "implemented"
+    },
+    {
+      "id": "D08",
+      "depends_on": [
+        "D02"
+      ],
+      "title": "Finance information architecture",
+      "status": "verified",
+      "acceptance": [
+        "Household, Holdings and Research selected areas",
+        "Coverage/freshness explicit; empty local ledger not connected portfolio",
+        "Preserve explicit opt-ins and import/trade-recording actions"
+      ],
+      "evidence": [
+        "verification.md"
+      ],
+      "implementation": "implemented"
+    },
+    {
+      "id": "D09",
+      "depends_on": [
+        "D02"
+      ],
+      "title": "Build and History",
+      "status": "verified",
+      "acceptance": [
+        "Current project/run and useful idle state",
+        "Downloads, activity and spend use focused detail/configuration",
+        "History preview adapts to available content width"
+      ],
+      "evidence": [
+        "verification.md"
+      ],
+      "implementation": "implemented"
+    },
+    {
+      "id": "D10",
+      "depends_on": [
+        "D02",
+        "D05"
+      ],
+      "title": "Brain and World",
+      "status": "verified",
+      "acceptance": [
+        "Reproduce graph loading/render issue before assigning cause",
+        "Recoverable graph/list states, selected evidence and accessible alternatives",
+        "World preserves places; authoritative task/decision/result destinations"
+      ],
+      "evidence": [
+        "verification.md"
+      ],
+      "implementation": "implemented"
+    },
+    {
+      "id": "D11",
+      "depends_on": [
+        "D02"
+      ],
+      "title": "Settings all 13 pages",
+      "status": "verified",
+      "acceptance": [
+        "Preferences, Persona, Agents, Memory, Autonomy, Tools, Models, API keys, Devices, Services, Appearance, Shortcuts, Privacy reviewed individually",
+        "Connected/current state first; optional configuration on intent",
+        "Failure/retry, accurate language and existing access enforcement preserved"
+      ],
+      "evidence": [
+        "verification.md"
+      ],
+      "implementation": "implemented"
+    },
+    {
+      "id": "D12",
+      "depends_on": [
+        "D02",
+        "D03"
+      ],
+      "title": "Communication and navigation",
+      "status": "verified",
+      "acceptance": [
+        "Stable sidebar destinations, labels and keyboard paths",
+        "Chat/voice/meeting state transitions retain explicit start/send/stop",
+        "Notification event deduplication and canonical decisions remain distinct"
+      ],
+      "evidence": [
+        "verification.md"
+      ],
+      "implementation": "implemented"
+    },
+    {
+      "id": "D13",
+      "depends_on": [
+        "D03",
+        "D04",
+        "D05",
+        "D06",
+        "D07",
+        "D08",
+        "D09",
+        "D10",
+        "D11",
+        "D12"
+      ],
+      "title": "Cross-page regression gate",
+      "status": "verified",
+      "acceptance": [
+        "Complete UI suite and TypeScript + production build",
+        "Backend unit/integration regressions for changed behavior",
+        "Dark/light, narrow/desktop, keyboard/focus/reduced-motion and large-data checks"
+      ],
+      "evidence": [
+        "verification.md"
+      ],
+      "implementation": "Complete UI suite, TypeScript, production build and daemon library regressions passed; scope and ignored tests in verification.md"
+    },
+    {
+      "id": "D14",
+      "depends_on": [
+        "D13"
+      ],
+      "title": "End-to-end wiring gate",
+      "status": "verified",
+      "acceptance": [
+        "Isolated staging :3002 only; actual matching daemon endpoint and synthetic records",
+        "Trace connect/discover, task/security navigation, person inspection, automation review, history and notification actions",
+        "Record exact commands/results and limitations; fixture tests cannot satisfy real HTTP acceptance"
+      ],
+      "evidence": [
+        "verification.md"
+      ],
+      "implementation": "Real HTTP/browser gates passed; notifications traced by UI regressions, native installation excluded; interrupted repeat and clean pass recorded in verification.md"
+    },
+    {
+      "id": "D15",
+      "depends_on": [
+        "D14"
+      ],
+      "title": "Staging reliability diagnostics",
+      "status": "verified",
+      "acceptance": [
+        "Independent timeout-bounded API probe refuses nonfixture edits and never marks a failed run complete",
+        "Sustained reads plus synthetic project/person persistence checked against isolated :3002",
+        "Exact duration, request count and limitations recorded; no root-cause claim without reproduction"
+      ],
+      "evidence": [
+        "verification.md",
+        "probe_staging.py",
+        "test_probe_staging.py"
+      ],
+      "implementation": "714 reads over 240.78 seconds passed, plus persisted fixture edits and 14 probe regressions; prior browser hang not reproduced or explained"
+    },
+    {
+      "id": "D16",
+      "depends_on": [
+        "D07",
+        "D09"
+      ],
+      "title": "Cursor Grow prompt delivery",
+      "status": "verified",
+      "acceptance": [
+        "Cursor receives the Grow directive at launch without terminal-readiness polling or duplicate follow-up paste",
+        "Shell quoting and Grow-to-Build metadata survive real argument transport",
+        "Failed PTY follow-up writes remain pending and retryable; acknowledgement and cancellation regressions pass"
+      ],
+      "evidence": [
+        "verification.md"
+      ],
+      "implementation": "Cursor initial prompt uses a quoted positional argument; 90 focused tests and real fake-executable zsh PTY argument checks passed. No real Cursor model request was made."
+    },
+    {
+      "id": "D17",
+      "depends_on": [
+        "D13",
+        "D16"
+      ],
+      "title": "Complete macOS desktop rebuild",
+      "status": "verified",
+      "acceptance": [
+        "Fresh release daemon and CLI artifacts recorded from guarded Cargo JSON",
+        "Full Tauri app contains current frontend and matching sidecars with verified resources and strict signature",
+        "Exact app path and build provenance recorded; build completion distinguished from installation"
+      ],
+      "evidence": [
+        "verification.md",
+        "rebuild_desktop.py",
+        "desktop-rebuild-manifest.json"
+      ],
+      "implementation": "Guarded release backend, single frontend/Tauri app build, strict signing/resource/provenance checks and isolated bundled version smoke passed at source 227484e71. Packaged app recorded in desktop-rebuild-manifest.json; not installed or GUI-launched."
+    },
+    {
+      "id": "D18",
+      "depends_on": [
+        "D17"
+      ],
+      "title": "Authorized dogfood installation",
+      "status": "verified",
+      "acceptance": [
+        "User explicitly authorizes installation; staged app signature and artifact hashes pass before replacement",
+        "Previous app retained for rollback; existing LaunchAgent configuration preserved and restarted with installed backend",
+        "Installed signature and source revision verified; native Home window loads with connected backend"
+      ],
+      "evidence": [
+        "verification.md",
+        "desktop-install-receipt.json"
+      ],
+      "implementation": "Installed verified 227484e71 bundle at /Applications/Permagent.app; preserved previous bundle, restarted existing launchd job, verified HTTP health/source revision and native Home window. No dogfood actions or settings changes performed."
+    },
+    {
+      "id": "D19",
+      "depends_on": [
+        "D18"
+      ],
+      "title": "Dogfood Home hierarchy",
+      "status": "verified",
+      "acceptance": [
+        "Actual shipped morning layout reaches the daily overview without a preference write",
+        "Custom layouts remain intact; rendered daily layout is aligned and bounded"
+      ],
+      "evidence": [
+        "verification.md"
+      ],
+      "implementation": "Exact shipped daemon morning template now migrates in memory to the five-card daily overview without a preference PUT; custom positions retained. Regression and wide/narrow rendered checks passed."
+    },
+    {
+      "id": "D20",
+      "depends_on": [
+        "D18"
+      ],
+      "title": "Dogfood Projects organization",
+      "status": "verified",
+      "acceptance": [
+        "Status controls stay inside aligned cards with accessible separate navigation",
+        "Dense collections, search/status filtering, narrow widths and status update errors verified"
+      ],
+      "evidence": [
+        "verification.md"
+      ],
+      "implementation": "Project cards have integrated status footers, responsive aligned rows, bounded descriptions/tags and status filters. Pending PATCH/error/navigation regressions and dense wide/narrow review passed."
+    },
+    {
+      "id": "D21",
+      "depends_on": [
+        "D18"
+      ],
+      "title": "Analytics remains the primary content",
+      "status": "verified",
+      "acceptance": [
+        "Chart and real metrics are visible without opening a disclosure",
+        "Installation/configuration remain secondary; loading/error and source truth retained"
+      ],
+      "evidence": [
+        "verification.md"
+      ],
+      "implementation": "Live first-party chart, metrics and source tables are primary visible content. Setup remains secondary and a setup-status failure cannot hide live stats. Scope/source regressions and rendered review passed."
+    },
+    {
+      "id": "D22",
+      "depends_on": [
+        "D18"
+      ],
+      "title": "People opens in Graph",
+      "status": "verified",
+      "acceptance": [
+        "A legacy saved List choice cannot hide Graph on entry",
+        "List remains usable and person navigation/inspector work"
+      ],
+      "evidence": [
+        "verification.md"
+      ],
+      "implementation": "People starts in Graph on each visit even with a legacy saved List preference. Temporary List selection, return to Graph and person navigation regressions passed."
+    },
+    {
+      "id": "D23",
+      "depends_on": [
+        "D19",
+        "D20",
+        "D21",
+        "D22"
+      ],
+      "title": "Dogfood layout release verification",
+      "status": "verified",
+      "acceptance": [
+        "Full UI regressions, TypeScript and rendered checks pass",
+        "Rebuilt app provenance/signatures pass; authorized dogfood install and startup verified"
+      ],
+      "evidence": [
+        "verification.md",
+        "desktop-rebuild-manifest.json",
+        "desktop-dogfood-layout-install-receipt.json"
+      ],
+      "implementation": "4,643 UI tests, TypeScript, synthetic rendered review, signed UI-only Tauri build, resource/provenance checks and native Home/Projects/People/Analytics startup checks passed. Installed55d5ae293 app; retained prior bundle and unchanged launchd configuration."
+    },
+    {
+      "id": "D24",
+      "depends_on": [
+        "D23"
+      ],
+      "title": "Functional flow inventory",
+      "status": "verified",
+      "acceptance": [
+        "Every primary surface is inventoried with executed/source-only/external boundaries"
+      ],
+      "evidence": [
+        "../flow-audit-20261018/README.md"
+      ],
+      "implementation": "Per-surface audit reports distinguish interaction tests, source tracing, native visits and external boundaries."
+    },
+    {
+      "id": "D25",
+      "depends_on": [
+        "D24"
+      ],
+      "title": "Button and flow regression audit",
+      "status": "verified",
+      "acceptance": [
+        "Concrete failures reproduced and fixed with outcome-based regressions",
+        "Navigation, failed submission/retry and state preservation tested across assigned surfaces"
+      ],
+      "evidence": [
+        "../flow-audit-20261018/README.md"
+      ],
+      "implementation": "Notification acknowledgements/profile links, Finance focus and core World readiness corrected; interaction regressions passed with full UI suite4657tests. History gained explicit tabpanel relationships; intermittent native AX issue remains unproven."
+    },
+    {
+      "id": "D26",
+      "depends_on": [
+        "D24"
+      ],
+      "title": "Daemon and real persistence checks",
+      "status": "verified",
+      "acceptance": [
+        "Full unchanged-source daemon regression passes",
+        "Isolated real HTTP/browser mutations persist without using live records"
+      ],
+      "evidence": [
+        "../flow-audit-20261018/README.md"
+      ],
+      "implementation": "Unchanged-source daemon suite1208passed/5ignored; explicit HTTP/browser gate separately passed with project/person UI edit persistence and6independent readbacks."
+    },
+    {
+      "id": "D27",
+      "depends_on": [
+        "D24"
+      ],
+      "title": "Native functional walkthrough",
+      "status": "verified",
+      "acceptance": [
+        "Primary native views and representative cross-view flows checked",
+        "Observed failures and recovery limits recorded truthfully"
+      ],
+      "evidence": [
+        "../flow-audit-20261018/README.md",
+        "../flow-audit-20261018/desktop-install-receipt.json"
+      ],
+      "implementation": "Primary native views checked before fixes; installed68e post-build Finance-to-Financier, first World readiness, all History/Grow tabs, Home connection, People Graph and Projects passed. Intermittent pre-build History AX omission remains unproven; external actions not executed."
+    },
+    {
+      "id": "D28",
+      "depends_on": [
+        "D25",
+        "D26",
+        "D27"
+      ],
+      "title": "Functional audit release gate",
+      "status": "verified",
+      "acceptance": [
+        "Full UI regressions and TypeScript pass for integrated sources",
+        "Any product fixes are rebuilt, verified and installed with rollback"
+      ],
+      "evidence": [
+        "../flow-audit-20261018/README.md",
+        "desktop-rebuild-manifest.json",
+        "../flow-audit-20261018/desktop-install-receipt.json"
+      ],
+      "implementation": "4657 UI tests and TypeScript passed; unchanged-source daemon suite1208passed and isolated real browser persistence passed. Signed68e UI-only rebuild verified and installed with rollback. Disk-floor copy refusal recovered under unchanged guards; no recompilation or guard bypass."
+    },
+    {
+      "id": "D29",
+      "depends_on": [
+        "D28"
+      ],
+      "title": "Home Customize and Done geometry parity",
+      "status": "verified",
+      "acceptance": [
+        "Saved dimensions and placement remain stable across Customize and Done",
+        "Default and custom layouts preserve focus behavior and responsive use"
+      ],
+      "evidence": [
+        "home-grid-calendar-20261018.md"
+      ],
+      "implementation": "Same saved geometry in overview and Customize; focused presentation retained. Mode regression tests and wide/narrow rendered rectangle comparisons passed; installed native toggle reviewed."
+    },
+    {
+      "id": "D30",
+      "depends_on": [
+        "D29"
+      ],
+      "title": "Research-led Calendar hierarchy",
+      "status": "verified",
+      "acceptance": [
+        "Date leads at left and Day/Week/Month controls remain visible at right",
+        "Selection, keyboard, focus, source/error and permission flows verified",
+        "Wide/narrow and empty/populated rendered states reviewed against design guidance"
+      ],
+      "evidence": [
+        "home-grid-calendar-20261018.md"
+      ],
+      "implementation": "Primary Apple guidance informed date/view hierarchy; focused Calendar 55 tests, full UI 4,663 tests, typecheck, synthetic wide/narrow empty/populated review and native Day/Week/Month launch paths passed."
+    },
+    {
+      "id": "D31",
+      "depends_on": [
+        "D29",
+        "D30"
+      ],
+      "title": "Home and Calendar dogfood release",
+      "status": "verified",
+      "acceptance": [
+        "Integrated UI regressions and TypeScript pass",
+        "Signed rebuilt app installed and native Customize/Done and Calendar verified"
+      ],
+      "evidence": [
+        "home-grid-calendar-20261018.md",
+        "home-grid-calendar-install-receipt.json",
+        "home-grid-calendar-version-smoke.json",
+        "desktop-rebuild-manifest.json"
+      ],
+      "implementation": "Signed 3c1c UI build with unchanged verified 227 backend installed. Guard receipts/signatures/resources/hashes passed; local staged version smoke and installed native Home/Calendar checks passed; previous app retained. Two external startup probe timeouts documented."
+    },
+    {
+      "id": "D32",
+      "depends_on": [
+        "D31"
+      ],
+      "title": "Build header subtitle removal",
+      "status": "verified",
+      "acceptance": [
+        "Build title and Projects picker align without subtitle",
+        "Build/header regression and TypeScript checks pass",
+        "Rebuilt signed app installed and native header verified"
+      ],
+      "evidence": [
+        "build-header-20261018.md",
+        "build-header-install-receipt.json",
+        "build-header-version-smoke.json",
+        "desktop-rebuild-manifest.json"
+      ],
+      "implementation": "Build subtitle removed; 53 focused Build/header tests and TypeScript passed. Signed ed03f5d97 app installed with verified unchanged backend227. Native title/picker alignment and trigger open/close verified; rollback retained."
+    }
+  ]
+}

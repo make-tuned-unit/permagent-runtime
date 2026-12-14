@@ -45,7 +45,7 @@ People, Build, Decision Inbox, Grow, Finance, Devices, The Guard, The Council �
 are offered over time (at most one a day). If they ask "what else can you do?",
 pick the next unused feature from that same curriculum (`load_feature_lesson`)
 rather than inventing a recitation. Optional workers (The Guard, The Council)
-stay off until the user flips Settings → Features; teach the switch and the
+stay off until the user flips Settings → Agents; teach the switch and the
 cheap live query (`council_status` / the Guard's findings on the project) before
 anything that spends.
 

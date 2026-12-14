@@ -27,6 +27,9 @@
 
 use crate::state::AppState;
 use chrono::{DateTime, Local, Timelike, Utc};
+use permagent::agent_health::{
+    classify_error, ErrorClass, Outcome as HealthOutcome, WATCHER_NUDGES_ID,
+};
 use permagent::conversation::message::Message;
 use permagent::providers::base::Provider;
 use permagent::rss;
@@ -78,9 +81,11 @@ struct Budget {
 
 impl Budget {
     fn path() -> Option<PathBuf> {
-        std::env::var_os("HOME")
-            .map(|h| PathBuf::from(h).join(".permagent").join("echo-state.json"))
+        Some(permagent::config::paths::Paths::in_state_dir(
+            "echo-state.json",
+        ))
     }
+
     fn load() -> Self {
         Self::path()
             .and_then(|p| std::fs::read_to_string(p).ok())
@@ -140,6 +145,14 @@ pub fn spawn(state: Arc<AppState>) {
             }
 
             if state.brain.is_none() {
+                // No Brain means no candidates can ever be gathered: the nudge
+                // half is not running, and it used to say nothing.
+                permagent::agent_health::record_global(
+                    WATCHER_NUDGES_ID,
+                    HealthOutcome::Failed {
+                        class: permagent::agent_health::ErrorClass::NotConfigured,
+                    },
+                );
                 continue;
             }
 
@@ -147,8 +160,9 @@ pub fn spawn(state: Arc<AppState>) {
             let days_since_last = last_delivered.map(|last| (now - last).num_days());
             let muted = budget.muted.clone();
             let mut candidates: Vec<Nudge> = Vec::new();
+            let mut source_error: Option<ErrorClass> = None;
             if let Ok(pool) = state.session_manager().pool_clone().await {
-                if let Some(n) = compute_news(
+                match compute_news(
                     &pool,
                     budget.last_news_link.as_deref(),
                     budget.last_subject.as_deref(),
@@ -157,17 +171,31 @@ pub fn spawn(state: Arc<AppState>) {
                 )
                 .await
                 {
-                    candidates.push(n);
+                    Ok(Some(n)) => candidates.push(n),
+                    Ok(None) => {}
+                    Err(class) => source_error = Some(class),
                 }
+            } else {
+                source_error = Some(ErrorClass::Storage);
             }
-            if let Some(n) = compute_dormant().await {
-                if budget.last_subject.as_deref() != Some(n.subject.as_str())
-                    && !is_muted(&n.subject, &muted)
-                {
-                    candidates.push(n);
+            match compute_dormant().await {
+                Ok(Some(n)) => {
+                    if budget.last_subject.as_deref() != Some(n.subject.as_str())
+                        && !is_muted(&n.subject, &muted)
+                    {
+                        candidates.push(n);
+                    }
                 }
+                Ok(None) => {}
+                Err(class) => source_error = source_error.or(Some(class)),
             }
             if candidates.is_empty() {
+                // Empty because a source failed is a failure; empty because
+                // there was genuinely nothing is not.
+                permagent::agent_health::record_global(
+                    WATCHER_NUDGES_ID,
+                    nudge_pass_outcome(source_error, 0),
+                );
                 continue;
             }
 
@@ -184,7 +212,14 @@ pub fn spawn(state: Arc<AppState>) {
             // Let the Watcher exercise taste: pick one + voice it, decline, or
             // (if no model) fall back to a deterministic pick + template.
             let (idx, message) = match reason(&agent_name, &candidates).await {
-                Reasoned::Silence => continue, // the model judged nothing worth it
+                Reasoned::Silence => {
+                    // The judge answered and chose silence: it works.
+                    permagent::agent_health::record_global(
+                        WATCHER_NUDGES_ID,
+                        HealthOutcome::CleanPass,
+                    );
+                    continue; // the model judged nothing worth it
+                }
                 Reasoned::Pick(i, msg) => (i, msg),
                 Reasoned::Unavailable => {
                     // No judge → no unjudged news, EVER. A dormant-thread
@@ -193,7 +228,15 @@ pub fn spawn(state: Arc<AppState>) {
                     // only the judge can make. Silence over noise.
                     match fallback_pick(&candidates) {
                         Some(i) => (i, candidates[i].message.clone()),
-                        None => continue,
+                        None => {
+                            permagent::agent_health::record_global(
+                                WATCHER_NUDGES_ID,
+                                HealthOutcome::Failed {
+                                    class: permagent::agent_health::ErrorClass::ModelUnavailable,
+                                },
+                            );
+                            continue;
+                        }
                     }
                 }
             };
@@ -221,6 +264,10 @@ pub fn spawn(state: Arc<AppState>) {
                 subject = %nudge.subject,
                 "emitted proactive nudge"
             );
+            permagent::agent_health::record_global(
+                WATCHER_NUDGES_ID,
+                HealthOutcome::Produced { artifact: "nudge" },
+            );
             budget.last_delivered = Some(now.to_rfc3339());
             budget.last_subject = Some(nudge.subject.clone());
             if let Some(link) = nudge.news_link.clone() {
@@ -229,6 +276,15 @@ pub fn spawn(state: Arc<AppState>) {
             budget.save();
         }
     });
+}
+
+/// How a gather pass ended when it found no candidate. A source that failed
+/// is a failure; an empty feed is not.
+fn nudge_pass_outcome(source_error: Option<ErrorClass>, candidates: usize) -> HealthOutcome {
+    match (source_error, candidates) {
+        (Some(class), 0) => HealthOutcome::Failed { class },
+        _ => HealthOutcome::NothingDue,
+    }
 }
 
 // ── The Watcher's reasoning: taste over the candidates ───────────────────────
@@ -338,15 +394,20 @@ async fn resolve_provider() -> Option<Arc<dyn Provider>> {
 
 // ── Subject aggregation (shared by both sources) ─────────────────────────────
 
-fn aggregate_subjects() -> Option<(HashMap<String, Subj>, i64)> {
-    let conn = crate::brain_ops::read_only_brain_conn().ok()?;
+/// `Err(())` only when the Brain could not be OPENED or READ; `Ok(None)` is a
+/// readable Brain with nothing in it, which is not a failure.
+type SubjectAggregate = (HashMap<String, Subj>, i64);
+type BrainRead = Result<Option<SubjectAggregate>, ()>;
+
+fn aggregate_subjects() -> BrainRead {
+    let conn = crate::brain_ops::read_only_brain_conn().map_err(|_| ())?;
     let mut stmt = conn
         .prepare(
             "SELECT m.id, m.created_at, a.who \
              FROM memories m JOIN memory_annotations a ON a.memory_id = m.id \
              WHERE m.created_at IS NOT NULL AND a.who IS NOT NULL",
         )
-        .ok()?;
+        .map_err(|_| ())?;
     let rows = stmt
         .query_map([], |row| {
             Ok((
@@ -355,7 +416,7 @@ fn aggregate_subjects() -> Option<(HashMap<String, Subj>, i64)> {
                 row.get::<_, String>(2)?,
             ))
         })
-        .ok()?;
+        .map_err(|_| ())?;
 
     let mut agg: HashMap<String, Subj> = HashMap::new();
     let mut newest = i64::MIN;
@@ -389,9 +450,27 @@ fn aggregate_subjects() -> Option<(HashMap<String, Subj>, i64)> {
         }
     }
     if newest == i64::MIN {
-        return None;
+        return Ok(None);
     }
-    Some((agg, newest))
+    Ok(Some((agg, newest)))
+}
+
+/// What the news path does with the Brain read: an empty Brain proceeds with an
+/// empty aggregate (configured `watcher_topics` are still fetched, as before
+/// this health work), and an unreadable one proceeds the same way but REMEMBERS
+/// the failure so an empty result is reported as one.
+fn brain_for_news(read: BrainRead) -> (HashMap<String, Subj>, Option<ErrorClass>) {
+    match read {
+        Ok(Some((agg, _newest))) => (agg, None),
+        Ok(None) => (HashMap::new(), None),
+        Err(()) => (HashMap::new(), Some(ErrorClass::SourceUnreadable)),
+    }
+}
+
+/// How a pass with no chosen subject ends: a clean `Ok(None)`, unless a source
+/// failed, in which case the emptiness is not evidence of anything.
+fn no_subject_outcome(source_error: Option<ErrorClass>) -> Result<Option<Nudge>, ErrorClass> {
+    source_error.map_or(Ok(None), Err)
 }
 
 // ── Source: project news ─────────────────────────────────────────────────────
@@ -415,22 +494,29 @@ async fn compute_news(
     last_subject: Option<&str>,
     days_since_last: Option<i64>,
     budget_muted: &[String],
-) -> Option<Nudge> {
-    let agg = tokio::task::spawn_blocking(aggregate_subjects)
-        .await
-        .ok()
-        .flatten()
-        .map(|(agg, _newest)| agg)
-        .unwrap_or_default();
+) -> Result<Option<Nudge>, ErrorClass> {
+    // Every swallowed failure below used to be `None`, indistinguishable from
+    // "nothing worth saying" (the Watcher's nudges were dead for 52 days and
+    // read healthy). Now an unreadable Brain, an unreadable project list and a
+    // failed fetch are failures with a class; only a genuinely empty candidate
+    // set is `Ok(None)`.
+    let (agg, mut source_error) = match tokio::task::spawn_blocking(aggregate_subjects).await {
+        Ok(read) => brain_for_news(read),
+        Err(_) => brain_for_news(Err(())),
+    };
 
     // The user's projects ground the news (audit 2026-08-11): a Brain subject
     // qualifies only when it intersects an active project's name, description,
     // or tags. Annotation counts alone kept surfacing entities from anywhere
     // in the user's life — which is how the Watcher earned "doesn't send me
     // relevant info".
-    let projects = permagent::projects::list_projects(pool, Some("active"))
-        .await
-        .unwrap_or_default();
+    let projects = match permagent::projects::list_projects(pool, Some("active")).await {
+        Ok(p) => p,
+        Err(_) => {
+            source_error = source_error.or(Some(ErrorClass::SourceUnreadable));
+            Vec::new()
+        }
+    };
 
     let config = permagent::config::Config::global();
     let topics = config
@@ -480,26 +566,40 @@ async fn compute_news(
             }
             best
         });
-    let (name, count, project) = chosen?;
+    let Some((name, count, project)) = chosen else {
+        return no_subject_outcome(source_error);
+    };
 
     let client = reqwest::Client::builder()
         .user_agent("Permagent/1.0 (echo watcher)")
         .timeout(Duration::from_secs(12))
         .build()
-        .ok()?;
+        .map_err(|_| ErrorClass::Other)?;
     // The URL is built by hand in crate::rss — this reqwest is configured
     // without the `query` helper (default-features = false), same as browser.rs.
     let url = rss::google_news_search_url(&name);
-    let resp = client.get(&url).send().await.ok()?;
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| fetch_failure_class(&e.to_string()))?;
     if !resp.status().is_success() {
-        return None;
+        return Err(fetch_failure_class(&format!(
+            "status {}",
+            resp.status().as_u16()
+        )));
     }
-    let body = resp.text().await.ok()?;
-    let item = pick_news_item(
+    let body = resp
+        .text()
+        .await
+        .map_err(|e| fetch_failure_class(&e.to_string()))?;
+    let Some(item) = pick_news_item(
         rss::parse_items(&body, NEWS_ITEM_CANDIDATES),
         now,
         last_link,
-    )?;
+    ) else {
+        return Ok(None);
+    };
 
     let detail = news_detail(
         &item,
@@ -507,7 +607,7 @@ async fn compute_news(
         count,
         project.as_ref().map(|(_, n)| n.as_str()),
     );
-    Some(Nudge {
+    Ok(Some(Nudge {
         kind: "project_news",
         message: format!("Something's happening around \"{}\": {}", name, item.title),
         detail,
@@ -516,7 +616,16 @@ async fn compute_news(
         last_ts: item.pub_date,
         news_link: Some(item.link),
         project,
-    })
+    }))
+}
+
+/// A news fetch that did not deliver a feed: classified, text dropped. An
+/// unclassifiable transport error is still a failure to REACH the source.
+fn fetch_failure_class(raw: &str) -> ErrorClass {
+    match classify_error(raw) {
+        ErrorClass::Other => ErrorClass::Unreachable,
+        class => class,
+    }
 }
 
 /// Ground a subject in the user's active projects: the subject must intersect
@@ -640,15 +749,19 @@ fn truncate_chars(s: &str, max: usize) -> String {
 
 // ── Source: dormant thread ───────────────────────────────────────────────────
 
-async fn compute_dormant() -> Option<Nudge> {
+async fn compute_dormant() -> Result<Option<Nudge>, ErrorClass> {
     tokio::task::spawn_blocking(compute_dormant_blocking)
         .await
-        .ok()
-        .flatten()
+        .unwrap_or(Err(ErrorClass::Other))
 }
 
-fn compute_dormant_blocking() -> Option<Nudge> {
-    let (agg, newest) = aggregate_subjects()?;
+fn compute_dormant_blocking() -> Result<Option<Nudge>, ErrorClass> {
+    // An unreadable Brain is a failure, not "no dormant thread".
+    let (agg, newest) = match aggregate_subjects() {
+        Ok(Some(pair)) => pair,
+        Ok(None) => return Ok(None), // an empty Brain has no dormant thread
+        Err(()) => return Err(ErrorClass::SourceUnreadable),
+    };
     let mut best: Option<Nudge> = None;
     let mut best_score = 0.0_f64;
     for (name, s) in agg {
@@ -689,7 +802,7 @@ fn compute_dormant_blocking() -> Option<Nudge> {
             });
         }
     }
-    best
+    Ok(best)
 }
 
 // ── Small helpers ────────────────────────────────────────────────────────────
@@ -731,7 +844,91 @@ fn rel_time(ms: i64) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn budget_state_uses_isolated_data_root() {
+        let root = crate::test_support::test_root();
+        let _guard = env_lock::lock_env([("PERMAGENT_PATH_ROOT", Some(root.to_str().unwrap()))]);
+        let path = super::Budget::path().expect("budget path");
+        assert_eq!(path, root.join("echo-state.json"));
+        assert!(!path.starts_with(dirs::home_dir().unwrap().join(".permagent")));
+    }
+
     use super::*;
+
+    /// The Watcher's nudges were dead for 52 days and the row read healthy,
+    /// because every failure inside `compute_news` was a bare `None`.
+    #[test]
+    fn an_empty_pass_is_a_failure_when_a_source_failed_and_idle_only_when_it_did_not() {
+        assert_eq!(
+            nudge_pass_outcome(Some(ErrorClass::SourceUnreadable), 0),
+            HealthOutcome::Failed {
+                class: ErrorClass::SourceUnreadable
+            }
+        );
+        assert_eq!(nudge_pass_outcome(None, 0), HealthOutcome::NothingDue);
+        assert_eq!(
+            nudge_pass_outcome(Some(ErrorClass::Unreachable), 1),
+            HealthOutcome::NothingDue,
+            "a candidate was found from the other source"
+        );
+    }
+
+    #[test]
+    fn a_failed_news_fetch_is_classified_and_never_an_empty_result() {
+        assert_eq!(fetch_failure_class("status 503"), ErrorClass::ProviderError);
+        assert_eq!(
+            fetch_failure_class("operation timed out"),
+            ErrorClass::Timeout
+        );
+        assert_eq!(
+            fetch_failure_class("tls handshake eof"),
+            ErrorClass::Unreachable
+        );
+    }
+
+    /// R2: an empty Brain must not stop configured topics being fetched, and is
+    /// not a failure; an unreadable Brain still lets topics run but is
+    /// remembered, so an empty result is reported as the failure it is.
+    #[test]
+    fn an_empty_brain_is_not_a_failure_and_an_unreadable_one_is_remembered() {
+        let (agg, err) = brain_for_news(Ok(None));
+        assert!(agg.is_empty());
+        assert_eq!(err, None, "an empty Brain is not a failure");
+        assert!(no_subject_outcome(err).is_ok_and(|n| n.is_none()));
+
+        let (agg, err) = brain_for_news(Err(()));
+        assert!(
+            agg.is_empty(),
+            "topics still proceed with an empty aggregate"
+        );
+        assert_eq!(err, Some(ErrorClass::SourceUnreadable));
+        assert!(matches!(
+            no_subject_outcome(err),
+            Err(ErrorClass::SourceUnreadable)
+        ));
+
+        let mut one = HashMap::new();
+        one.insert(
+            "x".to_string(),
+            Subj {
+                ids: HashSet::new(),
+                last: 0,
+                first: 0,
+            },
+        );
+        let (agg, err) = brain_for_news(Ok(Some((one, 5))));
+        assert_eq!(agg.len(), 1);
+        assert_eq!(err, None);
+    }
+
+    #[test]
+    fn the_nudge_loop_records_under_its_own_id_not_the_insights_id() {
+        assert_eq!(WATCHER_NUDGES_ID, "watcher_nudges");
+        assert_ne!(
+            WATCHER_NUDGES_ID,
+            permagent::agent_health::WATCHER_INSIGHTS_ID
+        );
+    }
 
     #[test]
     fn parses_both_timestamp_formats() {

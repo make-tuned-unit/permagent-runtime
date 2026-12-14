@@ -1,5 +1,5 @@
 use crate::conversation::message::{Message, MessageContent, ProviderMetadata};
-use crate::cost_router::cache::SystemPromptParts;
+use crate::cost_router::cache::{is_turn_context_only_text, SystemPromptParts};
 use crate::mcp_utils::extract_text_from_resource;
 use crate::model::ModelConfig;
 use crate::providers::base::{ProviderUsage, Usage};
@@ -210,12 +210,24 @@ impl ReasoningEcho {
 ///
 /// Runs after [`merge_split_tool_call_messages`], which needs the field intact
 /// to recognise messages the agent split out of one assistant turn.
+///
+/// The boundary is the last user message that is the user speaking. Two kinds
+/// of `user` message are not: the image carriers this formatter adds after a
+/// tool result, and per-turn host context (MOIM) that rides as its own message
+/// after the tool results at the tail of every tool-loop request. Counting the
+/// MOIM message as a user turn put the boundary AFTER every assistant message
+/// of the loop still in flight, so a GLM model lost the reasoning behind the
+/// tool call it was waiting on.
 fn strip_stale_reasoning(messages: &mut [Value], echo: ReasoningEcho) {
     let strip_before = match echo {
         ReasoningEcho::Always => return,
         ReasoningEcho::CurrentTurnOnly => messages
             .iter()
-            .rposition(|m| m.get("role") == Some(&json!("user")) && !is_image_only_user_message(m))
+            .rposition(|m| {
+                m.get("role") == Some(&json!("user"))
+                    && !is_image_only_user_message(m)
+                    && !is_host_context_only_user_message(m)
+            })
             .map(|i| i + 1)
             .unwrap_or(0),
     };
@@ -465,11 +477,33 @@ pub fn format_messages_with_echo(
             converted["reasoning_content"] = json!(reasoning_text);
         }
 
-        if converted.get("content").is_some() || converted.get("tool_calls").is_some() {
-            output.insert(0, converted);
+        let has_body = converted.get("content").is_some() || converted.get("tool_calls").is_some();
+        if message.role == Role::Assistant {
+            // The assistant message (with its tool_calls) first, then any
+            // `role: tool` error items that answer those calls.
+            if has_body {
+                messages_spec.push(converted);
+            }
+            messages_spec.extend(output);
+        } else {
+            // A user-role Message can carry tool results AND its own content
+            // (text such as per-turn host context, images). The wire contract is
+            // that an assistant message with `tool_calls` is followed at once by
+            // the `role: tool` messages answering it, so every tool item goes
+            // first, in order; the image carriers the results produced follow,
+            // then the message's own user content. Emitting the user content
+            // first (the old `insert(0, ..)`) put a `user` message between the
+            // tool call and its result, which OpenAI, DeepSeek, Azure and xAI
+            // reject with a 400.
+            let (tool_items, result_carriers): (Vec<Value>, Vec<Value>) = output
+                .into_iter()
+                .partition(|item| item.get("role") == Some(&json!("tool")));
+            messages_spec.extend(tool_items);
+            messages_spec.extend(result_carriers);
+            if has_body {
+                messages_spec.push(converted);
+            }
         }
-
-        messages_spec.extend(output);
     }
 
     merge_split_tool_call_messages(&mut messages_spec);
@@ -567,6 +601,29 @@ fn merge_split_tool_call_messages(messages: &mut Vec<Value>) {
         }
 
         i = insert_at + num_collected;
+    }
+}
+
+/// True if `msg` is a `user` message holding per-turn host context and nothing
+/// else (see [`is_turn_context_only_text`]) — MOIM riding as its own message
+/// after the tool results, not the user speaking.
+fn is_host_context_only_user_message(msg: &Value) -> bool {
+    if msg.get("role") != Some(&json!("user")) {
+        return false;
+    }
+    match msg.get("content") {
+        Some(Value::String(text)) => is_turn_context_only_text(text),
+        Some(Value::Array(items)) => {
+            !items.is_empty()
+                && items.iter().all(|item| {
+                    item.get("type") == Some(&json!("text"))
+                        && item
+                            .get("text")
+                            .and_then(Value::as_str)
+                            .is_some_and(is_turn_context_only_text)
+                })
+        }
+        _ => false,
     }
 }
 
@@ -812,15 +869,57 @@ pub fn get_usage(usage: &Value) -> Usage {
         .with_cache_tokens(cache_read_input_tokens, cache_write_input_tokens)
 }
 
-fn extract_usage_with_output_tokens(chunk: &StreamingChunk) -> Option<ProviderUsage> {
+fn observe_stream_model(
+    model: Option<&str>,
+    observed_model: &mut Option<String>,
+    conflicted: &mut bool,
+) {
+    let Some(model) = model.filter(|model| !model.trim().is_empty()) else {
+        return;
+    };
+    match observed_model.as_deref() {
+        Some(previous) if previous != model => {
+            *conflicted = true;
+            *observed_model = None;
+        }
+        None if !*conflicted => *observed_model = Some(model.to_string()),
+        _ => {}
+    }
+}
+
+fn reconcile_stream_usage_model(
+    usage: &mut ProviderUsage,
+    observed_model: &Option<String>,
+    conflicted: bool,
+) {
+    usage.served_model_observed = if conflicted {
+        None
+    } else {
+        observed_model.clone()
+    };
+}
+
+fn extract_usage_with_output_tokens(
+    chunk: &StreamingChunk,
+    served_model_observed: Option<&str>,
+) -> Option<ProviderUsage> {
     chunk
         .usage
         .as_ref()
-        .and_then(|u| {
-            chunk.model.as_ref().map(|model| ProviderUsage {
+        .map(|u| {
+            let model = chunk
+                .model
+                .as_deref()
+                .filter(|model| !model.trim().is_empty())
+                .or(served_model_observed)
+                .unwrap_or("unknown");
+            ProviderUsage {
                 usage: get_usage(u),
-                model: model.clone(),
-            })
+                model: model.to_string(),
+                served_model_observed: served_model_observed.map(str::to_string),
+                invocation_id: None,
+                incomplete_reason: None,
+            }
         })
         .filter(|u| u.usage.output_tokens.is_some())
 }
@@ -916,9 +1015,26 @@ where
         let mut accumulated_reasoning: Vec<Value> = Vec::new();
         let mut accumulated_reasoning_content = String::new();
         let mut last_signature: Option<String> = None;
+        let mut observed_model: Option<String> = None;
+        let mut model_observation_conflicted = false;
+        let mut final_usage: Option<ProviderUsage> = None;
+        let mut incomplete_reason: Option<String> = None;
 
         'outer: while let Some(response) = stream.next().await {
-            let response_str = response?;
+            let response_str = match response {
+                Ok(response) => response,
+                Err(error) => {
+                    if let Some(mut usage) = final_usage.take() {
+                        reconcile_stream_usage_model(
+                            &mut usage,
+                            &observed_model,
+                            model_observation_conflicted,
+                        );
+                        yield (None, Some(usage));
+                    }
+                    Err(error)?
+                }
+            };
             let line = strip_data_prefix(&response_str);
 
             if line.is_some_and(|l| l == "[DONE]") {
@@ -929,9 +1045,33 @@ where
                 continue
             }
 
-            let chunk: StreamingChunk = parse_streaming_chunk(
+            let chunk: StreamingChunk = match parse_streaming_chunk(
                 line.ok_or_else(|| anyhow!("unexpected stream format"))?
-            )?;
+            ) {
+                Ok(chunk) => chunk,
+                Err(error) => {
+                    if let Some(mut usage) = final_usage.take() {
+                        reconcile_stream_usage_model(
+                            &mut usage,
+                            &observed_model,
+                            model_observation_conflicted,
+                        );
+                        yield (None, Some(usage));
+                    }
+                    Err(anyhow::Error::from(error))?
+                }
+            };
+            if chunk.choices.iter().any(|choice| choice.finish_reason.as_deref() == Some("length")) {
+                incomplete_reason = Some("length".to_string());
+            }
+            observe_stream_model(
+                chunk.model.as_deref(),
+                &mut observed_model,
+                &mut model_observation_conflicted,
+            );
+            let served_model = (!model_observation_conflicted)
+                .then_some(observed_model.as_deref())
+                .flatten();
 
             if !chunk.choices.is_empty() {
                 if let Some(details) = &chunk.choices[0].delta.reasoning_details {
@@ -942,10 +1082,14 @@ where
                 }
             }
 
-            let mut usage = extract_usage_with_output_tokens(&chunk);
+            if let Some(usage) = extract_usage_with_output_tokens(&chunk, served_model) {
+                final_usage = Some(usage);
+            }
 
             if chunk.choices.is_empty() {
-                yield (None, usage)
+                // Usage is emitted after the full response so later conflicting
+                // model frames cannot leave stale served-model attribution.
+                yield (None, None)
             } else if chunk.choices[0].delta.tool_calls.as_ref().is_some_and(|tc| !tc.is_empty()) {
                 let mut tool_call_data: ToolCallData = HashMap::new();
 
@@ -963,16 +1107,53 @@ where
                     let mut done = false;
                     while !done {
                         if let Some(response_chunk) = stream.next().await {
-                            let response_str = response_chunk?;
+                            let response_str = match response_chunk {
+                                Ok(response) => response,
+                                Err(error) => {
+                                    if let Some(mut usage) = final_usage.take() {
+                                        reconcile_stream_usage_model(
+                                            &mut usage,
+                                            &observed_model,
+                                            model_observation_conflicted,
+                                        );
+                                        yield (None, Some(usage));
+                                    }
+                                    Err(error)?
+                                }
+                            };
                             if let Some(line) = strip_data_prefix(&response_str) {
                                 if line == "[DONE]" {
                                     break 'outer;
                                 }
 
-                                let tool_chunk: StreamingChunk = parse_streaming_chunk(line)?;
+                                let tool_chunk: StreamingChunk = match parse_streaming_chunk(line) {
+                                    Ok(chunk) => chunk,
+                                    Err(error) => {
+                                        if let Some(mut usage) = final_usage.take() {
+                                            reconcile_stream_usage_model(
+                                                &mut usage,
+                                                &observed_model,
+                                                model_observation_conflicted,
+                                            );
+                                            yield (None, Some(usage));
+                                        }
+                                        Err(anyhow::Error::from(error))?
+                                    }
+                                };
+                                if tool_chunk.choices.iter().any(|choice| choice.finish_reason.as_deref() == Some("length")) {
+                                    incomplete_reason = Some("length".to_string());
+                                }
+                                observe_stream_model(
+                                    tool_chunk.model.as_deref(),
+                                    &mut observed_model,
+                                    &mut model_observation_conflicted,
+                                );
+                                let served_model = (!model_observation_conflicted)
+                                    .then_some(observed_model.as_deref())
+                                    .flatten();
 
-                                if let Some(chunk_usage) = extract_usage_with_output_tokens(&tool_chunk) {
-                                    usage = Some(chunk_usage);
+                                if let Some(chunk_usage) = extract_usage_with_output_tokens(&tool_chunk, served_model) {
+                                    final_usage = Some(chunk_usage);
                                 }
 
                                 if !tool_chunk.choices.is_empty() {
@@ -1083,10 +1264,7 @@ where
                     msg = msg.with_id(id);
                 }
 
-                yield (
-                    Some(msg),
-                    usage,
-                )
+                yield (Some(msg), None)
             } else if chunk.choices[0].delta.content.is_some() || chunk.choices[0].delta.reasoning_text().is_some() {
                 let mut content = Vec::new();
 
@@ -1118,20 +1296,25 @@ where
                         msg = msg.with_id(id);
                     }
 
-                    yield (
-                        Some(msg),
-                        if chunk.choices[0].finish_reason.is_some() {
-                            usage
-                        } else {
-                            None
-                        },
-                    )
-                } else if usage.is_some() {
-                    yield (None, usage)
+                    yield (Some(msg), None)
                 }
-            } else if usage.is_some() {
-                yield (None, usage)
             }
+        }
+
+        if final_usage.is_none() && incomplete_reason.is_some() {
+            final_usage = Some(ProviderUsage::new(
+                observed_model.clone().unwrap_or_else(|| "unknown".to_string()),
+                crate::providers::base::Usage::default(),
+            ));
+        }
+        if let Some(mut usage) = final_usage {
+            usage.incomplete_reason = incomplete_reason;
+            reconcile_stream_usage_model(
+                &mut usage,
+                &observed_model,
+                model_observation_conflicted,
+            );
+            yield (None, Some(usage));
         }
     }
 }
@@ -1186,6 +1369,16 @@ pub fn create_request(
 /// The suffix is never persisted into the conversation, so next turn's history
 /// is byte-identical to this turn's — the divergence point stays pinned to the
 /// very end of the request, which is the best any prefix cache can do.
+/// An operator-chosen `reasoning_effort` for a model the OpenAI name rules do
+/// not cover: the model's `reasoning_effort` request param, else the
+/// `PERMAGENT_REASONING_EFFORT` config/env value. Blank means unset.
+fn explicit_reasoning_effort(model_config: &ModelConfig) -> Option<String> {
+    model_config
+        .get_config_param::<String>("reasoning_effort", "PERMAGENT_REASONING_EFFORT")
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
 pub fn create_request_split(
     model_config: &ModelConfig,
     system: &SystemPromptParts,
@@ -1248,7 +1441,9 @@ pub fn create_request_split(
         // when function tools are present on chat/completions (the responses
         // API is the intended route). Downgrade instead of letting the whole
         // request 400.
-        let effort = if model_name.starts_with("gpt-5.6")
+        let effort = if (model_name.starts_with("gpt-5.6")
+            || crate::providers::utils::gpt_generation(&model_name)
+                .is_some_and(|(major, _)| major >= 6))
             && !tools_spec.is_empty()
             && effort != "none"
         {
@@ -1261,6 +1456,12 @@ pub fn create_request_split(
         } else {
             effort
         };
+        payload["reasoning_effort"] = json!(effort);
+    } else if let Some(effort) = explicit_reasoning_effort(model_config) {
+        // Other OpenAI-compatible reasoning APIs (DeepSeek's `low`/`high`/
+        // `max`, for one) take the same field. Sent only when the operator
+        // set it, since a provider that does not know the field may reject
+        // the request.
         payload["reasoning_effort"] = json!(effort);
     }
 
@@ -1294,6 +1495,16 @@ pub fn create_request_split(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn no_arg_tool_call_is_sent_as_empty_object_string_20261126() {
+        let m = Message::assistant().with_tool_request(
+            "t1",
+            Ok(rmcp::model::CallToolRequestParams::new("card_due_list")),
+        );
+        let spec = format_messages(&[m], &ImageFormat::OpenAi);
+        assert_eq!(spec[0]["tool_calls"][0]["function"]["arguments"], "{}");
+    }
+
     use super::*;
     use crate::conversation::message::Message;
     use rmcp::model::CallToolResult;
@@ -2055,6 +2266,48 @@ mod tests {
     }
 
     #[test]
+    fn non_openai_reasoning_model_sends_effort_only_when_set() -> anyhow::Result<()> {
+        let mut model_config = ModelConfig {
+            model_name: "deepseek-reasoner".to_string(),
+            context_limit: Some(4096),
+            temperature: None,
+            max_tokens: Some(1024),
+            toolshim: false,
+            toolshim_model: None,
+            fast_model_config: None,
+            request_params: None,
+            reasoning: None,
+        };
+        let unset = create_request(
+            &model_config,
+            "system",
+            &[],
+            &[],
+            &ImageFormat::OpenAi,
+            false,
+        )?;
+        if std::env::var("PERMAGENT_REASONING_EFFORT").is_err() {
+            assert!(unset.get("reasoning_effort").is_none());
+        }
+        model_config.request_params = Some(
+            [("reasoning_effort".to_string(), json!("low"))]
+                .into_iter()
+                .collect(),
+        );
+        let set = create_request(
+            &model_config,
+            "system",
+            &[],
+            &[],
+            &ImageFormat::OpenAi,
+            false,
+        )?;
+        assert_eq!(set.get("reasoning_effort").unwrap(), "low");
+        assert_eq!(set.get("model").unwrap(), "deepseek-reasoner");
+        Ok(())
+    }
+
+    #[test]
     fn test_create_request_gpt_5_6_with_tools_downgrades_reasoning_effort() -> anyhow::Result<()> {
         // gpt-5.6 family + function tools on chat/completions: any effort other
         // than "none" is rejected by the API, so create_request must downgrade.
@@ -2305,6 +2558,125 @@ data: [DONE]
         assert_usage_yielded_once(&result, 7007, 49, 7056);
 
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn streamed_usage_inherits_only_a_consistent_model_observed_in_same_response(
+    ) -> anyhow::Result<()> {
+        let response_lines = r#"
+data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"served-model-v2","choices":[{"index":0,"delta":{"role":"assistant","content":"ok"},"finish_reason":null}]}
+data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}
+data: [DONE]
+"#;
+        let result = run_streaming_test(response_lines).await?;
+        assert_usage_yielded_once(&result, 10, 2, 12);
+        assert_eq!(
+            result
+                .usage
+                .as_ref()
+                .unwrap()
+                .served_model_observed
+                .as_deref(),
+            Some("served-model-v2")
+        );
+
+        let conflicting_lines = r#"
+data: {"id":"chatcmpl-2","object":"chat.completion.chunk","created":1,"model":"served-model-v1","choices":[{"index":0,"delta":{"role":"assistant","content":"ok"},"finish_reason":null}]}
+data: {"id":"chatcmpl-2","object":"chat.completion.chunk","created":1,"model":"served-model-v1","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}
+data: {"id":"chatcmpl-2","object":"chat.completion.chunk","created":1,"model":"served-model-v2","choices":[{"index":0,"delta":{"content":"later"},"finish_reason":null}]}
+data: [DONE]
+"#;
+        let conflicting = run_streaming_test(conflicting_lines).await?;
+        assert_usage_yielded_once(&conflicting, 10, 2, 12);
+        assert_eq!(
+            conflicting.usage.as_ref().unwrap().served_model_observed,
+            None,
+            "conflicting model identities must remain unattributed"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn chat_output_limit_survives_a_separate_usage_frame() -> anyhow::Result<()> {
+        for (stop, expected) in [
+            ("length", Some("length")),
+            ("stop", None),
+            ("tool_calls", None),
+        ] {
+            let events = [
+                json!({"model":"test-model", "choices":[{"index":0,"delta":{"role":"assistant","content":"VERDICT: APPROVE"},"finish_reason":null}]}),
+                json!({"model":"test-model", "choices":[{"index":0,"delta":{},"finish_reason":stop}]}),
+                json!({"model":"test-model", "choices":[], "usage":{"prompt_tokens":10,"completion_tokens":8192,"total_tokens":8202}}),
+            ];
+            let lines = events
+                .iter()
+                .map(|event| format!("data: {event}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+                + "\ndata: [DONE]\n";
+            let result = run_streaming_test(&lines).await?;
+            let usage = result.usage.unwrap();
+            assert_eq!(usage.incomplete_reason.as_deref(), expected);
+            assert_eq!(usage.usage.output_tokens, Some(8192));
+        }
+        let result = run_streaming_test(
+            "data: {\"model\":\"test-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"APPROVE\"},\"finish_reason\":\"length\"}]}\n\
+             data: [DONE]\n",
+        )
+        .await?;
+        let usage = result.usage.unwrap();
+        assert_eq!(usage.incomplete_reason.as_deref(), Some("length"));
+        assert_eq!(usage.usage.output_tokens, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn chat_output_limit_inside_tool_accumulation_is_preserved() -> anyhow::Result<()> {
+        let events = [
+            json!({"model":"test-model", "choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call-1","type":"function","function":{"name":"check","arguments":"{"}}]},"finish_reason":null}]}),
+            json!({"model":"test-model", "choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"}"}}]},"finish_reason":"length"}]}),
+            json!({"model":"test-model", "choices":[], "usage":{"prompt_tokens":10,"completion_tokens":8192,"total_tokens":8202}}),
+        ];
+        let lines = events
+            .iter()
+            .map(|event| format!("data: {event}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\ndata: [DONE]\n";
+        let result = run_streaming_test(&lines).await?;
+        assert_eq!(
+            result.usage.unwrap().incomplete_reason.as_deref(),
+            Some("length")
+        );
+        assert_eq!(result.tool_calls, vec!["check"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn streamed_usage_is_preserved_before_later_parse_error() {
+        let lines = vec![
+            r#"data: {"id":"chatcmpl-partial","object":"chat.completion.chunk","created":1,"model":"served-model","choices":[{"index":0,"delta":{"role":"assistant","content":"ok"},"finish_reason":null}]}"#.to_string(),
+            r#"data: {"id":"chatcmpl-partial","object":"chat.completion.chunk","created":1,"model":"served-model","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}"#.to_string(),
+            "data: {not-json".to_string(),
+        ];
+        let stream = tokio_stream::iter(lines.into_iter().map(Ok));
+        let mut messages = std::pin::pin!(response_to_streaming_message(stream));
+        let mut usage = None;
+        let mut saw_error = false;
+        while let Some(item) = messages.next().await {
+            match item {
+                Ok((_, Some(observed))) => usage = Some(observed),
+                Ok(_) => {}
+                Err(_) => {
+                    saw_error = true;
+                    break;
+                }
+            }
+        }
+        let usage = usage.expect("authoritative usage is yielded before later parse failure");
+        assert_eq!(usage.usage.input_tokens, Some(10));
+        assert_eq!(usage.served_model_observed.as_deref(), Some("served-model"));
+        assert!(saw_error);
     }
 
     #[tokio::test]
@@ -2709,6 +3081,226 @@ data: [DONE]"#;
             false,
         )?)?;
         assert!(payload.contains("OLD REASONING"), "{payload}");
+        Ok(())
+    }
+
+    // ── Tool loops that end on per-turn host context (MOIM) ─────────────────
+    //
+    // Every tool-loop request ends on the results just returned plus the MOIM
+    // block (clock, working directory, context fill). The agent sends MOIM as
+    // its own user message after the results; for a while it rode INSIDE the
+    // tool-result message, and this formatter emitted it AHEAD of the
+    // `role: tool` item, so every chat/completions provider got a 400 on every
+    // tool-loop turn. Both shapes must reach the wire in a legal order.
+
+    const MOIM_TEXT: &str =
+        "<info-msg>\nIt is currently 2026-09-26 10:00:00\nWorking directory: /w\n</info-msg>";
+
+    /// The chat/completions contract: an assistant message with `tool_calls` is
+    /// followed at once by one `tool` message per call id, before any other
+    /// role.
+    fn assert_tool_calls_answered_in_place(messages: &[Value]) {
+        for (i, message) in messages.iter().enumerate() {
+            let Some(calls) = message.get("tool_calls").and_then(Value::as_array) else {
+                continue;
+            };
+            let mut wanted: Vec<&str> = calls.iter().filter_map(|c| c["id"].as_str()).collect();
+            let mut answered: Vec<&str> = messages[i + 1..]
+                .iter()
+                .take_while(|next| next["role"] == "tool")
+                .filter_map(|next| next["tool_call_id"].as_str())
+                .collect();
+            wanted.sort_unstable();
+            answered.sort_unstable();
+            assert_eq!(
+                answered, wanted,
+                "tool_calls at {i} are not answered in place: {messages:#?}"
+            );
+        }
+    }
+
+    fn wire_roles(payload: &Value) -> Vec<String> {
+        payload["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["role"].as_str().unwrap_or_default().to_string())
+            .collect()
+    }
+
+    /// The shape that shipped the 400: MOIM as a trailing text block of the
+    /// tool-result message. The tool item goes first, the text after it.
+    #[test]
+    fn a_tool_result_message_carrying_text_emits_the_tool_item_first() -> anyhow::Result<()> {
+        let messages = vec![
+            Message::user().with_text("list the files"),
+            Message::assistant().with_tool_request(
+                "call_1",
+                Ok(CallToolRequestParams::new("shell").with_arguments(object!({"command": "ls"}))),
+            ),
+            Message::user()
+                .with_tool_response(
+                    "call_1",
+                    Ok(CallToolResult::success(vec![Content::text("a.py")])),
+                )
+                .with_text(MOIM_TEXT),
+        ];
+        let payload = create_request(
+            &ModelConfig::new_or_fail("gpt-4o"),
+            "system",
+            &messages,
+            &bench_tools(),
+            &ImageFormat::OpenAi,
+            false,
+        )?;
+        assert_eq!(
+            wire_roles(&payload),
+            ["system", "user", "assistant", "tool", "user"]
+        );
+        let wire = payload["messages"].as_array().unwrap();
+        assert_eq!(wire[3]["tool_call_id"], "call_1");
+        assert_eq!(wire[4]["content"], MOIM_TEXT);
+        assert_tool_calls_answered_in_place(wire);
+        Ok(())
+    }
+
+    /// Several results in one message, one of them carrying an image, plus
+    /// text: every `tool` item first (in order), then the image carrier, then
+    /// the text. Interleaving the image carrier between the tool items breaks
+    /// the same contract as the text did.
+    #[test]
+    fn every_tool_item_precedes_the_user_content_of_a_mixed_message() -> anyhow::Result<()> {
+        let messages = vec![
+            Message::user().with_text("screenshot and list"),
+            Message::assistant()
+                .with_tool_request("call_a", Ok(CallToolRequestParams::new("screenshot")))
+                .with_tool_request("call_b", Ok(CallToolRequestParams::new("shell"))),
+            Message::user()
+                .with_tool_response(
+                    "call_a",
+                    Ok(CallToolResult::success(vec![Content::image(
+                        "aGk=",
+                        "image/png",
+                    )])),
+                )
+                .with_tool_response(
+                    "call_b",
+                    Ok(CallToolResult::success(vec![Content::text("a.py")])),
+                )
+                .with_text(MOIM_TEXT),
+        ];
+        let spec = format_messages(&messages, &ImageFormat::OpenAi);
+        let roles: Vec<&str> = spec.iter().map(|m| m["role"].as_str().unwrap()).collect();
+        assert_eq!(roles, ["user", "assistant", "tool", "tool", "user", "user"]);
+        assert_eq!(spec[2]["tool_call_id"], "call_a");
+        assert_eq!(spec[3]["tool_call_id"], "call_b");
+        assert!(is_image_only_user_message(&spec[4]), "{:#?}", spec[4]);
+        assert_eq!(spec[5]["content"], MOIM_TEXT);
+        assert_tool_calls_answered_in_place(&spec);
+        Ok(())
+    }
+
+    /// Two shapes of the same tool-loop tail: MOIM as its own message after the
+    /// results (what the agent sends) and MOIM inside the result message (what
+    /// it sent before). Both must format identically.
+    fn with_moim_at_the_tail(mut messages: Vec<Message>) -> [(&'static str, Vec<Message>); 2] {
+        let own_message = {
+            let mut m = messages.clone();
+            m.push(Message::user().with_text(MOIM_TEXT));
+            m
+        };
+        let last = messages.pop().expect("a tool-loop tail");
+        messages.push(last.with_text(MOIM_TEXT));
+        [
+            ("MOIM as its own message", own_message),
+            ("MOIM inside the result message", messages),
+        ]
+    }
+
+    /// GLM (CurrentTurnOnly) mid tool loop: the MOIM message at the tail is not
+    /// the user speaking, so it must not become the turn boundary. Before the
+    /// fix it did, and the in-flight call lost the reasoning behind it.
+    #[test]
+    fn moim_at_the_tail_of_a_tool_loop_does_not_end_the_in_flight_turn() -> anyhow::Result<()> {
+        for (shape, messages) in with_moim_at_the_tail(two_turns_then_one_in_flight()) {
+            let payload = create_request(
+                &ModelConfig::new_or_fail("glm-5.3"),
+                "system",
+                &messages,
+                &[],
+                &ImageFormat::OpenAi,
+                false,
+            )?;
+            let wire = payload["messages"].as_array().unwrap();
+            assert_tool_calls_answered_in_place(wire);
+            let rendered = serde_json::to_string(wire)?;
+            assert!(!rendered.contains("OLD REASONING"), "{shape}: {rendered}");
+            assert!(rendered.contains("LIVE REASONING"), "{shape}: {rendered}");
+            let in_flight = &wire[wire.len() - 3];
+            assert_eq!(in_flight["tool_calls"][0]["id"], "call-2", "{shape}");
+            assert_eq!(in_flight["reasoning_content"], "LIVE REASONING", "{shape}");
+            let last = wire.last().unwrap();
+            assert_eq!(last["role"], "user", "{shape}");
+            assert_eq!(last["content"], MOIM_TEXT, "{shape}");
+        }
+        Ok(())
+    }
+
+    /// A real user message that happens to end with MOIM (the user's words plus
+    /// the trailing block) IS the user speaking, and still ends the prior turn.
+    #[test]
+    fn a_user_message_with_moim_appended_still_ends_the_prior_turn() -> anyhow::Result<()> {
+        let mut messages = two_turns_then_one_in_flight();
+        messages.push(Message::assistant().with_text("done"));
+        messages.push(
+            Message::user()
+                .with_text("third question")
+                .with_text(MOIM_TEXT),
+        );
+        let rendered = serde_json::to_string(&format_messages_with_echo(
+            &messages,
+            &ImageFormat::OpenAi,
+            ReasoningEcho::CurrentTurnOnly,
+        ))?;
+        assert!(!rendered.contains("OLD REASONING"), "{rendered}");
+        assert!(!rendered.contains("LIVE REASONING"), "{rendered}");
+        Ok(())
+    }
+
+    /// DeepSeek re-merges one response's split tool calls. MOIM at the tail, in
+    /// either shape, must not cut the merge short or sit between a call and its
+    /// result.
+    #[test]
+    fn split_parallel_calls_stay_answered_in_place_with_moim_at_the_tail() -> anyhow::Result<()> {
+        let loop_tail = vec![
+            Message::user().with_text("read both files"),
+            thinking_tool_call("call-a", "PLAN"),
+            tool_answer("call-a"),
+            thinking_tool_call("call-b", "PLAN"),
+            tool_answer("call-b"),
+        ];
+        for (shape, messages) in with_moim_at_the_tail(loop_tail) {
+            let payload = create_request(
+                &ModelConfig::new_or_fail("deepseek-reasoner"),
+                "system",
+                &messages,
+                &[],
+                &ImageFormat::OpenAi,
+                false,
+            )?;
+            assert_eq!(
+                wire_roles(&payload),
+                ["system", "user", "assistant", "tool", "tool", "user"],
+                "{shape}"
+            );
+            let wire = payload["messages"].as_array().unwrap();
+            assert_eq!(
+                wire[2]["tool_calls"].as_array().map(Vec::len),
+                Some(2),
+                "{shape}: the split calls merge back into one message"
+            );
+            assert_tool_calls_answered_in_place(wire);
+        }
         Ok(())
     }
 

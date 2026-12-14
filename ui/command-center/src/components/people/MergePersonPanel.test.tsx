@@ -92,12 +92,12 @@ const swappedMergeReport: MergeReport = {
 
 let container: HTMLDivElement;
 let root: Root;
-let onDone: ReturnType<typeof vi.fn>;
-let onCancel: ReturnType<typeof vi.fn>;
+const onDone = vi.fn<(report: MergeReport) => void>();
+const onCancel = vi.fn<() => void>();
 
 beforeEach(() => {
-  onDone = vi.fn();
-  onCancel = vi.fn();
+  onDone.mockReset();
+  onCancel.mockReset();
   apiFetch.mockReset().mockImplementation((url: string, opts?: RequestInit) => {
     if (url === '/api/people/directory') return Promise.resolve(directory);
     if (url === '/api/people/duplicates?limit=50') return Promise.resolve(duplicates);

@@ -44,8 +44,10 @@ src = open(path).read()
 
 build = os.environ["BUILD"]
 new, n = re.subn(r"^(\s*CURRENT_PROJECT_VERSION:\s*).*$",
-                 lambda m: m.group(1) + build, src, count=1, flags=re.M)
-if n != 1:
+                 lambda m: m.group(1) + build, src, count=0, flags=re.M)
+# Every target that embeds in the app (Watch, Share Extension) must carry the
+# same build number as the app, so all occurrences are stamped.
+if n < 1:
     raise SystemExit("could not find CURRENT_PROJECT_VERSION in project.yml")
 
 marketing = os.environ.get("MARKETING") or ""
@@ -53,8 +55,8 @@ if marketing:
     if not re.fullmatch(r"\d+\.\d+(\.\d+)?", marketing):
         raise SystemExit(f"marketing version {marketing!r} must look like 1.32 or 1.32.0")
     new, n = re.subn(r'^(\s*MARKETING_VERSION:\s*).*$',
-                     lambda m: m.group(1) + f'"{marketing}"', new, count=1, flags=re.M)
-    if n != 1:
+                     lambda m: m.group(1) + f'"{marketing}"', new, count=0, flags=re.M)
+    if n < 1:
         raise SystemExit("could not find MARKETING_VERSION in project.yml")
 
 open(path, "w").write(new)

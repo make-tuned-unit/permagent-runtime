@@ -102,11 +102,54 @@ fn seed(title: &str) -> ActionSeed {
         // reads it from — the generator is told to name the concrete file.
         recommendation: "Add an FAQPage block to src/pages/index.astro".into(),
         category: Some("aeo".into()),
-        artifact_kind: Some("prompt".into()),
+        // The verify gate also requires the row to be the text change the
+        // copy receipt is minted for.
+        artifact_kind: Some("source_text_change".into()),
         artifact: None,
         target_metric: Some("sessions".into()),
         target_dir: Some("up".into()),
+        detail: None,
     }
+}
+
+/// SETUP ONLY, and it does NOT prove the production path: this stamps the
+/// receipt straight onto the cache, bypassing the producer check
+/// (`is_copy_hypothesis` + `cache_action_prose`) and onto a seed that could
+/// never earn it. It exists so the verify route's commit matching and events
+/// can be tested in isolation. That a real review can mint the receipt, and the
+/// owner can then Send, Start, Verify and finish, is proven by
+/// `growth_copy_admission_e2e.rs`.
+///
+/// Measurement starts only from a current implementation admission
+/// (edd7931f9, 3f012b648): the action's prose entry carries the copy-hypothesis
+/// receipt. Without it the verify route refuses with 409, which is the
+/// fail-closed behaviour these tests used to predate.
+async fn admit_implementation(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    project: &permagent::projects::Project,
+    action: &permagent::growth::store::GrowthActionRow,
+) {
+    let mut metadata = project.metadata_json.clone();
+    metadata["growth_actions"] = serde_json::json!({
+        "prose": [{
+            "fingerprint": action.fingerprint,
+            "evidence": "The page has no FAQPage markup.",
+            "admissionReceipt": permagent_daemon::routes::growth_evidence::COPY_HYPOTHESIS_RECEIPT,
+            "steps": [],
+            "impact": "medium",
+            "confidence": "medium",
+        }]
+    });
+    projects::update_project(
+        pool,
+        &project.id,
+        projects::UpdateProject {
+            metadata_json: Some(metadata),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
 }
 
 /// Drain everything the bus has broadcast so far, up to a short deadline.
@@ -167,6 +210,8 @@ async fn verifying_an_action_files_it_with_its_commit_and_says_so() {
         .unwrap();
     assert_eq!(action.status, growth_store::STATUS_SUGGESTED);
     assert!(action.verified_commit.is_none());
+
+    admit_implementation(&pool, &project, &action).await;
 
     // A verified action must not be findable before it is verified. This is the
     // baseline the "it moved" assertion below is measured against — without it,
@@ -369,4 +414,39 @@ async fn verifying_an_action_files_it_with_its_commit_and_says_so() {
         Some("2026-08-12T00:00:00Z"),
         "a refused reopen must not have written anything"
     );
+    // Explicit Verify can still record a user-reviewed landed commit. The
+    // automatic terminal callback has no action-to-goal binding yet.
+    let manual_repo = tmp.path().join("manual-verify-repo");
+    std::fs::create_dir_all(&manual_repo).unwrap();
+    let manual_project = projects::create_project(
+        &pool,
+        CreateProject {
+            name: "Manual verification".into(),
+            root_path: Some(manual_repo.to_string_lossy().to_string()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let manual_action =
+        growth_store::upsert_suggested(&pool, &manual_project.id, &seed("Manual FAQ schema"))
+            .await
+            .unwrap();
+    admit_implementation(&pool, &manual_project, &manual_action).await;
+    let landed = repo_with_a_matching_commit(&manual_repo);
+    let response = permagent_daemon::routes::growth_actions::routes(state.clone())
+        .oneshot(req(
+            "POST",
+            &format!(
+                "/api/projects/{}/growth-actions/{}/verify",
+                manual_project.id, manual_action.id
+            ),
+            Some(serde_json::json!({ "targetMetric": "sessions", "targetDir": "up" })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let verified = body_json(response).await;
+    assert_eq!(verified["verified"], true);
+    assert_eq!(verified["identity"]["verifiedCommit"], landed);
 }

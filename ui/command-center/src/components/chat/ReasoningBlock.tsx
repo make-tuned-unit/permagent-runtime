@@ -1,26 +1,21 @@
-import { useEffect, useState, type CSSProperties } from 'react';
+import { useState, type CSSProperties } from 'react';
 import { FiChevronRight } from 'react-icons/fi';
-import { font, space, textSize } from '../../styles/tokens';
+import { font, space, textSize, transition } from '../../styles/tokens';
+import { Expand } from '../common/Expand';
 import { useTheme } from '../../styles/useTheme';
 
 /**
  * Reasoning disclosure — the model's "thinking" content, shown the way premium
  * agent products do (Claude, Vercel AI Elements): a collapsible block that
- * auto-opens while the model is still thinking (no answer yet), then
- * auto-collapses to a one-line summary the moment the answer starts. The user
- * can re-open it; once they toggle, we stop auto-collapsing.
+ * stays collapsed by default so a long internal trace cannot dominate the
+ * conversation. The user can open it when they want the detail.
  *
  * `hasAnswer` is derived from whether the message has text yet — no streaming
  * state needs to be plumbed down.
  */
 export function ReasoningBlock({ thinking, hasAnswer }: { thinking: string; hasAnswer: boolean }) {
   const { colors } = useTheme();
-  const [open, setOpen] = useState(!hasAnswer);
-  const [userToggled, setUserToggled] = useState(false);
-
-  useEffect(() => {
-    if (hasAnswer && !userToggled) setOpen(false);
-  }, [hasAnswer, userToggled]);
+  const [open, setOpen] = useState(false);
 
   const label = hasAnswer ? 'Reasoning' : 'Thinking…';
 
@@ -36,7 +31,7 @@ export function ReasoningBlock({ thinking, hasAnswer }: { thinking: string; hasA
       <button
         type="button"
         className="pa-btn"
-        onClick={() => { setUserToggled(true); setOpen(o => !o); }}
+        onClick={() => setOpen(o => !o)}
         aria-expanded={open}
         style={{
           '--pa-btn-fg': colors.textDim,
@@ -46,18 +41,17 @@ export function ReasoningBlock({ thinking, hasAnswer }: { thinking: string; hasA
           gap: space.sm,
           fontFamily: font.mono,
           fontSize: textSize.micro,
-          letterSpacing: '0.04em',
         } as CSSProperties}
       >
-        <span style={{ color: colors.cyan, opacity: hasAnswer ? 0.65 : 1 }}>✦</span>
+        <span style={{ color: colors.accentText, opacity: hasAnswer ? 0.65 : 1 }}>✦</span>
         <span>{label}</span>
         <FiChevronRight
           size={9}
-          style={{ transform: open ? 'rotate(90deg)' : 'none', transition: 'transform 160ms ease', opacity: 0.55 }}
+          style={{ transform: open ? 'rotate(90deg)' : 'none', transition: transition('hover', 'transform'), opacity: 0.55 }}
         />
       </button>
 
-      {open && (
+      <Expand open={open}>
         <div
           style={{
             marginTop: space.xs,
@@ -74,7 +68,7 @@ export function ReasoningBlock({ thinking, hasAnswer }: { thinking: string; hasA
         >
           {thinking}
         </div>
-      )}
+      </Expand>
     </div>
   );
 }

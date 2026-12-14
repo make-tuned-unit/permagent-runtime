@@ -1,4 +1,7 @@
 mod agent;
+// The loop guard (`crate::tool_monitor`) shares the coordinator-suspension
+// code's inspection-only classification rather than keeping its own list.
+pub(crate) use agent::{configured_max_turns, is_inspection_only_tool};
 pub(crate) mod builtin_skills;
 pub mod container;
 pub mod execute_commands;
@@ -9,6 +12,8 @@ pub mod final_output_tool;
 mod large_response_handler;
 pub mod mcp_client;
 pub mod moim;
+pub(crate) mod nested_tool_evidence;
+pub mod observation_mask;
 pub mod platform_extensions;
 pub mod platform_tools;
 pub mod prompt_manager;
@@ -22,11 +27,16 @@ pub(crate) mod subagent_handler;
 pub(crate) mod subagent_task_config;
 mod tool_confirmation_router;
 mod tool_execution;
+pub use tool_execution::approval_message_for;
+pub mod tool_tiering;
 mod tour_tool;
 pub mod types;
 pub mod validate_extensions;
+pub mod volatile_budget;
 
-pub use agent::{Agent, AgentEvent, AgentRunnerConfig, ExtensionLoadResult, GoosePlatform};
+pub use agent::{
+    Agent, AgentEvent, AgentRunnerConfig, AgentRuntimeOutcome, ExtensionLoadResult, GoosePlatform,
+};
 pub use container::Container;
 pub use execute_commands::COMPACT_TRIGGERS;
 pub use extension::{ExtensionConfig, ExtensionError};

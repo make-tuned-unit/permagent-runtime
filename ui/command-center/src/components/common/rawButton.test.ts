@@ -93,30 +93,41 @@ const STANDING_EXCEPTIONS: Record<string, { count: number; why: string }> = {
     why: "the selection panel's stat blocks are two-line and half of them are "
       + 'permanently disabled by design, which the primitive would grey out',
   },
-  'components/chat/ChatLauncher.tsx': {
+  // World forum HUD — added by the World lane (r23-r28) after this gate was
+  // widened to components/world. These are HUD/dev-check buttons styled by the
+  // forum's own stylesheet classes (habitat-*, forum-*), not primitive-styled.
+  // They are owned by the World lane; migrate them there and delete the entry.
+  'components/world/forum/ForumAuthNotice.tsx': {
     count: 1,
-    why: 'the launcher pill lifts 2px on hover and settles on press — a transform '
-      + 'the primitive has no property for, and an inline one would beat its own',
+    why: 'the habitat auth notice\'s "details" toggle is styled by .habitat-auth-toggle in the forum stylesheet',
   },
-  'components/dashboard/AddCardPicker.tsx': {
-    count: 1,
-    why: 'the whole add-a-card row is the control: an icon tile beside a two-line '
-      + 'name and description',
+  'components/world/forum/OrchestratorConversation.tsx': {
+    count: 5,
+    why: 'the in-world conversation dock\'s controls are positioned and styled by the forum stylesheet',
   },
-  'components/dashboard/cards/GrowthResultsCard.tsx': {
+  'components/world/forum/voiceReview.tsx': {
+    count: 2,
+    why: 'a Vite-only manual audio check page (never in the production build) with two bare fixture buttons',
+  },
+  'components/dashboard/cards/ProjectHealthGridCard.tsx': {
     count: 1,
-    why: 'the whole project row is the control: truncating name, stats line and a '
-      + 'fixed-width sparkline',
+    why: 'the whole project row is the control: truncating name, a stats line and '
+      + 'a status chip laid out by the button itself',
+  },
+  'components/dashboard/cards/OvernightDigestCard.tsx': {
+    count: 1,
+    why: 'the truncating digest row IS the control — a title-only link that '
+      + 'must ellipsize inside a max-width the primitive\'s single label span '
+      + 'cannot express',
+  },
+  'components/dashboard/cards/StalledPatternCard.tsx': {
+    count: 1,
+    why: 'the goal row is the control: a truncating title beside a fixed-width '
+      + 'project name, laid out by the button itself',
   },
   'components/dashboard/cards/TodosCard.tsx': {
     count: 1,
     why: 'the whole todo row is the control: a two-line title and provenance block',
-  },
-  'components/notifications/NotificationHost.tsx': {
-    count: 1,
-    why: 'the tray row is the control: title, body and timestamp stacked by '
-      + 'the button itself (R5: the toast moved to its own file, Toast.tsx, '
-      + 'below)',
   },
   'components/notifications/Toast.tsx': {
     count: 1,
@@ -130,28 +141,17 @@ const STANDING_EXCEPTIONS: Record<string, { count: number; why: string }> = {
       + 'transform inline, so an inline transform would beat the press give — and '
       + 'the same style object is reused by its non-interactive twin',
   },
-  'components/projects/MemoriesPanel.tsx': {
-    count: 1,
-    why: 'the whole memory row is the control: a clamped two-line description above '
-      + 'a meta row, top-aligned',
-  },
   'components/settings/SettingsView.tsx': {
     count: 1,
     why: 'the trust-level options are two-line cards: a title row with a badge '
       + 'above a description',
   },
-  'components/settings/agents/AgentsPanel.tsx': {
-    count: 2,
-    why: 'the worker and persona rows are whole cards — a portrait, a status row '
-      + 'and a description — that open a detail page',
-  },
+  // components/settings/atoms.tsx's ListRow exception is GONE (Liquid Glass
+  // phase 2, B6): the row was promoted to common/ListRow, which is exempt as
+  // a primitive, and gained real hover/press/selected/disabled states there.
   'components/skills/SkillCard.tsx': {
     count: 1,
     why: 'the whole skill card is the control, four nested rows of its own layout',
-  },
-  'components/wizard/MomentCalibration.tsx': {
-    count: 1,
-    why: 'the persona preset is a two-line card in a two-column grid',
   },
 };
 

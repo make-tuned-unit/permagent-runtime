@@ -15,14 +15,14 @@ export function FileReadResult({ filename, content, truncated }: FileReadResultP
   return (
     <div className="space-y-1.5">
       {filename && (
-        <div className="flex items-center gap-1.5 text-[11px]" style={{ fontFamily: font.mono, color: colors.text }}>
+        <div className="flex items-center gap-1.5 text-pa-micro" style={{ fontFamily: font.mono, color: colors.text }}>
           <FiFile size={12} style={{ color: colors.textMuted }} />
           {filename}
         </div>
       )}
       {preview && (
         <pre
-          className="rounded p-2 text-[10px] overflow-x-auto max-h-[200px] overflow-y-auto whitespace-pre-wrap"
+          className="rounded p-2 text-pa-micro overflow-x-auto max-h-[200px] overflow-y-auto whitespace-pre-wrap"
           style={{ fontFamily: font.mono, backgroundColor: colors.codeBg, color: colors.text }}
         >
           {preview}

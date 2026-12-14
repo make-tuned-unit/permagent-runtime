@@ -1,0 +1,35 @@
+{
+  "browserEndpointChecks": {
+    "metadataOnly": true,
+    "modelInferenceRequests": [],
+    "modelListingPaths": [
+      "/v1/models"
+    ]
+  },
+  "browserForm": {
+    "endpointHost": "127.0.0.1",
+    "externalBrowserRequestsBlocked": true,
+    "interaction": "Settings \u2192 API keys \u2192 Add custom provider \u2192 Create & test",
+    "providerId": "custom_browser_billing_fixture_e525a8ef",
+    "readyMessageShown": true,
+    "requiresAuth": false,
+    "result": "passed",
+    "submittedTier": "local_free"
+  },
+  "candidateDaemonSha256": "5581a906c946eb030377d0aacd0446dbe223d6bef60736173c7e566b84cdefc3",
+  "checks": {
+    "explicitLanSelfHostedPersistedAndReadBack": true,
+    "externalNetworkAllowed": false,
+    "fixtureProvidersRemovedThroughApi": true,
+    "invalidSchemeRejected": true,
+    "loopbackWithoutTierRemainedUnsetPaidApiDefault": true,
+    "privateLanEndpointContacted": false,
+    "unsupportedEngineRejected": true,
+    "updateWithoutTierPreservedExistingTier": true
+  },
+  "disposableSetup": "wizard_complete set through /config/upsert so browser starts in Settings; no model selected or prompted",
+  "normalProductPath": "POST/GET/PUT/DELETE /config/custom-providers; no direct provider-file edits and no inference request",
+  "profile": "fresh disposable local daemon profile",
+  "result": "passed",
+  "schema": "permagent-custom-provider-billing-api-v1"
+}

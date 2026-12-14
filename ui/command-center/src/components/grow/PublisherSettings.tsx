@@ -8,13 +8,15 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { radius, space, textSize } from '../../styles/tokens';
+import { font, radius, space, textSize } from '../../styles/tokens';
 import type { ThemeColors } from '../../styles/tokens';
 import { apiFetch } from '../../lib/api';
 import { Button } from '../common/Button';
+import { TextField } from '../common/Field';
 import { Tooltip } from '../common/Tooltip';
 import { growAccent, growLink } from './growStyles';
-import { FIELD_CLASS, LINK_CLASS, growField } from './growChrome';
+import { LINK_CLASS } from './growChrome';
+import { Expand } from '../common/Expand';
 
 type ChannelBinding = {
   integrationId?: string;
@@ -30,11 +32,43 @@ type PublisherSnap = {
   pending?: { channel: string } | null;
 };
 
-const NETWORKS: { id: string; label: string }[] = [
+export const NETWORKS: { id: string; label: string }[] = [
   { id: 'ig', label: 'Instagram' },
   { id: 'li', label: 'LinkedIn' },
   { id: 'x', label: 'X' },
 ];
+
+/**
+ * The networks this project can actually publish to right now: the ids of
+ * channels bound to a Postiz integration. `null` while unknown, so a caller
+ * never warns on a guess. `refreshKey` lets a caller re-read after its own
+ * data changes (a connect finishes in ProjectChannels, then the calendar
+ * reloads).
+ */
+export interface ProjectPublisherConnection { configured: boolean; channels: Set<string> }
+
+export function useProjectPublisher(projectId: string, refreshKey?: unknown): ProjectPublisherConnection | null {
+  const [connected, setConnected] = useState<ProjectPublisherConnection | null>(null);
+  useEffect(() => {
+    let live = true;
+    setConnected(null);
+    apiFetch<PublisherSnap>(`/api/projects/${encodeURIComponent(projectId)}/publisher`)
+      .then((s) => {
+        if (!live || !s || Array.isArray(s)) return;
+        const ids = Object.entries(s.channels ?? {})
+          .filter(([, binding]) => s.configured && !!binding?.integrationId)
+          .map(([id]) => id);
+        setConnected({ configured: s.configured, channels: new Set(ids) });
+      })
+      .catch(() => { if (live) setConnected(null); });
+    return () => { live = false; };
+  }, [projectId, refreshKey]);
+  return connected;
+}
+
+export function useConnectedChannels(projectId: string): Set<string> | null {
+  return useProjectPublisher(projectId)?.channels ?? null;
+}
 
 export function PostizConnect({ colors }: { colors: ThemeColors }) {
   const [configured, setConfigured] = useState<boolean | null>(null);
@@ -47,7 +81,8 @@ export function PostizConnect({ colors }: { colors: ThemeColors }) {
       .then((s) => setConfigured(!!s && !Array.isArray(s) && s.configured))
       .catch(() => setConfigured(false));
   }, []);
-  const field = growField(colors, { mono: true });
+  // C6: the Field primitive (24px, rim, hover rim, the ring); keys stay mono.
+  const field: CSSProperties = { fontFamily: font.mono };
   const save = async () => {
     setBusy(true);
     try {
@@ -65,16 +100,16 @@ export function PostizConnect({ colors }: { colors: ThemeColors }) {
     <div style={{ fontSize: textSize.micro, color: colors.textDim, marginBottom: space.md }}>
       Posting uses your Postiz account (Cloud by default). {configured ? 'API key saved.' : 'Not connected — Approve stays on this calendar until you save a key and log in to a network for this project.'}
       {' '}
-      <Button colors={colors} variant="bare" type="button" onClick={() => setOpen((v) => !v)} style={growLink(colors)}>
+      <Button size="legacy" colors={colors} variant="bare" type="button" onClick={() => setOpen((v) => !v)} style={growLink(colors)}>
         {configured ? 'Replace key' : 'Save API key'}
       </Button>
-      {open && (
-        <div style={{ display: 'flex', gap: space.sm, marginTop: space.md, flexWrap: 'wrap', alignItems: 'center' }}>
-          <input value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="Postiz API key" type="password" aria-label="Postiz API key" className={FIELD_CLASS} style={field} />
-          <input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://api.postiz.com/public/v1" aria-label="Postiz base URL" className={FIELD_CLASS} style={{ ...field, minWidth: 220 }} />
-          <Button colors={colors} type="button" disabled={busy || !apiKey.trim()} onClick={() => save()} style={growAccent(colors, '4px 10px')}>Save</Button>
+      <Expand open={open}>
+<div style={{ display: 'flex', gap: space.sm, marginTop: space.md, flexWrap: 'wrap', alignItems: 'center' }}>
+          <TextField value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="Postiz API key" type="password" aria-label="Postiz API key" style={field} />
+          <TextField value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://api.postiz.com/public/v1" aria-label="Postiz base URL" style={{ ...field, minWidth: 220 }} />
+          <Button colors={colors} type="button" disabled={busy || !apiKey.trim()} onClick={() => save()} size="regular" style={growAccent(colors)}>Save</Button>
         </div>
-      )}
+</Expand>
     </div>
   );
 }
@@ -162,12 +197,12 @@ export function ProjectChannels({ projectId, colors }: { projectId: string; colo
             <div key={n.id} style={{ display: 'flex', alignItems: 'center', gap: space.sm, border: `1px solid ${colors.border}`, borderRadius: radius.md, padding: `${space.xs}px ${space.md}px` }}>
               <span style={{ color: bound ? colors.text : colors.textDim }}>{waiting ? `Waiting for ${n.label} login…` : label}</span>
               {bound ? (
-                <Button colors={colors} variant="bare" type="button" disabled={busy === n.id} onClick={() => disconnect(n.id)} style={growLink(colors)}>
+                <Button size="legacy" colors={colors} variant="bare" type="button" disabled={busy === n.id} onClick={() => disconnect(n.id)} style={growLink(colors)}>
                   Disconnect
                 </Button>
               ) : (
                 <Tooltip content={configured ? `Connect ${n.label}` : 'Save a Postiz API key above first'}>
-                <Button
+                <Button size="legacy"
                   colors={colors}
                   variant="bare"
                   type="button"
@@ -177,8 +212,8 @@ export function ProjectChannels({ projectId, colors }: { projectId: string; colo
                     ...growLink(colors),
                     // Muted until a key exists, so hover must not promise the
                     // accent this control does not yet earn.
-                    '--pa-btn-fg': configured ? colors.cyan : colors.textDim,
-                    '--pa-btn-fg-hover': configured ? colors.cyan : colors.text,
+                    '--pa-btn-fg': configured ? colors.accentText : colors.textDim,
+                    '--pa-btn-fg-hover': configured ? colors.accentText : colors.text,
                   } as CSSProperties}
                 >
                   {waiting ? 'Open login again' : `Connect ${n.label}`}
@@ -192,7 +227,7 @@ export function ProjectChannels({ projectId, colors }: { projectId: string; colo
       {loginUrl && (
         <div style={{ marginTop: space.sm }}>
           If a browser window did not open,{' '}
-          <a href={loginUrl} className={LINK_CLASS} target="_blank" rel="noreferrer" style={{ color: colors.cyan }}>open the {pending ? NETWORKS.find((n) => n.id === pending)?.label ?? '' : ''} login</a>.
+          <a href={loginUrl} className={LINK_CLASS} target="_blank" rel="noreferrer" style={{ color: colors.accentText }}>open the {pending ? NETWORKS.find((n) => n.id === pending)?.label ?? '' : ''} login</a>.
         </div>
       )}
       {error && <div role="alert" style={{ color: colors.danger, marginTop: space.sm }}>{error}</div>}
@@ -211,7 +246,8 @@ export function HiggsfieldConnect({ colors }: { colors: ThemeColors }) {
       .then((s) => setConfigured(s.configured))
       .catch(() => setConfigured(false));
   }, []);
-  const field = growField(colors, { mono: true });
+  // C6: the Field primitive (24px, rim, hover rim, the ring); keys stay mono.
+  const field: CSSProperties = { fontFamily: font.mono };
   const save = async () => {
     setBusy(true);
     try {
@@ -229,16 +265,16 @@ export function HiggsfieldConnect({ colors }: { colors: ThemeColors }) {
     <div style={{ fontSize: textSize.micro, color: colors.textDim, marginBottom: space.xl }}>
       Reels use your Higgsfield account. {configured ? 'Connected.' : 'Not connected — stills still generate locally.'}
       {' '}
-      <Button colors={colors} variant="bare" type="button" onClick={() => setOpen((v) => !v)} style={growLink(colors)}>
+      <Button size="legacy" colors={colors} variant="bare" type="button" onClick={() => setOpen((v) => !v)} style={growLink(colors)}>
         {configured ? 'Replace keys' : 'Connect'}
       </Button>
-      {open && (
-        <div style={{ display: 'flex', gap: space.sm, marginTop: space.md, flexWrap: 'wrap' }}>
-          <input value={keyId} onChange={(e) => setKeyId(e.target.value)} placeholder="Key ID" aria-label="Higgsfield key id" className={FIELD_CLASS} style={field} />
-          <input value={secret} onChange={(e) => setSecret(e.target.value)} placeholder="Secret" type="password" aria-label="Higgsfield secret" className={FIELD_CLASS} style={field} />
-          <Button colors={colors} type="button" disabled={busy} onClick={() => save()} style={growAccent(colors, '4px 10px')}>Save</Button>
+      <Expand open={open}>
+<div style={{ display: 'flex', gap: space.sm, marginTop: space.md, flexWrap: 'wrap' }}>
+          <TextField value={keyId} onChange={(e) => setKeyId(e.target.value)} placeholder="Key ID" aria-label="Higgsfield key id" style={field} />
+          <TextField value={secret} onChange={(e) => setSecret(e.target.value)} placeholder="Secret" type="password" aria-label="Higgsfield secret" style={field} />
+          <Button colors={colors} type="button" disabled={busy} onClick={() => save()} size="regular" style={growAccent(colors)}>Save</Button>
         </div>
-      )}
+</Expand>
     </div>
   );
 }

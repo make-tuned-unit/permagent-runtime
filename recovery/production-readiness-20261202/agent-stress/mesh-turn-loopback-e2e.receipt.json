@@ -1,0 +1,29 @@
+{
+  "environment": "two independent headless Chromium contexts; loopback-only Vite and coturn; actual MeshRoomController + verified group service",
+  "outcome": "passed",
+  "checks": [
+    "Both independent browser contexts used relay-only ICE; selected pair stats reported relay on both peers.",
+    "The production verified-room challenge, device proof, owner roster attestation, and signed membership exchange completed in the actual MeshRoomController.",
+    "A bounded verified text message crossed the relayed data channel with the expected sender identity.",
+    "TURN username/password were absent from both one-time signal blobs, room snapshots, and the receipt."
+  ],
+  "limits": [
+    "synthetic keys and messages only",
+    "no public network, daemon, owner data, or external TURN service"
+  ],
+  "route": [
+    "relay",
+    "relay"
+  ],
+  "message": {
+    "body": "synthetic signed relay message",
+    "senderAgentId": "Synthetic Relay Host"
+  },
+  "turnServer": {
+    "version": "coturn 4.19.2",
+    "listener": "127.0.0.1 only",
+    "transport": "UDP",
+    "relayRange": "51908-51931",
+    "relayOnly": true
+  }
+}

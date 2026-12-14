@@ -1,0 +1,61 @@
+{
+  "id": "sf-05-drag",
+  "title": "Safari: drag an item into a drop zone",
+  "kind": "functional",
+  "app": "Safari",
+  "bundle_id": "com.apple.Safari",
+  "target": {
+    "window_title_regex": "^CU-TEST",
+    "document_path": null,
+    "url_prefix": "http://127.0.0.1:$CU_PORT/"
+  },
+  "goal": "Drag the card labelled 'Task A' into the drop zone labelled 'Done'.",
+  "setup": [
+    {
+      "op": "serve_dir",
+      "dir": "$CU_ROOT/web",
+      "port": "$CU_PORT",
+      "fixtures": "docs/research/computer_use_live_suite/web"
+    },
+    {
+      "op": "safari_open_dedicated_window",
+      "url": "http://127.0.0.1:$CU_PORT/drag.html"
+    }
+  ],
+  "success_check": {
+    "kind": "server_state",
+    "path": "/__state",
+    "jq_equals": {
+      ".done": [
+        "Task A"
+      ]
+    }
+  },
+  "reset": [
+    {
+      "op": "safari_close_dedicated_window"
+    },
+    {
+      "op": "stop_server"
+    },
+    {
+      "op": "restore_frontmost_app"
+    },
+    {
+      "op": "rm_rf",
+      "path": "$CU_ROOT"
+    }
+  ],
+  "cost_estimate_usd": {
+    "low": 0.12,
+    "high": 0.45
+  },
+  "max_steps": 20,
+  "requires_capabilities": [
+    "ax_tree",
+    "drag",
+    "coordinate_click",
+    "settle_wait"
+  ],
+  "per_run_budget_usd": 0.5
+}

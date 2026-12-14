@@ -1,0 +1,40 @@
+{
+  "phase": "watcher-unattended-synthetic-loopback-provider",
+  "candidate_daemon_sha256": "c113a18b37d83c94370117acd3c10aed5dbc8f6edaf18aab8753334a0abe6480",
+  "project": {"id": "01a2386c-f252-7e92-9cff-5162d529178d", "name": "Synthetic Idle Agent 2026-12-02"},
+  "synthetic_note": {"id": "01a23886-9c29-7c50-a0a1-57b898e58707", "title": "Synthetic rollout checklist", "api_status": 200},
+  "watcher_insight": {
+    "created_at": "2026-12-02T20:53:57.061Z",
+    "text": "A recent project note is on file; review the latest note before your next update.",
+    "evidence_count": 0,
+    "named_card_count": 0
+  },
+  "home_dashboard_readback": {"endpoint": "GET /api/dashboard/insights", "is_today": true, "project_name": "Synthetic Idle Agent 2026-12-02"},
+  "durable_briefing": {
+    "id": "01a23889-12c9-7db0-9e1f-72f99477e701",
+    "from": "Watcher",
+    "severity": "info",
+    "created_at": "2026-12-02T20:53:57.065211+00:00"
+  },
+  "model_adapter": {
+    "kind": "local deterministic mock; no authentication",
+    "allowed_endpoint": "http://127.0.0.1:51066/v1/chat/completions",
+    "request_count": 1,
+    "model": "watcher-fixture-model",
+    "messages": 2,
+    "stream": null,
+    "prompt_recorded": false
+  },
+  "isolation": {
+    "data_root": "/private/tmp/permagent-20261202-run-data",
+    "git_repo": "/private/tmp/permagent-20261202-run-repo/agent-fixture",
+    "daemon_network": "loopback only: daemon API 51065 and fixture 51066; external price/catalog lookup denied",
+    "owner_data_or_external_accounts": false,
+    "action_approved_or_published": false
+  },
+  "limitations": [
+    "This validates real daemon timer, persistence, and UI aggregation with a synthetic local model response; it does not validate provider quality or semantic analysis of note contents.",
+    "Watcher signal construction provides note count and latest-change timing; the generated text did not cite the synthetic note title or content.",
+    "No second daily interval, provider-failure state, or native packaged build was exercised."
+  ]
+}

@@ -1,0 +1,86 @@
+{
+  "method": "Harmless offline wheel pin and label normalization regression",
+  "daemonSha256": "8720a1d9ce956b8e52895e86c88d16d375dd8b98079e5b0681e294fe6e3d6817",
+  "ownerBriefing": {
+    "goalState": "ready",
+    "lastError": "",
+    "stockMorningBriefing": "Security fix is waiting: In project Chat, dispatch goal 01a23d77-18fc-7662-8fb5-6d4ac4040810 to the Permagent worker for Static advisory OSV-2026-SYNTHETIC-PIN.",
+    "ownerActionVisible": true,
+    "attempts": 0,
+    "workerCalls": 0
+  },
+  "ownerChatToolCall": [
+    {
+      "name": "orchestrator__goal_advance",
+      "arguments": {
+        "action": "dispatch",
+        "card_id": "01a23d77-18fc-7662-8fb5-6d4ac4040810",
+        "worker": "permagent"
+      }
+    }
+  ],
+  "baseline": "a3d41a5ccd70a69ed46a4a22dc404e8359a0caa8",
+  "nativeOriginal": {
+    "goal_id": "01a23d77-18fc-7662-8fb5-6d4ac4040810",
+    "task_id": "01a23d77-18fc-7662-8fb5-6d4ac4040810",
+    "authority": "native",
+    "initial_git_head": "a3d41a5ccd70a69ed46a4a22dc404e8359a0caa8",
+    "contract_sha256": "7ae8b30387bd8e7c066ee9072354b07310324887ef9f03a98583ca6b5177cabd",
+    "created_at": "2026-12-03T19:52:25.118Z",
+    "contractDigestMatches": true,
+    "origin": "owner_selected_passive_advisory",
+    "manifest": "requirements.txt"
+  },
+  "nativeAttempt": {
+    "attempt_id": "01a23d7a-c7f7-75e0-93ec-529dcca5244d",
+    "worker_key": "permagent",
+    "worker_session_id": "20261203_2",
+    "execution_kind": "internal",
+    "execution_state": "succeeded",
+    "input_head": "a3d41a5ccd70a69ed46a4a22dc404e8359a0caa8",
+    "baseline_authority": "native",
+    "accounting_authority": "all_routes_v2",
+    "claimed_at": "2026-12-03T19:56:26.487Z",
+    "terminal_reason": "Native worker outcome: Success(Some(GoalEvidence { worktree_path: \"/private/tmp/permagent-native-owner-pin-_szzl4zj/.permagent-goal-worktrees/20261203_2\", baseline_commit: \"a3d41a5ccd70a69ed46a4a22dc404e8359a0caa8\", head_commit: Some(\"a3d41a5ccd70a69ed46a4a22dc404e8359a0caa8\"), work_base_commit: None, commits: [], diffstat: \"\", files_changed: 0, insertions: 0, deletions: 0, push_target: None, worker_summary: \"```\", worker_plan: None, diff_errored: false }))"
+  },
+  "recordedEditorCalls": [
+    {
+      "invocation_id": "f32059ac-8513-453c-9972-ae433ddff6eb",
+      "provider": "ollama",
+      "model": "qwen2.5-coder:7b",
+      "dispatch_state": "started_possible"
+    }
+  ],
+  "workerResponse": [
+    {
+      "type": "text",
+      "text": "Let's start by reading the `requirements.txt` file to understand the current dependencies and look for any potential issues.\n\n```json\n{\"name\": \"read\", \"arguments\": {\"path\": \"requirements.txt\"}}\n```"
+    }
+  ],
+  "observedPrompt": {
+    "sha256": "d6daf42d593b76c55c5f63bbd394a114ead335e8bbf4d93182402d3bc1634405",
+    "containsHostCheckpoint": true,
+    "containsContradictoryGenericCommitDirective": true,
+    "correctedIn": "699489a9a"
+  },
+  "candidate": {
+    "attempt_id": "01a23d7a-c7f7-75e0-93ec-529dcca5244d",
+    "input_head": "a3d41a5ccd70a69ed46a4a22dc404e8359a0caa8",
+    "candidate_head": "a3d41a5ccd70a69ed46a4a22dc404e8359a0caa8",
+    "trunk_head": "a3d41a5ccd70a69ed46a4a22dc404e8359a0caa8",
+    "substantive": 0,
+    "observed_at": "2026-12-03T19:59:14.700Z"
+  },
+  "nativeCheckReceipts": 0,
+  "goalState": "failed",
+  "lastError": "Native candidate provenance is unverifiable: No positive deterministic authorship proof exists for the unedited candidate",
+  "afterRestart": {
+    "goalState": "failed",
+    "sameJournal": true,
+    "retainedVerdict": false,
+    "trunk": "a3d41a5ccd70a69ed46a4a22dc404e8359a0caa8"
+  },
+  "noTrunkChange": true,
+  "terminalIndependentReviewPassed": false,
+  "result": "The owner chat invoked the real dispatch tool. The native editor returned a JSON code block proposing a read without calling a tool or authoring any change. The exact-candidate gate refused credit and kept the goal failed across restart."
+}

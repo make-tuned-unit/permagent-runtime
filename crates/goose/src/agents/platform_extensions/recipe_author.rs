@@ -239,6 +239,7 @@ fn default_extension_type() -> String {
 
 /// Authoring shape for recipe settings. Mirrors [`crate::recipe::Settings`].
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct SettingsInput {
     /// Provider to use (e.g. "anthropic", "openai").
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1147,6 +1148,15 @@ mod tests {
         assert_eq!(settings.goose_model.as_deref(), Some("claude-sonnet-4"));
         assert_eq!(settings.temperature, Some(0.2));
         assert_eq!(settings.max_turns, Some(25));
+    }
+
+    #[test]
+    fn unknown_recipe_model_key_is_an_actionable_error() {
+        let err =
+            serde_json::from_value::<SettingsInput>(serde_json::json!({"model":"local-model"}))
+                .unwrap_err()
+                .to_string();
+        assert!(err.contains("unknown field `model`") && err.contains("goose_model"));
     }
 
     #[test]

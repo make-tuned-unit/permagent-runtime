@@ -11,6 +11,7 @@ harvester.toml
 .idea
 .vscode
 *.log
+!crates/permagent-eval/tasks/**/*.log
 tmp/
 
 logs/
@@ -99,6 +100,7 @@ graph.kz
 
 # Build artifacts
 ui/command-center/dist/
+ui/command-center/dist-browser/
 ui/command-center/coverage/
 
 .claude/worktrees/
@@ -111,3 +113,7 @@ ios/PermagentMobile/build/
 
 # insta pending snapshots — artifacts of a failed snapshot test, never committed
 *.snap.new
+
+# Cached raycast for the water-info bake — derived from solar-forum.blend,
+# 20 minutes to regenerate, and reproducible from the blend it is keyed to.
+assets/world/forum/.water-rays.bin

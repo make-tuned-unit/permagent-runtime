@@ -32,7 +32,7 @@ import type { TerminalTab } from './TerminalManager';
 
 const LIVE_CLAUDE: PtySessionInfo = {
   session_id: 'pty-claude-1',
-  cwd: '/Users/x/Documents/dev/GetLadle',
+  cwd: '/Users/x/Documents/dev/Beacon',
   started_at: '2026-08-19T09:00:00Z',
   alive: true,
   produced: 48120,
@@ -74,8 +74,8 @@ describe('adopting a live session the UI forgot', () => {
 
     expect(tabs).toHaveLength(1);
     expect(tabs[0].sessionId).toBe('pty-claude-1');
-    expect(tabs[0].cwd).toBe('/Users/x/Documents/dev/GetLadle');
-    expect(tabs[0].label).toBe('GetLadle');
+    expect(tabs[0].cwd).toBe('/Users/x/Documents/dev/Beacon');
+    expect(tabs[0].label).toBe('Beacon');
   });
 
   /**
@@ -147,6 +147,50 @@ describe('a tab whose PTY has gone', () => {
     expect(tabs[0].sessionId).toBeNull(); // will spawn
   });
 
+  // QA 2026-09-19, real app after a reinstall: the restored tab stayed blank
+  // with no shell behind it. `Terminal` spawns only on mount, and clearing
+  // `sessionId` under an already-mounted pane changed nothing. The bump in
+  // `respawn` is what the manager keys the pane on, so the pane remounts.
+  it('bumps respawn so the mounted pane is replaced and actually spawns', () => {
+    const [once] = reconcileTabs({
+      tabs: [{ id: 't1', label: 'proj', sessionId: 'pty-dead' }],
+      live: [], listed: true, adopt: false, detachedSessionIds: [], makeTab,
+    });
+    expect(once.respawn).toBe(1);
+    const [twice] = reconcileTabs({
+      tabs: [{ ...once, sessionId: 'pty-dead-again' }],
+      live: [], listed: true, adopt: false, detachedSessionIds: [], makeTab,
+    });
+    expect(twice.respawn).toBe(2);
+  });
+
+  it('comes back as a plain shell: a restart never re-runs the harness it launched', () => {
+    const [tab] = reconcileTabs({
+      tabs: [{
+        id: 't1', label: 'proj', sessionId: 'pty-dead', cwd: '/p',
+        initialCommand: 'permagent run --recipe permagent-coding --interactive',
+        followUpInput: 'fix the build', supervisedSessionId: 's1',
+        growthAction: { projectId: 'p', actionId: 'a' },
+      }],
+      live: [], listed: true, adopt: false, detachedSessionIds: [], makeTab,
+    });
+    expect(tab.cwd).toBe('/p');
+    expect(tab.initialCommand).toBeUndefined();
+    expect(tab.followUpInput).toBeUndefined();
+    expect(tab.supervisedSessionId).toBeUndefined();
+    expect(tab.growthAction).toBeUndefined();
+  });
+
+  it('leaves a live tab exactly as it was, with no respawn', () => {
+    const live = { id: 't1', label: 'proj', sessionId: 'pty-a', initialCommand: 'claude' };
+    const [tab] = reconcileTabs({
+      tabs: [live],
+      live: [{ ...LIVE_CLAUDE, session_id: 'pty-a' }],
+      listed: true, adopt: false, detachedSessionIds: [], makeTab,
+    });
+    expect(tab).toBe(live);
+  });
+
   /**
    * The dangerous case. If the listing itself failed, "nothing is running" is
    * not a fact — and acting on it would clear every id and respawn every shell,
@@ -186,7 +230,7 @@ describe('the durable record', () => {
   it('round-trips tabs, the active id and the detached set', () => {
     const storage = memoryStorage();
     const state = {
-      tabs: [{ id: 't1', label: 'GetLadle', sessionId: 'pty-claude-1', cwd: '/x/GetLadle' }],
+      tabs: [{ id: 't1', label: 'Beacon', sessionId: 'pty-claude-1', cwd: '/x/Beacon' }],
       activeTabId: 't1',
       detachedSessionIds: ['pty-other'],
     };
@@ -197,7 +241,7 @@ describe('the durable record', () => {
   it('survives a module-level reset — that is the entire point', () => {
     const storage = memoryStorage();
     writeStoredState(storage, {
-      tabs: [{ id: 't1', label: 'GetLadle', sessionId: 'pty-claude-1' }],
+      tabs: [{ id: 't1', label: 'Beacon', sessionId: 'pty-claude-1' }],
       activeTabId: 't1',
       detachedSessionIds: [],
     });
@@ -236,8 +280,8 @@ describe('the durable record', () => {
 
 describe('small things that have to be right', () => {
   it('labels an adopted tab by its working directory', () => {
-    expect(labelForCwd('/Users/x/Documents/dev/GetLadle')).toBe('GetLadle');
-    expect(labelForCwd('/Users/x/Documents/dev/GetLadle/')).toBe('GetLadle');
+    expect(labelForCwd('/Users/x/Documents/dev/Beacon')).toBe('Beacon');
+    expect(labelForCwd('/Users/x/Documents/dev/Beacon/')).toBe('Beacon');
     expect(labelForCwd('/')).toBe('Terminal');
     expect(labelForCwd('')).toBe('Terminal');
   });

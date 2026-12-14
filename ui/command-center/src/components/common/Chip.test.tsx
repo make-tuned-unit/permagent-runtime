@@ -164,7 +164,9 @@ describe('Chip — quiet', () => {
     // twice; every existing caller keeps it.
     const el = render(<Chip kind="static" tone="accent">LOCAL</Chip>);
     expect(el.style.background).toBe('transparent');
-    expect(el.style.fontWeight).toBe('700');
+    // R1-D1: 600 (was 700) and no tracking; quiet keeps 600.
+    expect(el.style.fontWeight).toBe('600');
+    expect(el.style.letterSpacing).toBe('');
     expect(render(<Chip kind="static" tone="accent" quiet>LOCAL</Chip>).style.fontWeight)
       .toBe('600');
   });

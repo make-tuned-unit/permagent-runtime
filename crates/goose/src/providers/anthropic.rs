@@ -9,7 +9,10 @@ use tokio::pin;
 use tokio_util::io::StreamReader;
 
 use super::api_client::{ApiClient, AuthMethod};
-use super::base::{ConfigKey, MessageStream, ModelInfo, Provider, ProviderDef, ProviderMetadata};
+use super::base::{
+    collect_stream, ConfigKey, MessageStream, ModelInfo, Provider, ProviderDef, ProviderMetadata,
+    ProviderUsage,
+};
 use super::errors::ProviderError;
 use super::formats::anthropic::{
     cache_ttl, create_request_split, response_to_streaming_message, thinking_type, ThinkingType,
@@ -18,6 +21,7 @@ use super::inventory::{config_secret_value, serialize_string_map, InventoryIdent
 use super::openai_compatible::handle_status_openai_compat;
 use super::openai_compatible::map_http_error_to_provider_error;
 use super::retry::ProviderRetry;
+use super::stream_budget::StreamBudget;
 use crate::config::declarative_providers::DeclarativeProviderConfig;
 use crate::conversation::message::Message;
 use crate::cost_router::cache::SystemPromptParts;
@@ -27,10 +31,15 @@ use futures::future::BoxFuture;
 use rmcp::model::Tool;
 
 const ANTHROPIC_PROVIDER_NAME: &str = "anthropic";
-pub const ANTHROPIC_DEFAULT_MODEL: &str = "claude-sonnet-5";
-const ANTHROPIC_DEFAULT_FAST_MODEL: &str = "claude-haiku-4-5";
+pub const ANTHROPIC_DEFAULT_MODEL: &str = "claude-sonnet-5-5";
+const ANTHROPIC_DEFAULT_FAST_MODEL: &str = "claude-haiku-5-5";
 const ANTHROPIC_KNOWN_MODELS: &[&str] = &[
     // Frontier / current generation
+    "claude-fable-5-2",
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
+    "claude-haiku-5-5",
+    "claude-fable-5-1",
     "claude-fable-5",
     "claude-opus-4-8",
     "claude-sonnet-5",
@@ -202,7 +211,14 @@ impl ProviderDef for AnthropicProvider {
     fn metadata() -> ProviderMetadata {
         let models: Vec<ModelInfo> = ANTHROPIC_KNOWN_MODELS
             .iter()
-            .map(|&model_name| ModelInfo::new(model_name, 200_000))
+            .map(|&model_name| {
+                let context = if model_name == "claude-haiku-5-5" {
+                    1_000_000
+                } else {
+                    200_000
+                };
+                ModelInfo::new(model_name, context)
+            })
             .collect();
 
         ProviderMetadata::with_models(
@@ -267,6 +283,11 @@ impl ProviderDef for AnthropicProvider {
 
 #[async_trait]
 impl Provider for AnthropicProvider {
+    // Request/retry operations are direct awaits; no spawned request transport.
+    fn supports_native_pretransport_gate(&self) -> bool {
+        true
+    }
+
     fn get_name(&self) -> &str {
         &self.name
     }
@@ -307,6 +328,7 @@ impl Provider for AnthropicProvider {
         tools: &[Tool],
     ) -> Result<MessageStream, ProviderError> {
         // A caller with no split to offer: treat the whole prompt as stable.
+        // permagent-dispatch: seam=anthropic_stream_delegate_v1 class=excluded reason=provider_internal_delegate authority=agent_primary_stream
         self.stream_split(
             model_config,
             session_id,
@@ -339,7 +361,11 @@ impl Provider for AnthropicProvider {
             .insert("stream".to_string(), Value::Bool(true));
 
         let conditional_headers = self.get_conditional_headers();
-        let mut log = RequestLog::start(model_config, &payload)?;
+        let mut log = RequestLog::start_with_provenance(
+            model_config,
+            &payload,
+            self.api_client.endpoint_host(),
+        )?;
 
         let response = self
             .with_retry(|| async {
@@ -361,13 +387,93 @@ impl Provider for AnthropicProvider {
             let stream_reader = StreamReader::new(stream);
             let framed = tokio_util::codec::FramedRead::new(stream_reader, tokio_util::codec::LinesCodec::new()).map_err(anyhow::Error::from);
 
+            let framed = log.observe_stream(framed);
             let message_stream = response_to_streaming_message(framed);
             pin!(message_stream);
-            while let Some(message) = futures::StreamExt::next(&mut message_stream).await {
+            // Y8a: the same per-response budget `stream_openai_compat` carries.
+            // Anthropic has its own framing and therefore its own loop, so the
+            // bound has to be applied here too — an unbounded `while let` is
+            // the defect, not the provider.
+            let mut budget = StreamBudget::from_env();
+            loop {
+                // An INACTIVITY window, not the remaining total (G13 H2) — the
+                // same shape `stream_openai_compat` carries.
+                let next = match budget.next_timeout() {
+                    Some(window) => tokio::time::timeout(
+                        window,
+                        futures::StreamExt::next(&mut message_stream),
+                    )
+                    .await
+                    .map_err(|_| budget.timeout_error())?,
+                    None => futures::StreamExt::next(&mut message_stream).await,
+                };
+                let Some(message) = next else { break };
                 let (message, usage) = message.map_err(ProviderError::stream_decode)?;
+                budget.record(message.as_ref())?;
                 log.write(&message, usage.as_ref().map(|f| f.usage).as_ref())?;
                 yield (message, usage);
             }
         }))
+    }
+
+    /// 2026-09-25 DAG K cost fix (HARNESS_COST_TRACE.md fix 8): if a caller
+    /// invokes `complete_split` with an already-separated
+    /// [`SystemPromptParts`], route it through the SAME stable/volatile
+    /// split the interactive main loop already gets via [`Self::stream_split`],
+    /// instead of the trait default's [`super::base::Provider::complete_split`]
+    /// flattening everything back into one blob before it reaches this
+    /// provider — see that default method's doc comment for the cache-read
+    /// symptom this is meant to fix.
+    ///
+    /// NOT YET WIRED: as of this writing no production caller reaches this
+    /// override — `AccountedFastCompletion::complete_one` /
+    /// `complete_fast_inner` (`agents::reply_parts`), which back the
+    /// planner/reviewer/summarizer paths, still call
+    /// `Provider::complete` with a flat `system: &str`. See the TODO on
+    /// [`super::base::Provider::complete_split`] for the callers that need
+    /// wiring and why that wiring is deferred (ledger measurement, not a
+    /// pre-release behavior change to cost accounting).
+    async fn complete_split(
+        &self,
+        model_config: &ModelConfig,
+        session_id: &str,
+        system: &SystemPromptParts,
+        messages: &[Message],
+        tools: &[Tool],
+    ) -> Result<(Message, ProviderUsage), ProviderError> {
+        let stream = self
+            .stream_split(model_config, session_id, system, messages, tools)
+            .await?;
+        collect_stream(stream).await
+    }
+}
+
+#[cfg(test)]
+mod haiku_55_tests {
+    use super::*;
+
+    #[test]
+    fn haiku_55_catalogue_has_one_million_context_without_changing_defaults() {
+        let metadata = AnthropicProvider::metadata();
+        let model = metadata
+            .known_models
+            .iter()
+            .find(|m| m.name == "claude-haiku-5-5")
+            .unwrap();
+        assert_eq!(model.context_limit, 1_000_000);
+        assert_eq!(metadata.default_model, "claude-sonnet-5-5");
+        assert_eq!(ANTHROPIC_DEFAULT_FAST_MODEL, "claude-haiku-5-5");
+        let config = ModelConfig {
+            model_name: "claude-haiku-5-5".to_string(),
+            ..Default::default()
+        }
+        .with_canonical_limits("anthropic");
+        assert_eq!(config.context_limit(), 1_000_000);
+        assert_eq!(config.max_output_tokens(), 128_000);
+        assert!(config.is_reasoning_model());
+        assert_eq!(
+            super::super::model_family::ModelFamily::resolve("anthropic", "claude-haiku-5-5"),
+            super::super::model_family::ModelFamily::Anthropic
+        );
     }
 }

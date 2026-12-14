@@ -48,7 +48,7 @@ describe('the verify control', () => {
     // component when the archived shelf started rendering the same card
     // read-only. The assertion is unchanged and still worth pinning.
     const card = fn('ActionCard');
-    const open = card.indexOf("{lane === 'actions' && (");
+    const open = card.indexOf("{lane === 'actions' && action.evidenceStatus === 'verified' && action.actionMode === 'implementation' && (");
     expect(open, 'the coding-agent prompt block moved or was renamed').toBeGreaterThan(-1);
 
     let depth = 0;
@@ -79,6 +79,17 @@ describe('the verify control', () => {
     expect(v).toContain('targetMetric');
     expect(v).toContain('targetDir');
     expect(v).toMatch(/disabled=\{busy \|\| !metric \|\| !dir\}/);
+  });
+
+  it('withholds predictions and the measurement action for unverified legacy evidence', () => {
+    const verify = fn('ActionVerify');
+    expect(verify).toContain("action.evidenceStatus !== 'verified' ? (");
+    expect(verify).toContain('unverified-measurement-guard');
+    expect(verify).toContain('Grow can measure only copy tests for now');
+    expect(verify).toContain("{!result.verified && action.evidenceStatus === 'verified' && action.actionMode === 'implementation' && (");
+    expect(verify).toContain('review-only-measurement-guard');
+    const card = fn('ActionCard');
+    expect(card).toContain("action.evidenceStatus === 'verified' && action.impact && action.confidence && (");
   });
 
   it('offers only the metrics the backend can actually measure', () => {
@@ -211,7 +222,7 @@ describe('the agent owns the prediction', () => {
     expect(v, 'the override control is back')
       .not.toContain('>Measure something else</button>');
 
-    const head = '{predicted ? (';
+    const head = ': predicted ? (';
     const at = v.indexOf(head);
     expect(at, 'the prediction branch moved or was renamed').toBeGreaterThan(-1);
 
@@ -316,7 +327,7 @@ describe('what the row says and what the cache says', () => {
     // refuses when it declines to default a target metric.
     const card = fn('ActionCard');
     expect(card).toContain('{action.evidence && (');
-    expect(card).toContain('{action.impact && action.confidence && (');
+    expect(card).toContain("action.evidenceStatus === 'verified' && action.impact && action.confidence && (");
   });
 
   it('names the project every transferred result came from', () => {

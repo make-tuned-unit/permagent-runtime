@@ -79,6 +79,7 @@ pub struct AppState {
     /// (the hub's own app — legacy, zero-breakage) OR any non-revoked device
     /// token from this registry.
     pub device_registry: Arc<crate::device_registry::DeviceRegistry>,
+    pub(crate) media_push: Option<Arc<crate::routes::media_push::Apns>>,
     /// Peer code-signature verification policy. DISABLED on every current
     /// build: the control plane is TCP loopback, which carries no peer
     /// credentials on macOS, and the app is ad-hoc signed so there is no
@@ -93,6 +94,9 @@ pub struct AppState {
     pub context_builder: Option<Arc<permagent::activity::context_builder::ContextBuilder>>,
     /// Bridge for pending browser content extraction requests.
     pub browser_content_bridge: Arc<crate::routes::browser_content::BrowserContentBridge>,
+    /// Bridge for browser navigation acknowledgements, so an agent's next
+    /// read does not race asynchronous tab creation/selection in the UI.
+    pub browser_navigation_bridge: Arc<crate::routes::browser_content::BrowserNavigationBridge>,
     /// Bridge for pending act-on-page snapshot requests (#649).
     pub browser_snapshot_bridge: Arc<crate::routes::browser_act::SnapshotBridge>,
     /// Bridge for pending act-on-page act requests (#649).
@@ -128,6 +132,13 @@ pub type SharedSpeakerVerifier =
 
 impl AppState {
     pub async fn new(tls: bool) -> anyhow::Result<Arc<AppState>> {
+        Self::with_agent_manager(tls, None).await
+    }
+
+    pub(crate) async fn with_agent_manager(
+        tls: bool,
+        agent_manager: Option<Arc<AgentManager>>,
+    ) -> anyhow::Result<Arc<AppState>> {
         register_builtin_extensions(permagent_mcp::BUILTIN_EXTENSIONS.clone());
 
         // This daemon serves the Decision Inbox answer path (routes/decisions.rs)
@@ -138,7 +149,10 @@ impl AppState {
         // in-process headless agents (scheduled jobs) are excluded agent-side.
         permagent::decisions::mark_process_serves_inbox();
 
-        let agent_manager = AgentManager::instance().await?;
+        let agent_manager = match agent_manager {
+            Some(manager) => manager,
+            None => AgentManager::instance().await?,
+        };
         let tunnel_manager = Arc::new(TunnelManager::new(tls));
         let gateway_manager = Arc::new(GatewayManager::new(agent_manager.clone())?);
 
@@ -412,6 +426,38 @@ impl AppState {
         // Wire Brain into scheduler so scheduled jobs get recall/remember.
         agent_manager.scheduler().set_brain(brain.clone()).await;
 
+        // Replay the non-searchable delivery queue after startup. Spectral is
+        // still the sole semantic memory/index; rows disappear on receipt.
+        if let Ok(pool) = agent_manager.session_manager().pool_clone().await {
+            if let Err(e) = permagent::meeting_triage::recover_abandoned_at_startup(&pool).await {
+                tracing::warn!(error = %e, "meeting triage startup recovery failed");
+            }
+            permagent::meeting_triage::spawn_periodic_drain(pool.clone(), brain.clone());
+            if let Some(ref b) = brain {
+                crate::brain_ops::spawn_chat_memory_outbox_drain(b.clone(), pool.clone());
+                // `brain_feed`'s own outbox mirrors the chat one but had no
+                // startup drain at all: a fact enqueued before the Brain
+                // mounted (or a failed delivery's 30s retry backoff) would
+                // otherwise sit until some unrelated `feed()` call happened
+                // to fire `spawn_drain` again — possibly never, in a
+                // short-lived process. A periodic drain both delivers that
+                // backlog immediately (its first pass runs with no delay)
+                // and keeps honouring retry backoffs afterward.
+                permagent::brain_feed::spawn_periodic_drain(b.clone(), pool.clone());
+            }
+            // Deleted meetings whose Brain memory, record or hidden session could not
+            // be emptied yet (the start-up sweep has no Brain, a delete made while it
+            // was unavailable): finish them now that the Brain is known.
+            let finish_brain = brain.clone();
+            tokio::spawn(async move {
+                let done =
+                    crate::routes::meetings::finish_pending_deletes(finish_brain, pool).await;
+                if done > 0 {
+                    tracing::info!(done, "finished the stores of deleted meetings");
+                }
+            });
+        }
+
         // Make Brain available to platform extensions (Librarian etc.)
         if let Some(ref b) = brain {
             permagent::agents::platform_extensions::set_global_brain(b.clone());
@@ -448,6 +494,10 @@ impl AppState {
         }
 
         // Make scheduler available to platform extensions (RecipeAuthor).
+        // Inert registration only: never checks dependencies or starts a scan.
+        permagent::agents::platform_extensions::guard_status::register_service(Arc::new(
+            crate::strix::GuardReadService,
+        ));
         permagent::agents::platform_extensions::recipe_author::set_global_scheduler(
             agent_manager.scheduler(),
         );
@@ -503,6 +553,23 @@ impl AppState {
                         target: "permagentd::people_bridge",
                         error = %e,
                         "People↔graph bridge (graph side) sync failed (non-fatal)"
+                    ),
+                }
+
+                // One-time (idempotent) cleanup: archive any pre-existing
+                // `people` row minted before this bridge checked entity_type,
+                // so a non-person graph entity no longer sits in the CRM
+                // directory as a "person". Non-fatal.
+                match permagent::people_bridge::archive_non_person_bridge_rows(&pool, b).await {
+                    Ok(n) if n > 0 => tracing::info!(
+                        target: "permagentd::people_bridge",
+                        "Archived {n} non-person people row(s) minted before entity_type checking"
+                    ),
+                    Ok(_) => {}
+                    Err(e) => tracing::warn!(
+                        target: "permagentd::people_bridge",
+                        error = %e,
+                        "Non-person bridge-row archival failed (non-fatal)"
                     ),
                 }
             }
@@ -761,16 +828,11 @@ impl AppState {
         // Seed starter recipes (Workspace Snapshot, Storage Insights) on first run.
         crate::automation::starters::seed_starter_recipes(agent_manager.scheduler().as_ref()).await;
 
-        // R2b: reconcile goals interrupted by the previous daemon lifecycle,
-        // here at boot rather than waiting for the first agent session to load
-        // the orchestrator extension. A machine that restarts and then sits
-        // idle used to leave its in-flight goals stranded in `in_progress`
-        // until something happened to build an OrchestratorRouter. That late
-        // trigger is still in place and is idempotent — both claim the same
-        // process-wide guard, so only whichever fires first sweeps.
-        permagent::agents::platform_extensions::orchestrator::spawn_boot_reconcile(
-            agent_manager.session_manager_arc(),
-        );
+        // Boot goal reconciliation (R2b) is started by commands::agent AFTER
+        // the serving daemon installs its dispatcher. Starting it here raced
+        // slow AppState initialization and could strand requeued work with no
+        // hook. Pure AppState construction must not launch autonomous goal
+        // workers — dozens of tests build an AppState.
 
         // First-run welcome memories (#298): seed once onboarding is complete.
         // Idempotent (config marker); also triggered immediately on completion via
@@ -790,6 +852,7 @@ impl AppState {
         let device_registry = Arc::new(crate::device_registry::DeviceRegistry::load(
             crate::device_registry::DeviceRegistry::default_path(),
         ));
+        let media_push = crate::routes::media_push::Apns::configured();
 
         // Activity awareness layer: create Ingester + ContextBuilder if Brain is available.
         // Both subscribe to the global event bus via a long-lived tokio task spawned below.
@@ -1029,12 +1092,16 @@ impl AppState {
             agent_config,
             daemon_token,
             stream_tokens: StreamTokenStore::default(),
+            media_push,
             device_registry,
             peer_gate: Arc::new(crate::middleware::peer_identity::PeerGate::from_env()),
             activity_ingester,
             context_builder,
             browser_content_bridge: Arc::new(
                 crate::routes::browser_content::BrowserContentBridge::new(),
+            ),
+            browser_navigation_bridge: Arc::new(
+                crate::routes::browser_content::BrowserNavigationBridge::new(),
             ),
             browser_snapshot_bridge: Arc::new(crate::routes::browser_act::SnapshotBridge::new()),
             browser_act_bridge: Arc::new(crate::routes::browser_act::ActBridge::new()),
@@ -1049,6 +1116,9 @@ impl AppState {
         // same signals as /api/henry/status and emit agent_state_changed on
         // transition, so World View reacts live instead of polling.
         crate::agent_state_tick::spawn(state.clone());
+        if let Some(sender) = &state.media_push {
+            sender.start(&state);
+        }
 
         Ok(state)
     }
@@ -1191,8 +1261,38 @@ fn init_voice_providers(
     let stt: Option<Arc<dyn crate::voice::SpeechToText>> = if stt_paths.models_exist() {
         match crate::voice::sherpa_backend::SherpaMoonshineStt::new(&stt_paths.stt_model_dir, 4) {
             Ok(s) => {
-                tracing::info!(target: "permagentd::voice", "STT loaded: Moonshine via sherpa-onnx");
-                Some(Arc::new(s))
+                let batch: Arc<dyn crate::voice::SpeechToText> = Arc::new(s);
+                let online_paths = stt_paths.online_stt_model_dir();
+                if crate::voice::sherpa_backend::streaming_stt_opted_in()
+                    && stt_paths.online_models_exist()
+                {
+                    match crate::voice::sherpa_backend::SherpaOnlineTransducerStt::new(
+                        &online_paths,
+                        4,
+                    ) {
+                        Ok(online) => {
+                            let online = online.with_batch_fallback(batch.clone());
+                            tracing::info!(
+                                target: "permagentd::voice",
+                                "STT loaded: opt-in sherpa-onnx online transducer with Moonshine batch fallback"
+                            );
+                            Some(Arc::new(online))
+                        }
+                        Err(error) => {
+                            tracing::warn!(
+                                target: "permagentd::voice",
+                                "opt-in online STT failed; retaining Moonshine batch fallback: {error}"
+                            );
+                            Some(batch)
+                        }
+                    }
+                } else {
+                    tracing::info!(
+                        target: "permagentd::voice",
+                        "STT loaded: Moonshine via sherpa-onnx"
+                    );
+                    Some(batch)
+                }
             }
             Err(e) => {
                 tracing::error!(target: "permagentd::voice", "STT load failed: {}", e);

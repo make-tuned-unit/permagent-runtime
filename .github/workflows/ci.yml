@@ -7,9 +7,6 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
-  # Single source of truth for the sherpa-onnx prebuilt lib version.
-  # Must match the sherpa-onnx crate version in crates/goose-server/Cargo.toml.
-  SHERPA_ONNX_VERSION: 1.13.2
   # macos-26 image (2026-07-10): OpenSSL headers left the default include path,
   # breaking llama-cpp-sys-2's vendored cpp-httplib (openssl/err.h not found).
   # Point cmake at the brew openssl explicitly; harmless on ubuntu.
@@ -30,22 +27,15 @@ jobs:
         os: [ubuntu-latest, macos-15]
     runs-on: ${{ matrix.os }}
     env:
-      # The ubuntu runner is disk-bound at link: the ~50GB build sits at the
-      # runner's ceiling even after the aggressive free-disk step, and the bulk
-      # is DEBUGINFO. Strip it from every layer (ubuntu only — macOS isn't disk-
-      # constrained and stays at defaults so its green leg can't be perturbed):
-      #  - line-tables-only: Rust crates (keeps panic file:line for the ubuntu
-      #    RUST_BACKTRACE=full diagnostics).
-      #  - CFLAGS/CXXFLAGS=-g0: the C++ debuginfo in llama/kuzu (compiled from
-      #    source) that a Rust profile setting can't reach.
-      #  - RUSTFLAGS=-C strip=debuginfo: link-time strip, the only lever that
-      #    reaches v8's prebuilt-lib debuginfo contribution. (.cargo/config.toml
-      #    rustflags are Windows-msvc-target only, so this clobbers nothing here.)
-      CARGO_PROFILE_TEST_DEBUG: "line-tables-only"
-      CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
-      CFLAGS: ${{ matrix.os == 'ubuntu-latest' && '-g0' || '' }}
-      CXXFLAGS: ${{ matrix.os == 'ubuntu-latest' && '-g0' || '' }}
-      RUSTFLAGS: ${{ matrix.os == 'ubuntu-latest' && '-C strip=debuginfo' || '' }}
+      # The full test workspace links large native dependencies into many binaries.
+      # Strip debug data on both hosted runners and avoid incremental build copies.
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_BUILD_JOBS: ${{ matrix.os == 'ubuntu-latest' && '1' || 'default' }}
+      CFLAGS: "-g0"
+      CXXFLAGS: "-g0"
+      RUSTFLAGS: "-C strip=debuginfo"
     steps:
       - name: Free disk space (aggressive, ubuntu only)
         if: runner.os == 'Linux'
@@ -64,7 +54,18 @@ jobs:
           haskell: true
           large-packages: false
           docker-images: true
-          swap-storage: true
+          swap-storage: false
+      - name: Reserve memory for native compilation
+        if: runner.os == 'Linux'
+        run: |
+          echo 'CMAKE_BUILD_PARALLEL_LEVEL=1' >> "$GITHUB_ENV"
+          if ! swapon --noheadings --show=NAME | grep -q .; then
+            swapfile="$RUNNER_TEMP/cargo-test.swap"
+            sudo install -m 600 /dev/null "$swapfile"
+            sudo fallocate -l 8G "$swapfile"
+            sudo mkswap "$swapfile"
+            sudo swapon "$swapfile"
+          fi
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
@@ -78,6 +79,8 @@ jobs:
       - name: Resolve sherpa-onnx prebuilt lib paths
         shell: bash
         run: |
+          SHERPA_ONNX_VERSION="$(python3 .github/scripts/sherpa-onnx-version.py)"
+          echo "SHERPA_ONNX_VERSION=$SHERPA_ONNX_VERSION" >> "$GITHUB_ENV"
           case "${{ runner.os }}-${{ runner.arch }}" in
             Linux-X64)    stem="sherpa-onnx-v${SHERPA_ONNX_VERSION}-linux-x64-shared-lib" ;;
             macOS-ARM64)  stem="sherpa-onnx-v${SHERPA_ONNX_VERSION}-osx-arm64-shared-lib" ;;
@@ -112,8 +115,21 @@ jobs:
             | tar xj -C "${HOME}/sherpa-onnx-prebuilt"
           ls "${SHERPA_ONNX_LIB_DIR}"
       - name: Unit and integration tests
-        run: cargo test --locked --workspace --exclude permagent-brain-tests --lib --tests
+        shell: bash
+        run: |
+          (
+            while true; do
+              df -h .
+              if [[ "$RUNNER_OS" == Linux ]]; then free -h; fi
+              sleep 60
+            done
+          ) &
+          monitor_pid=$!
+          trap 'kill "$monitor_pid" 2>/dev/null || true' EXIT
+          cargo test --locked --workspace --exclude permagent-brain-tests --lib --tests
         env:
+          # Exercise deep orchestration futures with the production runtime's stack size.
+          RUST_MIN_STACK: "67108864"
           RUST_BACKTRACE: ${{ matrix.os == 'ubuntu-latest' && 'full' || '0' }}
           RUST_LIB_BACKTRACE: ${{ matrix.os == 'ubuntu-latest' && 'full' || '0' }}
       - name: Brain tests (V8-free, isolated from workspace feature unification)
@@ -143,10 +159,8 @@ jobs:
         run: npm ci
       - name: Typecheck
         run: npm run typecheck
-      # `vite build` directly (not `npm run build`, which would re-run tsc —
-      # the Typecheck step above already gated it).
-      - name: Build
-        run: npx vite build
+      - name: Build native and browser frontends
+        run: node scripts/build-desktop.mjs
       - name: Tests
         run: npm test
 
@@ -176,9 +190,12 @@ jobs:
       - name: Stage placeholder bundle inputs
         run: |
           set -euo pipefail
-          mkdir -p ui/command-center/dist
+          mkdir -p ui/command-center/dist ui/command-center/dist-browser
+          touch ui/command-center/dist/index.html ui/command-center/dist-browser/index.html
           cd ui/desktop/src-tauri
-          mkdir -p binaries resources/mcp-runtime resources/whisper
+          mkdir -p binaries resources/mcp-runtime resources/whisper audiocap
+          touch audiocap/permagent-audiocap audiocap/THIRD_PARTY_NOTICES.md
+          chmod +x audiocap/permagent-audiocap
           # Read the sidecar list out of tauri.conf.json rather than repeating
           # it here. A hand-kept copy silently falls behind: adding the CLI to
           # bundle.externalBin left this step still staging only the daemon,
@@ -193,7 +210,7 @@ jobs:
               chmod +x "$bin-$triple"
             done
           done
-          touch binaries/libsherpa-onnx-c-api.dylib binaries/libonnxruntime.1.24.4.dylib binaries/libonnxruntime.dylib
+          touch binaries/libsherpa-onnx-c-api.dylib binaries/libonnxruntime.dylib
       - name: Check shell crate
         run: cargo check --locked --manifest-path ui/desktop/src-tauri/Cargo.toml
       - name: Test shell crate

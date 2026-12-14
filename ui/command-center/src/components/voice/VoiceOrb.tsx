@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { orbAmp, orbBands, orbMotionFor, orbSpin } from './orbDrive';
 import { useTheme } from '../../styles/useTheme';
 import type { ThemeColors } from '../../styles/useTheme';
-import { duration, ease, font, radius, space, textSize, type } from '../../styles/tokens';
-import { useGlass } from '../common/Glass';
+import { duration, ease, font, space, textSize } from '../../styles/tokens';
 import { Tooltip } from '../common/Tooltip';
+import { pressableEnterOnly } from '../common/pressable';
+import { useCommandCenter } from '../../lib/store';
+import { WAKE_DEAF_HINT, readVoiceVerdict, type useVoice, type VoiceVerdict } from '../../hooks/useVoice';
 
 /**
  * VoiceOrb — the full-window conversation-mode takeover.
@@ -120,6 +122,56 @@ function palette(stops: RGB[], g: number): RGB {
   return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f];
 }
 
+/**
+ * The orb's state word. Pure, so what the user reads for each state is
+ * testable without a canvas.
+ *
+ * Be honest about the states that are NOT listening. This defaulted every
+ * unrecognised state to "Listening", so a dropped socket ('idle') or a failed
+ * one ('error') looked exactly like a live, armed mic — the agent appeared to
+ * be listening and simply never answering, with nothing on screen to say
+ * otherwise. A stalled conversation must be visibly stalled.
+ *
+ * `errorText` is the engine's own diagnosis. It matters most for the mic
+ * watchdog in useVoice: "isn't responding and just gets stuck on listening"
+ * (2026-09-18) was a hands-free input that had gone deaf (a Bluetooth profile
+ * flip suspended the VAD graph) while the orb kept saying "Listening". The
+ * watchdog now parks the engine in 'error' with "Not hearing the microphone —
+ * check the input device", and that sentence — not a generic "Voice error" —
+ * is what the user needs in order to act. It also outranks the wake hint: a
+ * `Say "Hey Henry"` over a dead mic is the same lie in different words.
+ *
+ * `spotterDeaf` is the other half of that report: a live mic whose wake-word
+ * spotter never fired, so the orb asked for "Hey Henry" forever. useVoice now
+ * flags that after repeated ignored speech, but keeps the gate CLOSED (it cannot
+ * tell a deaf spotter from room talk nobody addressed to the agent). So the
+ * deaf hint replaces the plain `Say "Hey Henry"` in the resting state, telling
+ * the user what to check, and never claims bare speech works.
+ */
+export function orbLabel({
+  state,
+  wakeHint,
+  errorText,
+  spotterDeaf,
+}: {
+  state: string;
+  wakeHint?: string | null;
+  errorText?: string | null;
+  spotterDeaf?: boolean;
+}): string {
+  const speaking = state === 'playing';
+  const thinking = state === 'processing' || state === 'connecting';
+  if (speaking) return 'Speaking';
+  if (thinking) return 'Thinking…';
+  if (state === 'error') return errorText || 'Voice error — click to exit';
+  if (state === 'idle') return 'Reconnecting…';
+  // Only in the resting state: once a turn is open, "Listening" is the truth.
+  // It outranks the wake hint because the gate is still armed when it fires.
+  if (spotterDeaf && state === 'ready') return WAKE_DEAF_HINT;
+  if (wakeHint) return wakeHint;
+  return 'Listening';
+}
+
 export function VoiceOrb({
   state,
   getPlaybackAnalyser,
@@ -127,7 +179,7 @@ export function VoiceOrb({
   mirrorLevel,
   onExit,
   wakeHint,
-  teachWord,
+  footer,
 }: {
   state: string;
   getPlaybackAnalyser: () => AnalyserNode | null;
@@ -138,11 +190,64 @@ export function VoiceOrb({
   onExit: () => void;
   /** Armed wake gate: what to say to open a turn (e.g. `Say "Hey Henry"`). */
   wakeHint?: string | null;
-  /** Word placed on the Orb for a listen-once pronunciation. Never spoken. */
-  teachWord?: string | null;
+  /**
+   * Content that must stay READABLE while the takeover is up — today the
+   * pending-decision cards.
+   *
+   * It is a slot rather than a sibling on purpose. ChatView used to float the
+   * decisions in their own `position: absolute; bottom` box at `zIndex: 70`
+   * over this one at `zIndex: 60`: two layers with no layout relationship, the
+   * upper one transparent. The orb centres its label column in the FULL
+   * surface height, so on a normal dock the centred `SAY "HEY HENRY"` and its
+   * `click anywhere to end the conversation` caption landed inside the
+   * decisions' band and the two texts drew straight through each other
+   * (reported 2026-09-18). Rendered here they are flex children of one column:
+   * the orb yields its share of the height, and no arithmetic has to agree.
+   */
+  footer?: ReactNode;
 }) {
   const { colors, reduceMotion } = useTheme();
-  const wordGlass = useGlass('glass');
+  // Where the engine's verdicts come from depends on the window.
+  //
+  // Main window: the store VoiceHost publishes to, so the fault reaches the
+  // takeover without every host having to thread it through.
+  const storeError = useCommandCenter(s => s.voiceEngine?.error ?? null);
+  // useVoice publishes `spotterDeaf` on the same wakeWord object VoiceHost
+  // hands the store; the store's declared shape predates it, hence the read
+  // through useVoice's own type — a rename there fails the type check here
+  // instead of silently dropping the verdict.
+  const storeSpotterDeaf = useCommandCenter(s => Boolean(
+    (s.voiceEngine?.wakeWord as Partial<Pick<ReturnType<typeof useVoice>['wakeWord'], 'spotterDeaf'>> | undefined)
+      ?.spotterDeaf,
+  ));
+  // Mirror mode (`mirrorLevel` set — the popped-out chat window): there is no
+  // engine in this window's store, so the store says nothing. Before this the
+  // mirror said "Voice error — click to exit" over a dead mic, plain
+  // "Listening" over a failed-open gate, and plain "Listening" while the gate
+  // was armed (its host never passed a wake hint) — the exact "stuck on
+  // listening" of the 2026-09-18 report, in the window it was read in. Read the
+  // verdict the engine relays instead (useVoice, VOICE_VERDICT_KEY), polled on
+  // the live feed's cadence for the same WKWebView reason.
+  const mirror = mirrorLevel !== undefined;
+  const [relayed, setRelayed] = useState<VoiceVerdict | null>(() => (mirror ? readVoiceVerdict() : null));
+  useEffect(() => {
+    if (!mirror) { setRelayed(null); return; }
+    const poll = () => setRelayed(prev => {
+      const next = readVoiceVerdict();
+      if (!prev || !next) return next;
+      const same = prev.error === next.error && prev.wakeHint === next.wakeHint
+        && prev.spotterDeaf === next.spotterDeaf;
+      return same ? prev : next;
+    });
+    poll();
+    const id = setInterval(poll, 200);
+    return () => clearInterval(id);
+  }, [mirror]);
+  const engineError = mirror ? relayed?.error ?? null : storeError;
+  const spotterDeaf = mirror ? relayed?.spotterDeaf ?? false : storeSpotterDeaf;
+  // A host-passed hint wins (the main window computes its own from the store);
+  // the mirror's host has none to pass.
+  const shownWakeHint = wakeHint ?? (mirror ? relayed?.wakeHint ?? null : null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const rafRef = useRef<number | null>(null);
   const levelRef = useRef(0);
@@ -358,36 +463,32 @@ export function VoiceOrb({
     // loop down and resetting the band smoothing and the rotation mid-turn.
   }, [getPlaybackAnalyser, getMicAnalyser, points]);
 
+  // A fault is amber, not the accent: in cyan, "Not hearing the microphone"
+  // read as one more resting state. Not red either — red on this screen means
+  // "recording".
   const stateColor = speaking
     ? colors.cyan
     : thinking
       ? colors.purple
       : listening
         ? colors.danger
-        : colors.cyan;
-
-  // Be honest about the states that are NOT listening. This defaulted every
-  // unrecognised state to "Listening", so a dropped socket ('idle') or a failed
-  // one ('error') looked exactly like a live, armed mic — the agent appeared to
-  // be listening and simply never answering, with nothing on screen to say
-  // otherwise. A stalled conversation must be visibly stalled.
-  const teaching = Boolean(teachWord);
-  const label = teaching
-    ? (speaking ? 'Placing a word on the Orb' : 'Say the word on the Orb')
-    : speaking
-      ? 'Speaking'
-      : thinking
-        ? 'Thinking…'
         : state === 'error'
-          ? 'Voice error — click to exit'
-          : state === 'idle'
-            ? 'Reconnecting…'
-            : (wakeHint ?? 'Listening');
+          ? colors.warning
+          : colors.cyan;
+
+  const label = orbLabel({ state, wakeHint: shownWakeHint, errorText: engineError, spotterDeaf });
 
   return (
     <Tooltip content="Click anywhere to end the conversation">
       <div
-        onClick={onExit}
+        data-testid="voice-orb-takeover"
+        {...pressableEnterOnly(onExit, { label: 'End voice conversation' })}
+        // No `.pa-pressable` here: this row IS the full-bleed `inset: 0`
+        // takeover, and the shared press-dip (`transform: scale(0.97)`)
+        // would shrink the whole screen off its edges instead of dipping a
+        // control inside it. Role/tabIndex/Enter still come from the
+        // primitive; the global `:focus-visible` outline still applies.
+        className=""
         style={{
           position: 'absolute',
           inset: 0,
@@ -395,78 +496,43 @@ export function VoiceOrb({
           display: 'flex',
           flexDirection: 'column',
           alignItems: 'center',
+          // The orb block gets the room the footer does not want. `center`
+          // here (with the orb block on `flex: 1`) keeps the sphere optically
+          // centred in ITS share of the surface instead of the whole of it,
+          // which is what let the centred labels sit under floating content.
           justifyContent: 'center',
-          gap: space.xl,
           cursor: 'pointer',
           background: `radial-gradient(ellipse at center, ${colors.surfaceHi} 0%, ${colors.bg} 75%)`,
         }}
       >
+      {/* Orb + state labels: one block, so the footer below can only ever take
+          height AWAY from it rather than be drawn across it. */}
+      <div style={{
+        flex: 1,
+        minHeight: 0,
+        alignSelf: 'stretch',
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: space.xl,
+      }}>
       <div style={{ position: 'relative', width: SIZE, maxWidth: '90%', maxHeight: '60%' }}>
         <canvas
           ref={canvasRef}
           aria-hidden
           style={{ width: '100%', height: 'auto', display: 'block' }}
         />
-        {teachWord ? (
-          <div
-            aria-label={`Say ${teachWord}`}
-            style={{
-              position: 'absolute',
-              inset: 0,
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              justifyContent: 'center',
-              pointerEvents: 'none',
-              textAlign: 'center',
-              padding: space.huge,
-            }}
-          >
-            {/* The word-pill is the ONE glass plane on this screen. It floats
-                over the orb canvas, and a canvas is content — so this is the
-                floating control layer sitting on content, which is exactly
-                where Apple puts glass (D1), and there is only one of it, so no
-                glass sits on glass (D2). It was hand-written as a flat
-                `rgba(0,0,0,0.72)` box with `#fff` text: black-on-any-theme,
-                which on the pearl theme is a hole punched in the picture.
-                `radius.glass` because this is a top-level floating surface. */}
-            <div
-              style={{
-                ...type.display,
-                fontFamily: font.display,
-                color: colors.text,
-                ...wordGlass,
-                borderRadius: radius.glass,
-                padding: `${space.xl}px ${space.xxl}px`,
-              }}
-            >
-              {teachWord}
-            </div>
-            <div
-              style={{
-                marginTop: space.md,
-                fontFamily: font.body,
-                fontSize: textSize.micro,
-                fontWeight: 700,
-                letterSpacing: '0.16em',
-                textTransform: 'uppercase',
-                color: colors.textMuted,
-              }}
-            >
-              Say this
-            </div>
-          </div>
-        ) : null}
       </div>
 
       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: space.md }}>
         <span
+          data-testid="voice-orb-label"
+          role="status"
           style={{
             fontFamily: font.display,
             fontSize: textSize.small,
             fontWeight: 600,
-            letterSpacing: '0.1em',
-            textTransform: 'uppercase',
             color: stateColor,
             // The state word is the one thing on this screen that must not
             // snap between colours, so it gets the no-overshoot spring at its
@@ -481,6 +547,31 @@ export function VoiceOrb({
           click anywhere to end the conversation
         </span>
       </div>
+      </div>
+
+      {/* Actionable content, in flow beneath the orb block — never floated over
+          it. See the `footer` prop for the overlap this replaces. */}
+      {footer && (
+        <div
+          data-testid="voice-orb-footer"
+          // The slot's content decides whether it exists (ChatPendingDecisions
+          // renders nothing with an empty inbox), so an empty slot must not
+          // still reserve its padding and nudge the orb off centre.
+          className="empty:hidden"
+          style={{
+            flexShrink: 0,
+            alignSelf: 'stretch',
+            // No scroller here — the footer's content owns its own cap, so a
+            // pair of nested scroll areas never appears.
+            padding: `0 ${space.xl}px ${space.huge}px`,
+            // Default the cursor back: the takeover is click-to-exit, but the
+            // footer's own controls are not.
+            cursor: 'auto',
+          }}
+        >
+          {footer}
+        </div>
+      )}
     </div>
     </Tooltip>
   );

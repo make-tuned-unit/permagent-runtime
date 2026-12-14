@@ -40,11 +40,11 @@ export function WatcherHUD({ visible, onClose }: WatcherHUDProps) {
   // reading of what it is doing — so it takes the static form and stops
   // borrowing a live pill's clothes.
   const statusPill = hasNudge
-    ? <Chip kind="state" color={WATCHER_TRIM} asOf={nudge.at}>NUDGED</Chip>
-    : <Chip kind="static" color={WATCHER_TRIM}>KEEPING WATCH</Chip>;
+    ? <Chip kind="state" color={WATCHER_TRIM} asOf={nudge.at}>Nudged</Chip>
+    : <Chip kind="static" color={WATCHER_TRIM}>Keeping Watch</Chip>;
 
   return (
-    <HudShell visible={visible} onClose={onClose} title="THE WATCHER" statusPill={statusPill}>
+    <HudShell visible={visible} onClose={onClose} title="The Watcher" statusPill={statusPill}>
       <div style={{ padding: `${space.xs}px 14px ${space.md}px` }}>
         <span style={{ fontSize: textSize.micro, color: colors.textMuted, lineHeight: 1.5 }}>
           The proactive worker — dormant Brain threads, project news, and (with
@@ -53,14 +53,14 @@ export function WatcherHUD({ visible, onClose }: WatcherHUDProps) {
         </span>
       </div>
 
-      <Section title="WATCHES" trimColor={WATCHER_TRIM}>
+      <Section title="Watches" trimColor={WATCHER_TRIM}>
         <Bullet>Dormant Brain threads worth returning to</Bullet>
         <Bullet>Fresh news on projects you're building</Bullet>
         <Bullet>Overbought open holdings — Financier scores, Watcher delivers</Bullet>
         <Bullet>News/dormant: at most one a day. Holdings: once per symbol per day</Bullet>
       </Section>
 
-      <Section title="LAST NUDGE" trimColor={COLORS.neonAmber}>
+      <Section title="Last Nudge" trimColor={COLORS.neonAmber}>
         {hasNudge ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: space.xs }}>
             <span style={{ fontSize: textSize.micro, color: colors.text, fontWeight: 600, lineHeight: 1.4 }}>

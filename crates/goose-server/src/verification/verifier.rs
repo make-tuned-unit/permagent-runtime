@@ -12,10 +12,15 @@ use std::sync::LazyLock;
 
 use super::checks::{CheckResult, CheckStatus};
 
-/// Default Ollama base URL (loopback only — zero cloud tokens by construction).
-pub const OLLAMA_BASE_URL: &str = "http://localhost:11434";
+/// Ollama base URL, from the shared `OLLAMA_HOST`-aware resolver (loopback by
+/// default; the verification checks refuse non-loopback hosts).
+pub fn ollama_base_url() -> String {
+    permagent::config::ollama_base_url()
+}
 /// Default verifier model when no config override exists.
-pub const DEFAULT_VERIFIER_MODEL: &str = "qwen2.5:7b";
+pub fn default_verifier_model() -> String {
+    permagent::config::local_default_model()
+}
 /// Warm-load keep_alive in seconds.
 const WARM_KEEP_ALIVE_SECS: u64 = 300;
 
@@ -29,7 +34,7 @@ pub static VERIFY_MUTEX: LazyLock<tokio::sync::Mutex<()>> =
 /// Verifier configuration, persisted at `<data_dir>/verifier.json`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VerifierConfig {
-    /// Model override; falls back to DEFAULT_VERIFIER_MODEL when empty.
+    /// Model override; falls back to `local_default_model` when empty.
     #[serde(default)]
     pub model: String,
     /// Optional USD rate per 1k worker tokens, used to render cost_usd in the
@@ -76,7 +81,7 @@ fn default_true() -> bool {
 impl Default for VerifierConfig {
     fn default() -> Self {
         Self {
-            model: DEFAULT_VERIFIER_MODEL.to_string(),
+            model: default_verifier_model(),
             usd_per_1k_tokens: None,
             auto_approve_goal_types: Vec::new(),
             panel_models: Vec::new(),
@@ -109,7 +114,7 @@ pub fn load_config() -> VerifierConfig {
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
     if cfg.model.is_empty() {
-        cfg.model = DEFAULT_VERIFIER_MODEL.to_string();
+        cfg.model = default_verifier_model();
     }
     cfg
 }
@@ -329,6 +334,7 @@ pub fn build_user_prompt(
     check_results: &[CheckResult],
     check_summaries: &[String],
     claimed_evidence: &str,
+    guard_context: &str,
 ) -> String {
     let mut spec = format!("Title: {}\nDescription: {}", goal_title, goal_description);
     if !acceptance_criteria.is_empty() {
@@ -393,7 +399,7 @@ pub fn build_user_prompt(
          BEGIN_DECLARED_PATHS\n{}\nEND_DECLARED_PATHS\n\
          BEGIN_DIFF_STAT\n{}\nEND_DIFF_STAT\n\
          BEGIN_CHECK_RESULTS\n{}\nEND_CHECK_RESULTS\n\
-         BEGIN_CLAIMED_EVIDENCE\n{}\nEND_CLAIMED_EVIDENCE\n\n\
+         BEGIN_CLAIMED_EVIDENCE\n{}\nEND_CLAIMED_EVIDENCE\n{guard_context}\n\
          Output the five labeled lines.",
         spec, declared, diff_stat, checks_section, claimed_evidence
     )
@@ -809,7 +815,7 @@ mod tests {
     #[test]
     fn config_panel_dedupes_and_defaults_to_single() {
         let mut cfg = VerifierConfig::default();
-        assert_eq!(cfg.panel(), vec![DEFAULT_VERIFIER_MODEL.to_string()]);
+        assert_eq!(cfg.panel(), vec![default_verifier_model()]);
         cfg.model = "a".to_string();
         cfg.panel_models = vec!["b".to_string(), "a".to_string(), String::new()];
         assert_eq!(cfg.panel(), vec!["a".to_string(), "b".to_string()]);
@@ -1075,6 +1081,7 @@ mod tests {
             &[check_result(CheckStatus::Pass)],
             &["command exits 0: `true`".to_string()],
             "(none provided)",
+            "",
         );
         for marker in [
             "BEGIN_GOAL_SPEC",

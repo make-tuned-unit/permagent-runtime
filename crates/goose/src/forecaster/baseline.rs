@@ -74,7 +74,7 @@ pub fn fit_ets(y: &[f64], m: usize) -> Option<EtsFit> {
     for &alpha in &GRID {
         for &beta in &GRID {
             for &gamma in &GRID {
-                if let Some(fit) = fit_once(y, m, alpha, beta, gamma) {
+                if let Some(fit) = fit_once(y, m, alpha, beta, gamma, |_, _, _, _| {}) {
                     if best.as_ref().is_none_or(|b| fit.sse < b.sse) {
                         best = Some(fit);
                     }
@@ -85,7 +85,14 @@ pub fn fit_ets(y: &[f64], m: usize) -> Option<EtsFit> {
     best
 }
 
-fn fit_once(y: &[f64], m: usize, alpha: f64, beta: f64, gamma: f64) -> Option<EtsFit> {
+fn fit_once(
+    y: &[f64],
+    m: usize,
+    alpha: f64,
+    beta: f64,
+    gamma: f64,
+    mut observe: impl FnMut(usize, f64, f64, &[f64]),
+) -> Option<EtsFit> {
     let n = y.len();
     let first: f64 = y[..m].iter().sum::<f64>() / m as f64;
     let second: f64 = y[m..2 * m].iter().sum::<f64>() / m as f64;
@@ -112,6 +119,7 @@ fn fit_once(y: &[f64], m: usize, alpha: f64, beta: f64, gamma: f64) -> Option<Et
         if !level.is_finite() || !trend.is_finite() {
             return None;
         }
+        observe(t + 1, level, trend, &season);
     }
     sse.is_finite().then_some(EtsFit {
         alpha,
@@ -127,12 +135,16 @@ fn fit_once(y: &[f64], m: usize, alpha: f64, beta: f64, gamma: f64) -> Option<Et
 
 /// Project a fitted state forward.
 pub fn ets_forecast(fit: &EtsFit, y_len: usize, h: usize) -> Vec<f64> {
-    let m = fit.season.len().max(1);
+    project_state(fit.level, fit.trend, &fit.season, y_len, h)
+}
+
+fn project_state(level: f64, trend: f64, season: &[f64], y_len: usize, h: usize) -> Vec<f64> {
+    let m = season.len();
     let mut damp = 0.0;
     (0..h)
         .map(|i| {
             damp += PHI.powi(i as i32 + 1);
-            fit.level + damp * fit.trend + fit.season[(y_len + i) % m]
+            level + damp * trend + season[(y_len + i) % m]
         })
         .collect()
 }
@@ -210,6 +222,85 @@ pub fn residual_interval(
         hi.push(h);
     }
     (lo, hi)
+}
+
+/// Rolling-origin error quantiles for each horizon, measured with the chosen
+/// baseline. Fit ETS coefficients on the initial half only. Advance its state
+/// through the remaining observations in order, always projecting before the
+/// next observation arrives. A weekly naive forecast repeats the last week
+/// for every horizon and does not accumulate independent daily errors.
+pub fn historical_interval(
+    y: &[f64],
+    m: usize,
+    point: &[f64],
+    ets: bool,
+    non_negative: bool,
+) -> (Vec<f64>, Vec<f64>) {
+    let m = m.max(1);
+    let start = (y.len() / 2).max(2 * m);
+    let mut errors = vec![Vec::new(); point.len()];
+    let mut record = |origin: usize, predictions: Vec<f64>| {
+        for (k, (&observed, predicted)) in y[origin..].iter().zip(predictions).enumerate() {
+            let error = observed - predicted;
+            if error.is_finite() {
+                errors[k].push(error);
+            }
+        }
+    };
+    if start < y.len() {
+        if ets {
+            if let Some(fit) = fit_ets(&y[..start], m) {
+                let _ = fit_once(
+                    y,
+                    m,
+                    fit.alpha,
+                    fit.beta,
+                    fit.gamma,
+                    |origin, level, trend, season| {
+                        if origin >= start && origin < y.len() {
+                            record(
+                                origin,
+                                project_state(
+                                    level,
+                                    trend,
+                                    season,
+                                    origin,
+                                    point.len().min(y.len() - origin),
+                                ),
+                            );
+                        }
+                    },
+                );
+            }
+        } else {
+            for origin in start..y.len() {
+                record(
+                    origin,
+                    seasonal_naive(&y[..origin], point.len().min(y.len() - origin), m),
+                );
+            }
+        }
+    }
+    point
+        .iter()
+        .zip(&mut errors)
+        .map(|(&value, errors)| {
+            if errors.len() < 8 {
+                return (value, value);
+            }
+            errors.sort_by(f64::total_cmp);
+            let bound = |q: f64| {
+                let idx = ((errors.len() - 1) as f64 * q).round() as usize;
+                let estimate = value + errors[idx];
+                if non_negative {
+                    estimate.max(0.0)
+                } else {
+                    estimate
+                }
+            };
+            (bound(0.1), bound(0.9))
+        })
+        .unzip()
 }
 
 #[cfg(test)]
@@ -352,6 +443,17 @@ mod tests {
     fn too_few_residuals_yields_no_interval_rather_than_a_made_up_one() {
         let point = vec![5.0, 5.0];
         let (lo, hi) = residual_interval(&point, &[1.0, -1.0], true);
+        assert_eq!(lo, point);
+        assert_eq!(hi, point);
+    }
+    #[test]
+    fn seasonal_interval_matches_calendar_lag_without_sqrt_h_inflation() {
+        let history: Vec<f64> = (0..210).map(|i| (i / 7 % 2) as f64 * 10.0).collect();
+        let point = seasonal_naive(&history, 7, 7);
+        let (lo, hi) = historical_interval(&history, 7, &point, false, true);
+        assert_eq!(lo, vec![0.0; 7]);
+        assert_eq!(hi, vec![20.0; 7]);
+        let (lo, hi) = historical_interval(&[2.0; 12], 7, &point, false, true);
         assert_eq!(lo, point);
         assert_eq!(hi, point);
     }

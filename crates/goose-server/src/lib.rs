@@ -21,13 +21,16 @@ fn pin_config_for_daemon_tests() {
     permagent::config::base::pin_config_to_temp_root_for_tests();
 }
 
+pub mod agent_health_sweep;
 pub mod agent_state_tick;
 pub mod analytics;
 pub mod analytics_drain;
+pub mod analytics_sessions;
 pub mod app_catalog;
 pub mod auth;
 pub mod automation;
 pub use permagent::backup;
+pub mod brain_bootstrap;
 pub mod brain_ops;
 pub mod chat_model;
 pub mod configuration;
@@ -37,17 +40,23 @@ pub mod error;
 pub mod event_at_backfill;
 pub mod federation;
 pub mod forecaster_sweep;
+pub mod growth_diagnosis;
 pub mod growth_sweep;
+pub mod guard_passive_source;
 pub mod middleware;
+pub mod model_discovery;
 pub mod notification_router;
 pub mod openapi;
 // Alongside `council_sweep` and `growth_sweep`: the daemon's background loops
 // are declared here as well as in `main.rs` so their unit tests run under
 // `--lib` (`scripts/test-daemon.sh`) instead of only inside the binary target.
 pub mod picker_close_scan;
+pub mod pricing_refresh;
 pub mod routes;
+pub mod security_autopatch;
 pub mod session_event_bus;
 pub mod state;
+pub mod strix;
 #[cfg(test)]
 mod test_support;
 #[cfg(any(feature = "rustls-tls", feature = "native-tls"))]
@@ -55,7 +64,9 @@ pub mod tls;
 pub mod tunnel;
 pub mod verification;
 pub mod voice;
+pub mod voice_gateway;
 pub mod wal_checkpoint;
+pub mod watcher_insights;
 
 // Re-export commonly used items
 pub use openapi::*;

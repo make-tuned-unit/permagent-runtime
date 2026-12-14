@@ -1,0 +1,116 @@
+{
+  "candidate": "9cfc6bbaeb90b1fe7930421afd540b35803f449abf264154c5f151b4a501eb22",
+  "sourceRecipeHash": "d4fa245e325005c2579c742a5aca30d13557f1460e5328498c84287093cf4521",
+  "originalAuthor": "gemma4:e4b-it-qat",
+  "originalPrompt": "Read the synthetic tray counts of 12 and 8. Write one sentence summarizing the total in the run history. Do not use any tools, files, integrations, or send notifications.",
+  "realInference": true,
+  "passed": true,
+  "clock": "4,19,34,49 * * * *",
+  "beforeApproval": {
+    "sessionId": null,
+    "processStartTime": null,
+    "runningDurationSeconds": null,
+    "recipe": {
+      "title": "Local unit recap",
+      "description": "Read the synthetic tray counts of 12 and 8. Write one sentence summarizing the total in the run history. Do not use any ",
+      "extensions": [],
+      "extensionsInherited": true,
+      "modelRoute": {
+        "provider": "ollama",
+        "model": "gemma4:e4b-it-qat",
+        "inheritsProvider": true,
+        "inheritsModel": true
+      },
+      "modelRouteError": null,
+      "instructionsPreview": "Read the synthetic tray counts of 12 and 8. Write one sentence summarizing the total in the run history. Do not use any tools, files, integrations, or send notifications."
+    },
+    "nextRuns": []
+  },
+  "clockRuns": [
+    {
+      "id": "20261203_1",
+      "createdAt": "2026-12-03T18:49:00Z",
+      "lastStatus": "ok",
+      "provider": "ollama",
+      "model": "gemma4:e4b-it-qat",
+      "readUtc": "2026-12-03T18:49:47.886710+00:00",
+      "answer": "The synthetic tray counts of 12 and 8 total 20.",
+      "toolCalls": []
+    },
+    {
+      "id": "20261203_2",
+      "createdAt": "2026-12-03T19:04:00Z",
+      "lastStatus": "ok",
+      "provider": "ollama",
+      "model": "gemma4:e4b-it-qat",
+      "readUtc": "2026-12-03T19:04:46.929387+00:00",
+      "answer": "The total synthetic tray counts for the run history are 20.",
+      "toolCalls": []
+    }
+  ],
+  "activatedUtc": "2026-12-03T18:44:35.493880+00:00",
+  "pausedAfter": true,
+  "recordedRunCount": 2,
+  "wire": [
+    {
+      "model": "gemma4:e4b-it-qat",
+      "num_ctx": 32768,
+      "tools": [
+        "extensionmanager__enable_tools",
+        "extensionmanager__find_tools",
+        "platform__load_feature_lesson",
+        "todo__todo_write",
+        "write"
+      ],
+      "schema_bytes": 4164
+    },
+    {
+      "model": "gemma4:e4b-it-qat",
+      "num_ctx": 32768,
+      "tools": [
+        "extensionmanager__enable_tools",
+        "extensionmanager__find_tools",
+        "platform__load_feature_lesson",
+        "todo__todo_write",
+        "write"
+      ],
+      "schema_bytes": 4164
+    }
+  ],
+  "afterActivation": {
+    "sessionId": null,
+    "processStartTime": null,
+    "runningDurationSeconds": null,
+    "recipe": {
+      "title": "Local unit recap",
+      "description": "Read the synthetic tray counts of 12 and 8. Write one sentence summarizing the total in the run history. Do not use any ",
+      "extensions": [],
+      "extensionsInherited": true,
+      "modelRoute": {
+        "provider": "ollama",
+        "model": "gemma4:e4b-it-qat",
+        "inheritsProvider": true,
+        "inheritsModel": true
+      },
+      "modelRouteError": null,
+      "instructionsPreview": "Read the synthetic tray counts of 12 and 8. Write one sentence summarizing the total in the run history. Do not use any tools, files, integrations, or send notifications."
+    },
+    "nextRuns": [
+      "2026-12-03T18:49:00+00:00",
+      "2026-12-03T19:04:00+00:00",
+      "2026-12-03T19:19:00+00:00"
+    ]
+  },
+  "nativeInputTokens": [
+    {
+      "at": "2026-12-03T18:49:01.817240Z",
+      "tokens": 14948
+    },
+    {
+      "at": "2026-12-03T19:04:01.454693Z",
+      "tokens": 15012
+    }
+  ],
+  "scope": "The owner re-created the previously model-authored recipe verbatim in a fresh isolated lab via /schedule/create, paused it for inspection before any run, then enabled it. The original cron, inherited extension scope and recipe instruction were unchanged. The scheduler launched both sessions on actual time. The original model authoring session and paused-draft approval are preserved in recurring-clock-controls-20261203.json. Both session answers were read through the product API before the job was paused and the lab removed.",
+  "sourceReceipt": "recurring-clock-controls-20261203.json (inheritedScope)"
+}

@@ -24,6 +24,43 @@ export const TARGET_METRICS: { value: string; label: string }[] = [
 ];
 
 /**
+ * A pre-registered metric in words, for every string the backend accepts —
+ * the four traffic metrics and the event-carrying ones phase 4 added
+ * (`conversion_rate:signup_complete`, `funnel_step_rate:a>b`, `retention_d7`,
+ * `event_count:cta_clicked`). An unknown string is shown as itself rather
+ * than hidden: a claim the card cannot name is still the claim.
+ */
+export function metricLabel(metric: string | null | undefined): string {
+  if (!metric) return '';
+  const fixed = TARGET_METRICS.find((m) => m.value === metric);
+  if (fixed) return fixed.label;
+  if (metric === 'retention_d7') return 'day-7 retention';
+  const colon = metric.indexOf(':');
+  if (colon > 0) {
+    const head = metric.slice(0, colon);
+    const rest = metric.slice(colon + 1);
+    // The script-error guardrail is a session share, not a conversion.
+    if (head === 'conversion_rate' && rest === 'js_error') return 'sessions with a script error';
+    if (head === 'conversion_rate') return `conversion to ${rest}`;
+    if (head === 'event_count') return `${rest} events`;
+    if (head === 'funnel_step_rate') {
+      const [from, to] = rest.split('>');
+      return to ? `${from} → ${to} step rate` : metric;
+    }
+  }
+  return metric;
+}
+
+/** Is this metric a rate in [0,1] (rendered as a percentage)? */
+export function isRateMetric(metric: string | null | undefined): boolean {
+  if (!metric) return false;
+  return metric === 'bounce_rate'
+    || metric === 'retention_d7'
+    || metric.startsWith('conversion_rate:')
+    || metric.startsWith('funnel_step_rate:');
+}
+
+/**
  * Verdict → label and colour.
  *
  * `inconclusive` is the one case that must NOT be tinted like a problem. The
@@ -41,6 +78,7 @@ export function verdictMeta(verdict: string, colors: ThemeColors): { label: stri
     case 'hindered': return { label: 'Hindered', color: colors.danger };
     case 'no_effect': return { label: 'No detectable change', color: colors.textDim };
     case 'confounded': return { label: 'Overlapped another change', color: colors.textDim };
+    case 'not_measurable': return { label: 'Not measurable', color: colors.textDim };
     default: return { label: 'Not enough data to say', color: colors.textMuted };
   }
 }
@@ -120,9 +158,19 @@ export function windowProgress(
   identity: ActionIdentity,
   now: Date = new Date(),
 ): WindowProgress[] {
-  return WINDOW_DAYS.map((days) => {
+  // Day-7 retention has no 7-day reading: its cohort needs a week of
+  // follow-up inside the window (metrics.rs `min_window_days`).
+  const metric = identity.tracking?.metric ?? identity.targetMetric ?? '';
+  const windows = metric === 'retention_d7' ? WINDOW_DAYS.filter((d) => d >= 14) : WINDOW_DAYS;
+  // The after-windows start on the server's own pivot when it is on the wire.
+  const pivot = identity.tracking?.measuringFrom
+    ? new Date(`${identity.tracking.measuringFrom}T00:00:00Z`)
+    : null;
+  return windows.map((days) => {
     const outcome = identity.outcomes.find((o) => o.windowDays === days) ?? null;
-    const dueAt = windowDueAt(identity.verifiedAt, days);
+    const dueAt = pivot && !Number.isNaN(pivot.getTime())
+      ? new Date(pivot.getTime() + days * 86_400_000)
+      : windowDueAt(identity.verifiedAt, days);
     const state: WindowState = outcome
       ? 'judged'
       : dueAt && dueAt.getTime() <= now.getTime()
@@ -136,8 +184,40 @@ export function windowProgress(
  *  proportion in [0,1] and rendering it as "0.99" beside a pageview count reads
  *  as a broken number rather than as 99%. */
 export function metricValue(metric: string, value: number): string {
-  if (metric === 'bounce_rate') return `${(value * 100).toFixed(0)}%`;
+  if (isRateMetric(metric)) {
+    // Conversion rates live in single digits, where "2%" hides a half-point.
+    const pct = value * 100;
+    return `${pct > 0 && pct < 10 ? pct.toFixed(1) : pct.toFixed(0)}%`;
+  }
   return value.toLocaleString(undefined, { maximumFractionDigits: 1 });
+}
+
+/** " of 220 sessions": what a rate rests on, in its own unit. Empty for a
+ *  count, whose value IS its denominator. "70% bounce over 8 sessions" and
+ *  "over 800" are different claims, so a rate never renders without it. */
+export function metricDenominator(metric: string | null | undefined, n: number): string {
+  if (!metric || !isRateMetric(metric) || !(n > 0)) return '';
+  const count = n.toLocaleString();
+  if (metric === 'retention_d7') return ` of ${count} new identified users`;
+  if (metric.startsWith('funnel_step_rate:')) return ` of ${count} sessions at the first step`;
+  return ` of ${count} sessions`;
+}
+
+/** "+24% (+12% to +36%)": the change and the band the verdict was held to. */
+export function formatChange(deltaPct: number | null | undefined, interval?: [number, number] | null): string | null {
+  if (deltaPct == null || Number.isNaN(deltaPct)) return null;
+  const pct = (x: number) => `${x > 0 ? '+' : x < 0 ? '−' : ''}${Math.abs(x * 100).toFixed(0)}%`;
+  const head = pct(deltaPct);
+  if (!interval) return head;
+  return `${head} (${pct(interval[0])} to ${pct(interval[1])})`;
+}
+
+/** The verdict a card leads with: the longest judged window's, which is the
+ *  most settled. `null` until a window is judged. */
+export function settledVerdict(identity: ActionIdentity | null | undefined): ActionOutcome | null {
+  const outcomes = identity?.outcomes ?? [];
+  if (outcomes.length === 0) return null;
+  return outcomes.reduce((a, b) => (b.windowDays > a.windowDays ? b : a));
 }
 
 /**

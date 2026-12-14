@@ -14,7 +14,9 @@ import {
   type RouteDestination,
 } from './inboxRouting';
 import {
+  CONCENTRIC_MIN,
   concentric,
+  shape,
   duration,
   ease,
   font,
@@ -25,8 +27,10 @@ import {
 } from '../../styles/tokens';
 import { useTheme as useThemeHook } from '../../styles/useTheme';
 import { Button } from '../common/Button';
+import { Select } from '../common/Field';
 import { Tooltip } from '../common/Tooltip';
 import { useGlass } from '../common/Glass';
+import { GlassView } from '../common/GlassView';
 
 function formatBytes(b: number | null): string {
   if (b == null) return '—';
@@ -47,7 +51,18 @@ function receivedLabel(iso: string): string {
   return d.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
-const COLS = '1fr 120px 64px 118px 118px 76px';
+// File, project, status.
+//
+// This used to be six columns (filename, source, size, received, project,
+// status) whose floors alone summed to ~780px. Embedded in History beside the
+// docked chat the panel is ~500px wide, so the grid overflowed and STATUS was
+// clipped to "Rou…"/"New…" (QA 2026-09-24). Source, size and received are
+// facts ABOUT the file, so they ride on a meta line under its name — the same
+// stacked-row shape the "Send to" line under each row already uses — and the
+// grid keeps only what needs its own column. Every track has a floor that fits
+// the narrowest host; the file column takes the rest.
+export const INBOX_COLS = 'minmax(0, 1fr) minmax(96px, 0.5fr) 84px';
+const COLS = INBOX_COLS;
 
 /** Outer radius of a file row card; inner controls nest via `concentric()`. */
 const ROW_RADIUS = radius.lg;
@@ -90,11 +105,12 @@ const DESTINATION_LABEL: Record<RouteDestination, string> = {
  * `fillHover`/`fillActive`. Column headers pin with a hard scroll edge (D11).
  */
 export function InboxPanel({ embedded = false }: { embedded?: boolean } = {}) {
-  const { gradient, colors, reduceMotion } = useThemeHook();
+  const { colors, reduceMotion } = useThemeHook();
   // Floating toolbar material — only painted when `!embedded`. Calling the
   // hook unconditionally keeps the Reduce-Transparency bridge warm and
   // satisfies the rules of hooks.
-  const glassToolbar = useGlass('glass');
+  // R1-M8: a toolbar band — the bar tier (20px blur).
+  const glassToolbar = useGlass('bar');
   const setActivePanel = useCommandCenter(s => s.setActivePanel);
   const focusBrainMemory = useCommandCenter(s => s.focusBrainMemory);
   const [files, setFiles] = useState<InboxFile[] | null>(null);
@@ -161,7 +177,7 @@ export function InboxPanel({ embedded = false }: { embedded?: boolean } = {}) {
   // into a row message rather than rethrowing, so without this the button that
   // triggered it would tick "done" over the top of "Could not route …".
   const sendTo = useCallback(async (file: InboxFile, destination: RouteDestination, projectId?: string) => {
-    if (needsProject(destination) && !projectId) return; // picker enforces this; belt-and-braces
+    if (needsProject(destination) && !projectId) return false; // picker enforces this; belt-and-braces
     const key = resultKey(file.id, destination);
     setBusyId(file.id);
     // Clear only THIS destination's prior result — a Brain retry must not
@@ -179,10 +195,12 @@ export function InboxPanel({ embedded = false }: { embedded?: boolean } = {}) {
           preview: resp.summary ? { text: resp.summary, description: file.filename } : null,
         });
       }
+      return true;
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      const dest = DESTINATION_LABEL[destination];
+      const dest = (DESTINATION_LABEL[destination] ?? destination);
       setResults(r => ({ ...r, [key]: { ok: false, text: `Could not send ${file.filename} to ${dest}: ${msg}` } }));
+      return false;
     } finally {
       setBusyId(null);
     }
@@ -193,7 +211,7 @@ export function InboxPanel({ embedded = false }: { embedded?: boolean } = {}) {
     setPick(p =>
       p && p.fileId === file.id && p.destination === destination
         ? null
-        : { fileId: file.id, destination, projectId: '' },
+        : { fileId: file.id, destination, projectId: file.project_id ?? '' },
     );
   }, [ensureProjects]);
 
@@ -202,15 +220,15 @@ export function InboxPanel({ embedded = false }: { embedded?: boolean } = {}) {
     setListScrolled(!!el && el.scrollTop > 2);
   }, []);
 
-  const spring = reduceMotion ? 'none' : `background ${duration.snappy}ms ${ease.snappy}, border-color ${duration.snappy}ms ${ease.snappy}`;
-  const edgeTransition = reduceMotion ? 'none' : `border-color ${duration.fast}ms ${ease.smooth}`;
+  const edgeTransition = reduceMotion ? 'none' : `border-color ${duration.fast}ms ${ease.out}`;
 
   // Toolbar inset (non-embedded): glass floats inside the shell with a pad that
   // also drives the Close button's concentric radius (D4).
   // space.sm (6) → concentric(radius.glass=9, 6) = 3 — a real nested corner,
   // not arithmetic theater on a pad that would clamp to square.
   const toolbarPad = space.sm;
-  const closeRadius = concentric(radius.glass, toolbarPad);
+  // C6: floored at the spec's 4 (concentric(8, 6) = 2 would pinch).
+  const closeRadius = concentric(shape.glass, toolbarPad, CONCENTRIC_MIN);
 
   // Row cards pad by ROW_PAD_X (= radius.lg), so concentric(radius.lg, space.xl) = 0.
   // Route buttons are not corner-flush to the card corner anyway — they keep
@@ -225,6 +243,7 @@ export function InboxPanel({ embedded = false }: { embedded?: boolean } = {}) {
         colors={colors}
         onClick={onClick}
         disabled={disabled}
+        size="regular"
         style={{
           '--pa-btn-bg': active ? colors.fillSubtle : 'transparent',
           '--pa-btn-fg': disabled ? colors.textDim : colors.text,
@@ -232,11 +251,7 @@ export function InboxPanel({ embedded = false }: { embedded?: boolean } = {}) {
           '--pa-btn-bg-hover': active ? colors.fillSubtle : colors.fillHover,
           '--pa-btn-border-hover': colors.borderHi,
           '--pa-btn-bg-active': colors.fillActive,
-          '--pa-btn-pad': `0 ${space.lg}px`,
-          '--pa-btn-radius': `${radius.sm}px`,
-          height: 24,
           fontFamily: font.body,
-          fontSize: textSize.micro,
           whiteSpace: 'nowrap',
         } as CSSProperties}
       >{label}</Button>
@@ -247,9 +262,8 @@ export function InboxPanel({ embedded = false }: { embedded?: boolean } = {}) {
   const contentPadY = embedded ? space.xxl : space.xxxl;
 
   return (
-    <div style={{
-      width: '100%', height: '100%', display: 'flex', flexDirection: 'column',
-      background: gradient.shell, color: colors.text, fontFamily: font.body,
+    <GlassView style={{
+      width: '100%', height: '100%', display: 'flex', flexDirection: 'column', color: colors.text, fontFamily: font.body,
     }}>
       {!embedded && (
         // Floating control layer (D1/D3): one glass plane for the panel chrome.
@@ -258,30 +272,29 @@ export function InboxPanel({ embedded = false }: { embedded?: boolean } = {}) {
           display: 'flex', alignItems: 'center', gap: space.xl,
           margin: `${space.xxl}px ${contentPadX}px 0`,
           padding: `${toolbarPad}px ${space.huge}px`,
-          borderRadius: radius.glass,
-          border: `1px solid ${colors.borderHi}`,
+          borderRadius: shape.glass,
+          // C6: no cyan border over the bar tier's own rim (transparent: same box).
+          border: '1px solid transparent',
           ...glassToolbar,
         }}>
           <div style={{ flex: 1, minWidth: 0 }}>
             <div style={{ fontFamily: font.display, ...type.title }}>{'Downloads inbox'}</div>
-            <div style={{ fontSize: textSize.caption, color: colors.textMuted, marginTop: space.xxs }}>
-              Files you download in the in-app browser land here — send them to the Brain, a project, or the post scheduler. You choose; nothing is routed for you.
+            <div style={{ fontSize: textSize.caption, color: colors.textMutedOnGlass, marginTop: space.xxs }}>
+              Review a download to file it in a project, keep it in Brain, or prepare a post. Existing project context is filled in for you.
             </div>
           </div>
           <Tooltip content="Close the inbox">
             <Button
               colors={colors}
               onClick={dismiss}
+              size="regular"
               style={{
-                '--pa-btn-fg': colors.textMuted,
+                '--pa-btn-fg': colors.textMutedOnGlass,
                 '--pa-btn-fg-hover': colors.text,
                 '--pa-btn-bg-hover': colors.fillHover,
                 '--pa-btn-bg-active': colors.fillActive,
-                '--pa-btn-pad': `0 ${space.xl}px`,
                 '--pa-btn-radius': `${closeRadius}px`,
-                height: 30,
                 fontFamily: font.body,
-                fontSize: textSize.caption,
               } as CSSProperties}
             >Close</Button>
           </Tooltip>
@@ -300,7 +313,7 @@ export function InboxPanel({ embedded = false }: { embedded?: boolean } = {}) {
           transition: edgeTransition,
           flexShrink: 0,
         }}>
-          <div>Filename</div><div>Source</div><div>Size</div><div>Received</div><div>Project</div><div>Status</div>
+          <div>File</div><div>Project</div><div>Status</div>
         </div>
       )}
 
@@ -343,31 +356,45 @@ export function InboxPanel({ embedded = false }: { embedded?: boolean } = {}) {
                 .filter((r): r is { dest: RouteDestination; result: RowResult } => Boolean(r.result));
               const projectTip = projectLabel(f.project_id, projects) ?? 'Not filed to a project yet';
               return (
+                // C6: a hover group — the row lights on hover AND while
+                // keyboard focus is inside it (its disclosure, its buttons),
+                // instantly (spec §4.2). It was four handlers writing the
+                // element's style: no keyboard path, a press state on a row
+                // that is not itself a control, a borderHi rim on hover.
                 <div
                   key={f.id}
+                  className="pa-hover-group"
                   style={{
+                    '--pa-hover-bg': colors.surface,
+                    '--pa-hover-fill': colors.fillHover,
                     borderRadius: ROW_RADIUS,
-                    background: colors.surface,
                     border: `1px solid ${colors.border}`,
-                    transition: spring,
-                  }}
-                  onMouseEnter={e => { e.currentTarget.style.background = colors.fillHover; e.currentTarget.style.borderColor = colors.borderHi; }}
-                  onMouseLeave={e => { e.currentTarget.style.background = colors.surface; e.currentTarget.style.borderColor = colors.border; }}
-                  onMouseDown={e => { e.currentTarget.style.background = colors.fillActive; }}
-                  onMouseUp={e => { e.currentTarget.style.background = colors.fillHover; }}
+                  } as CSSProperties}
                 >
                   <div style={{
                     display: 'grid', gridTemplateColumns: COLS, gap: space.xl, alignItems: 'center',
                     padding: `${space.xl}px ${ROW_PAD_X}px ${space.xs}px`,
                   }}>
-                    <Tooltip content={f.filename}>
-                      <div style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: textSize.small, fontWeight: 600 }}>{f.filename}</div>
-                    </Tooltip>
-                    <Tooltip content={f.original_url}>
-                      <div style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: textSize.caption, color: colors.textMuted }}>{sourceLabel(f.original_url)}</div>
-                    </Tooltip>
-                    <div style={{ fontSize: textSize.caption, color: colors.textMuted, fontFamily: font.mono }}>{formatBytes(f.size_bytes)}</div>
-                    <div style={{ fontSize: textSize.caption, color: colors.textMuted }}>{receivedLabel(f.created_at)}</div>
+                    <div style={{ minWidth: 0 }}>
+                      <Tooltip content={f.filename}>
+                        <div style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: textSize.small, fontWeight: 600 }}>{f.filename}</div>
+                      </Tooltip>
+                      <div
+                        data-testid="inbox-file-meta"
+                        style={{
+                          display: 'flex', alignItems: 'baseline', gap: space.sm, minWidth: 0, marginTop: space.xxs,
+                          fontSize: textSize.caption, color: colors.textMuted, whiteSpace: 'nowrap',
+                        }}
+                      >
+                        <Tooltip content={f.original_url}>
+                          <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>{sourceLabel(f.original_url)}</span>
+                        </Tooltip>
+                        <span aria-hidden style={{ color: colors.textDim }}>·</span>
+                        <span style={{ fontFamily: font.mono, flexShrink: 0 }}>{formatBytes(f.size_bytes)}</span>
+                        <span aria-hidden style={{ color: colors.textDim }}>·</span>
+                        <span style={{ flexShrink: 0 }}>{receivedLabel(f.created_at)}</span>
+                      </div>
+                    </div>
                     <Tooltip content={projectTip}>
                       <div
                         style={{
@@ -378,25 +405,26 @@ export function InboxPanel({ embedded = false }: { embedded?: boolean } = {}) {
                     </Tooltip>
                     <div>
                       <span style={{
-                        fontSize: textSize.micro, fontWeight: 600, letterSpacing: '0.04em',
+                        fontSize: textSize.micro, fontWeight: 600,
                         padding: `${space.xxs}px ${space.md}px`,
                         borderRadius: radius.pill,
                         border: `1px solid ${colors.border}`,
                         color: f.status === 'received' ? colors.text : colors.textMuted,
+                        whiteSpace: 'nowrap',
                       }}>
                         {statusLabel(f.status)}
                       </span>
                     </div>
                   </div>
-                  <div style={{
-                    display: 'flex', alignItems: 'center', gap: space.sm,
-                    padding: `${space.sm}px ${ROW_PAD_X}px ${space.lg}px`, flexWrap: 'wrap',
-                  }}>
+                  <details style={{ padding: `${space.sm}px ${ROW_PAD_X}px ${space.lg}px` }}>
+                    <summary style={{ cursor: 'pointer', color: colors.textMuted, fontSize: textSize.caption }}>Review filing options</summary>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: space.sm, flexWrap: 'wrap', marginTop: space.sm }}>
                     <span style={{ ...type.label, color: colors.textDim }}>Send to</span>
                     {actionBtn(busy ? 'Sending…' : 'Brain', 'The Reader reads it and stores the text in your Brain', () => sendTo(f, 'brain'), !routable)}
                     {actionBtn('Project…', 'File it as a document on a project', () => openPicker(f, 'project'), !routable, rowPick?.destination === 'project')}
                     {actionBtn('Post…', 'Draft it as a social post card on a project board', () => openPicker(f, 'scheduler'), !routable, rowPick?.destination === 'scheduler')}
                   </div>
+                  </details>
                   {rowResults.length > 0 && (
                     // One line per destination this file was sent to (#3) — a
                     // Brain failure must not hide an earlier Project success,
@@ -411,25 +439,10 @@ export function InboxPanel({ embedded = false }: { embedded?: boolean } = {}) {
                   )}
                   {rowPick && (
                     <div style={{ display: 'flex', alignItems: 'center', gap: space.md, padding: `0 ${ROW_PAD_X}px ${space.xl}px` }}>
-                      <select
+                      <Select
                         value={rowPick.projectId}
                         onChange={e => setPick({ ...rowPick, projectId: e.target.value })}
-                        onMouseEnter={e => { e.currentTarget.style.background = colors.fillHover; }}
-                        onMouseLeave={e => { e.currentTarget.style.background = colors.inputBg; }}
-                        onMouseDown={e => { e.currentTarget.style.background = colors.fillActive; }}
-                        onMouseUp={e => { e.currentTarget.style.background = colors.fillHover; }}
-                        style={{
-                          height: 26,
-                          borderRadius: radius.sm,
-                          background: colors.inputBg,
-                          border: `1px solid ${colors.border}`,
-                          color: colors.text,
-                          fontFamily: font.body,
-                          fontSize: textSize.caption,
-                          maxWidth: 280,
-                          transition: spring,
-                          padding: `0 ${space.md}px`,
-                        }}
+                        wrapperStyle={{ maxWidth: 280 }}
                       >
                         <option value="" disabled>
                           {projectsError
@@ -441,7 +454,7 @@ export function InboxPanel({ embedded = false }: { embedded?: boolean } = {}) {
                         {(projects ?? []).map(p => (
                           <option key={p.id} value={p.id}>{p.name}</option>
                         ))}
-                      </select>
+                      </Select>
                       {actionBtn(
                         busy ? 'Sending…' : rowPick.destination === 'project' ? 'File it' : 'Draft post',
                         rowPick.destination === 'project' ? 'Add it to this project’s documents' : 'Create the social post draft on this project’s board',
@@ -457,6 +470,6 @@ export function InboxPanel({ embedded = false }: { embedded?: boolean } = {}) {
           </div>
         )}
       </div>
-    </div>
+    </GlassView>
   );
 }

@@ -1,0 +1,210 @@
+{
+  "candidateDaemonSha256": "50de62a89077a74be391408aacb2547021186a43829a89abe3dbf012a791371c",
+  "models": [
+    "qwen2.5-coder:7b",
+    "gemma4:e4b-it-qat"
+  ],
+  "fixture": "two independent installed model families using normal zero-fee custom seats, loopback Ollama only",
+  "unapprovedRouteStatus": 422,
+  "unapprovedProviderCalls": 0,
+  "approvedRouteStatus": 202,
+  "providerCalls": [
+    {
+      "model": "gemma4:e4b-it-qat",
+      "phase": "round1",
+      "responseReceived": true,
+      "responseSha256": "b66ead42c32d64e948464fffe18e627439965df4aeeee75450a63976bf460f52",
+      "textBytes": 306,
+      "usage": {
+        "prompt_tokens": 354,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "completion_tokens": 101,
+        "total_tokens": 455
+      }
+    },
+    {
+      "model": "qwen2.5-coder:7b",
+      "phase": "round1",
+      "responseReceived": true,
+      "responseSha256": "48cf377026ed48921c4beb5364b3ff91f1f523bbc803347ac8c3e54d346f7891",
+      "textBytes": 326,
+      "usage": {
+        "prompt_tokens": 344,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "completion_tokens": 82,
+        "total_tokens": 426
+      }
+    },
+    {
+      "model": "qwen2.5-coder:7b",
+      "phase": "round2",
+      "responseReceived": true,
+      "responseSha256": "37895c16ff18df970ca3fae5f63d8ca8fca1afe6ccbaee015913817ff0babdae",
+      "textBytes": 309,
+      "usage": {
+        "prompt_tokens": 407,
+        "prompt_tokens_details": {
+          "cached_tokens": 4
+        },
+        "completion_tokens": 71,
+        "total_tokens": 478
+      }
+    },
+    {
+      "model": "gemma4:e4b-it-qat",
+      "phase": "round2",
+      "responseReceived": true,
+      "responseSha256": "8bb4dde1db48e8fbb1a0cef7de5ebb9d02493253b53d2ed15a77fc23353d4f9d",
+      "textBytes": 359,
+      "usage": {
+        "prompt_tokens": 443,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "completion_tokens": 69,
+        "total_tokens": 512
+      }
+    },
+    {
+      "model": "qwen2.5-coder:7b",
+      "phase": "chair",
+      "responseReceived": true,
+      "responseSha256": "50ac151b834bcf52a1d58c8cffcaa666f928dd7e39235335f816beeb7e6aa273",
+      "textBytes": 1262,
+      "usage": {
+        "prompt_tokens": 1053,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "completion_tokens": 359,
+        "total_tokens": 1412
+      }
+    }
+  ],
+  "positions": [
+    {
+      "id": "81727266-8f44-4f72-a4e3-090ff895b77b",
+      "session_id": "692487b8-1672-4d9a-96ea-2c3425e752a6",
+      "round": 1,
+      "provider": "custom_rehearsal_a",
+      "model": "qwen2.5-coder:7b",
+      "status": "ok",
+      "raw_text": "```json\n{\n  \"projects_need_attention\": [\"release-rehearsal\"],\n  \"signs_to_recognize\": [\"sample backup exists but clean-profile restore has not been rehearsed\"],\n  \"missing_patterns\": [\"no clean-profile restore rehearsal\"],\n  \"promising_analytics\": [\"synthetic QA team can run one offline rehearsal\"],\n  \"confidence\": 1.0\n}\n```",
+      "parsed_json": {
+        "projects_need_attention": [
+          "release-rehearsal"
+        ],
+        "signs_to_recognize": [
+          "sample backup exists but clean-profile restore has not been rehearsed"
+        ],
+        "missing_patterns": [
+          "no clean-profile restore rehearsal"
+        ],
+        "promising_analytics": [
+          "synthetic QA team can run one offline rehearsal"
+        ],
+        "confidence": 1.0
+      },
+      "error": null
+    },
+    {
+      "id": "5e5e4dcb-87ca-4f0b-b66c-eeb9957edc7a",
+      "session_id": "692487b8-1672-4d9a-96ea-2c3425e752a6",
+      "round": 1,
+      "provider": "custom_rehearsal_b",
+      "model": "gemma4:e4b-it-qat",
+      "status": "ok",
+      "raw_text": "{\"projects_need_attention\":[\"Release rehearsal (id 01a23cd6-6d7c-7e80-ba7e-33af5133a312)\"],\"signs_to_recognize\":[\"The sample backup exists but its restore has never been tested.\"],\n\"missing_patterns\":[\"Lack of recent activity/journaling for both projects.\"],\n\"promising_analytics\":[\"N/A\"],\"confidence\":0.8}",
+      "parsed_json": {
+        "projects_need_attention": [
+          "Release rehearsal (id 01a23cd6-6d7c-7e80-ba7e-33af5133a312)"
+        ],
+        "signs_to_recognize": [
+          "The sample backup exists but its restore has never been tested."
+        ],
+        "missing_patterns": [
+          "Lack of recent activity/journaling for both projects."
+        ],
+        "promising_analytics": [
+          "N/A"
+        ],
+        "confidence": 0.8
+      },
+      "error": null
+    },
+    {
+      "id": "bc241e71-ac2d-42cd-bdda-06fe5be5aaa0",
+      "session_id": "692487b8-1672-4d9a-96ea-2c3425e752a6",
+      "round": 2,
+      "provider": "custom_rehearsal_a",
+      "model": "qwen2.5-coder:7b",
+      "status": "ok",
+      "raw_text": "```json\n{\n  \"votes\": [\"Rehearsal A\"],\n  \"dissent\": null,\n  \"revised\": \"The team is focused on the release rehearsal and has identified the need for a clean-profile restore rehearsal. The synthetic QA team's offline rehearsal is promising, but further analysis is required to validate its effectiveness.\"\n}\n```",
+      "parsed_json": {
+        "votes": [
+          "Rehearsal A"
+        ],
+        "dissent": null,
+        "revised": "The team is focused on the release rehearsal and has identified the need for a clean-profile restore rehearsal. The synthetic QA team's offline rehearsal is promising, but further analysis is required to validate its effectiveness."
+      },
+      "error": null
+    },
+    {
+      "id": "9d755df1-d3b5-4c73-8de2-237e85f42010",
+      "session_id": "692487b8-1672-4d9a-96ea-2c3425e752a6",
+      "round": 2,
+      "provider": "custom_rehearsal_b",
+      "model": "gemma4:e4b-it-qat",
+      "status": "ok",
+      "raw_text": "{\"votes\":[\"The sample backup exists but clean-profile restore has not been rehearsed\"],\"dissent\":null,\"revised\":\"The primary concern is that the existing sample backup restore process has not been adequately tested, despite the backup itself being present. Additionally, there is a notable lack of recent activity or journaling across both related projects.\"}",
+      "parsed_json": {
+        "votes": [
+          "The sample backup exists but clean-profile restore has not been rehearsed"
+        ],
+        "dissent": null,
+        "revised": "The primary concern is that the existing sample backup restore process has not been adequately tested, despite the backup itself being present. Additionally, there is a notable lack of recent activity or journaling across both related projects."
+      },
+      "error": null
+    }
+  ],
+  "report": {
+    "id": "98c112e1-56ac-4970-b3eb-4eb75b5d82a1",
+    "session_id": "692487b8-1672-4d9a-96ea-2c3425e752a6",
+    "generated_at": "2026-12-03T17:00:16.332Z",
+    "headline": "Release Rehearsal Next Steps",
+    "markdown": "# Release Rehearsal Next Steps\n\n**Action:**\n- **Project ID:** 01a23cd6-6d7c-7e80-ba7e-33af5133a312\n- **Project Name:** Release rehearsal\n- **Title:** Conduct Clean-Profile Restore Rehearsal\n- **Description:** Run an offline rehearsal using the synthetic QA team to ensure the clean-profile restore process works as expected.\n\n**Dissent:**\n- **Gemma4:e4b-it-qat:** The team is focused on the release rehearsal, but further analysis of the offline rehearsal's effectiveness is required.\n\n**VERDICT: ACT \u2014 Conduct the clean-profile restore rehearsal using the synthetic QA team.**",
+    "consensus": [
+      "Conduct a clean-profile restore rehearsal using the synthetic QA team."
+    ],
+    "dissent": [
+      {
+        "model": "gemma4:e4b-it-qat",
+        "claim": "Further analysis of the offline rehearsal's effectiveness is required."
+      }
+    ],
+    "actions": [
+      {
+        "project_id": "01a23cd6-6d7c-7e80-ba7e-33af5133a312",
+        "project_name": "Release rehearsal",
+        "title": "Conduct Clean-Profile Restore Rehearsal",
+        "description": "Run an offline rehearsal using the synthetic QA team to ensure the clean-profile restore process works as expected."
+      }
+    ],
+    "chair_provider": "custom_rehearsal_a",
+    "chair_model": "qwen2.5-coder:7b"
+  },
+  "openOwnerActions": [
+    {
+      "title": "Conduct Clean-Profile Restore Rehearsal",
+      "status": "open",
+      "projectMatched": true
+    }
+  ],
+  "retainedAfterRestart": true,
+  "passed": true,
+  "publications": 0
+}

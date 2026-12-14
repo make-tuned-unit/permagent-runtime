@@ -1,0 +1,170 @@
+{
+  "binarySha256": "c59679fd9926c28592ebae26d6806e5ac6257523091d1a72a6a445c4c0989637",
+  "profile": "isolated per selector, external network denied",
+  "uniquePassingCases": 731,
+  "ignoredCases": [
+    "storage_health::inuse::action::real_cargo_demo::real_cargo_lock_demo"
+  ],
+  "selectors": [
+    {
+      "selector": "meeting_triage",
+      "passed": 60,
+      "failed": 0,
+      "ignored": 0
+    },
+    {
+      "selector": "meeting_writeup",
+      "passed": 57,
+      "failed": 0,
+      "ignored": 0
+    },
+    {
+      "selector": "meetings",
+      "passed": 74,
+      "failed": 0,
+      "ignored": 0
+    },
+    {
+      "selector": "person_meetings",
+      "passed": 16,
+      "failed": 0,
+      "ignored": 0
+    },
+    {
+      "selector": "gateway",
+      "passed": 41,
+      "failed": 0,
+      "ignored": 0
+    },
+    {
+      "selector": "finance_statements",
+      "passed": 6,
+      "failed": 0,
+      "ignored": 0
+    },
+    {
+      "selector": "finance_ledger",
+      "passed": 11,
+      "failed": 0,
+      "ignored": 0
+    },
+    {
+      "selector": "financier_close",
+      "passed": 20,
+      "failed": 0,
+      "ignored": 0
+    },
+    {
+      "selector": "job_health",
+      "passed": 9,
+      "failed": 0,
+      "ignored": 0
+    },
+    {
+      "selector": "skills",
+      "passed": 31,
+      "failed": 0,
+      "ignored": 0
+    },
+    {
+      "selector": "backup",
+      "passed": 16,
+      "failed": 0,
+      "ignored": 0
+    },
+    {
+      "selector": "lessons",
+      "passed": 11,
+      "failed": 0,
+      "ignored": 0
+    },
+    {
+      "selector": "skill_run",
+      "passed": 27,
+      "failed": 0,
+      "ignored": 0
+    },
+    {
+      "selector": "project_notes",
+      "passed": 18,
+      "failed": 0,
+      "ignored": 0
+    },
+    {
+      "selector": "projects",
+      "passed": 22,
+      "failed": 0,
+      "ignored": 0
+    },
+    {
+      "selector": "attachments",
+      "passed": 2,
+      "failed": 0,
+      "ignored": 0
+    },
+    {
+      "selector": "storage_health",
+      "passed": 77,
+      "failed": 0,
+      "ignored": 1
+    },
+    {
+      "selector": "schedule",
+      "passed": 87,
+      "failed": 0,
+      "ignored": 0
+    },
+    {
+      "selector": "people_merge",
+      "passed": 13,
+      "failed": 0,
+      "ignored": 0
+    },
+    {
+      "selector": "people_create",
+      "passed": 3,
+      "failed": 0,
+      "ignored": 0
+    },
+    {
+      "selector": "people_bridge",
+      "passed": 4,
+      "failed": 0,
+      "ignored": 0
+    },
+    {
+      "selector": "people_provenance",
+      "passed": 4,
+      "failed": 0,
+      "ignored": 0
+    },
+    {
+      "selector": "people_profiles",
+      "passed": 2,
+      "failed": 0,
+      "ignored": 0
+    },
+    {
+      "selector": "agent_health",
+      "passed": 38,
+      "failed": 0,
+      "ignored": 0
+    },
+    {
+      "selector": "decision_inbox",
+      "passed": 89,
+      "failed": 0,
+      "ignored": 0
+    },
+    {
+      "selector": "receipts",
+      "passed": 9,
+      "failed": 0,
+      "ignored": 0
+    }
+  ],
+  "storageControl": {
+    "protectedSystemTempRoot": "six scanner fixtures returned no findings under /private",
+    "disposableUserSpaceRoot": "77 passed, 1 ignored using /Users/Shared"
+  }
+}

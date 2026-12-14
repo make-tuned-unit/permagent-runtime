@@ -24,10 +24,18 @@ use tokio_util::io::StreamReader;
 
 const GOOGLE_PROVIDER_NAME: &str = "google";
 pub const GOOGLE_API_HOST: &str = "https://generativelanguage.googleapis.com";
-pub const GOOGLE_DEFAULT_MODEL: &str = "gemini-2.5-pro";
-pub const GOOGLE_DEFAULT_FAST_MODEL: &str = "gemini-2.5-flash";
+pub const GOOGLE_DEFAULT_MODEL: &str = "gemini-4-neon";
+pub const GOOGLE_DEFAULT_FAST_MODEL: &str = "gemini-4-hydrogen";
 pub const GOOGLE_KNOWN_MODELS: &[&str] = &[
-    // Gemini 3 models
+    // Gemini 4 models (Dec 2026)
+    "gemini-4-carbon",
+    "gemini-4-argon",
+    "gemini-4-neon",
+    "gemini-4-hydrogen",
+    // Gemini 3.x models
+    "gemini-3.8-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-pro-preview",
     "gemini-3-pro-preview",
     "gemini-3-pro-image-preview",
     // Gemini 2.5 Pro models

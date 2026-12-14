@@ -1,10 +1,12 @@
 use crate::configuration;
 use crate::state;
-use anyhow::Result;
-use axum_server::Handle;
+use anyhow::{Context, Result};
+use axum_server::{Handle, Server};
 use permagent::events;
 #[cfg(any(feature = "rustls-tls", feature = "native-tls"))]
 use permagent_daemon::tls::setup_tls;
+use std::net::SocketAddr;
+use std::time::Duration;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tracing::info;
 
@@ -27,20 +29,61 @@ async fn shutdown_signal() {
 }
 
 pub async fn run(host: Option<String>, port: Option<u16>) -> Result<()> {
-    // Install the rustls crypto provider early, before any spawned tasks (tunnel,
-    // gateways, etc.) try to open TLS connections. Both `ring` and `aws-lc-rs`
-    // features are enabled on rustls (via different transitive deps), so rustls
-    // cannot auto-detect a provider — we must pick one explicitly.
+    // Set the provider used by the HTTPS listener and tunnel before background
+    // tasks open connections. Transitive dependencies enable multiple providers.
     #[cfg(feature = "rustls-tls")]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
+    // Claim the endpoint before opening the profile or scheduling work. A second
+    // instance on an occupied port must leave the profile untouched. Clients
+    // verify /api/version once the router can actually answer.
+    let settings = configuration::Settings::new()?.with_overrides(host, port);
+    let requested_addr = settings.socket_addr()?;
+    let listener = tokio::net::TcpListener::bind(requested_addr)
+        .await
+        .with_context(|| format!("failed to bind daemon at {requested_addr}"))?;
+    let addr = listener.local_addr()?;
+
+    let tls_config = if settings.tls {
+        Some(
+            setup_tls(
+                settings.tls_cert_path.as_deref(),
+                settings.tls_key_path.as_deref(),
+            )
+            .await?
+            .config,
+        )
+    } else {
+        None
+    };
+
+    let _profile_lock =
+        crate::profile_backup::daemon_lock(&permagent::config::paths::Paths::data_dir())?;
     crate::logging::setup_logging(Some("permagentd"))?;
 
     // Cap the launchd-managed daemon.err/daemon.log files (#560 F5) — the
     // HTTP access log below raises their growth rate.
     crate::logging::spawn_launchd_log_rotation();
 
-    let settings = configuration::Settings::new()?.with_overrides(host, port);
+    // Tell in-process extensions (browser guard + bridge URLs) which port this
+    // daemon is really bound to, so a non-default port (staging) is not
+    // mistaken for the default one. Set before any agent is constructed.
+    std::env::set_var(
+        permagent::agents::platform_extensions::browser::CONTROL_PLANE_PORT_ENV,
+        addr.port().to_string(),
+    );
+
+    // Production startup only: keep deliberately brainless AppState unit fixtures
+    // unchanged, while a fresh downloadable install gets an empty local Brain.
+    use permagent_daemon::brain_bootstrap::{initialize_fresh_brain, BootstrapOutcome};
+    match initialize_fresh_brain(&permagent::config::paths::Paths::data_dir()) {
+        Ok(BootstrapOutcome::Created) => info!("Created empty first-user Brain ontology; mounting next"),
+        Ok(BootstrapOutcome::ExistingOntology) => {}
+        Ok(BootstrapOutcome::ExistingUninitialized) => tracing::warn!(
+            "Existing Brain directory has no ontology; automatic setup skipped to preserve data. Long-term memory requires explicit repair."
+        ),
+        Err(error) => tracing::warn!(%error, "First-user Brain setup failed; long-term memory may be unavailable"),
+    }
 
     let app_state = state::AppState::new(settings.tls).await?;
 
@@ -61,6 +104,20 @@ pub async fn run(host: Option<String>, port: Option<u16>) -> Result<()> {
         std::sync::Arc::new(permagent::session::SessionManager::instance()),
     );
     info!("Goal dispatch hook installed (auto-dispatch on promotion/unpark)");
+    // R2b: reconcile goals interrupted by the previous daemon lifecycle, at
+    // boot rather than waiting for the first agent session to load the
+    // orchestrator extension. A machine that restarts and then sits idle used
+    // to leave its in-flight goals stranded in `in_progress`. That late trigger
+    // is still in place and is idempotent — both claim the same process-wide
+    // guard, so only whichever fires first sweeps.
+    //
+    // Readiness ordering is explicit, not a race against the reconciler's
+    // short delay: this runs AFTER the dispatch hook above, because AppState
+    // construction can take longer than two seconds and a reconcile that
+    // requeued work before the hook existed would strand it with no worker.
+    permagent::agents::platform_extensions::orchestrator::spawn_boot_reconcile(
+        std::sync::Arc::new(permagent::session::SessionManager::instance()),
+    );
 
     // Seed preset workspaces if user has none
     if let Ok(pool) = app_state.session_manager().pool_clone().await {
@@ -160,9 +217,16 @@ pub async fn run(host: Option<String>, port: Option<u16>) -> Result<()> {
             axum::http::HeaderName::from_static("last-event-id"),
         ]);
 
+    // 2026-11-06 (QA Area 6 S1): mint the local bridge credential BEFORE the
+    // router snapshots it. Loopback alone can't gate the bridge routes behind
+    // `tailscale serve`; this per-start token (0600 file + in-process copy) can.
+    // Deliberately NOT in CORS allow_headers: no web page may send it.
+    permagent::security::bridge_credential::install_for_daemon();
     let app = crate::routes::configure(app_state.clone()).layer(cors);
 
-    let addr = settings.socket_addr();
+    // Opt-in LAN voice-only listener for the standalone watch (default OFF);
+    // serves `/voice` + `/voice/health` only. See `voice_gateway.rs`.
+    crate::voice_gateway::spawn(app_state.clone(), settings.voice_gateway.clone());
 
     let tunnel_manager = app_state.tunnel_manager.clone();
     tokio::spawn(async move {
@@ -177,12 +241,24 @@ pub async fn run(host: Option<String>, port: Option<u16>) -> Result<()> {
     // Echo / the Watcher (#672): gentle, rare proactive nudges from the hub.
     crate::proactive::spawn(app_state.clone());
 
-    // Watcher project insights (2026-07-28): 1-2 grounded observations a day
-    // per project, silently placed on the project Overview card.
+    // Watcher project insights: one grounded observation per UTC day across
+    // the portfolio, placed on the relevant project's Overview card.
     crate::watcher_insights::spawn(app_state.clone());
     // Pull web analytics from each project's own site relay (outbound only —
     // the daemon is never reachable from the internet).
     crate::analytics_drain::spawn(app_state.clone());
+    // Keep the model price table current: a weekly fetch of models.dev, through
+    // the sovereignty egress guard. Pricing underlies every spend figure.
+    crate::pricing_refresh::spawn();
+    // Keep each configured provider's model list current (and refresh prices
+    // first when they are a week old) so new models appear without a manual
+    // refresh. Daily, per-provider timeout, egress-guarded.
+    crate::model_discovery::spawn();
+    // Seed the featured local GGUF models into an empty registry, so Settings
+    // → Models → Local models is not blank on a fresh install. Metadata only,
+    // egress-guarded, and a no-op once every featured model is listed.
+    #[cfg(feature = "local-inference")]
+    crate::routes::local_inference::spawn_featured_seed();
     // Re-evaluate open growth-action measurement windows. Local arithmetic over
     // events the drain above already pulled; no model call, no network.
     crate::growth_sweep::spawn(app_state.clone());
@@ -196,14 +272,22 @@ pub async fn run(host: Option<String>, port: Option<u16>) -> Result<()> {
     // re-reads the flag every tick so a Settings flip needs no restart.
     crate::council_sweep::spawn(app_state.clone());
 
-    // The Concierge (#640): flag-gated (`concierge_enabled`, default OFF),
-    // draft-only, local-tier inbox triage. The loop always spawns and re-reads
-    // the flag every tick, so a Settings → Features flip needs no restart.
-    crate::concierge::spawn(app_state.clone());
+    // Agent health: turn on process-wide recording (call sites with no pool in
+    // hand are inert until this), then tell the owner once a day when an agent
+    // has stopped working. Visibility only; nothing here touches an agent.
+    permagent::agent_health::enable_global_recording();
+    crate::agent_health_sweep::spawn(app_state.clone());
 
     // Strix — the security sweep. No-ops unless `strix_enabled` is set, and
     // says so in the log either way.
     crate::strix::spawn(app_state.clone());
+    // Owner-configured static SARIF files are polled independently of Strix;
+    // this is a bounded local file import, never an active scan.
+    crate::guard_passive_source::spawn(app_state.clone());
+
+    // Security fixes: Guard finding -> verified fix -> one tap to ship. Quiet
+    // until the Guard reports a new finding on a project that has not opted out.
+    crate::security_autopatch::spawn(app_state.clone());
 
     // The Steward's git-health sweep. Detect/propose only (cleanup is
     // user-only via the Decision Inbox); no-ops unless `steward_scan_enabled`
@@ -221,78 +305,37 @@ pub async fn run(host: Option<String>, port: Option<u16>) -> Result<()> {
     // route them according to the user's channel thresholds.
     crate::notification_router::spawn(app_state.clone());
 
-    // Emit daemon_started event after binding
-    let version = env!("CARGO_PKG_VERSION");
-    let config_path = std::env::var("PERMAGENT_CONFIG").unwrap_or_default();
-    let spectral_path = std::env::var("PERMAGENT_SPECTRAL_DB").unwrap_or_default();
+    let handle = Handle::new();
+    let shutdown_handle = handle.clone();
+    tokio::spawn(async move {
+        shutdown_signal().await;
+        events::emit(events::daemon_stopped("user_request"));
+        // Give subscribers a chance to flush the final event, then bound the
+        // drain below the desktop supervisor's two-second SIGKILL deadline.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        shutdown_handle.graceful_shutdown(Some(Duration::from_secs(1)));
+    });
 
-    if settings.tls {
-        #[cfg(any(feature = "rustls-tls", feature = "native-tls"))]
-        {
-            let tls_setup = setup_tls(
-                settings.tls_cert_path.as_deref(),
-                settings.tls_key_path.as_deref(),
-            )
-            .await?;
+    let server = Server::<SocketAddr>::from_listener(listener).handle(handle);
+    // ConnectInfo carries the actual peer address used by the loopback guard.
+    let service = app.into_make_service_with_connect_info::<SocketAddr>();
+    let scheme = if settings.tls { "https" } else { "http" };
+    info!("listening on {scheme}://{addr}");
+    events::emit(events::daemon_started(
+        env!("CARGO_PKG_VERSION"),
+        &std::env::var("PERMAGENT_CONFIG").unwrap_or_default(),
+        &std::env::var("PERMAGENT_SPECTRAL_DB").unwrap_or_default(),
+    ));
 
-            let handle = Handle::new();
-            let shutdown_handle = handle.clone();
-            tokio::spawn(async move {
-                shutdown_signal().await;
-                events::emit(events::daemon_stopped("user_request"));
-                shutdown_handle.graceful_shutdown(None);
-            });
+    if let Some(tls_config) = tls_config {
+        #[cfg(feature = "rustls-tls")]
+        let acceptor = axum_server::tls_rustls::RustlsAcceptor::new(tls_config);
+        #[cfg(feature = "native-tls")]
+        let acceptor = axum_server::tls_openssl::OpenSSLAcceptor::new(tls_config);
 
-            info!("listening on https://{}", addr);
-            events::emit(events::daemon_started(
-                version,
-                &config_path,
-                &spectral_path,
-            ));
-
-            #[cfg(feature = "rustls-tls")]
-            axum_server::bind_rustls(addr, tls_setup.config)
-                .handle(handle)
-                .serve(app.into_make_service_with_connect_info::<std::net::SocketAddr>())
-                .await?;
-
-            #[cfg(feature = "native-tls")]
-            axum_server::bind_openssl(addr, tls_setup.config)
-                .handle(handle)
-                .serve(app.into_make_service_with_connect_info::<std::net::SocketAddr>())
-                .await?;
-        }
-
-        #[cfg(not(any(feature = "rustls-tls", feature = "native-tls")))]
-        {
-            anyhow::bail!(
-                "TLS was requested but no TLS backend is enabled. \
-                 Enable the `rustls-tls` or `native-tls` feature."
-            );
-        }
+        server.acceptor(acceptor).serve(service).await?;
     } else {
-        let listener = tokio::net::TcpListener::bind(addr).await?;
-
-        info!("listening on http://{}", addr);
-        events::emit(events::daemon_started(
-            version,
-            &config_path,
-            &spectral_path,
-        ));
-
-        // ConnectInfo peer address is required by the loopback guard on the
-        // browser bridge (#630); without it that guard fails closed.
-        axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-        )
-        .with_graceful_shutdown(async {
-            shutdown_signal().await;
-            events::emit(events::daemon_stopped("user_request"));
-            // Brief pause to let WebSocket clients receive the event
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        })
-        .await?;
+        server.serve(service).await?;
     }
 
     #[cfg(feature = "otel")]
@@ -387,5 +430,20 @@ async fn init_default_provider(app_state: std::sync::Arc<state::AppState>) {
                 PROVIDER_INIT_TIMEOUT
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod startup_order_tests {
+    #[test]
+    fn restart_dispatcher_is_installed_before_boot_reconciliation() {
+        // Wiring regression complements the core injected-dispatch recovery
+        // test: AppState tests must never install or trigger real workers.
+        let serving = include_str!("agent.rs");
+        let install = serving.find("::install_dispatch_hook(").unwrap();
+        let reconcile = serving.find("::spawn_boot_reconcile(").unwrap();
+        assert!(install < reconcile);
+        let state = include_str!("../state.rs");
+        assert!(!state.contains("::spawn_boot_reconcile("));
     }
 }

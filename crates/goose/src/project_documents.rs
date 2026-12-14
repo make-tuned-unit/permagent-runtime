@@ -100,6 +100,37 @@ pub async fn list_documents(
     Ok(rows.iter().map(row_to_document).collect())
 }
 
+/// A document with its project's name, for reads that span projects.
+#[derive(Debug, Clone)]
+pub struct DocumentWithProject {
+    pub document: ProjectDocument,
+    pub project_name: String,
+}
+
+/// Newest documents across every project (for "what did I save lately").
+pub async fn list_recent_documents(
+    pool: &Pool<Sqlite>,
+    limit: i64,
+) -> Result<Vec<DocumentWithProject>, String> {
+    let rows = sqlx::query(
+        "SELECT d.id, d.project_id, d.filename, d.mime_type, d.size_bytes, d.path, \
+         d.uploaded_at, p.name AS project_name \
+         FROM project_documents d JOIN projects p ON p.id = d.project_id \
+         ORDER BY d.uploaded_at DESC, d.filename ASC LIMIT ?",
+    )
+    .bind(limit.clamp(1, 500))
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(rows
+        .iter()
+        .map(|r| DocumentWithProject {
+            document: row_to_document(r),
+            project_name: r.get("project_name"),
+        })
+        .collect())
+}
+
 /// Fetch one document scoped to its project (used to stream / download it).
 pub async fn get_document(
     pool: &Pool<Sqlite>,

@@ -1,0 +1,71 @@
+{
+  "directProbe": {
+    "finishReason": "stop",
+    "messages": [
+      {
+        "content": "Answer briefly and use the supplied facts only.",
+        "role": "system"
+      },
+      {
+        "content": "What is 2 + 2? Answer with one number.",
+        "role": "user"
+      }
+    ],
+    "outputText": "2",
+    "prompt": "What is 2 + 2? Answer with one number.",
+    "promptTokenCount": 35,
+    "promptTokenIdsSha256": "a742d0e94fb413f1f6ae63d6d584042c91c64c00dfbd7c24f5173e7018aa4a4b",
+    "renderedPromptSha256": "4260fd22d6cdaee3e29f8d93404bb5243ec25fc3a80c10cdcdd08f2afb851773"
+  },
+  "limitations": [
+    "Direct adapter probe only; not an ordinary product Chat acceptance."
+  ],
+  "model": "mlx-community/Qwen2.5-0.5B-Instruct-4bit",
+  "parity": {
+    "httpResponseEqualsSplit": true,
+    "splitEqualsSerial": true
+  },
+  "ranks": {
+    "activationDtype": "mlx.core.float16",
+    "fullLoadThenPrune": true,
+    "prefillChunkCount": 1,
+    "rank0Layers": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "rank1Layers": [
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23
+    ],
+    "receivedActivationBytes": 89600,
+    "sentActivationBytes": 89600
+  },
+  "result": "passed",
+  "revision": "a5339a4131f135d0fdc6a5c8b5bbed2753bbe0f3",
+  "schema": "permagent-qwen-direct-adapter-probe-v1",
+  "serialReference": {
+    "generatedTokenIdsSha256": "fe3b7b3db0778380f48e04b7f215ea1ac524bf0a846bcf78f8e3da2727707f1a",
+    "outputText": "2"
+  },
+  "weightSha256": "ddffab9cbc7bf6dde941c6724841eeca8981fcfa81ca20ff8efff1396326d153"
+}

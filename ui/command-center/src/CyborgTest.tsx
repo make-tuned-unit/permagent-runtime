@@ -5,11 +5,11 @@ import * as THREE from 'three';
 import { CyborgCharacterModel } from './components/world/agents/CyborgCharacter';
 import { AGENT_TRIM } from './components/world/shared/palette';
 import { Button } from './components/common/Button';
-import { radius, space, textSize } from './styles/tokens';
+import { radius, space, textSize, font, alpha } from './styles/tokens';
 import { useTheme } from './styles/useTheme';
 
-// Trim colors come from the world palette SOT (Henry's old neon-cyan preset
-// was stale — his trim is warm white-gold since issue #87 resolved).
+// Developer-only harness (main.tsx mounts it in dev builds only). Trim colors
+// come from the world palette source of truth.
 const PRESETS = [
   { label: 'Librarian', trimColor: AGENT_TRIM.librarian, weathering: 0.4, crown: false },
   { label: 'Orchestrator', trimColor: AGENT_TRIM.henry, weathering: 0, crown: true },
@@ -85,21 +85,20 @@ export default function CyborgTest() {
         display: 'flex', gap: space.md, flexWrap: 'wrap',
       }}>
         {PRESETS.map((p, i) => (
-          <Button
+          <Button size="large"
             key={p.label}
             colors={colors}
             onClick={() => setPreset(i)}
             style={{
-              '--pa-btn-bg': i === preset ? `${p.trimColor}22` : '#222',
+              '--pa-btn-bg': i === preset ? alpha(p.trimColor, 0.133) : '#222',
               '--pa-btn-fg': i === preset ? p.trimColor : '#888',
               '--pa-btn-border': i === preset ? p.trimColor : '#444',
-              '--pa-btn-bg-hover': `${p.trimColor}22`,
+              '--pa-btn-bg-hover': alpha(p.trimColor, 0.133),
               '--pa-btn-fg-hover': p.trimColor,
               '--pa-btn-border-hover': p.trimColor,
-              '--pa-btn-bg-active': `${p.trimColor}33`,
-              '--pa-btn-pad': '6px 14px',
+              '--pa-btn-bg-active': alpha(p.trimColor, 0.2),
               '--pa-btn-radius': `${radius.sm}px`,
-              fontFamily: 'monospace',
+              fontFamily: font.mono,
               fontSize: textSize.small,
             } as CSSProperties}
           >
@@ -111,7 +110,7 @@ export default function CyborgTest() {
       {/* Info */}
       <div style={{
         position: 'absolute', bottom: space.xxl, left: space.xxl,
-        color: '#666', fontFamily: 'monospace', fontSize: textSize.caption,
+        color: '#666', fontFamily: font.mono, fontSize: textSize.caption,
       }}>
         B1 Cyborg Character Test — orbit with mouse, switch presets above
       </div>

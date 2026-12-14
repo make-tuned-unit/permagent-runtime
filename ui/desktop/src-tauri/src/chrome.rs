@@ -36,11 +36,11 @@
 //!    y is 22 for a 13pt inset, and why `trafficLightPosition.y` must never be
 //!    read as "distance from the top of the window".
 //!
-//! Vibrancy and `transparent: true` are deliberately absent: the same spike
-//! measured `transparent: true` at +6 points of whole-GPU utilisation on a
-//! *static* page on this M4 (0.12% -> 6.1%), for an always-on desktop agent.
-//! Nothing here needs them — an overlay titlebar over an opaque window is the
-//! whole Tahoe impression at no GPU cost.
+//! The main window is `transparent: true` with the native `sidebar` material
+//! (tauri.conf.json `windowEffects`), so the rail is real glass over the
+//! desktop. The same spike measured the transparent window at +6 points of
+//! whole-GPU utilisation on a static page on this M4 (0.12% -> 6.1%); the user
+//! accepted that cost on 2026-09-19. Runtime windows (chat, panes) stay opaque.
 
 /// Left inset of the close button, in points. Config and code must agree; the
 /// test at the bottom of this file enforces that.
@@ -251,6 +251,110 @@ fn apply_inset(window: &tauri::WebviewWindow, x: f64, y: f64) {
 /// A1a proved silently drops `trafficLightPosition` under `unstable`. So the
 /// frontend sets `titleBarStyle`/`hiddenTitle` (those do survive the builder)
 /// and calls this once the window exists.
+/// Make the window itself non-opaque with a clear fill.
+///
+/// `transparent: true` in the config is supposed to do this, and in a dev build
+/// it does. In the SIGNED bundle the window came back fully opaque — the rail
+/// sampled 252,253,254 at alpha 1.00 over a colourful desktop, i.e. the native
+/// `sidebar` material behind the web layer was never visible (tauri#13415).
+/// Setting it here, against the live `NSWindow` after it exists, is the same
+/// shape of fix as `ensure_inset` above: read AppKit's answer rather than trust
+/// the builder's.
+///
+/// Safe to call more than once, and a no-op off macOS.
+#[cfg(target_os = "macos")]
+pub fn make_window_transparent(window: &tauri::WebviewWindow) -> Result<(), String> {
+    use objc2_app_kit::{NSColor, NSWindow};
+
+    let ptr = window
+        .ns_window()
+        .map_err(|error| format!("read native window: {error}"))?;
+    if ptr.is_null() {
+        return Err("native window handle is null".into());
+    }
+    unsafe {
+        let ns_window = &*(ptr as *mut NSWindow);
+        ns_window.setOpaque(false);
+        ns_window.setBackgroundColor(Some(&NSColor::clearColor()));
+    }
+
+    // ...and the WKWebView on top of it, which otherwise paints its own opaque
+    // white over the material. wry sets this at creation from the window's
+    // `transparent`, but the `unstable` `add_child` path our in-app browser
+    // forces does not carry it (the same branch that drops
+    // `trafficLightPosition`, fact 1 above). `drawsBackground` is the KVC key
+    // wry itself uses; a failure here is cosmetic, so it is not propagated.
+    window
+        .with_webview(|webview| unsafe {
+            use objc2::msg_send;
+            use objc2_foundation::{NSNumber, NSString};
+            let no = NSNumber::numberWithBool(false);
+            let key = NSString::from_str("drawsBackground");
+            // `inner()` hands back a raw pointer on this Tauri version.
+            let view = webview.inner() as *mut objc2::runtime::AnyObject;
+            if view.is_null() {
+                return;
+            }
+            let _: () = msg_send![&*view, setValue: &*no, forKey: &*key];
+        })
+        .map_err(|error| format!("configure transparent webview: {error}"))?;
+
+    // One line of evidence, because the config flag, the window flag, the
+    // material view and the webview's own background are four separate things
+    // and the signed bundle has disagreed with the config on some of them.
+    // Verified 2026-09-20: opaque=false, one NSVisualEffectViewTagged sized to
+    // the window under the webview, and the webview's drawsBackground=false.
+    unsafe {
+        let ns_window = &*(ptr as *mut NSWindow);
+        let effects = ns_window
+            .contentView()
+            .map(|content| {
+                content
+                    .subviews()
+                    .iter()
+                    .filter(|view| {
+                        view.class()
+                            .name()
+                            .to_string_lossy()
+                            .contains("VisualEffect")
+                    })
+                    .count()
+            })
+            .unwrap_or(0);
+        eprintln!(
+            "[chrome] main window: opaque={} material_views={}",
+            ns_window.isOpaque(),
+            effects
+        );
+        if ns_window.isOpaque() {
+            return Err("native window remained opaque".into());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn make_window_transparent(_window: &tauri::WebviewWindow) -> Result<(), String> {
+    Ok(())
+}
+
+/// Apply the transparent-window treatment to a window the FRONTEND created.
+///
+/// The main window gets this from `setup`; a runtime window (the chat window)
+/// has no equivalent hook, and its builder cannot be trusted with transparency
+/// for the same reason `trafficLightPosition` does not survive that path.
+#[tauri::command]
+pub fn make_window_transparent_cmd(
+    app: tauri::AppHandle,
+    window_label: String,
+) -> Result<(), String> {
+    use tauri::Manager;
+    let window = app
+        .get_webview_window(&window_label)
+        .ok_or_else(|| format!("window not found: {window_label}"))?;
+    make_window_transparent(&window)
+}
+
 #[tauri::command]
 pub fn reinset_traffic_lights(app: tauri::AppHandle, window_label: String) {
     use tauri::Manager;
@@ -292,14 +396,14 @@ mod tests {
     /// `styles/shell.test.ts`).
     #[test]
     fn traffic_lights_fit_inside_the_collapsed_rail() {
-        const COLLAPSED_RAIL: f64 = 76.0;
+        const COLLAPSED_RAIL: f64 = 84.0;
         assert_eq!(traffic_light_span(TRAFFIC_LIGHT_X), 72.0);
         assert!(
             traffic_light_span(TRAFFIC_LIGHT_X) <= COLLAPSED_RAIL,
             "window controls would hang off the collapsed sidebar rail"
         );
         // The research doc's provisional x = 20 is what this rules out.
-        assert!(traffic_light_span(20.0) > COLLAPSED_RAIL);
+        assert!(traffic_light_span(28.0) > COLLAPSED_RAIL);
     }
 
     #[test]
@@ -349,9 +453,13 @@ mod tests {
         assert_eq!(main["decorations"], true);
         assert_eq!(main["trafficLightPosition"]["x"], TRAFFIC_LIGHT_X);
         assert_eq!(main["trafficLightPosition"]["y"], TRAFFIC_LIGHT_Y);
-        // No transparency: A1a measured it at ~+6 points of whole-GPU
-        // utilisation at idle. If this assertion ever fails, that decision is
-        // being reversed and it needs its own measurement and sign-off.
-        assert!(main.get("transparent").is_none() || main["transparent"] == false);
+        // Transparent, with the native `sidebar` material behind the rail. A1a
+        // measured this at ~+6 points of whole-GPU utilisation at idle; the
+        // user signed off on that cost on 2026-09-19 ("There is no liquid
+        // glass anywhere" -> "proceed"). The web side keys off the same
+        // decision through `NATIVE_WINDOW_IS_OPAQUE` in windowChrome.ts.
+        assert_eq!(main["transparent"], true);
+        assert_eq!(main["windowEffects"]["effects"][0], "sidebar");
+        assert_eq!(conf["app"]["macOSPrivateApi"], true);
     }
 }

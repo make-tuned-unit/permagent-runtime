@@ -14,13 +14,13 @@ export function AttachmentChip({ filename, onRemove }: AttachmentChipProps) {
   const { colors } = useTheme();
   return (
     <div
-      className="flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] max-w-[200px]"
+      className="flex items-center gap-1.5 rounded-md px-2 py-1 text-pa-micro max-w-[200px]"
       style={{ fontFamily: font.mono, color: colors.text, backgroundColor: colors.surface, border: `1px solid ${colors.border}` }}
     >
       <FiFile size={12} className="shrink-0" style={{ color: colors.textMuted }} />
       <span className="truncate">{filename}</span>
       <Tooltip content="Remove attachment">
-        <Button
+        <Button size="legacy"
           colors={colors}
           variant="bare"
           onClick={onRemove}

@@ -625,6 +625,16 @@ pub fn create_request(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn no_arg_function_call_never_carries_null_args_20261126() {
+        let m = Message::assistant()
+            .with_tool_request("t1", Ok(CallToolRequestParams::new("card_due_list")));
+        let spec = format_messages(&[m]);
+        let call = &spec[0]["parts"][0]["functionCall"];
+        assert_eq!(call["name"], "card_due_list");
+        assert!(call.get("args").is_none_or(|a| a.is_object()), "{call}");
+    }
+
     use super::*;
     use crate::conversation::message::Message;
     use rmcp::model::{CallToolRequestParams, CallToolResult};

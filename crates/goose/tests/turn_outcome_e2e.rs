@@ -17,7 +17,8 @@ fn temp_brain() -> (tempfile::TempDir, Brain) {
     let dir = tempfile::tempdir().expect("tempdir");
     // Same ontology the daemon mounts (state.rs), so the taxonomy under test
     // is the real one rather than a stub.
-    let ontology = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/ontology.toml");
+    let ontology = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/ontology.sample.toml");
     let brain = Brain::builder()
         .data_dir(dir.path())
         .ontology_path(&ontology)
@@ -174,4 +175,12 @@ fn ignored_does_not_reinforce_but_is_still_recorded() {
         members > 0,
         "ignored outcomes must still land in the ledger"
     );
+}
+
+/// Test binaries and examples never act on real machine state (launchd,
+/// LaunchAgent plists, the user's trading bot): see
+/// `permagent::config::base::real_side_effects_forbidden`.
+#[ctor::ctor(unsafe)]
+fn forbid_real_side_effects_in_this_binary() {
+    permagent::config::base::forbid_real_side_effects();
 }

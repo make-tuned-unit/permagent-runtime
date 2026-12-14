@@ -140,6 +140,18 @@ describe('PersonFace', () => {
     expect(container.textContent).toBe('AL');
   });
 
+  it('a quiet (dimmed) face keeps its ring and initials at full ink; only a photo dims', async () => {
+    await act(async () => root.render(
+      <PersonFace name="Ada Lovelace" photoUrl={null} size={40} accent="#0ff" dimmed />,
+    ));
+    const el = container.querySelector('div[aria-label="Ada Lovelace"]') as HTMLDivElement;
+    expect(el.style.opacity).toBe('1');
+    await act(async () => root.render(
+      <PersonFace name="Ada Lovelace" photoUrl="https://example.com/a.png" size={40} accent="#0ff" dimmed />,
+    ));
+    expect((container.querySelector('img') as HTMLImageElement).style.opacity).toBe('0.42');
+  });
+
   it('active: full opacity even when dimmed, ring glow, and a scale-up', async () => {
     await act(async () => root.render(
       <PersonFace name="Ada Lovelace" photoUrl={null} size={40} accent="#00D5FF" dimmed active />,

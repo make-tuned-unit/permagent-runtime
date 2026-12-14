@@ -1,0 +1,556 @@
+{
+  "version": "v2.0-2026-12-01",
+  "source": "ui/command-center/src/components/world/shared/agentLook.ts",
+  "order": [
+    "henry",
+    "librarian",
+    "reader",
+    "watcher",
+    "steward",
+    "strix",
+    "financier",
+    "forecaster",
+    "council",
+    "polybot",
+    "picker",
+    "growth_measurement"
+  ],
+  "neutrals": {
+    "leather": "#3E3027",
+    "vellum": "#DCCDAE",
+    "graphiteJoints": "#2A2F33",
+    "faceplateGlass": "#07141A"
+  },
+  "opticFlags": {
+    "beam": 1,
+    "indexDot": 2,
+    "magnifyRight": 4,
+    "fillRight": 8,
+    "blinkSweep": 16,
+    "blinkDim": 32
+  },
+  "agents": {
+    "henry": {
+      "trimKey": "henry",
+      "trim": "#F0E6D0",
+      "paletteRow": 0,
+      "cloth": [
+        "#ECE4D3",
+        "#13262C"
+      ],
+      "metal": {
+        "color": "#E2CF9E",
+        "roughness": 0.25,
+        "metalness": 0.9
+      },
+      "ceramic": "#F1E9D8",
+      "proportions": [
+        1,
+        1,
+        1
+      ],
+      "optic": {
+        "hue": "#F6E9C9",
+        "shape": "pill",
+        "w": 0.034,
+        "h": 0.06,
+        "x": 0.085,
+        "slant": 0,
+        "lidRest": 0.18,
+        "flags": 0
+      },
+      "silhouette": {
+        "signatureTopY": 1.8,
+        "halfWidth": 0.48
+      },
+      "pick": {
+        "radius": 0.4,
+        "height": 1.8
+      }
+    },
+    "librarian": {
+      "trimKey": "librarian",
+      "trim": "#8B7E6F",
+      "paletteRow": 1,
+      "cloth": [
+        "#3B3027",
+        "#5A4A3B"
+      ],
+      "metal": {
+        "color": "#8A7350",
+        "roughness": 0.32,
+        "metalness": 0.85
+      },
+      "ceramic": "#E9E0CC",
+      "proportions": [
+        1,
+        1.07,
+        1
+      ],
+      "vellum": "#DCCDAE",
+      "optic": {
+        "hue": "#D8C8F4",
+        "shape": "slit",
+        "w": 0.06,
+        "h": 0.022,
+        "x": 0.08,
+        "slant": -0.05,
+        "lidRest": 0,
+        "flags": 2,
+        "extra": {
+          "dot": [
+            -0.08,
+            -0.03,
+            0.006
+          ]
+        }
+      },
+      "silhouette": {
+        "signatureTopY": 2.19,
+        "halfWidth": 0.3
+      },
+      "pick": {
+        "radius": 0.32,
+        "height": 2.19
+      }
+    },
+    "reader": {
+      "trimKey": "reader",
+      "trim": "#4FD1C5",
+      "paletteRow": 2,
+      "cloth": [
+        "#1E4848",
+        "#2E6462"
+      ],
+      "metal": {
+        "color": "#B58A4A",
+        "roughness": 0.32,
+        "metalness": 0.85
+      },
+      "ceramic": "#EEE7D6",
+      "proportions": [
+        0.94,
+        1.02,
+        0.96
+      ],
+      "vellum": "#DCCDAE",
+      "optic": {
+        "hue": "#A6F0D6",
+        "shape": "round",
+        "w": 0.04,
+        "h": 0.04,
+        "x": 0.09,
+        "slant": 0,
+        "lidRest": 0,
+        "pupil": 0.35,
+        "flags": 4,
+        "extra": {
+          "magnify": 1.45
+        }
+      },
+      "silhouette": {
+        "signatureTopY": 1.96,
+        "halfWidth": 0.31
+      },
+      "pick": {
+        "radius": 0.31,
+        "height": 1.96
+      }
+    },
+    "watcher": {
+      "trimKey": "watcher",
+      "trim": "#9FB8D8",
+      "paletteRow": 3,
+      "cloth": [
+        "#2E435C",
+        "#263849"
+      ],
+      "metal": {
+        "color": "#555B6E",
+        "roughness": 0.32,
+        "metalness": 0.85
+      },
+      "ceramic": "#E4E6E2",
+      "proportions": [
+        1,
+        1,
+        1
+      ],
+      "optic": {
+        "hue": "#C6DBFA",
+        "shape": "band",
+        "w": 0.15,
+        "h": 0.016,
+        "x": 0,
+        "slant": 0,
+        "lidRest": 0,
+        "flags": 32,
+        "extra": {
+          "band": [
+            0.016,
+            0.024
+          ],
+          "dot": [
+            0,
+            0,
+            0.014
+          ]
+        }
+      },
+      "silhouette": {
+        "signatureTopY": 2.3,
+        "halfWidth": 0.34
+      },
+      "pick": {
+        "radius": 0.34,
+        "height": 1.8
+      }
+    },
+    "steward": {
+      "trimKey": "steward",
+      "trim": "#7FA890",
+      "paletteRow": 4,
+      "cloth": [
+        "#5A3D29",
+        "#6D6450"
+      ],
+      "metal": {
+        "color": "#8C7A52",
+        "roughness": 0.32,
+        "metalness": 0.85
+      },
+      "ceramic": "#E8DCC4",
+      "proportions": [
+        1.06,
+        1,
+        1.02
+      ],
+      "optic": {
+        "hue": "#B6ECCB",
+        "shape": "square",
+        "w": 0.04,
+        "h": 0.036,
+        "x": 0.085,
+        "slant": 0,
+        "lidRest": 0.05,
+        "flags": 0,
+        "extra": {
+          "corner": 0.35
+        }
+      },
+      "silhouette": {
+        "signatureTopY": 1.8,
+        "halfWidth": 0.36
+      },
+      "pick": {
+        "radius": 0.36,
+        "height": 1.8
+      }
+    },
+    "strix": {
+      "trimKey": "strix",
+      "trim": "#8C4A5C",
+      "paletteRow": 5,
+      "cloth": [
+        "#2A3036",
+        "#3A424A"
+      ],
+      "metal": {
+        "color": "#4A4E54",
+        "roughness": 0.32,
+        "metalness": 0.85
+      },
+      "ceramic": "#A6B0AC",
+      "proportions": [
+        1.1,
+        1.04,
+        1.05
+      ],
+      "optic": {
+        "hue": "#F2C4D6",
+        "shape": "ring",
+        "w": 0.05,
+        "h": 0.05,
+        "x": 0.095,
+        "slant": 0,
+        "lidRest": 0,
+        "ring": 0.012,
+        "pupil": 0.016,
+        "flags": 0,
+        "extra": {
+          "browCut": 0.1,
+          "pupilWorking": 0.024
+        }
+      },
+      "silhouette": {
+        "signatureTopY": 2,
+        "halfWidth": 0.45
+      },
+      "pick": {
+        "radius": 0.45,
+        "height": 2
+      }
+    },
+    "financier": {
+      "trimKey": "financier",
+      "trim": "#C4A35A",
+      "paletteRow": 6,
+      "cloth": [
+        "#4A2230",
+        "#2C1A20"
+      ],
+      "metal": {
+        "color": "#B8964E",
+        "roughness": 0.3,
+        "metalness": 0.9
+      },
+      "ceramic": "#ECE3CF",
+      "proportions": [
+        1,
+        1,
+        1
+      ],
+      "leather": "#3A2A20",
+      "optic": {
+        "hue": "#E9EDF5",
+        "shape": "pill",
+        "w": 0.046,
+        "h": 0.024,
+        "x": 0.08,
+        "slant": 0,
+        "lidRest": 0,
+        "flags": 1,
+        "extra": {
+          "beamY": 0.045,
+          "beamHalf": 0.15,
+          "beamThickness": 0.003
+        }
+      },
+      "silhouette": {
+        "signatureTopY": 1.77,
+        "halfWidth": 0.34
+      },
+      "pick": {
+        "radius": 0.34,
+        "height": 1.77
+      }
+    },
+    "forecaster": {
+      "trimKey": "forecaster",
+      "trim": "#8E7CC3",
+      "paletteRow": 7,
+      "cloth": [
+        "#34365F",
+        "#4B4E86"
+      ],
+      "metal": {
+        "color": "#A08555",
+        "roughness": 0.32,
+        "metalness": 0.85
+      },
+      "ceramic": "#D3DFE0",
+      "proportions": [
+        1,
+        1,
+        1
+      ],
+      "vellum": "#D8D2F0",
+      "optic": {
+        "hue": "#CEC4F6",
+        "shape": "orbit",
+        "w": 0.03,
+        "h": 0.03,
+        "x": 0.09,
+        "slant": 0,
+        "lidRest": 0,
+        "ring": 0.004,
+        "flags": 0,
+        "extra": {
+          "orbit": [
+            0.048,
+            0.028,
+            0.3
+          ]
+        }
+      },
+      "silhouette": {
+        "signatureTopY": 1.91,
+        "halfWidth": 0.5
+      },
+      "pick": {
+        "radius": 0.42,
+        "height": 1.91
+      }
+    },
+    "council": {
+      "trimKey": "council",
+      "trim": "#A87BA8",
+      "paletteRow": 8,
+      "cloth": [
+        "#6E6863",
+        "#57524E"
+      ],
+      "metal": {
+        "color": "#A08555",
+        "roughness": 0.32,
+        "metalness": 0.85
+      },
+      "ceramic": "#E7E2D8",
+      "proportions": [
+        1,
+        1,
+        1
+      ],
+      "optic": {
+        "hue": "#EEC8EC",
+        "shape": "triad",
+        "w": 0.022,
+        "h": 0.022,
+        "x": 0.09,
+        "slant": 0,
+        "lidRest": 0,
+        "flags": 0
+      },
+      "silhouette": {
+        "signatureTopY": 1.95,
+        "halfWidth": 0.36
+      },
+      "pick": {
+        "radius": 0.36,
+        "height": 1.95
+      }
+    },
+    "polybot": {
+      "trimKey": "polybot",
+      "trim": "#5F7FA8",
+      "paletteRow": 9,
+      "cloth": [
+        "#39424C",
+        "#2A2F36"
+      ],
+      "metal": {
+        "color": "#555B6E",
+        "roughness": 0.32,
+        "metalness": 0.85
+      },
+      "ceramic": "#DADDDC",
+      "proportions": [
+        1,
+        1,
+        1
+      ],
+      "optic": {
+        "hue": "#B6C4F4",
+        "shape": "grid",
+        "w": 0.086,
+        "h": 0.04,
+        "x": 0,
+        "slant": 0,
+        "lidRest": 0,
+        "flags": 16,
+        "extra": {
+          "grid": {
+            "px": 0.034,
+            "gap": 0.012
+          }
+        }
+      },
+      "silhouette": {
+        "signatureTopY": 1.8,
+        "halfWidth": 0.35
+      },
+      "pick": {
+        "radius": 0.35,
+        "height": 1.8
+      }
+    },
+    "picker": {
+      "trimKey": "picker",
+      "trim": "#8FA85F",
+      "paletteRow": 10,
+      "cloth": [
+        "#6A7150",
+        "#8A7A55"
+      ],
+      "metal": {
+        "color": "#A08555",
+        "roughness": 0.32,
+        "metalness": 0.85
+      },
+      "ceramic": "#E2D4B5",
+      "proportions": [
+        1,
+        0.95,
+        1
+      ],
+      "leather": "#5E4630",
+      "vellum": "#DCCDAE",
+      "optic": {
+        "hue": "#D6EDB2",
+        "shape": "pill",
+        "w": 0.036,
+        "h": 0.054,
+        "x": 0.085,
+        "slant": 0.06,
+        "lidRest": [
+          0,
+          0.4
+        ],
+        "flags": 0
+      },
+      "silhouette": {
+        "signatureTopY": 1.77,
+        "halfWidth": 0.44
+      },
+      "pick": {
+        "radius": 0.44,
+        "height": 1.77
+      }
+    },
+    "growth_measurement": {
+      "trimKey": "growthMeasurement",
+      "trim": "#6BB464",
+      "paletteRow": 11,
+      "cloth": [
+        "#2F4A34",
+        "#556048"
+      ],
+      "metal": {
+        "color": "#A08555",
+        "roughness": 0.32,
+        "metalness": 0.85
+      },
+      "ceramic": "#E6E3CF",
+      "proportions": [
+        1,
+        1,
+        1
+      ],
+      "optic": {
+        "hue": "#BDEFB8",
+        "shape": "ringFill",
+        "w": 0.04,
+        "h": 0.04,
+        "x": 0.085,
+        "slant": 0,
+        "lidRest": 0,
+        "ring": 0.01,
+        "flags": 8,
+        "extra": {
+          "fill": [
+            0.5,
+            1
+          ]
+        }
+      },
+      "silhouette": {
+        "signatureTopY": 2.05,
+        "halfWidth": 0.38
+      },
+      "pick": {
+        "radius": 0.38,
+        "height": 2.05
+      }
+    }
+  }
+}

@@ -25,6 +25,21 @@ pub const POLYBOT_VAULT_KEY: &str = "polybot_vault";
 /// disclaimer. The card and Start path stay dark without this.
 pub const POLYBOT_ENABLED_KEY: &str = "polybot_enabled";
 
+/// Why real Polybot control refuses in a test binary. Every path that writes
+/// the LaunchAgent plist or the secrets sidecar, touches `PAUSED`, runs
+/// `launchctl` or `pip`, or resolves the user's real checkout checks this
+/// first, so no test can start, stop or reconfigure a real bot, whatever the
+/// test config or the environment says.
+pub const TEST_GATE: &str = "real Polybot control is disabled in test builds";
+
+fn refuse_in_tests() -> Result<(), String> {
+    if crate::config::base::real_side_effects_forbidden() {
+        Err(TEST_GATE.to_string())
+    } else {
+        Ok(())
+    }
+}
+
 /// True only when the user has opted in. Missing key is off.
 pub fn is_enabled() -> bool {
     crate::config::Config::global()
@@ -63,6 +78,9 @@ const WALLET_KEYS: &[&str] = &["POLYMARKET_WALLET_PRIVATE_KEY", "POLYMARKET_PRIV
 /// does not silently empty the card. APFS is case-insensitive; we still
 /// try both spellings so a case-sensitive disk finds `polybot`.
 pub fn polybot_root() -> Option<PathBuf> {
+    if crate::config::base::real_side_effects_forbidden() {
+        return None;
+    }
     if let Ok(configured) = crate::config::Config::global().get_param::<String>(POLYBOT_ROOT_KEY) {
         let p = PathBuf::from(shellexpand::tilde(&configured).into_owned());
         if looks_like_polybot(&p) {
@@ -128,6 +146,63 @@ pub fn status() -> PolybotStatus {
         };
     };
     status_from_root(&root)
+}
+
+/// What the Finance board shows for Polybot, without ever blocking the request.
+///
+/// 2026-11-06 flow stress test (Area 7): `GET /api/finance` hung for over 60 s.
+/// `status()` reads `logs/bankroll.json`, which here was an iCloud placeholder
+/// whose contents weren't downloaded; the synchronous read blocked a runtime
+/// worker, and it ran even with the desk switched off.
+///
+/// Now, a disabled desk reads nothing from the checkout (it only reports
+/// whether one exists). An enabled desk reads on a blocking thread with a
+/// deadline. At most one read is in flight, so a stuck file cannot pile up
+/// threads; while one is stuck, the board says the status is unavailable. A
+/// timeout cannot cancel blocked file I/O, so the stuck read is left to finish
+/// on its own.
+pub async fn board_status(enabled: bool, deadline: Duration) -> PolybotStatus {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+    if !enabled {
+        let root = polybot_root();
+        return PolybotStatus {
+            found: root.is_some(),
+            root: root.map(|r| r.display().to_string()),
+            detail: Some("Polybot desk is off; its files were not read".into()),
+            ..Default::default()
+        };
+    }
+    let unavailable = |why: &str| PolybotStatus {
+        detail: Some(format!(
+            "Polybot status unavailable: {why} (a file in the Polybot checkout may not be \
+             downloaded from iCloud yet)"
+        )),
+        ..Default::default()
+    };
+    if IN_FLIGHT
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return unavailable("an earlier read has not finished");
+    }
+    let task = tokio::task::spawn_blocking(|| {
+        let s = status();
+        IN_FLIGHT.store(false, Ordering::Release);
+        s
+    });
+    match tokio::time::timeout(deadline, task).await {
+        Ok(Ok(s)) => s,
+        Ok(Err(_)) => {
+            IN_FLIGHT.store(false, Ordering::Release);
+            unavailable("the read failed")
+        }
+        Err(_) => unavailable(&format!(
+            "reading it took longer than {}s",
+            deadline.as_secs()
+        )),
+    }
 }
 
 fn status_from_root(root: &Path) -> PolybotStatus {
@@ -276,7 +351,7 @@ fn credentials_at(root: &Path) -> CredentialProbe {
             ready: false,
             path: Some(path.display().to_string()),
             detail: format!(
-                "credentials at {} are missing {}. Prefer Settings → Search & tools (keychain).",
+                "credentials at {} are missing {}. Prefer Settings → Services (keychain).",
                 path.display(),
                 missing_keys(&merged).join(", ")
             ),
@@ -287,7 +362,7 @@ fn credentials_at(root: &Path) -> CredentialProbe {
         path: None,
         detail: format!(
             "Polymarket keys are not in the keychain. Add them on the Finance tab or in \
-             Settings → Search & tools. Missing {}.",
+             Settings → Services. Missing {}.",
             missing_keys(&present).join(", ")
         ),
     }
@@ -307,7 +382,9 @@ fn vault_candidates(root: &Path) -> Vec<PathBuf> {
             out.push(p);
         }
     }
-    if let Some(home) = dirs::home_dir() {
+    // A test binary never looks at the real home's credential files.
+    let forbidden = crate::config::base::real_side_effects_forbidden();
+    if let Some(home) = dirs::home_dir().filter(|_| !forbidden) {
         out.push(root.join("credentials.env"));
         out.push(home.join(".permagent/polymarket.env"));
         out.push(home.join(".openclaw/vault/config/polymarket/credentials.env"));
@@ -433,6 +510,7 @@ fn is_quiet_hours() -> bool {
 
 /// Clear the kill switch and bring the bot up through launchd.
 pub async fn start() -> Result<String, String> {
+    refuse_in_tests()?;
     if !is_enabled() {
         return Err(
             "Polybot is off — turn it on from the Finance tab (risk disclaimer) first".into(),
@@ -448,6 +526,7 @@ pub async fn start() -> Result<String, String> {
 
 /// Write `PAUSED` so the running loop exits, then ask launchd to stop.
 pub fn pause() -> Result<String, String> {
+    refuse_in_tests()?;
     let root = require_root()?;
     std::fs::write(root.join("PAUSED"), b"").map_err(|e| format!("could not write PAUSED: {e}"))?;
     if let Some(pid) = live_pid(&root) {
@@ -462,6 +541,230 @@ pub fn pause() -> Result<String, String> {
 /// Alias for [`start`]: clear `PAUSED` and kick launchd.
 pub async fn resume() -> Result<String, String> {
     start().await
+}
+
+/// `risk_gate` action class for a Polybot start the agent asked for. Pinned
+/// at Tier 2 in `risk_policy` immediately before each card is filed (see
+/// [`request_start_approval`]), so only the owner's own answer in the app
+/// approves it. The chat relay answers as `henry-policy`, which the tier gate
+/// refuses.
+pub const START_ACTION_CLASS: &str = "polybot_start";
+
+/// What the tool says when the kill switch is set. It never clears `PAUSED`.
+pub const KILL_SWITCH_OWNER_ONLY: &str = "Polybot's PAUSED kill switch is set. Only the owner \
+     can clear it, from the Finance tab; this tool will not clear it or ask to.";
+
+/// How long an agent's start request stays approvable. An approval given
+/// later starts nothing: the market, the bankroll and the owner's intent may
+/// all have moved since the request was filed.
+const START_REQUEST_TTL_HOURS: i64 = 24;
+
+/// One approved start at a time. The effect outbox re-claims an effect whose
+/// run lease ran out, and a slow first start (venv install, launchd) must not
+/// race a second one: the second is refused, never queued behind the lock.
+static START_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Upper bound on one approved start, long enough for a first-time `pip`
+/// install of the bot's requirements. The lock is never held longer.
+const START_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+/// Whether a start request filed at `created_at` is too old to act on. An
+/// unreadable stamp counts as expired.
+pub fn start_request_expired(created_at: &str, now: chrono::DateTime<chrono::Utc>) -> bool {
+    parse_timestamp(created_at).is_none_or(|created| {
+        now.signed_duration_since(created) > chrono::Duration::hours(START_REQUEST_TTL_HOURS)
+    })
+}
+
+/// Where the agent's request to start Polybot stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartRequest {
+    /// `PAUSED` is set: refused, nothing filed.
+    KillSwitchSet,
+    /// The bot is already running: nothing to approve.
+    AlreadyRunning(u32),
+    /// A Decision Inbox card is waiting for the owner. `already_open` when an
+    /// earlier request was still unanswered, so no second card was filed.
+    Filed {
+        decision_id: String,
+        already_open: bool,
+    },
+}
+
+/// The agent's `polybot_start` tool. It never starts the bot and never clears
+/// `PAUSED`, in any permission mode: it files a Tier-2 `risk_gate` card, and
+/// the bot starts only when the owner approves that card in the app (the
+/// decision's effect calls [`start_approved`]).
+///
+/// This gates the TOOL, not the agent. The agent's unrestricted shell can
+/// still delete `PAUSED`, run `launchctl`, or read `secrets/daemon_token.json`
+/// and call the Finance routes. Closing that needs a sandboxed agent shell and
+/// an owner credential distinct from the daemon token; neither exists yet.
+pub async fn request_start_approval(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+) -> Result<StartRequest, String> {
+    if !is_enabled() {
+        return Err("Polybot is off — the owner turns it on from the Finance tab".into());
+    }
+    let root = require_root()?;
+    request_start_approval_at(pool, &root).await
+}
+
+async fn request_start_approval_at(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    root: &Path,
+) -> Result<StartRequest, String> {
+    if root.join("PAUSED").is_file() {
+        return Ok(StartRequest::KillSwitchSet);
+    }
+    if let Some(pid) = live_pid(root) {
+        return Ok(StartRequest::AlreadyRunning(pid));
+    }
+    // An open card older than its approval window is not reused: approving it
+    // would start nothing, so a fresh one is filed. Same timestamp format as
+    // `decisions.created_at`, so the comparison is lexical.
+    let open = sqlx::query_scalar::<_, String>(
+        "SELECT id FROM decisions WHERE kind = 'risk_gate' AND status = 'open' \
+         AND json_extract(payload_json, '$.action_class') = ? \
+         AND created_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?) \
+         ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(START_ACTION_CLASS)
+    .bind(format!("-{START_REQUEST_TTL_HOURS} hours"))
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    if let Some(decision_id) = open {
+        return Ok(StartRequest::Filed {
+            decision_id,
+            already_open: true,
+        });
+    }
+    let payload = crate::decisions::RiskGatePayload {
+        action_class: START_ACTION_CLASS.to_string(),
+        description: "starting Polybot, which can then place real-money Polymarket orders"
+            .to_string(),
+        requested_by: "financier".to_string(),
+        repo_target: None,
+        sell_notice: None,
+    };
+    let detail = format!(
+        "The agent asked to start your Polybot (launchd job {LAUNCH_LABEL}, checkout {}). \
+         Once it runs, it sizes and places real Polymarket orders on its own.\n\n\
+         Approving starts it only while the PAUSED kill switch is clear: an approval never \
+         clears PAUSED. Declining changes nothing.",
+        root.display()
+    );
+    // Pinned where it is read: `create_decision` stamps the card's tier from
+    // `risk_policy`, so an UPSERT right before filing means neither an edited
+    // policy row nor a change to the unknown-class default files it below 2.
+    sqlx::query(
+        "INSERT INTO risk_policy (action_class, tier, rationale) \
+         VALUES (?, 2, 'Starting the real-money Polybot: owner only') \
+         ON CONFLICT(action_class) DO UPDATE SET tier = excluded.tier",
+    )
+    .bind(START_ACTION_CLASS)
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    let decision = crate::decisions::create_decision(
+        pool,
+        crate::decisions::NewDecision {
+            kind: "risk_gate".to_string(),
+            headline: Some("Start Polybot? It can place real-money orders".to_string()),
+            detail: Some(detail),
+            payload: serde_json::to_value(&payload).map_err(|e| e.to_string())?,
+            action_class: Some(START_ACTION_CLASS.to_string()),
+            ..Default::default()
+        },
+    )
+    .await?;
+    if decision.kind == "malformed" {
+        return Err(format!(
+            "the start request was rejected as malformed: {}",
+            decision.detail
+        ));
+    }
+    Ok(StartRequest::Filed {
+        decision_id: decision.id,
+        already_open: false,
+    })
+}
+
+/// The effect of the owner approving a [`START_ACTION_CLASS`] card. Re-checks
+/// at effect time and never clears `PAUSED`: if the owner set the kill switch
+/// after the card was filed, the approval starts nothing.
+pub async fn start_approved() -> Result<String, String> {
+    refuse_in_tests()?;
+    if !is_enabled() {
+        return Err("Polybot is off — turn it on from the Finance tab first".into());
+    }
+    let root = require_root()?;
+    start_approved_with(&root, START_TIMEOUT, |root| async move {
+        ensure_running(&root).await
+    })
+    .await
+}
+
+/// [`start_approved`] for a resolved checkout, with the step that brings the
+/// bot up injected, so the approval path is testable with a stub starter.
+/// Never clears `PAUSED`: while it is set, the starter is not called.
+/// A start already running refuses the second one, and the starter is
+/// abandoned after `limit`, so the lock is never held indefinitely.
+pub async fn start_approved_with<F, Fut>(
+    root: &Path,
+    limit: Duration,
+    starter: F,
+) -> Result<String, String>
+where
+    F: FnOnce(PathBuf) -> Fut,
+    Fut: std::future::Future<Output = Result<String, String>>,
+{
+    let Ok(_one_start_at_a_time) = START_LOCK.try_lock() else {
+        return Err("a Polybot start is already in progress".into());
+    };
+    if root.join("PAUSED").is_file() {
+        return Err(
+            "the PAUSED kill switch is set and an approval never clears it; resume Polybot \
+             from the Finance tab instead"
+                .into(),
+        );
+    }
+    tokio::time::timeout(limit, starter(root.to_path_buf()))
+        .await
+        .map_err(|_| {
+            format!(
+                "the start did not finish within {}s; check Polybot's logs before asking again",
+                limit.as_secs()
+            )
+        })?
+}
+
+/// The agent's `polybot_scan`: a scan for a bot that is ALREADY running.
+/// Unlike [`request_scan`] (the owner's Finance tab), it never starts a
+/// stopped bot; starting goes through [`request_start_approval`].
+pub fn request_scan_if_running() -> Result<String, String> {
+    let root = require_root()?;
+    scan_if_running_at(&root)
+}
+
+fn scan_if_running_at(root: &Path) -> Result<String, String> {
+    if root.join("PAUSED").is_file() {
+        return Err(KILL_SWITCH_OWNER_ONLY.to_string());
+    }
+    if live_pid(root).is_none() {
+        return Err(
+            "Polybot is not running. Starting it needs the owner's approval: call \
+             polybot_start to file the request."
+                .to_string(),
+        );
+    }
+    write_full_scan_trigger(root)?;
+    Ok(
+        "full scan requested — the running loop picks it up within a few seconds. \
+         A cycle can take 10–15 minutes; poll polybot_status rather than starting another."
+            .into(),
+    )
 }
 
 /// Ask a running bot for a full scan. Starts it if it is down (startup
@@ -503,6 +806,7 @@ fn write_full_scan_trigger(root: &Path) -> Result<(), String> {
 }
 
 async fn ensure_running(root: &Path) -> Result<String, String> {
+    refuse_in_tests()?;
     if let Some(pid) = live_pid(root) {
         return Ok(format!("Polybot is already running (pid {pid})"));
     }
@@ -620,6 +924,7 @@ fn launch_plist_body(
 /// so launchd can point `POLYBOT_VAULT` at a path that is not the keychain
 /// JSON blob and is not the LaunchAgent plist.
 fn materialize_runtime_env(root: &Path) -> Result<PathBuf, String> {
+    refuse_in_tests()?;
     let dest = dirs::home_dir()
         .ok_or("no home directory")?
         .join(".permagent/runtime/polybot.env");
@@ -680,6 +985,7 @@ async fn ensure_python_for_bot(root: &Path) -> Result<PathBuf, String> {
 }
 
 async fn install_bot_venv(root: &Path) -> Result<(), String> {
+    refuse_in_tests()?;
     let req = root.join("requirements.txt");
     if !req.is_file() {
         return Err(format!(
@@ -748,6 +1054,7 @@ async fn run(bin: &str, args: &[&str]) -> Result<String, String> {
 }
 
 fn launchctl_kill() -> Result<(), String> {
+    refuse_in_tests()?;
     if !cfg!(target_os = "macos") {
         return Ok(());
     }
@@ -765,6 +1072,7 @@ fn launchctl_kill() -> Result<(), String> {
 }
 
 fn require_root() -> Result<PathBuf, String> {
+    refuse_in_tests()?;
     polybot_root().ok_or_else(|| {
         format!(
             "no Polybot checkout found (looked for polybot under {}). \
@@ -821,6 +1129,18 @@ mod tests {
         fs::write(dir.join("main.py"), "print('polybot')\n").unwrap();
         fs::write(dir.join("config.py"), "PAUSED_FILE = 'PAUSED'\n").unwrap();
         fs::create_dir(dir.join("logs")).unwrap();
+    }
+
+    /// A disabled desk answers at once and reads nothing from the checkout.
+    #[tokio::test]
+    async fn disabled_desk_board_status_reads_no_checkout_files() {
+        let s = board_status(false, Duration::from_millis(1)).await;
+        assert!(
+            s.detail.as_deref().unwrap_or("").contains("desk is off"),
+            "{s:?}"
+        );
+        assert_eq!(s.current_balance, None);
+        assert!(!s.running);
     }
 
     #[test]
@@ -1031,5 +1351,260 @@ mod tests {
             body.contains("<false/>"),
             "KeepAlive must be off — PAUSED exits"
         );
+    }
+
+    async fn decisions_pool() -> sqlx::Pool<sqlx::Sqlite> {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::session::spectral_schema::init_spectral_db(&pool)
+            .await
+            .unwrap();
+        pool
+    }
+
+    async fn start_requests(pool: &sqlx::Pool<sqlx::Sqlite>) -> i64 {
+        sqlx::query_scalar(
+            "SELECT COUNT(*) FROM decisions \
+             WHERE json_extract(payload_json, '$.action_class') = ?",
+        )
+        .bind(START_ACTION_CLASS)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_agent_never_clears_the_kill_switch_and_files_nothing_while_it_is_set() {
+        let pool = decisions_pool().await;
+        let dir = tempdir().unwrap();
+        write_checkout(dir.path());
+        fs::write(dir.path().join("PAUSED"), "").unwrap();
+
+        let outcome = request_start_approval_at(&pool, dir.path()).await.unwrap();
+        assert_eq!(outcome, StartRequest::KillSwitchSet);
+        assert!(dir.path().join("PAUSED").is_file(), "PAUSED must survive");
+        assert_eq!(start_requests(&pool).await, 0);
+        assert!(KILL_SWITCH_OWNER_ONLY.contains("Only the owner"));
+    }
+
+    #[tokio::test]
+    async fn the_start_card_is_tier_2_even_if_the_policy_row_was_downgraded() {
+        let pool = decisions_pool().await;
+        sqlx::query(
+            "INSERT OR REPLACE INTO risk_policy (action_class, tier, rationale) \
+             VALUES (?, 0, 'downgraded by hand')",
+        )
+        .bind(START_ACTION_CLASS)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let dir = tempdir().unwrap();
+        write_checkout(dir.path());
+
+        let filed = request_start_approval_at(&pool, dir.path()).await.unwrap();
+        let decision_id = match filed {
+            StartRequest::Filed { decision_id, .. } => decision_id,
+            other => panic!("expected a card, got {other:?}"),
+        };
+        let decision = crate::decisions::get_decision(&pool, &decision_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(decision.tier, 2);
+        let policy: i64 = sqlx::query_scalar("SELECT tier FROM risk_policy WHERE action_class = ?")
+            .bind(START_ACTION_CLASS)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(policy, 2, "the policy row is pinned back to Tier 2");
+    }
+
+    #[test]
+    fn a_start_request_expires_after_a_day() {
+        let now = parse_timestamp("2026-11-17T12:00:00Z").unwrap();
+        assert!(!start_request_expired("2026-11-16T12:00:01.000Z", now));
+        assert!(start_request_expired("2026-11-16T11:59:59.000Z", now));
+        assert!(
+            start_request_expired("not a time", now),
+            "unreadable is expired"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_agent_start_is_a_tier_2_card_the_agent_cannot_approve() {
+        let pool = decisions_pool().await;
+        let dir = tempdir().unwrap();
+        write_checkout(dir.path());
+
+        let first = request_start_approval_at(&pool, dir.path()).await.unwrap();
+        let decision_id = match first {
+            StartRequest::Filed {
+                decision_id,
+                already_open: false,
+            } => decision_id,
+            other => panic!("expected a new card, got {other:?}"),
+        };
+        let decision = crate::decisions::get_decision(&pool, &decision_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(decision.kind, "risk_gate");
+        assert_eq!(decision.tier, 2, "only the owner may approve a start");
+        assert_eq!(decision.payload["action_class"], START_ACTION_CLASS);
+        assert!(!dir.path().join("PAUSED").exists());
+        assert!(!dir.path().join("polybot.pid").exists(), "nothing started");
+
+        // Asking again while the card is open files nothing new.
+        let again = request_start_approval_at(&pool, dir.path()).await.unwrap();
+        assert_eq!(
+            again,
+            StartRequest::Filed {
+                decision_id: decision_id.clone(),
+                already_open: true
+            }
+        );
+        assert_eq!(start_requests(&pool).await, 1);
+
+        // The chat relay answers as henry-policy: refused for a Tier-2 card.
+        let err = crate::decisions::answer_decision(
+            &pool,
+            &decision_id,
+            &crate::decisions::DecisionAnswer {
+                answer: "approve".to_string(),
+                ..Default::default()
+            },
+            crate::decisions::ACTOR_HENRY,
+        )
+        .await
+        .expect_err("the chat relay must not approve a Tier-2 card");
+        assert!(matches!(err, crate::decisions::AnswerError::Forbidden(_)));
+    }
+
+    #[tokio::test]
+    #[serial_test::serial(polybot_start_lock)]
+    async fn an_approved_start_never_clears_the_kill_switch() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        let dir = tempdir().unwrap();
+        write_checkout(dir.path());
+        fs::write(dir.path().join("PAUSED"), "").unwrap();
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = calls.clone();
+        let err = start_approved_with(dir.path(), START_TIMEOUT, move |_| async move {
+            seen.fetch_add(1, Ordering::SeqCst);
+            Ok("stub started".to_string())
+        })
+        .await
+        .unwrap_err();
+        assert!(err.contains("never clears"), "{err}");
+        assert!(dir.path().join("PAUSED").is_file(), "PAUSED must survive");
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "PAUSED blocks the start");
+
+        // Kill switch clear: the injected starter, and only it, runs.
+        fs::remove_file(dir.path().join("PAUSED")).unwrap();
+        let seen = calls.clone();
+        let root = dir.path().to_path_buf();
+        let started = start_approved_with(dir.path(), START_TIMEOUT, move |got| async move {
+            assert_eq!(got, root);
+            seen.fetch_add(1, Ordering::SeqCst);
+            Ok("stub started".to_string())
+        })
+        .await
+        .unwrap();
+        assert_eq!(started, "stub started");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    #[serial_test::serial(polybot_start_lock)]
+    async fn a_second_start_is_refused_and_a_hung_start_is_abandoned() {
+        let dir = tempdir().unwrap();
+        write_checkout(dir.path());
+
+        let held = START_LOCK.try_lock().unwrap();
+        let err = start_approved_with(dir.path(), START_TIMEOUT, |_| async {
+            Ok("must not run".to_string())
+        })
+        .await
+        .unwrap_err();
+        assert!(err.contains("already in progress"), "{err}");
+        drop(held);
+
+        let err = start_approved_with(dir.path(), Duration::from_millis(20), |_| {
+            std::future::pending::<Result<String, String>>()
+        })
+        .await
+        .unwrap_err();
+        assert!(err.contains("did not finish"), "{err}");
+        assert!(START_LOCK.try_lock().is_ok(), "released after a timeout");
+    }
+
+    #[tokio::test]
+    async fn an_open_card_past_its_approval_window_is_replaced() {
+        let pool = decisions_pool().await;
+        let dir = tempdir().unwrap();
+        write_checkout(dir.path());
+
+        let first = match request_start_approval_at(&pool, dir.path()).await.unwrap() {
+            StartRequest::Filed { decision_id, .. } => decision_id,
+            other => panic!("expected a card, got {other:?}"),
+        };
+        sqlx::query("UPDATE decisions SET created_at = '2026-01-01T00:00:00.000Z' WHERE id = ?")
+            .bind(&first)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        match request_start_approval_at(&pool, dir.path()).await.unwrap() {
+            StartRequest::Filed {
+                decision_id,
+                already_open,
+            } => {
+                assert!(!already_open, "a stale card is not reused");
+                assert_ne!(decision_id, first);
+            }
+            other => panic!("expected a fresh card, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn every_real_control_path_refuses_in_a_test_build() {
+        assert!(crate::config::base::real_side_effects_forbidden());
+        assert!(polybot_root().is_none(), "never the user's real checkout");
+        assert_eq!(require_root().unwrap_err(), TEST_GATE);
+        assert_eq!(start().await.unwrap_err(), TEST_GATE);
+        assert_eq!(pause().unwrap_err(), TEST_GATE);
+        assert_eq!(start_approved().await.unwrap_err(), TEST_GATE);
+        assert_eq!(launchctl_kill().unwrap_err(), TEST_GATE);
+
+        // Even handed a real-looking checkout, nothing is written or launched.
+        let dir = tempdir().unwrap();
+        write_checkout(dir.path());
+        assert_eq!(ensure_running(dir.path()).await.unwrap_err(), TEST_GATE);
+        assert_eq!(install_bot_venv(dir.path()).await.unwrap_err(), TEST_GATE);
+        assert_eq!(materialize_runtime_env(dir.path()).unwrap_err(), TEST_GATE);
+        assert!(!dir.path().join("PAUSED").exists());
+        assert!(!dir.path().join(".venv").exists());
+    }
+
+    #[test]
+    fn the_agent_scan_never_starts_a_stopped_bot() {
+        let dir = tempdir().unwrap();
+        write_checkout(dir.path());
+
+        let err = scan_if_running_at(dir.path()).unwrap_err();
+        assert!(err.contains("polybot_start"), "{err}");
+        assert!(!dir.path().join(FULL_SCAN_FILE).exists());
+
+        fs::write(dir.path().join("PAUSED"), "").unwrap();
+        assert_eq!(
+            scan_if_running_at(dir.path()).unwrap_err(),
+            KILL_SWITCH_OWNER_ONLY
+        );
+        assert!(dir.path().join("PAUSED").is_file());
     }
 }

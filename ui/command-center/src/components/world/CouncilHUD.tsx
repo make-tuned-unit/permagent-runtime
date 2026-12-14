@@ -62,7 +62,7 @@ export function CouncilHUD({ visible, onClose }: CouncilHUDProps) {
     <HudShell
       visible={visible}
       onClose={onClose}
-      title="THE COUNCIL"
+      title="The Council"
       statusPill={<Chip kind="static" color={COUNCIL_TRIM}>{status.label}</Chip>}
     >
       <div style={{ padding: `${space.xs}px 14px ${space.md}px` }}>
@@ -73,7 +73,7 @@ export function CouncilHUD({ visible, onClose }: CouncilHUDProps) {
         </span>
       </div>
 
-      <Section title="WHEN" trimColor={COUNCIL_TRIM}>
+      <Section title="When" trimColor={COUNCIL_TRIM}>
         <div style={{ fontSize: textSize.micro, color: colors.text, lineHeight: 1.5 }}>
           Sundays at 22:00, your local time — with a Monday catch-up if the
           machine was asleep. Nothing reports a session starting yet, so this
@@ -81,7 +81,7 @@ export function CouncilHUD({ visible, onClose }: CouncilHUDProps) {
         </div>
       </Section>
 
-      <Section title="LAST SESSION" trimColor={COUNCIL_TRIM}>
+      <Section title="Last Session" trimColor={COUNCIL_TRIM}>
         {error ? (
           <div style={{ fontSize: textSize.micro, color: COLORS.neonAmber, lineHeight: 1.5 }}>
             Couldn't read the Council record — {error}

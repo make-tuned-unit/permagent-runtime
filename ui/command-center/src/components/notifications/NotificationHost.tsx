@@ -2,24 +2,38 @@
 // Mounted once at App root. Every item is a real daemon event (see
 // lib/notifications.ts); clicking one deep-links to its surface.
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type CSSProperties } from 'react';
 import {
   useNotifications,
   markAllRead,
+  markRead,
   setTrayOpen,
   useTrayOpen,
+  activateNotificationDestination,
   type AppNotification,
 } from '../../lib/notifications';
-import { navigateToTool, useCommandCenter } from '../../lib/store';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { useCommandCenter } from '../../lib/store';
+import { font, radius, shape, space, textSize, type, z } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
-import { useGlass } from '../common/Glass';
+import { ShapeInsetContext, useConcentricRadius, useGlass } from '../common/Glass';
+import { ListRow } from '../common/ListRow';
+import { Button } from '../common/Button';
 import { ToastCard } from './Toast';
+import { useDecisions } from '../dashboard/decisions/useDecisions';
+import { summarizeDecisions } from '../dashboard/decisions/summary';
+import { trayDecisionState, trayIsQuiet, type TrayDecisionState } from './trayAttention';
+import { listenOutsideClick } from '../../lib/outsideClick';
+import { Presence } from '../common/Presence';
 
 const TOAST_MS = 6000;
 /** Never more than this many stacked at once — a wall of toasts is its own
  *  kind of noise. */
 const MAX_TOASTS = 3;
+
+/** Gap between the rail's edge and the tray. */
+const TRAY_GAP = 8;
+/** Used until the rail can be measured (and if it ever cannot be found). */
+const RAIL_FALLBACK_LEFT = 84;
 
 export function NotificationHost() {
   const { colors } = useTheme();
@@ -49,7 +63,7 @@ export function NotificationHost() {
   // forever with no way to dismiss it.
   const newestId = items[0]?.id;
   useEffect(() => {
-    if (!newestId || open) return;
+    if (!newestId || (open && !items[0]?.action)) return;
     setToastIds((prev) => (prev.includes(newestId) ? prev : [newestId, ...prev].slice(0, MAX_TOASTS)));
   }, [newestId, open]);
 
@@ -78,35 +92,46 @@ export function NotificationHost() {
   const dismissToast = (id: string) =>
     setToastIds((prev) => prev.filter((tid) => tid !== id));
 
-  const activate = (n: AppNotification) => {
+  const activate = (n: AppNotification): boolean => {
     // A custom action (e.g. "note saved" → the exact note) wins; a notification
     // carrying a link (e.g. a Watcher nudge's source article) opens it in the
     // in-app browser on the Build tab; otherwise fall back to the target tab.
-    if (n.onActivate) {
-      n.onActivate();
-    } else if (n.url) {
-      useCommandCenter.getState().openInBrowser(n.url);
-    } else if (n.target) {
-      navigateToTool(n.target);
-    }
+    const activated = activateNotificationDestination(n);
+    // A destination missing from the user's workspace layouts is a failed
+    // route, not an acknowledged notification. Keep the tray open and item
+    // unread so its destination can be retried after the layout is restored.
+    if (!activated) return false;
     setTrayOpen(false);
-    markAllRead();
+    markRead(n.id);
+    return true;
   };
 
-  // Click-away dismissal: any press outside the tray (and outside the bell
-  // row, whose own toggle handles those clicks) closes the tray and marks
-  // read — same as closing via the bell. Capture phase so it wins even when
-  // the clicked surface stops propagation.
+  // Click-away dismissal: a click outside the tray (and outside the bell
+  // row, whose own toggle handles those clicks) closes without acknowledging
+  // unseen items. On the click, not the press (C6, WCAG 2.5.2).
   useEffect(() => {
     if (!open) return;
-    const onPress = (e: MouseEvent) => {
-      const el = e.target as Element | null;
-      if (el?.closest('[data-notifications-ui]')) return;
-      markAllRead();
-      setTrayOpen(false);
+    return listenOutsideClick(
+      t => Boolean((t instanceof Element ? t : t.parentElement)?.closest('[data-notifications-ui]')),
+      () => setTrayOpen(false),
+    );
+  }, [open]);
+
+  // The tray hangs off the sidebar rail's real right edge. It used to be a
+  // flat `left: 60`, which is the COLLAPSED rail's width: with the rail
+  // expanded the tray opened on top of it (QA 2026-09-20). Measured when it
+  // opens and on resize, so it follows the rail either way.
+  const [trayLeft, setTrayLeft] = useState(RAIL_FALLBACK_LEFT);
+  useEffect(() => {
+    if (!open) return;
+    const place = () => {
+      const rail = document.querySelector('[data-pa-rail]');
+      const right = rail?.getBoundingClientRect().right;
+      setTrayLeft(right && right > 0 ? Math.round(right) + TRAY_GAP : RAIL_FALLBACK_LEFT);
     };
-    document.addEventListener('mousedown', onPress, true);
-    return () => document.removeEventListener('mousedown', onPress, true);
+    place();
+    window.addEventListener('resize', place);
+    return () => window.removeEventListener('resize', place);
   }, [open]);
 
   const toasts = items.filter((i) => toastIds.includes(i.id));
@@ -115,53 +140,63 @@ export function NotificationHost() {
     <>
       {/* Tray — anchored bottom-left, beside the sidebar's Notifications row
           (which sits just above Settings). */}
-      {open && (
-        <div data-notifications-ui style={{
-          position: 'fixed', bottom: 96, left: 60, zIndex: 90, width: 320,
+      <Presence show={open}>
+<div data-notifications-ui style={{
+          // Rule 1: the tray grows from the sidebar row it is anchored beside.
+          ['--pa-origin' as string]: 'bottom left',
+          position: 'fixed', bottom: 96, left: trayLeft, zIndex: z.tray, width: 320,
           maxHeight: '60vh', overflowY: 'auto',
           ...glass,
-          // D4: the tray is the same floating-glass class as a toast, so it
-          // takes the same outer step — not the old, uncoordinated `radius.lg`.
-          border: `1px solid ${colors.borderHi}`, borderRadius: radius.glass,
-          // The material's own shadow is a specular rim plus a close ambient;
-          // the tray's existing float height is kept by composing the theme's
-          // elevation on top of it rather than replacing it.
-          boxShadow: `${glass.boxShadow}, ${colors.elevationFloating}`,
+          // X1: the tray is the same floating-glass class as a toast and takes
+          // the toast's treatment (R1-D2, C0, R1-L5): the popover corner
+          // (a small text-bearing floating panel), no cyan border drawn over
+          // the tier's own rim (transparent, so the box keeps its 1px), and
+          // the tier's one shadow — elevationFloating stacked under it was a
+          // second ambient doing the same job.
+          border: '1px solid transparent', borderRadius: shape.popover,
+          boxShadow: glass.boxShadow,
           padding: space.md,
         }}>
-          {items.length === 0 ? (
-            <div style={{ padding: 18, textAlign: 'center', fontSize: textSize.caption, color: colors.textDim }}>
-              Nothing needs you — all quiet.
-            </div>
-          ) : items.map((n) => (
-            /* Left as a raw <button> on purpose: this row IS the card — three
-               stacked blocks (title, body, timestamp) laid out by the button
-               itself. `.pa-btn`'s inline-flex + centring would turn them into
-               one centred row.
-               `radius.md`, NOT a `concentric()` derivation off the tray's own
-               radius: a scrolling list of independent rows is content sitting
-               INSIDE the glass shell (D1 — "list rows are content"), the same
-               way a card is content inside a glass sidebar. Concentricity is
-               for chrome nested directly against the glass edge (the toast's
-               dismiss button below); it isn't owed to everything a glass
-               container happens to contain. */
-            <button key={n.id} onClick={() => activate(n)} style={{
-              display: 'block', width: '100%', textAlign: 'left', cursor: 'pointer',
-              padding: `${space.md}px ${space.lg}px`, borderRadius: radius.md, marginBottom: space.xxs,
-              background: n.read ? 'transparent' : colors.cyanSoft,
-              border: 'none', color: colors.text,
-            }}>
+          <ShapeInsetContext.Provider value={{ radius: shape.popover, padding: space.md }}>
+          <div style={{
+            ...type.label, color: colors.textMutedOnGlass,
+            padding: `${space.xs}px ${space.lg}px ${space.md}px`,
+          }}>Notifications</div>
+          {items.some(n => !n.read) && (
+            <Button colors={colors} variant="ghost" size="regular" onClick={markAllRead}>Mark all read</Button>
+          )}
+          {/* The Decision Inbox's own count. The rows below are only the live
+              pings since launch, so they alone can't say "nothing needs you"
+              (QA 2026-09-24: "all quiet" over 23 pending decisions). */}
+          <TrayDecisions itemCount={items.length} />
+          {items.map((n) => (
+            /* X1: a ListRow with its own three-line body (title, body,
+               timestamp): the row recipe's instant hover over the unread
+               wash, its press fill and inset ring. The corner reads the
+               tray's (16 − 8 = 8, the radius.md it was drawn with). Text on
+               the glass in the on-glass inks. */
+            <ListRow
+              key={n.id}
+              variant="plain"
+              onOpen={() => activate(n)}
+              style={{
+                '--pa-row-bg': n.read ? 'transparent' : colors.cyanSoft,
+                padding: `${space.md}px ${space.lg}px`, marginBottom: space.xxs,
+                color: colors.text,
+              } as CSSProperties}
+            >
               <div style={{ fontFamily: font.body, fontSize: textSize.caption, fontWeight: 600 }}>{n.title}</div>
               {n.body && (
-                <div style={{ fontSize: textSize.micro, color: colors.textMuted, marginTop: space.xxs, lineHeight: 1.4 }}>{n.body}</div>
+                <div style={{ fontSize: textSize.micro, color: colors.textMutedOnGlass, marginTop: space.xxs, lineHeight: 1.4 }}>{n.body}</div>
               )}
-              <div style={{ fontFamily: font.mono, fontSize: 10, color: colors.textDim, marginTop: space.xxs }}>
+              <div style={{ fontFamily: font.mono, fontSize: textSize.caption1, color: colors.textMutedOnGlass, marginTop: space.xxs }}>
                 {new Date(n.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
               </div>
-            </button>
+            </ListRow>
           ))}
+          </ShapeInsetContext.Provider>
         </div>
-      )}
+</Presence>
 
       {/* Toasts. Each card owns its own spring in/out, hover-pause and
           Escape-dismiss (`ToastCard`) — this is just the stack: newest on
@@ -169,7 +204,7 @@ export function NotificationHost() {
       <div style={{
         // Top-right (2026-07-27): the bottom-right corner belongs to the
         // Chat-with-Henry pill, which was overlapping toasts.
-        position: 'fixed', top: 40, right: 14, zIndex: 95,
+        position: 'fixed', top: 40, right: 14, zIndex: z.toast,
         display: 'flex', flexDirection: 'column', gap: space.md, pointerEvents: 'none',
       }}>
         {toasts.map((n) => (
@@ -177,5 +212,80 @@ export function NotificationHost() {
         ))}
       </div>
     </>
+  );
+}
+
+/**
+ * The tray's Decision Inbox row. Mounted only while the tray is open, so the
+ * decisions read (poll + /events refresh) runs only while someone is looking.
+ * It opens Home's Decision Review — the same `openDecisionInbox` entry point
+ * Settings and Model Review use — rather than a second inbox.
+ */
+function TrayDecisions({ itemCount }: { itemCount: number }) {
+  const { colors } = useTheme();
+  const rowRadius = useConcentricRadius(radius.md);
+  const inbox = useDecisions();
+  const agentName = useCommandCenter((s) => s.agentName);
+  const openDecisionInbox = useCommandCenter((s) => s.openDecisionInbox);
+  const [linkNote, setLinkNote] = useState<string | null>(null);
+  const state: TrayDecisionState = trayDecisionState(summarizeDecisions(inbox.data, agentName), inbox.error);
+
+  const note = (text: string) => (
+    <div style={{ padding: `${space.lg}px ${space.lg}px ${space.xl}px`, fontSize: textSize.caption, color: colors.textMutedOnGlass }}>
+      {text}
+    </div>
+  );
+
+  if (trayIsQuiet(itemCount, state)) return note('Nothing needs you — all quiet.');
+  if (state.kind === 'checking') return itemCount === 0 ? note('Checking the Decision Inbox…') : null;
+  if (state.kind === 'unknown') {
+    return note(itemCount === 0
+      ? "No new notifications. Couldn't read the Decision Inbox."
+      : "Couldn't read the Decision Inbox.");
+  }
+  if (state.kind !== 'waiting') return null;
+
+  const open = () => {
+    if (openDecisionInbox()) {
+      setTrayOpen(false);
+    } else {
+      setLinkNote('Decision Review is on Home, and no workspace holds Home.');
+    }
+  };
+
+  return (
+    <div data-testid="tray-decisions" style={{
+      padding: `${space.md}px ${space.lg}px`, marginBottom: space.xs,
+      borderRadius: rowRadius, background: colors.cyanSoft,
+    }}>
+      <div style={{ fontFamily: font.body, fontSize: textSize.caption, fontWeight: 600, color: colors.text }}>
+        {state.headline}
+      </div>
+      {state.detail && (
+        <div style={{ fontSize: textSize.micro, color: colors.textMutedOnGlass, marginTop: space.xxs, lineHeight: 1.4 }}>
+          {state.detail}
+        </div>
+      )}
+      <Button size="legacy"
+        colors={colors}
+        variant="bare"
+        onClick={open}
+        flashSuccess={false}
+        style={{
+          '--pa-btn-fg': colors.accentText,
+          '--pa-btn-bg-hover': 'transparent',
+          '--pa-btn-pad': '0',
+          '--pa-btn-weight': 600,
+          marginTop: space.sm,
+          fontFamily: font.body,
+          fontSize: textSize.micro,
+        } as CSSProperties}
+      >
+        Open Decisions on Home →
+      </Button>
+      {linkNote && (
+        <div style={{ fontSize: textSize.micro, color: colors.dangerOnGlass, marginTop: space.xs }}>{linkNote}</div>
+      )}
+    </div>
   );
 }

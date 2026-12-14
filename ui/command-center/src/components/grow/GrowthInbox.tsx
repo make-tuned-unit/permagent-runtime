@@ -7,6 +7,8 @@
  * honest loading / error / empty states.
  */
 
+import { slabAttrs } from '../common/Slab';
+import { cardAttrs } from '../common/Card';
 import { radius, space, textSize } from '../../styles/tokens';
 import type { ThemeColors } from '../../styles/tokens';
 import { useCommandCenter } from '../../lib/store';
@@ -59,7 +61,7 @@ export function GrowthInboxSection({
         </h3>
         {hasSignal && signal && (
           <span style={{ fontSize: textSize.micro, color: colors.textDim }}>
-            from {signal.posts} {signal.posts === 1 ? 'post' : 'posts'} · {signal.shipped} shipped
+            from {signal.posts} published {signal.posts === 1 ? 'post' : 'posts'} · {signal.shipped} shipped
           </span>
         )}
       </div>
@@ -69,19 +71,28 @@ export function GrowthInboxSection({
       ) : state === 'loading' ? (
         <SkeletonCards colors={colors} count={3} height={68} />
       ) : !inbox ? null : empty ? (
-        <div style={{
-          border: `1px dashed ${colors.border}`, borderRadius: CARD_R, padding: space.huge,
-          textAlign: 'center', fontSize: textSize.caption, color: colors.textDim, lineHeight: 1.6,
+        <div {...slabAttrs} style={{
+          border: `1px solid ${colors.border}`, borderRadius: CARD_R, padding: space.huge,
+          fontSize: textSize.caption, color: colors.textDim, lineHeight: 1.6,
         }}>
-          Not enough signal yet. Publish a post or ship a goal and I'll start surfacing your 2-3
-          highest-leverage growth moves here each week — ranked, no guesswork.
+          {/* Say what this list is ranked FROM. "Not enough signal yet" on a
+              project with thousands of pageviews read as "your analytics are
+              not connected" — but this ranker never reads traffic: it scores
+              published posts and shipped goals, with no model involved.
+              Traffic is read by the review below it. */}
+          <span data-testid="growth-moves-empty">
+            No moves yet. These are ranked from your published posts and shipped goals, and{' '}
+            {projectName} has neither yet — publish a post or ship a goal and your 2–3
+            highest-leverage moves appear here each week. Your site traffic is read separately,
+            in <strong>From your analytics</strong> below.
+          </span>
         </div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: space.lg }}>
           {moves.length > 0 ? (
             moves.map((m) => <MoveCard key={m.title} move={m} colors={colors} projectName={projectName} />)
           ) : (
-            <div style={{
+            <div {...cardAttrs} style={{
               ...growCard(colors, { r: CARD_R, pad: CARD_PAD }),
               fontSize: textSize.caption, color: colors.textMuted,
             }}>
@@ -128,11 +139,13 @@ function MoveCard({ move, colors, projectName }: {
     void sendMessage(
       `Let's work on this growth move for ${projectName}: "${move.title}". `
       + `The reason it came up: ${move.why}`,
+      undefined,
+      { origin: 'composed' },
     );
   };
 
   return (
-    <div style={{
+    <div {...cardAttrs} style={{
       display: 'flex', flexDirection: 'column', gap: space.sm,
       ...growCard(colors, { r: ROW_R, pad: ROW_PAD }),
       borderLeft: `3px solid ${meta.color}`,
@@ -155,6 +168,7 @@ function MoveCard({ move, colors, projectName }: {
           type="button"
           data-testid="move-discuss"
           onClick={discuss}
+          size="regular"
           style={growChip()}
         >
           Discuss with {agentName}
@@ -172,7 +186,7 @@ function WinsStrip({ wins, colors }: { wins: GrowthWin[]; colors: ThemeColors })
       </div>
       <div style={{ display: 'flex', flexDirection: 'column', gap: space.sm }}>
         {wins.map((w) => (
-          <div key={w.title} style={{
+          <div key={w.title} {...cardAttrs} style={{
             display: 'flex', alignItems: 'flex-start', gap: space.md,
             ...growCard(colors, { r: ROW_R, pad: ROW_PAD }),
             borderLeft: `3px solid ${colors.success}`,

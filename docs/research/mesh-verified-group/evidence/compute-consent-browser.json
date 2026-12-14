@@ -1,0 +1,106 @@
+{
+  "browser": "Playwright Chromium 151.0.7922.34",
+  "baseHead": "e5f953a74741b09854f52c3866ed0231e918523c",
+  "sourceFiles": [
+    "src/components/world/forum/ForumView.tsx",
+    "src/components/world/forum/meshRoom.ts",
+    "src/components/world/forum/meshRoom.test.ts",
+    "src/components/world/forum/MeshAgoraControls.tsx",
+    "src/components/world/forum/MeshAgoraControls.test.tsx",
+    "src/components/world/forum/VerifiedGroupEnrollment.tsx",
+    "src/components/world/forum/VerifiedRoomTextPanel.tsx",
+    "src/components/world/forum/forum.css",
+    "src/services/verifiedAgentEnrollment.ts",
+    "src/services/verifiedAgentGroup.ts",
+    "src/components/world/forum/verifiedRoomText.ts"
+  ],
+  "sourceSnapshotSha256": "f617c1ef7ac07ae47c66019151f10c9d0101f034c7d6a1f5d6f304bd0e48922d",
+  "capabilities": {
+    "rtc": "function",
+    "subtle": true,
+    "idb": "object"
+  },
+  "contexts": "three initial fresh isolated profiles (one owner, two members), plus two additional fresh contexts for the actual Forum UI; no persistent profile",
+  "indexedDbReload": {
+    "groupCount": 1,
+    "keyExtractable": false,
+    "memberCacheEpoch": 4
+  },
+  "membershipEpochs": {
+    "bothMemberCachesBeforeRevoke": [
+      4,
+      4
+    ],
+    "ownerAfterRevoke": 5
+  },
+  "computeAdmission": {
+    "localEligibilityAndOptInProofAccepted": true,
+    "expiresAt": 1796330436140,
+    "ownerGrantRequiresMemberPackageImport": true,
+    "localOptInExpiresWithin24Hours": true,
+    "contributing": false,
+    "dispatch": "unavailable; no worker or task dispatcher is connected"
+  },
+  "firstVerified": [
+    {
+      "trust": "verified",
+      "peerAgent": "fixture-peer-agent"
+    },
+    {
+      "trust": "verified",
+      "peerAgent": "fixture-owner-agent"
+    }
+  ],
+  "text": "fixture-owner-agent:synthetic two-context message",
+  "freshSessionCreated": true,
+  "revoke": {
+    "local": "failed",
+    "remote": "failed",
+    "removedDeviceReconnect": [
+      "failed",
+      "failed"
+    ]
+  },
+  "staleNonOwnerReconnect": [
+    {
+      "trust": "failed",
+      "message": "Peer verification failed: owner attestation missing. Only the owner-held device can attest the current roster; reconnect with that device or import a current signed member update. This session remains unverified; you can stay as a guest for presence only, and verified text stays disabled.",
+      "binding": null
+    },
+    {
+      "trust": "failed",
+      "message": "Peer verification failed: owner attestation missing. Only the owner-held device can attest the current roster; reconnect with that device or import a current signed member update. This session remains unverified; you can stay as a guest for presence only, and verified text stays disabled.",
+      "binding": null
+    }
+  ],
+  "removedDeviceReconnect": [
+    "failed",
+    "failed"
+  ],
+  "guest": {
+    "trust": "guest",
+    "location": "forum",
+    "textRejected": true
+  },
+  "actualForumUi": {
+    "route": "/ui/forum.html?campus=1",
+    "contexts": "two additional fresh isolated Playwright contexts; ephemeral profiles only",
+    "entry": "Selected the actual Mesh gate place in the Forum rail, then used the Forum Enter Agora control (same enterMesh action as the 3D gate; headless pointer picking was not used).",
+    "enrollment": "Created group, entered synthetic pinned fingerprints, created device request, approved/exported package, imported package, selected reciprocal peer devices.",
+    "session": "Actual MeshAgoraControls invite/offer/join/answer/connect flow reached verified status in both contexts.",
+    "text": "synthetic UI text delivered to the other verified context",
+    "computeAdmission": "Owner explicitly granted eligibility and exported a signed update; member imported it, confirmed local consent defaulted off, then opted in locally for up to 24 hours. UI reported eligible and opted in but not contributing because no worker/dispatcher exists. Member withdrew local consent; owner then withdrew eligibility and the member imported the signed removal update.",
+    "ownerUnavailableGuidance": "Group-admin-approved device presence. Owner and issuer fingerprints must be compared out of band. The founding administrator controls both signing keys in this milestone; they are not independent identity providers. Each verified reconnect requires a fresh owner signature over this room challenge and the owner’s current local roster. A non-owner profile cannot verify a new session with another non-owner; reconnect with the owner device or import the latest signed member update. If the owner is unavailable, you can continue as an unverified guest for presence only; verified text stays disabled. There is no central revocation lookup. Hardware is not attested. Presence verification itself grants no compute access; compute eligibility and local participation require separate consent.",
+    "measuredPeerRoundTrip": "Connection round trip: under 1 ms.",
+    "daemonAndExternalNetwork": "all Vite daemon proxies target refused 127.0.0.1:9; external HTTP(S) blocked by Playwright routing",
+    "runtimeErrors": []
+  },
+  "worldNavigation": false,
+  "externalServices": false,
+  "limitations": [
+    "out-of-band fingerprint confirmation used synthetic known fingerprints, not a human independently comparing them",
+    "Forum mesh-gate place was selected, then the visible Enter Agora control was clicked; headless 3D pointer picking was not exercised",
+    "native Tauri/WebKit was not exercised"
+  ],
+  "scriptSha256": "f4d1674809f585a0fb1eab35a0f28bf908f6dd6a51fbb72dcd0483ae985c4718"
+}

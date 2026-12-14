@@ -6,7 +6,7 @@ use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
     routing::{delete, get, post, put},
-    Json, Router,
+    Extension, Json, Router,
 };
 use serde::{Deserialize, Serialize};
 
@@ -15,6 +15,10 @@ use crate::routes::recipe_utils::validate_recipe;
 use crate::state::AppState;
 use permagent::recipe::Recipe;
 use permagent::scheduler::{get_default_scheduled_recipes_dir, ScheduledJob};
+
+// Serialize create requests so a retry cannot pass the ID check and overwrite
+// a recipe while another request is registering its schedule.
+static CREATE_SCHEDULE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn validate_schedule_id(id: &str) -> Result<(), ErrorResponse> {
     let is_valid = !id.is_empty()
@@ -77,6 +81,15 @@ pub struct EnrichedJob {
     version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     embedded_version: Option<String>,
+    /// When the job will next fire (`None` while paused/running or unparsable).
+    /// The Automate view uses it to say "next run Mon 10:00 AM" under a
+    /// failure that predates a resume.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_run: Option<chrono::DateTime<chrono::Utc>>,
+    /// Last modification of the recipe YAML. A recipe edited after the last
+    /// failed run means that failure is history, not the current state.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recipe_modified_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
@@ -96,6 +109,67 @@ pub struct InspectJobResponse {
     session_id: Option<String>,
     process_start_time: Option<String>,
     running_duration_seconds: Option<i64>,
+    /// What the job will do: read from its recipe YAML. `None` when the
+    /// recipe cannot be read or parsed (the detail view says so).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recipe: Option<InspectRecipe>,
+    /// The next few fire times (RFC3339), soonest first. Empty while paused or
+    /// running, or for a spent one-time job.
+    next_runs: Vec<String>,
+}
+
+/// The parts of a schedule's recipe the Automate detail shows.
+#[derive(Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct InspectRecipe {
+    title: String,
+    description: String,
+    /// Extension names the recipe enables (empty = the session defaults).
+    extensions: Vec<String>,
+    extensions_inherited: bool,
+    model_route: Option<permagent::scheduler::ScheduledModelRoute>,
+    model_route_error: Option<String>,
+    /// The first part of the recipe's instructions (or prompt), for a glance.
+    instructions_preview: Option<String>,
+}
+
+/// How many upcoming fire times `/schedule/{id}/inspect` lists.
+const INSPECT_NEXT_RUNS: usize = 3;
+/// Characters of instructions the inspect preview carries.
+const INSPECT_INSTRUCTIONS_CHARS: usize = 600;
+
+fn inspect_recipe(source: &str) -> Option<InspectRecipe> {
+    let content = std::fs::read_to_string(source).ok()?;
+    let recipe: Recipe = serde_yaml::from_str(&content).ok()?;
+    let instructions_preview = recipe
+        .instructions
+        .clone()
+        .or_else(|| recipe.prompt.clone())
+        .map(|text| {
+            text.chars()
+                .take(INSPECT_INSTRUCTIONS_CHARS)
+                .collect::<String>()
+        })
+        .filter(|text| !text.trim().is_empty());
+    let route = permagent::scheduler::scheduled_model_route(&recipe);
+    let (model_route, model_route_error) = match route {
+        Ok(route) => (Some(route), None),
+        Err(error) => (None, Some(error.to_string())),
+    };
+    Some(InspectRecipe {
+        extensions_inherited: recipe.extensions.is_none(),
+        model_route,
+        model_route_error,
+        title: recipe.title,
+        description: recipe.description,
+        extensions: recipe
+            .extensions
+            .unwrap_or_default()
+            .iter()
+            .map(|ext| ext.name())
+            .collect(),
+        instructions_preview,
+    })
 }
 
 // Response for the run_now endpoint
@@ -158,6 +232,19 @@ async fn create_schedule(
             status: err.status,
         });
     }
+    let _create_guard = CREATE_SCHEDULE_LOCK.lock().await;
+    let scheduler = state.scheduler();
+    if scheduler
+        .list_scheduled_jobs()
+        .await
+        .iter()
+        .any(|job| job.id == id)
+    {
+        return Err(ErrorResponse {
+            message: format!("Job ID already exists: {id}"),
+            status: StatusCode::CONFLICT,
+        });
+    }
     let scheduled_recipes_dir = get_default_scheduled_recipes_dir().map_err(|e| {
         ErrorResponse::internal(format!("Failed to get scheduled recipes directory: {}", e))
     })?;
@@ -192,7 +279,6 @@ async fn create_schedule(
         ..Default::default()
     };
 
-    let scheduler = state.scheduler();
     scheduler
         .add_scheduled_job(job.clone(), false)
         .await
@@ -237,6 +323,7 @@ async fn list_schedules(
     let scheduler = state.scheduler();
 
     let jobs = scheduler.list_scheduled_jobs().await;
+    let now = chrono::Utc::now();
     let enriched: Vec<EnrichedJob> = jobs
         .into_iter()
         .map(|job| {
@@ -257,12 +344,19 @@ async fn list_schedules(
                 .starter_id
                 .as_deref()
                 .and_then(crate::automation::starters::embedded_starter_version);
+            let next_run = permagent::scheduler::next_fire_at(&job, now);
+            let recipe_modified_at = std::fs::metadata(&job.source)
+                .and_then(|meta| meta.modified())
+                .ok()
+                .map(chrono::DateTime::<chrono::Utc>::from);
             EnrichedJob {
                 job,
                 display_name,
                 description,
                 version,
                 embedded_version,
+                next_run,
+                recipe_modified_at,
             }
         })
         .collect();
@@ -582,11 +676,47 @@ async fn pause_schedule(
 #[axum::debug_handler]
 async fn unpause_schedule(
     State(state): State<Arc<AppState>>,
+    Extension(principal): Extension<crate::middleware::auth::AuthPrincipal>,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ErrorResponse> {
     let scheduler = state.scheduler();
 
-    scheduler.unpause_schedule(&id).await.map_err(|e| match e {
+    let job = scheduler
+        .list_scheduled_jobs()
+        .await
+        .into_iter()
+        .find(|job| job.id == id);
+    let result = if let Some(episode) = job.as_ref().and_then(|job| job.pause_episode.as_ref()) {
+        let principal = match &principal {
+            crate::middleware::auth::AuthPrincipal::Master => "master",
+            crate::middleware::auth::AuthPrincipal::Device(id) => id,
+        };
+        let pool = permagent::session::SessionManager::instance()
+            .pool_clone()
+            .await
+            .map_err(|error| ErrorResponse::internal(error.to_string()))?;
+        let decision_id: String = sqlx::query_scalar(
+            "SELECT decision_id FROM schedule_pause_episodes WHERE job_id = ? AND pause_episode_id = ?",
+        ).bind(&id).bind(&episode.id).fetch_one(&pool).await
+            .map_err(|error| ErrorResponse::internal(error.to_string()))?;
+        permagent::scheduler::scheduled_job_resume(
+            scheduler.as_ref(),
+            &pool,
+            &id,
+            &episode.id,
+            permagent::scheduler::SchedulePauseAnswer {
+                decision_id: &decision_id,
+                answer: "approve",
+                acted_by: permagent::decisions::ACTOR_JESSE,
+                principal,
+                from_automate: true,
+            },
+        )
+        .await
+    } else {
+        scheduler.unpause_schedule(&id).await
+    };
+    result.map_err(|e| match e {
         permagent::scheduler::SchedulerError::JobNotFound(msg) => {
             ErrorResponse::not_found(format!("Schedule not found: {}", msg))
         }
@@ -594,6 +724,20 @@ async fn unpause_schedule(
         // request, not a server fault — a 500 here would read as a bug.
         permagent::scheduler::SchedulerError::InvalidScheduleSpec(msg) => {
             ErrorResponse::bad_request(format!("Cannot resume schedule: {}", msg))
+        }
+        permagent::scheduler::SchedulerError::AnswerRefused(error) => {
+            let status = match &error {
+                permagent::decisions::AnswerError::NotFound => StatusCode::NOT_FOUND,
+                permagent::decisions::AnswerError::AlreadyResolved(_) => StatusCode::CONFLICT,
+                permagent::decisions::AnswerError::Forbidden(_)
+                | permagent::decisions::AnswerError::SelfReference(_) => StatusCode::FORBIDDEN,
+                permagent::decisions::AnswerError::Invalid(_) => StatusCode::BAD_REQUEST,
+                permagent::decisions::AnswerError::Db(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            };
+            ErrorResponse {
+                status,
+                message: error.to_string(),
+            }
         }
         _ => ErrorResponse::internal(format!("Error unpausing schedule: {}", e)),
     })?;
@@ -714,20 +858,40 @@ pub async fn inspect_running_job(
             _ => ErrorResponse::internal(format!("Error inspecting job: {}", e)),
         })?;
 
-    if let Some((session_id, start_time)) = info {
-        let duration = chrono::Utc::now().signed_duration_since(start_time);
-        Ok(Json(InspectJobResponse {
-            session_id: Some(session_id),
-            process_start_time: Some(start_time.to_rfc3339()),
-            running_duration_seconds: Some(duration.num_seconds()),
-        }))
-    } else {
-        Ok(Json(InspectJobResponse {
-            session_id: None,
-            process_start_time: None,
-            running_duration_seconds: None,
-        }))
+    let now = chrono::Utc::now();
+    let job = scheduler
+        .list_scheduled_jobs()
+        .await
+        .into_iter()
+        .find(|job| job.id == id);
+    let recipe = job.as_ref().and_then(|job| inspect_recipe(&job.source));
+    let mut next_runs = Vec::new();
+    if let Some(job) = &job {
+        let mut cursor = now;
+        while next_runs.len() < INSPECT_NEXT_RUNS {
+            let Some(next) = permagent::scheduler::next_fire_at(job, cursor) else {
+                break;
+            };
+            next_runs.push(next.to_rfc3339());
+            cursor = next;
+        }
     }
+
+    let (session_id, process_start_time, running_duration_seconds) = match info {
+        Some((session_id, start_time)) => (
+            Some(session_id),
+            Some(start_time.to_rfc3339()),
+            Some(now.signed_duration_since(start_time).num_seconds()),
+        ),
+        None => (None, None, None),
+    };
+    Ok(Json(InspectJobResponse {
+        session_id,
+        process_start_time,
+        running_duration_seconds,
+        recipe,
+        next_runs,
+    }))
 }
 
 #[utoipa::path(

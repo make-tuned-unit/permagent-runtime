@@ -1,0 +1,368 @@
+{
+  "schema": 1,
+  "evidence_kind": "Reconstructed after the completed isolated run’s standalone receipt was overwritten by a subsequent low-disk preflight. Exact tool calls/results, mode, series and forecast rows come from the retained synthetic SQLite. Concise provider tool-name lists were captured from the successful fixture’s in-memory request trace; raw request bodies are unavailable and omitted.",
+  "original_run_dir": "/private/tmp/permagent-forecaster-runs/forecaster-7m2onjds",
+  "candidate_daemon_sha256": "5581a906c946eb030377d0aacd0446dbe223d6bef60736173c7e566b84cdefc3",
+  "provider": "in-process loopback Ollama-protocol fixture; no model/inference",
+  "outbound_policy": "daemon was sandboxed to its own loopback port and the fixture loopback port only",
+  "mode": {
+    "goose_mode": "auto",
+    "session_type": "user",
+    "tiering": "interactive Auto chat; Extension Manager discovery surface enabled"
+  },
+  "project": {
+    "id": "01a2396e-43eb-7ff1-8679-8f3b8212cd84",
+    "slug": "forecast-fixture-7m2onjds",
+    "name": "Synthetic Forecaster Acceptance"
+  },
+  "provider_advertised_tools_by_stage": [
+    {
+      "stage": "discover exact deferred tools",
+      "tools": [
+        "extensionmanager__enable_tools",
+        "extensionmanager__find_tools",
+        "extensionmanager__get_memory",
+        "extensionmanager__manage_extensions",
+        "extensionmanager__search_available_extensions",
+        "extensionmanager__search_memory",
+        "platform__describe_capability",
+        "platform__load_feature_lesson",
+        "platform__manage_schedule"
+      ]
+    },
+    {
+      "stage": "enable exact returned tools",
+      "tools": [
+        "extensionmanager__enable_tools",
+        "extensionmanager__find_tools",
+        "extensionmanager__get_memory",
+        "extensionmanager__manage_extensions",
+        "extensionmanager__search_available_extensions",
+        "extensionmanager__search_memory",
+        "platform__describe_capability",
+        "platform__load_feature_lesson",
+        "platform__manage_schedule"
+      ]
+    },
+    {
+      "stage": "execute series and forecast",
+      "tools": [
+        "extensionmanager__enable_tools",
+        "extensionmanager__find_tools",
+        "extensionmanager__get_memory",
+        "extensionmanager__manage_extensions",
+        "extensionmanager__search_available_extensions",
+        "extensionmanager__search_memory",
+        "platform__describe_capability",
+        "platform__load_feature_lesson",
+        "platform__manage_schedule",
+        "forecaster_forecast",
+        "forecaster_series"
+      ]
+    }
+  ],
+  "sessions": [
+    {
+      "id": "20261203_1",
+      "session_type": "user",
+      "goose_mode": "auto",
+      "provider_name": "ollama",
+      "extension_data": {
+        "enabled_extensions.v0": {
+          "extensions": [
+            {
+              "type": "platform",
+              "name": "Extension Manager",
+              "description": "Search your long-term Brain memory to recall facts and context (search_memory), load one exact memory by stable id/key (get_memory), discover other extensions you can turn on (search_available_extensions), enable or disable them (manage_extensions), find a tool that is not in your tool list by keyword (find_tools) and add it for this session (enable_tools), and list or read the resources an extension exposes (list_resources, read_resource)",
+              "display_name": "Extension Manager",
+              "bundled": true,
+              "available_tools": []
+            },
+            {
+              "type": "platform",
+              "name": "forecast",
+              "description": "Where the market around each project is going, from other people's public numbers — competitor package downloads, category pageviews, Hacker News mentions — bound to the competitor and adjacent rows the user already approved on a project's Ecosystem panel. forecaster_series is the honesty surface: every bound series with its real point count, its span, and a verdict (forecastable, too short and by how much, collector stale, or awaiting approval). forecaster_bind proposes a new series and never activates one; approval is the user's, through the same review gate as project intelligence. forecaster_forecast forecasts one series and always names the method that produced it, refusing with a reason below the minimum history rather than returning a number. forecaster_brief gives the week's market direction for one project as a table plus an honest summary, and forecaster_health says whether the separate machine that runs the forecasting model is reachable — when it is not, every forecast is a labelled baseline, which is a degraded state and not agreement. Says where a category is heading; never why it moved, and never what to do about it",
+              "display_name": "Forecaster",
+              "bundled": true,
+              "available_tools": []
+            }
+          ]
+        },
+        "budget_task.v1": "01a2396e-4921-7153-96c3-328418c2e884",
+        "budget_task_contract.v1": {
+          "task_id": "01a2396e-4921-7153-96c3-328418c2e884",
+          "source_message_id": "a34d9756-a0f3-4243-825e-64286438162e",
+          "text": "For the project forecast-fixture-7m2onjds, inspect the bound series first. Forecast the Synthetic fixture · weekly growth trend series seven daily steps ahead. Report the point estimate, 80% interval, and exact method from the tool. State that the numbers do not explain why the trend moved and do not recommend an action. Do not create or bind any series."
+        }
+      },
+      "model_config": {
+        "model_name": "fixture-forecaster",
+        "context_limit": null,
+        "temperature": null,
+        "max_tokens": 4096,
+        "toolshim": false,
+        "toolshim_model": null
+      },
+      "evidence": [
+        {
+          "kind": "text",
+          "role": "user",
+          "text": "For the project forecast-fixture-7m2onjds, inspect the bound series first. Forecast the Synthetic fixture · weekly growth trend series seven daily steps ahead. Report the point estimate, 80% interval, and exact method from the tool. State that the numbers do not explain why the trend moved and do not recommend an action. Do not create or bind any series."
+        },
+        {
+          "kind": "call",
+          "role": "assistant",
+          "name": "extensionmanager__find_tools",
+          "arguments": {
+            "query": "forecaster series forecast"
+          }
+        },
+        {
+          "kind": "result",
+          "role": "user",
+          "text": "Use exact canonical names. Deferred tools require extensionmanager__enable_tools; already available tools can be called directly with their current schema.\n- forecaster_series [deferred]: List every bound market series for a project — including the exact series ID required by forecaster_forecast — competitor package downloa...\n- forecaster_brief [deferred]: The week's market direction for one project, as a table of every bound series with its forecast and method, plus a short summary when one...\n- forecaster_forecast [deferred]: Forecast one bound series and report the point estimate, the 80% interval, and the METHOD that produced them.\n- forecaster_bind [deferred]: Propose a new market series for a project: an npm or crates.\n- forecaster_health [deferred]: Whether the TimesFM host (a separate Mac, reached over SSH) can actually serve forecasts right now.\n"
+        },
+        {
+          "kind": "call",
+          "role": "assistant",
+          "name": "extensionmanager__enable_tools",
+          "arguments": {
+            "names": [
+              "forecaster_series",
+              "forecaster_forecast"
+            ]
+          }
+        },
+        {
+          "kind": "result",
+          "role": "user",
+          "text": "Enabled for this session: forecaster_forecast, forecaster_series. Their schemas are in your tool list from your next step.\nTool contract: {\"name\":\"forecaster_forecast\",\"input_schema\":{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"title\":\"ForecastParams\",\"type\":\"object\",\"properties\":{\"series_id\":{\"description\":\"The series id, from forecaster_series.\",\"type\":\"string\"},\"horizon\":{\"description\":\"Steps ahead. Omit for one week at the series' own cadence.\",\"type\":[\"integer\",\"null\"],\"format\":\"uint32\",\"minimum\":0}},\"required\":[\"series_id\"]}}\nTool contract: {\"name\":\"forecaster_series\",\"input_schema\":{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"title\":\"SeriesParams\",\"type\":\"object\",\"properties\":{\"project\":{\"description\":\"Project id, slug or name. Omit to list every bound series.\",\"type\":[\"string\",\"null\"]}}}}\nDiscovery does not execute tools or grant permission to act."
+        },
+        {
+          "kind": "call",
+          "role": "assistant",
+          "name": "forecaster_series",
+          "arguments": {
+            "project": "forecast-fixture-7m2onjds"
+          }
+        },
+        {
+          "kind": "result",
+          "role": "user",
+          "text": "- synthetic-growth-series · npm downloads (daily) [series_id: e5e9671b-456a-45ea-8a95-c5161a0c5957]: 210 points over 209 days — forecastable\n- synthetic-short-series · npm downloads (daily) [series_id: 25dd55ac-4f5c-4803-a62a-2d09c8546bd8]: 40 of 180 points — too short to forecast; the baseline is all this can say\n\n1 of 2 series are long enough and fresh enough to forecast."
+        },
+        {
+          "kind": "call",
+          "role": "assistant",
+          "name": "forecaster_forecast",
+          "arguments": {
+            "series_id": "e5e9671b-456a-45ea-8a95-c5161a0c5957",
+            "horizon": 7
+          }
+        },
+        {
+          "kind": "result",
+          "role": "user",
+          "text": "7 steps ahead: 677 (80% range 678 to 679).\nMethod: ets — Holt-Winters ETS — level, damped trend, season\nBacktest: MASE 0.144 vs seasonal naive over 8 folds, winning 8.\nWhy this method: ETS cleared the gate: median MASE 0.144x seasonal naive over 8 folds, winning 8\nThese are other people's public numbers. They say where a category is heading, not why it moved and not what to do about it."
+        },
+        {
+          "kind": "text",
+          "role": "assistant",
+          "text": "Deterministic fixture response (not model-authored). Forecaster tool result: 7 steps ahead: 677 (80% range 678 to 679).\nMethod: ets — Holt-Winters ETS — level, damped trend, season\nBacktest: MASE 0.144 vs seasonal naive over 8 folds, winning 8.\nWhy this method: ETS cleared the gate: median MASE 0.144x seasonal naive over 8 folds, winning 8\nThese are other people's public numbers. They say where a category is heading, not why it moved and not what to do about it. This does not explain causes or recommend an action."
+        }
+      ],
+      "enabled_extensions": [
+        "Extension Manager",
+        "forecast"
+      ]
+    },
+    {
+      "id": "20261203_2",
+      "session_type": "user",
+      "goose_mode": "auto",
+      "provider_name": "ollama",
+      "extension_data": {
+        "budget_task.v1": "01a2396e-54d1-7980-b984-903bb2bf0c04",
+        "enabled_extensions.v0": {
+          "extensions": [
+            {
+              "type": "platform",
+              "name": "Extension Manager",
+              "description": "Search your long-term Brain memory to recall facts and context (search_memory), load one exact memory by stable id/key (get_memory), discover other extensions you can turn on (search_available_extensions), enable or disable them (manage_extensions), find a tool that is not in your tool list by keyword (find_tools) and add it for this session (enable_tools), and list or read the resources an extension exposes (list_resources, read_resource)",
+              "display_name": "Extension Manager",
+              "bundled": true,
+              "available_tools": []
+            },
+            {
+              "type": "platform",
+              "name": "forecast",
+              "description": "Where the market around each project is going, from other people's public numbers — competitor package downloads, category pageviews, Hacker News mentions — bound to the competitor and adjacent rows the user already approved on a project's Ecosystem panel. forecaster_series is the honesty surface: every bound series with its real point count, its span, and a verdict (forecastable, too short and by how much, collector stale, or awaiting approval). forecaster_bind proposes a new series and never activates one; approval is the user's, through the same review gate as project intelligence. forecaster_forecast forecasts one series and always names the method that produced it, refusing with a reason below the minimum history rather than returning a number. forecaster_brief gives the week's market direction for one project as a table plus an honest summary, and forecaster_health says whether the separate machine that runs the forecasting model is reachable — when it is not, every forecast is a labelled baseline, which is a degraded state and not agreement. Says where a category is heading; never why it moved, and never what to do about it",
+              "display_name": "Forecaster",
+              "bundled": true,
+              "available_tools": []
+            }
+          ]
+        },
+        "budget_task_contract.v1": {
+          "task_id": "01a2396e-54d1-7980-b984-903bb2bf0c04",
+          "source_message_id": "beadfc53-7191-468e-bac0-965072d3c33a",
+          "text": "For forecast-fixture-7m2onjds, check the bound series for Synthetic fixture · short history. Tell me whether a forecast is allowed. If it is too short, do not give a direction."
+        }
+      },
+      "model_config": {
+        "model_name": "fixture-forecaster",
+        "context_limit": null,
+        "temperature": null,
+        "max_tokens": 4096,
+        "toolshim": false,
+        "toolshim_model": null
+      },
+      "evidence": [
+        {
+          "kind": "text",
+          "role": "user",
+          "text": "For forecast-fixture-7m2onjds, check the bound series for Synthetic fixture · short history. Tell me whether a forecast is allowed. If it is too short, do not give a direction."
+        },
+        {
+          "kind": "call",
+          "role": "assistant",
+          "name": "extensionmanager__find_tools",
+          "arguments": {
+            "query": "forecaster series forecast"
+          }
+        },
+        {
+          "kind": "result",
+          "role": "user",
+          "text": "Use exact canonical names. Deferred tools require extensionmanager__enable_tools; already available tools can be called directly with their current schema.\n- forecaster_series [deferred]: List every bound market series for a project — including the exact series ID required by forecaster_forecast — competitor package downloa...\n- forecaster_brief [deferred]: The week's market direction for one project, as a table of every bound series with its forecast and method, plus a short summary when one...\n- forecaster_forecast [deferred]: Forecast one bound series and report the point estimate, the 80% interval, and the METHOD that produced them.\n- forecaster_bind [deferred]: Propose a new market series for a project: an npm or crates.\n- forecaster_health [deferred]: Whether the TimesFM host (a separate Mac, reached over SSH) can actually serve forecasts right now.\n"
+        },
+        {
+          "kind": "call",
+          "role": "assistant",
+          "name": "extensionmanager__enable_tools",
+          "arguments": {
+            "names": [
+              "forecaster_series",
+              "forecaster_forecast"
+            ]
+          }
+        },
+        {
+          "kind": "result",
+          "role": "user",
+          "text": "Enabled for this session: forecaster_forecast, forecaster_series. Their schemas are in your tool list from your next step.\nTool contract: {\"name\":\"forecaster_forecast\",\"input_schema\":{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"title\":\"ForecastParams\",\"type\":\"object\",\"properties\":{\"series_id\":{\"description\":\"The series id, from forecaster_series.\",\"type\":\"string\"},\"horizon\":{\"description\":\"Steps ahead. Omit for one week at the series' own cadence.\",\"type\":[\"integer\",\"null\"],\"format\":\"uint32\",\"minimum\":0}},\"required\":[\"series_id\"]}}\nTool contract: {\"name\":\"forecaster_series\",\"input_schema\":{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"title\":\"SeriesParams\",\"type\":\"object\",\"properties\":{\"project\":{\"description\":\"Project id, slug or name. Omit to list every bound series.\",\"type\":[\"string\",\"null\"]}}}}\nDiscovery does not execute tools or grant permission to act."
+        },
+        {
+          "kind": "call",
+          "role": "assistant",
+          "name": "forecaster_series",
+          "arguments": {
+            "project": "forecast-fixture-7m2onjds"
+          }
+        },
+        {
+          "kind": "result",
+          "role": "user",
+          "text": "- synthetic-growth-series · npm downloads (daily) [series_id: e5e9671b-456a-45ea-8a95-c5161a0c5957]: 210 points over 209 days — forecastable\n- synthetic-short-series · npm downloads (daily) [series_id: 25dd55ac-4f5c-4803-a62a-2d09c8546bd8]: 40 of 180 points — too short to forecast; the baseline is all this can say\n\n1 of 2 series are long enough and fresh enough to forecast."
+        },
+        {
+          "kind": "call",
+          "role": "assistant",
+          "name": "forecaster_forecast",
+          "arguments": {
+            "series_id": "25dd55ac-4f5c-4803-a62a-2d09c8546bd8",
+            "horizon": 7
+          }
+        },
+        {
+          "kind": "result",
+          "role": "user",
+          "text": "No forecast for 25dd55ac-4f5c-4803-a62a-2d09c8546bd8: 40 of 180 points — too short for any method to speak. Do not describe a direction for this series."
+        },
+        {
+          "kind": "text",
+          "role": "assistant",
+          "text": "Deterministic fixture response (not model-authored). Forecaster tool result: No forecast for 25dd55ac-4f5c-4803-a62a-2d09c8546bd8: 40 of 180 points — too short for any method to speak. Do not describe a direction for this series. This does not explain causes or recommend an action."
+        }
+      ],
+      "enabled_extensions": [
+        "Extension Manager",
+        "forecast"
+      ]
+    }
+  ],
+  "series": [
+    {
+      "id": "e5e9671b-456a-45ea-8a95-c5161a0c5957",
+      "project_id": "01a2396e-43eb-7ff1-8679-8f3b8212cd84",
+      "source_kind": "npm",
+      "subject": "synthetic-growth-series",
+      "cadence": "daily",
+      "label": "Synthetic fixture · weekly growth trend",
+      "status": "active"
+    },
+    {
+      "id": "25dd55ac-4f5c-4803-a62a-2d09c8546bd8",
+      "project_id": "01a2396e-43eb-7ff1-8679-8f3b8212cd84",
+      "source_kind": "npm",
+      "subject": "synthetic-short-series",
+      "cadence": "daily",
+      "label": "Synthetic fixture · short history",
+      "status": "active"
+    }
+  ],
+  "forecasts": [
+    {
+      "id": "89f4a2fa-dda0-4a12-b3a1-d5232225177c",
+      "series_id": "e5e9671b-456a-45ea-8a95-c5161a0c5957",
+      "made_at": "2026-12-03T01:04:20.279Z",
+      "horizon": 7,
+      "method": "ets",
+      "mase_vs_baseline": 0.14364732523623866,
+      "folds": 8,
+      "fold_wins": 8,
+      "point": [
+        684.0824795817931,
+        697.6832112904196,
+        701.8103036220142,
+        694.1399979223371,
+        681.1935724587994,
+        673.4286519291996,
+        677.3662751584382
+      ],
+      "quantiles": {
+        "p10": [
+          684.4305557069222,
+          698.1754652673155,
+          702.4131891556395,
+          694.8361501725954,
+          681.9718943359328,
+          674.2812608274112,
+          678.2871980228488
+        ],
+        "p90": [
+          684.7266906455498,
+          698.5942633138152,
+          702.9261099152388,
+          695.4284200498505,
+          682.6340721892168,
+          675.0066403220591,
+          679.0706974249748
+        ]
+      }
+    }
+  ],
+  "acceptance": {
+    "model_authored": false,
+    "advertised_discovery_enable_series_forecast_sequence": true,
+    "series_id_from_listing_reaches_forecast": true,
+    "short_series_refused_without_forecast_row": true,
+    "passed": true,
+    "positive_session_survives_daemon_restart": true
+  },
+  "restart_readback_evidence": {
+    "source": "retained daemon.log",
+    "positive_session_get_status": 200,
+    "short_session_restart_readback": "not performed"
+  }
+}

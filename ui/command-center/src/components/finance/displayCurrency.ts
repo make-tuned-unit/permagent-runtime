@@ -173,13 +173,13 @@ export async function fetchFxRate(code: CurrencyCode): Promise<FxEntry> {
  * The rate for one display currency. USD needs none and asks for none — the
  * default reader never makes a request.
  */
-export function useFxRates(code: CurrencyCode): FxReading {
+export function useFxRates(code: CurrencyCode, enabled = true): FxReading {
   const base = code === BASE_CURRENCY;
   const [entry, setEntry] = useState<FxEntry | null>(() => (base ? null : readCache(code, Date.now())));
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
-    if (base) return;
+    if (base || !enabled) return;
     let live = true;
     const cached = readCache(code, Date.now());
     setEntry(cached);
@@ -204,7 +204,7 @@ export function useFxRates(code: CurrencyCode): FxReading {
     pull();
     const timer = setInterval(pull, FX_REFRESH_MS);
     return () => { live = false; clearInterval(timer); };
-  }, [base, code]);
+  }, [base, code, enabled]);
 
   if (base) return { rates: BASE_RATES, asOf: null, status: 'ready' };
   if (entry) return { rates: tableOf(entry), asOf: entry.asOf ?? entry.at, status: 'ready' };

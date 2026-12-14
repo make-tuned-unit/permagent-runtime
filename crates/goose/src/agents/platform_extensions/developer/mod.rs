@@ -1,6 +1,9 @@
 pub mod edit;
+pub mod issue_observable;
+mod passive_files;
 pub mod search;
 pub mod shell;
+pub mod shell_call_log;
 pub mod tree;
 pub mod verify;
 
@@ -9,7 +12,7 @@ use crate::agents::mcp_client::{Error, McpClientTrait};
 use crate::agents::ToolCallContext;
 use anyhow::Result;
 use async_trait::async_trait;
-use edit::{EditTools, FileEditParams, FileWriteParams};
+use edit::{EditTools, FileEditParams, FileReadParams, FileWriteParams};
 use indoc::indoc;
 use rmcp::model::{
     CallToolResult, Content, Implementation, InitializeResult, JsonObject, ListToolsResult,
@@ -28,6 +31,8 @@ pub static EXTENSION_NAME: &str = "developer";
 
 pub struct DeveloperClient {
     info: InitializeResult,
+    manager: Arc<crate::session::SessionManager>,
+    goal_session: bool,
     shell_tool: Arc<ShellTool>,
     edit_tools: Arc<EditTools>,
     tree_tool: Arc<TreeTool>,
@@ -47,9 +52,9 @@ fn developer_instructions() -> &'static str {
 
             For editing software, prefer the flow of using tree to understand the codebase structure
             and file sizes. When you need to search, use the search tool - it returns summarized,
-            token-efficient matches grouped by file and respects .gitignore. Then use type or
-            Get-Content to gather the context you need, always reading before editing. Use write and
-            edit to efficiently make changes. Test and verify as appropriate.
+            token-efficient matches grouped by file and respects .gitignore. Then use read to gather
+            the context you need, always reading before editing. Use write and edit to efficiently
+            make changes. Test and verify as appropriate.
         "}
     } else {
         indoc! {"
@@ -63,25 +68,33 @@ fn developer_instructions() -> &'static str {
             For editing software, prefer the flow of using tree to understand the codebase structure
             and file sizes. When you need to search, use the search tool - it returns summarized,
             token-efficient matches grouped by file and respects .gitignore (drop to rg via shell for
-            raw matches). Then use cat or sed to gather the context you need, always reading before
+            raw matches). Then use read to gather the context you need, always reading before
             editing. Use write and edit to efficiently make changes. Test and verify as appropriate.
         "}
     }
 }
 
 impl DeveloperClient {
-    pub fn new(_context: PlatformExtensionContext) -> Result<Self> {
+    pub fn new(context: PlatformExtensionContext) -> Result<Self> {
         let info = InitializeResult::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new(EXTENSION_NAME, "1.0.0").with_title("Developer"))
             .with_instructions(developer_instructions());
 
         Ok(Self {
+            manager: Arc::clone(&context.session_manager),
+            goal_session: context
+                .session
+                .as_ref()
+                .and_then(|session| crate::session::goal_id(&session.extension_data))
+                .is_some(),
             info,
             shell_tool: Arc::new(ShellTool::new()?),
             edit_tools: Arc::new(EditTools::new()),
             tree_tool: Arc::new(TreeTool::new()),
             search_tool: Arc::new(SearchTool::new()),
-            verify_tool: Arc::new(VerifyTool::new()),
+            verify_tool: Arc::new(VerifyTool::with_session_manager(Arc::clone(
+                &context.session_manager,
+            ))),
         })
     }
 
@@ -104,6 +117,18 @@ impl DeveloperClient {
 
     pub(crate) fn get_tools() -> Vec<Tool> {
         vec![
+            Tool::new(
+                "read".to_string(),
+                "Read a file as text. Optional `start_line`/`end_line` (1-based, inclusive) page through large files; an unpaged read is capped with a truncation notice. Refuses directories and an empty path. A binary file gets a short notice instead of raw bytes.".to_string(),
+                Self::schema::<FileReadParams>(),
+            )
+            .annotate(ToolAnnotations::from_raw(
+                Some("Read".to_string()),
+                Some(true),
+                Some(false),
+                Some(true),
+                Some(false),
+            )),
             Tool::new(
                 "write".to_string(),
                 "Create a new file or overwrite an existing file. Creates parent directories if needed. The written file is read back and verified against the intended content before success is reported.".to_string(),
@@ -152,7 +177,12 @@ impl DeveloperClient {
             )),
             Tool::new(
                 "tree".to_string(),
-                "List a directory tree with line counts. Traversal respects .gitignore rules.".to_string(),
+                "List a directory tree with line counts. Traversal respects .gitignore rules \
+                 and always skips .git/node_modules/target-style directories. Defaults to the \
+                 working directory (path empty or \"/\"); tree lists only under the workspace \
+                 root to keep output small - use shell or read_file for other paths. Output is capped (default depth 4, up to 400 entries) with a trailing \
+                 truncation note - pass depth/limit or a subpath for more."
+                    .to_string(),
                 Self::schema::<TreeParams>(),
             )
             .annotate(ToolAnnotations::from_raw(
@@ -164,7 +194,7 @@ impl DeveloperClient {
             )),
             Tool::new(
                 "search".to_string(),
-                "Search file contents by regex and get a SUMMARIZED result instead of every raw match: hits grouped by file, a per-file match count, the top matches per file (line number + a whitespace-collapsed context line), capped across files, with a trailing count of whatever was omitted. Broad queries stay token-cheap. Respects .gitignore. A zero-match result probes case-insensitive, literal, and unfiltered variants and suggests concrete retries. Prefer this for exploring a codebase; drop to `rg` via the shell tool only when you need every raw match. Params: pattern (regex, required); path (dir/file, default working dir); glob (e.g. \"*.rs\"); file_type (ripgrep type, e.g. \"rust\"); max_per_file (default 5); max_files (default 20).".to_string(),
+                "Search file contents by regex and get a SUMMARIZED result instead of every raw match: hits grouped by file, a per-file match count, the top matches per file (line number + a whitespace-collapsed context line), capped across files, with a trailing count of whatever was omitted. Broad queries stay token-cheap. Respects .gitignore. A zero-match result probes case-insensitive, literal, and unfiltered variants and suggests concrete retries. Prefer this for exploring a codebase; drop to `rg` via the shell tool only when you need every raw match. Params: pattern (regex, required); path (dir/file, default working dir; several paths separated by spaces, e.g. \"src docs\", when each exists - a path that exists as written is never split); glob (e.g. \"*.rs\"); file_type (ripgrep type, e.g. \"rust\"); max_per_file (default 5); max_files (default 20).".to_string(),
                 Self::schema::<SearchParams>(),
             )
             .annotate(ToolAnnotations::from_raw(
@@ -176,7 +206,7 @@ impl DeveloperClient {
             )),
             Tool::new(
                 "verify".to_string(),
-                "Run this project's checks (build/test) and get a structured PASS/FAIL. Auto-detects the project type from its marker files - Cargo.toml -> `cargo test`; go.mod -> `go build`/`go test`; package.json -> the package manager's build/test scripts; a Python marker -> `pytest`; a Makefile with a test/check target -> `make test` - and runs them fail-fast. On failure it returns the failing command, its exit code, and the FULL captured errors (not a truncated tail) so you can fix them, then re-verify. When an AUTO-DETECTED test check reports that it collected no tests at all (pytest exit 5; jest/vitest exiting 1 with \"no test files found\"), that is NO CHECKS, not FAIL - a fresh scaffold with no tests yet is empty, not broken. An explicit `command` is never reinterpreted this way; its exit code is reported as-is. Use this to verify your work before declaring a task done. Params: command (optional - an explicit check command to run instead of auto-detecting, e.g. \"cargo clippy -- -D warnings\"); path (dir to verify, default working dir); timeout_secs (per-check, default 600; 0 disables). There is no built-in retry counter: repeated identical failures are bounded by the runaway-loop guard, so if a couple of focused fixes don't clear it, stop and ask the user.".to_string(),
+                "Run this project's checks and get a structured PASS/FAIL. Auto-detection is change-scoped: documentation-only changes run deterministic `git diff --check` without a Rust build; narrow Rust changes run impacted Cargo package/target checks; a workspace-wide `cargo test --workspace --all-targets` is available only with explicit `scope: \"integration\"`. Other project markers use their package build/test scripts and run fail-fast. On failure it returns the failing command, its exit code, and the FULL captured errors (not a truncated tail) so you can fix them, then re-verify. When an AUTO-DETECTED test check reports that it collected no tests at all (pytest exit 5; jest/vitest exiting 1 with \"no test files found\"), that is NO CHECKS, not FAIL - a fresh scaffold with no tests yet is empty, not broken. An explicit `command` is never reinterpreted this way; its exit code is reported as-is. Use this to verify your work before declaring a task done. Params: command (optional - an explicit check command to run instead of auto-detecting); path (dir to verify, default working dir); scope (optional: auto, docs, rust, integration); risk (optional: low, standard, high); timeout_secs (per-check, default 600; 0 disables); acceptance_criteria (optional - this goal's acceptance criteria; when the only check available would otherwise be a syntax-only smoke check or NO CHECKS, pass them so mechanically-checkable ones - a file existing, a function/class being defined, a command exiting 0 - run as real checks instead; you do not have to pass this yourself when running as a dispatched goal worker - verify already loads your goal's own acceptance criteria automatically in that case, but passing it explicitly always works too and is required outside a goal-worker session). There is no built-in retry counter: repeated identical failures are bounded by the runaway-loop guard (nudge at 2, escalate at 3), so if focused fixes don't clear it, stop and ask the user.".to_string(),
                 Self::schema::<VerifyParams>(),
             )
             .annotate(ToolAnnotations::from_raw(
@@ -213,10 +243,43 @@ impl McpClientTrait for DeveloperClient {
         _cancel_token: CancellationToken,
     ) -> Result<CallToolResult, Error> {
         let working_dir = ctx.working_dir.as_deref();
+        // The native attempt journal supplies both the checkout and immutable
+        // manifest. A resumed or stale attempt may never fall back to the
+        // unrestricted developer client after finding a passive binding.
+        if self.goal_session
+            || working_dir.is_none_or(crate::security::write_jail::is_goal_worktree_path)
+        {
+            let scope = async {
+                let pool = self.manager.pool_clone().await?;
+                crate::goal_attempts::passive_file_scope(&pool, &ctx.session_id).await
+            }
+            .await;
+            match scope {
+                Ok(Some((root, manifest))) => {
+                    let result = passive_files::call(&root, &manifest, name, arguments);
+                    return Ok(result.unwrap_or_else(|e| {
+                        CallToolResult::error(vec![Content::text(e.to_string())])
+                    }));
+                }
+                Err(e) => {
+                    return Ok(CallToolResult::error(vec![Content::text(format!(
+                        "Cannot establish the worker's file boundary: {e}"
+                    ))]))
+                }
+                Ok(None) => {}
+            }
+        }
         match name {
             "shell" | "bash" => match Self::parse_args::<ShellParams>(arguments) {
                 Ok(params) => Ok(self.shell_tool.shell_with_cwd(params, working_dir).await),
                 Err(error) => Ok(ShellTool::error_result(&format!("Error: {error}"), None)),
+            },
+            "read" => match Self::parse_args::<FileReadParams>(arguments) {
+                Ok(params) => Ok(self.edit_tools.file_read_with_cwd(params, working_dir)),
+                Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
+                    "Error: {error}"
+                ))
+                .with_priority(0.0)])),
             },
             "write" => match Self::parse_args::<FileWriteParams>(arguments) {
                 Ok(params) => Ok(self.edit_tools.file_write_with_cwd(params, working_dir)),
@@ -247,7 +310,10 @@ impl McpClientTrait for DeveloperClient {
                 .with_priority(0.0)])),
             },
             "verify" => match Self::parse_args::<VerifyParams>(arguments) {
-                Ok(params) => Ok(self.verify_tool.verify_with_cwd(params, working_dir).await),
+                Ok(params) => Ok(self
+                    .verify_tool
+                    .verify_with_cwd(params, working_dir, Some(ctx.session_id.as_str()))
+                    .await),
                 Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
                     "Error: {error}"
                 ))
@@ -282,7 +348,7 @@ mod tests {
 
         assert_eq!(
             names,
-            vec!["write", "edit", "shell", "tree", "search", "verify"]
+            vec!["read", "write", "edit", "shell", "tree", "search", "verify"]
         );
     }
 
@@ -345,6 +411,48 @@ mod tests {
             fs::read_to_string(cwd.join("notes.txt")).unwrap(),
             "updated line"
         );
+    }
+
+    // ── F1: `read` is wired end to end, not just a name in the tool surface ──
+    //
+    // Observed live (HARNESS_LOOP_LOG.md, Lane A2): glm-4.7 called a tool
+    // literally named `read` 11 times across 8 tasks and got `-32002: Tool
+    // 'read' not found` every time, because `get_tools()`/`call_tool` never
+    // registered one. `developer_tools_are_flat` pins the name is now listed;
+    // this pins the dispatch actually reads a real file through it.
+    #[tokio::test]
+    async fn developer_client_dispatches_read_with_working_dir() {
+        let temp = tempfile::tempdir().unwrap();
+        let client = DeveloperClient::new(test_context(temp.path().join("sessions"))).unwrap();
+        let cwd = temp.path().join("workspace");
+        fs::create_dir_all(&cwd).unwrap();
+        fs::write(cwd.join("notes.txt"), "line1\nline2\nline3").unwrap();
+
+        let ctx = ToolCallContext::new("session".to_owned(), Some(cwd.clone()), None);
+
+        let full = client
+            .call_tool(
+                &ctx,
+                "read",
+                Some(object!({ "path": "notes.txt" })),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(full.is_error, Some(false));
+        assert_eq!(first_text(&full), "line1\nline2\nline3");
+
+        let ranged = client
+            .call_tool(
+                &ctx,
+                "read",
+                Some(object!({ "path": "notes.txt", "start_line": 2, "end_line": 2 })),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ranged.is_error, Some(false));
+        assert_eq!(first_text(&ranged), "line2\n");
     }
 
     #[cfg(not(windows))]

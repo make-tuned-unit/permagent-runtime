@@ -1,0 +1,17 @@
+{
+  "daemonSha256": "f92396a92873c5d6e7665bd8ddbcccba59b0ccd2aa00e484b139c560bd9ef09f",
+  "scope": "isolated daemon, stdio MCP, file-backed disposable credential",
+  "listedTools": [
+    "releaseqareader__read_fixture"
+  ],
+  "usableAfterRestart": true,
+  "afterRevocation": {
+    "ok": false,
+    "toolCount": 0,
+    "tools": [],
+    "error": "invalid config: Failed to fetch secret 'RELEASE_QA_READER_TOKEN' from config: Configuration value not found: RELEASE_QA_READER_TOKEN"
+  },
+  "removedAfterSecondRestart": true,
+  "artifact": "Locally Developer ID-signed review sidecar",
+  "signatureVerified": "codesign --verify --strict"
+}

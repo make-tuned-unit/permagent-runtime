@@ -1,0 +1,70 @@
+{
+  "version": 1,
+  "date": "2026-12-02",
+  "worktree_head": "3dde7a2c4a8bccbebb9947464ec53dd8686385a4",
+  "bundle": {
+    "path": "/private/tmp/permagent-native-review-20261202/final/Permagent.app",
+    "bundle_id": "ai.permagent.record-review-20261007",
+    "profile": "debug review target",
+    "seal": "ad-hoc local only",
+    "developer_id_signed": false,
+    "strict_codesign": "passed",
+    "strict_loader_verifier": "passed",
+    "loader_counts": {
+      "permagentd": 4,
+      "libsherpa-onnx-c-api.dylib": 3,
+      "libonnxruntime.dylib": 1,
+      "permagent-app": 0,
+      "permagent": 0
+    }
+  },
+  "paired_targets": {
+    "compiled_review_root": "/private/tmp/permagent-native-review-20261202/record-qa-runtime",
+    "compiled_rust_port": 31873,
+    "native_vite_api_base": "http://127.0.0.1:31873",
+    "native_vite_asset_contains_review_base": true,
+    "native_vite_asset_contains_production_3001": false,
+    "native_vite_asset": "dist/assets/Glass-34LCIq3F.js",
+    "native_vite_asset_sha256": "e22b0cb5a16568df84a1563b19c1ee2825c83a5c7218a69ba978bfbaaf4898e4",
+    "csp_allows_review_http_and_websocket": true,
+    "browser_resource_uses_its_separate_default": true
+  },
+  "packaged_binary_sha256": {
+    "permagent-app": "4e986d020f1effdaa14f32363874f9633f8a3d1e3983f75de86c5c5cef2d2054",
+    "permagentd_patched_for_bundle": "24935b382b42b775131d433f30d9b632a693c3a6d85f8d6ceb54b0bcbe029d3f",
+    "permagent_cli": "48bc12018443009d8a1871f3a6c3d5c0230e57db33b66c03c14dd0575d1105c8",
+    "libsherpa_onnx": "b6320907fac26f45933fca1ed3bd28684cf0fd0d9fe4bdc63f93348918c31e49",
+    "libonnxruntime": "f81e26c47fe160f2839a0067a4cdc0343ad1d435840b774832d4ff89a17592b6"
+  },
+  "daemon_source_sha256": "bf2a2f9c8a6b36cea455b099d0377ccde9842ae51a7a41070d2d510eba116f51",
+  "pairing_fixtures": {
+    "fresh_profile": "passed",
+    "upgrade_profile": "passed",
+    "scope": "static bundled browser assets, one-time pairing, synthetic project readback after relaunch"
+  },
+  "native_boot": {
+    "status": "process started",
+    "launcher": "final APFS clone Contents/MacOS/permagent-app",
+    "app_pid": 33205,
+    "daemon_pid": 33120,
+    "daemon_start_mode": "explicitly started bundled daemon; debug review mode intentionally does not spawn it",
+    "daemon_health": "200 text/plain from /status; shell logged daemon ready",
+    "isolated_home_and_data_root": true,
+    "network": "loopback ports 31873 and 31874 only; external updater request denied"
+  },
+  "synthetic_browser_fixture": {
+    "url": "http://127.0.0.1:31874/",
+    "http": 200,
+    "marker": "NATIVE-READ-20261202",
+    "marker_is_synthetic": true
+  },
+  "product_browser_bridge": {
+    "navigate_endpoint_http": 503,
+    "content_read_endpoint_http": 503,
+    "interpretation": "no frontend /events listener was attached",
+    "synthetic_page_read_via_product_bridge": false,
+    "pending_reason": "native CUA host unavailable and process-scoped Accessibility tree exposed no web-area controls"
+  },
+  "operator_state_touched": false,
+  "release_claim": false
+}

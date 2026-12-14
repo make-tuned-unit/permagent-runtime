@@ -82,8 +82,8 @@ export function ConfirmDialog({
       title={title}
       onClose={onCancel}
       footer={<>
-        <Button colors={colors} variant="ghost" onClick={onCancel}>{cancelLabel}</Button>
-        <Button colors={colors} variant="primary" onClick={run}>{confirmLabel}</Button>
+        <Button colors={colors} variant="ghost" size="regular" onClick={onCancel}>{cancelLabel}</Button>
+        <Button colors={colors} variant="primary" size="regular" onClick={run}>{confirmLabel}</Button>
       </>}
     >
       <div style={{

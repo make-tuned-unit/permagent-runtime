@@ -6,12 +6,12 @@
  * to notice the absence of:
  *
  *   1. **Every colour comes from the theme.** A hex literal or an `rgba()` is
- *      a colour that cannot answer to a theme, and Permagent has three. The
+ *      a colour that cannot answer to a theme, and Permagent has four. The
  *      specific failure this catches is the silver theme: `rgba(255,255,255,
  *      0.05)` is a perfectly good hover fill on the void and is *invisible* on
  *      the pearl, so a control loses its hover state on one theme only, which
  *      nobody sees unless they were looking. `colors.fillHover` carries the
- *      theme's own ink and reads correctly on all three.
+ *      theme's own ink and reads correctly on all four.
  *
  *   2. **No `backdrop-filter` anywhere here.** Settings is the CONTENT layer,
  *      and Apple's rule for it has no exceptions: *"Don't use Liquid Glass in
@@ -51,7 +51,7 @@ const EXEMPT: Record<string, { colors: readonly string[]; why: string }> = {
       // four identical rectangles in whichever theme is active, which is the
       // one thing the control exists not to do. These are the literal values in
       // `tokens.ts`'s own theme gradients.
-      '#F8FAFC', '#D8DEE8', '#0B1220', '#1E2433', '#8D44AE', '#00BFEF', '#8B5CFF',
+      '#F8FAFC', '#D8DEE8', '#16171A', '#2B2C31', '#071120', '#0F2B46', '#0095B8', '#110924', '#4C1D95', '#A855CC', '#00BFEF', '#8B5CFF',
     ],
     why: 'the pairing QR code (a camera needs literal black on literal white to scan) and the four theme swatches, which must depict each theme regardless of the active one',
   },
@@ -143,7 +143,7 @@ describe('the settings palette', () => {
     }
     expect(
       offenders,
-      'use a token from useTheme().colors — a literal cannot answer to the three themes, '
+      'use a token from useTheme().colors — a literal cannot answer to the four themes, '
         + 'and white-on-white is invisible on silver',
     ).toEqual([]);
   });

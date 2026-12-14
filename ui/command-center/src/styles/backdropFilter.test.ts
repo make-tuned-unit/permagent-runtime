@@ -56,7 +56,8 @@ const LANE_OWNED: Record<string, { max: number; lane: string }> = {
   // PersonDetailModal's two are GONE (R12): the drawer was a hand-rolled
   // second modal, and it is a `DetailModal placement="contained"` now — a
   // modal body is content by Apple's own list, so it is simply opaque.
-  'components/chat/SessionPicker.tsx': { max: 1, lane: "R4' chat dock/launcher" },
+  // SessionPicker's one is GONE (C3): its dropdown is the Popover primitive,
+  // on the panel glass tier through glassSurface().
   // MeetingRecorder's two are GONE (R4' voice surfaces): the floating panel
   // takes `glassSurface()`, and the picker modal — a modal BODY, which is
   // content by Apple's own list — is simply opaque, over the theme's `veil`.

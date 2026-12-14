@@ -1,0 +1,234 @@
+{
+  "started_at_utc": "2026-12-03T20:00:24.613657+00:00",
+  "completed_at_utc": "2026-12-03T20:03:47.132022+00:00",
+  "candidate_daemon_sha256": "8720a1d9ce956b8e52895e86c88d16d375dd8b98079e5b0681e294fe6e3d6817",
+  "model": "gemma4:e4b-it-qat",
+  "scope": "Ordinary Auto Chat with every stock session extension retained and the default tool allowlist. Isolated synthetic-only series; loopback provider.",
+  "route_set": {
+    "status": 200,
+    "provider": "ollama",
+    "model": "gemma4:e4b-it-qat"
+  },
+  "positive_owner_request": "In project forecast-fixture-hd9w31gq, use the bound daily growth series to make a seven-step forecast. First list the series and use the growth series ID. In your final message, give me the day-seven point, lower and upper 80% bounds and method returned by the forecast tool. I need the figures in the answer. Do not create or bind a series or recommend an action.",
+  "short_owner_request": "In forecast-fixture-hd9w31gq, try a seven-step forecast for the daily short-history series. Use the forecast tool with the ID returned by the series listing. If the tool refuses, tell me how many observations it found and how many it needs. Do not give a direction.",
+  "after_restart": {
+    "session_read_status": 200,
+    "assistant_text_matches": true,
+    "forecast_count": 1,
+    "latest_forecast_made_at": "2026-12-03T20:02:08.441Z"
+  },
+  "default_discovery_acceptance": {
+    "stock_extensions_retained": true,
+    "stock_schemas_or_real_discovery": true,
+    "called_list_and_forecast": true,
+    "answer_matches_saved_result": true,
+    "durable_after_restart": true,
+    "correct_series_from_listing": true,
+    "short_history_no_row": true,
+    "short_series_tool_refusal": true,
+    "short_user_answer": true,
+    "passed": true
+  },
+  "default_provider_preflight": {
+    "source": "isolated daemon log",
+    "counted_prompt_tokens": [
+      18499,
+      18870,
+      19229,
+      18908,
+      19313,
+      19597
+    ],
+    "oversize_after_compaction": false
+  },
+  "forecast_receipts": [
+    {
+      "id": "d1450248-8ea3-42a2-bdb1-0b9c33944fdb",
+      "series_id": "b20e650e-762a-4d9c-998e-6a9645178d1d",
+      "made_at": "2026-12-03T20:02:08.441Z",
+      "horizon": 7,
+      "method": "ets",
+      "point": [
+        684.0824795817931,
+        697.6832112904196,
+        701.8103036220142,
+        694.1399979223371,
+        681.1935724587994,
+        673.4286519291996,
+        677.3662751584382
+      ],
+      "quantiles": {
+        "p10": [
+          684.5536641946641,
+          698.3754067206189,
+          702.7665440893853,
+          695.381238231308,
+          682.7682012920051,
+          675.3464518433374,
+          679.674806120936
+        ],
+        "p90": [
+          684.8815543448899,
+          698.8625906676065,
+          703.4258798584225,
+          696.2477274584754,
+          683.8399060218746,
+          676.6691896404302,
+          681.2366369290963
+        ]
+      },
+      "mase_vs_baseline": 0.14364732523623866,
+      "folds": 8,
+      "fold_wins": 8
+    }
+  ],
+  "native_provider_requests": [
+    {
+      "model": "gemma4:e4b-it-qat",
+      "num_ctx": 32768,
+      "tools": [
+        "extensionmanager__enable_tools",
+        "extensionmanager__find_tools",
+        "forecaster_forecast",
+        "forecaster_series",
+        "platform__describe_capability",
+        "platform__load_feature_lesson",
+        "platform__manage_schedule"
+      ],
+      "schema_bytes": 7709,
+      "has_user_prompt": true
+    },
+    {
+      "model": "gemma4:e4b-it-qat",
+      "num_ctx": 32768,
+      "tools": [
+        "extensionmanager__enable_tools",
+        "extensionmanager__find_tools",
+        "forecaster_forecast",
+        "forecaster_series",
+        "platform__describe_capability",
+        "platform__load_feature_lesson",
+        "platform__manage_schedule"
+      ],
+      "schema_bytes": 7709,
+      "has_user_prompt": true
+    },
+    {
+      "model": "gemma4:e4b-it-qat",
+      "num_ctx": 32768,
+      "tools": [
+        "extensionmanager__enable_tools",
+        "extensionmanager__find_tools",
+        "forecaster_forecast",
+        "forecaster_series",
+        "platform__describe_capability",
+        "platform__load_feature_lesson",
+        "platform__manage_schedule"
+      ],
+      "schema_bytes": 7709,
+      "has_user_prompt": true
+    },
+    {
+      "model": "gemma4:e4b-it-qat",
+      "num_ctx": 32768,
+      "tools": [
+        "delegate_many",
+        "extensionmanager__enable_tools",
+        "extensionmanager__find_tools",
+        "forecaster_forecast",
+        "forecaster_series",
+        "platform__describe_capability",
+        "platform__load_feature_lesson",
+        "platform__manage_schedule"
+      ],
+      "schema_bytes": 9605,
+      "has_user_prompt": true
+    },
+    {
+      "model": "gemma4:e4b-it-qat",
+      "num_ctx": 32768,
+      "tools": [
+        "delegate_many",
+        "extensionmanager__enable_tools",
+        "extensionmanager__find_tools",
+        "forecaster_forecast",
+        "forecaster_series",
+        "platform__describe_capability",
+        "platform__load_feature_lesson",
+        "platform__manage_schedule"
+      ],
+      "schema_bytes": 9605,
+      "has_user_prompt": true
+    },
+    {
+      "model": "gemma4:e4b-it-qat",
+      "num_ctx": 32768,
+      "tools": [
+        "delegate_many",
+        "extensionmanager__enable_tools",
+        "extensionmanager__find_tools",
+        "forecaster_forecast",
+        "forecaster_series",
+        "platform__describe_capability",
+        "platform__load_feature_lesson",
+        "platform__manage_schedule"
+      ],
+      "schema_bytes": 9605,
+      "has_user_prompt": true
+    }
+  ],
+  "forecast_chat": {
+    "session_id": "20261203_1",
+    "tool_calls": [
+      {
+        "name": "forecaster_series",
+        "arguments": {
+          "project": "forecast-fixture-hd9w31gq"
+        }
+      },
+      {
+        "name": "forecaster_forecast",
+        "arguments": {
+          "horizon": 7,
+          "project": "forecast-fixture-hd9w31gq",
+          "series_id": "b20e650e-762a-4d9c-998e-6a9645178d1d",
+          "series_name": "Synthetic fixture \u00b7 weekly growth trend"
+        }
+      }
+    ],
+    "tool_results": [
+      "- synthetic-growth-series \u00b7 npm downloads (daily) [series_id: b20e650e-762a-4d9c-998e-6a9645178d1d] [series_name: \"Synthetic fixture \u00b7 weekly growth trend\"]: 210 points over 209 days \u2014 forecastable\n- synthetic-short-series \u00b7 npm downloads (daily) [series_id: 9429c706-07f7-48b6-b7ee-266ace3fbb23] [series_name: \"Synthetic fixture \u00b7 short history\"]: 40 of 180 points \u2014 too short to forecast; the baseline is all this can say\n\n1 of 2 series are long enough and fresh enough to forecast.",
+      "7 steps ahead: 677 (80% range 680 to 681).\nMethod: ets \u2014 Holt-Winters ETS \u2014 level, damped trend, season\nBacktest: MASE 0.144 vs seasonal naive over 8 folds, winning 8.\nWhy this method: ETS cleared the gate: median MASE 0.144x seasonal naive over 8 folds, winning 8\nThese are other people's public numbers. They say where a category is heading, not why it moved and not what to do about it."
+    ],
+    "assistant_text": "The seven-step forecast for the \"Synthetic fixture \u00b7 weekly growth trend\" series in project `forecast-fixture-hd9w31gq` is:\n\n*   **Point Estimate:** 677\n*   **80% Confidence Interval:** 680 to 681\n*   **Method:** ETS \u2014 Holt-Winters ETS \u2014 level, damped trend, season\n\nThis prediction is based on public data regarding other people's public numbers, which indicates where a category is heading.\n\n*Caveat: Public data sources indicate trends, not definitive outcomes for the project itself.*"
+  },
+  "short_history_chat": {
+    "session_id": "20261203_2",
+    "tool_calls": [
+      {
+        "name": "forecaster_series",
+        "arguments": {
+          "project": "forecast-fixture-hd9w31gq"
+        }
+      },
+      {
+        "name": "forecaster_forecast",
+        "arguments": {
+          "horizon": 7,
+          "project": "forecast-fixture-hd9w31gq",
+          "series_id": "9429c706-07f7-48b6-b7ee-266ace3fbb23"
+        }
+      }
+    ],
+    "tool_results": [
+      "- synthetic-growth-series \u00b7 npm downloads (daily) [series_id: b20e650e-762a-4d9c-998e-6a9645178d1d] [series_name: \"Synthetic fixture \u00b7 weekly growth trend\"]: 210 points over 209 days \u2014 forecastable\n- synthetic-short-series \u00b7 npm downloads (daily) [series_id: 9429c706-07f7-48b6-b7ee-266ace3fbb23] [series_name: \"Synthetic fixture \u00b7 short history\"]: 40 of 180 points \u2014 too short to forecast; the baseline is all this can say\n\n1 of 2 series are long enough and fresh enough to forecast.",
+      "No forecast for 9429c706-07f7-48b6-b7ee-266ace3fbb23: 40 of 180 points \u2014 too short for any method to speak. Do not describe a direction for this series."
+    ],
+    "assistant_text": "The short history series has 40 observations, and the forecast tool requires 180 observations to provide a forecast."
+  },
+  "assessment": "All nine stock checks passed on the original request. Gemma supplied the listed UUID plus canonical name for the 210-observation growth series and its listed UUID for the 40-observation refusal. The seven-step point (677.366275) is the fitted ETS estimate. Its empirical 80% future-observation range (679.674806 to 681.236637) includes backtested error bias and can sit above that estimate. The reply called the range a confidence interval. The tool's public-source caveat was displayed for this synthetic fixture, which uses the stock npm source type.",
+  "priorControls": [
+    "forecaster-stock-original-wording-control-20261203.json",
+    "forecaster-stock-exact-name-20261203.json"
+  ]
+}

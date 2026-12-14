@@ -1,0 +1,20 @@
+{
+  "symbol": "BTC-USD",
+  "boardSource": "Yahoo Finance through GET /api/finance",
+  "daemonSha256": "50de62a89077a74be391408aacb2547021186a43829a89abe3dbf012a791371c",
+  "boardPrice": 53568.47,
+  "currency": "USD",
+  "boardQuotedAt": "2026-12-03T17:26:41+00:00",
+  "publicReference": "Coinbase Exchange BTC-USD one-minute candle",
+  "minuteUtc": "2026-12-03T17:26:00+00:00",
+  "low": 53527.89,
+  "high": 53642.81,
+  "open": 53642.81,
+  "close": 53534.13,
+  "boardQuoteAgeSeconds": 4.12,
+  "withinCoinbaseMinuteRange": true,
+  "relativeDifferenceToCoinbaseCloseBps": 6.415,
+  "scope": "Independent spot venue, same UTC minute. Different venues can trade at different prices.",
+  "completedMinute": true,
+  "referenceUrl": "https://api.exchange.coinbase.com/products/BTC-USD/candles?start=2026-12-03T17%3A25%3A00%2B00%3A00&end=2026-12-03T17%3A27%3A00%2B00%3A00&granularity=60"
+}

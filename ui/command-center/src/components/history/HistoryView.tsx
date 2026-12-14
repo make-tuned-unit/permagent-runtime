@@ -29,12 +29,17 @@
 import { useEffect, useState, type CSSProperties } from 'react';
 import { FiActivity, FiClock, FiDollarSign, FiInbox } from 'react-icons/fi';
 import { api, type IncidentView } from '../../lib/api';
-import { concentric, radius, space, textSize, type } from '../../styles/tokens';
+import { radius, space, textSize, type, font, textBox, pageInset } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { useNotifications } from '../../lib/notifications';
 import { Button } from '../common/Button';
+import { SEGMENT_STRIP_PAD, SEGMENT_STRIP_RADIUS, segmentDirection, segmentedTab } from '../common/segmented';
+import { runViewTransition } from '../../lib/viewTransition';
 import { Tooltip } from '../common/Tooltip';
-import { H1 } from '../common/H1';
+import { ViewHeader } from '../common/ViewHeader';
+import { GlassView } from '../common/GlassView';
+import { Card } from '../common/Card';
+import { SolidPlane } from '../common/SolidPlane';
 import { SessionsList } from '../sessions/SessionsList';
 import { InboxPanel } from '../inbox/InboxPanel';
 import { ExecutionTrace } from '../trace/ExecutionTrace';
@@ -44,19 +49,19 @@ import { SpendPanel } from './SpendPanel';
 export const HISTORY_TABS = [
   {
     key: 'sessions', label: 'Sessions', icon: FiClock,
-    sub: 'Your past conversations — reopen one to pick up where you left off, or rename and delete old ones. Picking a session opens it in the chat.',
+    sub: 'Reopen a past conversation, or rename and delete old ones.',
   },
   {
     key: 'inbox', label: 'Downloads', icon: FiInbox,
-    sub: 'Files you download in the in-app browser land here — send them to the Brain, a project, or the post scheduler. You choose; nothing is routed for you.',
+    sub: 'Files from the in-app browser land here. You choose where they go.',
   },
   {
     key: 'activity', label: 'Activity', icon: FiActivity,
-    sub: "The runtime's most recent events, live off the running system's event streams — tool calls, worker activity, navigations, and lifecycle signals as they happen.",
+    sub: "The runtime's latest events, live: tool calls, workers, navigations.",
   },
   {
     key: 'spend', label: 'Spend', icon: FiDollarSign,
-    sub: 'What you run costs money — everything you have spent, per project and per session, plus the caps the cost router enforces. Enforced locally, not by a cloud admin.',
+    sub: 'What you have spent, per project and per session, plus your caps.',
   },
 ] as const;
 
@@ -88,26 +93,18 @@ function IncidentsStrip() {
 
   const resolve = async (id: string) => {
     setBusy(id);
-    let resolved = true;
     try {
       await api.resolveIncident(id);
       setIncidents(prev => (prev ?? []).filter(i => i.id !== id));
-    } catch {
-      // Leave the row; the next load retells the truth. `false` is what keeps
-      // the button from ticking over an incident that is still open.
-      resolved = false;
+      return true;
+    } finally {
+      setBusy(null);
     }
-    setBusy(null);
-    return resolved;
   };
 
   if (!incidents || incidents.length === 0) return null;
   return (
-    <div style={{
-      marginBottom: space.xl, border: `1px solid ${colors.border}`,
-      borderRadius: radius.lg, padding: `${space.lg}px ${space.xxl}px`,
-      background: colors.surface,
-    }}>
+    <Card padding={space.lg} style={{ marginBottom: space.xl }}>
       {/* `stale` rather than `warning`: an open incident is a thing whose AGE
           is the point — it keeps feeding worker plans until someone closes it
           — not an alarm competing with a real fault. */}
@@ -121,8 +118,8 @@ function IncidentsStrip() {
               [{i.surface}] {i.observation}
             </span>
           </Tooltip>
-          <span style={{ fontSize: textSize.micro, color: colors.textDim, fontFamily: 'monospace' }}>{i.mechanism}</span>
-          <Button
+          <span style={{ fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono }}>{i.mechanism}</span>
+          <Button size="small"
             colors={colors}
             variant="ghostOn"
             onClick={() => resolve(i.id)}
@@ -130,7 +127,6 @@ function IncidentsStrip() {
             style={{
               '--pa-btn-border': colors.borderHi,
               '--pa-btn-border-hover': colors.cyan,
-              '--pa-btn-pad': '2px 10px',
               '--pa-btn-radius': `${radius.sm}px`,
             } as CSSProperties}
           >
@@ -138,23 +134,22 @@ function IncidentsStrip() {
           </Button>
         </div>
       ))}
-    </div>
+    </Card>
   );
 }
 
-/** A framed, scrolling host for one of the embedded record panels. */
+/** A framed, scrolling host for one of the embedded record panels: a long list
+ *  or log, so it is a solid reading plane inside the glass view. */
 function Frame({ children }: { children: React.ReactNode }) {
-  const { colors } = useTheme();
   return (
-    <div style={{
-      flex: 1, minHeight: 320,
-      border: `1px solid ${colors.border}`, borderRadius: radius.lg,
-      background: colors.surface, overflow: 'hidden',
-    }}>
+    <SolidPlane tone="surface" radius={radius.lg} style={{ flex: 1, minHeight: 320 }}>
       {children}
-    </div>
+    </SolidPlane>
   );
 }
+
+/** The body under the header: the shared page inset, like every other view. */
+export const HISTORY_BODY_PADDING = `${space.xxl}px ${pageInset.x}px ${space.xxxl}px`;
 
 export function HistoryView({ initialTab = 'sessions' }: { initialTab?: HistoryTabKey }) {
   const { colors } = useTheme();
@@ -162,6 +157,13 @@ export function HistoryView({ initialTab = 'sessions' }: { initialTab?: HistoryT
   // A deep link that arrives while the view is already mounted must move the
   // segment, not be ignored — `initialTab` is the live section, not a seed.
   useEffect(() => { setTab(initialTab); }, [initialTab]);
+  // R8 item 5: a clicked tab crossfades + slides toward the direction the
+  // user just picked (view-transition, index.css). A deep-link-driven switch
+  // (the effect above) does NOT go through this — it isn't a click the user
+  // is watching happen, it's the view arriving already on the right tab.
+  const selectTab = (next: HistoryTabKey) => {
+    runViewTransition(() => setTab(next), { direction: segmentDirection(HISTORY_TAB_KEYS as HistoryTabKey[], tab, next) });
+  };
 
   // The Downloads segment carries an unread count of 'download' notifications
   // (files landed via `inbox_file_received`), fed by the same notification
@@ -172,54 +174,55 @@ export function HistoryView({ initialTab = 'sessions' }: { initialTab?: HistoryT
   const active = HISTORY_TABS.find(t => t.key === tab) ?? HISTORY_TABS[0];
 
   return (
-    <div style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
-      <H1 sub={active.sub}>History</H1>
+    // Page padding (QA 2026-09-24): History is mounted straight into the
+    // workspace area (App.tsx), with no ViewHeader or scroll body around it,
+    // so its title, segments and list sat flush against the rail. Same inset
+    // as Grow's body and ViewHeader's horizontal padding.
+    <GlassView data-testid="history-view" style={{
+      height: '100%', display: 'flex', flexDirection: 'column', boxSizing: 'border-box',
+    }}>
+      {/* The one page header (title + one-line subtitle), like every view. */}
+      <ViewHeader title="History" subtitle={active.sub} />
+      <div style={{
+        flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', boxSizing: 'border-box',
+        padding: HISTORY_BODY_PADDING,
+      }}>
 
-      {/* Segmented control. Rounded rectangle, not a capsule: these are dense
-          medium controls, and capsules are for large/XL prominent actions
-          (WWDC25/310). Inner radius is concentric with the track's own. */}
+      {/* The app's segmented control (components/common/segmented.ts), the
+          same one Grow wears. History used to style its own, and painted the
+          selected tab with `colors.surface` — darker than this strip in the
+          dark theme, so the chosen tab looked recessed and a hovered one
+          looked chosen. */}
       <div
         role="tablist"
         aria-label="History"
         style={{
-          display: 'inline-flex', gap: space.xxs, alignSelf: 'flex-start',
-          padding: space.xxs, marginBottom: space.xxl,
-          borderRadius: radius.md, background: colors.fillSubtle,
+          display: 'inline-flex', gap: SEGMENT_STRIP_PAD, alignSelf: 'flex-start',
+          padding: SEGMENT_STRIP_PAD, marginBottom: space.xxl,
+          borderRadius: SEGMENT_STRIP_RADIUS, background: colors.bgDeeper,
           border: `1px solid ${colors.border}`,
         }}
       >
         {HISTORY_TABS.map(t => {
           const on = t.key === tab;
           return (
-            <Button
+            <Button size="legacy"
               key={t.key}
               colors={colors}
               role="tab"
+              id={'history-tab-' + t.key}
+              aria-controls={'history-panel-' + t.key}
               aria-selected={on}
               data-testid={`history-tab-${t.key}`}
-              onClick={() => setTab(t.key)}
+              onClick={() => selectTab(t.key)}
               flashSuccess={false}
-              style={{
-                '--pa-btn-bg': on ? colors.surface : 'transparent',
-                '--pa-btn-fg': on ? colors.text : colors.textMuted,
-                '--pa-btn-border': 'transparent',
-                '--pa-btn-border-hover': 'transparent',
-                '--pa-btn-bg-hover': on ? colors.surface : colors.fillHover,
-                '--pa-btn-fg-hover': colors.text,
-                '--pa-btn-bg-active': colors.fillActive,
-                '--pa-btn-pad': '5px 12px',
-                // r_inner = r_outer - padding (WWDC25/356): the track is
-                // radius.md with 2px of padding, so the segments are 6.
-                '--pa-btn-radius': `${concentric(radius.md, 2)}px`,
-                '--pa-btn-weight': on ? 600 : 500,
-                fontSize: textSize.caption, gap: space.sm,
-              } as CSSProperties}
+              style={{ ...segmentedTab(colors, on), gap: space.sm } as CSSProperties}
             >
               <t.icon size={13} />
               {t.label}
               {t.key === 'inbox' && downloadUnread > 0 && (
                 <span style={{
-                  minWidth: 16, height: 16, padding: '0 4px', borderRadius: radius.pill,
+                  minWidth: textBox(16), height: textBox(16), padding: '0 4px', borderRadius: radius.pill,
                   background: colors.cyan, color: colors.textOnCyan,
                   fontSize: textSize.micro, fontWeight: 700,
                   display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
@@ -230,15 +233,28 @@ export function HistoryView({ initialTab = 'sessions' }: { initialTab?: HistoryT
         })}
       </div>
 
-      {tab === 'sessions' && <Frame><SessionsList /></Frame>}
-      {tab === 'inbox' && <Frame><InboxPanel embedded /></Frame>}
-      {tab === 'activity' && (
-        <>
-          <IncidentsStrip />
-          <Frame><ExecutionTrace /></Frame>
-        </>
+      {tab === 'sessions' && (
+        <div role="tabpanel" id="history-panel-sessions" aria-labelledby="history-tab-sessions" tabIndex={0} style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+          <Frame><SessionsList /></Frame>
+        </div>
       )}
-      {tab === 'spend' && <div style={{ flex: 1, minHeight: 0 }}><SpendPanel /></div>}
-    </div>
+      {tab === 'inbox' && (
+        <div role="tabpanel" id="history-panel-inbox" aria-labelledby="history-tab-inbox" tabIndex={0} style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+          <Frame><InboxPanel embedded /></Frame>
+        </div>
+      )}
+      {tab === 'activity' && (
+        <div role="tabpanel" id="history-panel-activity" aria-labelledby="history-tab-activity" tabIndex={0} style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+          <IncidentsStrip />
+          <Frame><ExecutionTrace activity /></Frame>
+        </div>
+      )}
+      {tab === 'spend' && (
+        <div role="tabpanel" id="history-panel-spend" aria-labelledby="history-tab-spend" tabIndex={0} style={{ flex: 1, minHeight: 0 }}>
+          <SpendPanel />
+        </div>
+      )}
+      </div>
+    </GlassView>
   );
 }

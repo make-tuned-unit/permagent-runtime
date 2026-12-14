@@ -199,7 +199,7 @@ pub static TEACHABLE: &[TeachableFeature] = &[
         // The Council. Same discoverability contract as the Guard: the
         // worker descriptor is hidden from the brief while council_enabled
         // is off, so without a teachable entry nothing could ever offer it.
-        // The lesson walks them to Settings → Features (the enable toggle
+        // The lesson walks them to Settings → Agents (the enable toggle
         // and seat checkboxes) and teaches the cheap live query
         // (council_status / council_report) before the expensive convene.
         id: "council",
@@ -293,6 +293,15 @@ pub fn proactive_learn_next_hint() -> Option<String> {
     {
         tracing::warn!(target: "onboarding", "failed to persist learn-next offer cursor: {e}");
     }
+
+    // The hint was offered to the model; whether the model raised it is not
+    // observable here, so the artifact is named for what it is.
+    crate::agent_health::record_global(
+        "onboarding_coach",
+        crate::agent_health::Outcome::Produced {
+            artifact: "feature hint offered",
+        },
+    );
 
     Some(format!(
         "Onboarding nudge (once — never nag): the user has not tried **{name}** yet. {what}. \

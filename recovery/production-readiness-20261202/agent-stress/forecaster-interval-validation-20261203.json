@@ -1,0 +1,821 @@
+{
+  "validation": "External seven-day holdouts drawn in the fixture; only the preceding 210 observations were given to the ordinary Market API. Seed 892340 was selected before observing confirmation outcomes; development used disjoint seed 321891.",
+  "interpretation": "The nominal 80% seventh-day interval covered 77 of 96 fixed-trend series and 71 of 96 variable-level series. The respective 95% Wilson intervals included 80%. The mixed variable-level cohort showed lower coverage than nominal. Point forecasts and method selection retained the same rounded MAE and counts.",
+  "limits": "Two synthetic daily data-generating processes, seven horizons, no external production series; within-series horizons are correlated. The raw ETS point can lie outside the empirical bounds when prior forecast errors are biased in one direction.",
+  "old": {
+    "candidateDaemonSha256": "50de62a89077a74be391408aacb2547021186a43829a89abe3dbf012a791371c",
+    "method": "Fixed deterministic seed per independent series; only 210 daily observations enter the database; seven later draws remain in the test process.",
+    "regimes": "Weekly sinusoid plus fixed positive drift and Gaussian measurement noise; local_level adds independent Gaussian level innovations.",
+    "notes": "Each per-horizon Wilson interval uses independent series. Horizons within a series are correlated. No external market series or remote model.",
+    "firstSeed": 892340,
+    "nominalCoverage": 0.8,
+    "cohorts": {
+      "linear_trend": {
+        "series": 96,
+        "etsSelected": 96,
+        "allMethods": [
+          {
+            "horizon": 1,
+            "series": 96,
+            "covered": 75,
+            "coverage": 0.7812,
+            "coverageWilson95": [
+              0.6886,
+              0.8522
+            ],
+            "meanWidth": 9.135,
+            "pointMAE": 2.79,
+            "seasonalNaiveMAE": 6.133
+          },
+          {
+            "horizon": 2,
+            "series": 96,
+            "covered": 91,
+            "coverage": 0.9479,
+            "coverageWilson95": [
+              0.8838,
+              0.9776
+            ],
+            "meanWidth": 12.919,
+            "pointMAE": 3.169,
+            "seasonalNaiveMAE": 6.76
+          },
+          {
+            "horizon": 3,
+            "series": 96,
+            "covered": 95,
+            "coverage": 0.9896,
+            "coverageWilson95": [
+              0.9433,
+              0.9982
+            ],
+            "meanWidth": 15.822,
+            "pointMAE": 2.81,
+            "seasonalNaiveMAE": 6.051
+          },
+          {
+            "horizon": 4,
+            "series": 96,
+            "covered": 94,
+            "coverage": 0.9792,
+            "coverageWilson95": [
+              0.9272,
+              0.9943
+            ],
+            "meanWidth": 18.27,
+            "pointMAE": 3.401,
+            "seasonalNaiveMAE": 6.297
+          },
+          {
+            "horizon": 5,
+            "series": 96,
+            "covered": 96,
+            "coverage": 1.0,
+            "coverageWilson95": [
+              0.9615,
+              1.0
+            ],
+            "meanWidth": 20.426,
+            "pointMAE": 3.301,
+            "seasonalNaiveMAE": 5.923
+          },
+          {
+            "horizon": 6,
+            "series": 96,
+            "covered": 96,
+            "coverage": 1.0,
+            "coverageWilson95": [
+              0.9615,
+              1.0
+            ],
+            "meanWidth": 22.376,
+            "pointMAE": 3.347,
+            "seasonalNaiveMAE": 5.205
+          },
+          {
+            "horizon": 7,
+            "series": 96,
+            "covered": 96,
+            "coverage": 1.0,
+            "coverageWilson95": [
+              0.9615,
+              1.0
+            ],
+            "meanWidth": 24.169,
+            "pointMAE": 3.93,
+            "seasonalNaiveMAE": 7.095
+          }
+        ],
+        "marketApiSecondsPerBatch": [
+          0.135,
+          0.135,
+          0.137,
+          0.154,
+          0.129,
+          0.187
+        ],
+        "batchSize": 16,
+        "etsOnly": [
+          {
+            "horizon": 1,
+            "series": 96,
+            "covered": 75,
+            "coverage": 0.7812,
+            "coverageWilson95": [
+              0.6886,
+              0.8522
+            ],
+            "meanWidth": 9.135,
+            "pointMAE": 2.79,
+            "seasonalNaiveMAE": 6.133
+          },
+          {
+            "horizon": 2,
+            "series": 96,
+            "covered": 91,
+            "coverage": 0.9479,
+            "coverageWilson95": [
+              0.8838,
+              0.9776
+            ],
+            "meanWidth": 12.919,
+            "pointMAE": 3.169,
+            "seasonalNaiveMAE": 6.76
+          },
+          {
+            "horizon": 3,
+            "series": 96,
+            "covered": 95,
+            "coverage": 0.9896,
+            "coverageWilson95": [
+              0.9433,
+              0.9982
+            ],
+            "meanWidth": 15.822,
+            "pointMAE": 2.81,
+            "seasonalNaiveMAE": 6.051
+          },
+          {
+            "horizon": 4,
+            "series": 96,
+            "covered": 94,
+            "coverage": 0.9792,
+            "coverageWilson95": [
+              0.9272,
+              0.9943
+            ],
+            "meanWidth": 18.27,
+            "pointMAE": 3.401,
+            "seasonalNaiveMAE": 6.297
+          },
+          {
+            "horizon": 5,
+            "series": 96,
+            "covered": 96,
+            "coverage": 1.0,
+            "coverageWilson95": [
+              0.9615,
+              1.0
+            ],
+            "meanWidth": 20.426,
+            "pointMAE": 3.301,
+            "seasonalNaiveMAE": 5.923
+          },
+          {
+            "horizon": 6,
+            "series": 96,
+            "covered": 96,
+            "coverage": 1.0,
+            "coverageWilson95": [
+              0.9615,
+              1.0
+            ],
+            "meanWidth": 22.376,
+            "pointMAE": 3.347,
+            "seasonalNaiveMAE": 5.205
+          },
+          {
+            "horizon": 7,
+            "series": 96,
+            "covered": 96,
+            "coverage": 1.0,
+            "coverageWilson95": [
+              0.9615,
+              1.0
+            ],
+            "meanWidth": 24.169,
+            "pointMAE": 3.93,
+            "seasonalNaiveMAE": 7.095
+          }
+        ]
+      },
+      "local_level": {
+        "series": 96,
+        "etsSelected": 63,
+        "allMethods": [
+          {
+            "horizon": 1,
+            "series": 96,
+            "covered": 79,
+            "coverage": 0.8229,
+            "coverageWilson95": [
+              0.7346,
+              0.8864
+            ],
+            "meanWidth": 16.859,
+            "pointMAE": 5.361,
+            "seasonalNaiveMAE": 7.823
+          },
+          {
+            "horizon": 2,
+            "series": 96,
+            "covered": 83,
+            "coverage": 0.8646,
+            "coverageWilson95": [
+              0.782,
+              0.9191
+            ],
+            "meanWidth": 23.843,
+            "pointMAE": 7.042,
+            "seasonalNaiveMAE": 8.605
+          },
+          {
+            "horizon": 3,
+            "series": 96,
+            "covered": 88,
+            "coverage": 0.9167,
+            "coverageWilson95": [
+              0.8441,
+              0.9572
+            ],
+            "meanWidth": 29.201,
+            "pointMAE": 7.101,
+            "seasonalNaiveMAE": 8.417
+          },
+          {
+            "horizon": 4,
+            "series": 96,
+            "covered": 88,
+            "coverage": 0.9167,
+            "coverageWilson95": [
+              0.8441,
+              0.9572
+            ],
+            "meanWidth": 33.719,
+            "pointMAE": 7.047,
+            "seasonalNaiveMAE": 7.975
+          },
+          {
+            "horizon": 5,
+            "series": 96,
+            "covered": 87,
+            "coverage": 0.9062,
+            "coverageWilson95": [
+              0.8313,
+              0.9499
+            ],
+            "meanWidth": 37.698,
+            "pointMAE": 8.299,
+            "seasonalNaiveMAE": 9.048
+          },
+          {
+            "horizon": 6,
+            "series": 96,
+            "covered": 92,
+            "coverage": 0.9583,
+            "coverageWilson95": [
+              0.8977,
+              0.9837
+            ],
+            "meanWidth": 41.297,
+            "pointMAE": 7.979,
+            "seasonalNaiveMAE": 8.885
+          },
+          {
+            "horizon": 7,
+            "series": 96,
+            "covered": 92,
+            "coverage": 0.9583,
+            "coverageWilson95": [
+              0.8977,
+              0.9837
+            ],
+            "meanWidth": 44.605,
+            "pointMAE": 8.141,
+            "seasonalNaiveMAE": 8.529
+          }
+        ],
+        "marketApiSecondsPerBatch": [
+          0.123,
+          0.096,
+          0.103,
+          0.099,
+          0.102,
+          0.103
+        ],
+        "batchSize": 16,
+        "etsOnly": [
+          {
+            "horizon": 1,
+            "series": 63,
+            "covered": 52,
+            "coverage": 0.8254,
+            "coverageWilson95": [
+              0.7138,
+              0.8996
+            ],
+            "meanWidth": 13.902,
+            "pointMAE": 4.46,
+            "seasonalNaiveMAE": 8.212
+          },
+          {
+            "horizon": 2,
+            "series": 63,
+            "covered": 55,
+            "coverage": 0.873,
+            "coverageWilson95": [
+              0.7689,
+              0.9342
+            ],
+            "meanWidth": 19.66,
+            "pointMAE": 5.993,
+            "seasonalNaiveMAE": 8.375
+          },
+          {
+            "horizon": 3,
+            "series": 63,
+            "covered": 58,
+            "coverage": 0.9206,
+            "coverageWilson95": [
+              0.8273,
+              0.9656
+            ],
+            "meanWidth": 24.079,
+            "pointMAE": 6.144,
+            "seasonalNaiveMAE": 8.15
+          },
+          {
+            "horizon": 4,
+            "series": 63,
+            "covered": 56,
+            "coverage": 0.8889,
+            "coverageWilson95": [
+              0.788,
+              0.9451
+            ],
+            "meanWidth": 27.804,
+            "pointMAE": 7.092,
+            "seasonalNaiveMAE": 8.505
+          },
+          {
+            "horizon": 5,
+            "series": 63,
+            "covered": 56,
+            "coverage": 0.8889,
+            "coverageWilson95": [
+              0.788,
+              0.9451
+            ],
+            "meanWidth": 31.085,
+            "pointMAE": 7.721,
+            "seasonalNaiveMAE": 8.863
+          },
+          {
+            "horizon": 6,
+            "series": 63,
+            "covered": 59,
+            "coverage": 0.9365,
+            "coverageWilson95": [
+              0.8478,
+              0.975
+            ],
+            "meanWidth": 34.052,
+            "pointMAE": 7.279,
+            "seasonalNaiveMAE": 8.659
+          },
+          {
+            "horizon": 7,
+            "series": 63,
+            "covered": 60,
+            "coverage": 0.9524,
+            "coverageWilson95": [
+              0.8691,
+              0.9837
+            ],
+            "meanWidth": 36.781,
+            "pointMAE": 8.226,
+            "seasonalNaiveMAE": 8.817
+          }
+        ]
+      }
+    }
+  },
+  "candidate": {
+    "candidateDaemonSha256": "c1c283788028b3ee82e8ecb54a412b94b2f3b313786c30958c807ec9ca65842e",
+    "method": "Fixed deterministic seed per independent series; only 210 daily observations enter the database; seven later draws remain in the test process.",
+    "regimes": "Weekly sinusoid plus fixed positive drift and Gaussian measurement noise; local_level adds independent Gaussian level innovations.",
+    "notes": "Each per-horizon Wilson interval uses independent series. Horizons within a series are correlated. No external market series or remote model.",
+    "firstSeed": 892340,
+    "nominalCoverage": 0.8,
+    "cohorts": {
+      "linear_trend": {
+        "series": 96,
+        "etsSelected": 96,
+        "allMethods": [
+          {
+            "horizon": 1,
+            "series": 96,
+            "covered": 74,
+            "coverage": 0.7708,
+            "coverageWilson95": [
+              0.6773,
+              0.8435
+            ],
+            "meanWidth": 9.075,
+            "pointMAE": 2.79,
+            "seasonalNaiveMAE": 6.133
+          },
+          {
+            "horizon": 2,
+            "series": 96,
+            "covered": 77,
+            "coverage": 0.8021,
+            "coverageWilson95": [
+              0.7114,
+              0.8695
+            ],
+            "meanWidth": 9.195,
+            "pointMAE": 3.169,
+            "seasonalNaiveMAE": 6.76
+          },
+          {
+            "horizon": 3,
+            "series": 96,
+            "covered": 75,
+            "coverage": 0.7812,
+            "coverageWilson95": [
+              0.6886,
+              0.8522
+            ],
+            "meanWidth": 9.267,
+            "pointMAE": 2.81,
+            "seasonalNaiveMAE": 6.051
+          },
+          {
+            "horizon": 4,
+            "series": 96,
+            "covered": 72,
+            "coverage": 0.75,
+            "coverageWilson95": [
+              0.6549,
+              0.8259
+            ],
+            "meanWidth": 9.415,
+            "pointMAE": 3.401,
+            "seasonalNaiveMAE": 6.297
+          },
+          {
+            "horizon": 5,
+            "series": 96,
+            "covered": 75,
+            "coverage": 0.7812,
+            "coverageWilson95": [
+              0.6886,
+              0.8522
+            ],
+            "meanWidth": 9.528,
+            "pointMAE": 3.301,
+            "seasonalNaiveMAE": 5.923
+          },
+          {
+            "horizon": 6,
+            "series": 96,
+            "covered": 74,
+            "coverage": 0.7708,
+            "coverageWilson95": [
+              0.6773,
+              0.8435
+            ],
+            "meanWidth": 9.658,
+            "pointMAE": 3.347,
+            "seasonalNaiveMAE": 5.205
+          },
+          {
+            "horizon": 7,
+            "series": 96,
+            "covered": 77,
+            "coverage": 0.8021,
+            "coverageWilson95": [
+              0.7114,
+              0.8695
+            ],
+            "meanWidth": 9.748,
+            "pointMAE": 3.93,
+            "seasonalNaiveMAE": 7.095
+          }
+        ],
+        "marketApiSecondsPerBatch": [
+          0.171,
+          0.167,
+          0.177,
+          0.151,
+          0.15,
+          0.134
+        ],
+        "batchSize": 16,
+        "etsOnly": [
+          {
+            "horizon": 1,
+            "series": 96,
+            "covered": 74,
+            "coverage": 0.7708,
+            "coverageWilson95": [
+              0.6773,
+              0.8435
+            ],
+            "meanWidth": 9.075,
+            "pointMAE": 2.79,
+            "seasonalNaiveMAE": 6.133
+          },
+          {
+            "horizon": 2,
+            "series": 96,
+            "covered": 77,
+            "coverage": 0.8021,
+            "coverageWilson95": [
+              0.7114,
+              0.8695
+            ],
+            "meanWidth": 9.195,
+            "pointMAE": 3.169,
+            "seasonalNaiveMAE": 6.76
+          },
+          {
+            "horizon": 3,
+            "series": 96,
+            "covered": 75,
+            "coverage": 0.7812,
+            "coverageWilson95": [
+              0.6886,
+              0.8522
+            ],
+            "meanWidth": 9.267,
+            "pointMAE": 2.81,
+            "seasonalNaiveMAE": 6.051
+          },
+          {
+            "horizon": 4,
+            "series": 96,
+            "covered": 72,
+            "coverage": 0.75,
+            "coverageWilson95": [
+              0.6549,
+              0.8259
+            ],
+            "meanWidth": 9.415,
+            "pointMAE": 3.401,
+            "seasonalNaiveMAE": 6.297
+          },
+          {
+            "horizon": 5,
+            "series": 96,
+            "covered": 75,
+            "coverage": 0.7812,
+            "coverageWilson95": [
+              0.6886,
+              0.8522
+            ],
+            "meanWidth": 9.528,
+            "pointMAE": 3.301,
+            "seasonalNaiveMAE": 5.923
+          },
+          {
+            "horizon": 6,
+            "series": 96,
+            "covered": 74,
+            "coverage": 0.7708,
+            "coverageWilson95": [
+              0.6773,
+              0.8435
+            ],
+            "meanWidth": 9.658,
+            "pointMAE": 3.347,
+            "seasonalNaiveMAE": 5.205
+          },
+          {
+            "horizon": 7,
+            "series": 96,
+            "covered": 77,
+            "coverage": 0.8021,
+            "coverageWilson95": [
+              0.7114,
+              0.8695
+            ],
+            "meanWidth": 9.748,
+            "pointMAE": 3.93,
+            "seasonalNaiveMAE": 7.095
+          }
+        ]
+      },
+      "local_level": {
+        "series": 96,
+        "etsSelected": 63,
+        "allMethods": [
+          {
+            "horizon": 1,
+            "series": 96,
+            "covered": 76,
+            "coverage": 0.7917,
+            "coverageWilson95": [
+              0.7,
+              0.8609
+            ],
+            "meanWidth": 16.642,
+            "pointMAE": 5.361,
+            "seasonalNaiveMAE": 7.823
+          },
+          {
+            "horizon": 2,
+            "series": 96,
+            "covered": 71,
+            "coverage": 0.7396,
+            "coverageWilson95": [
+              0.6438,
+              0.8169
+            ],
+            "meanWidth": 18.075,
+            "pointMAE": 7.042,
+            "seasonalNaiveMAE": 8.605
+          },
+          {
+            "horizon": 3,
+            "series": 96,
+            "covered": 74,
+            "coverage": 0.7708,
+            "coverageWilson95": [
+              0.6773,
+              0.8435
+            ],
+            "meanWidth": 19.342,
+            "pointMAE": 7.101,
+            "seasonalNaiveMAE": 8.417
+          },
+          {
+            "horizon": 4,
+            "series": 96,
+            "covered": 74,
+            "coverage": 0.7708,
+            "coverageWilson95": [
+              0.6773,
+              0.8435
+            ],
+            "meanWidth": 20.25,
+            "pointMAE": 7.047,
+            "seasonalNaiveMAE": 7.975
+          },
+          {
+            "horizon": 5,
+            "series": 96,
+            "covered": 70,
+            "coverage": 0.7292,
+            "coverageWilson95": [
+              0.6327,
+              0.808
+            ],
+            "meanWidth": 20.989,
+            "pointMAE": 8.299,
+            "seasonalNaiveMAE": 9.048
+          },
+          {
+            "horizon": 6,
+            "series": 96,
+            "covered": 71,
+            "coverage": 0.7396,
+            "coverageWilson95": [
+              0.6438,
+              0.8169
+            ],
+            "meanWidth": 21.664,
+            "pointMAE": 7.979,
+            "seasonalNaiveMAE": 8.885
+          },
+          {
+            "horizon": 7,
+            "series": 96,
+            "covered": 71,
+            "coverage": 0.7396,
+            "coverageWilson95": [
+              0.6438,
+              0.8169
+            ],
+            "meanWidth": 22.147,
+            "pointMAE": 8.141,
+            "seasonalNaiveMAE": 8.529
+          }
+        ],
+        "marketApiSecondsPerBatch": [
+          0.122,
+          0.119,
+          0.129,
+          0.152,
+          0.181,
+          0.161
+        ],
+        "batchSize": 16,
+        "etsOnly": [
+          {
+            "horizon": 1,
+            "series": 63,
+            "covered": 50,
+            "coverage": 0.7937,
+            "coverageWilson95": [
+              0.6783,
+              0.8752
+            ],
+            "meanWidth": 13.715,
+            "pointMAE": 4.46,
+            "seasonalNaiveMAE": 8.212
+          },
+          {
+            "horizon": 2,
+            "series": 63,
+            "covered": 45,
+            "coverage": 0.7143,
+            "coverageWilson95": [
+              0.593,
+              0.811
+            ],
+            "meanWidth": 15.96,
+            "pointMAE": 5.993,
+            "seasonalNaiveMAE": 8.375
+          },
+          {
+            "horizon": 3,
+            "series": 63,
+            "covered": 49,
+            "coverage": 0.7778,
+            "coverageWilson95": [
+              0.6609,
+              0.8628
+            ],
+            "meanWidth": 17.932,
+            "pointMAE": 6.144,
+            "seasonalNaiveMAE": 8.15
+          },
+          {
+            "horizon": 4,
+            "series": 63,
+            "covered": 46,
+            "coverage": 0.7302,
+            "coverageWilson95": [
+              0.6097,
+              0.8242
+            ],
+            "meanWidth": 19.396,
+            "pointMAE": 7.092,
+            "seasonalNaiveMAE": 8.505
+          },
+          {
+            "horizon": 5,
+            "series": 63,
+            "covered": 44,
+            "coverage": 0.6984,
+            "coverageWilson95": [
+              0.5764,
+              0.7976
+            ],
+            "meanWidth": 20.592,
+            "pointMAE": 7.721,
+            "seasonalNaiveMAE": 8.863
+          },
+          {
+            "horizon": 6,
+            "series": 63,
+            "covered": 48,
+            "coverage": 0.7619,
+            "coverageWilson95": [
+              0.6436,
+              0.8501
+            ],
+            "meanWidth": 21.667,
+            "pointMAE": 7.279,
+            "seasonalNaiveMAE": 8.659
+          },
+          {
+            "horizon": 7,
+            "series": 63,
+            "covered": 47,
+            "coverage": 0.746,
+            "coverageWilson95": [
+              0.6266,
+              0.8372
+            ],
+            "meanWidth": 22.469,
+            "pointMAE": 8.226,
+            "seasonalNaiveMAE": 8.817
+          }
+        ]
+      }
+    }
+  }
+}

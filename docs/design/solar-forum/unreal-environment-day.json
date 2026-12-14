@@ -1,0 +1,133 @@
+{
+  "status": "complete",
+  "appearance": "day",
+  "map": "/Game/SolarForum/Maps/ForumCinematic",
+  "scannedAssets": {
+    "jacaranda_tree": {
+      "heightCm": 1946.8874893188477,
+      "slots": [
+        "jacaranda_tree_branches",
+        "jacaranda_tree_trunk",
+        "jacaranda_tree_leaves"
+      ]
+    },
+    "fern_02": {
+      "heightCm": 42.769469022750854,
+      "slots": [
+        "fern_02"
+      ]
+    },
+    "rock_09": {
+      "heightCm": 3.294884890317917,
+      "slots": [
+        "rock_09"
+      ]
+    }
+  },
+  "environmentActors": 269,
+  "materialAssignments": {
+    "burnished bronze": [
+      "Aged bronze"
+    ],
+    "waterfall mist": [
+      "Celestial waterfall mist"
+    ],
+    "architectural glass": [
+      "Conservatory glass",
+      "Forum Architectural Glass"
+    ],
+    "basalt stratum 0": [
+      "Forum Basalt stratum 0"
+    ],
+    "basalt stratum 1": [
+      "Forum Basalt stratum 1"
+    ],
+    "basalt stratum 2": [
+      "Forum Basalt stratum 2"
+    ],
+    "basalt stratum 3": [
+      "Forum Basalt stratum 3"
+    ],
+    "emissive amber strong": [
+      "Forum Brazier Amber Embers",
+      "Forum Harbour Amber",
+      "Forum Island Quay Amber",
+      "Forum Lantern Amber",
+      "Job21 town lantern amber"
+    ],
+    "original warm timber tone": [
+      "Forum Harbour Rope",
+      "Forum Oiled Timber",
+      "Forum Oiled Timber Grain",
+      "Forum Quay Rope",
+      "Job21 town timber pergola",
+      "Oiled structural timber"
+    ],
+    "hologram": [
+      "Forum Hologram"
+    ],
+    "hologram continents": [
+      "Forum Hologram Continents"
+    ],
+    "hologram glass": [
+      "Forum Hologram Glass",
+      "Mesh gate cyan display glass"
+    ],
+    "hologram light cone": [
+      "Forum Hologram Light Cone"
+    ],
+    "emissive cyan": [
+      "Forum Info Display Line"
+    ],
+    "living water": [
+      "Forum Lagoon Island Shallow Water",
+      "Forum Lagoon Island Shallow Water_001",
+      "Forum Lagoon Island Shallow Water_002",
+      "Forum Lagoon Shallow Teal",
+      "Forum Plunge Pool Dark Water",
+      "Water"
+    ],
+    "mossy rock": [
+      "Forum Mossy Coastal Rock"
+    ],
+    "planter moss": [
+      "Forum Planter Moss"
+    ],
+    "sand fabric": [
+      "Forum Sand Fabric"
+    ],
+    "emissive amber": [
+      "Forum Strand Amber",
+      "Forum Warm Window Emission"
+    ],
+    "scannedstone": [
+      "Forum White Sandstone Masonry",
+      "Limestone",
+      "Travertine"
+    ],
+    "basalt": [
+      "Mesh gate Chitin engraved channel",
+      "Mesh gate Chitin stone",
+      "Permagent dark stone"
+    ],
+    "emissive horizon blue": [
+      "Mesh gate HorizonBlue Inlay"
+    ],
+    "scannedrock": [
+      "Weathered coastal rock"
+    ]
+  },
+  "defaultMaterialSlots": [
+    "Bark",
+    "Job21 green roof planting",
+    "Job21 lakeside amber windows",
+    "Job21 warm sandstone walls",
+    "Terracotta"
+  ],
+  "unmappedForumSlots": [],
+  "resetImportedMaterialSlots": [
+    "Travertine"
+  ],
+  "obsoleteProxySlotsHidden": [],
+  "renderVerified": false
+}

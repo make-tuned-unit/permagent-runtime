@@ -17,14 +17,16 @@
  * silent catch. Styled strictly with the shared Panel shell + theme tokens.
  */
 
+import { plainText } from '../../lib/plainText';
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { FiExternalLink, FiRefreshCw } from 'react-icons/fi';
 import { api } from '../../lib/api';
 import { useCommandCenter } from '../../lib/store';
 import { projectMemoryPreview } from '../brain/brainMemoryFocus';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
+import { ListRow } from '../common/ListRow';
 import { Panel } from './Panel';
 import type { Project, ProjectMemory } from './types';
 
@@ -79,11 +81,11 @@ export function MemoriesPanel({ project }: { project: Project }) {
       action={
         status === 'ready' ? (
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: space.md }}>
-            <span style={{ fontSize: 10, color: colors.textDim }}>
+            <span style={{ fontSize: textSize.caption1, color: colors.textMuted }}>
               {memories.length} linked
             </span>
             <Tooltip content="Refresh">
-              <Button
+              <Button size="legacy"
                 colors={colors}
                 variant="bare"
                 onClick={load}
@@ -109,13 +111,13 @@ export function MemoriesPanel({ project }: { project: Project }) {
       {status === 'error' && (
         <div style={{ display: 'flex', alignItems: 'center', gap: space.lg }}>
           <span style={{ fontSize: textSize.micro, color: colors.danger }}>Couldn't load memories.</span>
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="bare"
             className="hover:underline"
             onClick={load}
             style={{
-              '--pa-btn-fg': colors.cyan,
+              '--pa-btn-fg': colors.accentText,
               '--pa-btn-bg-hover': 'transparent',
               '--pa-btn-pad': '0',
               '--pa-btn-weight': 600,
@@ -139,18 +141,14 @@ export function MemoriesPanel({ project }: { project: Project }) {
       {status === 'ready' && memories.length > 0 && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: space.sm }}>
           {memories.map(m => (
-            <Tooltip content="Open in Brain">
-              <button
-                key={m.id}
-                onClick={() => openInBrain(m)}
+            <Tooltip key={m.id} content="Open in Brain">
+              <ListRow
+                onOpen={() => openInBrain(m)}
                 style={{
-                  textAlign: 'left', width: '100%', cursor: 'pointer',
+                  '--pa-row-bg': rowVeil,
                   display: 'flex', alignItems: 'flex-start', gap: space.md, padding: `${space.md}px ${space.lg}px`,
-                  borderRadius: radius.md, background: rowVeil, border: `1px solid ${colors.border}`,
-                  color: colors.text, fontFamily: font.body, transition: 'border-color 150ms',
-                }}
-                onMouseEnter={e => { (e.currentTarget as HTMLElement).style.borderColor = colors.borderHi; }}
-                onMouseLeave={e => { (e.currentTarget as HTMLElement).style.borderColor = colors.border; }}
+                  color: colors.text, fontFamily: font.body,
+                } as CSSProperties}
               >
                 <div style={{ flex: 1, minWidth: 0 }}>
                   {/* Librarian description reads best; before enrichment it's null,
@@ -159,19 +157,19 @@ export function MemoriesPanel({ project }: { project: Project }) {
                     fontSize: textSize.caption, color: colors.text, lineHeight: 1.5,
                     display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden',
                   }}>
-                    {m.description || m.content || '(empty memory)'}
+                    {plainText(m.description || m.content || '') || '(empty memory)'}
                   </div>
-                  <div style={{ fontSize: 10, color: colors.textDim, marginTop: space.xs, display: 'flex', gap: space.md, alignItems: 'center', minWidth: 0 }}>
+                  <div style={{ fontSize: textSize.caption1, color: colors.textMuted, marginTop: space.xs, display: 'flex', gap: space.md, alignItems: 'center', minWidth: 0 }}>
                     <span style={{ flexShrink: 0 }}>{relativeTime(m.associated_at)}</span>
                     {m.description && m.content && (
                       <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontFamily: font.mono, opacity: 0.85 }}>
-                        {m.content}
+                        {plainText(m.content)}
                       </span>
                     )}
                   </div>
                 </div>
-                <FiExternalLink size={12} style={{ color: colors.cyan, flexShrink: 0, marginTop: space.xxs }} />
-              </button>
+                <FiExternalLink size={12} style={{ color: colors.accentText, flexShrink: 0, marginTop: space.xxs }} />
+              </ListRow>
             </Tooltip>
           ))}
         </div>

@@ -1,0 +1,13 @@
+{
+  "status": "complete",
+  "appearance": "day",
+  "map": "/Game/SolarForum/Maps/ForumCinematic",
+  "lanterns": 25,
+  "stars": false,
+  "sunLux": 85000.0,
+  "skyIntensity": 2.3,
+  "exposureEV100": 13.0,
+  "exposureMode": "locked_auto",
+  "fogDensity": 0.005,
+  "lanternEmissionStrength": 0.15
+}

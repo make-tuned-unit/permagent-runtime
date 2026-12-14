@@ -6,7 +6,7 @@
   "build": {
     "frontendDist": "../../command-center/dist",
     "devUrl": "http://localhost:5273",
-    "beforeBuildCommand": "cd ../command-center && npm run build",
+    "beforeBuildCommand": "cd ../command-center && npm run build:desktop",
     "beforeDevCommand": "cd ../command-center && npm run dev"
   },
   "app": {
@@ -14,6 +14,7 @@
     "windows": [
       {
         "label": "main",
+        "backgroundThrottling": "disabled",
         "title": "Permagent",
         "width": 1280,
         "height": 800,
@@ -28,11 +29,17 @@
         "trafficLightPosition": {
           "x": 12,
           "y": 22
+        },
+        "transparent": true,
+        "windowEffects": {
+          "effects": ["sidebar"],
+          "state": "followsWindowActiveState"
         }
       }
     ],
+    "macOSPrivateApi": true,
     "security": {
-      "csp": "default-src 'self'; connect-src 'self' ipc://localhost http://localhost:3001 http://127.0.0.1:3001 ws://localhost:3001 ws://127.0.0.1:3001 https://fonts.googleapis.com https://fonts.gstatic.com https://chitin.id https://mainnet.base.org https://arweave.net; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline' https://rsms.me https://api.fontshare.com https://fonts.googleapis.com; font-src 'self' https://rsms.me https://api.fontshare.com https://fonts.gstatic.com; img-src 'self' data: blob: http: https:; frame-src 'self' https: http:"
+      "csp": "default-src 'self'; connect-src 'self' blob: ipc://localhost http://localhost:3001 http://127.0.0.1:3001 http://127.0.0.1:39841 http://127.0.0.1:39842 ws://localhost:3001 ws://127.0.0.1:3001 https://fonts.googleapis.com https://fonts.gstatic.com https://chitin.id https://mainnet.base.org https://arweave.net; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline' https://rsms.me https://api.fontshare.com https://fonts.googleapis.com; font-src 'self' https://rsms.me https://api.fontshare.com https://fonts.gstatic.com; img-src 'self' data: blob: http: https:; frame-src 'self' https: http:"
     }
   },
   "bundle": {
@@ -54,7 +61,7 @@
         "binaries/libonnxruntime.dylib"
       ],
       "minimumSystemVersion": "11.0",
-      "signingIdentity": "Developer ID Application: Jesse Sharratt (Z58XSBM78S)",
+      "signingIdentity": null,
       "entitlements": "Entitlements.plist"
     },
     "externalBin": [
@@ -62,9 +69,15 @@
       "binaries/permagent"
     ],
     "resources": {
+      "../../command-center/dist-browser/": "ui/",
       "resources/mcp-runtime/": "mcp-runtime/",
       "resources/whisper/": "whisper/",
-      "audiocap/permagent-audiocap": "permagent-audiocap"
+      "../../../scripts/mesh-stage/install_stage.py": "mesh-stage/install_stage.py",
+      "../../../scripts/mesh-stage/model_pins.py": "mesh-stage/model_pins.py",
+      "../../../scripts/mesh-stage/runner.py": "mesh-stage/runner.py",
+      "../../../scripts/mesh-stage/smollm_stage.py": "mesh-stage/smollm_stage.py",
+      "../../../scripts/mesh-stage/shard_manifest.py": "mesh-stage/shard_manifest.py",
+      "../../../scripts/mesh-stage/README.md": "mesh-stage/README.md"
     },
     "createUpdaterArtifacts": true
   },

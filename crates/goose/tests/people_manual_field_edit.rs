@@ -27,7 +27,7 @@ use spectral::{Brain, DeviceId};
 use tempfile::{tempdir, TempDir};
 
 fn ontology_toml() -> &'static str {
-    include_str!("../assets/ontology.toml")
+    include_str!("fixtures/ontology.sample.toml")
 }
 
 /// Build a `SafeBrain` off the async executor, exactly as `state.rs` does. The
@@ -90,6 +90,8 @@ async fn overlaid_person(brain: &SafeBrain, name: &str) -> Person {
         photo_url: None,
         find_online_hints: None,
         graph_entity_id: Some(hex.clone()),
+        kind: "person".into(),
+        is_self: false,
         created_at: "t".into(),
         updated_at: "t".into(),
     };
@@ -217,4 +219,12 @@ async fn enrichment_never_clobbers_a_manual_value() {
         .and_then(|fs| fs.iter().find(|f| f.field_name == "company"))
         .expect("company field");
     assert_eq!(company.source, FieldSource::Manual);
+}
+
+/// Test binaries and examples never act on real machine state (launchd,
+/// LaunchAgent plists, the user's trading bot): see
+/// `permagent::config::base::real_side_effects_forbidden`.
+#[ctor::ctor(unsafe)]
+fn forbid_real_side_effects_in_this_binary() {
+    permagent::config::base::forbid_real_side_effects();
 }

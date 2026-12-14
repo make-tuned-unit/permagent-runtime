@@ -20,18 +20,47 @@
  * install the endpoint answers 503 and the panel shows a gentle setup hint.
  */
 
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
-import { FiTrash2, FiMic, FiSquare, FiLoader, FiExternalLink, FiCopy, FiCheck, FiChevronRight } from 'react-icons/fi';
+import { Fragment, useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { FiTrash2, FiMic, FiSquare, FiLoader, FiExternalLink, FiCopy, FiCheck, FiChevronRight, FiEdit2 } from 'react-icons/fi';
 import { api } from '../../lib/api';
 import { useCommandCenter } from '../../lib/store';
 import { useDictation } from '../../hooks/useDictation';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, radius, space, textSize, transition } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
+import { ConfirmDialog } from '../common/ConfirmDialog';
+import { IconButton } from '../common/IconButton';
+import { TextArea, TextField } from '../common/Field';
 import { Panel } from './Panel';
+import { MarkdownContent } from '../chat/MarkdownContent';
+import { isMeetingNote, parseMeetingBody } from './meetingNote';
 import type { Project, ProjectNote } from './types';
 
 import { Tooltip } from '../common/Tooltip';
+
+interface EditingState {
+  id: string;
+  kind: 'note';
+  draft: string;
+  /** The text the editor opened on (dirty = draft differs). */
+  original: string;
+  /** The service version (`updated_at`) the editor opened on; sent back with Save. */
+  baseUpdatedAt: string | null;
+  phase: 'editing' | 'saving';
+  error: string | null;
+  /** The service moved under the editor: its version is shown beside the draft. */
+  conflict: { server: { text: string; updatedAt: string | null } | null; loading: boolean; failed: boolean } | null;
+  /** First Cancel/Esc on a dirty draft asks; the second discards. */
+  confirmDiscard: boolean;
+}
+/** The version an edit is based on: the service's opaque token when it sends one, else `updated_at`. */
+function versionOf(n: ProjectNote): string | null {
+  return n.versionToken ?? n.updated_at ?? null;
+}
+function newEditing(id: string, text: string, baseUpdatedAt: string | null): EditingState {
+  return { id, kind: 'note', draft: text, original: text, baseUpdatedAt, phase: 'editing', error: null, conflict: null, confirmDiscard: false };
+}
+
 export function NotesPanel({ project }: { project: Project }) {
   const { colors } = useTheme();
   // White veils vanish on silver — flip to a faint graphite tint there.
@@ -70,13 +99,215 @@ export function NotesPanel({ project }: { project: Project }) {
     const t = setTimeout(() => setHighlightId(null), 2600);
     return () => clearTimeout(t);
   }, [pendingNote, notes, project.id, clearPendingNoteNavigation]);
+  const [confirmDelete, setConfirmDelete] = useState<ProjectNote | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const loadGeneration = useRef(0);
 
   useEffect(() => () => { if (copiedTimer.current) clearTimeout(copiedTimer.current); }, []);
 
+  // ── Opening a meeting ──────────────────────────────────────────────────────
+  // A meeting note's row opens the meeting page (`openMeeting(meetingId, noteId)`).
+  // The page needs the meetings routes; a service without them (401/404/405)
+  // keeps the note readable here, in place, as before (the fail-closed body
+  // parse). A 404 is remembered per recording; only a 401/405 says the whole
+  // route is missing.
+  const openMeetingPage = useCommandCenter(s => s.openMeeting);
+  const routeMissing = useRef(false);
+  const missing = useRef(new Set<string>());
+  const [legacyOpen, setLegacyOpen] = useState<Set<string>>(new Set());
+  const [opening, setOpening] = useState<string | null>(null);
+  const openMeeting = useCallback(async (note: ProjectNote) => {
+    const meetingId = note.recording_id as string;
+    const legacy = () => setLegacyOpen(prev => { const n = new Set(prev); if (n.has(note.id)) n.delete(note.id); else n.add(note.id); return n; });
+    if (routeMissing.current || missing.current.has(meetingId)) { legacy(); return; }
+    setRowNotice(n => (n?.id === note.id ? null : n));
+    setOpening(note.id);
+    try {
+      const m = await api.getMeeting(meetingId);
+      if (!m || typeof m !== 'object' || typeof (m as { updatedAt?: unknown }).updatedAt !== 'string') { missing.current.add(meetingId); legacy(); return; }
+      openMeetingPage(meetingId, note.id, note.title);
+    } catch (e) {
+      const status = (e as { status?: number }).status;
+      if (status === 401 || status === 405) { routeMissing.current = true; legacy(); }
+      else if (status === 404) { missing.current.add(meetingId); legacy(); }
+      else setRowNotice({ id: note.id, text: "Couldn't open this meeting. Try again." });
+    } finally { setOpening(null); }
+  }, [openMeetingPage]);
+
+  // ── Editing ───────────────────────────────────────────────────────────────
+  // One note at a time. A meeting note edits ONLY its summary (through the
+  // summary route); every other note edits its body. The editor holds the
+  // version it was opened on; a save sends it back and a mismatch is a
+  // conflict, never a silent overwrite. The editor stays open ("Saving…")
+  // until the request settles.
+  const [editing, setEditing] = useState<EditingState | null>(null);
+  // Unsaved drafts of notes the user moved away from, by note id.
+  const [parked, setParked] = useState<Record<string, EditingState>>({});
+  const editingRef = useRef<EditingState | null>(null);
+  editingRef.current = editing;
+  // A message about one note's Edit, shown in that note's row.
+  const [rowNotice, setRowNotice] = useState<{ id: string; text: string } | null>(null);
+  const editorRef = useRef<HTMLTextAreaElement>(null);
+  const [focusEditFor, setFocusEditFor] = useState<string | null>(null);
+
+  // Focus: into the textarea when an editor opens; back to the note's Edit
+  // button when it closes.
+  useEffect(() => { if (editing?.id) editorRef.current?.focus(); }, [editing?.id]);
+  useEffect(() => {
+    if (!focusEditFor) return;
+    rowEls.current.get(focusEditFor)?.querySelector<HTMLElement>('[aria-label="Edit note"]')?.focus();
+    setFocusEditFor(null);
+  }, [focusEditFor]);
+
+  // Park a dirty editor (its draft survives switching away and back).
+  const parkCurrent = () => {
+    const cur = editingRef.current;
+    if (!cur || cur.phase === 'saving') return;
+    if (cur.draft !== cur.original) setParked(prev => ({ ...prev, [cur.id]: { ...cur, confirmDiscard: false } }));
+  };
+  const dropParked = (id: string) =>
+    setParked(prev => { if (!(id in prev)) return prev; const { [id]: _drop, ...rest } = prev; return rest; });
+  const closeEditor = (id: string) => {
+    setEditing(null);
+    dropParked(id);
+    setFocusEditFor(id);
+  };
+  const editStarting = useRef(new Set<string>());
+  const startEdit = async (note: ProjectNote) => {
+    if (editingRef.current?.phase === 'saving' || isMeetingNote(note)) return;
+    // A second click while the first one's fetch is in flight does nothing.
+    if (editStarting.current.has(note.id)) return;
+    editStarting.current.add(note.id);
+    try { await startEditInner(note); } finally { editStarting.current.delete(note.id); }
+  };
+  const startEditInner = async (note: ProjectNote) => {
+    if (editingRef.current?.id === note.id) { editorRef.current?.focus(); return; }
+    setRowNotice(null);
+    const resume = parked[note.id];
+    let next: EditingState;
+    if (resume) {
+      next = resume;
+    } else {
+      next = newEditing(note.id, note.body, versionOf(note));
+    }
+    // Read the editor as it is NOW (typing may have happened during the fetch)
+    // and park it through that, never from the state captured at click time.
+    const cur = editingRef.current;
+    if (cur?.phase === 'saving') return;
+    if (cur && cur.draft !== cur.original) {
+      const keep = { ...cur, confirmDiscard: false };
+      setParked(prev => ({ ...prev, [keep.id]: keep }));
+    }
+    setError(null);
+    setExpanded(prev => new Set(prev).add(note.id));
+    dropParked(note.id);
+    setEditing(next);
+  };
+
+  /** Cancel button, or Esc (`fromKey`). A held key must never confirm: the
+   *  second step of the discard is the button only. */
+  const requestCancel = (fromKey = false) => {
+    if (!editing || editing.phase === 'saving') return;
+    if (editing.draft === editing.original) { closeEditor(editing.id); return; }
+    if (editing.confirmDiscard) { if (!fromKey) closeEditor(editing.id); return; }
+    setEditing({ ...editing, confirmDiscard: true });
+  };
+
+  /** The version of the edited text the panel currently knows the service holds. */
+  const knownVersion = (e: EditingState): { text: string; updatedAt: string | null } | null => {
+    const n = notes.find(x => x.id === e.id);
+    return n ? { text: n.body, updatedAt: versionOf(n) } : null;
+  };
+
+  const saveEdit = async () => {
+    const cur = editing;
+    if (!cur || cur.phase === 'saving' || cur.draft === cur.original) return;
+    const id = cur.id;
+    const note = notes.find(n => n.id === id);
+    if (!note) { setEditing({ ...cur, error: 'This note was deleted elsewhere. Your draft is kept here.' }); return; }
+    // Never write without the version the edit was based on.
+    const base = cur.baseUpdatedAt;
+    if (!base) {
+      setEditing({ ...cur, error: "This version can't be saved safely. Copy your draft, reload the note and try again." });
+      return;
+    }
+    // Changed under the open editor (a reload, another device): do not rebase silently.
+    const known = knownVersion(cur);
+    if (known && known.updatedAt && known.updatedAt !== base) {
+      setEditing({ ...cur, error: null, conflict: { server: known, loading: false, failed: false } });
+      return;
+    }
+    setEditing({ ...cur, phase: 'saving', error: null, conflict: null });
+    const settle = (patch: Partial<EditingState>) =>
+      setEditing(e => (e && e.id === id && e.phase === 'saving' ? { ...e, phase: 'editing', ...patch } : e));
+    try {
+      {
+        const saved = await api.updateProjectNote(project.id, id, cur.draft, base);
+        const newVersion = saved && typeof saved === 'object' && (saved.versionToken || saved.updated_at) ? (saved.versionToken ?? saved.updated_at) : null;
+        setNotes(prev => prev.map(n => (n.id === id ? {
+          ...n, body: cur.draft, updated_at: saved?.updated_at ?? n.updated_at,
+          ...(newVersion && saved?.versionToken ? { versionToken: saved.versionToken } : {}),
+        } : n)));
+        if (!newVersion) void load(); // never guess the new version
+      }
+      setEditing(e => (e && e.id === id ? null : e));
+      dropParked(id);
+      setFocusEditFor(id);
+    } catch (e) {
+      const status = (e as { status?: number }).status;
+      if (status === 409) {
+        settle({ conflict: { server: null, loading: false, failed: false } });
+      } else if (status === 422) {
+        // A meeting note is edited on its meeting page (reason: meeting_note).
+        settle({ error: 'A meeting is edited on its meeting page.' });
+      } else if (status === 404 || status === 405) {
+        // Distinguish "deleted elsewhere" from "this service has no such route".
+        let gone = false;
+        try {
+          const list = await api.listProjectNotes(project.id);
+          gone = Array.isArray(list) && !list.some(n => n.id === id);
+        } catch { /* cannot tell: assume the route is missing */ }
+        settle({ error: gone ? 'This note was deleted elsewhere. Your draft is kept here.' : 'Editing is not available in this version of Permagent yet. Your draft is still here.' });
+      } else {
+        settle({ error: "Couldn't save changes. Your draft is still here." });
+      }
+    }
+  };
+
+  // Conflict: load the service's current version beside the draft.
+  const reloadConflict = async () => {
+    const cur = editing;
+    if (!cur) return;
+    const id = cur.id;
+    const patch = (c: EditingState['conflict'], error: string | null = null) =>
+      setEditing(e => (e && e.id === id ? { ...e, conflict: c, error } : e));
+    patch({ server: null, loading: true, failed: false });
+    try {
+      {
+        const list = await api.listProjectNotes(project.id);
+        const fresh = Array.isArray(list) ? list.find(n => n.id === id) : undefined;
+        if (!fresh) { patch(null, 'This note was deleted elsewhere. Your draft is kept here.'); return; }
+        setNotes(list);
+        patch({ server: { text: fresh.body, updatedAt: versionOf(fresh) }, loading: false, failed: false });
+      }
+    } catch {
+      patch({ server: null, loading: false, failed: true });
+    }
+  };
+  // Keep my draft: take the service's version as the new base, so the next Save is deliberate.
+  const keepDraftOverServer = () => {
+    setEditing(e => (e && e.conflict?.server ? { ...e, baseUpdatedAt: e.conflict.server.updatedAt, conflict: null } : e));
+  };
+
   const toggleExpanded = (id: string) => {
+    setRowNotice(n => (n?.id === id ? null : n));
+    if (editing?.id === id && expanded.has(id)) {
+      if (editing.phase === 'saving') return;
+      // Collapsing keeps a dirty draft (no prompt); Edit brings it back.
+      parkCurrent();
+      setEditing(null);
+    }
     setExpanded(prev => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id); else next.add(id);
@@ -163,7 +394,7 @@ export function NotesPanel({ project }: { project: Project }) {
       setNotes(prev => prev.filter(n => n.id !== note.id));
       return true;
     } catch (e) {
-      setError(`Couldn't delete note: ${(e as Error).message || 'request failed'}`);
+      setError("Couldn't delete the note. Try again.");
       return false;
     }
   };
@@ -181,37 +412,33 @@ export function NotesPanel({ project }: { project: Project }) {
   return (
     <Panel
       title="Notes"
-      action={<span style={{ fontSize: 10, color: colors.textDim }}>{notes.length} note{notes.length !== 1 ? 's' : ''}</span>}
+      action={<span style={{ fontSize: textSize.caption1, color: colors.textMuted }}>{notes.length} note{notes.length !== 1 ? 's' : ''}</span>}
     >
       {/* Composer */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: space.sm, marginBottom: notes.length ? 10 : 0 }}>
-        <input
+        {/* C4: the composer fields are the Field primitive (rim, hover rim,
+            the global focus ring) — their rings were suppressed inline. */}
+        <TextField
           value={title}
           onChange={e => setTitle(e.target.value)}
+          aria-label="Note title"
           placeholder="Title (optional)"
-          style={{
-            fontSize: textSize.caption, padding: `${space.sm}px ${space.md}px`, borderRadius: radius.md,
-            background: colors.inputBg, border: `1px solid ${colors.border}`,
-            color: colors.text, fontFamily: font.body, outline: 'none',
-          }}
+          style={{ fontFamily: font.body }}
         />
-        <textarea
+        <TextArea
           value={body}
           onChange={e => setBody(e.target.value)}
           onKeyDown={e => {
             // Cmd/Ctrl+Enter saves — quick capture without reaching for the mouse.
             if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); save(); }
           }}
+          aria-label="Note content"
           placeholder="Write a note… it lands in your project's Brain."
           rows={3}
-          style={{
-            fontSize: textSize.caption, padding: `${space.sm}px ${space.md}px`, borderRadius: radius.md, resize: 'vertical', minHeight: 56,
-            background: colors.inputBg, border: `1px solid ${colors.border}`,
-            color: colors.text, fontFamily: font.body, lineHeight: 1.5, outline: 'none',
-          }}
+          style={{ minHeight: 56, fontFamily: font.body, lineHeight: 1.5 }}
         />
         <div style={{ display: 'flex', alignItems: 'center', gap: space.md }}>
-          <Button
+          <Button size="large"
             colors={colors}
             variant="ghostOn"
             onClick={save}
@@ -219,11 +446,8 @@ export function NotesPanel({ project }: { project: Project }) {
             style={{
               '--pa-btn-bg': colors.cyanSoft,
               '--pa-btn-border': colors.borderHi,
-              '--pa-btn-pad': '6px 14px',
-              '--pa-btn-radius': `${radius.md}px`,
               '--pa-btn-weight': 600,
               fontFamily: font.body,
-              fontSize: textSize.caption,
             } as CSSProperties}
           >
             {saving ? 'Saving…' : 'Save note'}
@@ -231,13 +455,14 @@ export function NotesPanel({ project }: { project: Project }) {
           <Tooltip content={dictation === 'recording' ? 'Stop and transcribe'
                 : dictation === 'transcribing' ? 'Transcribing…'
                 : 'Dictate a note'}>
-            <span tabIndex={0} style={{ display: 'inline-flex', outline: 'none' }}>
-              <Button
+            {/* A tab stop only while the button is disabled (R2-L). */}
+            <span tabIndex={dictation === 'transcribing' ? 0 : -1} style={{ display: 'inline-flex' }}>
+              <IconButton
                 colors={colors}
-                variant="ghost"
+                size="large"
                 onClick={toggleDictation}
                 disabled={dictation === 'transcribing'}
-                aria-label="Dictate a note"
+                label="Dictate a note"
                 style={{
                   '--pa-btn-bg': dictation === 'recording' ? colors.danger : rowVeil,
                   '--pa-btn-fg': dictation === 'recording' ? colors.textOnAccent : colors.textDim,
@@ -245,10 +470,7 @@ export function NotesPanel({ project }: { project: Project }) {
                   '--pa-btn-bg-hover': dictation === 'recording' ? colors.danger : colors.surfaceHi,
                   '--pa-btn-fg-hover': dictation === 'recording' ? colors.textOnAccent : colors.text,
                   '--pa-btn-border-hover': dictation === 'recording' ? colors.danger : colors.borderHi,
-                  '--pa-btn-pad': '0',
-                  '--pa-btn-radius': `${radius.md}px`,
-                  width: 30,
-                  height: 30,
+                  // Beside the large Save capsule: the same 28px height.
                 } as CSSProperties}
               >
                 {dictation === 'transcribing'
@@ -256,10 +478,10 @@ export function NotesPanel({ project }: { project: Project }) {
                   : dictation === 'recording'
                     ? <FiSquare size={12} />
                     : <FiMic size={13} />}
-              </Button>
+              </IconButton>
             </span>
           </Tooltip>
-          <span style={{ fontSize: 10, color: colors.textDim }}>
+          <span style={{ fontSize: textSize.caption1, color: colors.textMuted }}>
             {dictation === 'recording' ? 'Recording — tap to stop'
               : dictation === 'transcribing' ? 'Transcribing…'
               : '⌘↵ to save'}
@@ -278,13 +500,13 @@ export function NotesPanel({ project }: { project: Project }) {
       {status === 'error' && (
         <div style={{ display: 'flex', alignItems: 'center', gap: space.lg }}>
           <span style={{ fontSize: textSize.micro, color: colors.danger }}>Couldn't load notes.</span>
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="bare"
             className="hover:underline"
             onClick={load}
             style={{
-              '--pa-btn-fg': colors.cyan,
+              '--pa-btn-fg': colors.accentText,
               '--pa-btn-bg-hover': 'transparent',
               '--pa-btn-pad': '0',
               '--pa-btn-weight': 600,
@@ -300,98 +522,145 @@ export function NotesPanel({ project }: { project: Project }) {
       {status === 'ready' && notes.length > 0 && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: space.sm }}>
           {notes.map(note => {
-            const isOpen = expanded.has(note.id);
+            const meetingRow = isMeetingNote(note) && !!note.recording_id;
+            const isOpen = meetingRow ? legacyOpen.has(note.id) : expanded.has(note.id);
             return (
+              // C4: a hover group — the row's fill steps up the fill ladder
+              // (fillSubtle -> fillHover) on hover AND while keyboard focus is
+              // in it, instantly; it was a JS border-colour swap with no
+              // keyboard path. The border keeps only the 'just saved' cyan
+              // highlight and its slow settle.
               <div
                 key={note.id}
                 ref={el => {
                   if (el) rowEls.current.set(note.id, el);
                   else rowEls.current.delete(note.id);
                 }}
+                className="pa-hover-group"
                 style={{
-                  borderRadius: radius.md, background: rowVeil,
+                  '--pa-hover-bg': rowVeil,
+                  '--pa-hover-fill': colors.fillHover,
+                  borderRadius: radius.md,
                   border: `1px solid ${highlightId === note.id ? colors.cyan : colors.border}`,
                   transition: 'border-color 600ms',
-                }}
-                onMouseEnter={e => { (e.currentTarget as HTMLElement).style.borderColor = colors.borderHi; }}
-                onMouseLeave={e => { (e.currentTarget as HTMLElement).style.borderColor = highlightId === note.id ? colors.cyan : colors.border; }}
+                } as CSSProperties}
               >
-                {/* Title row — the whole row toggles; icon buttons stop propagation. */}
-                <div
-                  role="button"
-                  aria-expanded={isOpen}
-                  onClick={() => toggleExpanded(note.id)}
-                  onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleExpanded(note.id); } }}
-                  tabIndex={0}
-                  style={{
-                    display: 'flex', alignItems: 'center', gap: space.sm, padding: `${space.md}px ${space.lg}px`,
-                    cursor: 'pointer', userSelect: 'none',
-                  }}
-                >
-                  <FiChevronRight
-                    size={12}
+                {/* Keep the disclosure control separate from copy/delete actions. */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: space.sm, padding: `${space.md}px ${space.lg}px` }}>
+                  <button
+                    type="button"
+                    className="pa-btn pa-btn--row"
+                    aria-expanded={meetingRow && !legacyOpen.has(note.id) ? undefined : isOpen}
+                    aria-label={meetingRow && !legacyOpen.has(note.id)
+                      ? `Open meeting: ${note.title || firstLine(note.body)}`
+                      : `${isOpen ? 'Collapse' : 'Expand'} note: ${note.title || firstLine(note.body)}`}
+                    aria-controls={!(meetingRow && !legacyOpen.has(note.id)) && isOpen ? `note-body-${note.id}` : undefined}
+                    aria-busy={opening === note.id || undefined}
+                    onClick={() => { if (meetingRow) { void openMeeting(note); } else toggleExpanded(note.id); }}
                     style={{
-                      color: colors.textDim, flexShrink: 0,
-                      transform: isOpen ? 'rotate(90deg)' : 'none', transition: 'transform 150ms',
+                      appearance: 'none', background: 'transparent', border: 0, color: 'inherit',
+                      font: 'inherit', textAlign: 'left', padding: 0,
+                      display: 'flex', alignItems: 'center', gap: space.sm,
+                      flex: 1, minWidth: 0, cursor: 'pointer', userSelect: 'none',
                     }}
-                  />
-                  <div style={{
-                    flex: 1, minWidth: 0, fontSize: textSize.caption, fontWeight: 600, color: colors.text,
-                    whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
-                  }}>
-                    {note.title || firstLine(note.body)}
-                  </div>
-                  <span style={{ fontSize: 10, color: colors.textDim, flexShrink: 0 }}>{relativeTime(note.created_at)}</span>
+                  >
+                    <FiChevronRight
+                      size={12}
+                      style={{
+                        color: colors.textDim, flexShrink: 0,
+                        transform: isOpen ? 'rotate(90deg)' : 'none', transition: transition('hover', 'transform'),
+                      }}
+                    />
+                    <span style={{
+                      flex: 1, minWidth: 0, fontSize: textSize.caption, fontWeight: 600, color: colors.text,
+                      whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+                    }}>
+                      {note.title || firstLine(note.body)}
+                    </span>
+                    <span style={{ fontSize: textSize.micro, color: colors.textDim, flexShrink: 0 }}>{relativeTime(note.created_at)}</span>
+                    {meetingRow && !legacyOpen.has(note.id) && (
+                      <span style={{ fontSize: textSize.micro, color: colors.accentText, flexShrink: 0, fontWeight: 600 }}>Open meeting</span>
+                    )}
+                  </button>
+                  {/* A meeting is edited on its page; this row only opens it. */}
+                  {!meetingRow && (
+                    <Tooltip content={parked[note.id] ? 'Edit note (unsaved draft kept)' : 'Edit note'}>
+                      <IconButton
+                        colors={colors}
+                        size="small"
+                        onClick={() => { void startEdit(note); }}
+                        disabled={editing?.phase === 'saving' && editing.id !== note.id}
+                        label="Edit note"
+                        style={{ '--pa-btn-fg': colors.textMuted, '--pa-btn-fg-hover': colors.accentText } as CSSProperties}
+                      >
+                        <FiEdit2 size={13} />
+                      </IconButton>
+                    </Tooltip>
+                  )}
                   <Tooltip content="Copy note">
-                    <Button
+                    <IconButton
                       colors={colors}
-                      variant="bare"
+                      size="small"
                       // Deliberately does not hand the promise back: this button
                       // already answers with its own ✓/copy icon swap, so a
                       // spinner and a tick over the top would say it twice.
-                      onClick={e => { e.stopPropagation(); copyNote(note); }}
-                      aria-label="Copy note"
+                      onClick={() => { copyNote(note); }}
+                      label="Copy note"
                       style={{
-                        '--pa-btn-fg': copiedId === note.id ? colors.cyan : colors.textDim,
-                        '--pa-btn-fg-hover': colors.cyan,
-                        '--pa-btn-bg-hover': 'transparent',
-                        '--pa-btn-pad': '2px',
-                        flexShrink: 0,
+                        '--pa-btn-fg': copiedId === note.id ? colors.accentText : colors.textMuted,
+                        '--pa-btn-fg-hover': colors.accentText,
                       } as CSSProperties}
                     >
                       {copiedId === note.id ? <FiCheck size={13} /> : <FiCopy size={13} />}
-                    </Button>
+                    </IconButton>
                   </Tooltip>
+                  {/* A meeting is deleted on its meeting page: a note's own delete would leave the meeting, its transcript and its people's rows behind. */}
+                  {!meetingRow && (
                   <Tooltip content="Delete note">
-                    <Button
+                    <IconButton
                       colors={colors}
-                      variant="bare"
-                      onClick={e => { e.stopPropagation(); return remove(note); }}
-                      aria-label="Delete note"
-                      style={{
-                        '--pa-btn-fg': colors.textDim,
-                        '--pa-btn-fg-hover': colors.danger,
-                        '--pa-btn-bg-hover': 'transparent',
-                        '--pa-btn-pad': '2px',
-                        flexShrink: 0,
-                      } as CSSProperties}
+                      size="small"
+                      onClick={() => { setConfirmDelete(note); }}
+                      label="Delete note"
+                      style={{ '--pa-btn-fg-hover': colors.danger } as CSSProperties}
                     >
                       <FiTrash2 size={13} />
-                    </Button>
+                    </IconButton>
                   </Tooltip>
+                  )}
                 </div>
+                {!isOpen && rowNotice?.id === note.id && (
+                  <div role="alert" style={{ fontSize: textSize.micro, color: colors.danger, padding: `0 ${space.lg}px ${space.md}px 29px` }}>{rowNotice.text}</div>
+                )}
                 {isOpen && (
-                  <div style={{ padding: '0 10px 8px 29px' }}>
-                    <div style={{
-                      fontSize: textSize.caption, color: colors.textMuted, lineHeight: 1.5, whiteSpace: 'pre-wrap',
-                      overflowWrap: 'anywhere',
-                    }}>
-                      {note.body}
-                    </div>
+                  <div id={`note-body-${note.id}`} hidden={!isOpen} style={{ padding: '0 10px 8px 29px' }}>
+                    {editing?.id === note.id ? (
+                      <NoteEditor
+                        editing={editing}
+                        textareaRef={editorRef}
+                        onDraft={draft => setEditing(e => (e && e.id === note.id ? { ...e, draft, error: null, confirmDiscard: false } : e))}
+                        onSave={() => { void saveEdit(); }}
+                        onCancel={requestCancel}
+                        onReload={() => { void reloadConflict(); }}
+                        onKeepDraft={keepDraftOverServer}
+                      />
+                    ) : (
+                      <>
+                        {rowNotice?.id === note.id && (
+                          <div role="alert" style={{ fontSize: textSize.micro, color: colors.danger, marginBottom: space.xs }}>{rowNotice.text}</div>
+                        )}
+                        {parked[note.id] && (
+                          <div style={{ fontSize: textSize.micro, color: colors.textMuted, marginBottom: space.xs }}>
+                            You have an unsaved draft of this note. Choose Edit to continue it.
+                          </div>
+                        )}
+                        <NoteContent note={note} />
+                      </>
+                    )}
                     {note.memory_key && (
                       <div style={{ marginTop: space.xs }}>
                         <Tooltip content="View this note in your Brain">
-                          <Button
+                          <Button size="legacy"
                             colors={colors}
                             variant="bare"
                             // `contents` dissolves Button's `.pa-btn__label`
@@ -400,13 +669,13 @@ export function NotesPanel({ project }: { project: Project }) {
                             className="hover:underline"
                             onClick={() => viewInBrain(note)}
                             style={{
-                              '--pa-btn-fg': colors.cyan,
+                              '--pa-btn-fg': colors.accentText,
                               '--pa-btn-bg-hover': 'transparent',
                               '--pa-btn-pad': '0',
                               '--pa-btn-weight': 600,
                               gap: space.xs,
                               fontFamily: font.body,
-                              fontSize: 10,
+                              fontSize: textSize.micro,
                             } as CSSProperties}
                           >
                             View in Brain <FiExternalLink size={9} />
@@ -420,6 +689,20 @@ export function NotesPanel({ project }: { project: Project }) {
             );
           })}
         </div>
+      )}
+      {confirmDelete && (
+        <ConfirmDialog
+          title="Delete this note?"
+          consequence="The note is removed from this project and its Brain memory. This cannot be undone."
+          confirmLabel="Delete note"
+          failureLabel="Could not delete the note"
+          onConfirm={async () => {
+            const ok = await remove(confirmDelete);
+            if (ok) setConfirmDelete(null);
+            return ok;
+          }}
+          onCancel={() => setConfirmDelete(null)}
+        />
       )}
     </Panel>
   );
@@ -449,4 +732,159 @@ function relativeTime(iso: string): string {
   } catch {
     return iso;
   }
+}
+
+
+/** The editor for one ordinary note, with its Saving and conflict states. (A
+ *  meeting's summary is edited on the meeting page.) */
+function NoteEditor({ editing, textareaRef, onDraft, onSave, onCancel, onReload, onKeepDraft }: {
+  editing: EditingState;
+  textareaRef: React.RefObject<HTMLTextAreaElement>;
+  onDraft: (draft: string) => void;
+  onSave: () => void;
+  onCancel: (fromKey?: boolean) => void;
+  onReload: () => void;
+  onKeepDraft: () => void;
+}) {
+  const { colors } = useTheme();
+  const saving = editing.phase === 'saving';
+  const dirty = editing.draft !== editing.original;
+  const c = editing.conflict;
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: space.sm }}>
+      <TextArea
+        ref={textareaRef}
+        value={editing.draft}
+        readOnly={saving}
+        onChange={e => onDraft(e.target.value)}
+        onKeyDown={e => {
+          if (e.repeat && (e.key === 'Enter' || e.key === 'Escape')) { e.preventDefault(); return; }
+          if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); onSave(); }
+          if (e.key === 'Escape') { e.preventDefault(); onCancel(true); }
+        }}
+        aria-label="Edit note content"
+        rows={10}
+        style={{ minHeight: 120, fontFamily: font.mono, fontSize: textSize.caption, lineHeight: 1.5 }}
+      />
+      {editing.error && (
+        <div role="alert" style={{ fontSize: textSize.micro, color: colors.danger }}>{editing.error}</div>
+      )}
+      {c && (
+        <div role="alert" style={{
+          display: 'flex', flexDirection: 'column', gap: space.xs, padding: `${space.xs}px ${space.md}px`,
+          borderLeft: `2px solid ${colors.danger}`, background: colors.fillSubtle, borderRadius: radius.sm,
+          fontSize: textSize.micro, color: colors.text,
+        }}>
+          <span>This note changed since you opened it. Your draft is kept.</span>
+          {c.failed && <span style={{ color: colors.danger }}>Couldn't reload the current version.</span>}
+          {!c.server && (
+            <div>
+              <Button size="regular" colors={colors} variant="ghost" disabled={c.loading} onClick={onReload}>
+                {c.loading ? 'Reloading…' : 'Reload'}
+              </Button>
+            </div>
+          )}
+          {c.server && (
+            <>
+              <section aria-label="Current version">
+                <div style={{ fontWeight: 600, color: colors.textMuted }}>Current version</div>
+                <div style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 200, overflowY: 'auto', color: colors.textMuted }}>
+                  {c.server.text || '(empty)'}
+                </div>
+              </section>
+              <div>
+                <Button size="regular" colors={colors} variant="ghost" onClick={onKeepDraft}>
+                  Use my draft
+                </Button>
+                <span style={{ marginLeft: space.sm, color: colors.textDim }}>
+                  Your next Save will replace the newer version.
+                </span>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+      <div style={{ display: 'flex', gap: space.sm }}>
+        <Button size="regular" colors={colors} variant="ghostOn" onClick={onSave}
+          disabled={!dirty || saving || !!(c && c.loading)}
+          style={{ '--pa-btn-bg': colors.cyanSoft, '--pa-btn-border': colors.borderHi, '--pa-btn-weight': 600, fontFamily: font.body } as CSSProperties}>
+          {saving ? 'Saving…' : 'Save changes'}
+        </Button>
+        <Button size="regular" colors={colors} variant="ghost" onClick={() => onCancel(false)} disabled={saving}
+          style={editing.confirmDiscard ? ({ '--pa-btn-fg': colors.danger } as CSSProperties) : undefined}>
+          {editing.confirmDiscard ? 'Discard changes — sure?' : 'Cancel'}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/** A note body: markdown for ordinary notes. A meeting note is shown here ONLY
+ *  when the service has no meetings routes (the fail-closed body parse): the
+ *  summary, your notes, and the transcript behind a disclosure. Everything is
+ *  untrusted text: no remote images, only http(s) links, no tag stripping. */
+function NoteContent({ note }: { note: ProjectNote }) {
+  const { colors } = useTheme();
+  const text = { fontSize: textSize.caption, color: colors.textMuted, lineHeight: 1.5, overflowWrap: 'anywhere' as const };
+  if (!isMeetingNote(note)) return <div style={text}><MarkdownContent untrusted content={note.body} /></div>;
+  const legacy = parseMeetingBody(note.body);
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: space.sm }}>
+      {legacy.summary && <div style={text}><MarkdownContent untrusted content={legacy.summary} /></div>}
+      {legacy.provenance && <div style={{ fontSize: textSize.micro, color: colors.textDim }}>{legacy.provenance}</div>}
+      {legacy.userNotes && (
+        <section aria-label="Your notes">
+          <div style={{ fontSize: textSize.micro, fontWeight: 600, color: colors.textMuted, marginBottom: space.xs }}>Your notes</div>
+          <div style={{ ...text, color: colors.text }}><MarkdownContent untrusted content={legacy.userNotes} /></div>
+        </section>
+      )}
+      <TranscriptDisclosure text={legacy.transcript} style={text} />
+    </div>
+  );
+}
+
+const TRANSCRIPT_LABEL = /^\*\*(You|Others):\*\*[ \t]?/;
+
+/** Transcript text is other people's speech: plain text, with only a leading
+ *  speaker label emphasised by simple string handling (never as markdown). */
+function renderTranscript(transcript: string) {
+  return transcript.split('\n').map((line, i) => {
+    const m = TRANSCRIPT_LABEL.exec(line);
+    return (
+      <Fragment key={i}>
+        {i > 0 ? '\n' : ''}
+        {m ? <><strong>{m[1]}:</strong>{' '}{line.slice(m[0].length)}</> : line}
+      </Fragment>
+    );
+  });
+}
+
+/** The transcript behind a disclosure (legacy fallback only). */
+function TranscriptDisclosure({ text: content, style }: { text: string; style: CSSProperties }) {
+  const { colors } = useTheme();
+  const [open, setOpen] = useState(false);
+  return (
+    <div>
+      <button
+        type="button"
+        className="pa-btn pa-btn--row"
+        aria-expanded={open}
+        onClick={() => setOpen(v => !v)}
+        style={{
+          appearance: 'none', background: 'transparent', border: 0, padding: 0, cursor: 'pointer',
+          font: 'inherit', fontSize: textSize.micro, fontWeight: 600, color: colors.accentText,
+          display: 'inline-flex', alignItems: 'center', gap: space.xs,
+        }}
+      >
+        <FiChevronRight size={11} style={{ transform: open ? 'rotate(90deg)' : 'none' }} />
+        {open ? 'Hide transcript' : 'Show transcript'}
+      </button>
+      {open && (
+        <div role="region" aria-label="Transcript" tabIndex={0}
+          style={{ ...style, marginTop: space.xs, whiteSpace: 'pre-wrap', maxHeight: 360, overflowY: 'auto' }}>
+          {content ? renderTranscript(content) : '(empty)'}
+        </div>
+      )}
+    </div>
+  );
 }

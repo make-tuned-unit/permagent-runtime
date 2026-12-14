@@ -1,0 +1,45 @@
+{
+  "candidateDaemonSha256": "41de1a4c7f273d14032fd332e1cf5cc2b91acadca6c21659e1e08f7347053a15",
+  "worker": "claude_code",
+  "binaryVersion": "2.1.334",
+  "fixture": "scripted Messages API responses on loopback",
+  "initiatingRoute": "/api/projects/{id}/guard/passive-source",
+  "providerRequests": [
+    {
+      "modelAlias": "claude-opus-5-5",
+      "toolResults": 0,
+      "toolError": false
+    },
+    {
+      "modelAlias": "claude-opus-5-5",
+      "toolResults": 1,
+      "toolError": false
+    },
+    {
+      "modelAlias": "claude-opus-5-5",
+      "toolResults": 2,
+      "toolError": false
+    },
+    {
+      "modelAlias": "claude-opus-5-5",
+      "toolResults": 3,
+      "toolError": false
+    }
+  ],
+  "cardState": "ready",
+  "workerFile": "requirements.txt",
+  "workerFileText": "synthetic-release-fixture==1.1",
+  "budgetPinnedToCard": true,
+  "workerSummary": "Updated the synthetic dependency pin and added its regression test.",
+  "workerHead": "48cb29cb79cfa36eff1863d2c853b865113c9aca",
+  "baselineHead": "889629b44460db08ba827c4387134e021eea3ef9",
+  "mainKeptBaseline": true,
+  "externalNetwork": "denied",
+  "publications": 0,
+  "fixtureRegression": {
+    "base": "failed",
+    "workerBranch": "passed"
+  },
+  "independentProductReview": "separate release gate",
+  "cardStateAfterRestart": "ready"
+}

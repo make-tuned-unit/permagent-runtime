@@ -98,6 +98,10 @@ impl MockCompactionProvider {
 
 #[async_trait]
 impl Provider for MockCompactionProvider {
+    fn cost_tier(&self) -> permagent::session::CostTier {
+        permagent::session::CostTier::LocalFree
+    }
+
     async fn stream(
         &self,
         _model_config: &ModelConfig,
@@ -749,4 +753,12 @@ async fn test_context_limit_recovery_compaction() -> Result<()> {
     assert_conversation_compacted(&updated_conversation);
 
     Ok(())
+}
+
+/// Test binaries and examples never act on real machine state (launchd,
+/// LaunchAgent plists, the user's trading bot): see
+/// `permagent::config::base::real_side_effects_forbidden`.
+#[ctor::ctor(unsafe)]
+fn forbid_real_side_effects_in_this_binary() {
+    permagent::config::base::forbid_real_side_effects();
 }

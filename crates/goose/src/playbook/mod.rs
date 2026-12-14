@@ -28,7 +28,7 @@
 //! ## Flag-gated (default OFF; off is byte-for-byte inert)
 //!
 //! Everything here is dormant unless [`is_enabled`] (the `playbook_enabled`
-//! config key Settings → Features flips, or the legacy `PERMAGENT_PLAYBOOK_ENABLED`
+//! config key Settings → Agents flips, or the legacy `PERMAGENT_PLAYBOOK_ENABLED`
 //! env): the synthesis worker's loop stays inert, the decompose consultation
 //! does not inject, and the self-knowledge descriptor is hidden from the
 //! `permagent_self` brief. One flag gates all three, so a
@@ -40,7 +40,7 @@ use crate::brain_handle::SafeBrain;
 use crate::config::Config;
 
 /// Config key in `~/.permagent/config.yaml` gating the entire playbook feature —
-/// the switch Settings → Features flips. Default OFF: the feature is
+/// the switch Settings → Agents flips. Default OFF: the feature is
 /// experimental and eval-gated (mirrors the Librarian-atoms / best-of-N rollout
 /// discipline), so it must be turned on deliberately.
 pub const PLAYBOOK_ENABLED_KEY: &str = "playbook_enabled";
@@ -122,7 +122,7 @@ fn is_truthy(raw: Option<&str>) -> bool {
 ///    (`1`/`true`/`yes`/`on`) the playbook is on regardless of config;
 /// 2. `Config::get_param(PLAYBOOK_ENABLED_KEY)` — which itself honours the
 ///    `PLAYBOOK_ENABLED` env before falling back to `config.yaml`, where the
-///    Settings → Features toggle writes it;
+///    Settings → Agents toggle writes it;
 /// 3. absent everywhere → OFF.
 ///
 /// Not cached: a Settings flip is visible on the next read.

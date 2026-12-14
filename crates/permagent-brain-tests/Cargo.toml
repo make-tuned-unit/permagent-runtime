@@ -9,7 +9,8 @@ publish = false
 # the code-mode feature, so V8 is not linked. See issue #190.
 
 [dev-dependencies]
-permagent = { path = "../goose", default-features = false, features = ["rustls-tls"] }
+# `test-side-effect-gate`: real Polybot, scanner and launchd control refuse.
+permagent = { path = "../goose", default-features = false, features = ["rustls-tls", "test-side-effect-gate"] }
 spectral = { workspace = true }
 sqlx = { version = "0.9", default-features = false, features = ["sqlite", "runtime-tokio", "tls-rustls"] }
 tokio = { workspace = true }

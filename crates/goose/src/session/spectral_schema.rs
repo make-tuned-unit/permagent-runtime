@@ -478,6 +478,12 @@ pub async fn init_spectral_db(pool: &Pool<Sqlite>) -> Result<()> {
             supports_images BOOLEAN DEFAULT FALSE,
             preferred BOOLEAN DEFAULT FALSE,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            ordinal INTEGER NOT NULL DEFAULT 0,
+            name TEXT NOT NULL DEFAULT '',
+            family TEXT,
+            context_limit INTEGER,
+            reasoning BOOLEAN,
+            recommended BOOLEAN,
             UNIQUE(inventory_key, model_id)
         )",
     )
@@ -735,6 +741,8 @@ pub async fn init_spectral_db(pool: &Pool<Sqlite>) -> Result<()> {
 
     // CRM people table (schema v12). Idempotent; shared with migrate_v11_to_v12.
     apply_people_schema(pool).await?;
+    apply_people_archived_column(pool).await?;
+    apply_people_kind_column(pool).await?;
 
     // Person-keyed meetings (schema v44). Idempotent; shared with
     // migrate_v43_to_v44 so a fresh install can log a meeting on first boot.
@@ -779,6 +787,23 @@ pub async fn init_spectral_db(pool: &Pool<Sqlite>) -> Result<()> {
     // they no-op here (fresh installs already got the columns from the sessions
     // CREATE above) and only fire on existing DBs.
     apply_cost_ledger_schema(pool).await?;
+    // Durable in-flight budget leases. Settled spend remains exclusively in
+    // `cost_ledger`; this adjunct only serializes authorization across sibling
+    // workers and survives a daemon restart.
+    apply_cost_reservations_schema(pool).await?;
+    apply_provider_attempts_schema(pool).await?;
+    apply_schedule_pause_schema(pool).await?;
+    apply_schedule_fire_claims_schema(pool).await?;
+    apply_decision_journal_schema(pool).await?;
+    apply_model_review_schema(pool).await?;
+    // K1b (v61): Council convene batch manifest over ordinary reservations.
+    apply_cost_reservation_batches_schema(pool).await?;
+    // W1b (v62): Model Review finding states.
+    apply_model_review_states_schema(pool).await?;
+    // v63: captures synced from the phone's Share Extension.
+    apply_captures_schema(pool).await?;
+    // v64: per-agent health records and the daily notice's dedupe state.
+    crate::agent_health::apply_schema(pool).await?;
 
     // Egress audit log (schema v29, sovereignty). Idempotent; shared with
     // migrate_v28_to_v29. Append-only, purely additive, base-independent.
@@ -802,6 +827,22 @@ pub async fn init_spectral_db(pool: &Pool<Sqlite>) -> Result<()> {
     // Durable Decision-Inbox effect outbox (schema v37). Idempotent; shared
     // with migrate_v36_to_v37 so fresh installs get it on first boot.
     apply_effect_outbox_schema(pool).await?;
+
+    // Durable, non-searchable delivery queue. The transcript owns the source
+    // evidence and Spectral remains the sole semantic memory/index.
+    apply_chat_memory_outbox_schema(pool).await?;
+
+    // Durable coding-harness run snapshots. The in-memory registry is still
+    // the live/TTL projection; this table is its restart and terminal-history
+    // backing store.
+    apply_harness_run_snapshots_schema(pool).await?;
+
+    // Per-process leases for coding-harness CLI runs. Version-independent and
+    // idempotent: each terminal process writes its own row so other processes
+    // (the daemon, a second terminal) can tell a live foreign run from a dead
+    // one.
+    apply_harness_process_leases_schema(pool).await?;
+    crate::goal_attempts::apply_schema(pool).await?;
 
     // First-party analytics events (schema v38). Idempotent; shared with
     // migrate_v37_to_v38 so fresh installs get it on first boot.
@@ -841,6 +882,12 @@ pub async fn init_spectral_db(pool: &Pool<Sqlite>) -> Result<()> {
     // the version ladder, and a DB already past v51 still needs the tables.
     apply_council_schema(pool).await?;
 
+    // Agent briefings are the durable reporting line into the owner's normal
+    // briefing view. They must exist on the very first profile initialization
+    // too; otherwise agents can mark notifications delivered while their
+    // writes fail with "no such table" until a later boot repair.
+    apply_briefings_schema(pool).await?;
+
     // Failure-learning incident capture. Version-independent, additive, and
     // idempotent so the pinned fresh-init base stamp remains unchanged.
     apply_incidents_schema(pool).await?;
@@ -858,10 +905,20 @@ pub async fn init_spectral_db(pool: &Pool<Sqlite>) -> Result<()> {
     // no-op there and fills it in on older DBs that never ran the version step.
     apply_session_parent_schema(pool).await?;
 
+    // Per-day session-id high-water mark: a deleted session's id is never
+    // minted again. New table only; also applied on every boot.
+    apply_session_id_high_water_schema(pool).await?;
+
     // RLM control-plane store (schema v52). Fresh installs never run the
     // version ladder, and a missing table silently costs every worker its
     // recovered state after a restart.
     apply_rlm_context_schema(pool).await?;
+
+    // Brain feed outbox + per-source status (crates/goose/src/brain_feed.rs).
+    // Version-independent for the same reason as the tables above.
+    crate::brain_feed::apply_schema(pool).await?;
+    crate::meeting_triage::apply_schema(pool).await?;
+    crate::meetings::apply_schema(pool).await?;
 
     info!(
         "Spectral schema v{} initialized successfully",
@@ -1183,7 +1240,10 @@ pub async fn apply_recognition_schema(pool: &Pool<Sqlite>) -> Result<()> {
             citation_checked_at TEXT,
             outcome_label       TEXT,
             recognition_verdict TEXT,
-            familiarity         REAL
+            familiarity         REAL,
+            provider_invocation_ids TEXT NOT NULL DEFAULT '[]',
+            attribution_status TEXT NOT NULL DEFAULT 'unavailable',
+            attribution_observed_at TEXT
         )",
     )
     .execute(&mut *tx)
@@ -1199,6 +1259,34 @@ pub async fn apply_recognition_schema(pool: &Pool<Sqlite>) -> Result<()> {
     )
     .execute(&mut *tx)
     .await?;
+
+    // Bounded provider-attribution references for S2. The authoritative
+    // provider/model/call facts remain in cost_ledger; this row stores only
+    // deduplicated call IDs plus an explicit unavailable/partial state.
+    for (column, ddl) in [
+        (
+            "provider_invocation_ids",
+            "ALTER TABLE recognition_events ADD COLUMN provider_invocation_ids TEXT NOT NULL DEFAULT '[]'",
+        ),
+        (
+            "attribution_status",
+            "ALTER TABLE recognition_events ADD COLUMN attribution_status TEXT NOT NULL DEFAULT 'unavailable'",
+        ),
+        (
+            "attribution_observed_at",
+            "ALTER TABLE recognition_events ADD COLUMN attribution_observed_at TEXT",
+        ),
+    ] {
+        let present: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pragma_table_info('recognition_events') WHERE name = ?",
+        )
+        .bind(column)
+        .fetch_one(&mut *tx)
+        .await?;
+        if present == 0 {
+            sqlx::query(ddl).execute(&mut *tx).await?;
+        }
+    }
 
     // ── RECOGNITION SET MEMBERS ──
     // The whole retrieved set for a recall (outcome scores vs the set, not per
@@ -1249,6 +1337,7 @@ pub async fn apply_people_schema(pool: &Pool<Sqlite>) -> Result<()> {
             notes           TEXT,
             last_contact_at TEXT,
             graph_entity_id TEXT,
+            kind            TEXT NOT NULL DEFAULT 'person' CHECK (kind IN ('person','organisation')),
             created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
             updated_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
         )",
@@ -1842,6 +1931,28 @@ pub async fn apply_session_parent_schema(pool: &Pool<Sqlite>) -> Result<()> {
     Ok(())
 }
 
+/// Apply `session_id_high_water`: per UTC day, the last number minted into a
+/// session id (`<YYYYMMDD>_<n>`), so a deleted session's id is never minted
+/// again. Session delete keeps the rows keyed by a session id (`cost_ledger`,
+/// `cost_reservations`, `goal_attempts`), and a new session given that id
+/// again would inherit them. `SessionStorage::create_session` reads and advances
+/// the mark in the transaction that inserts the session.
+///
+/// New table only, idempotent, base-version independent: applied by
+/// `init_spectral_db` and on every boot, so an existing database gets it on
+/// its first boot. A day without a row is seeded lazily at first use.
+pub async fn apply_session_id_high_water_schema(pool: &Pool<Sqlite>) -> Result<()> {
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS session_id_high_water (
+            day  TEXT PRIMARY KEY,
+            last INTEGER NOT NULL
+        )",
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 /// v51: `sessions.parent_session_id` for subagent cost rollup attribution.
 pub async fn migrate_v50_to_v51(pool: &Pool<Sqlite>) -> Result<()> {
     info!("Migrating Spectral schema v50 -> v51 (sessions.parent_session_id)");
@@ -1931,6 +2042,384 @@ pub async fn migrate_v52_to_v53(pool: &Pool<Sqlite>) -> Result<()> {
         .execute(pool)
         .await?;
     info!("Spectral schema migrated to v53 (Financier exit-notice risk_policy classes seeded)");
+    Ok(())
+}
+
+/// v54: `cost_ledger.timing_json` (coding-harness excellence iteration, lane
+/// X-lat). Reconciles the column onto existing DBs by re-running
+/// `apply_cost_ledger_schema`, which is idempotent (`CREATE TABLE IF NOT
+/// EXISTS` + PRAGMA-guarded `ADD COLUMN`) — fresh installs already get the
+/// column from `init_spectral_db`, which calls the same function. Purely
+/// additive and base-independent.
+pub async fn migrate_v53_to_v54(pool: &Pool<Sqlite>) -> Result<()> {
+    info!("Migrating Spectral schema v53 -> v54 (cost_ledger.timing_json)");
+    apply_cost_ledger_schema(pool).await?;
+    sqlx::query("INSERT OR REPLACE INTO schema_version (version) VALUES (54)")
+        .execute(pool)
+        .await?;
+    info!("Spectral schema migrated to v54 (cost_ledger.timing_json)");
+    Ok(())
+}
+
+/// v55: `cost_reservations.provider`/`.model`/`.reuse_count`/
+/// `.reused_by_invocation_id` (harness loop, Round F, Lane F3, from Lane
+/// G9's HIGH/MEDIUM findings on gate-grant reuse — see
+/// `apply_cost_reservations_schema`'s own doc comments on these columns for
+/// why they exist). Reconciles them onto existing DBs by re-running
+/// `apply_cost_reservations_schema`, which is idempotent (PRAGMA-guarded
+/// `ADD COLUMN`s) — fresh installs already get them from `init_spectral_db`,
+/// which calls the same function. Purely additive and base-independent.
+///
+/// NOTE on numbering: this branch's `v54` step (`migrate_v53_to_v54`,
+/// `cost_ledger.timing_json`, lane X-lat) is already documented in this
+/// loop's log as colliding with an unmerged `voice_turns` migration on a
+/// different branch — whichever side merges second there must renumber.
+/// `v55` is the next free step on THIS branch (`fix/harness-loop-r1` @
+/// `bd557978`) as of 2026-09-10; a merge that also brings in the colliding
+/// v54 must renumber this step too.
+pub async fn migrate_v54_to_v55(pool: &Pool<Sqlite>) -> Result<()> {
+    info!("Migrating Spectral schema v54 -> v55 (cost_reservations provider/model/reuse columns)");
+    apply_cost_reservations_schema(pool).await?;
+    sqlx::query("INSERT OR REPLACE INTO schema_version (version) VALUES (55)")
+        .execute(pool)
+        .await?;
+    info!("Spectral schema migrated to v55 (cost_reservations provider/model/reuse columns)");
+    Ok(())
+}
+
+/// Shared by fresh initialization and the v55 -> v56 migration. The database,
+/// rather than schedule.json's whole-file writes, arbitrates each named fire.
+pub async fn apply_schedule_fire_claims_schema(pool: &Pool<Sqlite>) -> Result<()> {
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS schedule_fire_claims (
+            job_id TEXT NOT NULL,
+            fire_key TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK (kind IN ('cron','interval','at','catch_up','manual')),
+            claimed_at TEXT NOT NULL,
+            owner_pid INTEGER NOT NULL,
+            owner_token TEXT NOT NULL,
+            started_at TEXT,
+            finished_at TEXT,
+            PRIMARY KEY (job_id, fire_key)
+        )",
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn migrate_v55_to_v56(pool: &Pool<Sqlite>) -> Result<()> {
+    apply_schedule_fire_claims_schema(pool).await?;
+    sqlx::query("INSERT OR REPLACE INTO schema_version (version) VALUES (56)")
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Pause delivery is separate from effect_outbox: that queue resolves decisions
+/// before effects, whereas scheduler answers must persist the effect first.
+pub async fn apply_schedule_pause_schema(pool: &Pool<Sqlite>) -> Result<()> {
+    sqlx::query("INSERT OR IGNORE INTO risk_policy(action_class, tier, rationale)
+        VALUES ('automation_resume_schedule', 2, 'Only an authenticated user resumes a stopped automation')")
+        .execute(pool).await?;
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS schedule_pause_episodes (
+        job_id TEXT NOT NULL, pause_episode_id TEXT NOT NULL,
+        decision_id TEXT NOT NULL UNIQUE, payload_json TEXT NOT NULL,
+        headline TEXT NOT NULL, job_json TEXT NOT NULL, notification_json TEXT,
+        answer TEXT, actor TEXT, principal TEXT, requested_at TEXT,
+        effect_json TEXT, resolved_at TEXT,
+        PRIMARY KEY(job_id, pause_episode_id)
+    )",
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn migrate_v57_to_v58(pool: &Pool<Sqlite>) -> Result<()> {
+    apply_schedule_pause_schema(pool).await?;
+    sqlx::query("INSERT OR REPLACE INTO schema_version (version) VALUES (58)")
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// W1 findings are separate from storage actions and decision effects. Shared
+/// by fresh initialization and v58 -> v59; additive and idempotent.
+pub async fn apply_model_review_schema(pool: &Pool<Sqlite>) -> Result<()> {
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS model_review_reports (
+        id TEXT PRIMARY KEY NOT NULL, created_at TEXT NOT NULL, report_json TEXT NOT NULL
+    )",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS model_review_findings (
+        finding_key TEXT PRIMARY KEY NOT NULL,
+        report_id TEXT NOT NULL REFERENCES model_review_reports(id),
+        consumer TEXT NOT NULL, incumbent_identity TEXT NOT NULL,
+        candidate_identity TEXT NOT NULL, action TEXT NOT NULL, finding_json TEXT NOT NULL,
+        UNIQUE(consumer, incumbent_identity, candidate_identity, action)
+    )",
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// W1b: review state for the Model Review ledger, one row per finding key.
+/// No row (or `open`) means open. A separate table rather than a column, so
+/// the weekly rescan that re-persists `model_review_findings` can never reset
+/// a dismissal, and so v59's two-table contract stays as it was.
+pub async fn apply_model_review_states_schema(pool: &Pool<Sqlite>) -> Result<()> {
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS model_review_finding_states (
+        finding_key TEXT PRIMARY KEY NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('open', 'dismissed', 'deferred')),
+        defer_until TEXT,
+        decision_id TEXT,
+        updated_at TEXT NOT NULL
+    )",
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// v63: captures the phone synced to the hub (iOS Share Extension). One
+/// immutable row per capture, idempotent on the phone-minted
+/// `idempotency_key`. First-party text (`user_note`, `intent`) and third-party
+/// text (`shared_text`, `quoted_text`, the URLs) are separate columns so no
+/// reader has to guess which words were the owner's. `device_id` is the
+/// principal that sent it (a device id or `master`); `hub_binding` is the hub
+/// install id the phone stamped at save time, stored as sent. Additive,
+/// idempotent, base-independent.
+pub async fn apply_captures_schema(pool: &Pool<Sqlite>) -> Result<()> {
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS captures (
+            id                    TEXT PRIMARY KEY NOT NULL,
+            idempotency_key       TEXT NOT NULL UNIQUE,
+            device_id             TEXT NOT NULL,
+            hub_binding           TEXT,
+            content_kind          TEXT NOT NULL CHECK (content_kind IN ('url','text','unknown')),
+            original_url          TEXT,
+            canonical_url         TEXT,
+            shared_text           TEXT,
+            shared_text_truncated INTEGER NOT NULL DEFAULT 0,
+            quoted_text           TEXT,
+            user_note             TEXT,
+            intent                TEXT NOT NULL CHECK (intent IN ('save','research','task','idea')),
+            captured_at           TEXT NOT NULL,
+            received_at           TEXT NOT NULL,
+            status                TEXT NOT NULL DEFAULT 'received'
+        )",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query("CREATE INDEX IF NOT EXISTS idx_captures_received ON captures(received_at DESC)")
+        .execute(pool)
+        .await?;
+    sqlx::query("CREATE INDEX IF NOT EXISTS idx_captures_intent ON captures(intent)")
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// v64: agent health (`agent_health`, `agent_health_notice`). Additive and
+/// idempotent; the tables start empty and are filled at each agent's
+/// completion point.
+pub async fn migrate_v63_to_v64(pool: &Pool<Sqlite>) -> Result<()> {
+    info!("Migrating Spectral schema v63 -> v64 (agent health)");
+    crate::agent_health::apply_schema(pool).await?;
+    sqlx::query("INSERT OR REPLACE INTO schema_version (version) VALUES (64)")
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// v63: captures (iOS Share Extension sync). Additive and idempotent.
+pub async fn migrate_v62_to_v63(pool: &Pool<Sqlite>) -> Result<()> {
+    info!("Migrating Spectral schema v62 -> v63 (captures)");
+    apply_captures_schema(pool).await?;
+    sqlx::query("INSERT OR REPLACE INTO schema_version (version) VALUES (63)")
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// v62: Model Review finding states (W1b). Additive and idempotent.
+pub async fn migrate_v61_to_v62(pool: &Pool<Sqlite>) -> Result<()> {
+    info!("Migrating Spectral schema v61 -> v62 (model review finding states)");
+    apply_model_review_states_schema(pool).await?;
+    sqlx::query("INSERT OR REPLACE INTO schema_version (version) VALUES (62)")
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+pub async fn migrate_v58_to_v59(pool: &Pool<Sqlite>) -> Result<()> {
+    apply_model_review_schema(pool).await?;
+    sqlx::query("INSERT OR REPLACE INTO schema_version (version) VALUES (59)")
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// v60: `cost_ledger` call-purpose fields (node A4, from the Astra/Codex
+/// round-2 ruling): `call_purpose`, `trigger_ref`, `retry_of_call_id`,
+/// `pre_call_evidence`, `tool_call_count`, `completion_kind`. All six are
+/// nullable and carry no DEFAULT, so every row written before this step reads
+/// back `NULL`, meaning *unknown* — never backfilled or guessed.
+///
+/// Mirrors `migrate_v53_to_v54`: re-runs `apply_cost_ledger_schema`, which is
+/// idempotent (`CREATE TABLE IF NOT EXISTS` + PRAGMA-guarded `ADD COLUMN`);
+/// fresh installs already get the columns from the same function.
+pub async fn migrate_v59_to_v60(pool: &Pool<Sqlite>) -> Result<()> {
+    info!("Migrating Spectral schema v59 -> v60 (cost_ledger call-purpose fields)");
+    apply_cost_ledger_schema(pool).await?;
+    sqlx::query("INSERT OR REPLACE INTO schema_version (version) VALUES (60)")
+        .execute(pool)
+        .await?;
+    info!("Spectral schema migrated to v60 (cost_ledger call-purpose fields)");
+    Ok(())
+}
+
+/// K1b (v61): the durable Council convene batch manifest.
+///
+/// A batch is bookkeeping, not money. Every paid slot is an ORDINARY
+/// `pending` row in `cost_reservations`, so every existing ceiling sum
+/// (`state IN ('pending','unknown')`) counts it exactly once; this manifest
+/// only binds the frozen plan to those already-funded rows. A free slot has a
+/// member row and no reservation (`bound_usd IS NULL` exactly when
+/// `reservation_id IS NULL`).
+///
+/// `approval_decision_id` is UNIQUE so one human approval admits at most one
+/// batch. It deliberately has no FOREIGN KEY to `decisions`: that table is
+/// rebuilt by the CHECK-widening migration (rename + drop), which would
+/// rewrite or break a reference; admission verifies the row inside its own
+/// transaction instead.
+///
+/// Shared by fresh initialization and the v60 -> v61 migration; additive and
+/// idempotent (`IF NOT EXISTS` everywhere).
+pub async fn apply_cost_reservation_batches_schema(pool: &Pool<Sqlite>) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS cost_reservation_batches (
+            batch_id TEXT PRIMARY KEY NOT NULL,
+            request_id TEXT NOT NULL UNIQUE,
+            plan_hash TEXT NOT NULL,
+            slots_digest TEXT NOT NULL,
+            task_id TEXT NOT NULL,
+            owner_session_id TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ('open', 'closed', 'expired')),
+            lease_until TEXT NOT NULL,
+            bound_usd REAL NOT NULL CHECK (bound_usd >= 0),
+            approval_decision_id TEXT UNIQUE,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )",
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_cost_reservation_batches_status
+         ON cost_reservation_batches(status)",
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS cost_reservation_batch_members (
+            batch_id TEXT NOT NULL REFERENCES cost_reservation_batches(batch_id),
+            slot_id TEXT NOT NULL,
+            reservation_id TEXT UNIQUE,
+            invocation_id TEXT NOT NULL UNIQUE,
+            provider TEXT NOT NULL,
+            model TEXT,
+            bound_usd REAL CHECK (bound_usd IS NULL OR bound_usd > 0),
+            claimed_at TEXT,
+            claimed_session_id TEXT,
+            PRIMARY KEY (batch_id, slot_id),
+            CHECK ((bound_usd IS NULL) = (reservation_id IS NULL))
+        )",
+    )
+    .execute(&mut *tx)
+    .await?;
+    // The frozen plan is immutable once admitted: only the claim columns and
+    // the batch status/updated_at may change, and a claim is set exactly once.
+    sqlx::query(
+        "CREATE TRIGGER IF NOT EXISTS trg_cost_reservation_batch_member_spec_immutable
+         BEFORE UPDATE OF batch_id, slot_id, reservation_id, invocation_id, provider, model, bound_usd
+         ON cost_reservation_batch_members
+         BEGIN SELECT RAISE(ABORT, 'batch member invocation spec is immutable'); END",
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "CREATE TRIGGER IF NOT EXISTS trg_cost_reservation_batch_member_claim_once
+         BEFORE UPDATE OF claimed_session_id, claimed_at ON cost_reservation_batch_members
+         WHEN OLD.claimed_session_id IS NOT NULL
+         BEGIN SELECT RAISE(ABORT, 'batch member is already claimed'); END",
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "CREATE TRIGGER IF NOT EXISTS trg_cost_reservation_batch_plan_immutable
+         BEFORE UPDATE OF batch_id, request_id, plan_hash, slots_digest, task_id,
+                          owner_session_id, lease_until, bound_usd, approval_decision_id
+         ON cost_reservation_batches
+         BEGIN SELECT RAISE(ABORT, 'batch plan is immutable'); END",
+    )
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+pub async fn migrate_v60_to_v61(pool: &Pool<Sqlite>) -> Result<()> {
+    info!("Migrating Spectral schema v60 -> v61 (Council convene reservation batches)");
+    apply_cost_reservation_batches_schema(pool).await?;
+    sqlx::query("INSERT OR REPLACE INTO schema_version (version) VALUES (61)")
+        .execute(pool)
+        .await?;
+    info!("Spectral schema migrated to v61 (Council convene reservation batches)");
+    Ok(())
+}
+
+/// Shared by fresh initialization and the v56 -> v57 migration. Stores only a
+/// caller-provided state reference; never the decision-state text itself.
+pub async fn apply_decision_journal_schema(pool: &Pool<Sqlite>) -> Result<()> {
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS decision_journal (
+            id TEXT PRIMARY KEY,
+            ts TEXT NOT NULL,
+            site TEXT NOT NULL,
+            question_version TEXT NOT NULL,
+            state_ref TEXT NOT NULL,
+            backend TEXT NOT NULL,
+            distribution_json TEXT NOT NULL,
+            acted INTEGER NOT NULL DEFAULT 0,
+            fallback_reason TEXT,
+            latency_ms INTEGER NOT NULL
+        )",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_decision_journal_site_ts
+         ON decision_journal(site, ts)",
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn migrate_v56_to_v57(pool: &Pool<Sqlite>) -> Result<()> {
+    apply_decision_journal_schema(pool).await?;
+    sqlx::query("INSERT OR REPLACE INTO schema_version (version) VALUES (57)")
+        .execute(pool)
+        .await?;
     Ok(())
 }
 
@@ -2213,6 +2702,15 @@ pub async fn apply_briefings_schema(pool: &Pool<Sqlite>) -> Result<()> {
     .execute(pool)
     .await?;
 
+    // How a row came to be acknowledged: 'read' (Henry saw it) or 'resolved'
+    // (the thing it points at was decided or fixed and it was auto-cleared).
+    // Agent health counts only reads as delivery. NULL (rows from before the
+    // column) is treated as 'read'. Additive and idempotent: the duplicate
+    // column error on a second run is the expected no-op.
+    let _ = sqlx::query("ALTER TABLE agent_briefings ADD COLUMN ack_source TEXT")
+        .execute(pool)
+        .await;
+
     // The read path is always "what has Henry not seen yet", so the index is
     // on the unacknowledged set rather than the whole table.
     sqlx::query(
@@ -2222,6 +2720,49 @@ pub async fn apply_briefings_schema(pool: &Pool<Sqlite>) -> Result<()> {
     .execute(pool)
     .await?;
 
+    Ok(())
+}
+
+/// Version-independent: `people.archived_at` (memory-feed lane, 2026-09-25).
+/// A `people` row minted by [`crate::people_bridge::sync_people_from_graph`]
+/// from a NON-person graph entity (the bridge ignored `entity_type` before
+/// this lane) is archived here, not deleted — the row may already carry
+/// manually-entered contact detail a delete would destroy. Archived rows are
+/// excluded from the default directory listing but remain readable by id.
+/// Guarded `ALTER TABLE ADD COLUMN`, additive and idempotent.
+pub async fn apply_people_archived_column(pool: &Pool<Sqlite>) -> Result<()> {
+    let has_column: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pragma_table_info('people') WHERE name = 'archived_at'",
+    )
+    .fetch_one(pool)
+    .await?;
+    if has_column == 0 {
+        sqlx::query("ALTER TABLE people ADD COLUMN archived_at TEXT")
+            .execute(pool)
+            .await?;
+        info!("Added people.archived_at column (non-person bridge row archival)");
+    }
+    Ok(())
+}
+
+/// Version-independent: `people.kind` (memory-feed lane, 2026-09-25 — contract
+/// note from `dagk/ux-mind`'s `peopleKind.ts`, which reads `kind:
+/// 'person'|'organisation'` from the people API). SQLite's guarded
+/// `ADD COLUMN` cannot carry a `CHECK` constraint the way the fresh-install
+/// `CREATE TABLE` above does, so an existing DB gets the column unconstrained;
+/// every writer here still only ever stores `'person'` or `'organisation'`.
+/// Additive and idempotent.
+pub async fn apply_people_kind_column(pool: &Pool<Sqlite>) -> Result<()> {
+    let has_column: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM pragma_table_info('people') WHERE name = 'kind'")
+            .fetch_one(pool)
+            .await?;
+    if has_column == 0 {
+        sqlx::query("ALTER TABLE people ADD COLUMN kind TEXT NOT NULL DEFAULT 'person'")
+            .execute(pool)
+            .await?;
+        info!("Added people.kind column ('person'|'organisation')");
+    }
     Ok(())
 }
 
@@ -2677,7 +3218,7 @@ pub async fn migrate_v34_to_v35(pool: &Pool<Sqlite>) -> Result<()> {
 /// installs (which get the columns from the `sessions` CREATE) and fills them in
 /// on existing DBs. Fully idempotent — safe on every boot and on fresh installs.
 pub async fn apply_cost_ledger_schema(pool: &Pool<Sqlite>) -> Result<()> {
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
 
     sqlx::query(
         "CREATE TABLE IF NOT EXISTS cost_ledger (
@@ -2687,6 +3228,7 @@ pub async fn apply_cost_ledger_schema(pool: &Pool<Sqlite>) -> Result<()> {
             parent_session_id  TEXT,
             task_id            TEXT,
             goal_id            TEXT,
+            goal_attempt_id    TEXT,
             subagent_id        TEXT,
             turn_index         INTEGER,
             provider           TEXT,
@@ -2754,10 +3296,408 @@ pub async fn apply_cost_ledger_schema(pool: &Pool<Sqlite>) -> Result<()> {
                 .await?;
         if has_column == 0 {
             sqlx::query(ddl).execute(&mut *tx).await?;
+            info!("sessions: added missing column {col}");
+        }
+    }
+
+    // PRAGMA-guarded timing column on `cost_ledger` itself (lane X-lat,
+    // coding-harness excellence iteration): a nullable JSON blob holding the
+    // serialized `crate::session::turn_timing::TurnTiming` for the reply-loop
+    // turn that produced this row, set after the fact by
+    // `SessionManager::update_cost_ledger_timing` once the turn's after-turn
+    // hooks and context-management work have finished (the ledger row itself
+    // is written earlier, mid-turn, for fail-closed money accounting). `NULL`
+    // for every row written before this column existed, and for the small
+    // number of non-turn cost_ledger writers (compaction/tool-pair
+    // summarization side calls, council debate, orchestrator fan-out) that
+    // do not go through the reply loop's turn timer at all.
+    for (col, ddl) in [
+        (
+            "timing_json",
+            "ALTER TABLE cost_ledger ADD COLUMN timing_json TEXT",
+        ),
+        (
+            // YF1 (G6 review, Lane Y-fix 2026-09-09): a reservation that was
+            // already reconciled away (settled to $0 / released, no ledger
+            // evidence at the time) can still have its provider call
+            // complete for real afterward. `append_cost_ledger_with_usage`
+            // now accepts that late settlement instead of hard-erroring, so
+            // the real spend lands in the ledger and keeps counting toward
+            // the ceiling; this column flags those rows for audit rather
+            // than silently mixing them into ordinary on-time settlements.
+            "late_settlement",
+            "ALTER TABLE cost_ledger ADD COLUMN late_settlement INTEGER NOT NULL DEFAULT 0",
+        ),
+        // v60 (node A4): per-call purpose and outcome fields. Nullable with no
+        // DEFAULT on purpose: `NULL` means "unknown" (every historical row, and
+        // any caller that does not know), which must stay distinct from zero
+        // tool calls or an `empty` completion. See `CallProvenance`/
+        // `CallOutcome` in `session_manager.rs` for the value vocabularies.
+        (
+            "call_purpose",
+            "ALTER TABLE cost_ledger ADD COLUMN call_purpose TEXT",
+        ),
+        (
+            "trigger_ref",
+            "ALTER TABLE cost_ledger ADD COLUMN trigger_ref TEXT",
+        ),
+        (
+            "retry_of_call_id",
+            "ALTER TABLE cost_ledger ADD COLUMN retry_of_call_id TEXT",
+        ),
+        (
+            "pre_call_evidence",
+            "ALTER TABLE cost_ledger ADD COLUMN pre_call_evidence TEXT",
+        ),
+        (
+            "tool_call_count",
+            "ALTER TABLE cost_ledger ADD COLUMN tool_call_count INTEGER",
+        ),
+        (
+            "completion_kind",
+            "ALTER TABLE cost_ledger ADD COLUMN completion_kind TEXT",
+        ),
+        (
+            "goal_attempt_id",
+            "ALTER TABLE cost_ledger ADD COLUMN goal_attempt_id TEXT",
+        ),
+        // G1b: the workflow step a physical call belongs to (the step journal's
+        // `step_id`), so a leaf step's cost is the sum of its own rows. Nullable
+        // with no DEFAULT: NULL = no step (every historical row, and any call
+        // made outside a journaled step). Orthogonal to `call_purpose`.
+        ("step_id", "ALTER TABLE cost_ledger ADD COLUMN step_id TEXT"),
+        // G3c: the vendor time-of-day price factor folded into `cost_usd`
+        // (e.g. 0.5 off-peak), so `cost_usd / price_factor` is the list-price
+        // cost. Nullable with no DEFAULT: NULL = historical row (no factor
+        // recorded), new rows always write it (1.0 when none).
+        (
+            "price_factor",
+            "ALTER TABLE cost_ledger ADD COLUMN price_factor REAL",
+        ),
+    ] {
+        let has_column: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pragma_table_info('cost_ledger') WHERE name = ?",
+        )
+        .bind(col)
+        .fetch_one(&mut *tx)
+        .await?;
+        if has_column == 0 {
+            sqlx::query(ddl).execute(&mut *tx).await?;
+            info!("cost_ledger: added missing column {col}");
         }
     }
 
     tx.commit().await?;
+    Ok(())
+}
+
+/// G1b: ensure `cost_ledger.step_id` exists on a database that is already past
+/// the numbered migration that would have added it. Version-independent,
+/// additive and idempotent (PRAGMA-guarded `ADD COLUMN`), so
+/// SPECTRAL_SCHEMA_VERSION is not bumped. A no-op when the ledger table does
+/// not exist yet (fresh initialisation adds the column with the table).
+pub async fn apply_cost_ledger_step_id_column(pool: &Pool<Sqlite>) -> Result<()> {
+    let has_table: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'cost_ledger'",
+    )
+    .fetch_one(pool)
+    .await?;
+    if has_table == 0 {
+        return Ok(());
+    }
+    let has_column: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pragma_table_info('cost_ledger') WHERE name = 'step_id'",
+    )
+    .fetch_one(pool)
+    .await?;
+    if has_column == 0 {
+        sqlx::query("ALTER TABLE cost_ledger ADD COLUMN step_id TEXT")
+            .execute(pool)
+            .await?;
+    }
+    Ok(())
+}
+
+/// G3c: ensure `cost_ledger.price_factor` exists on a database already past the
+/// numbered migration that would have added it. Version-independent, additive,
+/// idempotent (PRAGMA-guarded), no-op when the ledger table does not exist yet.
+pub async fn apply_cost_ledger_price_factor_column(pool: &Pool<Sqlite>) -> Result<()> {
+    let has_table: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'cost_ledger'",
+    )
+    .fetch_one(pool)
+    .await?;
+    if has_table == 0 {
+        return Ok(());
+    }
+    let has_column: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pragma_table_info('cost_ledger') WHERE name = 'price_factor'",
+    )
+    .fetch_one(pool)
+    .await?;
+    if has_column == 0 {
+        sqlx::query("ALTER TABLE cost_ledger ADD COLUMN price_factor REAL")
+            .execute(pool)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Bring `provider_inventory_models` up to the shape `providers::inventory` writes and reads
+/// (ordinal, name, family, context_limit, reasoning, recommended). The table was first created by an
+/// older migration (model_id/display_name/context_window/...) and the inventory service's writes
+/// failed against it ("no column named ordinal") — found by gate 6, 2026-10-14. Idempotent; a missing
+/// table is a no-op. Existing rows get defaults; the next discovery pass rewrites them.
+pub async fn apply_provider_inventory_model_columns(pool: &Pool<Sqlite>) -> Result<()> {
+    let has_table: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'provider_inventory_models'",
+    )
+    .fetch_one(pool)
+    .await?;
+    if has_table == 0 {
+        return Ok(());
+    }
+    const COLUMNS: [(&str, &str); 6] = [
+        ("ordinal", "INTEGER NOT NULL DEFAULT 0"),
+        ("name", "TEXT NOT NULL DEFAULT ''"),
+        ("family", "TEXT"),
+        ("context_limit", "INTEGER"),
+        ("reasoning", "BOOLEAN"),
+        ("recommended", "BOOLEAN"),
+    ];
+    let existing: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('provider_inventory_models')")
+            .fetch_all(pool)
+            .await?;
+    for (name, ty) in COLUMNS {
+        if !existing.iter().any(|c| c == name) {
+            // column names and types come from the constant above, never from input
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "ALTER TABLE provider_inventory_models ADD COLUMN {name} {ty}"
+            )))
+            .execute(pool)
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+/// Create the durable in-flight budget lease table. This is deliberately
+/// separate from `cost_ledger`: reservations are authorization holds, not
+/// provider spend, and must never change the ledger's SUM semantics.
+pub async fn apply_cost_reservations_schema(pool: &Pool<Sqlite>) -> Result<()> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS cost_reservations (
+            reservation_id TEXT PRIMARY KEY,
+            invocation_id TEXT NOT NULL UNIQUE,
+            session_id TEXT NOT NULL,
+            task_id TEXT,
+            goal_attempt_id TEXT,
+            dispatch_state TEXT NOT NULL DEFAULT 'not_started'
+                CHECK (dispatch_state IN ('not_started', 'started_possible', 'not_sent')),
+            amount_usd REAL NOT NULL CHECK (amount_usd > 0),
+            state TEXT NOT NULL CHECK (state IN ('pending', 'settled', 'released', 'unknown')),
+            lease_until TEXT NOT NULL,
+            settled_cost_usd REAL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )",
+    )
+    .execute(&mut *tx)
+    .await?;
+
+    // Native goal-attempt linkage is nullable for historical/unverified rows;
+    // do not infer provenance from mutable session metadata during migration.
+    for (col, ddl) in [
+        ("goal_attempt_id", "ALTER TABLE cost_reservations ADD COLUMN goal_attempt_id TEXT"),
+        (
+            "dispatch_state",
+            "ALTER TABLE cost_reservations ADD COLUMN dispatch_state TEXT NOT NULL DEFAULT 'not_started' CHECK (dispatch_state IN ('not_started', 'started_possible', 'not_sent'))",
+        ),
+    ] {
+        let has_column: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pragma_table_info('cost_reservations') WHERE name = ?",
+        )
+        .bind(col)
+        .fetch_one(&mut *tx)
+        .await?;
+        if has_column == 0 {
+            sqlx::query(ddl).execute(&mut *tx).await?;
+        }
+    }
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_cost_reservations_task_state
+         ON cost_reservations(task_id, state)",
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_cost_reservations_session_state
+         ON cost_reservations(session_id, state)",
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_cost_reservations_state_lease
+         ON cost_reservations(state, lease_until)",
+    )
+    .execute(&mut *tx)
+    .await?;
+
+    // YF1 (G6 review, Lane Y-fix 2026-09-09): distinguishes the two ways a
+    // reservation reaches `state = 'unknown'`. `mark_provider_invocation_unknown`
+    // sets this column (to its own `updated_at`) because that path only runs
+    // after the caller has locally concluded the attempt is over (a stream
+    // setup failure, missing authoritative usage, or a failed settlement
+    // write) — reconciling it immediately is safe. The lease-expiry sweep in
+    // `reserve_provider_invocation` leaves it NULL, because a lease expiring
+    // proves nothing about whether the provider call itself is still
+    // genuinely in flight; `reconcile_stale_reservations` uses NULL here to
+    // hold those rows until they clear a grace window, instead of releasing
+    // a hold whose spend may still land.
+    let has_column: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pragma_table_info('cost_reservations') WHERE name = 'unknown_marked_at'",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if has_column == 0 {
+        sqlx::query("ALTER TABLE cost_reservations ADD COLUMN unknown_marked_at TEXT")
+            .execute(&mut *tx)
+            .await?;
+    }
+
+    // I1 (harness loop, 2026-09-10, wiring F1b's grant-consumption primitive
+    // into the live turn loop): marks a row created by
+    // `grant_reservation_after_gate_approval` (a headless reservation-gate
+    // auto-answer) rather than by the ordinary budget-checked
+    // `reserve_provider_invocation` path. Needed so a later call can find
+    // "this session's still-pending grant" without ever mistaking an
+    // ordinary in-flight reservation for one that already cleared the gate
+    // — reusing an ordinary reservation's invocation_id for a different call
+    // would corrupt the one-reservation-per-call settlement invariant
+    // `append_cost_ledger_with_usage` enforces. PRAGMA-guarded `ADD COLUMN`:
+    // additive, base-independent, applied on every boot exactly like
+    // `unknown_marked_at` above.
+    let has_gate_grant_column: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pragma_table_info('cost_reservations') WHERE name = 'granted_via_gate'",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if has_gate_grant_column == 0 {
+        sqlx::query(
+            "ALTER TABLE cost_reservations ADD COLUMN granted_via_gate INTEGER NOT NULL DEFAULT 0",
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    // F3 (harness loop, Round F, Lane F3, from Lane G9's HIGH finding): a
+    // reused gate grant (`granted_via_gate = 1`) was never checked against
+    // the CURRENT call's provider/model, because this table carried no
+    // provider/model identity at all — a stale grant minted under one
+    // provider/model could silently authorize a call to a DIFFERENT
+    // provider/model with no detection (an under- or over-reservation).
+    // Populated only by `grant_reservation_after_gate_approval` (the only
+    // reservation creator `find_pending_gate_grant` ever looks up by
+    // provider/model); NULL on an ordinary `reserve_provider_invocation`
+    // row is harmless — those rows are never looked up this way.
+    // PRAGMA-guarded `ADD COLUMN`s: additive, base-independent, applied on
+    // every boot exactly like `granted_via_gate` just above.
+    let has_provider_column: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pragma_table_info('cost_reservations') WHERE name = 'provider'",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if has_provider_column == 0 {
+        sqlx::query("ALTER TABLE cost_reservations ADD COLUMN provider TEXT")
+            .execute(&mut *tx)
+            .await?;
+    }
+    let has_model_column: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pragma_table_info('cost_reservations') WHERE name = 'model'",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if has_model_column == 0 {
+        sqlx::query("ALTER TABLE cost_reservations ADD COLUMN model TEXT")
+            .execute(&mut *tx)
+            .await?;
+    }
+
+    // F3 (M1, from Lane G9's MEDIUM finding): a grant is meant to authorize
+    // exactly ONE retry of the specific call that got gated, not be
+    // silently reusable forever while the row happens to still be
+    // `pending`. `reuse_count` tracks how many times `consume_granted_
+    // reservation` has handed this grant back as reusable — a second
+    // attempt is refused once it is nonzero. `reused_by_invocation_id`
+    // records the invocation_id that consumed it (today always equal to
+    // this row's own `invocation_id`, since a reuse is threaded back in
+    // under the SAME id — recorded explicitly, not assumed, so a future
+    // design that mints a fresh id for the retry does not silently lose
+    // this audit trail).
+    let has_reuse_count_column: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pragma_table_info('cost_reservations') WHERE name = 'reuse_count'",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if has_reuse_count_column == 0 {
+        sqlx::query(
+            "ALTER TABLE cost_reservations ADD COLUMN reuse_count INTEGER NOT NULL DEFAULT 0",
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
+    let has_reused_by_column: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pragma_table_info('cost_reservations') WHERE name = 'reused_by_invocation_id'",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if has_reused_by_column == 0 {
+        sqlx::query("ALTER TABLE cost_reservations ADD COLUMN reused_by_invocation_id TEXT")
+            .execute(&mut *tx)
+            .await?;
+    }
+
+    // Original bound/config evidence for retry extensions; NULL fails closed.
+    let has_extension: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pragma_table_info('cost_reservations') WHERE name = 'extension_json'",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if has_extension == 0 {
+        sqlx::query("ALTER TABLE cost_reservations ADD COLUMN extension_json TEXT")
+            .execute(&mut *tx)
+            .await?;
+    }
+
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Per-physical-request observations for reserved provider invocations.
+/// This intentionally stores transport metadata only; usage and dollars remain
+/// authoritative in `cost_ledger`, and request/response bodies are never kept.
+pub async fn apply_provider_attempts_schema(pool: &Pool<Sqlite>) -> Result<()> {
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS provider_attempts (
+            invocation_id TEXT NOT NULL,
+            ordinal INTEGER NOT NULL CHECK (ordinal > 0),
+            provider TEXT NOT NULL,
+            requested_model TEXT,
+            served_model TEXT,
+            endpoint_host TEXT,
+            http_status INTEGER,
+            request_id_hash TEXT,
+            outcome TEXT NOT NULL CHECK (outcome IN ('started', 'response_received', 'returned', 'provider_error')),
+            started_at TEXT NOT NULL,
+            finished_at TEXT,
+            PRIMARY KEY(invocation_id, ordinal),
+            FOREIGN KEY(invocation_id) REFERENCES cost_reservations(invocation_id)
+        )",
+    ).execute(pool).await?;
+    sqlx::query("CREATE INDEX IF NOT EXISTS idx_provider_attempts_invocation ON provider_attempts(invocation_id, ordinal)")
+        .execute(pool).await?;
     Ok(())
 }
 
@@ -3280,7 +4220,9 @@ pub async fn migrate_v21_to_v22(pool: &Pool<Sqlite>) -> Result<()> {
     sqlx::query("INSERT OR REPLACE INTO schema_version (version) VALUES (22)")
         .execute(pool)
         .await?;
-    info!("Spectral schema migrated to v22 (recognition_verdict + familiarity + recognition_tool_events)");
+    info!(
+        "Spectral schema migrated to v22 (recognition_verdict + familiarity + recognition_tool_events)"
+    );
     Ok(())
 }
 
@@ -3404,7 +4346,7 @@ pub async fn apply_decision_inbox_schema(pool: &Pool<Sqlite>) -> Result<()> {
         "CREATE TABLE IF NOT EXISTS decisions (
             id            TEXT PRIMARY KEY,
             kind          TEXT NOT NULL CHECK (kind IN
-                            ('approve_review','unblock','choice','risk_gate','automation_proposal','enrichment_proposal','project_intel_proposal','file_to_project','model_upgrade','tool_approval','session_gate','capability_gap','regression_proposal','council_action','config_change_proposal','malformed')),
+                            ('approve_review','unblock','choice','risk_gate','automation_proposal','enrichment_proposal','project_intel_proposal','file_to_project','model_upgrade','tool_approval','session_gate','capability_gap','regression_proposal','council_action','config_change_proposal','person_merge_proposal','person_delete_proposal','malformed')),
             goal_id       TEXT REFERENCES cards(id) ON DELETE SET NULL,
             project_id    TEXT REFERENCES projects(id) ON DELETE CASCADE,
             tier          INTEGER NOT NULL CHECK (tier IN (0,1,2)),
@@ -3418,7 +4360,7 @@ pub async fn apply_decision_inbox_schema(pool: &Pool<Sqlite>) -> Result<()> {
             answer_note   TEXT,
             answer_choice_id TEXT,
             answer_input  TEXT,
-            acted_by      TEXT CHECK (acted_by IN ('jesse','henry-policy','system')),
+            acted_by      TEXT CHECK (acted_by IN ('jesse','henry-policy','system','auto-mode-launch','headless_policy')),
             created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
             resolved_at   TEXT,
             CHECK (status != 'answered'
@@ -3454,15 +4396,25 @@ pub async fn apply_decision_inbox_schema(pool: &Pool<Sqlite>) -> Result<()> {
     // (needs-approval tool calls routed to the inbox), 'file_to_project'
     // (the file_to_project tool's review-gated note+people proposal), and
     // 'session_gate' (supervised-terminal gates, S3 #429), AND the `answer`
-    // CHECK to admit 'edit' (approve-with-edits / edit-as-training).
+    // CHECK to admit 'edit' (approve-with-edits / edit-as-training), AND the
+    // `acted_by` CHECK to admit 'auto-mode-launch' (harness loop R1: an
+    // unattended GooseMode::Auto session pre-approving its own roadmap
+    // proposal via `decisions::auto_approve_roadmap_launch`, since no human
+    // exists to answer the Decision Inbox item in that mode) AND
+    // 'headless_policy' (harness loop R2, Lane D1: a headless
+    // `HeadlessDispatchPolicy` run auto-answering a reservation/spend-
+    // authorization gate within budget via
+    // `decisions::auto_approve_reservation_gate` — a distinct actor from
+    // 'auto-mode-launch' on purpose, see that constant's own doc comment).
     // SQLite cannot ALTER a CHECK, so an older table is rebuilt in place.
     // FK-safe: nothing references `decisions` via a foreign key (decision_audit
     // stores a plain TEXT id; the complete-guard trigger resolves by name after
     // the rename). Gated on the widened constraints' marker tokens, so it runs
     // at most once per widening: a table missing 'enrichment_proposal', the
-    // 'edit' answer value, 'tool_approval', 'file_to_project', OR 'session_gate'
-    // is rebuilt to the current DDL, which widens all of them together (an older
-    // DB only ever holds legacy values, all valid under the new CHECK, so the
+    // 'edit' answer value, 'tool_approval', 'file_to_project', 'session_gate',
+    // OR the 'auto-mode-launch'/'headless_policy' acted_by values is rebuilt
+    // to the current DDL, which widens all of them together (an older DB
+    // only ever holds legacy values, all valid under the new CHECK, so the
     // row copy is lossless).
     let decisions_ddl: Option<String> =
         sqlx::query_scalar("SELECT sql FROM sqlite_master WHERE type='table' AND name='decisions'")
@@ -3480,7 +4432,14 @@ pub async fn apply_decision_inbox_schema(pool: &Pool<Sqlite>) -> Result<()> {
                 || !sql.contains("capability_gap")
                 || !sql.contains("regression_proposal")
                 || !sql.contains("council_action")
+                || !sql.contains("auto-mode-launch")
+                || !sql.contains("headless_policy")
                 || !sql.contains("config_change_proposal")
+                // Decision Inbox D10: the people tool files these two kinds
+                // (`merge_people` / `delete_person`), but no CHECK admitted
+                // them, so every proposal failed at insert.
+                || !sql.contains("person_merge_proposal")
+                || !sql.contains("person_delete_proposal")
         })
         .unwrap_or(false)
     {
@@ -3508,7 +4467,7 @@ pub async fn apply_decision_inbox_schema(pool: &Pool<Sqlite>) -> Result<()> {
             "CREATE TABLE decisions_new (
                 id            TEXT PRIMARY KEY,
                 kind          TEXT NOT NULL CHECK (kind IN
-                                ('approve_review','unblock','choice','risk_gate','automation_proposal','enrichment_proposal','project_intel_proposal','file_to_project','model_upgrade','tool_approval','session_gate','capability_gap','regression_proposal','council_action','config_change_proposal','malformed')),
+                                ('approve_review','unblock','choice','risk_gate','automation_proposal','enrichment_proposal','project_intel_proposal','file_to_project','model_upgrade','tool_approval','session_gate','capability_gap','regression_proposal','council_action','config_change_proposal','person_merge_proposal','person_delete_proposal','malformed')),
                 goal_id       TEXT REFERENCES cards(id) ON DELETE SET NULL,
                 project_id    TEXT REFERENCES projects(id) ON DELETE CASCADE,
                 tier          INTEGER NOT NULL CHECK (tier IN (0,1,2)),
@@ -3522,7 +4481,7 @@ pub async fn apply_decision_inbox_schema(pool: &Pool<Sqlite>) -> Result<()> {
                 answer_note   TEXT,
                 answer_choice_id TEXT,
                 answer_input  TEXT,
-                acted_by      TEXT CHECK (acted_by IN ('jesse','henry-policy','system')),
+                acted_by      TEXT CHECK (acted_by IN ('jesse','henry-policy','system','auto-mode-launch','headless_policy')),
                 created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
                 resolved_at   TEXT,
                 CHECK (status != 'answered'
@@ -3756,6 +4715,129 @@ pub async fn apply_effect_outbox_schema(pool: &Pool<Sqlite>) -> Result<()> {
     Ok(())
 }
 
+/// Durable, idempotent hand-off from the session transcript to Spectral. This
+/// is non-searchable transport state only: it is never queried for recall and
+/// complete payloads are deleted after Spectral confirms ingestion.
+pub async fn apply_chat_memory_outbox_schema(pool: &Pool<Sqlite>) -> Result<()> {
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS chat_memory_outbox (
+            id              INTEGER PRIMARY KEY AUTOINCREMENT,
+            dedupe_key      TEXT NOT NULL UNIQUE,
+            session_id      TEXT NOT NULL,
+            turn_ordinal    INTEGER NOT NULL,
+            event_at        INTEGER NOT NULL,
+            user_text       TEXT NOT NULL,
+            assistant_text  TEXT NOT NULL,
+            tool_text       TEXT NOT NULL DEFAULT '',
+            status          TEXT NOT NULL DEFAULT 'pending'
+                            CHECK (status IN ('pending','running','applied','dead')),
+            attempts        INTEGER NOT NULL DEFAULT 0,
+            last_error      TEXT,
+            next_attempt_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+            created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+            updated_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+        )",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_chat_memory_outbox_drain
+         ON chat_memory_outbox(status, next_attempt_at, id)",
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Durable backing store for the bounded coding-harness run projection.
+///
+/// `snapshot_json` intentionally keeps the operational contract in one place
+/// as the wire shape evolves. The indexed scalar columns make the important
+/// history queries cheap without turning this into a second semantic-memory
+/// system: terminal evidence remains the snapshot's `evidence`/`result`, and
+/// Spectral remains the only semantic memory/index.
+pub async fn apply_harness_run_snapshots_schema(pool: &Pool<Sqlite>) -> Result<()> {
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS harness_run_snapshots (
+            run_id        TEXT PRIMARY KEY,
+            session_id    TEXT NOT NULL,
+            project       TEXT NOT NULL,
+            status        TEXT NOT NULL,
+            started_at    TEXT NOT NULL,
+            updated_at    TEXT NOT NULL,
+            is_terminal   INTEGER NOT NULL DEFAULT 0 CHECK (is_terminal IN (0, 1)),
+            evidence      TEXT,
+            result        TEXT,
+            snapshot_json TEXT NOT NULL,
+            created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+        )",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_harness_run_snapshots_history
+         ON harness_run_snapshots(is_terminal, updated_at DESC, run_id)",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_harness_run_snapshots_session
+         ON harness_run_snapshots(session_id, updated_at DESC)",
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// One row per coding-harness CLI process (`harness_process_leases`).
+///
+/// The row is written by the process that owns it, directly to the shared
+/// database, and heartbeated for the whole process lifetime. Readers classify
+/// it with [`crate::harness_lease::classify`]: live while non-exited and
+/// recently heartbeated, lost when non-exited but stale (a crash or kill),
+/// ended once `exited`. `lifecycle_id` is the owning process's
+/// `daemon_lifecycle_id()`, the same value stamped as `dispatched_lifecycle`
+/// on goal cards it dispatches, which is what joins a run to its goals.
+/// `last_activity` holds a tool name at most, never message text.
+pub async fn apply_harness_process_leases_schema(pool: &Pool<Sqlite>) -> Result<()> {
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS harness_process_leases (
+            lease_id         TEXT PRIMARY KEY,
+            lifecycle_id     TEXT NOT NULL,
+            session_id       TEXT NOT NULL,
+            session_name     TEXT,
+            working_dir      TEXT NOT NULL,
+            repo_root        TEXT,
+            project_id       TEXT,
+            mode             TEXT NOT NULL,
+            recipe           TEXT,
+            pid              INTEGER NOT NULL,
+            phase            TEXT NOT NULL,
+            started_at       TEXT NOT NULL,
+            heartbeat_at     TEXT NOT NULL,
+            last_activity_at TEXT,
+            last_activity    TEXT,
+            ended_at         TEXT,
+            exit_status      TEXT
+        )",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_harness_leases_phase_hb
+         ON harness_process_leases(phase, heartbeat_at)",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_harness_leases_lifecycle
+         ON harness_process_leases(lifecycle_id)",
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 /// v37: durable outbox for effects authorized by answered decisions.
 /// New table and index only; safe to run repeatedly on every database.
 pub async fn migrate_v36_to_v37(pool: &Pool<Sqlite>) -> Result<()> {
@@ -3791,6 +4873,13 @@ pub async fn apply_analytics_events_schema(pool: &Pool<Sqlite>) -> Result<()> {
     sqlx::query(
         "CREATE INDEX IF NOT EXISTS idx_analytics_events_project_time
          ON analytics_events(project_id, created_at)",
+    )
+    .execute(pool)
+    .await?;
+    // Session stitching looks up a visitor's latest row inside a 30-minute window.
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_analytics_events_project_visitor_time
+         ON analytics_events(project_id, visitor_hash, created_at)",
     )
     .execute(pool)
     .await?;
@@ -3835,6 +4924,10 @@ pub async fn apply_analytics_events_schema(pool: &Pool<Sqlite>) -> Result<()> {
     //   PII in. Campaign attribution is impossible without it.
     // country   — resolved at collect time and stored alone; the IP is never
     //   persisted, so the no-IP guarantee holds.
+    // device    — `mobile` / `tablet` / `desktop`, classified from the user
+    //   agent at collect time (or reported by a relay); the user agent itself
+    //   is never stored. NULL on rows from before it existed, so a reader must
+    //   treat "no device anywhere in the window" as not collected, not as zero.
     for (column, ddl) in [
         ("properties", "properties TEXT"),
         ("is_bot", "is_bot INTEGER NOT NULL DEFAULT 0"),
@@ -3843,6 +4936,7 @@ pub async fn apply_analytics_events_schema(pool: &Pool<Sqlite>) -> Result<()> {
         ("utm_medium", "utm_medium TEXT"),
         ("utm_campaign", "utm_campaign TEXT"),
         ("country", "country TEXT"),
+        ("device", "device TEXT"),
     ] {
         // `column`/`ddl` come only from the fixed literal array above.
         let present: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -3906,6 +5000,11 @@ pub async fn apply_growth_actions_schema(pool: &Pool<Sqlite>) -> Result<()> {
             verified_commit TEXT,
             verified_detail TEXT,
             created_at     TEXT NOT NULL,
+            review_id      TEXT,
+            started_at     TEXT,
+            superseded_at  TEXT,
+            superseded_by  TEXT,
+            dismissed_reason TEXT,
             UNIQUE(project_id, fingerprint)
         )",
     )
@@ -3942,6 +5041,18 @@ pub async fn apply_growth_actions_schema(pool: &Pool<Sqlite>) -> Result<()> {
     // stamped-but-missing column cannot strand the Grow board: a DB already
     // past v42 never re-ran migrate_v41_to_v42, which is how
     // `verified_commit` went missing in production (health-watch 2026-08-27).
+    //
+    // REVIEW LIFECYCLE (Grow phase 1, docs/research/GROW_ACTIONS_INVESTIGATION
+    // _2026-11-09.md §7.1). A review used to only ADD rows, so an untouched
+    // August suggestion was still on the board in November and blocked fresh
+    // advice on the same problem. A review now supersedes untouched
+    // suggestions, so a row needs to say which review minted it
+    // (`review_id`), whether the owner started it (`started_at`, which is
+    // what protects it from being superseded), which review replaced it and
+    // when (`superseded_by` / `superseded_at`), and who dismissed it
+    // (`dismissed_reason`: the owner's "no" and the Steward's "already in
+    // the repo" mean opposite things to the generator). All nullable: every
+    // row written before them is a legacy row, and NULL is its honest value.
     for (col, ddl) in [
         (
             "verified_commit",
@@ -3950,6 +5061,93 @@ pub async fn apply_growth_actions_schema(pool: &Pool<Sqlite>) -> Result<()> {
         (
             "verified_detail",
             "ALTER TABLE growth_actions ADD COLUMN verified_detail TEXT",
+        ),
+        (
+            "review_id",
+            "ALTER TABLE growth_actions ADD COLUMN review_id TEXT",
+        ),
+        (
+            "started_at",
+            "ALTER TABLE growth_actions ADD COLUMN started_at TEXT",
+        ),
+        (
+            "superseded_at",
+            "ALTER TABLE growth_actions ADD COLUMN superseded_at TEXT",
+        ),
+        (
+            "superseded_by",
+            "ALTER TABLE growth_actions ADD COLUMN superseded_by TEXT",
+        ),
+        (
+            "dismissed_reason",
+            "ALTER TABLE growth_actions ADD COLUMN dismissed_reason TEXT",
+        ),
+        // RECOMMENDATION SCHEMA (Grow phase 3, investigation §7.4). The
+        // evidence, score and plan used to live only in a 100-entry prose
+        // cache in the project metadata, so an evicted card lost them and
+        // nothing could ever be calibrated against them. They are columns
+        // now: the bucket it serves, its effort, the server's impact score
+        // and confidence, the playbook plays it follows, its measurement plan,
+        // the events it needs, the diagnosis keys it rests on, the Council's
+        // verdict, and — on the one batched card — its quick-win items.
+        (
+            "bucket",
+            "ALTER TABLE growth_actions ADD COLUMN bucket TEXT",
+        ),
+        (
+            "effort",
+            "ALTER TABLE growth_actions ADD COLUMN effort TEXT",
+        ),
+        (
+            "impact_json",
+            "ALTER TABLE growth_actions ADD COLUMN impact_json TEXT",
+        ),
+        (
+            "confidence",
+            "ALTER TABLE growth_actions ADD COLUMN confidence TEXT",
+        ),
+        ("score", "ALTER TABLE growth_actions ADD COLUMN score REAL"),
+        (
+            "playbook_refs_json",
+            "ALTER TABLE growth_actions ADD COLUMN playbook_refs_json TEXT",
+        ),
+        (
+            "measurement_plan_json",
+            "ALTER TABLE growth_actions ADD COLUMN measurement_plan_json TEXT",
+        ),
+        (
+            "instrumentation_json",
+            "ALTER TABLE growth_actions ADD COLUMN instrumentation_json TEXT",
+        ),
+        (
+            "evidence_json",
+            "ALTER TABLE growth_actions ADD COLUMN evidence_json TEXT",
+        ),
+        (
+            "council_json",
+            "ALTER TABLE growth_actions ADD COLUMN council_json TEXT",
+        ),
+        (
+            "quick_wins_json",
+            "ALTER TABLE growth_actions ADD COLUMN quick_wins_json TEXT",
+        ),
+        // SELF-MEASURING ACTIONS (Grow phase 4, investigation §7.5 and the
+        // owner's decision §12.1). The pages a change reaches (`target_scope`,
+        // which also decides whether two changes confound each other), what
+        // was frozen the moment the owner started it (`tracking_json`: the
+        // baseline, guardrails and the events the plan needs), and Grow's
+        // predicted lift graded against the outcome (`calibration_json`).
+        (
+            "target_scope",
+            "ALTER TABLE growth_actions ADD COLUMN target_scope TEXT",
+        ),
+        (
+            "tracking_json",
+            "ALTER TABLE growth_actions ADD COLUMN tracking_json TEXT",
+        ),
+        (
+            "calibration_json",
+            "ALTER TABLE growth_actions ADD COLUMN calibration_json TEXT",
         ),
     ] {
         let has_column: i64 = sqlx::query_scalar(
@@ -3988,6 +5186,117 @@ pub async fn apply_growth_actions_schema(pool: &Pool<Sqlite>) -> Result<()> {
     )
     .execute(pool)
     .await?;
+    // Phase 4: the interval, the guardrails read and the primary verdict
+    // before a guardrail overrode it, JSON. Same every-boot guarded ADD
+    // COLUMN as above; NULL on every verdict written before it.
+    let has_detail: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pragma_table_info('growth_action_outcomes') WHERE name = 'detail_json'",
+    )
+    .fetch_one(pool)
+    .await?;
+    if has_detail == 0 {
+        sqlx::query("ALTER TABLE growth_action_outcomes ADD COLUMN detail_json TEXT")
+            .execute(pool)
+            .await?;
+    }
+
+    // One row per press of Review: what data it read (the window, and
+    // `data_through`, the newest event it could see), whether the fresh pull
+    // worked, what it cost, and what it did to the board. Before this the
+    // only record of a review was a timestamp in the metadata bag, which moved
+    // to "today" even when the review minted nothing — so the panel claimed a
+    // fresh assessment over August's advice.
+    //
+    // `outcome` is running | ok | empty | failed | not_ready. A review that is
+    // not `ok` superseded nothing: the swap only happens on success.
+    //
+    // `diagnosis_json` is the hook for the deterministic diagnosis (phase 2)
+    // and stays NULL until then; `model` and the token columns are what the
+    // analyst-model phase records its spend against.
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS growth_reviews (
+            id               TEXT PRIMARY KEY,
+            project_id       TEXT NOT NULL,
+            started_at       TEXT NOT NULL,
+            finished_at      TEXT,
+            window_start     TEXT,
+            window_end       TEXT,
+            data_through     TEXT,
+            drain_status     TEXT,
+            drain_detail     TEXT,
+            model            TEXT,
+            input_tokens     INTEGER,
+            output_tokens    INTEGER,
+            outcome          TEXT NOT NULL,
+            reason           TEXT,
+            superseded_count INTEGER NOT NULL DEFAULT 0,
+            minted_count     INTEGER NOT NULL DEFAULT 0,
+            diagnosis_json   TEXT
+        )",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_growth_reviews_project
+         ON growth_reviews(project_id, started_at)",
+    )
+    .execute(pool)
+    .await?;
+
+    // ANALYST AND COUNCIL (Grow phase 3). A review now runs on the strongest
+    // configured model under a per-review spending cap, and may be debated
+    // by the Council: the record says which model actually ran and why when
+    // it was not the configured one, what was spent against which cap, and
+    // whether the Council sat. Same PRAGMA-guarded ADD COLUMN pattern as
+    // above, for the same every-boot reason.
+    for (col, ddl) in [
+        (
+            "model_fallback",
+            "ALTER TABLE growth_reviews ADD COLUMN model_fallback TEXT",
+        ),
+        (
+            "spend_usd",
+            "ALTER TABLE growth_reviews ADD COLUMN spend_usd REAL",
+        ),
+        (
+            "cap_usd",
+            "ALTER TABLE growth_reviews ADD COLUMN cap_usd REAL",
+        ),
+        (
+            "spend_json",
+            "ALTER TABLE growth_reviews ADD COLUMN spend_json TEXT",
+        ),
+        (
+            "council_status",
+            "ALTER TABLE growth_reviews ADD COLUMN council_status TEXT",
+        ),
+        (
+            "council_reason",
+            "ALTER TABLE growth_reviews ADD COLUMN council_reason TEXT",
+        ),
+        (
+            "council_json",
+            "ALTER TABLE growth_reviews ADD COLUMN council_json TEXT",
+        ),
+        (
+            "analysis_json",
+            "ALTER TABLE growth_reviews ADD COLUMN analysis_json TEXT",
+        ),
+        (
+            "validation_json",
+            "ALTER TABLE growth_reviews ADD COLUMN validation_json TEXT",
+        ),
+    ] {
+        let has_column: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pragma_table_info('growth_reviews') WHERE name = ?",
+        )
+        .bind(col)
+        .fetch_one(pool)
+        .await?;
+        if has_column == 0 {
+            sqlx::query(ddl).execute(pool).await?;
+        }
+    }
 
     Ok(())
 }
@@ -5908,6 +7217,10 @@ mod inbox_schema_tests {
         assert!(object_exists(&pool, "growth_actions").await);
         assert!(object_exists(&pool, "growth_action_outcomes").await);
         assert!(object_exists(&pool, "idx_growth_actions_project").await);
+        // The review record ships with the same apply, so a fresh install can
+        // record its first Review without waiting for a migration.
+        assert!(object_exists(&pool, "growth_reviews").await);
+        assert!(object_exists(&pool, "idx_growth_reviews_project").await);
 
         migrate_v41_to_v42(&pool).await.unwrap();
         migrate_v41_to_v42(&pool).await.unwrap();
@@ -6759,5 +8072,806 @@ mod inbox_schema_tests {
             .await
             .unwrap();
         assert_eq!(still_there, "session_gate");
+    }
+
+    /// Decision Inbox D10: `person_merge_proposal` / `person_delete_proposal`
+    /// are in `validate_new_decision`'s allowlist and are filed by the people
+    /// tool, but no `kind` CHECK admitted them, so every proposal failed at
+    /// insert. A DB carrying every earlier widening (the current production
+    /// shape) must be rebuilt to admit both, losslessly and idempotently.
+    #[tokio::test]
+    async fn decisions_kind_check_widens_for_person_proposals_in_place() {
+        let pool = mem_pool().await;
+        init_spectral_db(&pool).await.unwrap();
+
+        sqlx::query("DROP TABLE decisions")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE decisions (
+                id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL CHECK (kind IN
+                    ('approve_review','unblock','choice','risk_gate','automation_proposal','enrichment_proposal','project_intel_proposal','file_to_project','model_upgrade','tool_approval','session_gate','capability_gap','regression_proposal','council_action','config_change_proposal','malformed')),
+                goal_id TEXT REFERENCES cards(id) ON DELETE SET NULL,
+                project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
+                tier INTEGER NOT NULL CHECK (tier IN (0,1,2)),
+                headline TEXT NOT NULL CHECK (length(headline) > 0 AND length(headline) <= 80),
+                detail TEXT NOT NULL CHECK (length(detail) > 0),
+                payload_json TEXT NOT NULL DEFAULT '{}',
+                rank REAL,
+                status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','answered','expired','superseded')),
+                answer TEXT CHECK (answer IN ('approve','reject','choice','input','edit')),
+                answer_note TEXT, answer_choice_id TEXT, answer_input TEXT,
+                acted_by TEXT CHECK (acted_by IN ('jesse','henry-policy','system','auto-mode-launch','headless_policy')),
+                created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+                resolved_at TEXT,
+                CHECK (status != 'answered'
+                       OR (answer IS NOT NULL AND acted_by IS NOT NULL AND resolved_at IS NOT NULL))
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO decisions (id, kind, tier, headline, detail, status)
+             VALUES ('d-legacy-pp', 'council_action', 2, 'Legacy open row', 'detail', 'open')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        for kind in ["person_merge_proposal", "person_delete_proposal"] {
+            assert!(
+                sqlx::query(
+                    "INSERT INTO decisions (id, kind, tier, headline, detail)
+                     VALUES ('d-pp-pre', ?, 2, 'x', 'y')",
+                )
+                .bind(kind)
+                .execute(&pool)
+                .await
+                .is_err(),
+                "old kind CHECK must reject '{kind}' before the widening runs"
+            );
+        }
+
+        apply_decision_inbox_schema(&pool).await.unwrap();
+
+        let survived: String =
+            sqlx::query_scalar("SELECT headline FROM decisions WHERE id='d-legacy-pp'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(survived, "Legacy open row");
+        for (id, kind) in [
+            ("d-pm", "person_merge_proposal"),
+            ("d-pd", "person_delete_proposal"),
+        ] {
+            sqlx::query(
+                "INSERT INTO decisions (id, kind, tier, headline, detail)
+                 VALUES (?, ?, 2, 'Person proposal', 'detail')",
+            )
+            .bind(id)
+            .bind(kind)
+            .execute(&pool)
+            .await
+            .unwrap_or_else(|e| panic!("widened CHECK must accept kind='{kind}': {e}"));
+        }
+
+        apply_decision_inbox_schema(&pool).await.unwrap();
+        let n: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM decisions WHERE kind IN ('person_merge_proposal','person_delete_proposal')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(n, 2);
+    }
+}
+
+#[cfg(test)]
+mod schedule_fire_claims_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn v55_to_v56_installs_composite_primary_key_idempotently() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE schema_version (version INTEGER PRIMARY KEY)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO schema_version (version) VALUES (55)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        migrate_v55_to_v56(&pool).await.unwrap();
+        migrate_v55_to_v56(&pool).await.unwrap();
+        let version: i32 = sqlx::query_scalar("SELECT MAX(version) FROM schema_version")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(version, 56);
+        // Column names/order copied from apply_schedule_fire_claims_schema.
+        let pk: Vec<(String, i32)> = sqlx::query_as(
+            "SELECT name, pk FROM pragma_table_info('schedule_fire_claims') WHERE pk > 0 ORDER BY pk",
+        ).fetch_all(&pool).await.unwrap();
+        assert_eq!(
+            pk,
+            vec![("job_id".to_string(), 1), ("fire_key".to_string(), 2)]
+        );
+        let stamps: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM schema_version WHERE version = 56")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(stamps, 1);
+        let column: (String, String, i32) = sqlx::query_as(
+            "SELECT name, type, [notnull] FROM pragma_table_info('schedule_fire_claims') WHERE name = 'started_at'",
+        ).fetch_one(&pool).await.unwrap();
+        assert_eq!(column, ("started_at".to_string(), "TEXT".to_string(), 0));
+    }
+    #[tokio::test]
+    async fn acceptance_05_pause_episode_migration_is_additive_and_idempotent() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE schema_version(version INTEGER PRIMARY KEY)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO schema_version VALUES (57)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE risk_policy(action_class TEXT PRIMARY KEY, tier INTEGER, rationale TEXT)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        migrate_v57_to_v58(&pool).await.unwrap();
+        migrate_v57_to_v58(&pool).await.unwrap();
+        let version: i32 = sqlx::query_scalar("SELECT MAX(version) FROM schema_version")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(version, 58);
+        // Expected names copied from apply_schedule_pause_schema's primary key.
+        let pk: Vec<(String, i32)> = sqlx::query_as(
+            "SELECT name, pk FROM pragma_table_info('schedule_pause_episodes') WHERE pk > 0 ORDER BY pk",
+        ).fetch_all(&pool).await.unwrap();
+        assert_eq!(
+            pk,
+            vec![
+                ("job_id".to_string(), 1),
+                ("pause_episode_id".to_string(), 2)
+            ]
+        );
+    }
+}
+
+#[cfg(test)]
+mod decision_journal_schema_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn v56_to_v57_installs_journal_table_idempotently() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE schema_version (version INTEGER PRIMARY KEY)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO schema_version (version) VALUES (56)")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        migrate_v56_to_v57(&pool).await.unwrap();
+        migrate_v56_to_v57(&pool).await.unwrap();
+
+        let version: i32 = sqlx::query_scalar("SELECT MAX(version) FROM schema_version")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(version, 57);
+
+        let cols: Vec<(String, String, i32)> = sqlx::query_as(
+            "SELECT name, type, [notnull] FROM pragma_table_info('decision_journal')
+             WHERE name IN (
+                'id','ts','site','question_version','state_ref','backend',
+                'distribution_json','acted','fallback_reason','latency_ms'
+             )
+             ORDER BY cid",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            cols,
+            vec![
+                ("id".to_string(), "TEXT".to_string(), 0),
+                ("ts".to_string(), "TEXT".to_string(), 1),
+                ("site".to_string(), "TEXT".to_string(), 1),
+                ("question_version".to_string(), "TEXT".to_string(), 1),
+                ("state_ref".to_string(), "TEXT".to_string(), 1),
+                ("backend".to_string(), "TEXT".to_string(), 1),
+                ("distribution_json".to_string(), "TEXT".to_string(), 1),
+                ("acted".to_string(), "INTEGER".to_string(), 1),
+                ("fallback_reason".to_string(), "TEXT".to_string(), 0),
+                ("latency_ms".to_string(), "INTEGER".to_string(), 1),
+            ]
+        );
+        let index_exists: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master
+             WHERE type='index' AND name='idx_decision_journal_site_ts'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(index_exists, 1);
+    }
+    #[tokio::test]
+    async fn model_review_migration_v58_to_v59_is_additive_and_idempotent() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE schema_version(version INTEGER PRIMARY KEY)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO schema_version VALUES (58)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        migrate_v58_to_v59(&pool).await.unwrap();
+        migrate_v58_to_v59(&pool).await.unwrap();
+        let version: i32 = sqlx::query_scalar("SELECT MAX(version) FROM schema_version")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(version, 59);
+        let stamps: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM schema_version WHERE version=59")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(stamps, 1);
+        // Names copied from apply_model_review_schema.
+        let tables: Vec<String> = sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'model_review_%' ORDER BY name")
+            .fetch_all(&pool).await.unwrap();
+        assert_eq!(
+            tables,
+            vec!["model_review_findings", "model_review_reports"]
+        );
+    }
+}
+
+#[cfg(test)]
+mod model_review_states_schema_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn migration_v61_to_v62_adds_the_states_table_idempotently() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE schema_version(version INTEGER PRIMARY KEY)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        migrate_v58_to_v59(&pool).await.unwrap();
+        migrate_v61_to_v62(&pool).await.unwrap();
+        migrate_v61_to_v62(&pool).await.unwrap();
+        let version: i32 = sqlx::query_scalar("SELECT MAX(version) FROM schema_version")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(version, 62);
+        let exists: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='model_review_finding_states'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(exists, 1);
+        let bad = sqlx::query(
+            "INSERT INTO model_review_finding_states(finding_key, state, updated_at) VALUES ('k', 'trash', 'now')",
+        )
+        .execute(&pool)
+        .await;
+        assert!(
+            bad.is_err(),
+            "storage verbs like 'trash' must be rejected by the table"
+        );
+    }
+}
+
+#[cfg(test)]
+mod cost_ledger_call_purpose_schema_tests {
+    use super::*;
+
+    /// The six v60 columns, in the order `apply_cost_ledger_schema` adds them.
+    const V60_COLUMNS: [&str; 6] = [
+        "call_purpose",
+        "trigger_ref",
+        "retry_of_call_id",
+        "pre_call_evidence",
+        "tool_call_count",
+        "completion_kind",
+    ];
+
+    #[tokio::test]
+    async fn v59_to_v60_adds_call_purpose_columns_idempotently_and_leaves_history_null() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE schema_version (version INTEGER PRIMARY KEY)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO schema_version (version) VALUES (59)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        // `apply_cost_ledger_schema` also reconciles rollup columns on
+        // `sessions`, so the table has to exist.
+        sqlx::query("CREATE TABLE sessions (id TEXT PRIMARY KEY)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        // A pre-v60 ledger: the old shape, with one historical row in it.
+        sqlx::query(
+            "CREATE TABLE cost_ledger (
+                call_id TEXT PRIMARY KEY,
+                ts TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                task_id TEXT,
+                cost_tier TEXT NOT NULL DEFAULT 'paid_api',
+                cost_usd REAL NOT NULL DEFAULT 0
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO cost_ledger (call_id, ts, session_id, cost_usd)
+             VALUES ('historical-call', '2026-09-01T00:00:00Z', 's1', 0.25)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        migrate_v59_to_v60(&pool).await.unwrap();
+        migrate_v59_to_v60(&pool).await.unwrap();
+
+        let version: i32 = sqlx::query_scalar("SELECT MAX(version) FROM schema_version")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(version, 60);
+        let stamps: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM schema_version WHERE version = 60")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(stamps, 1);
+
+        for col in V60_COLUMNS {
+            let (ty, notnull, default): (String, i32, Option<String>) = sqlx::query_as(
+                "SELECT type, [notnull], dflt_value FROM pragma_table_info('cost_ledger')
+                 WHERE name = ?",
+            )
+            .bind(col)
+            .fetch_one(&pool)
+            .await
+            .unwrap_or_else(|e| panic!("column {col} missing after v60: {e}"));
+            let expected_ty = if col == "tool_call_count" {
+                "INTEGER"
+            } else {
+                "TEXT"
+            };
+            assert_eq!(ty, expected_ty, "{col} type");
+            assert_eq!(notnull, 0, "{col} must be nullable (NULL = unknown)");
+            assert_eq!(default, None, "{col} must have no DEFAULT (no guessing)");
+        }
+
+        // The historical row is not backfilled: every new field reads NULL.
+        type ProvenanceColumns = (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<i64>,
+            Option<String>,
+        );
+        let row: ProvenanceColumns = sqlx::query_as(
+            "SELECT call_purpose, trigger_ref, retry_of_call_id, pre_call_evidence,
+                    tool_call_count, completion_kind
+             FROM cost_ledger WHERE call_id = 'historical-call'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(row, (None, None, None, None, None, None));
+    }
+}
+
+#[cfg(test)]
+mod cost_ledger_step_id_schema_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn step_id_column_is_added_once_nullable_and_history_stays_null() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        // No ledger table yet: a no-op, not an error.
+        apply_cost_ledger_step_id_column(&pool).await.unwrap();
+        sqlx::query(
+            "CREATE TABLE cost_ledger (
+                call_id TEXT PRIMARY KEY,
+                ts TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                cost_usd REAL NOT NULL DEFAULT 0
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO cost_ledger (call_id, ts, session_id, cost_usd)
+             VALUES ('historical', '2026-09-01T00:00:00Z', 's1', 0.25)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        apply_cost_ledger_step_id_column(&pool).await.unwrap();
+        apply_cost_ledger_step_id_column(&pool).await.unwrap();
+        let (ty, notnull, default): (String, i32, Option<String>) = sqlx::query_as(
+            "SELECT type, [notnull], dflt_value FROM pragma_table_info('cost_ledger')
+             WHERE name = 'step_id'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!((ty.as_str(), notnull, default), ("TEXT", 0, None));
+        let step: Option<String> =
+            sqlx::query_scalar("SELECT step_id FROM cost_ledger WHERE call_id = 'historical'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(step, None);
+    }
+}
+
+#[cfg(test)]
+mod cost_ledger_price_factor_schema_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn price_factor_column_is_nullable_and_cost_divided_by_factor_is_list_price() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        apply_cost_ledger_price_factor_column(&pool).await.unwrap(); // no table: no-op
+        sqlx::query(
+            "CREATE TABLE cost_ledger (
+                call_id TEXT PRIMARY KEY,
+                ts TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                cost_usd REAL NOT NULL DEFAULT 0
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO cost_ledger (call_id, ts, session_id, cost_usd)
+             VALUES ('historical', '2026-09-01T00:00:00Z', 's1', 0.25)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        apply_cost_ledger_price_factor_column(&pool).await.unwrap();
+        apply_cost_ledger_price_factor_column(&pool).await.unwrap();
+        let (ty, notnull, default): (String, i32, Option<String>) = sqlx::query_as(
+            "SELECT type, [notnull], dflt_value FROM pragma_table_info('cost_ledger')
+             WHERE name = 'price_factor'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!((ty.as_str(), notnull, default), ("REAL", 0, None));
+        let hist: Option<f64> =
+            sqlx::query_scalar("SELECT price_factor FROM cost_ledger WHERE call_id = 'historical'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(hist, None);
+
+        // An off-peak row: billed 0.05 at factor 0.5 -> list price 0.10.
+        sqlx::query(
+            "INSERT INTO cost_ledger (call_id, ts, session_id, cost_usd, price_factor)
+             VALUES ('offpeak', '2026-10-13T12:00:00Z', 's1', 0.05, 0.5)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let list: f64 = sqlx::query_scalar(
+            "SELECT cost_usd / price_factor FROM cost_ledger WHERE call_id = 'offpeak'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!((list - 0.10).abs() < 1e-12, "list price {list}");
+    }
+}
+
+#[cfg(test)]
+mod cost_reservation_batches_schema_tests {
+    use super::*;
+
+    async fn batch_tables(pool: &Pool<Sqlite>) -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT name FROM sqlite_master WHERE type='table'
+             AND name LIKE 'cost_reservation_batch%' ORDER BY name",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap()
+    }
+
+    /// K1b: v60 -> v61 creates the manifest tables, stamps 61 once, and is
+    /// safe to run twice.
+    #[tokio::test]
+    async fn v60_to_v61_is_idempotent_and_stamps_once() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE schema_version (version INTEGER PRIMARY KEY)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO schema_version (version) VALUES (60)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        migrate_v60_to_v61(&pool).await.unwrap();
+        migrate_v60_to_v61(&pool).await.unwrap();
+        let version: i32 = sqlx::query_scalar("SELECT MAX(version) FROM schema_version")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(version, 61);
+        let stamps: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM schema_version WHERE version = 61")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(stamps, 1);
+        assert_eq!(
+            batch_tables(&pool).await,
+            vec![
+                "cost_reservation_batch_members".to_string(),
+                "cost_reservation_batches".to_string()
+            ]
+        );
+        // A free slot must not carry a reservation, and a paid slot must.
+        sqlx::query(
+            "INSERT INTO cost_reservation_batches (batch_id, request_id, plan_hash, slots_digest,
+                task_id, owner_session_id, status, lease_until, bound_usd, created_at, updated_at)
+             VALUES ('b', 'r', 'h', 'd', 't', 's', 'open', '2099-01-01T00:00:00Z', 1.0, 'now', 'now')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(sqlx::query(
+            "INSERT INTO cost_reservation_batch_members (batch_id, slot_id, reservation_id,
+                invocation_id, provider, bound_usd) VALUES ('b', 'free', 'invocation:x', 'x', 'p', NULL)",
+        )
+        .execute(&pool)
+        .await
+        .is_err());
+        sqlx::query(
+            "INSERT INTO cost_reservation_batch_members (batch_id, slot_id, reservation_id,
+                invocation_id, provider, bound_usd) VALUES ('b', 'paid', 'invocation:y', 'y', 'p', 1.0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        // The frozen plan cannot be rewritten after admission.
+        assert!(sqlx::query(
+            "UPDATE cost_reservation_batch_members SET bound_usd = 2.0 WHERE slot_id = 'paid'"
+        )
+        .execute(&pool)
+        .await
+        .is_err());
+        assert!(
+            sqlx::query("UPDATE cost_reservation_batches SET plan_hash = 'other'")
+                .execute(&pool)
+                .await
+                .is_err()
+        );
+        // A claim is set exactly once.
+        sqlx::query(
+            "UPDATE cost_reservation_batch_members SET claimed_session_id = 'c1', claimed_at = 'now'
+             WHERE slot_id = 'paid'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(sqlx::query(
+            "UPDATE cost_reservation_batch_members SET claimed_session_id = 'c2' WHERE slot_id = 'paid'"
+        )
+        .execute(&pool)
+        .await
+        .is_err());
+    }
+
+    /// K1b: a fresh install gets the manifest tables from init, without
+    /// waiting for a numbered migration.
+    #[tokio::test]
+    async fn fresh_init_has_batch_tables() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        init_spectral_db(&pool).await.unwrap();
+        assert_eq!(
+            batch_tables(&pool).await,
+            vec![
+                "cost_reservation_batch_members".to_string(),
+                "cost_reservation_batches".to_string()
+            ]
+        );
+    }
+}
+
+#[cfg(test)]
+mod provider_inventory_model_columns_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn old_shape_inventory_models_table_gains_the_written_columns() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        apply_provider_inventory_model_columns(&pool).await.unwrap(); // no table: no-op
+        sqlx::query(
+            "CREATE TABLE provider_inventory_models (id INTEGER PRIMARY KEY AUTOINCREMENT, \
+             inventory_key TEXT NOT NULL, model_id TEXT NOT NULL, display_name TEXT, \
+             UNIQUE(inventory_key, model_id))",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        apply_provider_inventory_model_columns(&pool).await.unwrap();
+        apply_provider_inventory_model_columns(&pool).await.unwrap(); // idempotent
+        sqlx::query(
+            "INSERT INTO provider_inventory_models (inventory_key, ordinal, model_id, name, family, \
+             context_limit, reasoning, recommended) VALUES ('k', 0, 'm', 'M', NULL, 1000, 0, 1)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod agent_health_schema_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn migration_v63_to_v64_adds_the_health_tables_idempotently() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE schema_version(version INTEGER PRIMARY KEY)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        migrate_v63_to_v64(&pool).await.unwrap();
+        migrate_v63_to_v64(&pool).await.unwrap();
+        let version: i32 = sqlx::query_scalar("SELECT MAX(version) FROM schema_version")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(version, 64);
+        for table in ["agent_health", "agent_health_notice"] {
+            let exists: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name = ?",
+            )
+            .bind(table)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(exists, 1, "{table}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod captures_schema_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn migration_v62_to_v63_adds_the_captures_table_idempotently() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE schema_version(version INTEGER PRIMARY KEY)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        migrate_v62_to_v63(&pool).await.unwrap();
+        migrate_v62_to_v63(&pool).await.unwrap();
+        let version: i32 = sqlx::query_scalar("SELECT MAX(version) FROM schema_version")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(version, 63);
+        let exists: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='captures'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(exists, 1);
+        // The table itself refuses an intent or content kind it does not know,
+        // and a second row with the same idempotency key.
+        let insert = |key: &'static str, intent: &'static str, kind: &'static str| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query(
+                    "INSERT INTO captures(id, idempotency_key, device_id, content_kind, intent, captured_at, received_at)
+                     VALUES (?, ?, 'd', ?, ?, 't', 't')",
+                )
+                .bind(format!("id-{key}-{intent}"))
+                .bind(key)
+                .bind(kind)
+                .bind(intent)
+                .execute(&pool)
+                .await
+            }
+        };
+        assert!(insert("k1", "save", "url").await.is_ok());
+        assert!(insert("k1", "save", "url").await.is_err(), "duplicate key");
+        assert!(
+            insert("k2", "run_shell", "url").await.is_err(),
+            "unknown intent"
+        );
+        assert!(
+            insert("k3", "save", "image").await.is_err(),
+            "unknown content kind"
+        );
     }
 }

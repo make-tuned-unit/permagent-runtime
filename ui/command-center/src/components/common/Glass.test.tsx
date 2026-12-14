@@ -15,9 +15,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react-dom/test-utils';
 
-import { Glass, glassSurface } from './Glass';
+import { Glass, glassSurface, useConcentricRadius } from './Glass';
 import { NotificationHost } from '../notifications/NotificationHost';
-import { THEME_GLASS, setTheme, setNativeReduceTransparency } from '../../styles/tokens';
+import { THEME_GLASS, setTheme, setNativeReduceTransparency, shape, space } from '../../styles/tokens';
 import { setTrayOpen, toast } from '../../lib/notifications';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -59,11 +59,14 @@ function filtered(): HTMLElement[] {
     .filter(el => Boolean(el.style.backdropFilter));
 }
 
+// A5 (Liquid Glass spec §2.5): `glass` is the panel tier — dark 0.86,
+// blur(24px) saturate(150%); `glassHi` the tinted panel at 0.94. Silver
+// glass stays 0.82. Values derived in tokens.ts GLASS_TIERS.
 describe('glassSurface', () => {
   it('carries a translucent fill alongside the filter', () => {
     const style = glassSurface(THEME_GLASS.dark.glass, false);
-    expect(style.background).toBe('rgba(30,36,51,0.82)');
-    expect(style.backdropFilter).toBe('blur(20px) saturate(180%)');
+    expect(style.background).toBe('rgba(30,36,51,0.86)');
+    expect(style.backdropFilter).toBe('blur(24px) saturate(150%)');
   });
 
   it('ships the -webkit- twin', () => {
@@ -72,7 +75,7 @@ describe('glassSurface', () => {
     // material is what stops a detail like this going missing on the
     // thirtieth hand-rolled copy.
     const style = glassSurface(THEME_GLASS.dark.glass, false) as Record<string, unknown>;
-    expect(style.WebkitBackdropFilter).toBe('blur(20px) saturate(180%)');
+    expect(style.WebkitBackdropFilter).toBe('blur(24px) saturate(150%)');
   });
 
   it('drops the filter entirely under Reduce Transparency, not just the alpha', () => {
@@ -97,8 +100,8 @@ describe('<Glass>', () => {
     draw(<Glass><span id="child">inner</span></Glass>);
     const child = container.querySelector<HTMLElement>('#child')!;
     const box = child.parentElement!;
-    expect(box.style.backdropFilter).toBe('blur(20px) saturate(180%)');
-    expect(box.style.background).toBe('rgba(30, 36, 51, 0.82)');
+    expect(box.style.backdropFilter).toBe('blur(24px) saturate(150%)');
+    expect(box.style.background).toBe('rgba(30, 36, 51, 0.86)');
     expect(child.style.backdropFilter).toBeFalsy();
     expect(filtered()).toHaveLength(1);
   });
@@ -106,8 +109,8 @@ describe('<Glass>', () => {
   it('takes the more opaque step for large surfaces', () => {
     draw(<Glass variant="glassHi"><span id="hi">inner</span></Glass>);
     const box = container.querySelector<HTMLElement>('#hi')!.parentElement!;
-    expect(box.style.background).toBe('rgba(30, 36, 51, 0.9)');
-    expect(box.style.backdropFilter).toBe('blur(24px) saturate(170%)');
+    expect(box.style.background).toBe('rgba(30, 36, 51, 0.94)');
+    expect(box.style.backdropFilter).toBe('blur(24px) saturate(150%)');
   });
 
   it('follows the theme', () => {
@@ -125,13 +128,33 @@ describe('<Glass>', () => {
     expect(box.style.background).toBe('rgb(30, 36, 51)');
   });
 
-  it('keeps the wizard inherited geometry as its defaults', () => {
-    // Promoting this out of `wizard/atoms.tsx` changes the material and
-    // nothing else; the six Moments importing it are untouched by this lane.
+  it('defaults to the spec popover geometry, from tokens (B2)', () => {
+    // Was the wizard's inherited 14 / 18 — both off the scale, kept only
+    // while the wizard imported it; it had no callers left. Now the spec's
+    // popover recipe (§6.10): radius 16, padding 8.
     draw(<Glass><span id="g">inner</span></Glass>);
     const box = container.querySelector<HTMLElement>('#g')!.parentElement!;
-    expect(box.style.borderRadius).toBe('14px');
-    expect(box.style.padding).toBe('18px');
+    expect(box.style.borderRadius).toBe(`${shape.popover}px`);
+    expect(box.style.padding).toBe(`${space.md}px`);
+    // The tier's rim is the edge; no cyan border on top of it.
+    expect(box.style.border).toBe('');
+  });
+
+  it('takes any tier', () => {
+    draw(<Glass variant="control"><span id="c">inner</span></Glass>);
+    const box = container.querySelector<HTMLElement>('#c')!.parentElement!;
+    expect(box.style.backdropFilter).toBe('blur(12px) saturate(180%)');
+  });
+
+  it('tells a child in its corner the concentric radius', () => {
+    function Child() {
+      return <span id="k" data-r={useConcentricRadius()} />;
+    }
+    draw(<Glass r={16} padding={8}><Child /></Glass>);
+    expect(container.querySelector<HTMLElement>('#k')!.dataset.r).toBe('8');
+    draw(<Glass r={12} padding={12}><Child /></Glass>);
+    // r − padding = 0 floors at the spec's r_min of 4 (spec §2.3).
+    expect(container.querySelector<HTMLElement>('#k')!.dataset.r).toBe('4');
   });
 });
 
@@ -143,10 +166,10 @@ describe('the notification tray and toast — the reference conversion', () => {
     const glass = filtered();
     expect(glass.length).toBeGreaterThan(0);
     for (const el of glass) {
-      expect(el.style.backdropFilter).toBe('blur(20px) saturate(180%)');
+      expect(el.style.backdropFilter).toBe('blur(24px) saturate(150%)');
       // The half that was missing before: the fill underneath the filter has
       // to let something through, or the blur is decoration on an invoice.
-      expect(el.style.background).toBe('rgba(30, 36, 51, 0.82)');
+      expect(el.style.background).toBe('rgba(30, 36, 51, 0.86)');
     }
   });
 
@@ -158,8 +181,8 @@ describe('the notification tray and toast — the reference conversion', () => {
     expect(glass.length).toBeGreaterThan(0);
     expect(container.textContent).toContain('Build finished');
     for (const el of glass) {
-      expect(el.style.backdropFilter).toBe('blur(20px) saturate(180%)');
-      expect(el.style.background).toBe('rgba(30, 36, 51, 0.82)');
+      expect(el.style.backdropFilter).toBe('blur(24px) saturate(150%)');
+      expect(el.style.background).toBe('rgba(30, 36, 51, 0.86)');
     }
   });
 

@@ -11,11 +11,9 @@ unsound = "none"
 # (transitive) dependency. Remove the entry as soon as the blocking upgrade
 # lands. Do NOT park RCE/info-leak advisories here.
 ignore = [
-    # rsa 0.9.x: Marvin Attack timing sidechannel. No fixed release exists
-    # ("no safe upgrade available" per RustSec). Reachable only under
-    # --all-features via jsonwebtoken -> rsa; exploiting it needs a remote
-    # timing oracle against RSA decryption, which this app does not expose.
-    # TODO: drop when rsa ships a fixed release and jsonwebtoken adopts it.
+    # rsa 0.9.x: Marvin Attack timing sidechannel. jsonwebtoken's optional
+    # RustCrypto backend selects this version. The fix is in rsa >= 0.10.
+    # Remove the exception with the jsonwebtoken migration.
     "RUSTSEC-2023-0071",
     # lopdf < 0.42: stack-overflow SIGABRT on a ~21KB crafted PDF (deeply
     # nested arrays). Direct dep of `permagent` (document/PDF ingestion).
@@ -23,11 +21,8 @@ ignore = [
     # migration. TODO: bump lopdf to 0.42 and drop this entry.
     "RUSTSEC-2026-0187",
     # quick-xml < 0.41: quadratic run time on duplicate start-tag attributes.
-    # Transitive via docx-rs 0.4 (0.36), plist/bat (0.37), umya-spreadsheet
-    # (0.38) — each pins its own 0.3x range, so no compatible fixed version
-    # exists until those upstreams move. DoS-only (CPU), parsing untrusted
-    # docx/xlsx/plist. TODO: drop when docx-rs/plist/bat/umya-spreadsheet
-    # release against quick-xml >= 0.41.
+    # The remaining affected version is 0.37.5 from umya-spreadsheet 2.x.
+    # Remove this exception when the spreadsheet reader uses quick-xml >= 0.41.
     "RUSTSEC-2026-0194",
     # quick-xml < 0.41: unbounded namespace-declaration allocation in
     # NsReader (memory-exhaustion DoS). Same blocked upgrade path as

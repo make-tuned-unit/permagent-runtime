@@ -1,13 +1,17 @@
-import { useState, useRef, useEffect, type CSSProperties } from 'react';
-import { FiArrowLeft, FiChevronDown } from 'react-icons/fi';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { useState, useRef, useEffect, useCallback, type CSSProperties } from 'react';
+import { FiArrowLeft, FiCheck, FiChevronDown } from 'react-icons/fi';
+import { font, radius, space, textSize, transition } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
+import { Menu, MenuItem } from '../common/Popover';
+import { Segmented } from '../common/SegmentedControl';
 import { ProjectKanban } from './ProjectsView';
 import { ProjectOverview } from './ProjectOverview';
 import { ProjectDetails } from './ProjectDetails';
 import type { Project, ProjectLens } from './types';
 import { useCommandCenter } from '../../lib/store';
+import { useAppNavigationRequests, consumeNavigationRequest } from '../../lib/appNavigationRequests';
+import { GlassView } from '../common/GlassView';
 
 // ── Project Workspace ───────────────────────────────────────────────────────
 //
@@ -25,7 +29,7 @@ export function ProjectWorkspace({ project, projects, onSwitchProject, onBack, o
   /** Parent refetch after an Overview summary edit persists (#472). */
   onProjectUpdated?: () => void;
 }) {
-  const { colors, gradient } = useTheme();
+  const { colors } = useTheme();
   // VIEW axis — persists across project switches (single source, no reset).
   const [lens, setLens] = useState<ProjectLens>('overview');
 
@@ -46,17 +50,34 @@ export function ProjectWorkspace({ project, projects, onSwitchProject, onBack, o
     if (pendingNote && pendingNote.projectId === project.id) setLens('details');
   }, [pendingNote, project.id]);
 
+  const requestedLens = useAppNavigationRequests(s => s.projectLens);
+  const requestedNotes = useAppNavigationRequests(s => s.projectNotes);
+  useEffect(() => {
+    if (!requestedLens || requestedLens.projectId !== project.id) return;
+    // A deliberate view request wins over an older note/card deep link.
+    useCommandCenter.getState().clearPendingCardNavigation();
+    useCommandCenter.getState().clearPendingNoteNavigation();
+    setLens(requestedLens.lens);
+    consumeNavigationRequest('projectLens', requestedLens);
+  }, [requestedLens, project.id]);
+
+  // Notes is a nested destination inside Details → Knowledge. Keep the
+  // collection request pending until ProjectDetails consumes it.
+  useEffect(() => {
+    if (requestedNotes?.projectId === project.id) setLens('details');
+  }, [requestedNotes, project.id]);
+
+
   return (
-    <div style={{
-      width: '100%', height: '100%', display: 'flex', flexDirection: 'column',
-      background: gradient.workspace, color: colors.text, fontFamily: font.body,
+    <GlassView style={{
+      width: '100%', height: '100%', display: 'flex', flexDirection: 'column', color: colors.text, fontFamily: font.body,
     }}>
       {/* Shared chrome */}
       <div style={{
         padding: `${space.lg}px ${space.huge}px`, borderBottom: `1px solid ${colors.border}`, flexShrink: 0,
         display: 'flex', alignItems: 'center', gap: space.xl,
       }}>
-        <Button
+        <Button size="regular"
           colors={colors}
           variant="bare"
           onClick={onBack}
@@ -65,9 +86,6 @@ export function ProjectWorkspace({ project, projects, onSwitchProject, onBack, o
             '--pa-btn-fg-hover': colors.text,
             '--pa-btn-bg-hover': 'transparent',
             '--pa-btn-bg-active': 'transparent',
-            '--pa-btn-pad': '4px 8px',
-            '--pa-btn-radius': `${radius.sm}px`,
-            fontSize: textSize.caption,
             fontFamily: font.body,
             gap: space.xs,
           } as CSSProperties}
@@ -87,10 +105,10 @@ export function ProjectWorkspace({ project, projects, onSwitchProject, onBack, o
       </div>
 
       {/* Active lens — both render the SAME selected project */}
-      {lens === 'overview' && <ProjectOverview project={project} onProjectUpdated={onProjectUpdated} />}
+      {lens === 'overview' && <ProjectOverview key={project.id} project={project} onProjectUpdated={onProjectUpdated} />}
       {lens === 'details' && <ProjectDetails project={project} onProjectUpdated={onProjectUpdated} />}
       {lens === 'kanban' && <ProjectKanban project={project} />}
-    </div>
+    </GlassView>
   );
 }
 
@@ -101,26 +119,21 @@ function ProjectSwitcher({ project, projects, onSwitch }: {
   projects: Project[];
   onSwitch: (id: string) => void;
 }) {
-  const { colors, gradient } = useTheme();
+  const { colors } = useTheme();
   const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const onDoc = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
-    };
-    document.addEventListener('mousedown', onDoc);
-    return () => document.removeEventListener('mousedown', onDoc);
-  }, [open]);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const close = useCallback(() => setOpen(false), []);
 
   const sorted = [...projects].sort((a, b) => a.name.localeCompare(b.name));
 
   return (
-    <div ref={ref} style={{ position: 'relative' }}>
-      <Button
+    <div style={{ position: 'relative' }}>
+      <Button size="legacy"
+        ref={triggerRef}
         colors={colors}
         variant="bare"
+        aria-haspopup="menu"
+        aria-expanded={open}
         onClick={() => setOpen(o => !o)}
         style={{
           '--pa-btn-bg-hover': 'transparent',
@@ -133,48 +146,36 @@ function ProjectSwitcher({ project, projects, onSwitch }: {
       >
         {project.name}
         <FiChevronDown size={11} color={colors.textMuted}
-          style={{ marginLeft: space.md, verticalAlign: 'middle', transform: open ? 'rotate(180deg)' : 'none', transition: 'transform 150ms' }} />
+          style={{ marginLeft: space.md, verticalAlign: 'middle', transform: open ? 'rotate(180deg)' : 'none', transition: transition('hover', 'transform') }} />
       </Button>
-      <div style={{ fontSize: 10, color: colors.textMuted, marginTop: -2 }}>{project.slug}</div>
+      <div style={{ fontSize: textSize.caption1, color: colors.textMuted, marginTop: -2 }}>{project.slug}</div>
 
-      {open && (
-        <div style={{
-          position: 'absolute', top: '100%', left: 0, marginTop: space.sm, zIndex: 50,
-          minWidth: 200, maxHeight: 320, overflow: 'auto',
-          background: gradient.dropdown, border: `1px solid ${colors.border}`, borderRadius: radius.md,
-          boxShadow: colors.elevationOverlay, padding: space.xs,
-        }}>
+      {/* C4: a Menu — portalled panel glass at z.popover, shape.menu, the
+          snappy morph in and 150ms exit, ↑/↓/Home/End, Escape / outside
+          press to close, focus back to the title. It was an absolute box
+          (gradient.dropdown, elevationOverlay, radius.md, zIndex 50) with its
+          own mousedown listener and no entrance. The project you are on is
+          marked with a check, as a Mac menu marks the current choice. */}
+      <Menu open={open} onClose={close} anchorRef={triggerRef} label="Switch project" minWidth={200}>
+        <div style={{ maxHeight: 320, overflow: 'auto' }}>
           {sorted.map(p => {
             const isCurrent = p.id === project.id;
             return (
-              <Button
+              <MenuItem
                 key={p.id}
-                colors={colors}
-                variant="bare"
-                onClick={() => { setOpen(false); if (!isCurrent) onSwitch(p.id); }}
-                style={{
-                  '--pa-btn-bg': isCurrent ? colors.cyanSoft : 'transparent',
-                  '--pa-btn-fg': isCurrent ? colors.cyan : colors.text,
-                  // The row the user is already on stayed inert under the mouse
-                  // before, and still does — hover is a "you can go here" signal.
-                  '--pa-btn-bg-hover': isCurrent ? colors.cyanSoft : colors.fillHover,
-                  '--pa-btn-bg-active': isCurrent ? colors.cyanSoft : colors.fillActive,
-                  '--pa-btn-pad': '6px 10px',
-                  '--pa-btn-radius': `${radius.xs}px`,
-                  '--pa-btn-weight': isCurrent ? 600 : 400,
-                  width: '100%',
-                  justifyContent: 'flex-start',
-                  textAlign: 'left',
-                  fontFamily: font.body,
-                  fontSize: textSize.caption,
-                } as CSSProperties}
+                // One choice among several: a radio item, the current project
+                // checked (R2-L) — the check glyph is its visible form.
+                role="menuitemradio"
+                checked={isCurrent}
+                icon={isCurrent ? <FiCheck size={12} /> : <span style={{ display: 'inline-block', width: 12 }} />}
+                onSelect={() => { if (!isCurrent) onSwitch(p.id); }}
               >
                 {p.name}
-              </Button>
+              </MenuItem>
             );
           })}
         </div>
-      )}
+      </Menu>
     </div>
   );
 }
@@ -182,43 +183,14 @@ function ProjectSwitcher({ project, projects, onSwitch }: {
 // ── View toggle ─────────────────────────────────────────────────────────────
 
 function ViewToggle({ lens, onChange }: { lens: ProjectLens; onChange: (l: ProjectLens) => void }) {
-  const { colors } = useTheme();
   const tabs: { key: ProjectLens; label: string }[] = [
     { key: 'overview', label: 'Overview' },
     { key: 'details', label: 'Details' },
     { key: 'kanban', label: 'Kanban' },
   ];
-  return (
-    <div style={{
-      display: 'flex', gap: space.xxs, padding: space.xxs, borderRadius: radius.md,
-      background: colors.fillSubtle, border: `1px solid ${colors.border}`,
-    }}>
-      {tabs.map(t => {
-        const active = lens === t.key;
-        return (
-          <Button
-            key={t.key}
-            colors={colors}
-            variant="bare"
-            onClick={() => onChange(t.key)}
-            style={{
-              '--pa-btn-bg': active ? colors.cyanSoft : 'transparent',
-              '--pa-btn-fg': active ? colors.cyan : colors.textMuted,
-              // The selected tab is already where you are: hover only offers the
-              // other two.
-              '--pa-btn-bg-hover': active ? colors.cyanSoft : colors.fillHover,
-              '--pa-btn-fg-hover': active ? colors.cyan : colors.text,
-              '--pa-btn-bg-active': active ? colors.cyanSoft : colors.fillActive,
-              '--pa-btn-pad': '4px 12px',
-              '--pa-btn-radius': `${radius.sm}px`,
-              '--pa-btn-weight': active ? 600 : 500,
-              fontFamily: font.body, fontSize: textSize.caption,
-            } as CSSProperties}
-          >
-            {t.label}
-          </Button>
-        );
-      })}
-    </div>
-  );
+  // C4: the Segmented control (tabs) — one selection thumb that slides on
+  // the smooth spring, roving focus with ←/→/Home/End, the global ring, and
+  // the macOS selection (raised thumb, label in `text`). It was a strip of
+  // three bare Buttons with a cyanSoft wash on the active one.
+  return <Segmented kind="tabs" label="Project view" items={tabs} value={lens} onChange={onChange} />;
 }

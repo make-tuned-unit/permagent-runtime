@@ -12,7 +12,13 @@
 //! at snapshot time and verified by role/title — a mismatch means the UI
 //! changed and the action is refused as stale rather than mis-aimed.
 
-use super::tree::{AppInfo, Frame, Locator, RawElement, SECURE_TEXT_ROLE};
+use super::denylist::DenyPolicy;
+use super::focus_guard::Observed;
+use super::gate::{
+    pre_event_check_waiting, FocusPolicy, Target, FOCUS_REGAIN_POLL, FOCUS_REGAIN_WAIT,
+};
+use super::tree::{is_secure, AppInfo, Frame, Locator, RawElement};
+use super::WindowSkip;
 use objc2::runtime::AnyObject;
 use objc2::{class, msg_send};
 use objc2_foundation::NSString;
@@ -432,8 +438,10 @@ fn build_element(
     budget: &mut usize,
 ) -> RawElement {
     let role = attr_string(element, "AXRole").unwrap_or_else(|| "AXUnknown".to_string());
-    let secure = role == SECURE_TEXT_ROLE;
+    let subrole = attr_string(element, "AXSubrole");
+    let secure = is_secure(&role, subrole.as_deref());
     let mut el = RawElement {
+        subrole,
         title: attr_string(element, "AXTitle"),
         description: attr_string(element, "AXDescription"),
         // A secure field's value is never read — redacted at the source.
@@ -486,6 +494,7 @@ pub(super) fn snapshot_app(
     pid: i32,
     max_depth: usize,
     node_cap: usize,
+    skip_window: WindowSkip,
 ) -> Result<Vec<RawElement>, String> {
     guarded("desktop_tree", || {
         require_trusted()?;
@@ -502,6 +511,17 @@ pub(super) fn snapshot_app(
             if w.is_null() {
                 out.push(RawElement {
                     role: "AXUnknown".to_string(),
+                    ..Default::default()
+                });
+                continue;
+            }
+            // A window outside the requested scope, or a denied one, is never
+            // walked: only its title is read so the caller can name it.
+            let title = attr_string(w, "AXTitle");
+            if skip_window(title.as_deref()) {
+                out.push(RawElement {
+                    role: "AXWindow".to_string(),
+                    title,
                     ..Default::default()
                 });
                 continue;
@@ -558,11 +578,107 @@ fn resolve_element(pid: i32, locator: &Locator) -> Result<Owned, String> {
     Ok(current)
 }
 
+/// What is frontmost right now, as plain data: the frontmost app (pid, bundle
+/// id) and its focused window (title, document). Any failure is an `Err` and
+/// the caller refuses: an event is never sent on an unverified focus.
+fn observe_focus() -> Result<Observed, String> {
+    let (pid, bundle_id) = objc2::rc::autoreleasepool(|_pool| unsafe {
+        let ws: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+        if ws.is_null() {
+            return Err("NSWorkspace unavailable".to_string());
+        }
+        let app: *mut AnyObject = msg_send![ws, frontmostApplication];
+        if app.is_null() {
+            return Err("no frontmost application".to_string());
+        }
+        let pid: i32 = msg_send![app, processIdentifier];
+        let bid_ns: *mut NSString = msg_send![app, bundleIdentifier];
+        let bundle_id = if bid_ns.is_null() {
+            None
+        } else {
+            Some((*bid_ns).to_string())
+        };
+        Ok((pid, bundle_id))
+    })?;
+    let app = app_element(pid)?;
+    let window = copy_attr(app.get(), "AXFocusedWindow").map_err(ax_err)?;
+    let (window_title, document_path) = match window {
+        Some(w) => (
+            attr_string(w.get(), "AXTitle"),
+            attr_string(w.get(), "AXDocument"),
+        ),
+        None => (None, None),
+    };
+    Ok(Observed {
+        pid,
+        bundle_id,
+        window_title,
+        document_path,
+        url: None,
+    })
+}
+
+/// The frontmost application's localized name and bundle id, for the gate's
+/// deny-list check of Peekaboo screen reads.
+pub(super) fn frontmost_app() -> Result<(String, Option<String>), String> {
+    objc2::rc::autoreleasepool(|_pool| unsafe {
+        let ws: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+        if ws.is_null() {
+            return Err("NSWorkspace unavailable".to_string());
+        }
+        let app: *mut AnyObject = msg_send![ws, frontmostApplication];
+        if app.is_null() {
+            return Err("no frontmost application".to_string());
+        }
+        let name_ns: *mut NSString = msg_send![app, localizedName];
+        let bid_ns: *mut NSString = msg_send![app, bundleIdentifier];
+        let name = if name_ns.is_null() {
+            String::new()
+        } else {
+            (*name_ns).to_string()
+        };
+        let bundle = if bid_ns.is_null() {
+            None
+        } else {
+            Some((*bid_ns).to_string())
+        };
+        Ok((name, bundle))
+    })
+}
+
+/// The deny-list + focus guard, run immediately before the AX event inside
+/// the same `guarded` closure (no gap for a window switch between check and
+/// send beyond the AX call itself).
+fn guard_event(target: &Target, focus: &FocusPolicy, may_wait: bool) -> Result<(), String> {
+    // After an owner Allow inside Permagent's window, Permagent is frontmost:
+    // a call whose approval was just delivered waits (bounded) for the owner to
+    // switch back. Never activates the target. The cancellation token is
+    // checked on every poll and again before returning.
+    pre_event_check_waiting(
+        target,
+        observe_focus,
+        &DenyPolicy::from_config(),
+        if may_wait && focus.wait_after_approval {
+            FOCUS_REGAIN_WAIT
+        } else {
+            std::time::Duration::ZERO
+        },
+        FOCUS_REGAIN_POLL,
+        std::thread::sleep,
+        || focus.cancel.is_cancelled(),
+    )
+}
+
 /// Perform `AXPress` on the element a locator points at.
-pub(super) fn press_element(pid: i32, locator: &Locator) -> Result<(), String> {
+pub(super) fn press_element(target: &Target, focus: &FocusPolicy) -> Result<(), String> {
+    let (pid, locator) = (target.pid, &target.locator);
     guarded("desktop_click", || {
         require_trusted()?;
+        guard_event(target, focus, true)?;
         let element = resolve_element(pid, locator)?;
+        // Re-check right before the event, with no waiting: focus or the turn
+        // may have changed during the wait or the resolution.
+        guard_event(target, focus, false)?;
         let action = cfstr("AXPress");
         let code = unsafe { AXUIElementPerformAction(element.get(), action.get()) };
         if code == 0 {
@@ -574,14 +690,22 @@ pub(super) fn press_element(pid: i32, locator: &Locator) -> Result<(), String> {
 }
 
 /// Replace the value of a text-input element with `text`.
-pub(super) fn set_element_value(pid: i32, locator: &Locator, text: &str) -> Result<(), String> {
+pub(super) fn set_element_value(
+    target: &Target,
+    text: &str,
+    focus: &FocusPolicy,
+) -> Result<(), String> {
+    let (pid, locator) = (target.pid, &target.locator);
     guarded("desktop_type", || {
         require_trusted()?;
+        guard_event(target, focus, true)?;
         let element = resolve_element(pid, locator)?;
+        guard_event(target, focus, false)?;
         // Re-verify against the LIVE role — never type into a secure field,
         // even if the snapshot raced a field switching to secure entry.
         let role_now = attr_string(element.get(), "AXRole").unwrap_or_default();
-        if role_now == SECURE_TEXT_ROLE {
+        let subrole_now = attr_string(element.get(), "AXSubrole");
+        if is_secure(&role_now, subrole_now.as_deref()) {
             return Err("refusing to type into a secure (password) field".to_string());
         }
         let value = cfstr(text);

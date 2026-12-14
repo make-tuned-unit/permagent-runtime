@@ -26,6 +26,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 import { shell, trafficLightSpan } from './tokens';
+import { NATIVE_WINDOW_IS_OPAQUE } from '../lib/windowChrome';
 
 const CONF = fileURLToPath(new URL('../../../desktop/src-tauri/tauri.conf.json', import.meta.url));
 const CHROME_RS = fileURLToPath(new URL('../../../desktop/src-tauri/src/chrome.rs', import.meta.url));
@@ -48,7 +49,7 @@ describe('shell geometry', () => {
     expect(shell).toEqual({
       titlebar: 40,
       trafficLights: { x: 12, y: 22, buttonSize: 14, spacing: 23 },
-      rail: { open: 208, collapsed: 76 },
+      rail: { open: 208, collapsed: 84 },
     });
   });
 
@@ -68,9 +69,11 @@ describe('shell geometry', () => {
     // span hangs the zoom button over the rail's edge onto the content pane.
     expect(trafficLightSpan()).toBe(72);
     expect(shell.rail.collapsed).toBeGreaterThanOrEqual(trafficLightSpan());
+    // Balanced: the right margin after the zoom button equals the left inset.
+    expect(shell.rail.collapsed).toBeGreaterThanOrEqual(trafficLightSpan() + shell.trafficLights.x);
     expect(shell.rail.open).toBeGreaterThanOrEqual(trafficLightSpan());
-    // What it rules out: the research doc's provisional x = 20.
-    expect(trafficLightSpan(20)).toBeGreaterThan(shell.rail.collapsed);
+    // What it rules out: the research doc's provisional x = 20 (and any x past the equal-margin fit).
+    expect(trafficLightSpan(28)).toBeGreaterThan(shell.rail.collapsed);
   });
 });
 
@@ -87,8 +90,11 @@ describe('shell geometry agrees with the native window', () => {
     // `decorations: false` would forfeit the free macOS corner radius and the
     // native drop shadow, which is the whole reason to stay decorated.
     expect(main.decorations).toBe(true);
-    // No transparency: measured at ~+6 points of whole-GPU utilisation at idle.
-    expect(main.transparent ?? false).toBe(false);
+    // Transparent over the native sidebar material, and the web side agrees
+    // (windowChrome.ts). The +6pt idle GPU cost was accepted 2026-09-19.
+    expect(main.transparent).toBe(true);
+    expect(main.windowEffects?.effects).toEqual(['sidebar']);
+    expect(NATIVE_WINDOW_IS_OPAQUE).toBe(false);
   });
 
   it('puts the traffic lights where the CSS reserves room for them', () => {

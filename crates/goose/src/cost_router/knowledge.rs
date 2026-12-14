@@ -46,7 +46,9 @@
 //! - pricing ← each vendor's published price list. Anthropic rows follow the
 //!   Claude platform price table; MiniMax/Kimi rows agree with the canonical
 //!   pricing table `super::cheap` ranks against (MiniMax-M2.5 0.30+1.20,
-//!   kimi-k2.5 0.60+3.00) so this KB and the live ledger never disagree.
+//!   kimi-k2.5 0.60+3.00) so this KB and the live ledger never disagree. That promise is enforced by
+//!   `tests/pricing_coverage.rs`, which compares every priced row here with
+//!   what the pricing pipeline bills.
 //!
 //! NO family preference is baked into the numbers or the logic: locals are
 //! cheaper but weaker, frontier models are stronger but dearer, and the strong
@@ -132,8 +134,8 @@ pub static KNOWN_MODELS: &[ModelKnowledge] = &[
         // launch) to 0.821 (scaffolded), placed just below Opus 4.8.
         edit_format_reliability: 0.980,
         orchestration_strength: 0.80,
-        input_usd_per_mtok: 3.00,
-        output_usd_per_mtok: 15.00,
+        input_usd_per_mtok: 2.00,
+        output_usd_per_mtok: 10.00,
         cache_support: true,
         context_window: 1_000_000,
         is_local: false,
@@ -155,6 +157,45 @@ pub static KNOWN_MODELS: &[ModelKnowledge] = &[
     },
     ModelKnowledge {
         provider: "anthropic",
+        model: "claude-fable-5-2",
+        display_name: "Claude Fable 5.2",
+        family: "anthropic",
+        edit_format_reliability: 0.988,
+        orchestration_strength: 0.96,
+        input_usd_per_mtok: 10.00,
+        output_usd_per_mtok: 50.00,
+        cache_support: true,
+        context_window: 1_000_000,
+        is_local: false,
+    },
+    ModelKnowledge {
+        provider: "anthropic",
+        model: "claude-opus-5-5",
+        display_name: "Claude Opus 5.5",
+        family: "anthropic",
+        edit_format_reliability: 0.982,
+        orchestration_strength: 0.935,
+        input_usd_per_mtok: 4.00,
+        output_usd_per_mtok: 20.00,
+        cache_support: true,
+        context_window: 1_000_000,
+        is_local: false,
+    },
+    ModelKnowledge {
+        provider: "anthropic",
+        model: "claude-sonnet-5-5",
+        display_name: "Claude Sonnet 5.5",
+        family: "anthropic",
+        edit_format_reliability: 0.982,
+        orchestration_strength: 0.87,
+        input_usd_per_mtok: 2.00,
+        output_usd_per_mtok: 10.00,
+        cache_support: true,
+        context_window: 1_000_000,
+        is_local: false,
+    },
+    ModelKnowledge {
+        provider: "anthropic",
         model: "claude-fable-5",
         display_name: "Claude Fable 5",
         family: "anthropic",
@@ -171,13 +212,52 @@ pub static KNOWN_MODELS: &[ModelKnowledge] = &[
     // ── OpenAI — approximate published pricing; update from the platform ─────
     ModelKnowledge {
         provider: "openai",
+        model: "gpt-6.2-astra",
+        display_name: "GPT-6.2 Astra",
+        family: "openai",
+        edit_format_reliability: 0.985,
+        orchestration_strength: 0.955,
+        input_usd_per_mtok: 10.00,
+        output_usd_per_mtok: 50.00,
+        cache_support: true,
+        context_window: 1_050_000,
+        is_local: false,
+    },
+    ModelKnowledge {
+        provider: "openai",
+        model: "gpt-6.2-sol",
+        display_name: "GPT-6.2 Sol",
+        family: "openai",
+        edit_format_reliability: 0.978,
+        orchestration_strength: 0.90,
+        input_usd_per_mtok: 2.00,
+        output_usd_per_mtok: 10.00,
+        cache_support: true,
+        context_window: 1_000_000,
+        is_local: false,
+    },
+    ModelKnowledge {
+        provider: "openai",
+        model: "gpt-6.1-terra",
+        display_name: "GPT-6.1 Terra",
+        family: "openai",
+        edit_format_reliability: 0.960,
+        orchestration_strength: 0.85,
+        input_usd_per_mtok: 1.00,
+        output_usd_per_mtok: 5.00,
+        cache_support: true,
+        context_window: 1_000_000,
+        is_local: false,
+    },
+    ModelKnowledge {
+        provider: "openai",
         model: "gpt-5.6-sol",
         display_name: "GPT-5.6 Sol",
         family: "openai",
         edit_format_reliability: 0.950,
         orchestration_strength: 0.83,
-        input_usd_per_mtok: 5.00,
-        output_usd_per_mtok: 30.00,
+        input_usd_per_mtok: 4.00,
+        output_usd_per_mtok: 20.00,
         cache_support: true,
         context_window: 1_000_000,
         is_local: false,
@@ -189,8 +269,8 @@ pub static KNOWN_MODELS: &[ModelKnowledge] = &[
         family: "openai",
         edit_format_reliability: 0.940,
         orchestration_strength: 0.80,
-        input_usd_per_mtok: 2.50,
-        output_usd_per_mtok: 15.00,
+        input_usd_per_mtok: 2.00,
+        output_usd_per_mtok: 12.00,
         cache_support: true,
         context_window: 1_000_000,
         is_local: false,
@@ -202,8 +282,8 @@ pub static KNOWN_MODELS: &[ModelKnowledge] = &[
         family: "openai",
         edit_format_reliability: 0.885,
         orchestration_strength: 0.60,
-        input_usd_per_mtok: 1.00,
-        output_usd_per_mtok: 6.00,
+        input_usd_per_mtok: 0.20,
+        output_usd_per_mtok: 1.20,
         cache_support: true,
         context_window: 1_000_000,
         is_local: false,
@@ -216,8 +296,8 @@ pub static KNOWN_MODELS: &[ModelKnowledge] = &[
         // Alias / flagship row — Sol pricing when the bare id is used.
         edit_format_reliability: 0.950,
         orchestration_strength: 0.83,
-        input_usd_per_mtok: 5.00,
-        output_usd_per_mtok: 30.00,
+        input_usd_per_mtok: 4.00,
+        output_usd_per_mtok: 20.00,
         cache_support: true,
         context_window: 1_000_000,
         is_local: false,
@@ -251,9 +331,24 @@ pub static KNOWN_MODELS: &[ModelKnowledge] = &[
         context_window: 400_000,
         is_local: false,
     },
-    // ── DeepSeek — peak list price (api-docs.deepseek.com, 2026-08-24) ───────
+    // ── DeepSeek — peak list price (api-docs.deepseek.com, 2026-10-02) ───────
     // Provider id is the configured declarative name (`custom_deepseek`).
-    // `deepseek-chat` aliases to `deepseek-v4-flash` on the live API.
+    // `deepseek-chat` aliased to `deepseek-v4-flash` on the live API; DeepSeek's
+    // page now lists only `deepseek-flash` / `deepseek-v4-pro` (2026-10-02).
+    ModelKnowledge {
+        provider: "custom_deepseek",
+        model: "deepseek-v4-pro",
+        display_name: "DeepSeek V4 Pro",
+        family: "deepseek",
+        // Peak $1.32/$3.96 from published_prices.rs (1M context).
+        edit_format_reliability: 0.965,
+        orchestration_strength: 0.86,
+        input_usd_per_mtok: 1.32,
+        output_usd_per_mtok: 3.96,
+        cache_support: true,
+        context_window: 1_000_000,
+        is_local: false,
+    },
     ModelKnowledge {
         provider: "custom_deepseek",
         model: "deepseek-chat",
@@ -263,8 +358,8 @@ pub static KNOWN_MODELS: &[ModelKnowledge] = &[
         // estimate — clears the small-review floor. Peak rate; off-peak is half.
         edit_format_reliability: 0.905,
         orchestration_strength: 0.62,
-        input_usd_per_mtok: 0.44,
-        output_usd_per_mtok: 1.32,
+        input_usd_per_mtok: 0.30,
+        output_usd_per_mtok: 1.20,
         cache_support: true,
         context_window: 128_000,
         is_local: false,
@@ -274,12 +369,36 @@ pub static KNOWN_MODELS: &[ModelKnowledge] = &[
         model: "deepseek-v4-flash",
         display_name: "DeepSeek V4 Flash",
         family: "deepseek",
-        // Same billed model as `deepseek-chat` on 2026-08-25. Peak $0.44/$1.32
+        // Same billed model as `deepseek-chat` on 2026-08-25. Peak $0.30/$1.20
         // from published_prices.rs (the 2026-08-24 $0.00-ledger hole).
         edit_format_reliability: 0.905,
         orchestration_strength: 0.62,
-        input_usd_per_mtok: 0.44,
-        output_usd_per_mtok: 1.32,
+        input_usd_per_mtok: 0.30,
+        output_usd_per_mtok: 1.20,
+        cache_support: true,
+        context_window: 128_000,
+        is_local: false,
+    },
+    ModelKnowledge {
+        provider: "custom_deepseek",
+        model: "deepseek-flash",
+        display_name: "DeepSeek Flash",
+        family: "deepseek",
+        // The third spelling the live API answers to for the SAME billed model
+        // as `deepseek-chat` / `deepseek-v4-flash`, and the one it actually
+        // returned on 2026-09-18. It had no row, so every reply on it fell to
+        // the no-published-price path and was costed at the provider's most
+        // expensive known rate: a three-word spoken reply was estimated at
+        // $11.11, which would have tripped the spend cap within a handful of
+        // turns. Same peak rate as the two rows above, from the same source —
+        // this adds a spelling, not a price.
+        //
+        // The date-suffix alias fallback cannot reach it: `deepseek-flash` and
+        // `deepseek-v4-flash` differ by a version segment, not a date.
+        edit_format_reliability: 0.905,
+        orchestration_strength: 0.62,
+        input_usd_per_mtok: 0.30,
+        output_usd_per_mtok: 1.20,
         cache_support: true,
         context_window: 128_000,
         is_local: false,
@@ -301,7 +420,59 @@ pub static KNOWN_MODELS: &[ModelKnowledge] = &[
         context_window: 256_000,
         is_local: false,
     },
-    // ── Google — approximate ─────────────────────────────────────────────────
+    // ── Google — Dec 2026 published pricing (standard paid tier, <=200k) ────
+    ModelKnowledge {
+        provider: "google",
+        model: "gemini-4-carbon",
+        display_name: "Gemini 4 Carbon",
+        family: "google",
+        edit_format_reliability: 0.986,
+        orchestration_strength: 0.94,
+        input_usd_per_mtok: 4.00,
+        output_usd_per_mtok: 20.00,
+        cache_support: true,
+        context_window: 1_048_576,
+        is_local: false,
+    },
+    ModelKnowledge {
+        provider: "google",
+        model: "gemini-4-argon",
+        display_name: "Gemini 4 Argon",
+        family: "google",
+        edit_format_reliability: 0.984,
+        orchestration_strength: 0.935,
+        input_usd_per_mtok: 4.00,
+        output_usd_per_mtok: 20.00,
+        cache_support: true,
+        context_window: 1_048_576,
+        is_local: false,
+    },
+    ModelKnowledge {
+        provider: "google",
+        model: "gemini-4-neon",
+        display_name: "Gemini 4 Neon",
+        family: "google",
+        edit_format_reliability: 0.980,
+        orchestration_strength: 0.91,
+        input_usd_per_mtok: 3.00,
+        output_usd_per_mtok: 15.00,
+        cache_support: true,
+        context_window: 1_048_576,
+        is_local: false,
+    },
+    ModelKnowledge {
+        provider: "google",
+        model: "gemini-4-hydrogen",
+        display_name: "Gemini 4 Hydrogen",
+        family: "google",
+        edit_format_reliability: 0.955,
+        orchestration_strength: 0.83,
+        input_usd_per_mtok: 1.50,
+        output_usd_per_mtok: 7.50,
+        cache_support: true,
+        context_window: 1_048_576,
+        is_local: false,
+    },
     ModelKnowledge {
         provider: "google",
         model: "gemini-3-pro",
@@ -320,7 +491,20 @@ pub static KNOWN_MODELS: &[ModelKnowledge] = &[
         context_window: 1_000_000,
         is_local: false,
     },
-    // ── Moonshot / Kimi — pricing agrees with the canonical table (0.60+3.00) ─
+    // ── Moonshot / Kimi — pricing agrees with the canonical table ───────────
+    ModelKnowledge {
+        provider: "moonshot",
+        model: "kimi-k3.1-pro",
+        display_name: "Kimi K3.1 Pro",
+        family: "moonshot",
+        edit_format_reliability: 0.976,
+        orchestration_strength: 0.90,
+        input_usd_per_mtok: 2.00,
+        output_usd_per_mtok: 10.00,
+        cache_support: true,
+        context_window: 1_048_576,
+        is_local: false,
+    },
     ModelKnowledge {
         provider: "moonshot",
         model: "kimi-k2.5",
@@ -337,7 +521,35 @@ pub static KNOWN_MODELS: &[ModelKnowledge] = &[
         context_window: 256_000,
         is_local: false,
     },
-    // ── MiniMax — pricing agrees with the canonical table (0.30+1.20) ────────
+    // ── MiniMax — M4 (Dec 2026 flagship), M3.1-Flash, and legacy M2.5 ────────
+    ModelKnowledge {
+        provider: "minimax",
+        model: "MiniMax-M4",
+        display_name: "MiniMax M4",
+        family: "minimax",
+        // Launched 2026-12-03: 1M context, $0.80/$3.10 per 1M ($0.05 cache read),
+        // natively multimodal inputs, thinking always on.
+        edit_format_reliability: 0.945,
+        orchestration_strength: 0.85,
+        input_usd_per_mtok: 0.80,
+        output_usd_per_mtok: 3.10,
+        cache_support: true,
+        context_window: 1_000_000,
+        is_local: false,
+    },
+    ModelKnowledge {
+        provider: "minimax",
+        model: "MiniMax-M3.1-Flash",
+        display_name: "MiniMax M3.1 Flash",
+        family: "minimax",
+        edit_format_reliability: 0.920,
+        orchestration_strength: 0.78,
+        input_usd_per_mtok: 0.15,
+        output_usd_per_mtok: 0.60,
+        cache_support: true,
+        context_window: 1_000_000,
+        is_local: false,
+    },
     ModelKnowledge {
         provider: "minimax",
         model: "MiniMax-M2.5",
@@ -443,6 +655,109 @@ pub static KNOWN_MODELS: &[ModelKnowledge] = &[
         context_window: 40_960,
         is_local: true,
     },
+    // The models this machine's Ollama (:11434) actually has pulled, keyed by
+    // the EXACT id `/api/tags` reports. 2026-09-18: the permanent-failure
+    // fallback could only reach for the nightly split, which is down all day;
+    // these rows are what let `cost_router::fallback` stand one of them in AND
+    // let `reservation::is_free_local_pair` pass it as $0 — without a row the
+    // spend gate refuses a free local call for want of a paid reservation.
+    // All scores are ESTIMATES: no public aider/SWE-bench row exists for these
+    // exact quantized pulls. Windows are the `num_ctx` each is served with
+    // (`ollama show`: the Modelfile's own num_ctx, else the model's native
+    // context_length).
+    ModelKnowledge {
+        provider: "ollama",
+        model: "gemma4:e4b-it-qat",
+        display_name: "Gemma 4 E4B (local)",
+        family: "ollama",
+        // Compact on-device Gemma 4 multimodal instruct pull (QAT).
+        edit_format_reliability: 0.740,
+        orchestration_strength: 0.45,
+        input_usd_per_mtok: 0.0,
+        output_usd_per_mtok: 0.0,
+        cache_support: false,
+        context_window: 131_072,
+        is_local: true,
+    },
+    ModelKnowledge {
+        provider: "ollama",
+        model: "qwen2.5:7b",
+        display_name: "Qwen2.5 7B (local)",
+        family: "ollama",
+        // edit 0.62 / orch 0.36: 7B general instruct model with native tool
+        // calling; well below the 32B-class qwen3 row (0.76 / 0.48).
+        edit_format_reliability: 0.620,
+        orchestration_strength: 0.36,
+        input_usd_per_mtok: 0.0,
+        output_usd_per_mtok: 0.0,
+        cache_support: false,
+        context_window: 32_768,
+        is_local: true,
+    },
+    ModelKnowledge {
+        provider: "ollama",
+        model: "qwen25-16k:latest",
+        display_name: "Qwen2.5 7B, 16k window (local)",
+        family: "ollama",
+        // Same qwen2.5 7B weights as `qwen2.5:7b`, repackaged with a 16k
+        // num_ctx and temperature 0 — same capability estimate, smaller window.
+        edit_format_reliability: 0.620,
+        orchestration_strength: 0.36,
+        input_usd_per_mtok: 0.0,
+        output_usd_per_mtok: 0.0,
+        cache_support: false,
+        context_window: 16_384,
+        is_local: true,
+    },
+    ModelKnowledge {
+        provider: "ollama",
+        model: "qwen2.5-coder:7b",
+        display_name: "Qwen2.5-Coder 7B (local)",
+        family: "ollama",
+        // edit 0.66: code-tuned, better at diffs than the general 7B. orch
+        // 0.34: its tool calls are less reliable than the general instruct
+        // model's, so it ranks just below it for driving the agent loop.
+        edit_format_reliability: 0.660,
+        orchestration_strength: 0.34,
+        input_usd_per_mtok: 0.0,
+        output_usd_per_mtok: 0.0,
+        cache_support: false,
+        context_window: 32_768,
+        is_local: true,
+    },
+    ModelKnowledge {
+        provider: "ollama",
+        model: "minicpm5-2b-q8:latest",
+        display_name: "MiniCPM5 2B Q8 (local)",
+        family: "ollama",
+        // edit 0.45 / orch 0.28: a 2B model — the harness's MiniCPM5 local
+        // tier is being measured precisely because its ceiling is unknown.
+        edit_format_reliability: 0.450,
+        orchestration_strength: 0.28,
+        input_usd_per_mtok: 0.0,
+        output_usd_per_mtok: 0.0,
+        cache_support: false,
+        context_window: 32_768,
+        is_local: true,
+    },
+    // Fixed local endpoint: MiniCPM5-2B Q4_K_M over llama.cpp RPC, served
+    // with a 16K window. This is an exact deployment identity, not a rule
+    // inferring a producer from arbitrary OpenAI-compatible aliases.
+    ModelKnowledge {
+        provider: "local_code_split",
+        model: "local-code-split",
+        display_name: "MiniCPM5 2B Q4_K_M (Thunderbolt split)",
+        family: "openbmb",
+        // Conservative capability estimates; passing a fixture rename does
+        // not qualify this model to review or orchestrate general coding.
+        edit_format_reliability: 0.400,
+        orchestration_strength: 0.28,
+        input_usd_per_mtok: 0.0,
+        output_usd_per_mtok: 0.0,
+        cache_support: false,
+        context_window: 16_384,
+        is_local: true,
+    },
     // Two-machine llama-server split (Librarian endpoint :8081). Q4_K_M 27B;
     // the server is launched with -c 4096, so the harness must treat that as
     // the real window, not the model's paper spec.
@@ -482,7 +797,7 @@ fn strip_date_suffix(s: &str) -> &str {
 /// lists (see the module note). The numeric scores are NOT refreshed by code —
 /// a scored refresh is a reviewed, cited edit to [`KNOWN_MODELS`]. Exposed so
 /// surfaces can show how old the snapshot is ([`kb_is_stale`]).
-pub const KB_SNAPSHOT_DATE: &str = "2026-07-15";
+pub const KB_SNAPSHOT_DATE: &str = "2026-12-08";
 
 /// After this many days the snapshot is considered stale: model releases and
 /// price changes land roughly quarterly, so a recommendation built on a snapshot
@@ -529,6 +844,45 @@ fn strip_ollama_tag(s: &str) -> &str {
     s.split_once(':').map(|(base, _)| base).unwrap_or(s)
 }
 
+/// Strip a trailing `:latest` (case-insensitive) — Ollama's implicit tag.
+/// Any other tag is left alone: `:7b` and `:30b` are different weights.
+fn strip_latest_tag(s: &str) -> &str {
+    match s.rsplit_once(':') {
+        Some((base, tag)) if tag.eq_ignore_ascii_case("latest") && !base.is_empty() => base,
+        _ => s,
+    }
+}
+
+/// I1 (harness loop, 2026-09-10, from M10's forensics): alternate provider
+/// spellings that carry no row of their OWN in [`KNOWN_MODELS`] but should
+/// still resolve through an existing row's real pricing/scores rather than
+/// miss the KB entirely — a real distinct provider id (billed differently,
+/// with its own row) is deliberately NOT here, only a pure re-spelling.
+///
+/// `"zai-org"` is the org-qualified id some surfaces report for Z.AI's
+/// hosted models (`canonical_models.json`'s registry only ever carries it
+/// nested under a THIRD-party host's own id, e.g. `siliconflow/zai-org/...`
+/// — never as a bare top-level provider) — aliased to `"zai"`, which
+/// `KNOWN_MODELS` already prices directly. `"zai-coding-plan"` (the
+/// subscription-plan auth mode) is deliberately EXCLUDED: it already has its
+/// own real entry with its own ($0, subscription-included) pricing in the
+/// canonical registry, so aliasing it to `"zai"`'s metered rate would
+/// silently overbill a subscription-plan session — see
+/// `zai_coding_plan_is_not_aliased_to_zais_metered_rate` for the pin.
+const PROVIDER_ALIASES: &[(&str, &str)] = &[("zai-org", "zai")];
+
+/// The canonical KB provider key for `provider`, following
+/// [`PROVIDER_ALIASES`] (case-insensitive) when `provider` carries no row of
+/// its own — `provider` unchanged when it isn't a known alias, so an already-
+/// correct caller never has its provider string rewritten.
+fn canonical_provider_alias(provider: &str) -> &str {
+    PROVIDER_ALIASES
+        .iter()
+        .find(|(alias, _)| alias.eq_ignore_ascii_case(provider))
+        .map(|(_, canonical)| *canonical)
+        .unwrap_or(provider)
+}
+
 /// Look up a `provider`/`model` in the knowledge base. Provider match is exact;
 /// model match is exact first, then a case-insensitive fallback so a configured
 /// id that differs only in case still resolves, then a dated/undated-alias
@@ -551,6 +905,14 @@ pub fn lookup_with_confidence(
     provider: &str,
     model: &str,
 ) -> Option<(&'static ModelKnowledge, LookupConfidence)> {
+    // I1 (harness loop, 2026-09-10, from M10's forensics): a provider spelling
+    // with no row of its own (`PROVIDER_ALIASES`) is resolved to its
+    // canonical KB provider key BEFORE every lookup below, so a caller
+    // configured under the alias gets the exact same result (row AND
+    // confidence tier) as one configured under the canonical spelling —
+    // never a separate, weaker "alias" confidence layered on top of an
+    // otherwise-exact match.
+    let provider = canonical_provider_alias(provider);
     let exact = KNOWN_MODELS
         .iter()
         .find(|m| m.provider == provider && m.model == model)
@@ -570,6 +932,23 @@ pub fn lookup_with_confidence(
             && strip_date_suffix(m.model).eq_ignore_ascii_case(q)
     }) {
         return Some((m, LookupConfidence::Alias));
+    }
+    // `:latest` alias: Ollama treats an untagged id as `:latest`, so an
+    // untagged `minicpm5-2b-q8` is the SAME pull as the row keyed
+    // `minicpm5-2b-q8:latest`. Without this, a fallback configured untagged
+    // would miss its row and the spend gate would refuse a $0 local call as an
+    // unknown paid budget. One direction only (untagged query → `:latest`
+    // row): a `:latest` query against an untagged FAMILY row such as `qwen3`
+    // stays a family estimate below, because that row describes a family, not
+    // one pull.
+    if !model.contains(':') {
+        if let Some(m) = KNOWN_MODELS.iter().find(|m| {
+            m.provider.eq_ignore_ascii_case(provider)
+                && m.model != strip_latest_tag(m.model)
+                && strip_latest_tag(m.model).eq_ignore_ascii_case(model)
+        }) {
+            return Some((m, LookupConfidence::Alias));
+        }
     }
     // Family-prefix fallback: an Ollama-style `:tag` stripped, matched on the
     // untagged base id. Provider-scoped; only fires when there WAS a tag, so an
@@ -631,6 +1010,41 @@ mod tests {
         assert!(air.blended_cost_per_mtok() < opus.blended_cost_per_mtok());
     }
 
+    /// I1 pin (harness loop, 2026-09-10, from M10's forensics): a caller
+    /// configured with the org-qualified `"zai-org"` provider spelling — no
+    /// row of its own in `KNOWN_MODELS`, and no bare top-level provider in
+    /// `canonical_models.json` either — still resolves `glm-4.7` to the
+    /// SAME real published price `"zai"` itself carries, at `Exact`
+    /// confidence (not a weaker alias tier layered on top). Pre-fix:
+    /// `lookup("zai-org", "glm-4.7")` returned `None`.
+    #[test]
+    fn zai_org_alias_resolves_to_zais_real_pricing() {
+        let (row, confidence) =
+            lookup_with_confidence("zai-org", "glm-4.7").expect("zai-org must alias to zai");
+        assert_eq!(confidence, LookupConfidence::Exact);
+        assert_eq!(row.provider, "zai");
+        assert_eq!(row.input_usd_per_mtok, 0.60);
+        assert_eq!(row.output_usd_per_mtok, 2.20);
+        // Case-insensitivity composes with the alias, same as any other
+        // provider spelling.
+        assert!(lookup_with_confidence("ZAI-ORG", "glm-4.7").is_some());
+    }
+
+    /// I1 pin: `"zai-coding-plan"` (the subscription-plan auth mode) is
+    /// deliberately NOT an alias of `"zai"` — it carries its own row with
+    /// its own ($0, subscription-included) pricing in the canonical
+    /// registry (`crates/goose/src/providers/canonical/data/
+    /// canonical_models.json`, `"zai-coding-plan/glm-4.7"`), so silently
+    /// rewriting it to `"zai"`'s metered rate would overbill a subscription
+    /// session that owes nothing per call. This module carries no row for
+    /// `"zai-coding-plan"` at all (only `providers::canonical` does), so
+    /// this stays `None` here exactly as it did before this lane — proof
+    /// the alias table was not applied where it must not be.
+    #[test]
+    fn zai_coding_plan_is_not_aliased_to_zais_metered_rate() {
+        assert_eq!(lookup("zai-coding-plan", "glm-4.7"), None);
+    }
+
     #[test]
     fn lookup_is_exact_then_case_insensitive_and_none_for_unknown() {
         assert!(lookup("anthropic", "claude-sonnet-5").is_some());
@@ -641,13 +1055,29 @@ mod tests {
     }
 
     #[test]
+    fn every_deepseek_spelling_has_a_price_so_none_is_costed_at_worst_case() {
+        // 2026-09-18: `deepseek-flash` had no row, so a three-word spoken reply
+        // was costed at the provider's most expensive known rate — an
+        // estimate of $11.11 that would have tripped the spend cap in a few
+        // turns. All three spellings bill as the same model, so all three must
+        // resolve, and to the same published rate.
+        for spelling in ["deepseek-chat", "deepseek-v4-flash", "deepseek-flash"] {
+            let row = lookup("custom_deepseek", spelling)
+                .unwrap_or_else(|| panic!("{spelling} must resolve or it is costed at worst case"));
+            assert_eq!(row.input_usd_per_mtok, 0.30, "{spelling} input rate");
+            assert_eq!(row.output_usd_per_mtok, 1.20, "{spelling} output rate");
+            assert!(!row.is_local, "{spelling} is a hosted API, not local");
+        }
+    }
+
+    #[test]
     fn deepseek_and_gpt54_mini_resolve_with_published_prices() {
         let chat = lookup("custom_deepseek", "deepseek-chat").expect("deepseek-chat must resolve");
         let flash =
             lookup("custom_deepseek", "deepseek-v4-flash").expect("deepseek-v4-flash must resolve");
         assert_eq!(chat.family, "deepseek");
         assert_eq!(flash.family, "deepseek");
-        assert!((chat.input_usd_per_mtok - 0.44).abs() < 1e-9);
+        assert!((chat.input_usd_per_mtok - 0.30).abs() < 1e-9);
         let mini = lookup("openai", "gpt-5.4-mini").expect("gpt-5.4-mini must resolve");
         assert_eq!(mini.family, "openai");
         assert!(mini.orchestration_strength >= 0.60);
@@ -777,7 +1207,7 @@ mod tests {
         // Provider-scoped and only for a tagged query: no cross-vendor or
         // untagged-unknown collision.
         assert!(lookup("openai", "qwen3-coder:30b").is_none());
-        assert!(lookup("ollama", "qwen2.5-coder:7b").is_none());
+        assert!(lookup("ollama", "llama3.1:8b").is_none());
         assert!(lookup("ollama", "qwen3-coderx").is_none());
     }
 
@@ -792,5 +1222,43 @@ mod tests {
         assert!(kb_is_stale(
             snap + chrono::Duration::days(KB_SNAPSHOT_STALE_AFTER_DAYS + 1)
         ));
+    }
+
+    /// 2026-09-18: the permanent-failure fallback now stands an installed
+    /// Ollama model in for the (down) nightly split, and the spend gate only
+    /// lets a pair through as free when a row says local + $0. Each model this
+    /// machine's Ollama reports must therefore resolve EXACTLY, as local, free.
+    #[test]
+    fn installed_ollama_models_resolve_exactly_as_free_local_rows() {
+        for id in [
+            "qwen2.5:7b",
+            "qwen25-16k:latest",
+            "qwen2.5-coder:7b",
+            "minicpm5-2b-q8:latest",
+        ] {
+            let (row, conf) = lookup_with_confidence("ollama", id)
+                .unwrap_or_else(|| panic!("ollama/{id} must have a row"));
+            assert_eq!(conf, LookupConfidence::Exact, "{id}");
+            assert!(row.is_local, "{id}");
+            assert_eq!(row.input_usd_per_mtok, 0.0, "{id}");
+            assert_eq!(row.output_usd_per_mtok, 0.0, "{id}");
+        }
+        // Only the LOCAL provider: the metered hosted `ollama_cloud` gets no
+        // free pass from these rows.
+        assert!(lookup("ollama_cloud", "qwen2.5:7b").is_none());
+    }
+
+    /// Untagged is Ollama's `:latest`: same pull, same row — but `:latest`
+    /// never stands in for a different size tag.
+    #[test]
+    fn latest_tag_is_an_alias_and_other_tags_are_not() {
+        let (row, conf) = lookup_with_confidence("ollama", "minicpm5-2b-q8").unwrap();
+        assert_eq!(row.model, "minicpm5-2b-q8:latest");
+        assert_eq!(conf, LookupConfidence::Alias);
+        assert!(
+            lookup("ollama", "qwen2.5").is_none(),
+            "qwen2.5 is not qwen2.5:7b"
+        );
+        assert!(lookup("ollama", "qwen2.5-coder:32b").is_none());
     }
 }

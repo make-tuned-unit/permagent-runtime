@@ -1,10 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  conciergePreconditionCopy,
   FEATURE_KEYS,
   FEATURE_ROWS,
-  GMAIL_CONNECT_COMMAND,
-  gmailTokenPresent,
 } from './workerGates';
 
 describe('features helpers', () => {
@@ -66,27 +63,9 @@ describe('features helpers', () => {
     expect(steward.what).toMatch(/Decision-Inbox approval/);
   });
 
-  it('reads the Gmail token status out of the /integrations list', () => {
-    expect(gmailTokenPresent(null)).toBeNull();
-    expect(gmailTokenPresent([])).toBe(false);
-    expect(gmailTokenPresent([{ provider: 'gmail', connected: false, token_present: false }])).toBe(false);
-    expect(gmailTokenPresent([{ provider: 'gmail', connected: true, token_present: true }])).toBe(true);
-  });
-
-  it('the Concierge precondition names the CLI command when no token is stored', () => {
-    expect(conciergePreconditionCopy(false)).toContain(GMAIL_CONNECT_COMMAND);
-    expect(conciergePreconditionCopy(true)).not.toContain(GMAIL_CONNECT_COMMAND);
-    expect(conciergePreconditionCopy(null)).toMatch(/Checking/);
-  });
-
-  it('does not tell you to run a command it could not check you need', () => {
-    // The catch used to be `setIntegrations([])`, and `gmailTokenPresent([])`
-    // is `false` — so a daemon that never answered rendered as a definite
-    // "Needs a Gmail token: run <command>". An unreadable list is its own
-    // state, and it does not issue instructions.
-    const unreadable = conciergePreconditionCopy(false, true);
-    expect(unreadable).not.toContain(GMAIL_CONNECT_COMMAND);
-    expect(unreadable).toMatch(/Couldn't check/);
-    expect(conciergePreconditionCopy(true, true)).toBe(unreadable);
+  it('keeps the legacy Concierge flag out of user-facing worker copy', () => {
+    const legacy = FEATURE_ROWS.find(r => r.key === 'concierge_enabled')!;
+    expect(legacy.what).toMatch(/not exposed/i);
+    expect(legacy.what).not.toMatch(/Gmail|mailbox|inbox/i);
   });
 });

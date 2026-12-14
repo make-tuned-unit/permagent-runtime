@@ -13,7 +13,7 @@
 //! [`resolve_role_model_or_derived`]) and, when that has no floor-clearing entry
 //! for the role either, falls through to the CURRENT single-model behaviour — the
 //! parent/session model. The tiered-pack defaults in [`super::packs`]
-//! (`ModelPacks::default()` — Opus/Sonnet/Haiku/Ollama) are the cost-router's
+//! (`ModelPacks::default()` — derived HARD/Sonnet/Haiku/Ollama) are the cost-router's
 //! internal escalation ladder (and a named preset the user may explicitly apply);
 //! they are **never** consulted by the dispatch path. Set nothing, stay
 //! single-model — no vendor default applies.
@@ -61,6 +61,13 @@ pub fn model_key(role: WorkflowRole) -> String {
     key(role, "MODEL")
 }
 
+/// The config key holding a role's sampling temperature
+/// (e.g. `PERMAGENT_ROLE_EDIT_TEMPERATURE`). Unset means the role sends whatever
+/// `ModelConfig::new` produced (`GOOSE_TEMPERATURE`, else none).
+pub fn temperature_key(role: WorkflowRole) -> String {
+    key(role, "TEMPERATURE")
+}
+
 /// A resolved role→model mapping entry: the concrete provider+model a role routes
 /// to. Directly usable by `summon`'s provider/model resolution and by
 /// `providers::create`.
@@ -68,6 +75,24 @@ pub fn model_key(role: WorkflowRole) -> String {
 pub struct RoleModel {
     pub provider: String,
     pub model: String,
+}
+
+/// Whether a role-routed in-process worker can truthfully enforce this model
+/// choice without weakening the worker permission contract.
+pub fn role_model_is_enforceable(mapping: &RoleModel) -> bool {
+    let provider = mapping.provider.trim().to_ascii_lowercase();
+    if provider == "cursor-agent" || provider == "cursor_agent" {
+        // The current Cursor provider always launches with `--force`; it is
+        // valid for an explicitly selected chat session, but not for a worker
+        // advertised as permission-gated.
+        return false;
+    }
+    if matches!(provider.as_str(), "claude-acp" | "codex-acp") {
+        // These ACP adapters choose the model during session creation and do
+        // not yet expose a model-selection config option Permagent can verify.
+        return mapping.model.trim() == crate::acp::ACP_CURRENT_MODEL;
+    }
+    true
 }
 
 /// Pure: resolve one role's mapping from a key reader. `Some` only when BOTH the
@@ -89,6 +114,29 @@ pub fn resolve_role_model(
     Some(RoleModel { provider, model })
 }
 
+/// Pure: a role's sampling temperature from a key reader. `None` when unset;
+/// a value that is not a finite number >= 0 warns and is ignored (never fails
+/// the run). Split from [`role_temperature`] for the same reason as
+/// [`resolve_role_model`].
+pub fn resolve_role_temperature(
+    role: WorkflowRole,
+    read: impl Fn(&str) -> Option<String>,
+) -> Option<f32> {
+    let k = temperature_key(role);
+    let raw = read(&k)?;
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    match raw.parse::<f32>() {
+        Ok(t) if t.is_finite() && t >= 0.0 => Some(t),
+        _ => {
+            tracing::warn!("ignoring {k}={raw:?}: must be a finite number >= 0");
+            None
+        }
+    }
+}
+
 /// Pure: resolve a role's model with the DEFAULT-ON derived fallback (ruling
 /// 2026-08-18): the hand-configured mapping ([`resolve_role_model`]) wins;
 /// otherwise the recommender-derived best-fit entry ([`super::derived`]) — the
@@ -102,11 +150,12 @@ pub fn resolve_role_model_or_derived(
     read: impl Fn(&str) -> Option<String>,
     derived: &DerivedRoleMap,
 ) -> Option<(RoleModel, RoleSource)> {
-    if let Some(rm) = resolve_role_model(role, read) {
+    if let Some(rm) = resolve_role_model(role, read).filter(role_model_is_enforceable) {
         return Some((rm, RoleSource::Configured));
     }
     derived
         .get(role)
+        .filter(|(rm, _)| role_model_is_enforceable(rm))
         .map(|(rm, _)| (rm.clone(), RoleSource::Derived))
 }
 
@@ -197,6 +246,84 @@ pub fn cache_guard_should_warn(
 pub fn role_model(role: WorkflowRole) -> Option<RoleModel> {
     let cfg = crate::config::Config::global();
     resolve_role_model(role, |k| cfg.get_param::<String>(k).ok())
+}
+
+/// Live read of one scalar config key as text. An env value like `0` reaches
+/// the config as a JSON number, so it is read untyped.
+pub fn read_config_scalar(key: &str) -> Option<String> {
+    match crate::config::Config::global()
+        .get_param::<serde_json::Value>(key)
+        .ok()?
+    {
+        serde_json::Value::String(s) => Some(s),
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+/// Live lookup of a role's sampling temperature against the global config.
+pub fn role_temperature(role: WorkflowRole) -> Option<f32> {
+    resolve_role_temperature(role, read_config_scalar)
+}
+
+// ── Context-compaction pin (Astra Q9.2, 2026-10-14) ─────────────────────────
+//
+// Compaction is a generative role of its own: left alone it runs on the worker
+// provider's FAST model, so a worker-only substitution silently changes a
+// second role. Two keys pin it explicitly. NOT a `WorkflowRole`: it is never a
+// persona's role, and a new variant would widen every exhaustive match.
+
+/// Config key holding the compaction provider id.
+pub const COMPACTION_PROVIDER_KEY: &str = "PERMAGENT_ROLE_COMPACTION_PROVIDER";
+/// Config key holding the compaction model id.
+pub const COMPACTION_MODEL_KEY: &str = "PERMAGENT_ROLE_COMPACTION_MODEL";
+
+/// Pure: the compaction pin from a key reader.
+///
+/// - both keys unset or blank: `Ok(None)` (today's behaviour, the provider's
+///   fast model);
+/// - both set and enforceable: `Ok(Some(..))`;
+/// - anything else (one key only, or a pair an in-process call cannot enforce):
+///   `Err` with the operator-facing reason. Unlike the other roles a
+///   half-configured pin is NOT treated as unset: the operator asked for a
+///   pin, so the call fails closed instead of running on a model they did not
+///   choose.
+pub fn resolve_compaction_pin(
+    read: impl Fn(&str) -> Option<String>,
+) -> Result<Option<RoleModel>, String> {
+    let non_empty = |k: &str| {
+        read(k)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
+    match (
+        non_empty(COMPACTION_PROVIDER_KEY),
+        non_empty(COMPACTION_MODEL_KEY),
+    ) {
+        (None, None) => Ok(None),
+        (Some(provider), Some(model)) => {
+            let mapping = RoleModel { provider, model };
+            if role_model_is_enforceable(&mapping) {
+                Ok(Some(mapping))
+            } else {
+                Err(format!(
+                    "compaction pin {}/{} cannot be enforced by an in-process call",
+                    mapping.provider, mapping.model
+                ))
+            }
+        }
+        (Some(_), None) => Err(format!(
+            "{COMPACTION_PROVIDER_KEY} is set but {COMPACTION_MODEL_KEY} is not"
+        )),
+        (None, Some(_)) => Err(format!(
+            "{COMPACTION_MODEL_KEY} is set but {COMPACTION_PROVIDER_KEY} is not"
+        )),
+    }
+}
+
+/// Live [`resolve_compaction_pin`] against the global config.
+pub fn compaction_pin() -> Result<Option<RoleModel>, String> {
+    resolve_compaction_pin(read_config_scalar)
 }
 
 /// Live [`resolve_role_model_or_derived`] against the global config and a
@@ -293,6 +420,38 @@ mod tests {
     }
 
     #[test]
+    fn role_routing_refuses_models_the_worker_adapter_cannot_enforce() {
+        let cursor = reader(&[
+            ("PERMAGENT_ROLE_EDIT_PROVIDER", "cursor-agent"),
+            ("PERMAGENT_ROLE_EDIT_MODEL", "composer-2"),
+        ]);
+        assert_eq!(
+            resolve_role_model_or_derived(WorkflowRole::Edit, cursor, &DerivedRoleMap::empty()),
+            None,
+            "Cursor's forced provider mode must not masquerade as a permission-gated worker"
+        );
+
+        let named_acp = reader(&[
+            ("PERMAGENT_ROLE_REVIEW_PROVIDER", "claude-acp"),
+            ("PERMAGENT_ROLE_REVIEW_MODEL", "opus"),
+        ]);
+        assert_eq!(
+            resolve_role_model_or_derived(
+                WorkflowRole::Review,
+                named_acp,
+                &DerivedRoleMap::empty()
+            ),
+            None,
+            "named ACP models are not enforceable until the session protocol applies them"
+        );
+
+        assert!(role_model_is_enforceable(&RoleModel {
+            provider: "claude-acp".into(),
+            model: "current".into(),
+        }));
+    }
+
+    #[test]
     fn half_configured_role_is_treated_as_unset() {
         // Provider set but no model → unset (don't route to a provider with no
         // model). Same for model-only.
@@ -333,6 +492,59 @@ mod tests {
         assert_eq!(
             model_key(WorkflowRole::Orchestrate),
             "PERMAGENT_ROLE_ORCHESTRATE_MODEL"
+        );
+    }
+
+    #[test]
+    fn temperature_key_follows_the_role_naming() {
+        assert_eq!(
+            temperature_key(WorkflowRole::Edit),
+            "PERMAGENT_ROLE_EDIT_TEMPERATURE"
+        );
+        assert_eq!(
+            temperature_key(WorkflowRole::Orchestrate),
+            "PERMAGENT_ROLE_ORCHESTRATE_TEMPERATURE"
+        );
+    }
+
+    #[test]
+    fn role_temperature_unset_is_none() {
+        assert_eq!(resolve_role_temperature(WorkflowRole::Edit, |_| None), None);
+        assert_eq!(
+            resolve_role_temperature(WorkflowRole::Edit, |_| Some("  ".into())),
+            None
+        );
+    }
+
+    #[test]
+    fn role_temperature_is_scoped_to_its_own_role() {
+        let read = |k: &str| (k == "PERMAGENT_ROLE_EDIT_TEMPERATURE").then(|| "0".to_string());
+        assert_eq!(
+            resolve_role_temperature(WorkflowRole::Edit, read),
+            Some(0.0)
+        );
+        for other in [
+            WorkflowRole::Orchestrate,
+            WorkflowRole::Review,
+            WorkflowRole::Mechanical,
+            WorkflowRole::Local,
+        ] {
+            assert_eq!(resolve_role_temperature(other, read), None);
+        }
+    }
+
+    #[test]
+    fn role_temperature_rejects_invalid_values() {
+        for bad in ["-0.1", "nan", "inf", "warm"] {
+            assert_eq!(
+                resolve_role_temperature(WorkflowRole::Edit, |_| Some(bad.to_string())),
+                None,
+                "{bad}"
+            );
+        }
+        assert_eq!(
+            resolve_role_temperature(WorkflowRole::Edit, |_| Some(" 0.25 ".to_string())),
+            Some(0.25)
         );
     }
 
@@ -537,5 +749,51 @@ mod tests {
         ] {
             assert_ne!(derive_role(&kinds, None), Some(WorkflowRole::Local));
         }
+    }
+
+    #[test]
+    fn compaction_pin_unset_is_none() {
+        assert_eq!(resolve_compaction_pin(reader(&[])), Ok(None));
+        assert_eq!(
+            resolve_compaction_pin(reader(&[
+                (COMPACTION_PROVIDER_KEY, "  "),
+                (COMPACTION_MODEL_KEY, ""),
+            ])),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn compaction_pin_set_resolves_and_trims() {
+        assert_eq!(
+            resolve_compaction_pin(reader(&[
+                (COMPACTION_PROVIDER_KEY, " openai "),
+                (COMPACTION_MODEL_KEY, "gpt-6-luna"),
+            ])),
+            Ok(Some(RoleModel {
+                provider: "openai".into(),
+                model: "gpt-6-luna".into()
+            }))
+        );
+    }
+
+    #[test]
+    fn compaction_pin_half_or_unenforceable_fails_closed() {
+        assert!(resolve_compaction_pin(reader(&[(COMPACTION_PROVIDER_KEY, "openai")])).is_err());
+        assert!(resolve_compaction_pin(reader(&[(COMPACTION_MODEL_KEY, "gpt-6")])).is_err());
+        assert!(resolve_compaction_pin(reader(&[
+            (COMPACTION_PROVIDER_KEY, "cursor-agent"),
+            (COMPACTION_MODEL_KEY, "composer-2"),
+        ]))
+        .is_err());
+    }
+
+    #[test]
+    fn compaction_keys_are_not_a_workflow_role_key() {
+        assert_eq!(
+            COMPACTION_PROVIDER_KEY,
+            "PERMAGENT_ROLE_COMPACTION_PROVIDER"
+        );
+        assert_eq!(COMPACTION_MODEL_KEY, "PERMAGENT_ROLE_COMPACTION_MODEL");
     }
 }

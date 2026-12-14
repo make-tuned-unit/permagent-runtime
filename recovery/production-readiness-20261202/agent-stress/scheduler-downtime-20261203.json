@@ -1,0 +1,46 @@
+{
+  "candidateSha256": "c1c283788028b3ee82e8ecb54a412b94b2f3b313786c30958c807ec9ca65842e",
+  "policyObserved": "one-time `at` jobs exempt from 900s floor; fire once after SIGSTOP or restart, self-delete, paused controls skipped",
+  "isolation": {
+    "disposableProfile": true,
+    "loopbackOnlySandbox": true,
+    "directDbOrJsonEdits": 0
+  },
+  "sigstopCase": {
+    "jobId": "downtime-sigstop-job",
+    "dueAt": "2026-12-03T17:40:34.410830Z",
+    "stoppedAt": "2026-12-03T17:40:29.515449Z",
+    "resumedAt": "2026-12-03T17:40:36.915914Z",
+    "sessionId": "20261203_1",
+    "selfDeleted": true,
+    "control": {
+      "id": "downtime-sigstop-control",
+      "paused": true,
+      "runCount": 0,
+      "lastStatus": null,
+      "sessionCount": 0
+    }
+  },
+  "restartCase": {
+    "jobId": "downtime-restart-job",
+    "dueAt": "2026-12-03T17:40:46.324608Z",
+    "downAt": "2026-12-03T17:40:38.477040Z",
+    "restartedAt": "2026-12-03T17:40:48.829643Z",
+    "sessionId": "20261203_2",
+    "selfDeleted": true,
+    "control": {
+      "id": "downtime-restart-control",
+      "paused": true,
+      "runCount": 0,
+      "lastStatus": null,
+      "sessionCount": 0
+    }
+  },
+  "atMostOnceDurable": {
+    "totalProviderRequests": 2,
+    "spentJobsAbsentAfterSecondRestart": true,
+    "durableSessionsIntact": true,
+    "unintendedControlFires": 0
+  },
+  "passed": true
+}

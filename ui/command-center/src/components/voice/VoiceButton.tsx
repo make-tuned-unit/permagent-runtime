@@ -24,13 +24,18 @@ import { useTheme } from '../../styles/useTheme';
 import type { ThemeColors } from '../../styles/useTheme';
 import { VoiceVisualizer } from './VoiceVisualizer';
 import { handsFreeStatusLabel } from './voiceStatus';
-import { radius, space } from '../../styles/tokens';
+import { radius, space, alpha, textSize } from '../../styles/tokens';
 import { Button } from '../common/Button';
 import { Tooltip } from '../common/Tooltip';
 
 /** The mic and its sibling chip are toolbar-dense controls, not prominent
- *  ones, so they stay rounded rectangles rather than capsules (D5). */
-const CONTROL = 28;
+ *  ones, so they stay rounded rectangles rather than capsules (D5).
+ *
+ *  The composer's only home for this button, so it takes the composer's
+ *  control size: attach, mic, field and send now share one height and one
+ *  radius (QA 2026-09-20 — "the send message button ... needs design work";
+ *  three sizes in one row was half of why). */
+const CONTROL = 36;
 
 const STATE_LABELS: Record<VoiceState, string> = {
   idle: '',
@@ -41,6 +46,18 @@ const STATE_LABELS: Record<VoiceState, string> = {
   playing: 'Speaking...',
   error: 'Error',
 };
+
+/**
+ * The composer mic is voice push-to-talk with the agent, NOT dictation into the
+ * message box (owner report, 2026-11-25: it "did nothing" as a dictation mic).
+ * The idle and ready tooltips say so; the busy states keep their short labels.
+ */
+export function micTooltip(state: VoiceState, agentName: string): string {
+  if (state === 'idle') return `Voice chat with ${agentName}, not dictation into the box. Click to turn on (spacebar to talk)`;
+  if (state === 'ready') return `Hold to talk to ${agentName} (spacebar). Voice chat: your words are not typed into the box`;
+  if (isInterruptibleState(state)) return `Stop ${agentName} — click or press space to interrupt`;
+  return STATE_LABELS[state];
+}
 
 function stateColorMap(colors: ThemeColors): Record<VoiceState, string> {
   return {
@@ -191,23 +208,19 @@ export function VoiceButton() {
   // a hover fill on top of "recording" would be a second, competing signal.
   const face =
     state === 'recording'
-      ? { bg: `${colors.danger}33`, fg: colors.danger, border: colors.danger, fgHover: colors.danger }
+      ? { bg: alpha(colors.danger, 0.2), fg: colors.danger, border: colors.danger, fgHover: colors.danger }
       : isBusy
-        ? { bg: colors.surfaceHi, fg: colors.textMuted, border: colors.border, fgHover: colors.textMuted }
+        ? { bg: colors.fillSubtle, fg: colors.textMuted, border: colors.border, fgHover: colors.textMuted }
         : isActive
-          ? { bg: colors.cyanSoft, fg: colors.cyan, border: `${colors.cyan}80`, fgHover: colors.cyan }
-          : { bg: colors.surfaceHi, fg: colors.textMuted, border: colors.border, fgHover: colors.text };
+          ? { bg: colors.cyanSoft, fg: colors.cyan, border: alpha(colors.cyan, 0.502), fgHover: colors.cyan }
+          : { bg: colors.fillSubtle, fg: colors.textMuted, border: colors.border, fgHover: colors.text };
 
-  const micTip =
-    state === 'idle' ? 'Enable voice (spacebar to talk)'
-    : state === 'ready' ? 'Hold to talk (spacebar)'
-    : isInterruptibleState(state) ? `Stop ${agentName} — click or press space to interrupt`
-    : STATE_LABELS[state];
+  const micTip = micTooltip(state, agentName);
 
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: space.xs }}>
       <Tooltip content={micTip}>
-        <Button
+        <Button size="legacy"
           colors={colors}
           variant="bare"
           onClick={handleClick}
@@ -224,7 +237,7 @@ export function VoiceButton() {
             '--pa-btn-fg-hover': face.fgHover,
             '--pa-btn-bg-active': face.bg,
             '--pa-btn-pad': '0',
-            '--pa-btn-radius': `${radius.sm}px`,
+            '--pa-btn-radius': `${radius.md}px`,
             width: CONTROL,
             height: CONTROL,
             flexShrink: 0,
@@ -245,7 +258,7 @@ export function VoiceButton() {
           in), no spacebar needed. Click again to leave. */}
       {handsFree ? (
         <Tooltip content="Hands-free conversation is ON — click to stop listening">
-          <Button
+          <Button size="legacy"
             colors={colors}
             onClick={() => {
               void setHandsFree(false);
@@ -254,7 +267,7 @@ export function VoiceButton() {
             style={{
               '--pa-btn-bg': colors.cyanSoft,
               '--pa-btn-fg': 'inherit',
-              '--pa-btn-border': `${colors.cyan}80`,
+              '--pa-btn-border': alpha(colors.cyan, 0.502),
               '--pa-btn-bg-hover': colors.cyanSoft,
               '--pa-btn-border-hover': colors.cyan,
               '--pa-btn-bg-active': colors.cyanSoft,
@@ -266,7 +279,7 @@ export function VoiceButton() {
             {state === 'playing' ? (
               <VoiceVisualizer getAnalyser={getAnalyser} active />
             ) : (
-              <span style={{ fontSize: 10, color: colors.cyan, whiteSpace: 'nowrap' }}>
+              <span style={{ fontSize: textSize.micro, color: colors.accentText, whiteSpace: 'nowrap' }}>
                 {handsFreeStatusLabel(state, gatedWakePhrase)}
               </span>
             )}
@@ -277,7 +290,7 @@ export function VoiceButton() {
         // hover fill would sit flush against the bars and read as a glitch.
         // Press give and focus still arrive from `.pa-btn`.
         <Tooltip content="Click to go hands-free — always listening, talk naturally">
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="bare"
             onClick={() => void setHandsFree(true)}
@@ -296,7 +309,7 @@ export function VoiceButton() {
         </Tooltip>
       ) : showLabel ? (
         <span style={{
-          fontSize: 10,
+          fontSize: textSize.micro,
           color: error ? colors.danger : stateColor,
           whiteSpace: 'nowrap',
           maxWidth: 80,
