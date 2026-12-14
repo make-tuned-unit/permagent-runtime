@@ -71916,6 +71916,14 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             tmp.path().to_path_buf(),
         ));
         let pool = sm.pool_clone().await.unwrap();
+        let repo = tmp.path().join("project");
+        init_git_repo_for_dispatch_test(&repo);
+        sqlx::query("UPDATE projects SET root_path = ? WHERE id = ?")
+            .bind(repo.to_str().unwrap())
+            .bind(crate::projects::PERSONAL_PROJECT_ID)
+            .execute(&pool)
+            .await
+            .unwrap();
         // Two empty attempts in a row and the one escalation already spent:
         // whatever worker is selected, the breaker's verdict is Park.
         let card = setup_goal_in_state(&pool, "ready", 2).await;

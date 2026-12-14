@@ -5579,9 +5579,10 @@ nodes:
     /// the additive `generated_at`/`dag_selection_pct` fields, with the
     /// fizzbuzz smoke solved and a high pass rate — a qualifying run for the
     /// default ORCHESTRATE role.
-    fn qualifying_run_json(day: u32, pass: bool) -> serde_json::Value {
+    fn qualifying_run_json(days_ago: i64, pass: bool) -> serde_json::Value {
+        let date = chrono::Utc::now().date_naive() - chrono::Duration::days(days_ago);
         serde_json::json!({
-            "generated_at": format!("2026-09-{day:02}T00:00:00Z"),
+            "generated_at": format!("{date}T00:00:00Z"),
             "dag_selection_pct": if pass { 0.97 } else { 0.5 },
             "tiers": [{
                 "tier": "sonnet5",
@@ -5608,7 +5609,7 @@ nodes:
             let path = dir.path().join(format!("run{day}.json"));
             fs::write(
                 &path,
-                serde_json::to_vec(&qualifying_run_json(day, true)).unwrap(),
+                serde_json::to_vec(&qualifying_run_json(3 - day, true)).unwrap(),
             )
             .unwrap();
             runs.push(path);
@@ -5639,7 +5640,7 @@ nodes:
             let path = dir.path().join(format!("run{day}.json"));
             fs::write(
                 &path,
-                serde_json::to_vec(&qualifying_run_json(day, true)).unwrap(),
+                serde_json::to_vec(&qualifying_run_json(3 - day, true)).unwrap(),
             )
             .unwrap();
             runs.push(path);
@@ -5679,7 +5680,7 @@ nodes:
             let path = dir.path().join(format!("run{day}.json"));
             fs::write(
                 &path,
-                serde_json::to_vec(&qualifying_run_json(day, true)).unwrap(),
+                serde_json::to_vec(&qualifying_run_json(2 - day, true)).unwrap(),
             )
             .unwrap();
             runs.push(path);

@@ -1464,7 +1464,8 @@ mod tests {
 
     #[test]
     fn evidence_beats_kb_and_revokes_a_prior_graduation_when_new_evidence_drops_below_floor() {
-        let d = |day: u32| NaiveDate::from_ymd_opt(2026, 8, day).unwrap();
+        let prior_date = NaiveDate::from_ymd_opt(2026, 8, 28).unwrap();
+        let as_of = NaiveDate::from_ymd_opt(2026, 9, 5).unwrap();
         let prior = RoleEvidence::new(
             true,
             true,
@@ -1473,20 +1474,14 @@ mod tests {
             vec!["r1".to_string(), "r2".to_string(), "r3".to_string()],
             Some(0.02),
             Some(4.0),
-            Some(d(28)),
-            today(),
+            Some(prior_date),
+            as_of,
         )
         .unwrap();
         assert!(prior.graduated);
 
-        let new_run = run(
-            "r4",
-            NaiveDate::from_ymd_opt(2026, 9, 5).unwrap(),
-            0.5,
-            Some(true),
-            Some(0.97),
-        );
-        let revoked = compute_role_evidence(Some(&prior), &[new_run], today()).unwrap();
+        let new_run = run("r4", as_of, 0.5, Some(true), Some(0.97));
+        let revoked = compute_role_evidence(Some(&prior), &[new_run], as_of).unwrap();
         assert!(
             !revoked.graduated,
             "a below-floor run must revoke a prior graduated=true, not preserve it"
@@ -1506,7 +1501,7 @@ mod tests {
     fn three_consecutive_qualifying_runs_graduate_two_do_not() {
         let d = |day: u32| NaiveDate::from_ymd_opt(2026, 9, day).unwrap();
         let two = vec![qualifying_run("r1", d(1)), qualifying_run("r2", d(2))];
-        let evidence_two = compute_role_evidence(None, &two, today()).unwrap();
+        let evidence_two = compute_role_evidence(None, &two, d(3)).unwrap();
         assert!(
             !evidence_two.graduated,
             "two qualifying runs must not graduate"
@@ -1517,7 +1512,7 @@ mod tests {
             qualifying_run("r2", d(2)),
             qualifying_run("r3", d(3)),
         ];
-        let evidence_three = compute_role_evidence(None, &three, today()).unwrap();
+        let evidence_three = compute_role_evidence(None, &three, d(3)).unwrap();
         assert!(
             evidence_three.graduated,
             "three consecutive qualifying runs must graduate"
