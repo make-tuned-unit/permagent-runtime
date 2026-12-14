@@ -754,36 +754,38 @@ mod tests {
 
     #[test]
     fn imported_manifest_must_exist_inside_the_selected_project() {
-        let root = tempfile::tempdir().unwrap();
-        std::fs::write(root.path().join("Cargo.lock"), "fixture").unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        std::fs::write(root.join("Cargo.lock"), "fixture").unwrap();
         let finding = Finding {
             id: "static-osv-OSV-1-123".into(),
             source: Some("local-sarif:osv-scanner".into()),
             location: Some("Cargo.lock".into()),
             ..Default::default()
         };
-        assert!(validate_local_manifests(root.path(), std::slice::from_ref(&finding)).is_ok());
+        assert!(validate_local_manifests(&root, std::slice::from_ref(&finding)).is_ok());
         let outside = Finding {
             location: Some("../outside/Cargo.lock".into()),
             ..finding
         };
-        assert!(validate_local_manifests(root.path(), &[outside]).is_err());
+        assert!(validate_local_manifests(&root, &[outside]).is_err());
     }
 
     #[cfg(unix)]
     #[test]
     fn imported_manifest_symlink_cannot_escape_the_project() {
-        let root = tempfile::tempdir().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
         let outside = tempfile::tempdir().unwrap();
         let external_manifest = outside.path().join("Cargo.lock");
         std::fs::write(&external_manifest, "fixture").unwrap();
-        std::os::unix::fs::symlink(&external_manifest, root.path().join("Cargo.lock")).unwrap();
+        std::os::unix::fs::symlink(&external_manifest, root.join("Cargo.lock")).unwrap();
         let finding = Finding {
             id: "static-osv-OSV-1-123".into(),
             location: Some("Cargo.lock".into()),
             ..Default::default()
         };
-        assert!(validate_local_manifests(root.path(), &[finding]).is_err());
+        assert!(validate_local_manifests(&root, &[finding]).is_err());
     }
 
     #[test]

@@ -8,8 +8,7 @@ use permagent::config::extensions::{set_extension, ExtensionEntry};
 /// Pin `Config::global()` to a per-run temp root BEFORE any test touches it.
 ///
 /// This binary is an integration test, so the library's own `cfg(test)` pin
-/// never runs for it: `test_batch_summarization_preserves_all_summaries` set
-/// `GOOSE_TOOL_CALL_CUTOFF` and `setup_agent_with_extension_manager` rewrote
+/// never runs for it. `setup_agent_with_extension_manager` rewrote
 /// the `extensions` section of the developer's REAL `~/.permagent/config.yaml`
 /// whenever `PERMAGENT_PATH_ROOT` was not exported by the runner — and did it
 /// concurrently with the live daemon's own writes to that file.
@@ -401,6 +400,10 @@ mod tests {
 
         #[async_trait]
         impl Provider for MockToolProvider {
+            fn cost_tier(&self) -> permagent::session::CostTier {
+                permagent::session::CostTier::LocalFree
+            }
+
             async fn stream(
                 &self,
                 _model_config: &ModelConfig,
@@ -493,6 +496,10 @@ mod tests {
 
         #[async_trait]
         impl Provider for ReactiveProvider {
+            fn cost_tier(&self) -> permagent::session::CostTier {
+                permagent::session::CostTier::LocalFree
+            }
+
             async fn stream(
                 &self,
                 _model_config: &ModelConfig,
@@ -720,6 +727,10 @@ mod tests {
 
         #[async_trait]
         impl Provider for MockAuthErrorProvider {
+            fn cost_tier(&self) -> permagent::session::CostTier {
+                permagent::session::CostTier::LocalFree
+            }
+
             async fn stream(
                 &self,
                 _model_config: &ModelConfig,
@@ -846,7 +857,6 @@ mod tests {
         use super::*;
         use async_trait::async_trait;
         use permagent::agents::SessionConfig;
-        use permagent::config::base::Config;
         use permagent::config::GooseMode;
         use permagent::conversation::message::Message;
         use permagent::model::ModelConfig;
@@ -903,6 +913,10 @@ mod tests {
 
         #[async_trait]
         impl Provider for SummarizationTestProvider {
+            fn cost_tier(&self) -> permagent::session::CostTier {
+                permagent::session::CostTier::LocalFree
+            }
+
             async fn stream(
                 &self,
                 _model_config: &ModelConfig,
@@ -944,12 +958,6 @@ mod tests {
         /// - The original tool pairs are marked invisible
         #[tokio::test]
         async fn test_batch_summarization_preserves_all_summaries() -> Result<()> {
-            // Set a low cutoff so we don't need hundreds of tool pairs.
-            // cutoff=2 means we need >2+10=12 visible tool pairs to trigger.
-            Config::global()
-                .set_param("GOOSE_TOOL_CALL_CUTOFF", 2)
-                .unwrap();
-
             let agent = Agent::new();
             let session_manager = agent.config.session_manager.clone();
             let provider = Arc::new(SummarizationTestProvider::new());
@@ -963,16 +971,19 @@ mod tests {
                 )
                 .await?;
 
-            agent.update_provider(provider, &session.id).await?;
+            agent.update_provider(provider.clone(), &session.id).await?;
 
-            // Pre-populate: start with a user message, then 13 tool call/response pairs
-            // (need > cutoff + 10 = 12 to trigger batch summarization)
+            // Enough visible pairs force a history rewrite on the next reply.
             let initial_msg = Message::user().with_text("help me read some files");
             session_manager
                 .add_message(&session.id, &initial_msg)
                 .await?;
 
-            for i in 0..13 {
+            let cutoff = permagent::context_mgmt::compute_tool_call_cutoff(
+                provider.get_model_config().context_limit(),
+                permagent::context_mgmt::DEFAULT_COMPACTION_THRESHOLD,
+            );
+            for i in 0..=cutoff + permagent::agents::observation_mask::FALLBACK_EXTRA_TOOL_CALLS {
                 let call_id = format!("precall_{}", i);
                 let req_msg = Message::assistant()
                     .with_tool_request(&call_id, Ok(CallToolRequestParams::new("read_file")))
@@ -1043,6 +1054,11 @@ mod tests {
                     .collect::<Vec<_>>()
             );
 
+            assert_eq!(
+                provider.summary_count.load(Ordering::SeqCst),
+                summaries.len()
+            );
+
             // Verify each summary is unique
             let summary_texts: std::collections::HashSet<String> =
                 summaries.iter().map(|m| m.as_concat_text()).collect();
@@ -1062,9 +1078,6 @@ mod tests {
                 "Expected 20 invisible tool messages (10 summarized pairs), got {}",
                 invisible_tool_msgs.len()
             );
-
-            // Clean up the config override
-            Config::global().delete("GOOSE_TOOL_CALL_CUTOFF").unwrap();
 
             Ok(())
         }
@@ -1229,6 +1242,10 @@ mod tests {
 
         #[async_trait]
         impl Provider for MultiStepProvider {
+            fn cost_tier(&self) -> permagent::session::CostTier {
+                permagent::session::CostTier::LocalFree
+            }
+
             async fn stream(
                 &self,
                 _model_config: &ModelConfig,
@@ -1480,6 +1497,10 @@ mod tests {
 
         #[async_trait]
         impl Provider for ReasoningToolProvider {
+            fn cost_tier(&self) -> permagent::session::CostTier {
+                permagent::session::CostTier::LocalFree
+            }
+
             async fn stream(
                 &self,
                 _model_config: &ModelConfig,

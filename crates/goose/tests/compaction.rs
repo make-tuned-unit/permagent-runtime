@@ -98,6 +98,10 @@ impl MockCompactionProvider {
 
 #[async_trait]
 impl Provider for MockCompactionProvider {
+    fn cost_tier(&self) -> permagent::session::CostTier {
+        permagent::session::CostTier::LocalFree
+    }
+
     async fn stream(
         &self,
         _model_config: &ModelConfig,

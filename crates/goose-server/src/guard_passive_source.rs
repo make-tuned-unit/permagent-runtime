@@ -433,12 +433,13 @@ mod tests {
 
     #[test]
     fn report_source_is_confined_to_a_relative_sarif_file() {
-        let root = tempfile::tempdir().unwrap();
-        std::fs::write(root.path().join("guard.sarif"), "{}").unwrap();
-        assert!(report_path(root.path(), "guard.sarif").is_ok());
-        assert!(report_path(root.path(), "../guard.sarif").is_err());
-        assert!(report_path(root.path(), "/tmp/guard.sarif").is_err());
-        assert!(report_path(root.path(), "guard.txt").is_err());
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        std::fs::write(root.join("guard.sarif"), "{}").unwrap();
+        assert!(report_path(&root, "guard.sarif").is_ok());
+        assert!(report_path(&root, "../guard.sarif").is_err());
+        assert!(report_path(&root, "/tmp/guard.sarif").is_err());
+        assert!(report_path(&root, "guard.txt").is_err());
     }
 
     #[test]

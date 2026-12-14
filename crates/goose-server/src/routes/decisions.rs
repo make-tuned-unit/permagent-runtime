@@ -1670,7 +1670,22 @@ mod tests {
         }
 
         crate::test_support::test_root();
-        let state = AppState::new(true).await.unwrap();
+        // The cron workers must live on this test's Tokio runtime.
+        let root = tempfile::tempdir().unwrap();
+        let sessions = Arc::new(permagent::session::SessionManager::new(
+            root.path().to_owned(),
+        ));
+        let manager = permagent::execution::manager::AgentManager::new(
+            sessions,
+            root.path().join("schedules.json"),
+            None,
+            permagent::config::GooseMode::default(),
+        )
+        .await
+        .unwrap();
+        let state = AppState::with_agent_manager(true, Some(Arc::new(manager)))
+            .await
+            .unwrap();
         for worker in state.agent_config.write().await.workers.values_mut() {
             worker.availability_check = "always".into();
         }

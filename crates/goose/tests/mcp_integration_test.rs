@@ -68,6 +68,10 @@ impl ProviderDef for MockProvider {
 
 #[async_trait]
 impl Provider for MockProvider {
+    fn cost_tier(&self) -> permagent::session::CostTier {
+        permagent::session::CostTier::LocalFree
+    }
+
     fn get_name(&self) -> &str {
         "mock"
     }
@@ -257,6 +261,14 @@ async fn test_replayed_session(
     let session_manager = Arc::new(permagent::session::SessionManager::new(
         temp_dir.path().to_path_buf(),
     ));
+    // The wire recordings include this session ID in request metadata.
+    const SESSION_ID: &str = "test-session-id";
+    sqlx::query("INSERT INTO sessions (id, working_dir) VALUES (?, ?)")
+        .bind(SESSION_ID)
+        .bind(temp_dir.path().to_string_lossy().as_ref())
+        .execute(&session_manager.pool_clone().await.unwrap())
+        .await
+        .unwrap();
     let extension_manager = Arc::new(ExtensionManager::new(
         provider,
         session_manager,
@@ -277,7 +289,7 @@ async fn test_replayed_session(
             }
             let tool_call = new_call;
             let ctx = permagent::agents::ToolCallContext::new(
-                "test-session-id".to_string(),
+                SESSION_ID.to_string(),
                 None,
                 Some("test-id".to_string()),
             );

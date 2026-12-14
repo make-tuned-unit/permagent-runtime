@@ -4843,21 +4843,6 @@ impl Agent {
                     .count()
                     .saturating_sub(pre_turn_tool_count);
 
-                let tool_pair_provider = self.provider().await?;
-                let tool_pair_accounting = self.compaction_completion(
-                    &session,
-                    Arc::clone(&tool_pair_provider),
-                    false,
-                ).await;
-                let _tool_pair_summarization_task = maybe_summarize_tool_pairs_accounted(
-                    tool_pair_provider,
-                    session_config.id.clone(),
-                    conversation.clone(),
-                    tool_call_cut_off,
-                    current_turn_tool_count,
-                    tool_pair_accounting,
-                );
-
                 let mut no_tools_called = true;
                 // What this turn actually produced, for `decide_empty_turn`: any
                 // non-empty assistant text, any tool request (parsed or not),

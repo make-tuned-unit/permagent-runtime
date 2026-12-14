@@ -40,7 +40,9 @@ use super::tool_execution::{ToolCallContext, ToolCallResult};
 use super::types::SharedProvider;
 use crate::agents::extension::{Envs, ProcessExit};
 use crate::agents::extension_malware_check;
-use crate::agents::mcp_client::{GooseMcpClientCapabilities, McpClient, McpClientTrait};
+use crate::agents::mcp_client::{
+    GooseMcpClientCapabilities, McpClient, McpClientTrait, McpSamplingContext,
+};
 use crate::builtin_extension::get_builtin_extension;
 use crate::config::extensions::name_to_key;
 use crate::config::paths::Paths;
@@ -336,7 +338,7 @@ struct ResolvedTool {
 async fn child_process_client(
     mut command: Command,
     timeout: &Option<u64>,
-    provider: SharedProvider,
+    sampling: McpSamplingContext,
     working_dir: &std::path::Path,
     docker_container: Option<String>,
     client_name: String,
@@ -372,10 +374,10 @@ async fn child_process_client(
         Ok::<String, std::io::Error>(String::from_utf8_lossy(&all_stderr).into())
     });
 
-    let client_result = McpClient::connect_with_container(
+    let client_result = McpClient::connect_with_sampling(
         transport,
         Duration::from_secs(resolve_timeout(*timeout)),
-        provider,
+        sampling,
         docker_container,
         client_name,
         capabilities,
@@ -521,7 +523,7 @@ async fn create_streamable_http_client(
     headers: &HashMap<String, String>,
     name: &str,
     socket: Option<&str>,
-    provider: SharedProvider,
+    sampling: McpSamplingContext,
     client_name: String,
     capabilities: GooseMcpClientCapabilities,
     roots_dir: &std::path::Path,
@@ -534,7 +536,7 @@ async fn create_streamable_http_client(
             headers,
             name,
             socket_path,
-            provider,
+            sampling,
             client_name,
             capabilities,
             roots_dir,
@@ -574,10 +576,11 @@ async fn create_streamable_http_client(
 
     let timeout_duration = Duration::from_secs(resolve_timeout(timeout));
 
-    let client_res = McpClient::connect(
+    let client_res = McpClient::connect_with_sampling(
         transport,
         timeout_duration,
-        provider.clone(),
+        sampling.clone(),
+        None,
         client_name.clone(),
         capabilities.clone(),
         roots_dir.to_path_buf(),
@@ -601,10 +604,11 @@ async fn create_streamable_http_client(
                     StreamableHttpClientTransportConfig::with_uri(uri),
                 );
                 Ok(Box::new(
-                    McpClient::connect(
+                    McpClient::connect_with_sampling(
                         transport,
                         timeout_duration,
-                        provider,
+                        sampling,
+                        None,
                         client_name,
                         capabilities,
                         roots_dir.to_path_buf(),
@@ -627,7 +631,7 @@ async fn create_unix_socket_http_client(
     headers: &HashMap<String, String>,
     name: &str,
     socket_path: &str,
-    provider: SharedProvider,
+    sampling: McpSamplingContext,
     client_name: String,
     capabilities: GooseMcpClientCapabilities,
     roots_dir: &std::path::Path,
@@ -661,10 +665,11 @@ async fn create_unix_socket_http_client(
 
     let timeout_duration = Duration::from_secs(resolve_timeout(timeout));
 
-    let client_res = McpClient::connect(
+    let client_res = McpClient::connect_with_sampling(
         transport,
         timeout_duration,
-        provider.clone(),
+        sampling.clone(),
+        None,
         client_name.clone(),
         capabilities.clone(),
         roots_dir.to_path_buf(),
@@ -869,7 +874,7 @@ impl ExtensionManager {
                     headers,
                     name,
                     socket.as_deref(),
-                    self.provider.clone(),
+                    self.sampling_context(),
                     self.client_name.clone(),
                     capabilities,
                     working_dir,
@@ -911,7 +916,7 @@ impl ExtensionManager {
                     child_process_client(
                         command,
                         timeout,
-                        self.provider.clone(),
+                        self.sampling_context(),
                         working_dir,
                         container.map(|container| container.id().to_string()),
                         self.client_name.clone(),
@@ -942,7 +947,7 @@ impl ExtensionManager {
                     child_process_client(
                         command,
                         timeout,
-                        self.provider.clone(),
+                        self.sampling_context(),
                         working_dir,
                         container.map(|container| container.id().to_string()),
                         self.client_name.clone(),
@@ -958,6 +963,13 @@ impl ExtensionManager {
             }
         };
         Ok((client, temp_dir))
+    }
+
+    fn sampling_context(&self) -> McpSamplingContext {
+        McpSamplingContext {
+            provider: self.provider.clone(),
+            session_manager: self.context.session_manager.clone(),
+        }
     }
 
     pub fn get_context(&self) -> &PlatformExtensionContext {
@@ -1178,7 +1190,7 @@ impl ExtensionManager {
                         let client = child_process_client(
                             command,
                             &Some(timeout_secs),
-                            self.provider.clone(),
+                            self.sampling_context(),
                             &effective_working_dir,
                             Some(container_id.to_string()),
                             self.client_name.clone(),
@@ -1196,10 +1208,11 @@ impl ExtensionManager {
                         };
 
                         Box::new(
-                            McpClient::connect(
+                            McpClient::connect_with_sampling(
                                 (client_read, client_write),
                                 Duration::from_secs(timeout_secs),
-                                self.provider.clone(),
+                                self.sampling_context(),
+                                None,
                                 self.client_name.clone(),
                                 capabilities,
                                 effective_working_dir.clone(),

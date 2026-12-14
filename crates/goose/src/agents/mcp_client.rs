@@ -2,6 +2,7 @@ use crate::action_required_manager::ActionRequiredManager;
 use crate::agents::reply_parts::AccountedFastCompletion;
 use crate::agents::tool_execution::ToolCallContext;
 use crate::agents::types::SharedProvider;
+use crate::session::SessionManager;
 use crate::session_context::{SESSION_ID_HEADER, WORKING_DIR_HEADER};
 use rmcp::model::{
     CreateElicitationRequestParams, CreateElicitationResult, ElicitationAction, ErrorCode,
@@ -107,9 +108,25 @@ pub trait McpClientTrait: Send + Sync {
     }
 }
 
+/// Provider and durable session store used to account for MCP sampling requests.
+#[derive(Clone)]
+pub(super) struct McpSamplingContext {
+    pub(super) provider: SharedProvider,
+    pub(super) session_manager: Arc<SessionManager>,
+}
+
+impl From<SharedProvider> for McpSamplingContext {
+    fn from(provider: SharedProvider) -> Self {
+        Self {
+            provider,
+            session_manager: Arc::new(SessionManager::instance()),
+        }
+    }
+}
+
 pub struct GooseClient {
     notification_handlers: Arc<Mutex<Vec<Sender<ServerNotification>>>>,
-    provider: SharedProvider,
+    sampling: McpSamplingContext,
     session_id: Mutex<Option<String>>,
     client_name: String,
     capabilities: GooseMcpClientCapabilities,
@@ -124,9 +141,25 @@ impl GooseClient {
         capabilities: GooseMcpClientCapabilities,
         working_dir: PathBuf,
     ) -> Self {
+        Self::with_sampling(
+            handlers,
+            provider.into(),
+            client_name,
+            capabilities,
+            working_dir,
+        )
+    }
+
+    fn with_sampling(
+        handlers: Arc<Mutex<Vec<Sender<ServerNotification>>>>,
+        sampling: McpSamplingContext,
+        client_name: String,
+        capabilities: GooseMcpClientCapabilities,
+        working_dir: PathBuf,
+    ) -> Self {
         GooseClient {
             notification_handlers: handlers,
-            provider,
+            sampling,
             session_id: Mutex::new(None),
             client_name,
             capabilities,
@@ -221,6 +254,7 @@ impl ClientHandler for GooseClient {
         context: RequestContext<RoleClient>,
     ) -> Result<CreateMessageResult, ErrorData> {
         let provider = self
+            .sampling
             .provider
             .lock()
             .await
@@ -263,7 +297,7 @@ impl ClientHandler for GooseClient {
                 None,
             )
         })?;
-        let manager = Arc::new(crate::session::SessionManager::instance());
+        let manager = Arc::clone(&self.sampling.session_manager);
         let session = manager
             .get_session(durable_session_id, false)
             .await
@@ -444,12 +478,37 @@ impl McpClient {
         T: IntoTransport<RoleClient, E, A>,
         E: std::error::Error + From<std::io::Error> + Send + Sync + 'static,
     {
+        Self::connect_with_sampling(
+            transport,
+            timeout,
+            provider.into(),
+            docker_container,
+            client_name,
+            capabilities,
+            working_dir,
+        )
+        .await
+    }
+
+    pub(super) async fn connect_with_sampling<T, E, A>(
+        transport: T,
+        timeout: std::time::Duration,
+        sampling: McpSamplingContext,
+        docker_container: Option<String>,
+        client_name: String,
+        capabilities: GooseMcpClientCapabilities,
+        working_dir: PathBuf,
+    ) -> Result<Self, ClientInitializeError>
+    where
+        T: IntoTransport<RoleClient, E, A>,
+        E: std::error::Error + From<std::io::Error> + Send + Sync + 'static,
+    {
         let notification_subscribers =
             Arc::new(Mutex::new(Vec::<mpsc::Sender<ServerNotification>>::new()));
 
-        let client = GooseClient::new(
+        let client = GooseClient::with_sampling(
             notification_subscribers.clone(),
-            provider,
+            sampling,
             client_name.clone(),
             capabilities.clone(),
             working_dir,

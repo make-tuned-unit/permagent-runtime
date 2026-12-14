@@ -132,6 +132,13 @@ pub type SharedSpeakerVerifier =
 
 impl AppState {
     pub async fn new(tls: bool) -> anyhow::Result<Arc<AppState>> {
+        Self::with_agent_manager(tls, None).await
+    }
+
+    pub(crate) async fn with_agent_manager(
+        tls: bool,
+        agent_manager: Option<Arc<AgentManager>>,
+    ) -> anyhow::Result<Arc<AppState>> {
         register_builtin_extensions(permagent_mcp::BUILTIN_EXTENSIONS.clone());
 
         // This daemon serves the Decision Inbox answer path (routes/decisions.rs)
@@ -142,7 +149,10 @@ impl AppState {
         // in-process headless agents (scheduled jobs) are excluded agent-side.
         permagent::decisions::mark_process_serves_inbox();
 
-        let agent_manager = AgentManager::instance().await?;
+        let agent_manager = match agent_manager {
+            Some(manager) => manager,
+            None => AgentManager::instance().await?,
+        };
         let tunnel_manager = Arc::new(TunnelManager::new(tls));
         let gateway_manager = Arc::new(GatewayManager::new(agent_manager.clone())?);
 

@@ -72,6 +72,10 @@ impl std::fmt::Debug for ParkingProvider {
 
 #[async_trait::async_trait]
 impl Provider for ParkingProvider {
+    fn cost_tier(&self) -> permagent::session::CostTier {
+        permagent::session::CostTier::LocalFree
+    }
+
     fn get_name(&self) -> &str {
         "test-parking"
     }
