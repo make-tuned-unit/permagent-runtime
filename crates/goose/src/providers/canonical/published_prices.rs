@@ -353,7 +353,7 @@ pub const PUBLISHED: &[Published] = &[
     // Moonshot Kimi K3.1 Pro (Dec 2026, 1M context, flat pricing): $2/$10,
     // $0.20 cache read; highspeed tier $4/$20, $0.40 cache read.
     Published {
-        provider: "moonshot",
+        provider: "moonshotai",
         model: "kimi-k3.1-pro",
         read_on: "2026-12-08",
         pricing: Pricing {
@@ -367,7 +367,7 @@ pub const PUBLISHED: &[Published] = &[
         reasoning: true,
     },
     Published {
-        provider: "moonshot",
+        provider: "moonshotai",
         model: "kimi-k3.1-pro-highspeed",
         read_on: "2026-12-08",
         pricing: Pricing {
@@ -750,6 +750,8 @@ fn warn_correction_lapsed(
 
 /// The published row for this canonical `provider`/`model`, if one is recorded.
 pub fn published_model(provider: &str, model: &str) -> Option<&'static Published> {
+    let provider = provider.to_ascii_lowercase();
+    let provider = super::map_provider_name(&provider);
     PUBLISHED
         .iter()
         .find(|p| p.provider.eq_ignore_ascii_case(provider) && p.model.eq_ignore_ascii_case(model))
@@ -1656,6 +1658,16 @@ mod tests {
         let displayed = display_price("moonshot", "kimi-k2.5")
             .expect("the picker should use Kimi's exact endpoint row");
         assert_eq!((displayed.input, displayed.output), (0.60, 3.00));
+        // Both Pro variants must resolve even when the registry lacks the model.
+        for model in ["kimi-k3.1-pro", "kimi-k3.1-pro-highspeed"] {
+            let row = published_model("Moonshot", model).unwrap();
+            assert_eq!(row.provider, "moonshotai");
+            let canonical = super::super::maybe_get_canonical_model("moonshot", model).unwrap();
+            assert_eq!(canonical.id, format!("moonshotai/{model}"));
+            let displayed = display_price("moonshot", model).unwrap();
+            assert_eq!(Some(displayed.input), row.pricing.input);
+            assert_eq!(Some(displayed.output), row.pricing.output);
+        }
         // A model upstream still lists resolves through the same mapping.
         assert!(super::super::maybe_get_pricing("moonshot", "kimi-k2.6").is_some());
     }
