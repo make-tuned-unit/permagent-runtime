@@ -4407,38 +4407,26 @@ mod tests {
         );
     }
 
-    /// b19: the post-task sweep kills (and counts) a process still running with
-    /// the run dir in its command line. The `; true` keeps `sh` from exec-ing
-    /// straight into `sleep`, which would replace the command line the sweep
-    /// reads; the planted process leads its own group so the test can also
-    /// clean up the `sleep` the sweep leaves behind.
+    /// The post-task sweep counts a process whose command line names the run
+    /// directory exactly once, even on Linux where its cwd also matches.
     #[cfg(unix)]
     #[test]
     fn sweep_orphans_kills_and_counts_a_planted_process() {
         let dir = tempfile::tempdir().unwrap();
         let run_dir = dir.path().join("tier-task-1-0");
         fs::create_dir_all(&run_dir).unwrap();
-        let mut cmd = Command::new("sh");
-        cmd.arg("-c")
-            .arg("sleep 300; true")
-            .arg(run_dir.join("planted"))
-            .current_dir(&run_dir);
+        let marker = run_dir.join("planted");
+        fs::File::create(&marker).unwrap();
+        let mut cmd = Command::new("tail");
+        cmd.arg("-f").arg(&marker).current_dir(&run_dir);
         lead_own_process_group(&mut cmd);
         let mut child = cmd.spawn().unwrap();
-        let pid = child.id();
-        // Give `ps` a moment to see the process with its final command line.
-        std::thread::sleep(Duration::from_millis(300));
         let killed = sweep_orphans(&run_dir);
-        let reaped = child.wait().unwrap();
-        signal_group(pid, "-KILL");
-        assert_eq!(
-            killed, 1,
-            "the planted shell is the only process naming the run dir"
-        );
-        assert!(
-            reaped.code().is_none(),
-            "killed by a signal, not a clean exit"
-        );
+        let (exit, timed_out) =
+            wait_with_timeout(&mut child, Duration::from_secs(2), Duration::ZERO).unwrap();
+        assert_eq!(killed, 1);
+        assert!(!timed_out, "the sweep must terminate the planted process");
+        assert_eq!(exit, None, "the planted process must exit by signal");
     }
 
     /// An ordinary (non-selection) fixture must never carry a
