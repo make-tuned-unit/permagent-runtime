@@ -63,10 +63,13 @@ class SandboxTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             secret = Path(tmp) / "secret"
             secret.write_text("private")
+            # Fresh checkouts lack the optional benchmark download. Probe an
+            # existing file in the checkout so a missing path cannot mask a read.
+            dataset = DATASET if DATASET.is_file() else Path(__file__).resolve()
             for body in [
                 f"open({str(secret)!r}).read()",
                 f"open({str(secret)!r}, 'w').write('changed')",
-                f"open({str(DATASET)!r}, 'rb')",
+                f"open({str(dataset)!r}, 'rb')",
                 "open('/etc/passwd')",
             ]:
                 with self.subTest(body=body):
