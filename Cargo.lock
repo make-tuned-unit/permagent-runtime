@@ -4676,7 +4676,7 @@ dependencies = [
 
 [[package]]
 name = "goose-test"
-version = "1.31.0"
+version = "1.32.0"
 dependencies = [
  "clap",
  "serde_json",
@@ -4684,7 +4684,7 @@ dependencies = [
 
 [[package]]
 name = "goose-test-support"
-version = "1.31.0"
+version = "1.32.0"
 dependencies = [
  "axum",
  "env-lock",
@@ -7438,7 +7438,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "permagent"
-version = "1.31.0"
+version = "1.32.0"
 dependencies = [
  "agent-client-protocol-schema 0.12.2",
  "ahash",
@@ -7588,7 +7588,7 @@ dependencies = [
 
 [[package]]
 name = "permagent-cli"
-version = "1.31.0"
+version = "1.32.0"
 dependencies = [
  "anstream",
  "anyhow",
@@ -7653,7 +7653,7 @@ dependencies = [
 
 [[package]]
 name = "permagent-daemon"
-version = "1.31.0"
+version = "1.32.0"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -7734,7 +7734,7 @@ dependencies = [
 
 [[package]]
 name = "permagent-eval"
-version = "1.31.0"
+version = "1.32.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -7753,7 +7753,7 @@ dependencies = [
 
 [[package]]
 name = "permagent-harvester"
-version = "1.31.0"
+version = "1.32.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -7774,7 +7774,7 @@ dependencies = [
 
 [[package]]
 name = "permagent-mcp"
-version = "1.31.0"
+version = "1.32.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

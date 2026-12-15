@@ -6,6 +6,7 @@ import { useTheme } from '../../styles/useTheme';
 import { useCommandCenter } from '../../lib/store';
 import { useGlass } from '../common/Glass';
 import { Tooltip } from '../common/Tooltip';
+import { prepareChat } from './lazyChat';
 import { Button } from '../common/Button';
 
 const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -32,9 +33,10 @@ export const LAUNCHER_FOOTER_ATTR = 'data-pa-launcher-footer';
 
 /** The extra distance, beyond `CHAT_LAUNCHER_MARGIN`, the pill must sit above
  *  the viewport's bottom edge to clear every visible marked footer. */
-export function footerClearance(): number {
+const footerSelector = `[${LAUNCHER_FOOTER_ATTR}]`;
+export function footerClearance(footers: Iterable<Element> = document.querySelectorAll(footerSelector)): number {
   let max = 0;
-  for (const el of document.querySelectorAll(`[${LAUNCHER_FOOTER_ATTR}]`)) {
+  for (const el of footers) {
     const r = el.getBoundingClientRect();
     if (r.height <= 0 || r.width <= 0) continue; // hidden (display: none, unmounted tab)
     max = Math.max(max, window.innerHeight - r.top);
@@ -179,35 +181,6 @@ export function ChatLauncher() {
     };
   }, [chatWindowOpen, chatDockOpen, setChatLauncherSize, footerInset]);
 
-  // B2: track the tallest visible marked footer so the pill can sit clear of
-  // it. Recomputed on the same triggers as the scroll-clearance pass below
-  // (DOM changes, resize) plus its own ResizeObserver on each marked footer —
-  // CostStatusline's own width changes with the pill's width (their inset
-  // math is circular by one frame, which settles immediately since neither
-  // side's height depends on the other's).
-  useEffect(() => {
-    if (!visible) { setFooterInset(0); return; }
-    const recompute = () => setFooterInset(prev => {
-      const next = footerClearance();
-      return prev === next ? prev : next;
-    });
-    recompute();
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(recompute);
-    for (const el of document.querySelectorAll(`[${LAUNCHER_FOOTER_ATTR}]`)) observer?.observe(el);
-    const mutationObserver = typeof MutationObserver === 'undefined' ? null : new MutationObserver(() => {
-      recompute();
-      observer?.disconnect();
-      for (const el of document.querySelectorAll(`[${LAUNCHER_FOOTER_ATTR}]`)) observer?.observe(el);
-    });
-    mutationObserver?.observe(document.body, { childList: true, subtree: true });
-    window.addEventListener('resize', recompute);
-    return () => {
-      observer?.disconnect();
-      mutationObserver?.disconnect();
-      window.removeEventListener('resize', recompute);
-    };
-  }, [visible]);
-
   // Mark the scroll regions under the pill (see `scrollersUnderPill`). Re-run
   // when the DOM under it changes — switching tabs swaps the whole view, and a
   // view's scroll region mounts after its data loads — when the window
@@ -223,11 +196,23 @@ export function ChatLauncher() {
   // hidden pill reserves nothing.
   useEffect(() => {
     const pill = buttonRef.current;
-    if (!visible || !pill) return;
+    if (!visible || !pill) { setFooterInset(0); return; }
+    // Scan once, then inspect inserted subtrees. Reconnecting every resize
+    // observer on every mutation caused full-page queries even for a clock.
+    const footers = new Set<Element>();
+    const measure = () => setFooterInset(footerClearance(footers));
+    const sizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
+    const add = (el: Element) => {
+      if (footers.has(el)) return;
+      footers.add(el);
+      sizes?.observe(el);
+    };
+    document.querySelectorAll(footerSelector).forEach(add);
     const marked = new Set<Element>();
     let frame = 0;
     const sync = () => {
       frame = 0;
+      measure();
       const next = scrollersUnderPill(pill);
       for (const el of marked) {
         if (!next.has(el)) { el.removeAttribute(LAUNCHER_CLEARANCE_ATTR); marked.delete(el); }
@@ -242,13 +227,31 @@ export function ChatLauncher() {
       else sync();
     };
     sync();
-    const observer = typeof MutationObserver === 'function' ? new MutationObserver(schedule) : null;
-    observer?.observe(document.body, { childList: true, subtree: true });
+    const observer = typeof MutationObserver === 'function' ? new MutationObserver(changes => {
+      for (const change of changes) {
+        if (change.type === 'attributes' && change.target instanceof Element && change.target.matches(footerSelector)) {
+          add(change.target);
+        }
+        for (const node of change.addedNodes) {
+          if (!(node instanceof Element)) continue;
+          if (node.matches(footerSelector)) add(node);
+          if (node.childElementCount) node.querySelectorAll(footerSelector).forEach(add);
+        }
+      }
+      for (const el of footers) {
+        if (el.isConnected && el.hasAttribute(LAUNCHER_FOOTER_ATTR)) continue;
+        sizes?.unobserve?.(el);
+        footers.delete(el);
+      }
+      schedule();
+    }) : null;
+    observer?.observe(document.body, { childList: true, subtree: true, attributeFilter: [LAUNCHER_FOOTER_ATTR] });
     window.addEventListener('resize', schedule);
     document.addEventListener('scroll', schedule, { capture: true, passive: true });
     return () => {
       if (frame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame);
       observer?.disconnect();
+      sizes?.disconnect();
       window.removeEventListener('resize', schedule);
       document.removeEventListener('scroll', schedule, { capture: true });
       for (const el of marked) el.removeAttribute(LAUNCHER_CLEARANCE_ATTR);
@@ -455,6 +458,8 @@ export function ChatLauncher() {
       data-chat-launcher=""
       ref={buttonRef}
       aria-label={`Chat with ${agentName}`}
+      onPointerEnter={prepareChat}
+      onFocus={prepareChat}
       onClick={openChatWindow}
       style={{
       position: 'fixed', bottom: CHAT_LAUNCHER_MARGIN + footerInset, right: CHAT_LAUNCHER_MARGIN, zIndex: z.launcher,

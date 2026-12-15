@@ -1,5 +1,5 @@
 import { useLoader, useThree } from '@react-three/fiber';
-import { ImageBitmapLoader, Loader, LoadingManager, Texture, TextureLoader, LinearFilter, NoColorSpace, RepeatWrapping, SRGBColorSpace, type WebGLRenderer } from 'three';
+import { ImageBitmapLoader, Loader, LoadingManager, Texture, TextureLoader, NoColorSpace, RepeatWrapping, SRGBColorSpace, type WebGLRenderer } from 'three';
 import { measureForumStartup, scheduleForumStartup } from './forumStartup';
 import { forumAssetManager, guardForumAssetRequest, noteForumAssetRequest } from './forumAssetRetry';
 
@@ -48,7 +48,7 @@ function prepare(renderer: WebGLRenderer, texture: Texture): Upload {
   }
   return entry;
 }
-export type ForumTexturePreset = 'color' | 'panorama' | 'surface-color' | 'surface-data' | 'leaf';
+export type ForumTexturePreset = 'color' | 'surface-color' | 'surface-data';
 const configured = new WeakMap<Texture, ForumTexturePreset>();
 function configure(texture: Texture, preset: ForumTexturePreset) {
   if (configured.get(texture) === preset) return;
@@ -57,8 +57,6 @@ function configure(texture: Texture, preset: ForumTexturePreset) {
   // force another synchronous transfer during the first scene render.
   texture.colorSpace = preset === 'surface-data' ? NoColorSpace : SRGBColorSpace;
   if (preset.startsWith('surface')) { texture.wrapS = texture.wrapT = RepeatWrapping; texture.anisotropy = 4; }
-  if (preset === 'leaf') texture.anisotropy = 4;
-  if (preset === 'panorama') { texture.generateMipmaps = false; texture.minFilter = texture.magFilter = LinearFilter; }
   texture.needsUpdate = true; configured.set(texture, preset);
 }
 export function useForumTexture<T extends string | string[]>(input: T, preset: ForumTexturePreset | ((index: number) => ForumTexturePreset) = 'color'): T extends string[] ? Texture[] : Texture {

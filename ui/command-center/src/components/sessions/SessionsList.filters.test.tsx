@@ -72,7 +72,7 @@ beforeEach(() => {
   forkSession.mockClear().mockResolvedValue({ sessionId: 'forked-1' });
   useCommandCenter.setState({
     sessions: [CHAT, AGENT, SCHEDULED],
-    sessionsError: false,
+    sessionsError: false, chatDraftsBySession: {},
     loadSessions: vi.fn(),
     switchToSession: vi.fn(() => Promise.resolve()),
     deleteSession: vi.fn(() => Promise.resolve()),
@@ -168,7 +168,7 @@ describe('S3 — search', () => {
     // Before the debounced search resolves: the client-side filter alone finds nothing.
     expect(container.querySelectorAll('[data-testid="session-row"]').length).toBe(0);
     await act(async () => { vi.advanceTimersByTime(300); await Promise.resolve(); await Promise.resolve(); });
-    expect(searchSessions).toHaveBeenCalledWith('a word only inside a later message');
+    expect(searchSessions).toHaveBeenCalledWith('a word only inside a later message', 50, expect.any(AbortSignal));
     expect(container.querySelectorAll('[data-testid="session-row"]').length).toBe(1);
     vi.useRealTimers();
   });
@@ -290,4 +290,74 @@ describe('rename — 2026-09-25 coordinator finding: a single click must never s
     const inputAfter = container.querySelector('input:not([type="search"])') as HTMLInputElement;
     expect(inputAfter.value).toBe('Staging key rotation runbook');
   });
+});
+
+it('shows unsent drafts across session kinds without exposing unsent text or file names', async () => {
+  useCommandCenter.setState({ chatDraftsBySession: {
+    'chat-1': { text: 'private text', files: [] },
+    'agent-1': { text: '', files: [new File(['data'], 'private-file.png')] },
+    'sched-1': { text: '  ', files: [] },
+  } });
+  render();
+  await act(async () => { await Promise.resolve(); });
+  expect(filterChip('draft').textContent).toContain('2');
+  act(() => filterChip('draft').click());
+  expect(container.querySelectorAll('[data-testid="session-row"]').length).toBe(2);
+  expect(container.textContent).not.toContain('private');
+});
+
+it('immediately retires old transcript matches and offers retry when the new query stalls', async () => {
+  vi.useFakeTimers();
+  try {
+    searchSessions.mockResolvedValueOnce([{ id: 'chat-1' }]).mockImplementationOnce(() => new Promise(() => {}));
+    render();
+    const input = container.querySelector<HTMLInputElement>('[data-testid="sessions-search"]')!;
+    const type = (value: string) => act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    type('hidden first match');
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(container.querySelector('[data-testid="session-row"]')).toBeTruthy();
+    type('different text');
+    expect(container.querySelector('[data-testid="session-row"]')).toBeNull();
+    expect(container.textContent).toContain('Searching messages');
+    await act(async () => { await vi.advanceTimersByTimeAsync(10500); });
+    expect(container.textContent).toContain('Showing local matches');
+    const retry = Array.from(container.querySelectorAll('button')).find(b => b.textContent === 'Retry search')!;
+    act(() => retry.click());
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(searchSessions).toHaveBeenCalledTimes(3);
+    expect(container.textContent).not.toContain('Retry search');
+  } finally { vi.useRealTimers(); }
+});
+
+it('searches unsent text and file names locally without leaking the query when leaving Drafts', async () => {
+  vi.useFakeTimers();
+  try {
+    useCommandCenter.setState({ chatDraftsBySession: {
+      'chat-1': { text: 'Confidential plan', files: [] },
+      'agent-1': { text: '', files: [new File(['data'], 'budget.pdf')] },
+    } });
+    render();
+    act(() => filterChip('draft').click());
+    const input = container.querySelector<HTMLInputElement>('[data-testid="sessions-search"]')!;
+    const type = (value: string) => act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    type('confidential');
+    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    expect(container.querySelectorAll('[data-testid="session-row"]')).toHaveLength(1);
+    expect(container.textContent).toContain('staging keys');
+    type('budget.PDF');
+    expect(container.querySelectorAll('[data-testid="session-row"]')).toHaveLength(1);
+    expect(container.textContent).not.toContain('staging keys');
+    act(() => filterChip('conversation').click());
+    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    expect(input.value).toBe('');
+    expect(searchSessions).not.toHaveBeenCalled();
+    act(() => filterChip('draft').click());
+    expect(input.value).toBe('budget.PDF');
+  } finally { vi.useRealTimers(); }
 });

@@ -1,10 +1,31 @@
-import { useEffect, useMemo, useState, useSyncExternalStore, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { Button } from '../../common/Button';
 import { TextArea, TextField } from '../../common/Field';
 import { useTheme } from '../../../styles/useTheme';
+import type { SplitTiming } from './splitTiming';
 import type { MeshLinkDiagnostics, MeshRoomController } from './meshRoom';
-import { VerifiedRoomTextSession } from './verifiedRoomText';
+import { AgentHandoff } from './AgentHandoff';
+import { createRoomText } from './roomHandoff';
 import { MESH_SPLIT_LIMITS, MESH_SPLIT_MODEL, type MeshSplitRole } from '../../../services/meshSplitExecutor';
+
+const ms = (n: number) => `${n.toLocaleString(undefined, { maximumFractionDigits: 1 })} ms`;
+const kib = (n: number) => `${(n / 1024).toLocaleString(undefined, { maximumFractionDigits: 1 })} KiB`;
+
+function RunDetails({ timing }: { timing: SplitTiming }) {
+  return <details>
+    <summary>Run details · {timing.generatedTokens} output tokens in {ms(timing.totalMs)}</summary>
+    <div className="verified-link-estimate">
+      <dl className="verified-link-readout">
+        <div><dt>Prompt with template</dt><dd>{timing.promptPositions} tokens</dd></div>
+        {timing.firstTokenMs !== null && <div><dt>First token</dt><dd>{ms(timing.firstTokenMs)}</dd></div>}
+        {timing.medianGapMs !== null && <div><dt>Median gap</dt><dd>{ms(timing.medianGapMs)}</dd></div>}
+        {timing.p95GapMs !== null && <div><dt>95th percentile gap</dt><dd>{ms(timing.p95GapMs)}</dd></div>}
+        <div><dt>Activation messages sent</dt><dd>{kib(timing.activationPacketBytes)}</dd></div>
+      </dl>
+      <small>Measured on this Mac from peer acceptance, including both runners and the link. Message sizes include JSON and base64, excluding transport headers and replies.</small>
+    </div>
+  </details>;
+}
 
 function LinkLatency({ room }: { room: MeshRoomController }) {
   const { colors } = useTheme();
@@ -12,15 +33,20 @@ function LinkLatency({ room }: { room: MeshRoomController }) {
   const [result, setResult] = useState('');
   const [tokens, setTokens] = useState('128');
   const [sample, setSample] = useState<MeshLinkDiagnostics | null>(null);
-  const tokenCount = Number(tokens);
-  const validTokenCount = Number.isInteger(tokenCount) && tokenCount >= 1 && tokenCount <= 4096;
-  const bytesPerToken = 1_152;
-  const payloadBytes = validTokenCount ? tokenCount * bytesPerToken : 0;
+  const [output, setOutput] = useState('32');
+  const prompt = Number(tokens);
+  const generated = Number(output);
+  const { maxPromptTokens, maxOutputTokens, maxChunkPositions } = MESH_SPLIT_LIMITS;
+  const valid = Number.isInteger(prompt) && prompt >= 1 && prompt <= maxPromptTokens
+    && Number.isInteger(generated) && generated >= 1 && generated <= maxOutputTokens;
+  // Nonfinal prefill chunks stream without a return. The last prefill chunk
+  // obtains token one. All subsequent tokens require one serial exchange.
+  const encoded = Math.ceil(MESH_SPLIT_MODEL.activationBytesPerPosition / 3) * 4;
   const rtt = sample?.roundTripTimeMs;
   const uploadBps = sample?.availableOutgoingBitrateBps;
-  const estimateMs = validTokenCount && rtt != null && uploadBps != null && uploadBps > 0
-    ? tokenCount * rtt + payloadBytes * 8_000 / uploadBps
-    : null;
+  const transfer = uploadBps != null && uploadBps > 0 ? encoded * 8_000 / uploadBps : null;
+  const first = rtt != null && transfer !== null ? rtt + prompt * transfer : null;
+  const next = rtt != null && transfer !== null ? rtt + transfer : null;
   const measure = async () => {
     setReading(true);
     try {
@@ -48,35 +74,37 @@ function LinkLatency({ room }: { room: MeshRoomController }) {
         <summary>Network estimate</summary>
         <div className="verified-link-estimate">
           <label className="verified-link-token-count">
-            Tokens to estimate
-            <TextField
-              aria-label="Tokens to estimate"
-              type="number"
-              min={1}
-              max={4096}
-              step={1}
-              size="small"
-              value={tokens}
-              onChange={event => setTokens(event.currentTarget.value)}
-            />
+            Prompt with template
+            <TextField type="number" min={1} max={maxPromptTokens} step={1} size="small"
+              value={tokens} onChange={event => setTokens(event.currentTarget.value)} />
           </label>
-          {!validTokenCount && <p role="alert">Enter a whole number from 1 to 4,096.</p>}
-          {validTokenCount && (
+          <label className="verified-link-token-count">
+            Output tokens
+            <TextField type="number" min={1} max={maxOutputTokens} step={1} size="small"
+              value={output} onChange={event => setOutput(event.currentTarget.value)} />
+          </label>
+          {!valid && <p role="alert">Use 1–{maxPromptTokens} prompt tokens and 1–{maxOutputTokens} output tokens. Enter whole numbers.</p>}
+          {valid && <>
             <dl className="verified-link-readout" aria-live="polite">
-              <div><dt>One-way payload</dt><dd>{(payloadBytes / 1024).toLocaleString(undefined, { maximumFractionDigits: 1 })} KiB</dd></div>
+              <div><dt>Prompt messages</dt><dd>{Math.ceil(prompt / maxChunkPositions)}</dd></div>
+              <div><dt>Encoded activations</dt><dd>{kib((prompt + generated - 1) * encoded)}</dd></div>
               {uploadBps != null && uploadBps > 0 && (
-                <div><dt>Estimated upload</dt><dd>{(uploadBps / 1_000_000).toFixed(2)} Mbps</dd></div>
+                <div><dt>Browser upload estimate</dt><dd>{(uploadBps / 1_000_000).toFixed(2)} Mbps</dd></div>
               )}
-              {estimateMs !== null && (
-                <div><dt>Estimated network time</dt><dd>{Math.ceil(estimateMs).toLocaleString()} ms</dd></div>
-              )}
+              {first !== null && next !== null && <>
+                <div><dt>Network to first token</dt><dd>{ms(first)}</dd></div>
+                {generated > 1 && <div><dt>Each later token</dt><dd>{ms(next)}</dd></div>}
+                <div><dt>Estimated network time</dt><dd>{ms(first + (generated - 1) * next)}</dd></div>
+              </>}
             </dl>
-          )}
-          {estimateMs === null && validTokenCount && (
-            <p>{sample ? 'A time estimate needs both round-trip latency and upload capacity from the browser.'
-              : 'Check link latency to read this connection.'}</p>
-          )}
-          <small>Assumes 1,152 bytes and one round trip per token, based on SmolLM2. Excludes model time, queuing and protocol overhead.</small>
+            {first === null && <p>{sample ? 'A time estimate needs both round-trip latency and upload capacity from the browser.'
+              : 'Check link latency to read this connection.'}</p>}
+            {first !== null && next !== null && generated > 1 && (
+              <p>{first > next * (generated - 1) ? 'The prompt accounts for most of this estimate. A shorter prompt will help.'
+                : 'Waiting for output accounts for most of this estimate. A shorter answer will help.'}</p>
+            )}
+          </>}
+          <small>From this Mac as requester. Prompt chunks stream in order. Each output costs one round trip. Uses base64 payload sizes and a browser bitrate estimate. Excludes model time, queueing, reply bytes and protocol overhead.</small>
         </div>
       </details>
     </div>
@@ -84,9 +112,10 @@ function LinkLatency({ room }: { room: MeshRoomController }) {
 }
 
 /** Plain text only. The room adapter owns the cryptographic transport checks. */
-export function VerifiedRoomText({ room }: { room: MeshRoomController }) {
+export type OnRoomTurn = (direction: 'sent' | 'received', id: string, roomId: string) => void;
+export function VerifiedRoomText({ room, onTurn }: { room: MeshRoomController; onTurn?: OnRoomTurn }) {
   const { colors } = useTheme();
-  const session = useMemo(() => new VerifiedRoomTextSession(room), [room]);
+  const { session, share } = useMemo(() => createRoomText(room), [room]);
   const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
   const roomSnapshot = useSyncExternalStore(room.subscribe, room.getSnapshot, room.getSnapshot);
   const [draft, setDraft] = useState('');
@@ -96,9 +125,33 @@ export function VerifiedRoomText({ room }: { room: MeshRoomController }) {
     available: false, reason: 'Checking the pinned local runner…',
   });
   const [splitActionError, setSplitActionError] = useState('');
+  const [starting, setStarting] = useState(false);
+  const promptBytes = new TextEncoder().encode(splitPrompt.trim()).byteLength;
+  const requestVersion = useRef(0);
+  useEffect(() => {
+    setSplitPrompt('');
+    setSplitActionError('');
+    setStarting(false);
+    return () => { requestVersion.current++; };
+  }, [room, snapshot.roomId, snapshot.peerAgentId, snapshot.active]);
+
+  useEffect(() => {
+    if (roomSnapshot.splitJob.phase === 'complete') setSplitPrompt('');
+  }, [roomSnapshot.splitJob.phase]);
+
+  const latest = snapshot.messages[snapshot.messages.length - 1];
+  const seen = useRef<string>();
+  useEffect(() => {
+    if (!latest || !snapshot.active || !snapshot.roomId || seen.current === latest.id) return;
+    seen.current = latest.id;
+    onTurn?.(latest.direction, latest.id, snapshot.roomId);
+  }, [latest, snapshot.active, snapshot.roomId, onTurn]);
 
   useEffect(() => { session.refresh(); setStatus(''); }, [session, roomSnapshot]);
-  useEffect(() => () => session.dispose(), [session]);
+  useEffect(() => {
+    session.connect();
+    return () => session.dispose();
+  }, [session]);
   useEffect(() => { setDraft(''); }, [snapshot.roomId, snapshot.peerAgentId, snapshot.active]);
   useEffect(() => {
     let active = true;
@@ -124,7 +177,8 @@ export function VerifiedRoomText({ room }: { room: MeshRoomController }) {
     }
   };
 
-  if (!snapshot.active) return null;
+  if (!snapshot.active || !roomSnapshot.peerPresent || roomSnapshot.trust !== 'verified'
+    || roomSnapshot.roomId !== snapshot.roomId || roomSnapshot.peerAgent !== snapshot.peerAgentId) return null;
   return (
     <section aria-label="Verified room text" className="verified-room-text">
       <h3>Verified text {snapshot.peerAgentId ? `with ${snapshot.peerAgentId}` : ''}</h3>
@@ -154,10 +208,11 @@ export function VerifiedRoomText({ room }: { room: MeshRoomController }) {
         {status}
       </p>
       <small>Messages stay in this session. Each message can use up to 2,000 bytes.</small>
+      <AgentHandoff key={snapshot.roomId} room={room} share={share} />
       <section aria-label="Two-device split inference" className="verified-room-split-inference">
         {roomSnapshot.splitJob.phase === 'offered' && roomSnapshot.splitJob.jobId && <div>
           <h4>Shared model · SmolLM2 135M</h4>
-          <p>A verified peer requests this device’s split stage. This Mac processes model activations and returns token IDs; the initiating Mac keeps its prompt.</p>
+          <p>A verified peer requests this device’s split stage. This Mac processes model activations and returns token IDs; the initiating Mac keeps its prompt text. Activations can reveal prompt content. Only accept work from someone you trust.</p>
           <Button type="button" colors={colors} size="small" variant="primary" flashSuccess={false}
             onClick={() => { setSplitActionError(''); void room.acceptSplitJob(roomSnapshot.splitJob.jobId!).catch(error => setSplitActionError(error instanceof Error ? error.message : String(error))); }}>Accept and process prompt</Button>{' '}
           <Button type="button" colors={colors} size="small" flashSuccess={false}
@@ -165,7 +220,7 @@ export function VerifiedRoomText({ room }: { room: MeshRoomController }) {
         </div>}
         {roomSnapshot.splitJob.phase !== 'offered' && <details open={['waiting-peer', 'running', 'complete', 'cancelled', 'error'].includes(roomSnapshot.splitJob.phase)}>
           <summary>Shared model · SmolLM2 135M</summary>
-          <p>Your Mac keeps the prompt. The other Mac receives model activations and returns token IDs.</p>
+          <p>The first Mac reads the prompt. The second processes activations and chooses each output token. Both participants may learn the content. Use public test material only. Chat history stays out of this request.</p>
           {!splitAvailability.available && <p role="status">Unavailable: {splitAvailability.reason}</p>}
           {roomSnapshot.splitJob.role === 'rank0' && roomSnapshot.splitJob.phase === 'waiting-peer' && <div>
             <p>{roomSnapshot.splitJob.message}</p>
@@ -178,6 +233,9 @@ export function VerifiedRoomText({ room }: { room: MeshRoomController }) {
               onClick={() => room.cancelSplitJob()}>Cancel split job</Button>
           </div>}
           {roomSnapshot.splitJob.phase === 'complete' && <div>
+            <p role="status">{roomSnapshot.splitJob.message}</p>
+            {roomSnapshot.splitJob.role === 'rank0' && !roomSnapshot.splitJob.answer && <p>The model stopped without returning text. Try a more specific prompt.</p>}
+            {roomSnapshot.splitJob.timing && <RunDetails timing={roomSnapshot.splitJob.timing} />}
             {roomSnapshot.splitJob.answer && <div aria-label="Model response" style={{ margin: '1rem 0', fontSize: '1.05em', lineHeight: 1.5 }}>
               <strong>Model response</strong>
               <p style={{ margin: '0.4rem 0 0' }}>{roomSnapshot.splitJob.answer}</p>
@@ -188,11 +246,17 @@ export function VerifiedRoomText({ room }: { room: MeshRoomController }) {
           {splitActionError && <p role="alert">{splitActionError}</p>}
           {splitAvailability.available && splitAvailability.role === 'rank0' && !['waiting-peer', 'running'].includes(roomSnapshot.splitJob.phase) && <form onSubmit={event => {
             event.preventDefault(); setSplitActionError('');
-            void room.startSplitJob(splitPrompt).then(() => setSplitPrompt('')).catch(error => setSplitActionError(error instanceof Error ? error.message : String(error)));
+            if (starting || !promptBytes || promptBytes > 4096) return;
+            const version = requestVersion.current;
+            setStarting(true);
+            void room.startSplitJob(splitPrompt).catch(error => {
+              if (requestVersion.current === version) setSplitActionError(error instanceof Error ? error.message : String(error));
+            }).finally(() => { if (requestVersion.current === version) setStarting(false); });
           }}>
-            <TextArea label="Prompt to share" value={splitPrompt} onChange={event => setSplitPrompt(event.currentTarget.value)} rows={3} maxLength={4_096} />
+            <TextArea disabled={starting} label="Prompt to share" value={splitPrompt} onChange={event => setSplitPrompt(event.currentTarget.value)} rows={3} maxLength={4_096} />
+            {promptBytes > 4096 && <p role="alert">Shorten this prompt to 4,096 UTF-8 bytes or less.</p>}
             <Button type="submit" colors={colors} size="small" variant="primary" flashSuccess={false}
-              disabled={!splitPrompt.trim()}>Send to peer</Button>
+              disabled={starting || !promptBytes || promptBytes > 4096}>{starting ? 'Checking runner…' : 'Send to peer'}</Button>
           </form>}
           {splitAvailability.available && splitAvailability.role === 'rank1' && roomSnapshot.splitJob.phase === 'idle' && <p>This device is ready to process a peer-approved prompt as the second stage.</p>}
           <details>

@@ -4,6 +4,8 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
+  readVoice: vi.fn<() => { state: string; level: number } | null>(() => null),
+  renderMic: vi.fn(),
   loadProviders: vi.fn(), ensureSession: vi.fn(), loadSessionMessages: vi.fn(),
   connectSession: vi.fn(), setAgentName: vi.fn(), getIdentity: vi.fn(),
   freezeDraft: vi.fn(() => ({ text: 'Unsent draft', files: [new File(['file'], 'note.txt')], source: 'source-1', revision: 1 })),
@@ -55,11 +57,13 @@ vi.mock('./lib/windowChrome', () => ({
   clearPageBackgroundForVibrancy: vi.fn(), NATIVE_WINDOW_IS_OPAQUE: true, TITLEBAR_HEIGHT: 0,
 }));
 vi.mock('./lib/chatWindow', () => ({ trackChatGeometry: vi.fn(async () => () => {}) }));
-vi.mock('./lib/voiceHandoff', () => ({ readLiveConversation: () => null, requestVoiceEnd: vi.fn() }));
+vi.mock('./lib/voiceHandoff', () => ({ readLiveConversation: mocks.readVoice, requestVoiceEnd: vi.fn() }));
 vi.mock('./components/chat/MessageList', () => ({ MessageList: () => <div data-testid="message-list" /> }));
 vi.mock('./components/chat/ChatInput', async () => {
   const React = await import('react');
+  const { useChatVoice } = await import('./lib/useChatVoice');
   return { ChatInput: React.forwardRef((_props: { modelReadiness: string }, ref) => {
+    mocks.renderMic(useChatVoice(live => live?.state ?? null));
     React.useImperativeHandle(ref, () => ({
       addFiles: vi.fn(), restoreDraft: vi.fn(), freezeDraft: mocks.freezeDraft, releaseDraft: mocks.releaseDraft,
     }));
@@ -72,7 +76,10 @@ vi.mock('./components/chat/SessionPicker', () => ({ SessionPicker: () => null })
 vi.mock('./components/inspection/InspectionPanel', () => ({ InspectionPanel: () => null }));
 vi.mock('./components/awareness/AwarenessIndicator', () => ({ AwarenessIndicator: () => null }));
 vi.mock('./components/awareness/PreTurnPreview', () => ({ PreTurnPreview: () => null }));
-vi.mock('./components/voice/VoiceOrb', () => ({ VoiceOrb: () => null }));
+vi.mock('./components/voice/VoiceOrb', () => ({
+  VoiceOrb: ({ state, mirrorLevel }: { state: string; mirrorLevel: number }) =>
+    <div data-orb={state} data-level={mirrorLevel} />,
+}));
 vi.mock('./components/mobius/Mobius', () => ({ Mobius: () => null }));
 
 import ChatApp from './ChatApp';
@@ -105,7 +112,52 @@ beforeEach(() => {
   root = createRoot(host);
 });
 
-afterEach(() => { act(() => root.unmount()); host.remove(); });
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+  mocks.readVoice.mockReturnValue(null);
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+it('shares one visible voice feed and keeps audio levels out of the rest of chat', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  const change = (state: DocumentVisibilityState) => act(() => {
+    visibility.mockReturnValue(state);
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  const advance = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
+  mocks.readVoice.mockReturnValue({ state: 'recording', level: 0.1 });
+  await act(async () => root.render(<ChatApp />));
+  expect(mocks.readVoice).toHaveBeenCalledExactlyOnceWith('handsfree');
+  expect(mocks.renderMic).toHaveBeenLastCalledWith('recording');
+  expect(host.querySelector('[data-orb="recording"]')).toBeTruthy();
+  expect(host.querySelector('[data-testid="chat-setup-card"]')).toBeNull();
+  mocks.renderMic.mockClear();
+  mocks.readVoice.mockReturnValue({ state: 'recording', level: 0.6 });
+  advance(400);
+  expect(mocks.readVoice).toHaveBeenCalledTimes(3);
+  expect(host.querySelector('[data-orb]')?.getAttribute('data-level')).toBe('0.6');
+  expect(mocks.renderMic).not.toHaveBeenCalled();
+  change('hidden');
+  advance(30_000);
+  expect(host.querySelector('[data-orb]')).toBeNull();
+  expect(mocks.readVoice).toHaveBeenCalledTimes(3);
+  mocks.readVoice.mockReturnValue({ state: 'playing', level: 0.5 });
+  change('visible');
+  expect(mocks.readVoice).toHaveBeenCalledTimes(4);
+  expect(mocks.renderMic).toHaveBeenLastCalledWith('playing');
+  expect(host.querySelector('[data-orb="playing"]')).toBeTruthy();
+  mocks.readVoice.mockReturnValue(null);
+  advance(200);
+  expect(host.querySelector('[data-orb]')).toBeNull();
+  expect(host.querySelector('[data-testid="chat-setup-card"]')).toBeTruthy();
+  act(() => root.render(null));
+  change('visible');
+  advance(5000);
+  expect(mocks.readVoice).toHaveBeenCalledTimes(5);
+});
 
 it('shows setup and protects the composer in the detached window with no provider', async () => {
   await act(async () => root.render(<ChatApp />));

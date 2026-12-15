@@ -201,6 +201,11 @@ pub struct ApprovalSettings {
     /// authorise the one command string it names.
     #[serde(default)]
     pub once_grants: Vec<String>,
+    /// Skill action digest -> approving Inbox decision. A command-only grant
+    /// for a goal must never authorize a skill, or vice versa. This is an
+    /// index of pending approvals; the decision audit is authoritative.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub skill_once_grants: std::collections::BTreeMap<String, String>,
     /// Most recent [`MAX_AUDIT_ROWS`] decisions, newest last.
     #[serde(default)]
     pub audit: Vec<AuditRow>,
@@ -214,6 +219,7 @@ impl Default for ApprovalSettings {
             read_only_threshold: DEFAULT_READ_ONLY_THRESHOLD,
             full_threshold: DEFAULT_FULL_THRESHOLD,
             once_grants: Vec::new(),
+            skill_once_grants: Default::default(),
             audit: Vec::new(),
         }
     }

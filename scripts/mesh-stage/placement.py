@@ -1,28 +1,10 @@
 #!/usr/bin/env python3
-"""Topology-aware N-device placement planner for verified Permagent Mesh groups.
+"""Capacity planner for already eligible devices.
 
-Given a model specification (total layers, weight bytes, hidden size, KV bytes per
-layer per token) and a live roster of verified, compute-eligible, opted-in devices
-with their usable memory, relative compute speed, and measured link RTT, this
-planner computes:
-
-1. Whether the model fits on the group without exceeding any device's safe Metal/RAM
-   budget (leaving OS/desktop headroom intact).
-2. The fastest execution topology as users join:
-   - Uses the minimum number of fastest, lowest-RTT devices required to fit one
-     full pipeline (avoiding unnecessary extra serial network hops that slow down
-     single-stream latency).
-   - Allocates contiguous layer ranges asymmetrically in proportion to each
-     device's compute speed (clamped by each device's memory ceiling) so faster
-     chips (e.g. M4) carry more layers than slower chips (e.g. M1).
-   - Forms additional horizontal pipeline replicas when enough extra devices join
-     the verified group, scaling concurrent group throughput linearly while
-     keeping per-stream latency minimal.
-3. Adaptive wire & speculation policy:
-   - Low-RTT wired/Thunderbolt links (< 2 ms): raw BF16 activations, optional light
-     speculation (K=4).
-   - Higher-RTT Wi-Fi/WAN links (>= 2 ms): int8 per-token wire compression +
-     multi-token speculative verification (K=6..8) to amortize network RTT.
+Without inter-peer measurements, prefer fewer stages, then the best ranked
+feasible devices. Replicas are independent groups with their own first rank.
+This is a fit heuristic, not a speed prediction or authorization to run a job.
+See office_plan.py for measured-link comparisons on small groups.
 """
 from __future__ import annotations
 
@@ -95,7 +77,7 @@ class GroupPlacementPlan:
 
 def bytes_per_layer(spec: ModelSpec) -> int:
     layer_weights = max(0, spec.total_weight_bytes - spec.embedding_bytes)
-    per_layer_weight = math.ceil(layer_weights / spec.total_layers)
+    per_layer_weight = (layer_weights + spec.total_layers - 1) // spec.total_layers
     per_layer_kv = spec.kv_bytes_per_layer_per_token * spec.max_context_tokens
     return per_layer_weight + per_layer_kv
 
@@ -112,26 +94,10 @@ def max_layers_for_device(device: DeviceProfile, spec: ModelSpec, *, is_first: b
     return int(avail // max(1, bytes_per_layer(spec)))
 
 
-def _choose_wire_policy(devices: list[DeviceProfile]) -> WirePolicy:
-    if len(devices) <= 1:
-        return WirePolicy(activation_dtype="bfloat16", speculative_k=0, one_shot_prefill=True, tcp_nodelay=True)
-    max_rtt = max(d.rtt_ms for d in devices[1:])
-    min_bw = min(d.bandwidth_mbps for d in devices[1:])
-    if max_rtt < 2.0 and min_bw >= 5000.0:
-        # Thunderbolt / 10GbE: raw BF16 is fast and avoids quant noise; light speculation still helps large models
-        return WirePolicy(activation_dtype="bfloat16", speculative_k=4, one_shot_prefill=True, tcp_nodelay=True)
-    if max_rtt < 5.0:
-        # Wired 1GbE / 2.5GbE
-        return WirePolicy(activation_dtype="bfloat16", speculative_k=6, one_shot_prefill=True, tcp_nodelay=True)
-    # Wi-Fi / WAN / WebRTC: compress activations to int8 and amortize RTT with K=6..8
-    return WirePolicy(activation_dtype="int8", speculative_k=6 if max_rtt < 25.0 else 8,
-                      one_shot_prefill=True, tcp_nodelay=True)
-
-
 def _partition_layers(devices: list[DeviceProfile], spec: ModelSpec) -> list[StageAssignment] | None:
     """Assign contiguous layers across `devices` proportional to speed_score, respecting memory caps."""
     n = len(devices)
-    if n == 0:
+    if n == 0 or n > spec.total_layers:
         return None
     caps = [
         max_layers_for_device(d, spec, is_first=(i == 0), is_last=(i == n - 1))
@@ -168,6 +134,13 @@ def _partition_layers(devices: list[DeviceProfile], spec: ModelSpec) -> list[Sta
                     counts[i] += 1
                     remaining -= 1
 
+    return assign_stages(devices, spec, counts)
+
+
+def assign_stages(devices: list[DeviceProfile], spec: ModelSpec, counts: list[int]) -> list[StageAssignment]:
+    n = len(devices)
+    if len(counts) != n or sum(counts) != spec.total_layers or min(counts) < 1:
+        raise ValueError("Each rank must own a nonempty contiguous range covering the model.")
     bpl = bytes_per_layer(spec)
     stages = []
     cursor = 0
@@ -175,6 +148,8 @@ def _partition_layers(devices: list[DeviceProfile], spec: ModelSpec) -> list[Sta
         is_first = i == 0
         is_last = i == n - 1
         fixed = spec.activation_overhead_bytes + (spec.embedding_bytes if (is_first or is_last) else 0)
+        if fixed + count * bpl > d.usable_memory_bytes:
+            raise ValueError("Stage exceeds its device budget.")
         stages.append(StageAssignment(
             rank=i,
             device_id=d.device_id,
@@ -192,82 +167,89 @@ def _partition_layers(devices: list[DeviceProfile], spec: ModelSpec) -> list[Sta
 
 def _rank_peer_key(d: DeviceProfile):
     # Prefer lowest RTT first (bucketed to 2ms), then highest speed, then largest usable memory.
-    return (int(d.rtt_ms // 2.0), -d.speed_score, -d.usable_memory_bytes)
+    return (int(d.rtt_ms // 2.0), -d.speed_score, -d.usable_memory_bytes, d.device_id)
 
 
-def plan_group_placement(devices: list[DeviceProfile], spec: ModelSpec) -> GroupPlacementPlan:
-    """Plan optimal pipeline(s) across a verified group of N devices.
+def validate_inputs(devices: list[DeviceProfile], spec: ModelSpec) -> None:
+    sizes = (spec.total_layers, spec.hidden_size, spec.total_weight_bytes, spec.max_context_tokens)
+    overheads = (spec.embedding_bytes, spec.kv_bytes_per_layer_per_token, spec.activation_overhead_bytes)
+    if (any(type(x) is not int or x < 1 for x in sizes)
+            or any(type(x) is not int or x < 0 for x in overheads)
+            or spec.embedding_bytes >= spec.total_weight_bytes):
+        raise ValueError("Invalid model dimensions or byte counts.")
+    seen = set()
+    for d in devices:
+        if not isinstance(d.device_id, str) or not d.device_id.strip() or d.device_id in seen:
+            raise ValueError("Each device needs a unique nonempty id.")
+        seen.add(d.device_id)
+        if (type(d.usable_memory_bytes) is not int or d.usable_memory_bytes < 0
+                or type(d.is_initiator) is not bool
+                or not all(type(x) in (float, int) and math.isfinite(x) and x >= 0
+                           for x in (d.rtt_ms, d.speed_score, d.bandwidth_mbps))
+                or d.speed_score == 0 or d.bandwidth_mbps == 0):
+            raise ValueError("Invalid memory, speed or link profile.")
 
-    - Replica 0 always starts on the initiator (so raw prompts never leave it) and uses
-      the minimum number of fastest/lowest-RTT peers required to fit the model cleanly.
-    - Remaining devices are grouped into additional replicas whenever they can hold
-      another full copy of the model, scaling group throughput without slowing down
-      individual streams with unnecessary extra network hops.
-    """
+
+def _smallest_fit(pool: list[DeviceProfile], spec: ModelSpec, *, require_first: bool):
+    # Endpoints pay for the embedding. A device can fit a middle layer but
+    # no endpoint. Track both counts so a weak peer cannot block a later one.
+    # For each capacity and endpoint count retain the shortest, best ranked
+    # tuple. Each peer enters at most once. The primary first rank is fixed.
+    states = {(0, 0): ()}
+    for i, d in enumerate(pool):
+        end = max_layers_for_device(d, spec, is_first=True, is_last=False)
+        if end >= spec.total_layers and (not require_first or i == 0):
+            return [d]
+        middle = max_layers_for_device(d, spec, is_first=False, is_last=False)
+        previous = states
+        states = {} if require_first and i == 0 else states.copy()
+        for (layers, ends), chosen in previous.items():
+            if len(chosen) >= spec.total_layers:
+                continue
+            for add, is_end in ((end, True), (middle, False)):
+                if not add or (is_end and ends == 2) or (not is_end and require_first and i == 0):
+                    continue
+                key = (min(spec.total_layers, layers + add), ends + int(is_end))
+                path = chosen + ((i, is_end),)
+                other = states.get(key)
+                if other is None or (len(path), path) < (len(other), other):
+                    states[key] = path
+    path = states.get((spec.total_layers, 2))
+    if not path:
+        return []
+    first, last = [pool[i] for i, endpoint in path if endpoint]
+    return [first, *(pool[i] for i, endpoint in path if not endpoint), last]
+
+
+def plan_group_placement(devices: list[DeviceProfile], spec: ModelSpec, *,
+                         experimental_int8: bool = False) -> GroupPlacementPlan:
+    ids = [d.device_id for d in devices]
     if not devices:
         return GroupPlacementPlan(spec.model_id, False, "No compute-eligible devices in group.", [], [])
-
+    validate_inputs(devices, spec)
     initiators = [d for d in devices if d.is_initiator]
     if len(initiators) != 1:
-        return GroupPlacementPlan(spec.model_id, False, "Exactly one initiator device is required.", [],
-                                  [d.device_id for d in devices])
-    initiator = initiators[0]
-    peers = sorted([d for d in devices if not d.is_initiator], key=_rank_peer_key)
-
-    # Find the smallest prefix [initiator] + peers[:k] that fits the model.
-    primary_stages = None
-    used_count = 0
-    for k in range(0, len(peers) + 1):
-        candidate = [initiator] + peers[:k]
-        stages = _partition_layers(candidate, spec)
-        if stages is not None:
-            primary_stages = stages
-            used_count = k
-            break
-
-    if primary_stages is None:
-        total_avail_gb = sum(d.usable_memory_bytes for d in devices) / (1024 ** 3)
-        need_gb = (spec.total_weight_bytes + spec.total_layers * spec.kv_bytes_per_layer_per_token * spec.max_context_tokens) / (1024 ** 3)
-        return GroupPlacementPlan(
-            spec.model_id,
-            False,
-            f"Group memory insufficient for {spec.model_id}: {total_avail_gb:.1f} GiB usable across {len(devices)} device(s), need ~{need_gb:.1f} GiB with KV cache.",
-            [],
-            [d.device_id for d in devices],
-        )
-
-    primary_devices = [initiator] + peers[:used_count]
-    replicas = [
-        ReplicaPlan(
-            replica_id=0,
-            stages=primary_stages,
-            wire_policy=_choose_wire_policy(primary_devices),
-            estimated_rtt_sum_ms=sum(d.rtt_ms for d in primary_devices[1:]),
-        )
-    ]
-
-    # Greedily pack remaining verified peers into additional horizontal replicas.
-    remaining = peers[used_count:]
-    next_id = 1
+        return GroupPlacementPlan(spec.model_id, False, "Exactly one initiator device is required.", [], ids)
+    remaining = initiators + sorted([d for d in devices if not d.is_initiator], key=_rank_peer_key)
+    replicas = []
     while remaining:
-        formed = False
-        for k in range(1, len(remaining) + 1):
-            candidate = remaining[:k]
-            stages = _partition_layers(candidate, spec)
-            if stages is not None:
-                replicas.append(ReplicaPlan(
-                    replica_id=next_id,
-                    stages=stages,
-                    wire_policy=_choose_wire_policy(candidate),
-                    estimated_rtt_sum_ms=sum(d.rtt_ms for d in candidate[1:]),
-                ))
-                remaining = remaining[k:]
-                next_id += 1
-                formed = True
-                break
-        if not formed:
+        group = _smallest_fit(remaining, spec, require_first=not replicas)
+        if not group:
             break
-
+        stages = _partition_layers(group, spec)
+        if stages is None:
+            raise ValueError("Inconsistent stage capacity.")
+        # Link latency cannot establish parity or the acceptance rate of a
+        # draft model. Report what the research launcher will actually run.
+        policy = WirePolicy("int8" if experimental_int8 and len(group) > 1 else "bfloat16",
+                            speculative_k=0, one_shot_prefill=True, tcp_nodelay=True)
+        replicas.append(ReplicaPlan(len(replicas), stages, policy,
+                                    sum(d.rtt_ms for d in group[1:])))
+        remaining = [d for d in remaining if d not in group]
+    if not replicas:
+        return GroupPlacementPlan(spec.model_id, False,
+            f"No fit for {spec.model_id} with the initiator first. Check endpoint weights, "
+            "context KV cache and runtime reserve on each device.", [], ids)
     return GroupPlacementPlan(
         model_id=spec.model_id,
         feasible=True,

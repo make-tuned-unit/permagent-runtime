@@ -1,17 +1,10 @@
-// The Mesh Agora — the antechamber beyond the forum's MESH gate
-// (WORLD_VIEW_BIBLE.md §3 A5). Bare dark stone, a dormant portal ring, an
-// engraved plaque, dense fog, one cold downlight.
-//
-// HONESTY CONTRACT (bible §6): the plaque reports only inference-pool status
-// from `useMeshStatus()`. Private friend presence is a separate session-only
-// room and never claims that the inference pool is connected.
-//
-// It is a scene branch of the forum's single Canvas, not a second Canvas and
-// not a new tool or tab: `ForumView` hides the forum group and mounts this
-// instead, so the GLB is never loaded twice.
-
+// The Mesh Agora shares the Forum canvas. Only inference-pool status controls
+// the gate and its plaque. Group identity and room activity drive the table.
 import { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
+import { AgoraSanctuary } from './AgoraSanctuary';
+import { AgoraTable } from './AgoraTable';
+import type { AgoraMeeting } from './agoraMeeting';
 import { registerAgoraCollision } from './walkCollision';
 import { Html, OrbitControls } from '@react-three/drei';
 import * as THREE from 'three';
@@ -32,8 +25,8 @@ export function meshPlaqueText(status: MeshStatus): string {
   return 'Inference pool: No connection reported';
 }
 
-const AGORA_BG = '#080A10';
-const AGORA_FOG = '#0C1018';
+const AGORA_BG = '#08102a';
+const AGORA_FOG = '#242a51';
 const STONE = '#1B1D25';
 const STONE_DARK = '#121419';
 
@@ -81,8 +74,8 @@ void main() {
   float spiral = sin(angle * 4.0 + r * 8.0 - uTime * 1.2) * 0.5 + 0.5;
 
   float pattern = ripple1 * 0.4 + ripple2 * 0.3 + spiral * 0.3;
-  float edgeFade = smoothstep(0.5, 0.35, r);
-  float coreBright = smoothstep(0.3, 0.0, r) * 0.3;
+  float edgeFade = 1.0 - smoothstep(0.35, 0.5, r);
+  float coreBright = (1.0 - smoothstep(0.0, 0.3, r)) * 0.3;
 
   float alpha = (pattern * 0.6 + 0.2 + coreBright) * edgeFade;
   vec3 col = uColor * (0.8 + pattern * 0.4) + vec3(coreBright * 0.5);
@@ -177,7 +170,7 @@ function Chamber() {
     if (collision.current) return registerAgoraCollision(scene, collision.current);
   }, [scene]);
   return (
-    <group ref={collision}>
+    <group ref={collision} visible={false}>
       {/* Floor: the court on the forum side plus the eight metres of walk-through
           and the exedra floor beyond the ring. */}
       <mesh position={[0, -0.1, 2]} material={stoneMat} receiveShadow={false}>
@@ -213,7 +206,7 @@ function Chamber() {
 }
 
 function Steles() {
-  // Two dormant Chitin sigil steles flanking the plaque — unlit engraved
+  // Two carved stone steles flanking the plaque — unlit engraved
   // channels, never a status light.
   const transforms = useMemo<InstanceTransform[]>(
     () => [
@@ -229,54 +222,52 @@ function Steles() {
 function FriendPresence({ room }: { room: MeshRoomController }) {
   const snapshot = useSyncExternalStore(room.subscribe, room.getSnapshot, room.getSnapshot);
   if (!snapshot.peerPresent || snapshot.location !== 'agora' || snapshot.peerLocation !== 'agora') return null;
-  return <group position={[3.2, 0, MESH_GATE.exedra.offset + 2.2]}>
-    <mesh position={[0, 0.82, 0]} castShadow>
-      <capsuleGeometry args={[0.32, 0.72, 4, 8]} />
-      <meshStandardMaterial color="#8298B7" roughness={0.72} emissive="#25354B" emissiveIntensity={0.35} />
-    </mesh>
-    <mesh position={[0, 1.62, 0]} castShadow>
-      <sphereGeometry args={[0.25, 12, 10]} />
-      <meshStandardMaterial color="#C2C9D5" roughness={0.64} />
-    </mesh>
-    <Html position={[0, 2.05, 0]} center distanceFactor={18} zIndexRange={[8, 0]}>
-      <span className="forum-mesh-friend-label">Friend</span>
-    </Html>
-  </group>;
+  return <Occupant position={[-1.37,0,-7.42]}/>;
 }
 
-/** The same room-scoped occupant appears in the Forum only when both choose it. */
 export function ForumPeerPresence({ room, compact }: { room: MeshRoomController; compact: boolean }) {
   const snapshot = useSyncExternalStore(room.subscribe, room.getSnapshot, room.getSnapshot);
   if (!snapshot.peerPresent || snapshot.location !== 'forum' || snapshot.peerLocation !== 'forum') return null;
-  const position: [number, number, number] = compact ? [4, 0, 8.6] : [1.4, 0, 14];
+  return <Occupant position={compact ? [4,0,8.6] : [1.4,0,14]}/>;
+}
+
+function Occupant({ position }: { position: [number, number, number] }) {
   return <group position={position}>
-    <mesh position={[0, 0.82, 0]} castShadow>
-      <capsuleGeometry args={[0.32, 0.72, 4, 8]} />
-      <meshStandardMaterial color="#8298B7" roughness={0.72} emissive="#25354B" emissiveIntensity={0.35} />
+    <mesh position-y={1.2}>
+      <octahedronGeometry args={[.32]}/>
+      <meshStandardMaterial color="#83b7d0" metalness={.36} roughness={.29}/>
     </mesh>
-    <mesh position={[0, 1.62, 0]} castShadow>
-      <sphereGeometry args={[0.25, 12, 10]} />
-      <meshStandardMaterial color="#C2C9D5" roughness={0.64} />
+    <mesh position-y={1.2} rotation={[.72,.24,.2]}>
+      <torusGeometry args={[.46,.018,6,48]}/><meshBasicMaterial color="#ffdb92"/>
     </mesh>
-    <Html position={[0, 2.05, 0]} center distanceFactor={18} zIndexRange={[8, 0]}>
+    <Html position={[0, 1.94, 0]} center zIndexRange={[8, 0]}>
       <span className="forum-mesh-friend-label">Friend</span>
     </Html>
   </group>;
 }
 
-function AgoraCamera() {
+function AgoraCamera({ wide }: { wide: boolean }) {
+  const aspect = useThree(s => s.size.width / Math.max(1, s.size.height));
   const camera = useThree((s) => s.camera);
   const controls = useRef<React.ComponentRef<typeof OrbitControls>>(null);
-  useEffect(() => {
-    const eye = gateLocalToWorld([5.5, 4.6, -22]);
-    const look = gateLocalToWorld([0, 4.6, 5]);
+  useLayoutEffect(() => {
+    const distance = Math.max(5.5, 4.95 / Math.max(.24, aspect));
+    const eye = gateLocalToWorld(wide ? [1.6, 3.45, -17.8] : [0, 2.55, -7.5 - distance]);
+    const look = gateLocalToWorld(wide ? [0, 3.55, 3] : [0, 1.65, -7.5]);
+    const previous = camera instanceof THREE.PerspectiveCamera ? camera.fov : null;
+    if (camera instanceof THREE.PerspectiveCamera) { camera.fov = 58; camera.updateProjectionMatrix(); }
     camera.position.set(eye[0], eye[1], eye[2]);
     camera.lookAt(look[0], look[1], look[2]);
     controls.current?.target.set(look[0], look[1], look[2]);
     controls.current?.update();
-  }, [camera]);
+    return () => {
+      if (camera instanceof THREE.PerspectiveCamera && previous !== null) {
+        camera.fov = previous; camera.updateProjectionMatrix();
+      }
+    };
+  }, [camera, aspect, wide]);
   return (
-    <OrbitControls ref={controls} makeDefault minDistance={4} maxDistance={48} maxPolarAngle={Math.PI / 2.05} />
+    <OrbitControls ref={controls} makeDefault minDistance={4} maxDistance={22} enablePan={false} maxPolarAngle={Math.PI / 2.05} />
   );
 }
 
@@ -284,7 +275,7 @@ function AgoraCamera() {
  * @param walking true while the Sovereign is on foot — the room then leaves the
  * camera alone so they can keep walking (and walk back in through the ring).
  */
-export function MeshAgora({ walking = false, room }: { walking?: boolean; room: MeshRoomController }) {
+export function MeshAgora({ walking = false, room, meeting, wide = false }: { walking?: boolean; room: MeshRoomController; meeting?: AgoraMeeting; wide?: boolean }) {
   const status = useMeshStatus();
   const connected = status.state === 'connected';
   const plaque = meshPlaqueText(status);
@@ -293,40 +284,28 @@ export function MeshAgora({ walking = false, room }: { walking?: boolean; room: 
     <>
       <color attach="background" args={[AGORA_BG]} />
       <fogExp2 attach="fog" args={[AGORA_FOG, 0.011]} />
-      <hemisphereLight args={['#36435F', '#05070C', 0.5]} />
+      <hemisphereLight args={['#a0caff', '#514058', 1.0]} />
       <group position={[cx, 0, cz]} rotation-y={gateYaw()}>
         <Chamber />
-        <FriendPresence room={room} />
+        <AgoraSanctuary />
+        {meeting ? <AgoraTable meeting={meeting} walking={walking}/> : <FriendPresence room={room} />}
         <PortalRing connected={connected} />
         <Steles />
-        {/* The single cold downlight and its housing. */}
-        <mesh position={[0, 4.9, MESH_GATE.exedra.offset + 4.2]} material={bronzeMat}>
-          <cylinderGeometry args={[0.34, 0.26, 0.3, 12]} />
-        </mesh>
-        <pointLight
-          position={[0, 4.6, MESH_GATE.exedra.offset + 4.2]}
-          color="#9FB8D8"
-          intensity={44}
-          distance={22}
-          decay={2}
-        />
-        {/* A second cold wash over the ring itself, so the portal reads as
-            stone and bronze rather than as a silhouette. */}
-        <pointLight position={[0, 10, -2]} color="#8FA6C6" intensity={70} distance={34} decay={2} />
-        {/* …and a dim wash over the approach floor, so the room the walker is
-            standing in is stone rather than a void. */}
-        <pointLight position={[0, 6, -13]} color="#7E93B2" intensity={34} distance={28} decay={2} />
+        <pointLight position={[-5.6,5.6,-4]} color="#ffb262" intensity={125} distance={28} decay={2}/>
+        <pointLight position={[4,8,2]} color="#7ad9ff" intensity={115} distance={30} decay={2}/>
+        <pointLight position={[0,5,10]} color="#ffe3ad" intensity={72} distance={24} decay={2}/>
+        <pointLight position={[1.5,3.8,-10]} color="#fff2db" intensity={27} distance={10} decay={2}/>
         <Html
           position={[0, 3.05, MESH_GATE.exedra.offset + 5.9]}
           center
-          distanceFactor={30}
+          distanceFactor={21}
           zIndexRange={[8, 0]}
         >
           <div className="forum-mesh-plaque" data-testid="mesh-plaque" data-state={status.state}>
             {plaque}
           </div>
         </Html>
-        {!walking && <AgoraCamera />}
+        {!walking && <AgoraCamera wide={wide} />}
       </group>
     </>
   );

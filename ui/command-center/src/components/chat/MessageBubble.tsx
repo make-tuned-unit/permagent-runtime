@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
+import { memo, useMemo, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { FiAlertCircle, FiCheck, FiCopy } from 'react-icons/fi';
 import { recordStreamVisibleContent, useCommandCenter, type ChatMessage } from '../../lib/store';
 import { MessageRenderer } from './MessageRenderer';
@@ -18,25 +18,45 @@ import { Tooltip } from '../common/Tooltip';
  *  line in the bubble's own type size; a narrow dock still gets the 85%. */
 export const BUBBLE_MAX_WIDTH = 'min(85%, 72ch)';
 
-function MessageBubbleInner({ message, entering = false, paceLiveText = true }: {
+interface BubbleProps {
   message: ChatMessage;
   entering?: boolean;
-  paceLiveText?: boolean;
+}
+
+// Standalone bubbles (World and expanded work details) follow the store
+// directly. In the transcript the list owns these two subscriptions once.
+export function MessageBubble({ paceLiveText = true, ...props }: BubbleProps & { paceLiveText?: boolean }) {
+  const agentName = useCommandCenter(s => s.agentName);
+  const isLiveStream = useCommandCenter(s => paceLiveText && s._streamingMessageId === props.message.id);
+  return <TranscriptBubble {...props} agentName={agentName} isLiveStream={isLiveStream} />;
+}
+
+function MessageBubbleInner({ message, entering = false, agentName, isLiveStream }: BubbleProps & {
+  agentName: string;
+  isLiveStream: boolean;
 }) {
   const { colors } = useTheme();
-  const agentName = useCommandCenter(s => s.agentName);
   const isUser = message.role === 'user';
   const isSystem = message.role === 'system';
-  const isLiveStream = useCommandCenter(s => paceLiveText && s._streamingMessageId === message.id);
-  const points = Array.from(message.content ?? '');
+  const text = message.content ?? '';
   const hasPaceHint = typeof message.paceInitialVisibleChars === 'number';
+  // Only a paced row needs a code point index. A live row keeps pacing
+  // after Finish, even if the server replaces its last delta.
+  const [paced, setPaced] = useState(() => message.role === 'assistant' && (
+    (isLiveStream && text.length > 0) ||
+    (hasPaceHint && Math.max(0, message.paceInitialVisibleChars!) < Array.from(text).length)
+  ));
+  const pacedRef = useRef(paced);
+  const needsIndex = message.role === 'assistant' && (paced || isLiveStream || hasPaceHint);
+  const points = useMemo(() => {
+    if (!needsIndex || !/[\ud800-\udbff]/.test(text)) return text;
+    return Array.from(text);
+  }, [text, needsIndex]);
+  const time = useMemo(() => new Date(message.timestamp).toLocaleTimeString([], {
+    hour: '2-digit', minute: '2-digit',
+  }), [message.timestamp]);
   const initialVisible = Math.max(0, Math.min(points.length, message.paceInitialVisibleChars ?? 0));
-  const paceOnMount = message.role === 'assistant' && (
-    (isLiveStream && points.length > 0) || (hasPaceHint && initialVisible < points.length)
-  );
-  const [paced, setPaced] = useState(paceOnMount);
   const [revealed, setRevealed] = useState(initialVisible);
-  const pacedRef = useRef(paceOnMount);
   const streamingRef = useRef(false);
   const bypassRef = useRef(false);
   const targetRef = useRef(0);
@@ -101,7 +121,7 @@ function MessageBubbleInner({ message, entering = false, paceLiveText = true }: 
     pacedRef.current = false;
     revealedRef.current = targetRef.current;
     setRevealed(targetRef.current);
-    recordStreamVisibleContent(message.id, points.join(''));
+    recordStreamVisibleContent(message.id, text);
     setPaced(false);
   };
   // When the reasoning row mounted before the first answer delta, hide that
@@ -113,7 +133,8 @@ function MessageBubbleInner({ message, entering = false, paceLiveText = true }: 
   const renderPaced = !bypassRef.current && (
     paced || (isLiveStream && points.length > 0) || (hasPaceHint && initialVisible < points.length)
   );
-  const shownContent = renderPaced ? points.slice(0, revealed).join('') : message.content;
+  const shownContent = !renderPaced || revealed >= points.length ? text
+    : typeof points === 'string' ? points.slice(0, revealed) : points.slice(0, revealed).join('');
 
   // Keep the live display progress available to the Finish reconciliation
   // without causing a store render for every reveal tick.
@@ -132,23 +153,23 @@ function MessageBubbleInner({ message, entering = false, paceLiveText = true }: 
 
   const bubbleStyle = isUser
     ? { backgroundColor: colors.userBubble, border: `1px solid ${colors.border}` }
-    : { backgroundColor: colors.surface, boxShadow: colors.cardShadow, ...(colors.cardHighlight ? { boxShadow: `${colors.cardShadow}, ${colors.cardHighlight}` } : {}) };
+    : undefined;
 
   return (
     <div className={`flex ${isUser ? 'justify-end' : 'justify-start'}${entering ? ' pa-row-in' : ''}`} style={entering ? { transformOrigin: isUser ? 'right bottom' : 'left bottom' } : undefined}>
-      <div className="rounded-xl px-3.5 py-2.5" style={{ ...bubbleStyle, maxWidth: BUBBLE_MAX_WIDTH, overflowWrap: 'break-word', wordBreak: 'break-word', minWidth: 0 }}>
+      <div data-message-role={message.role} className={isUser ? 'rounded-xl px-3.5 py-2.5' : 'py-1'} style={{ ...bubbleStyle, maxWidth: BUBBLE_MAX_WIDTH, overflowWrap: 'break-word', wordBreak: 'break-word', minWidth: 0 }}>
         <div className="flex items-center gap-2 mb-1">
           <span
-            className="text-pa-micro"
-            style={{ fontFamily: font.display, fontWeight: 600, color: colors.textMuted }}
+            className="text-pa-caption"
+            style={{ fontFamily: font.body, fontWeight: 600, color: isUser ? colors.textMuted : colors.text }}
           >
             {isUser ? 'You' : isSystem ? 'System' : agentName}
           </span>
           <span
             className="text-pa-caption1"
-            style={{ fontFamily: font.mono, color: colors.textMuted }}
+            style={{ fontFamily: font.body, color: colors.textMuted }}
           >
-            {new Date(message.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+            {time}
           </span>
 
           {canCopy && (
@@ -225,11 +246,5 @@ function MessageBubbleInner({ message, entering = false, paceLiveText = true }: 
   );
 }
 
-/** Every streamed delta replaces ONE message object; the store's `.map` hands
- *  back the same object for every other message. Without this memo React still
- *  re-rendered all of them, and each assistant bubble re-ran react-markdown over
- *  its whole body — measured at 5 full markdown parses per delta in an 8-message
- *  conversation, growing linearly with history length. Reference equality is the
- *  right comparator precisely because the store never mutates a message in
- *  place; a custom comparator would only mask a store that started to. */
-export const MessageBubble = memo(MessageBubbleInner);
+// The store preserves unchanged message objects across text deltas.
+export const TranscriptBubble = memo(MessageBubbleInner);

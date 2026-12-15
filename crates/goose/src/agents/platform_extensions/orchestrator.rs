@@ -7090,6 +7090,69 @@ fn acceptance_escalation_from_meta(
     }
 }
 
+/// Dispatch records the actual route in the capability snapshot. Older cards
+/// may have only a top-level route. Never splice together two partial routes
+/// or mistake the coordinator's session model for an explicit worker.
+fn previous_worker_route(meta: &serde_json::Value) -> Option<&serde_json::Value> {
+    meta.pointer("/capability_snapshot/model_routing")
+        .or_else(|| meta.get("model_routing"))
+}
+
+fn previous_worker_identity(meta: &serde_json::Value) -> Option<(&str, &str)> {
+    let route = previous_worker_route(meta)?;
+    let text = |key: &str| {
+        route
+            .get(key)?
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    if route.get("provider").is_none()
+        && route.get("model").is_none()
+        && text("source") == Some("session")
+    {
+        return Some((text("session_provider")?, text("session_model")?));
+    }
+    Some((text("provider")?, text("model")?))
+}
+
+/// The newly resolved route can differ from the worker that actually failed.
+/// Compare exact deployment IDs, without collapsing providers or model aliases.
+fn distinct_escalation_worker(
+    meta: &serde_json::Value,
+    configured: Option<crate::cost_router::RoleModel>,
+) -> Result<crate::cost_router::RoleModel, &'static str> {
+    let worker = configured.ok_or("no escalation worker is configured")?;
+    if previous_worker_identity(meta) == Some((worker.provider.as_str(), worker.model.as_str())) {
+        return Err("the escalation worker is the same deployment as the previous worker");
+    }
+    Ok(worker)
+}
+
+fn available_escalation_worker(
+    meta: &serde_json::Value,
+) -> Result<crate::cost_router::RoleModel, &'static str> {
+    distinct_escalation_worker(
+        meta,
+        crate::cost_router::worker_escalation::escalation_worker(),
+    )
+}
+
+/// Only the verified checkpoint branch can request an ordinary retry on the
+/// first deployment. Its two pins, prior receipt and final route must agree.
+fn checkpoint_retry_matches(
+    meta: &serde_json::Value,
+    pin: &super::checkpoint::RolePin,
+    configured: Option<&crate::cost_router::RoleModel>,
+    resolved: Option<&crate::cost_router::RoleModel>,
+) -> bool {
+    let expected = (pin.provider.as_str(), pin.model.as_str());
+    single_owner::escalation_reason(meta).is_some()
+        && previous_worker_identity(meta) == Some(expected)
+        && resolved.is_some_and(|rm| (rm.provider.as_str(), rm.model.as_str()) == expected)
+        && configured == resolved
+}
+
 /// AR2: the escalation worker for this dispatch, or `None` (the log says why
 /// when the feature is on but does not fire). `current` is the model the
 /// dispatch already resolved: escalating to the very same model changes
@@ -7099,7 +7162,7 @@ fn decide_worker_escalation(
     meta: &serde_json::Value,
     current: Option<&crate::cost_router::RoleModel>,
 ) -> Option<(crate::cost_router::RoleModel, WorkerEscalationApplied)> {
-    let worker = crate::cost_router::worker_escalation::escalation_worker()?;
+    let worker = available_escalation_worker(meta).ok()?;
     let room = wall_budget_exhausted_refusal(meta).is_none()
         && continuation_wall_room(meta, chrono::Utc::now()).is_ok();
     let facts = worker_escalation_facts(meta, true, room);
@@ -7108,8 +7171,6 @@ fn decide_worker_escalation(
         if !room {
             return None;
         }
-        // The configured escalation role may intentionally use the same
-        // model. It still consumes the one escalation attempt.
         let applied = WorkerEscalationApplied {
             provider: worker.provider.clone(),
             model: worker.model.clone(),
@@ -7558,8 +7619,8 @@ async fn escalation_unserviceable_reason(
     if !acceptance_escalation_pending(meta) {
         return None;
     }
-    if crate::cost_router::worker_escalation::escalation_worker().is_none() {
-        return Some("no escalation worker is configured".to_string());
+    if let Err(why) = available_escalation_worker(meta) {
+        return Some(why.to_string());
     }
     let Some(config) = headless_dispatch_policy_config() else {
         return Some("no headless dispatch policy is installed".to_string());
@@ -7966,6 +8027,7 @@ async fn park_for_zero_progress(
 /// re-resolve this dispatch onto `WorkflowRole::Edit`.
 fn resolved_route_needs_capability_escalation(
     resolved_provider: &str,
+    resolved_model: &str,
     meets_local_bar: bool,
     current_role: Option<crate::cost_router::WorkflowRole>,
     pinned_role: Option<crate::cost_router::WorkflowRole>,
@@ -7979,7 +8041,7 @@ fn resolved_route_needs_capability_escalation(
     if already_capable || respects_explicit_pin {
         return false;
     }
-    crate::cost_router::is_local_provider(resolved_provider) && !meets_local_bar
+    crate::cost_router::is_local_route(resolved_provider, resolved_model) && !meets_local_bar
 }
 
 /// Pure decision core of the local-window-fit check at the end of
@@ -8432,7 +8494,7 @@ fn routing_roster_rows(
         .into_iter()
         .map(|role| match resolve(role) {
             Some((rm, source)) => {
-                let local = crate::cost_router::is_local_provider(&rm.provider);
+                let local = crate::cost_router::is_local_route(&rm.provider, &rm.model);
                 let cost_per_1k_tokens =
                     crate::cost_router::lookup_model_knowledge(&rm.provider, &rm.model)
                         .map(|k| k.blended_cost_per_mtok() / 1000.0);
@@ -10144,6 +10206,27 @@ async fn prior_goal_branch_tip(
     }
 }
 
+/// Planner and reviewer outages are recorded against the calling session.
+/// The daemon's background dispatch hook has no live session, so use the
+/// coordinator that created the goal in that case. A card ID is never a
+/// provider circuit key.
+fn worker_circuit_session_id<'a>(
+    policy: Option<&'a HeadlessDispatchPolicy>,
+    session: Option<&'a Session>,
+    metadata: &'a serde_json::Value,
+) -> Option<&'a str> {
+    [
+        policy.map(|p| p.coordinator_session_id.as_str()),
+        session.map(|s| s.id.as_str()),
+        metadata
+            .get("created_by_session_id")
+            .and_then(|v| v.as_str()),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|id| !id.trim().is_empty())
+}
+
 /// Dispatch a goal card to a worker via subagent.
 ///
 /// Precondition: card must be card_type='goal' in state='ready'.
@@ -10156,6 +10239,27 @@ pub(crate) async fn dispatch_goal_fn(
     card_id: &str,
     requested_worker: Option<&str>,
     policy: Option<&HeadlessDispatchPolicy>,
+) -> Result<String, String> {
+    dispatch_goal_with_checkpoint_pin(
+        context,
+        probe_cache,
+        card_id,
+        requested_worker,
+        policy,
+        None,
+    )
+    .await
+}
+
+// An explicit ContinueSame branch is authorized by the verified checkpoint
+// caller, never by mutable card metadata. Use the normal dispatch and ledger.
+async fn dispatch_goal_with_checkpoint_pin(
+    context: &PlatformExtensionContext,
+    probe_cache: &ProbeCache,
+    card_id: &str,
+    requested_worker: Option<&str>,
+    policy: Option<&HeadlessDispatchPolicy>,
+    continue_same: Option<&super::checkpoint::RolePin>,
 ) -> Result<String, String> {
     // A terminal run cap stops successor nodes before worktree setup, model
     // selection or any auxiliary reproducer/reviewer call can start.
@@ -10181,7 +10285,7 @@ pub(crate) async fn dispatch_goal_fn(
     if single_owner_mode()
         && !single_owner::may_dispatch(
             &card.metadata_json,
-            crate::cost_router::worker_escalation::escalation_worker().is_some(),
+            continue_same.is_some() || available_escalation_worker(&card.metadata_json).is_ok(),
         )
     {
         return Err(
@@ -10652,27 +10756,17 @@ pub(crate) async fn dispatch_goal_fn(
                 // goal is a README or a concurrency rewrite, so every
                 // goal a worker took started on the same rung.
                 //
-                // R48d: `default_worker_tier_for_goal` is the same
-                // deterministic, zero-LLM rule `assess_goal` always was
-                // (free text can only lower the tier; only structure and
-                // explicit tags can raise it), refined into a concrete
-                // `WorkflowRole` directly rather than an abstract `Tier`.
+                // Use the same scope and role decision for dispatch and audit.
                 let plan = crate::cost_router::task_routing_plan(
                     &card.title,
                     &card.description,
                     &card.metadata_json,
                 );
-                let (assessed_role, assessed_reason) =
-                    crate::cost_router::default_worker_tier_for_goal(
-                        &card.title,
-                        &card.description,
-                        &card.metadata_json,
-                    );
+                let (assessed_role, assessed_reason) = (plan.worker_role, plan.reason);
                 if let Some(mut hit) = resolve_snapshot_route(assessed_role) {
                     // When no hand-pin or pack-pin locked this role (pure
-                    // Derived routing), apply objective usage-balanced
-                    // selection over the live snapshot so spend spreads across
-                    // configured providers without vendor bias.
+                    // Derived routing), remove unavailable providers and
+                    // use recent spend only to break quality and cost ties.
                     if matches!(hit.1, crate::cost_router::RoleSource::Derived) {
                         let provider_names: Vec<&str> = decision_snapshot
                             .candidates()
@@ -10681,23 +10775,23 @@ pub(crate) async fn dispatch_goal_fn(
                             .collect();
                         let balance = crate::cost_router::load_provider_usage_balance(
                             &pool,
-                            Some(card_id),
+                            worker_circuit_session_id(
+                                policy,
+                                context.session.as_deref(),
+                                &card.metadata_json,
+                            ),
                             &provider_names,
                         )
                         .await;
-                        if let Some(balanced) =
-                            crate::cost_router::select_balanced_seat_from_snapshot(
-                                assessed_role,
-                                decision_snapshot,
-                                &balance,
-                                None,
-                            )
-                        {
-                            hit.0 = crate::cost_router::RoleModel {
-                                provider: balanced.provider,
-                                model: balanced.model,
-                            };
-                        }
+                        let map = Arc::make_mut(
+                            derived_for_dispatch
+                                .as_mut()
+                                .expect("this worker captured the derived map"),
+                        );
+                        hit.0 = map.select(assessed_role, &balance).ok_or_else(|| format!(
+                            "No eligible {} model remains after provider circuit checks. Check provider availability or choose a different role.",
+                            assessed_role.as_str()
+                        ))?;
                     }
                     tracing::info!(
                         target: "permagentd::brain",
@@ -10944,6 +11038,7 @@ pub(crate) async fn dispatch_goal_fn(
             );
             if resolved_route_needs_capability_escalation(
                 &from_provider,
+                &from_model,
                 meets_local_bar,
                 role,
                 pinned_role,
@@ -10999,7 +11094,7 @@ pub(crate) async fn dispatch_goal_fn(
         let local_resolved = resolved
             .as_ref()
             .map(|(rm, _)| rm.clone())
-            .filter(|rm| crate::cost_router::is_local_provider(&rm.provider));
+            .filter(|rm| crate::cost_router::is_local_route(&rm.provider, &rm.model));
         if let Some(local) = local_resolved {
             let prior_route = card
                 .metadata_json
@@ -11096,15 +11191,16 @@ pub(crate) async fn dispatch_goal_fn(
         let already_escalated_this_dispatch = !single_owner_mode()
             && (worker_fallback_applied.is_some()
                 || zero_progress_breaker == ZeroProgressBreaker::Escalate);
-        if let Some((worker, applied)) = (!already_escalated_this_dispatch)
-            .then(|| {
-                decide_worker_escalation(
-                    card_id,
-                    &card.metadata_json,
-                    resolved.as_ref().map(|(rm, _)| rm),
-                )
-            })
-            .flatten()
+        if let Some((worker, applied)) = (!already_escalated_this_dispatch
+            && continue_same.is_none())
+        .then(|| {
+            decide_worker_escalation(
+                card_id,
+                &card.metadata_json,
+                resolved.as_ref().map(|(rm, _)| rm),
+            )
+        })
+        .flatten()
         {
             tracing::info!(
                 target: "permagentd::brain",
@@ -11267,9 +11363,12 @@ pub(crate) async fn dispatch_goal_fn(
                         });
                     let actual_compact_profile = applied_fit_uses_compact_profile(
                         selected_context_limit,
-                        crate::cost_router::is_local_provider(&selected.provider),
+                        crate::cost_router::is_local_route(&selected.provider, &selected.model),
                         persona_context_limit,
-                        crate::cost_router::is_local_provider(persona_provider),
+                        crate::cost_router::is_local_route(
+                            persona_provider,
+                            worker_cfg.and_then(|w| w.model.as_deref()).unwrap_or(""),
+                        ),
                         profile_override.as_deref(),
                     );
                     let fit = local_route_first_request_fit(
@@ -11449,7 +11548,23 @@ pub(crate) async fn dispatch_goal_fn(
         }
     }
 
-    if single_owner_mode()
+    if let Some(pin) = continue_same {
+        if !single_owner_mode()
+            || policy.is_none()
+            || wall_budget_exhausted_refusal(&card.metadata_json).is_some()
+            || continuation_wall_room(&card.metadata_json, chrono::Utc::now()).is_err()
+            || !checkpoint_retry_matches(
+                &card.metadata_json,
+                pin,
+                crate::cost_router::worker_escalation::escalation_worker().as_ref(),
+                resolved.as_ref().map(|(rm, _)| rm),
+            )
+        {
+            return Err(
+                "continue_same requires its original worker and remaining allowance".into(),
+            );
+        }
+    } else if single_owner_mode()
         && single_owner::needs_escalation_worker(&card.metadata_json)
         && worker_escalation_applied.is_none()
     {
@@ -11482,7 +11597,7 @@ pub(crate) async fn dispatch_goal_fn(
     let (route_context_limit, route_provider_is_local) = match resolved.as_ref() {
         Some((rm, _)) => (
             model_context_limit_for(&rm.provider, &rm.model),
-            crate::cost_router::is_local_provider(&rm.provider),
+            crate::cost_router::is_local_route(&rm.provider, &rm.model),
         ),
         None => (None, false),
     };
@@ -11490,7 +11605,10 @@ pub(crate) async fn dispatch_goal_fn(
     let persona_context_limit = worker_cfg
         .and_then(|w| w.model.as_deref())
         .and_then(|model| model_context_limit_for(persona_provider, model));
-    let persona_provider_is_local = crate::cost_router::is_local_provider(persona_provider);
+    let persona_provider_is_local = crate::cost_router::is_local_route(
+        persona_provider,
+        worker_cfg.and_then(|w| w.model.as_deref()).unwrap_or(""),
+    );
     let worker_profile_env = std::env::var(WORKER_PROMPT_PROFILE_ENV).ok();
     let compact_worker_profile = passive_task.is_some()
         || worker_prompt_profile(
@@ -12537,15 +12655,20 @@ pub(crate) async fn dispatch_goal_fn(
     // R48b (Addendum (c)): classify THIS dispatch's actual resolved
     // provider (whichever engine kind produced it — InternalSubagent's
     // resolved/session model, or an ExternalCli's static `agent.yaml`
-    // provider) via the SAME `is_local_provider` the routing roster (a)
+    // provider) via the SAME `is_local_route` the routing roster (a)
     // uses, so the roster's local/cloud label and this counter can never
     // disagree. `None` (no provider recorded at all) increments neither —
     // never a guessed default.
     match capability_snapshot
         .pointer("/model_routing/provider")
         .and_then(serde_json::Value::as_str)
-        .map(crate::cost_router::is_local_provider)
-    {
+        .map(|provider| {
+            let model = capability_snapshot
+                .pointer("/model_routing/model")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default();
+            crate::cost_router::is_local_route(provider, model)
+        }) {
         Some(true) => crate::cost_router::routing_receipt::record("cost_routing", "routed_local"),
         Some(false) => crate::cost_router::routing_receipt::record("cost_routing", "routed_cloud"),
         None => {}
@@ -15823,17 +15946,23 @@ impl OrchestratorClient {
         // and complete, but no potentially stale worker recommendation is
         // promoted as selected.
         let worker_map = crate::cost_router::derived_role_map().await;
-        let (decision_snapshot, _decision_generation) =
+        let (decision_snapshot, decision_generation) =
             crate::cost_router::inventory::decision_snapshot_with_generation().await;
         let snapshot_id = decision_snapshot.snapshot_id().to_string();
         let worker_routes_match_snapshot =
             worker_map.inventory_snapshot_id.as_deref() == Some(snapshot_id.as_str());
-        let planner_available =
-            crate::cost_router::derived::available_models_from_snapshot(&decision_snapshot);
+        let planner_catalog = crate::cost_router::derived::directory_for_snapshot(
+            &decision_snapshot,
+            decision_generation,
+        );
         let planner_directory =
-            crate::cost_router::capability_directory::CapabilityDirectory::build(
-                &planner_available,
-            );
+            crate::cost_router::derived::live_roster(&planner_catalog, &decision_snapshot);
+        // Validate explicit pins against all their evidence, including failed
+        // evaluations. Automatic routing and fallback only see priced deployments.
+        let planner_pinned = decision_snapshot.pins().iter().any(|pin| {
+            pin.label == "orchestrator_decomposition"
+                || pin.label == crate::cost_router::WorkflowRole::Orchestrate.as_str()
+        });
         tracing::info!(
             target: "permagentd::orchestrator",
             project = %project.slug,
@@ -16025,7 +16154,11 @@ impl OrchestratorClient {
         };
         let (planner_route, planner_reason) = resolve_planner_route_gated_with_snapshot(
             Some(&planner_gate),
-            &planner_directory,
+            if planner_pinned {
+                planner_catalog.as_ref()
+            } else {
+                &planner_directory
+            },
             &decision_snapshot,
         );
         let mut roster_priority_routes = Vec::new();
@@ -21897,11 +22030,19 @@ struct LocalFallbackProbe {
 /// N1 (B0 run 2026-09-29): whether a dispatch runs on this device. Reads the
 /// resolved provider the dispatch recorded
 /// (`capability_snapshot.model_routing.provider`, else `session_provider`)
-/// through [`crate::cost_router::is_local_provider`]; a card with no recorded
+/// through [`crate::cost_router::is_local_route`]; a card with no recorded
 /// provider is not known to be local. The run's "local" role was pinned to
 /// `openai/gpt-5.4-mini` and the drain treated that cloud model as local.
 pub(crate) fn dispatch_runs_on_device(metadata: &serde_json::Value) -> bool {
-    dispatch_resolved_provider(metadata).is_some_and(crate::cost_router::is_local_provider)
+    dispatch_resolved_provider(metadata).is_some_and(|provider| {
+        let route = &metadata["capability_snapshot"]["model_routing"];
+        let model = if route["provider"].is_string() {
+            &route["model"]
+        } else {
+            &route["session_model"]
+        };
+        crate::cost_router::is_local_route(provider, model.as_str().unwrap_or_default())
+    })
 }
 
 fn dispatch_resolved_provider(metadata: &serde_json::Value) -> Option<&str> {
@@ -67031,6 +67172,41 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     }
 
     #[test]
+    fn worker_circuit_follows_the_dispatch_session_and_never_the_goal_id() {
+        use crate::cost_router::provider_circuit;
+
+        let mut policy = headless_policy_with_session("openai", "gpt-4o-mini");
+        policy.coordinator_session_id = "worker-circuit-coordinator".into();
+        let caller = Session {
+            id: "worker-circuit-other-session".into(),
+            ..Default::default()
+        };
+        let metadata = serde_json::json!({
+            "created_by_session_id": policy.coordinator_session_id,
+            "worker_session_id": "old-worker",
+        });
+        provider_circuit::open(&policy.coordinator_session_id, "openai", "billing");
+        let blocked = |policy, session| {
+            worker_circuit_session_id(policy, session, &metadata)
+                .is_some_and(|id| provider_circuit::is_open(id, "openai"))
+        };
+        assert!(blocked(Some(&policy), Some(&caller)));
+        assert!(blocked(None, None), "background dispatch uses the creator");
+        assert!(
+            !blocked(None, Some(&caller)),
+            "other sessions stay isolated"
+        );
+        assert_eq!(
+            worker_circuit_session_id(None, Some(&caller), &metadata),
+            Some(caller.id.as_str())
+        );
+        assert_eq!(
+            worker_circuit_session_id(None, None, &serde_json::json!({"id": "goal-1"})),
+            None
+        );
+    }
+
+    #[test]
     fn applied_laya_respects_only_explicit_active_session_pins_not_session_fallbacks() {
         use crate::cost_router::inventory::PinInput;
         let route = crate::cost_router::RoleModel {
@@ -68435,8 +68611,16 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         // bug report names alongside `Local` as capable of silently
         // resolving to the same overnight-only endpoint), and the goal
         // fails the local bar. Must escalate.
+        assert!(!resolved_route_needs_capability_escalation(
+            "ollama",
+            "qwen3:cloud",
+            false,
+            None,
+            None,
+        ));
         assert!(resolved_route_needs_capability_escalation(
             "ollama",
+            "qwen3:8b",
             false,
             Some(WorkflowRole::Mechanical),
             None,
@@ -68445,6 +68629,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         // Also caught when the role IS literally `Local`.
         assert!(resolved_route_needs_capability_escalation(
             "ollama",
+            "qwen3:8b",
             false,
             Some(WorkflowRole::Local),
             None,
@@ -68454,6 +68639,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         // goal that genuinely meets the local bar must never escalate.
         assert!(!resolved_route_needs_capability_escalation(
             "ollama",
+            "qwen3:8b",
             true,
             Some(WorkflowRole::Local),
             None,
@@ -68463,6 +68649,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         // nothing to correct here.
         assert!(!resolved_route_needs_capability_escalation(
             "anthropic",
+            "claude-sonnet-5",
             false,
             Some(WorkflowRole::Mechanical),
             None,
@@ -68475,12 +68662,14 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         // silently under-delivering).
         assert!(!resolved_route_needs_capability_escalation(
             "ollama",
+            "qwen3:8b",
             false,
             Some(WorkflowRole::Edit),
             None,
         ));
         assert!(!resolved_route_needs_capability_escalation(
             "ollama",
+            "qwen3:8b",
             false,
             Some(WorkflowRole::Orchestrate),
             None,
@@ -68491,6 +68680,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         // second-guessed by this validation.
         assert!(!resolved_route_needs_capability_escalation(
             "ollama",
+            "qwen3:8b",
             false,
             Some(WorkflowRole::Local),
             Some(WorkflowRole::Local),
@@ -68501,6 +68691,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         // the pin) does not exempt anything — the check applies normally.
         assert!(resolved_route_needs_capability_escalation(
             "ollama",
+            "qwen3:8b",
             false,
             Some(WorkflowRole::Mechanical),
             Some(WorkflowRole::Local),
@@ -68757,6 +68948,110 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
                 .is_none(),
             "a card that cannot be loaded is not fallback-eligible, not an error"
         );
+    }
+
+    #[test]
+    fn worker_escalation_identity_uses_the_prior_dispatch_not_the_coordinator() {
+        use crate::cost_router::RoleModel;
+        let worker = |provider: &str, model: &str| {
+            Some(RoleModel {
+                provider: provider.to_string(),
+                model: model.to_string(),
+            })
+        };
+        let meta = serde_json::json!({
+            "capability_snapshot": {"model_routing": {
+                "provider": "p", "model": "family/deployment-A",
+                "session_provider": "session", "session_model": "m"
+            }},
+            "model_routing": {"provider": "legacy", "model": "old"}
+        });
+        assert!(distinct_escalation_worker(&meta, worker("p", "family/deployment-A")).is_err());
+        for other in [
+            worker("q", "family/deployment-A"),
+            worker("p", "family/deployment-B"),
+            worker("session", "m"),
+            worker("legacy", "old"),
+        ] {
+            assert_eq!(distinct_escalation_worker(&meta, other.clone()).ok(), other);
+        }
+        assert!(distinct_escalation_worker(&meta, None).is_err());
+        let session = serde_json::json!({"model_routing": {
+            "source": "session", "session_provider": "p", "session_model": "m"
+        }});
+        assert!(distinct_escalation_worker(&session, worker("p", "m")).is_err());
+        for unknown in [
+            serde_json::json!({}),
+            serde_json::json!({"model_routing": {"provider": "p", "session_model": "m"}}),
+            serde_json::json!({"model_routing": {"provider": " ", "model": "m"}}),
+        ] {
+            assert!(distinct_escalation_worker(&unknown, worker("p", "m")).is_ok());
+        }
+    }
+
+    #[test]
+    fn worker_escalation_identity_blocks_acceptance_and_execution_but_not_review_repair() {
+        let mut meta = serde_json::json!({
+            "attempt_count": 1,
+            "model_routing": {"provider": "p", "model": "m"},
+            "single_owner_execution_failure": {"kind": "failed_execution_checks"},
+            "restored_from_checkpoint": {"branch_id": "continue_same"},
+        });
+        let worker = crate::cost_router::RoleModel {
+            provider: "p".into(),
+            model: "m".into(),
+        };
+        let available = distinct_escalation_worker(&meta, Some(worker)).is_ok();
+        assert!(!single_owner::may_dispatch(&meta, available));
+        for request in [
+            serde_json::json!("fail"),
+            serde_json::json!("low_score"),
+            serde_json::json!(true),
+        ] {
+            meta["acceptance_escalation_requested"] = request;
+            assert!(acceptance_escalation_pending(&meta));
+            let facts = worker_escalation_facts(&meta, available, true);
+            assert!(crate::cost_router::worker_escalation::escalation_decision(&facts).is_err());
+        }
+        meta["single_owner_execution_failure"]["kind"] =
+            serde_json::json!("review_requested_changes");
+        assert!(single_owner::may_dispatch(&meta, available));
+        assert!(!single_owner::needs_escalation_worker(&meta));
+    }
+
+    #[test]
+    fn worker_escalation_identity_checkpoint_retry_requires_matching_pins_and_failure() {
+        use crate::agents::platform_extensions::checkpoint::RolePin;
+        let mut meta = serde_json::json!({
+            "single_owner_attempts": 1,
+            "capability_snapshot": {"model_routing": {"provider": "p", "model": "m"}},
+            "single_owner_execution_failure": {"kind": "no_candidate_diff"},
+        });
+        let pin = RolePin {
+            provider: "p".into(),
+            model: "m".into(),
+        };
+        let same = crate::cost_router::RoleModel {
+            provider: "p".into(),
+            model: "m".into(),
+        };
+        let other = crate::cost_router::RoleModel {
+            provider: "q".into(),
+            model: "m".into(),
+        };
+        let ok = |m: &serde_json::Value, configured, actual| {
+            checkpoint_retry_matches(m, &pin, configured, actual)
+        };
+        assert!(ok(&meta, Some(&same), Some(&same)));
+        assert!(!ok(&meta, None, Some(&same)));
+        assert!(!ok(&meta, Some(&other), Some(&same)));
+        assert!(!ok(&meta, Some(&same), Some(&other)));
+        assert!(!ok(&meta, Some(&other), Some(&other)));
+        meta["single_owner_attempts"] = serde_json::json!(2);
+        assert!(!ok(&meta, Some(&same), Some(&same)));
+        meta["single_owner_attempts"] = serde_json::json!(1);
+        meta["single_owner_execution_failure"] = serde_json::Value::Null;
+        assert!(!ok(&meta, Some(&same), Some(&same)));
     }
 
     /// AR2: the escalation facts are read from the card the way the
@@ -71614,6 +71909,12 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             serde_json::json!({"role": "local", "session_provider": "ollama"})
         ));
         assert!(!with(serde_json::json!({"role": "local"})));
+        assert!(!with(serde_json::json!({
+            "provider": "ollama", "model": "qwen3:cloud", "session_model": "qwen3:8b"
+        })));
+        assert!(!with(serde_json::json!({
+            "session_provider": "ollama", "session_model": "qwen3-coder:480b-cloud"
+        })));
         assert!(!dispatch_runs_on_device(&serde_json::json!({})));
     }
 

@@ -22,6 +22,7 @@ import { DataSourcesSection } from './DataSourcesSection';
 import { PolybotKeys } from '../finance/PolybotKeys';
 import { FundamentalsKey } from '../finance/FundamentalsKey';
 import { usePersona } from './useSettings';
+import { useDraftFields } from './useDraftFields';
 import { useOwner } from './useOwner';
 import { PersonSearchPicker } from '../people/PersonSearchPicker';
 import type { Person } from '../projects/types';
@@ -47,6 +48,8 @@ import { useDecisions } from '../dashboard/decisions/useDecisions';
 import { DecisionInbox } from '../dashboard/decisions/DecisionInbox';
 import { summarizeDecisions } from '../dashboard/decisions/summary';
 import { getOpenOnLaunch, setOpenOnLaunch, OPEN_ON_LAUNCH_OPTIONS, type OpenOnLaunch } from '../../lib/openOnLaunch';
+import { readHarnessLaunchRoute, usesSessionModel, type HarnessLaunchRoute } from '../build/harnessRoute';
+import { HarnessRouteDetails } from '../build/HarnessRouteDetails';
 import { RoleRoutingPrompt } from '../chat/RoleRoutingPrompt';
 import { EgressAuditSection } from './EgressAuditSection';
 import { AuthLogSection } from './AuthLogSection';
@@ -56,7 +59,7 @@ import { ExtensionEnableToggle } from './ExtensionEnableToggle';
 import { MessagingGatewaysSection } from './MessagingGatewaysSection';
 import { ProviderModelPicker } from './ProviderModelPicker';
 import { MemoryFeedPanel } from './MemoryFeedPanel';
-import { OnChainIdentitySection } from './OnChainIdentitySection';
+import { PermagentIdentitySection } from './OnChainIdentitySection';
 import { stashChatSetupIntent } from '../../lib/wizardIntent';
 import { recommendModel, type ModelTier } from '../../lib/modelTiers';
 import { LOCAL_RUNTIME_PROVIDER } from '../wizard/providerChoices';
@@ -210,27 +213,22 @@ type PanelProps = { goto: (key: string) => void; section: string };
 function PersonaPanel() {
   const { colors } = useThemeHook();
   const { data, loading, saving, error, save, reload } = usePersona();
-  const [name, setName] = useState('');
-  const [greeting, setGreeting] = useState('');
-  const [tone, setTone] = useState('');
-  const [traits, setTraits] = useState<string[]>([]);
-  const [voiceId, setVoiceId] = useState<string | null>(null);
+  const { values, change, dirty, saved } = useDraftFields({
+    name: data?.first_name ?? '', greeting: data?.opening_greeting ?? '', tone: data?.tone ?? '',
+    traits: data?.traits ?? [], voiceId: data?.voice_id ?? null,
+  });
+  const { name, greeting, tone, traits, voiceId } = values;
   const [newTrait, setNewTrait] = useState('');
-  const [dirty, setDirty] = useState(false);
   const TRAIT_OPTIONS = ['curious', 'direct', 'patient', 'playful', 'formal', 'concise', 'thorough', 'opinionated'];
 
-  useEffect(() => {
-    if (data) { setName(data.first_name); setGreeting(data.opening_greeting); setTone(data.tone); setTraits(data.traits); setVoiceId(data.voice_id); setDirty(false); }
-  }, [data]);
-
-  const changeName = (v: string) => { setName(v); setDirty(true); };
-  const changeGreeting = (v: string) => { setGreeting(v); setDirty(true); };
-  const changeTone = (v: string) => { setTone(v); setDirty(true); };
-  const changeVoice = (v: string | null) => { setVoiceId(v); setDirty(true); };
-  const toggleTrait = (t: string) => { setTraits(p => p.includes(t) ? p.filter(x => x !== t) : [...p, t]); setDirty(true); };
+  const changeName = (v: string) => change({ name: v });
+  const changeGreeting = (v: string) => change({ greeting: v });
+  const changeTone = (v: string) => change({ tone: v });
+  const changeVoice = (v: string | null) => change({ voiceId: v });
+  const toggleTrait = (t: string) => change({ traits: traits.includes(t) ? traits.filter(x => x !== t) : [...traits, t] });
   const addTrait = () => {
     const t = newTrait.trim();
-    if (t && !traits.some(x => x.toLowerCase() === t.toLowerCase())) { setTraits(p => [...p, t]); setDirty(true); }
+    if (t && !traits.some(x => x.toLowerCase() === t.toLowerCase())) { change({ traits: [...traits, t] }); }
     setNewTrait('');
   };
   const handleSave = async () => {
@@ -239,7 +237,7 @@ function PersonaPanel() {
     // clearing unconditionally made a failed save look successful). Return
     // `ok` so SaveButton never flashes a green checkmark on failure.
     const ok = await save({ first_name: name, opening_greeting: greeting, tone, traits, voice_id: voiceId });
-    if (ok) setDirty(false);
+    if (ok) saved();
     return ok;
   };
 
@@ -281,7 +279,7 @@ function PersonaPanel() {
             <TextField
               value={newTrait}
               onChange={e => setNewTrait(e.target.value)}
-              onKeyDown={e => { if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); addTrait(); } }}
+              onKeyDown={e => { if (!e.nativeEvent.isComposing && (e.key === 'Enter' || e.key === ',')) { e.preventDefault(); addTrait(); } }}
               onBlur={addTrait}
               placeholder="Add a custom trait — type and press Enter"
               aria-label="Add a custom trait"
@@ -290,7 +288,6 @@ function PersonaPanel() {
           </div>
         </Row>
       </Section>
-      <Details summary="Optional identity integrations"><OnChainIdentitySection /></Details>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: space.xl }}>
         {error && <span style={{ fontSize: textSize.caption, color: colors.danger }}>{error}</span>}
         {/* Failed initial load: offer a retry instead of leaving a form that
@@ -317,6 +314,7 @@ function PersonaPanel() {
         )}
         <SaveButton onClick={handleSave} disabled={!dirty || saving} saving={saving} />
       </div>
+      <PermagentIdentitySection personaDirty={dirty || saving} />
     </div>
   );
 }
@@ -336,28 +334,20 @@ function PersonaPanel() {
 export function OwnerSection() {
   const { colors } = useThemeHook();
   const { data, loading, saving, error, save, reload } = useOwner();
-  const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
-  const [dirty, setDirty] = useState(false);
+  const { values, change, dirty, saved } = useDraftFields({
+    name: data?.display_name ?? '', email: data?.email ?? '',
+  });
+  const { name, email } = values;
   const [linking, setLinking] = useState(false);
-
-  useEffect(() => {
-    if (data && !dirty) {
-      setName(data.display_name ?? '');
-      setEmail(data.email ?? '');
-      setDirty(false);
-    }
-  }, [data]);
-
-  const changeName = (v: string) => { setName(v); setDirty(true); };
-  const changeEmail = (v: string) => { setEmail(v); setDirty(true); };
+  const changeName = (v: string) => change({ name: v });
+  const changeEmail = (v: string) => change({ email: v });
 
   const handleSave = async () => {
     if (!dirty) return false;
     // #167's lesson, same as PersonaPanel: only clear dirty when the daemon
     // actually persisted the edit.
     const ok = await save({ display_name: name, email });
-    if (ok) setDirty(false);
+    if (ok) saved();
     return ok;
   };
 
@@ -404,7 +394,7 @@ export function OwnerSection() {
             detail={data.linked_person_name ? undefined : 'This linked record no longer exists — unlink and pick again.'}
             tone={data.linked_person_name ? 'default' : 'problem'}
             trailing={
-              <Button size="legacy" colors={colors} variant="ghost" onClick={unlink} style={ghostBtn()} data-testid="owner-unlink">
+              <Button size="legacy" colors={colors} variant="ghost" onClick={unlink} disabled={saving} style={ghostBtn()} data-testid="owner-unlink">
                 Unlink
               </Button>
             }
@@ -949,8 +939,6 @@ function formatBytes(b: number): string {
 // before touching this: the layers above config (CLI flag, a resumed
 // session's own saved model, a recipe's settings block) are real but this
 // panel neither sees nor needs to represent them.
-const ROLE_DISABLE_VALUES = ['session', 'off', 'none'];
-const isRoleDisableValue = (v: string): boolean => ROLE_DISABLE_VALUES.includes(v.trim().toLowerCase());
 const trimmedOrNull = (v: string | null | undefined): string | null => {
   if (typeof v !== 'string') return null;
   const t = v.trim();
@@ -1004,7 +992,7 @@ function computeRoleEffective(
   // partner key too.
   const sp = trimmedOrNull(sessionProvider);
   const sm = trimmedOrNull(sessionModel);
-  if ((p !== null && isRoleDisableValue(p)) || (m !== null && isRoleDisableValue(m))) {
+  if (usesSessionModel(p, m)) {
     return { display: 'session model (explicit)', suffix: null, provider: sp };
   }
   if (p !== null && m !== null) {
@@ -1016,16 +1004,6 @@ function computeRoleEffective(
     return { display: `${sp} / ${sm}`, suffix: 'set by your config', provider: sp };
   }
   return { display: '(default)', suffix: 'built-in default', provider: null };
-}
-
-/** `GET /config` → `resolved_routes.harness`, or `null` on a daemon that
- *  predates the coordinator-gate projection (the row then falls back to
- *  computeRoleEffective over the raw keys). */
-function readResolvedHarness(cfg: unknown): ResolvedModelRoute | null {
-  const routes = (cfg as { resolved_routes?: Record<string, unknown> } | null)?.resolved_routes;
-  const h = routes?.['harness'] as Partial<ResolvedModelRoute> | undefined;
-  if (!h || typeof h.provider !== 'string' || typeof h.model !== 'string' || typeof h.source !== 'string') return null;
-  return { provider: h.provider, model: h.model, source: h.source, notice: typeof h.notice === 'string' ? h.notice : null };
 }
 
 /** The daemon's resolved route, worded like computeRoleEffective. The harness
@@ -1094,7 +1072,7 @@ function RoleModelRow({
   sessionProvider: string | null; sessionModel: string | null;
   /** The daemon's resolved route for this role, when it sends one. Wins over
    *  the raw-key mirror below, which cannot see the coordinator gate. */
-  resolved?: ResolvedModelRoute | null;
+  resolved?: HarnessLaunchRoute | null;
   onSaved: (provider: string | null, model: string | null) => void;
 }) {
   const [error, setError] = useState<string | null>(null);
@@ -1127,7 +1105,8 @@ function RoleModelRow({
   return (
     <Row label={label} hint={hint}>
       <RoleRowBody testId={testId} display={effective.display} suffix={effective.suffix} notice={resolved?.notice ?? null} error={error}>
-        <ProviderModelPicker value={{ provider: provider ?? effective.provider, model }} sessionActive={isRoleDisableValue(model ?? '') || isRoleDisableValue(provider ?? '')} onChange={v => savePair(v.provider, v.model)} onUseSession={useSession} aria-label={`${label} provider and model`} />
+        <ProviderModelPicker value={{ provider: provider ?? effective.provider, model }} sessionActive={usesSessionModel(provider, model)} onChange={v => savePair(v.provider, v.model)} onUseSession={useSession} aria-label={`${label} provider and model`} />
+        {resolved && <HarnessRouteDetails route={resolved} />}
       </RoleRowBody>
     </Row>
   );
@@ -1155,7 +1134,7 @@ export function ModelsPanel({ goto }: PanelProps) {
   const [primary, setPrimary] = useState<{ model: string | null; provider: string | null; mode: string | null } | null>(null);
   // The harness coordinator the daemon says a launch would run (after the
   // coordinator gate), from the same GET /config read as `primary`.
-  const [harnessResolved, setHarnessResolved] = useState<ResolvedModelRoute | null>(null);
+  const [harnessResolved, setHarnessResolved] = useState<HarnessLaunchRoute | null>(null);
   // Every read effect in this panel takes `configRev` so a key changed
   // anywhere else — agent, CLI, second device — re-reads here. The one
   // deliberate exception is the Watcher list below; see the note there.
@@ -1170,8 +1149,8 @@ export function ModelsPanel({ goto }: PanelProps) {
         provider: (map['GOOSE_PROVIDER'] as string) ?? null,
         mode: ((cfg as Record<string, unknown>)['effective_goose_mode'] as string) ?? null,
       });
-      setHarnessResolved(readResolvedHarness(cfg));
-    }).catch(() => {});
+      setHarnessResolved(readHarnessLaunchRoute(cfg));
+    }).catch(() => { if (active) setHarnessResolved(null); });
     return () => { active = false; };
   }, [configRev]);
 
@@ -1429,7 +1408,7 @@ export function ModelsPanel({ goto }: PanelProps) {
             // The gate's answer depends on the new pair; re-read it rather
             // than keep showing the previous route's verdict.
             setHarnessResolved(null);
-            api.getConfig().then(cfg => setHarnessResolved(readResolvedHarness(cfg))).catch(() => {});
+            useCommandCenter.getState().bumpConfig();
           }}
         />
       </Section>
@@ -1699,6 +1678,7 @@ function AppearancePanel() {
  *  with the keydown handlers it cites. */
 export const SHORTCUT_GROUPS: Array<{ g: string; items: Array<[string, string[]]> }> = [
   { g: 'Global', items: [
+    ['Quick actions', ['⌘', '⇧', 'K']],
     ['Open or close Settings', ['⌘', ',']],
     ['Close Settings', ['Esc']],
     ['Switch workspace 1–9', ['⌘', '1–9']],

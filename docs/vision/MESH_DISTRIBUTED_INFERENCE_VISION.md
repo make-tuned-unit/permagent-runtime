@@ -2,8 +2,7 @@
 
 **Author:** Jesse Sharratt / Atlas Atlantic
 **Date:** May 15, 2026
-**Status:** Future TODO — validated research retained; implementation deferred while coding-harness instrumentation is active
-**Depends on:** Mesh Forum (Phase 2), Chitin ID verification (in progress)
+**Status, 15 December 2026.** [Office MESH design and measurements](../architecture/MESH_OFFICE.md) supersedes the sequencing and trust assumptions below. A small two-stage model runs in explicitly authorized Agora rooms. The multi-device office planner is offline. Verified rooms use [Permagent ID](../architecture/PERMAGENT_ID.md) and live group policy. A blockchain is optional for later independent audit and has no role in token generation. The original long-term vision follows.
 
 **Validated 2026-09-04:** The collective-compute vision remains sound, but its
 privacy guarantee is conditional on the execution mode. Chitin and the

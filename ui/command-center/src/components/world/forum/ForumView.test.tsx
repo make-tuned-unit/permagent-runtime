@@ -15,6 +15,8 @@ vi.mock('./ForumCapabilities', () => ({ ForumCapabilities: () => null }));
 vi.mock('./ForumAgents', () => ({ ForumAgents: () => null }));
 vi.mock('../agents/goalActivity', () => ({ useActiveGoals: () => ({ goals: [], loaded: false }) }));
 import { PCFShadowMap, PCFSoftShadowMap } from 'three';
+import { useCommandCenter } from '../../../lib/store';
+import { PermagentIdentitySection } from '../../settings/OnChainIdentitySection';
 import { ForumView } from './ForumView';
 import { ForumWalk } from './ForumWalk';
 import { MeshRoomController, MeshRoomSnapshot } from './meshRoom';
@@ -253,4 +255,78 @@ describe('Escape belongs to the screen that is showing', () => {
     esc(document.body);
     expect(shell().getAttribute('data-desk')).toBe('closed');
   });
+});
+
+it('explains local preview on keyboard focus and dismisses that help before leaving the Agora', () => {
+  click('Enter Agora');
+  const preview = [...host.querySelectorAll('.agora-tools button')].find(b => b.textContent === 'Preview exchange') as HTMLButtonElement;
+  expect(preview.hasAttribute('title')).toBe(false);
+  expect(preview.getAttribute('aria-description')).toContain('Nothing is sent');
+  act(() => preview.focus());
+  const tip = document.getElementById(preview.getAttribute('aria-describedby')!);
+  expect(tip?.getAttribute('role')).toBe('tooltip');
+  expect(tip?.textContent).toContain('Nothing is sent');
+  const escape = () => act(() => { preview.dispatchEvent(new KeyboardEvent('keydown', { key:'Escape', code:'Escape', bubbles:true })); });
+  escape();
+  expect(preview.hasAttribute('aria-describedby')).toBe(false);
+  expect(preview.isConnected).toBe(true);
+  escape();
+  expect(preview.isConnected).toBe(false);
+});
+
+it('previews a selected local handoff without creating or joining a room', () => {
+  const hostRoom = vi.spyOn(MeshRoomController.prototype, 'host');
+  const join = vi.spyOn(MeshRoomController.prototype, 'join');
+  const publish = vi.spyOn(MeshRoomController.prototype, 'publishVerifiedText');
+  click('Mesh gate'); click('Enter the MESH');
+  const partner = host.querySelector<HTMLSelectElement>('[aria-label="Preview partner"]')!;
+  expect(partner).toBeTruthy();
+  act(() => {
+    partner.value = 'strix';
+    partner.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  vi.useFakeTimers();
+  try {
+    click('Preview exchange');
+    const heading = () => host.querySelector('.agora-heading')?.textContent;
+    expect(heading()).toContain('Local preview');
+    expect(host.querySelector<HTMLElement>('.forum-mesh-controls')?.hidden).toBe(true);
+    act(() => vi.advanceTimersByTime(1050));
+    expect(heading()).toContain('Passing a note');
+    act(() => vi.advanceTimersByTime(3000));
+    expect(heading()).toContain('Returning a reply');
+    act(() => vi.advanceTimersByTime(3000));
+    expect(heading()).toContain('Just you');
+    click('Invite or verify');
+    expect(host.querySelector<HTMLElement>('.forum-mesh-controls')?.hidden).toBe(false);
+    expect(partner.value).toBe('strix');
+    expect(hostRoom).not.toHaveBeenCalled();
+    expect(join).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
+  } finally { vi.useRealTimers(); }
+});
+
+it('takes the Persona identity action into enrollment once without starting a room', async () => {
+  const previous = useCommandCenter.getState();
+  const switchWorkspace = vi.fn();
+  const hostRoom = vi.spyOn(MeshRoomController.prototype, 'host');
+  const join = vi.spyOn(MeshRoomController.prototype, 'join');
+  try {
+    act(() => useCommandCenter.setState({
+      switchWorkspace,
+      setActivePanel: vi.fn(),
+      workspaces: [{ id: 'world', name:'World', icon:'w', sortOrder:0, isDefault:true, layoutJson: { type:'panel', tool:'world', config:{} } }],
+    }));
+    await act(async () => root.render(<PermagentIdentitySection />));
+    click('Open Agora');
+    expect(switchWorkspace).toHaveBeenCalledWith('world');
+    await act(async () => root.render(<ForumView />));
+    expect(host.querySelector('.agora-heading')?.textContent).toContain('Mesh Agora');
+    expect(host.querySelector<HTMLDetailsElement>('.forum-verified-enrollment')?.open).toBe(true);
+    expect(host.querySelector<HTMLElement>('.forum-mesh-controls')?.hidden).toBe(false);
+    expect(hostRoom).not.toHaveBeenCalled();
+    expect(join).not.toHaveBeenCalled();
+    click('Return to the Forum');
+    expect(host.querySelector('.agora-heading')).toBeNull();
+  } finally { act(() => useCommandCenter.setState(previous)); }
 });

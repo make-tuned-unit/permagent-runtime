@@ -9,7 +9,7 @@ import { api, type CouncilLatest, type CouncilReportsEntry } from '../../../lib/
 import { Button } from '../../common/Button';
 import { useDecisions } from '../decisions/useDecisions';
 import { DecisionInbox } from '../decisions/DecisionInbox';
-import { MarkdownContent } from '../../chat/MarkdownContent';
+import { DeferredMarkdown } from '../../chat/DeferredMarkdown';
 import { CardScrollBody } from '../atoms';
 
 import { cardSurface, cardAttrs } from '../../common/Card';
@@ -251,7 +251,7 @@ export function CouncilCard() {
                 overflowWrap: 'anywhere',
               }}
             >
-              <MarkdownContent content={report.markdown} />
+              <DeferredMarkdown content={report.markdown} />
             </CardScrollBody>
             <div style={{
               display: 'flex', gap: space.lg, marginTop: space.lg, alignItems: 'center',

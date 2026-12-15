@@ -1,14 +1,23 @@
+import { RoomPassports } from './AgentPassport';
 import { useEffect, useId, useState, useSyncExternalStore } from 'react';
 import { Button } from '../../common/Button';
-import { TextArea, TextField } from '../../common/Field';
+import { ROSTER } from '../agents/roster';
+import { Select, TextArea, TextField } from '../../common/Field';
 import { Toggle } from '../../common/Toggle';
 import { useTheme } from '../../../styles/useTheme';
-import { meshRtcSupported, type MeshRoomController } from './meshRoom';
+import { meshRtcSupported, type MeshRoomController, type VerifiedRoomBinding } from './meshRoom';
 import { VerifiedGroupEnrollment } from './VerifiedGroupEnrollment';
-import { VerifiedRoomText } from './VerifiedRoomTextPanel';
+import { VerifiedRoomText, type OnRoomTurn } from './VerifiedRoomTextPanel';
 
 /** Manual, private signaling for one presence-only WebRTC room. */
-export function MeshAgoraControls({ room: controller, visible = true, onEnterForum, onReturnToAgora }: {
+export function MeshAgoraControls({ room: controller, visible = true, onEnterForum, onReturnToAgora,
+  proof, onTurn, collapsed, identityRequest, onCollapse, preview }: {
+  preview?: { host: string; partner: string; select: (id:string) => void; active: boolean };
+  proof?: VerifiedRoomBinding | null;
+  onTurn?: OnRoomTurn;
+  collapsed?: boolean;
+  identityRequest?: number;
+  onCollapse?: () => void;
   room: MeshRoomController;
   visible?: boolean;
   onEnterForum?: () => void;
@@ -138,14 +147,32 @@ export function MeshAgoraControls({ room: controller, visible = true, onEnterFor
     }
   };
 
-  return <section className="forum-mesh-controls" role="region" aria-label="Private friend presence">
+  return <section className="forum-mesh-controls" hidden={collapsed} role="region" aria-label="Private friend presence">
     <header>
-      <strong>Meet a friend</strong>
-      <span role="status" aria-live="polite">{statusText}</span>
+      <strong>{room.peerPresent ? 'Private room' : 'Meet a friend'}</strong>
+      {onCollapse && <Button size="small" colors={colors} variant="ghost" flashSuccess={false} onClick={onCollapse}>Minimize</Button>}
     </header>
+    <div className="agora-presence" data-trust={room.trust}>
+      <span role="status" aria-live="polite">{statusText}</span>
+    </div>
+    {proof && room.trust === 'verified' && proof.roomId === room.roomId && <details className="agora-proof">
+      <summary>Permagent ID · View device proof</summary>
+      <dl>
+        <div><dt>Local agent</dt><dd><bdi>{proof.local.agentId}</bdi></dd></div>
+        <div><dt>Peer agent</dt><dd><bdi>{proof.peer.agentId}</bdi></dd></div>
+        <div><dt>Group</dt><dd>{proof.groupId}</dd></div>
+        <div><dt>Peer key</dt><dd>{proof.peer.deviceKeyId}</dd></div>
+        <div><dt>Roster epoch</dt><dd>{proof.membershipEpoch}</dd></div>
+        <div><dt>Expires</dt><dd>{new Date(proof.expiresAt).toLocaleString()}</dd></div>
+      </dl>
+      <p>This connection proved control of an enrolled device key. It does not establish a person’s identity or grant permission to run a model.</p>
+    </details>}
+    {proof && room.trust === 'verified' && room.peerPresent && proof.roomId === room.roomId &&
+      <RoomPassports key={JSON.stringify([proof.roomId,proof.local.deviceKeyId,proof.peer.deviceKeyId,
+        proof.membershipEpoch,proof.localDtlsFingerprint,proof.remoteDtlsFingerprint])} room={controller} proof={proof} />}
     <p>{room.peerPresent
       ? 'Choose where to meet. Moving to the Forum keeps the room connected. Leaving World ends the session.'
-      : 'Invite someone to meet you in the Agora. Verified group members can also message each other.'}</p>
+      : 'Invite a guest for presence only. For private messages, set up Permagent ID in Verified groups before connecting.'}</p>
 
     {!supported && <p role="status">This WebView does not support secure WebRTC room IDs and data channels.</p>}
     {supported && room.phase === 'idle' && mode === 'idle' && <div className="forum-mesh-actions">
@@ -180,6 +207,15 @@ export function MeshAgoraControls({ room: controller, visible = true, onEnterFor
     {copyMessage && <p role="status">{copyMessage}</p>}
     {(room.phase !== 'idle') &&
       <Button size="regular" colors={colors} variant="ghost" flashSuccess={false} onClick={terminal ? () => { leave(); onReturnToAgora?.(); } : leave}>{terminal ? 'Start again' : 'Disconnect'}</Button>}
+    {preview && room.phase === 'idle' && <label className="agora-rehearsal">
+      Preview partner
+      <Select aria-label="Preview partner" value={preview.partner} disabled={preview.active} onChange={event => preview.select(event.target.value)}>
+        {ROSTER.filter(agent => agent.id !== preview.host).map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+      </Select>
+      <small>Preview exchange is a local animation. It sends nothing and starts no jobs.</small>
+    </label>}
+    <VerifiedRoomText room={controller} onTurn={onTurn} />
+    <VerifiedGroupEnrollment room={controller} request={identityRequest} />
     <details>
       <summary>Connection details</summary>
       <p>Invite codes contain network candidates and act as one-time invitations; anyone who receives one can try to join. The guest path remains unverified. Verified group admission checks group-admin-approved device control and binds it to the negotiated DTLS fingerprints and a fresh nonce. Owner/issuer fingerprints are compared out of band; hardware is not attested.</p>
@@ -196,7 +232,5 @@ export function MeshAgoraControls({ room: controller, visible = true, onEnterFor
         {relayMessage && <span role={relayConfigured ? 'status' : 'alert'}>{relayMessage}</span>}
       </div>
     </details>
-    <VerifiedGroupEnrollment room={controller} />
-    <VerifiedRoomText room={controller} />
   </section>;
 }

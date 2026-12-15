@@ -8,10 +8,11 @@ import { useAppNavigationRequests, consumeNavigationRequest } from '../../../lib
 import { HabitatScene, HabitatLighting, HabitatNavigation } from './HabitatScene';
 import { OrchestratorConversation } from './OrchestratorConversation';
 import { commandHabitatAgent } from './habitatMotion';
+import { AgentTrail } from './AgentTrail';
 import { WorldAppearance } from './WorldAppearance';
 import { HabitatAgentDock } from './HabitatAgentDock';
 import { HabitatOrrery } from './HabitatOrrery';
-import { HABITAT_ARRIVAL, HABITAT_PLACES, HABITAT_START, ORCHESTRATOR_TABLE_SEAT } from './habitatLayout';
+import { HABITAT_ARRIVAL, HABITAT_PLACES, HABITAT_START, ORCHESTRATOR_TABLE_SEAT, WATER_GARDEN_CAMERA } from './habitatLayout';
 import { nextAgentFocus } from './agentFocus';
 import { GardenAssetBoundary } from './GardenAssetBoundary';
 import { HeroGardenDecor, HeroGardenAgents } from './HeroGardenKit';
@@ -30,6 +31,7 @@ import { VaultBoundary } from '../areas/hall/BlenderVault';
 import { useActiveGoals } from '../agents/goalActivity';
 import { PerfSampler } from '../shared/perf';
 import { Button } from '../../common/Button';
+import { Tooltip } from '../../common/Tooltip';
 import { useGlass } from '../../common/Glass';
 import { CHAT_LAUNCHER_MARGIN } from '../../chat/ChatLauncher';
 
@@ -59,7 +61,9 @@ import { ForumPeerPresence, MeshAgora, MeshAgoraControls } from './MeshAgora';
 import { MeshRoomController } from './meshRoom';
 import { ForumPostProcessing } from './ForumPostProcessing';
 import { useCommandCenter } from '../../../lib/store';
-import { useIdentityStore } from '../../../stores/identityStore';
+import { PassportRoom, useAgoraIdentityRequest } from './passportRoom';
+import { useAgoraMeeting } from './agoraMeeting';
+import './agora.css';
 import { ForumPassport } from './ForumPassport';
 import { ForumPlaceRail } from './ForumPlaceRail';
 import { useDismissible } from './useDismissible';
@@ -134,6 +138,7 @@ import { GardenEscarpment } from './GardenEscarpment';
 import { extendForumLoader } from './forumGltf';
 import { FORUM_VISTA } from './vistaCamera';
 
+const PREVIEW_HELP = 'Watch a local handoff. Nothing is sent.';
 const AGORA_WALK_START = gateLocalToWorld([0,.72,1.2]);
 
 const lessons = [
@@ -270,6 +275,11 @@ export function forumRightLaneBottom(
   return Math.max(72, Math.ceil(launcher.height) + 2 * CHAT_LAUNCHER_MARGIN);
 }
 
+type HabitatPreset = 'overview' | 'water';
+const { position: bank, target: cascade } = WATER_GARDEN_CAMERA;
+const WATER_WALK_START: [number, number, number] = [bank[0], 0, bank[2]];
+const WATER_WALK_HEADING = Math.atan2(bank[0] - cascade[0], bank[2] - cascade[2]);
+
 export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgent, roomFactory }: { visible?: boolean; onNavigate?: (tool: ToolType) => void; onOpenGoal?: (projectId:string,id:string)=>void; onManageAgent?: (id:string)=>void; roomFactory?: () => MeshRoomController }) {
   const { colors, theme } = useTheme();
   const material = useGlass('glassHi');
@@ -279,7 +289,9 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
   const light = useForumLightingReadiness(requestedAppearance);
   const appearance = light.appearance;
   const [compact, setCompact] = useState(() => new URLSearchParams(window.location.search).get('campus') !== '1');
-  const [overview, setOverview] = useState(false);
+  const [preset, setPreset] = useState<HabitatPreset | null>(null);
+  const overview = preset === 'overview';
+  const waterGarden = preset === 'water';
   const [overviewRevision, setOverviewRevision] = useState(0);
   const [directing,setDirecting]=useState<string|null>(null);
   const [follow,setFollow]=useState<string|null>(null);
@@ -320,14 +332,7 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
   // Null while the chat pill is hidden; see `forumRightLaneBottom`.
   const chatLauncherSize = useCommandCenter((s) => s.chatLauncherSize);
   const namedByUser = storeAgentName && storeAgentName !== 'Agent' ? storeAgentName : null;
-  // Third source, and the one that actually answers when the daemon does not.
-  // Both of the above read `/api/agent/identity`, which returns 401 against an
-  // older daemon — which is exactly the state that left the desk saying "Your
-  // agent". The identity store holds the name from the sovereign's own record
-  // (the same one the passport shows) and persists it locally, so it survives a
-  // daemon that cannot be reached.
-  const passportName = useIdentityStore((s) => s.data?.name)?.trim() || null;
-  const configuredName = useOrchestratorName() ?? namedByUser ?? passportName;
+  const configuredName = useOrchestratorName() ?? namedByUser;
   const [pageVisible, setPageVisible] = useState(!document.hidden);
   useEffect(() => { const change = () => setPageVisible(!document.hidden); document.addEventListener('visibilitychange', change); return () => document.removeEventListener('visibilitychange', change); }, []);
   const worldRef = useRef<HTMLElement>(null);
@@ -409,7 +414,7 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
   const leaveTable = () => {
     useCommandCenter.getState().setWorldConversationActive(false);
     setConversation(false);
-    setFocusAgent(null); setOverview(false); setDistrictId('commons');
+    setFocusAgent(null); setPreset(null); setDistrictId('commons');
   };
 
   // Keep the mounted walk and table camera across workspace returns. ForumWalk
@@ -417,12 +422,13 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
   // unmount while hidden. Campus flight retains its existing exit behaviour.
   useEffect(() => { if (!active) setFlying(false); }, [active]);
   const [focusAgent, setFocusAgent] = useState<{id:string;revision:number}|null>(null);
-  const exitWalk = useCallback(()=>{setWalking(false);setOverview(true);setFocusAgent(null);setFollow(null);},[]);
-  const showOverview = useCallback(() => {
-    setWalking(false); setFlying(false); setFollow(null); setDirecting(null); setFocusAgent(null); setOverview(true);
-    // Repeating the action also restores the fitted view after a manual orbit.
+  const exitWalk = useCallback(()=>{setWalking(false);setPreset('overview');setFocusAgent(null);setFollow(null);},[]);
+  const framePreset = useCallback((next: HabitatPreset) => {
+    setWalking(false); setFlying(false); setFollow(null); setDirecting(null); setFocusAgent(null); setPreset(next);
+    // A repeated command restores the authored view after a manual orbit.
     setOverviewRevision(revision => revision + 1);
   }, []);
+  const showOverview = useCallback(() => framePreset('overview'), [framePreset]);
   const inspectAgent = useCallback((id:string)=>{setSelected(id);setDeskOpen(true);setTab('meet');},[]);
   const [districtId, setDistrictId] = useState('commons');
   const district = places.find(d => d.id === districtId) ?? places[0];
@@ -439,10 +445,11 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
   // imply — today only on the way back out of the Agora.
   const [walkFrom, setWalkFrom] = useState<[number,number,number]|null>(null);
   const districtStart = useMemo<[number,number,number]>(() => compact ? district.id === 'commons' ? [...HABITAT_START] : [district.position[0],district.position[1],district.position[2]+1.8] : district.id==='commons' ? [0,0,14] : district.id==='gallery' ? [2,4.32,-20] : district.id==='mesh' ? gateApproachPoint() : [district.position[0]+2,district.position[1],district.position[2]+5], [district,compact]);
-  const walkStart = walkFrom ?? districtStart;
+  const walkStart = waterGarden ? WATER_WALK_START : walkFrom ?? districtStart;
+  const walkHeading = agoraOpen || (!compact && district.id === 'mesh') ? Math.PI / 4 : waterGarden ? WATER_WALK_HEADING : 0;
   const enterMesh = useCallback(()=>{
     setMeshPrompt(false); setInteractionPrompt(null); setFlying(false); setConversation(false);
-    setWalkStartOverride(null); setDirecting(null); setFollow(null); setFocusAgent(null); setOverview(false);
+    setWalkStartOverride(null); setDirecting(null); setFollow(null); setFocusAgent(null); setPreset(null);
     if (agoraRoom.getSnapshot().phase === 'connected' && agoraRoom.getSnapshot().peerPresent) agoraRoom.setLocation('agora');
     else setAgoraRoom(new MeshRoomController());
     setAgoraOpen(true);
@@ -450,15 +457,32 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
   const enterForumWithFriend = useCallback(()=>{
     agoraRoom.setLocation('forum');
     setMeshPrompt(false); setAgoraOpen(false); setDistrictId('mesh');
-    setWalking(false); setFlying(false); setConversation(false); setDirecting(null); setFollow(null); setFocusAgent(null); setOverview(false);
+    setWalking(false); setFlying(false); setConversation(false); setDirecting(null); setFollow(null); setFocusAgent(null); setPreset(null);
     setWalkStartOverride(null); setWalkFrom(compact ? gardenGateApproach() : gateApproachPoint());
   },[agoraRoom,compact]);
   const returnToAgora = useCallback(()=>{
     agoraRoom.setLocation('agora');
     setMeshPrompt(false); setInteractionPrompt(null); setFlying(false); setConversation(false);
-    setWalkStartOverride(null); setDirecting(null); setFollow(null); setFocusAgent(null); setOverview(false);
+    setWalkStartOverride(null); setDirecting(null); setFollow(null); setFocusAgent(null); setPreset(null);
     setAgoraOpen(true);
   },[agoraRoom]);
+  const [identityRequest, setIdentityRequest] = useState(0);
+  const [wide, setWide] = useState(false);
+  const [roomPanel, setRoomPanel] = useState<boolean | null>(null);
+  const panelOpen = !agoraOpen || (roomPanel ?? (!narrowShell && !walking));
+  useEffect(() => {
+    if (!agoraOpen) { setRoomPanel(null); setWide(false); setIdentityRequest(0); }
+  }, [agoraOpen]);
+  const openIdentity = useCallback(() => {
+    if (!agoraOpen) {
+      if (roomConnected) returnToAgora();
+      else enterMesh();
+    }
+    setWalking(false);
+    setRoomPanel(true);
+    setIdentityRequest(i => i + 1);
+  }, [agoraOpen, roomConnected, returnToAgora, enterMesh]);
+  useAgoraIdentityRequest(onPanel, openIdentity);
   const leaveMesh = useCallback(()=>{
     agoraRoom.leave();
     setMeshPrompt(false); setAgoraOpen(false); setDistrictId('mesh');
@@ -478,7 +502,14 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
   // same handler; this listener covers the overview (non-walking) case.
   useEffect(()=>{
     if (!active || !agoraOpen || walking) return;
-    const key=(e:KeyboardEvent)=>{ if(e.code==='Escape'){ e.preventDefault(); exitAgoraToForum(); } };
+    const key = (e: KeyboardEvent) => {
+      if (e.code !== 'Escape' || e.defaultPrevented) return;
+      // Let the shared tooltip consume the first Escape without leaving the room.
+      const tip = shellRef.current?.querySelector('.agora-tools [aria-describedby]')?.getAttribute('aria-describedby');
+      if (tip && document.getElementById(tip)?.getAttribute('role') === 'tooltip') return;
+      e.preventDefault();
+      exitAgoraToForum();
+    };
     window.addEventListener('keydown',key);
     return ()=>window.removeEventListener('keydown',key);
   },[active,agoraOpen,walking,exitAgoraToForum]);
@@ -501,7 +532,7 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
     // agent request must never enroll the user in a private peer room.
     if (explicitHumanSelection && id === 'mesh' && districtId === 'mesh' && !agoraOpen) { enterMesh(); return; }
     if (agoraOpen) exitAgoraToForum();
-    setWalking(false); setFollow(null); setDirecting(null); setFocusAgent(null); setOverview(false); const next = places.find(d=>d.id===id)!; setDistrictId(id); setSelected(next.agent); setTab(compact && id === 'gallery' ? 'evidence' : 'meet'); setSaved(false);
+    setWalking(false); setFollow(null); setDirecting(null); setFocusAgent(null); setPreset(null); const next = places.find(d=>d.id===id)!; setDistrictId(id); setSelected(next.agent); setTab(compact && id === 'gallery' ? 'evidence' : 'meet'); setSaved(false);
     setAgoraOpen(false); setWalkFrom(null);
   }
 
@@ -536,6 +567,9 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
   const profile = FORUM_AGENT_PROFILES[selected];
   const identity = ROSTER.find(a => a.id === selected)!;
   const agent = identity.isHenry && configuredName ? { ...identity, name: configuredName } : identity;
+  const table = useAgoraMeeting(agoraRoom,roomSnapshot,active && agoraOpen,{
+    avatar: selected, name: agent.isHenry ? configuredName || 'Your orchestrator' : agent.name,
+  });
   function downloadBrief() {
     const content = `# ${kind} for ${agent.name}\n\nStatus: draft, not dispatched\nRequested specialist: ${agent.id}\n\n## Request\n${brief.trim()}\n\n## Acceptance criteria\n${criteria.trim() || 'Clarify with me before beginning.'}\n\n## Execution contract\nConfirm available tools and permissions. Return evidence, limitations, and any approval requests.\n`;
     const url = URL.createObjectURL(new Blob([content], { type: 'text/markdown' }));
@@ -551,6 +585,7 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
   // Flying is a third mode beside orbiting and walking. It is not a camera
   // trick: you board a craft, you fly it, and where you set it down is where
   // you continue on foot.
+  const [unobstructed, setUnobstructed] = useState(false);
   const [flying, setFlying] = useState(false);
   // World click, collaborator dock and desk picker share one select→focus path.
   // Explicit selection exits walk/fly so HabitatNavigation can frame the agent.
@@ -558,9 +593,10 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
   // ownership is left alone (table camera still wins while conversation is true).
   const selectAndFocusAgent = useCallback((id: string, opts?: { markUnsaved?: boolean }) => {
     setSelected(id);
+    setUnobstructed(false);
     setDirecting(null);
     setFollow(null);
-    setOverview(false);
+    setPreset(null);
     setWalking(false);
     setFlying(false);
     setTab('meet');
@@ -603,6 +639,13 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
     catch { /* a private window still gets the toggle, just not the memory */ }
     setDeskOpen(next);
   }, [deskOpen]);
+  // A ground click must only issue a move while its controls are on screen.
+  // Leaving this mode releases the picker, never an already accepted route.
+  const showAgentDock = compact && !agoraOpen && !deskOpen && !walking && !conversation;
+  const picking = active && showAgentDock && directing === selected;
+  useEffect(() => {
+    if (!picking) setDirecting(null);
+  }, [picking, directing]);
   // Escape peels the most recent layer first: an open Agent desk closes before
   // the place rail collapses. Capture phase on window, so it runs ahead of the
   // rail's own focus-scoped handler and stops the same keypress there. It is
@@ -611,7 +654,7 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
   // other screen is theirs, and a hidden World must never consume it. Walking,
   // flying, the Agora and the conversation own Escape themselves.
   useEffect(() => {
-    if (!active || !deskOpen || walking || flying || agoraOpen || conversation) return;
+    if (!active || (!deskOpen && !picking) || walking || flying || agoraOpen || conversation) return;
     const key = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' && e.code !== 'Escape') return;
       if (e.defaultPrevented) return;
@@ -622,25 +665,49 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
       if (document.querySelector('[role="dialog"][aria-modal="true"], dialog[open]')) return;
       e.preventDefault();
       e.stopPropagation();
-      toggleDesk();
+      if (picking) setDirecting(null);
+      else toggleDesk();
     };
     window.addEventListener('keydown', key, true);
     return () => window.removeEventListener('keydown', key, true);
-  }, [active, deskOpen, walking, flying, agoraOpen, conversation, toggleDesk]);
+  }, [active, deskOpen, picking, walking, flying, agoraOpen, conversation, toggleDesk]);
+
+  // This is a temporary camera preference. It never dismisses a saved card
+  // or a connection / loading alert, or changes a camera or an agent command.
+  const canHide = showAgentDock && !directing;
+  const clearView = canHide && unobstructed;
+  useEffect(() => { if (!canHide) setUnobstructed(false); }, [canHide]);
+  useEffect(() => {
+    if (!active || !clearView) return;
+    const restore = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (event.target instanceof Element && event.target !== document.body && !worldRef.current?.contains(event.target)) return;
+      if (document.querySelector('[aria-modal="true"], dialog[open]')) return;
+      event.preventDefault();
+      setUnobstructed(false);
+    };
+    window.addEventListener('keydown', restore);
+    return () => window.removeEventListener('keydown', restore);
+  }, [active, clearView]);
 
   // The HUD rests when you are not driving; flying counts as driving.
   const hud = useHudPresence({ walking: walking || flying, enabled: active && !agoraOpen });
+  const placeLabel = agoraOpen ? 'Mesh Agora' : walking ? 'Walking' : overview ? 'Overview'
+    : waterGarden ? 'Water garden' : focusAgent ? agent.name : district.name;
   const workFeed = <section className="forum-work"><div className="eyebrow">Work in Flight</div>{!loaded ? <p>Waiting for the job feed. No activity is inferred.</p> : goals.length === 0 ? <p>No active jobs reported.</p> : goals.map(g=><div className="forum-job" key={g.id}><b>{g.title}</b><span>{g.state.replace(/_/g,' ')}</span>{onOpenGoal&&g.project_id&&<Button size="legacy" colors={colors} flashSuccess={false} onClick={()=>onOpenGoal(g.project_id!,g.id)}>Open job</Button>}</div>)}</section>;
   const capabilities = <ForumCapabilities onManageAgent={onManageAgent} onSkills={onNavigate?()=>onNavigate('skills'):undefined} onDevelop={()=>{
         setSelected('henry');setKind('Capability');setTab('task');setSaved(false);
         setBrief('Using our conversation and existing goals, identify a missing capability that would help. Build and test it with the existing tools, preserve the established permissions, and save a reusable skill with evidence of what it can do.');
         setCriteria('Demonstrate the capability on a representative task; record tests, limitations and the registered skill.');
       }}/>;
-  return <ForumActivity.Provider value={active}><main ref={shellRef} className="forum-shell" style={style} data-narrow={narrowShell} data-habitat={compact} data-conversation={conversation} data-appearance={appearance} data-desk={deskOpen && !agoraOpen ? 'open' : 'closed'}>
+  const { phase, peerPresent, trust, peerAgent } = roomSnapshot;
+  return <ForumActivity.Provider value={active}><PassportRoom.Provider value={{room:{phase,peerPresent,trust,peerAgent},openAgora:openIdentity}}><main ref={shellRef} className="forum-shell" style={style} data-narrow={narrowShell} data-habitat={compact} data-conversation={conversation} data-appearance={appearance} data-desk={deskOpen && !agoraOpen ? 'open' : 'closed'}>
     <section
       ref={worldRef}
       className="forum-world"
       aria-label="Interactive solarpunk forum"
+      data-agora={agoraOpen ? panelOpen ? 'open' : 'stage' : undefined}
+      data-unobstructed={clearView || undefined}
       data-hud={hud.awake ? 'awake' : 'resting'}
       onPointerMove={hud.wake}
       onPointerDown={hud.wake}
@@ -659,14 +726,14 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
           portal into this host with z-index up to 16777271 by default; with
           no context around them they out-ranked the HUD lanes and QA saw
           "Automate" drawn over the Places rail and "Build" over the job feed. */}
-      <ForumStageBoundary key={stageAttempt} onFailure={stageFailed}>{(startupStage >= 1) && <Canvas className="forum-canvas" frameloop={onPanel && pageVisible ? 'always' : 'never'} shadows={{ type: PCFShadowMap }} dpr={[1, 1.5]} camera={{ position: [...(compact ? HABITAT_ARRIVAL.position : FORUM_VISTA.position)] as [number,number,number], fov: compact ? HABITAT_ARRIVAL.fov : FORUM_VISTA.fov, near: FORUM_CAMERA_NEAR, far: FORUM_CAMERA_FAR }} gl={{ antialias: true, toneMapping: AgXToneMapping, toneMappingExposure: FORUM_EXPOSURE }}>
+      <ForumStageBoundary key={stageAttempt} onFailure={stageFailed}>{(startupStage >= 1) && <Canvas className="forum-canvas" style={{width:'var(--agora-width, 100%)'}} frameloop={onPanel && pageVisible ? 'always' : 'never'} shadows={{ type: PCFShadowMap }} dpr={[1, 1.5]} camera={{ position: [...(compact ? HABITAT_ARRIVAL.position : FORUM_VISTA.position)] as [number,number,number], fov: compact ? HABITAT_ARRIVAL.fov : FORUM_VISTA.fov, near: FORUM_CAMERA_NEAR, far: FORUM_CAMERA_FAR }} gl={{ antialias: true, toneMapping: AgXToneMapping, toneMappingExposure: FORUM_EXPOSURE }}>
         <ForumCanvasActivity active={active} />
         {/* Every scene suspension stays inside the Canvas. R3F would otherwise rethrow it
             to the route Suspense, which hides this whole view (HUD, stage status, Retry). */}
         <Suspense fallback={null}>
         {startupStage >= 2 && onPanel && pageVisible && <ForumLightingPreparation key={`${requestedAppearance}:${compact}:${light.attempt}`} appearance={requestedAppearance} compact={compact} attempt={light.attempt} onPrepared={light.prepared} onFailure={light.failed} />}
         <ForumStageReady active={active && startupStage >= 4 && (!compact || habitatReady)} onReady={stageReady} onFailure={stageFailed} />
-        {startupStage >= 2 && (agoraOpen ? <MeshAgora walking={walking} room={agoraRoom} /> : compact ? <HabitatLighting appearance={appearance} skyAttempt={light.attempt} /> : <ForumLighting appearance={appearance} />)}
+        {startupStage >= 2 && (agoraOpen ? <MeshAgora walking={walking} room={agoraRoom} meeting={table.meeting} wide={wide} /> : compact ? <HabitatLighting appearance={appearance} skyAttempt={light.attempt} /> : <ForumLighting appearance={appearance} />)}
         {/* The forum is hidden rather than unmounted while the Agora is open:
             an invisible group costs no draw calls, and keeping it mounted means
             the GLB is never fetched twice and its collision BVH — which the
@@ -675,12 +742,13 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
           {!agoraOpen && <ForumPeerPresence room={agoraRoom} compact={compact} />}
           {!agoraOpen && <AgoraThreshold compact={compact} night={appearance==='night'} onEnter={enterMesh}/>}
           {compact && <GardenEscarpment night={appearance==='night'}/>}
-          {compact ? <><HabitatScene onReady={habitatPrepared} directing={directing} onDirected={(_,ok)=>{if(ok)setDirecting(null);}} />{startupStage >= 3 && kitReady && <GardenAssetBoundary onFailure={kitFailure}><Suspense fallback={null}><HeroGardenDecor /></Suspense></GardenAssetBoundary>}</> : <VaultBoundary fallback={<Fallback />}><Suspense fallback={<Fallback />}><ForumAsset /></Suspense></VaultBoundary>}
+          {compact ? <><HabitatScene night={appearance==='night'} onReady={habitatPrepared} directing={picking ? selected : null} onDirected={(_,ok)=>{if(ok)setDirecting(null);}} />{startupStage >= 3 && kitReady && <GardenAssetBoundary onFailure={kitFailure}><Suspense fallback={null}><HeroGardenDecor night={appearance==='night'} /></Suspense></GardenAssetBoundary>}</> : <VaultBoundary fallback={<Fallback />}><Suspense fallback={<Fallback />}><ForumAsset /></Suspense></VaultBoundary>}
           <ForumEnvironment appearance={appearance} active={onPanel && pageVisible} attempt={light.attempt} request={requestedAppearance} onApplied={light.didApply} onFailure={light.failed} />
+          {compact && !agoraOpen && !conversation && !clearView && <AgentTrail id={selected} />}
           {compact && <HabitatOrrery conversation={conversation} onOverview={showOverview} />}
           {!compact && <ForumWater />}
           {!compact && <Suspense fallback={null}><ForumShips /></Suspense>}
-          {startupStage >= 3 && <Suspense fallback={null}>{compact && kitReady ? <GardenAssetBoundary onFailure={kitFailure}><HeroGardenAgents conversation={conversation} following={follow} directing={directing} socialActive={onPanel && pageVisible} selected={selected} hovered={hovered} orchestratorName={configuredName||'Your orchestrator'} onHover={setHovered} onSelect={selectAndFocusAgent} /></GardenAssetBoundary> : <ForumAgents compact={compact} hoveredAgent={hovered} onHoverAgent={setHovered} onSelectAgent={id => selectAndFocusAgent(id, { markUnsaved: true })} />}</Suspense>}
+          {startupStage >= 3 && <Suspense fallback={null}>{compact && kitReady ? <GardenAssetBoundary onFailure={kitFailure}><HeroGardenAgents conversation={conversation} following={follow} directing={picking ? selected : null} socialActive={onPanel && pageVisible} selected={clearView ? '' : selected} hovered={clearView ? null : hovered} orchestratorName={configuredName||'Your orchestrator'} onHover={setHovered} onSelect={selectAndFocusAgent} /></GardenAssetBoundary> : <ForumAgents compact={compact} hoveredAgent={hovered} onHoverAgent={setHovered} onSelectAgent={id => selectAndFocusAgent(id, { markUnsaved: true })} />}</Suspense>}
         </group>}
         {active && flying
           ? <Suspense fallback={null}><ForumFlight
@@ -694,8 +762,8 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
               }}
             /></Suspense>
           : walking
-          ? <ForumWalk active={active} start={agoraOpen ? AGORA_WALK_START : walkStartOverride ?? walkStart} gardenGate={compact} heading={agoraOpen || (!compact && district.id==='mesh') ? Math.PI/4 : 0} onExit={exitWalk} onInspect={inspectAgent} inMesh={agoraOpen} onEnterMesh={enterMesh} onExitMesh={exitAgoraToForum} onMeshPrompt={setMeshPrompt} onInteractionPrompt={setInteractionPrompt} onEvidence={compact ? ()=>{setInteractionPrompt(null);setWalking(false);setDeskOpen(true);setTab('evidence');} : undefined} />
-          : !agoraOpen && (compact ? <HabitatNavigation conversation={conversation} district={district} focusAgent={focusAgent} overview={overview} overviewRevision={overviewRevision} follow={follow} /> : <ForumNavigation district={district} focusAgent={focusAgent} />)}
+          ? <ForumWalk active={active} start={agoraOpen ? AGORA_WALK_START : walkStartOverride ?? walkStart} gardenGate={compact} heading={walkHeading} onExit={exitWalk} onInspect={inspectAgent} inMesh={agoraOpen} onEnterMesh={enterMesh} onExitMesh={exitAgoraToForum} onMeshPrompt={setMeshPrompt} onInteractionPrompt={setInteractionPrompt} onEvidence={compact ? ()=>{setInteractionPrompt(null);setWalking(false);setDeskOpen(true);setTab('evidence');} : undefined} />
+          : !agoraOpen && (compact ? <HabitatNavigation conversation={conversation} district={district} focusAgent={focusAgent} overview={overview} waterGarden={waterGarden} overviewRevision={overviewRevision} follow={follow} /> : <ForumNavigation district={district} focusAgent={focusAgent} />)}
         {startupStage >= 4 && <ForumPostProcessing appearance={appearance} gentle={compact} />}
         </Suspense>
         <PerfSampler />
@@ -715,18 +783,18 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
           otherwise reads as a quiet world (see ForumAuthNotice). */}
       <ForumAuthNotice compact={compact} />
       {sceneryNotice && stageState !== 'failed' && <div className="habitat-asset-alert" role="status">{sceneryNotice}{(assetNotice || assetHealth.timedOut > 0) && <> <Button size="legacy" colors={colors} flashSuccess={false} onClick={retryStage}>Retry World</Button></>}</div>}
-      {!cards.isDismissed('brand') && (
+      {!agoraOpen && !cards.isDismissed('brand') && (
         <header className="forum-brand">
           <DismissCard label="the world title" onDismiss={() => cards.dismiss('brand')} />
           <div>
-            <div className="eyebrow">{compact ? 'Permagent / World' : 'World / Solar Forum'}</div>
+            <div className="eyebrow">{compact ? placeLabel : 'World / Solar Forum'}</div>
             <h1 style={typeRamp.display}>The Solar Forum</h1>
             <p>Living forum · <span data-testid="forum-appearance">{light.applied ? light.applied === 'night' ? 'Night' : 'Day' : 'Preparing lighting'} / {lighting === 'system' ? 'follows system appearance' : 'World lighting override'}</span></p>
           </div>
           <FloatPinButton style={{ pointerEvents: 'auto', marginLeft: 'auto', flexShrink: 0 }} />
         </header>
       )}
-      <ForumPlaceRail
+      {!agoraOpen && <ForumPlaceRail
         places={places.map(d => ({ id: d.id, name: d.name, subtitle: d.subtitle }))}
         activeId={districtId}
         open={railOpen}
@@ -737,23 +805,34 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
           try { localStorage.setItem(FORUM_RAIL_KEY, next ? 'open' : 'closed'); } catch { /* private window */ }
         }}
         onHold={hud.hold}
-      />
-      {!cards.isDismissed('place') && <div className="forum-location"><DismissCard label="the place card" onDismiss={()=>cards.dismiss('place')} /><span>{agoraOpen ? 'Mesh Agora' : district.name}</span><p>{agoraOpen ? 'The antechamber beyond the gate' : district.subtitle}</p></div>}
-      {!cards.isDismissed('feed') && <div className="forum-live"><DismissCard label="the job feed" onDismiss={()=>cards.dismiss('feed')} />{loaded ? `${goals.length} active jobs reported` : 'Job feed unavailable / connecting'}<small>Architecture preview · existing World agent feeds</small></div>}
+      />}
+      {agoraOpen && <div className="forum-location agora-heading">
+        <span>Mesh Agora</span><p aria-live="polite">{table.meeting.caption}</p>
+      </div>}
+      {!agoraOpen && !cards.isDismissed('place') && <div className="forum-location"><DismissCard label="the place card" onDismiss={()=>cards.dismiss('place')} /><span>{district.name}</span><p>{district.subtitle}</p></div>}
+      {!agoraOpen && !cards.isDismissed('feed') && <div className="forum-live"><DismissCard label="the job feed" onDismiss={()=>cards.dismiss('feed')} />{loaded ? `${goals.length} active jobs reported` : 'Job feed unavailable / connecting'}<small>Architecture preview · existing World agent feeds</small></div>}
       {/* In the left lane, not centred on its own: centred at bottom:22px it sat
           on the control hints, which span the same row. */}
-      {cards.hiddenCount > 0 && (
+      {!agoraOpen && cards.hiddenCount > 0 && (
         <div className="forum-restore" onPointerEnter={()=>hud.hold(true)} onPointerLeave={()=>hud.hold(false)}>
           <Button size="legacy" colors={colors} variant="ghost" flashSuccess={false} style={SCENE_BUTTON} onClick={cards.restoreAll}>
             {`Show ${cards.hiddenCount} hidden card${cards.hiddenCount === 1 ? '' : 's'}`}
           </Button>
         </div>
       )}
-      {!cards.isDismissed('hints') && <div className="forum-controls"><DismissCard label="the control hints" onDismiss={()=>cards.dismiss('hints')} />{agoraOpen ? (walking ? 'Arrow keys walk · Walk back through the ring or press Esc to return to the forum' : 'Drag to orbit · Esc or Return to the Forum') : flying ? 'Arrow keys fly · Space climb · C descend · Shift boost · land on a terrace, then E to step out · Esc overview' : walking ? 'Arrow keys walk · Shift faster · Mouse / drag to look · E inspect nearby agent / archive · Esc overview' : 'Drag to orbit · Scroll to explore · Select a place or walk from this place'}</div>}
-      {compact && !agoraOpen && !deskOpen && !walking && !conversation && <HabitatAgentDock selected={selected} name={configuredName||'Your orchestrator'} directing={directing===selected} following={follow===selected}
+      {(!agoraOpen || walking) && !cards.isDismissed('hints') && <div className="forum-controls"><DismissCard label="the control hints" onDismiss={()=>cards.dismiss('hints')} />{agoraOpen ? (walking ? 'Arrow keys walk · Walk back through the ring or press Esc to return to the forum' : 'Drag to orbit · Esc or Return to the Forum') : flying ? 'Arrow keys fly · Space climb · C descend · Shift boost · land on a terrace, then E to step out · Esc overview' : walking ? 'Arrow keys walk · Shift faster · Mouse / drag to look · E inspect nearby agent / archive · Esc overview' : 'Drag to orbit · Scroll to explore · Select a place or walk from this place'}</div>}
+      {showAgentDock && <HabitatAgentDock selected={selected} name={configuredName||'Your orchestrator'} directing={directing===selected} following={follow===selected}
         onSelect={selectAndFocusAgent}
         onDirect={()=>{setDirecting(v=>v===selected?null:selected);}}
-        onFollow={()=>{setFollow(v=>v===selected?null:selected);setOverview(false);setFocusAgent(prev=>nextAgentFocus(prev,selected));}}
+        onFollow={() => {
+          if (follow === selected) {
+            setFollow(null);
+            return;
+          }
+          setFollow(selected);
+          setPreset(null);
+          setFocusAgent(prev => nextAgentFocus(prev, selected));
+        }}
         onConversation={sitWithOrchestrator} onInspect={()=>{setDeskOpen(true);setTab('meet');}} onBrief={()=>{setDeskOpen(true);setKind('Job');setTab('task');}} />}
       </div>
       {meshPrompt && walking && !agoraOpen && <div className="forum-gate-prompt" role="status">E · Enter Agora</div>}
@@ -771,7 +850,24 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
         </Button>
       </div>}
 
-      {showRoomControls && <MeshAgoraControls room={agoraRoom} visible={active && showRoomControls} onEnterForum={enterForumWithFriend} onReturnToAgora={returnToAgora} />}
+      {agoraOpen && <div className="agora-tools" role="group" aria-label="Meeting table">
+        {!walking && <Button size="regular" colors={colors} variant="ghost" aria-pressed={wide} flashSuccess={false}
+          onClick={() => setWide(v => !v)}>{wide ? 'Table view' : 'Wide view'}</Button>}
+        {roomSnapshot.phase === 'idle' && <Tooltip content={PREVIEW_HELP}>
+          <Button size="regular" colors={colors} variant="ghost" flashSuccess={false}
+            aria-pressed={table.rehearsing} aria-description={PREVIEW_HELP}
+            onClick={() => { setWide(false); setRoomPanel(false); table.togglePreview(); }}>
+            {table.rehearsing ? 'End preview' : 'Preview exchange'}
+          </Button>
+        </Tooltip>}
+        <Button size="regular" colors={colors} variant="primary" aria-expanded={panelOpen} flashSuccess={false}
+          onClick={() => setRoomPanel(!panelOpen)}>{panelOpen ? 'Hide room' : roomConnected ? 'Room' : 'Invite or verify'}</Button>
+      </div>}
+      {showRoomControls && <MeshAgoraControls room={agoraRoom} visible={active && showRoomControls}
+        collapsed={!panelOpen} onCollapse={agoraOpen ? () => setRoomPanel(false) : undefined}
+        preview={agoraOpen ? {host:selected, partner:table.partner, select:table.setPartner, active:table.rehearsing} : undefined}
+        onTurn={table.onTurn} proof={table.proof} identityRequest={identityRequest}
+        onEnterForum={enterForumWithFriend} onReturnToAgora={returnToAgora} />}
       {active && conversation && <OrchestratorConversation name={configuredName || 'Your orchestrator'} onLeave={leaveTable} />}
       {walking && <div className="forum-crosshair" aria-hidden="true">+</div>}
       {walking && interactionPrompt && !meshPrompt && !agoraOpen && <div className="forum-interaction-prompt" role="status">{interactionPrompt}</div>}
@@ -783,10 +879,13 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
       <div className={`forum-lane forum-lane-right ${compact ? 'habitat-view-tools' : agoraOpen ? 'forum-agora-tools' : ''}`} role={compact ? 'group' : undefined} aria-label={compact ? 'Explore World' : undefined} style={compact || agoraOpen ? undefined : { bottom: forumRightLaneBottom(chatLauncherSize) }}>
       {!conversation && <div className="forum-agora-return"><Button size="regular" colors={colors} variant={agoraOpen ? 'primary' : 'ghost'} flashSuccess={false} onClick={agoraOpen ? (roomConnected ? enterForumWithFriend : leaveMesh) : (roomConnected ? returnToAgora : enterMesh)}>{agoraOpen ? (roomConnected ? 'Enter the Forum' : 'Return to the Forum') : (roomConnected ? 'Return to Agora' : 'Enter Agora')}</Button></div>}
       {compact && !agoraOpen && <Button size="legacy" colors={colors} variant={overview && !walking ? 'ghostOn' : 'bare'} flashSuccess={false} aria-pressed={overview && !walking} onClick={showOverview}>Overview</Button>}
+      {compact && !agoraOpen && !conversation && <Button size="regular" className="world-water-garden" colors={colors}
+        variant={waterGarden && !walking ? 'ghostOn' : 'bare'} flashSuccess={false}
+        aria-pressed={waterGarden && !walking} onClick={() => framePreset('water')}>Water garden</Button>}
       <WorldAppearance lighting={lighting} onLighting={setLighting} compact={compact} pending={light.pending} failed={Boolean(light.error)}
         status={light.error ? `Could not apply ${requestedAppearance} lighting. Previous lighting retained.` : light.pending ? `Preparing ${requestedAppearance} lighting…${light.applied ? ` ${light.applied === 'day' ? 'Day' : 'Night'} is still applied.` : ''}` : `${light.applied === 'day' ? 'Day' : 'Night'} lighting applied.`}
         onRetry={() => { clearForumLightingPreparation(requestedAppearance); light.retry(); }}
-        onLayout={()=>{if(agoraOpen)exitAgoraToForum();setWalking(false);setFlying(false);setAgoraOpen(false);setWalkFrom(null);setWalkStartOverride(null);setDistrictId('commons');setFocusAgent(null);setOverview(false);setCompact(v=>!v);}} />
+        onLayout={()=>{if(agoraOpen)exitAgoraToForum();setWalking(false);setFlying(false);setAgoraOpen(false);setWalkFrom(null);setWalkStartOverride(null);setDistrictId('commons');setFollow(null);setFocusAgent(null);setPreset(null);setCompact(v=>!v);}} />
       {!compact && !agoraOpen && <div className="forum-fly"><Button size="legacy" colors={colors} variant={flying?'ghostOn':'ghost'} flashSuccess={false} style={SCENE_BUTTON} onClick={()=>{
         if (flying) { setFlying(false); return; }
         setWalking(false);
@@ -796,7 +895,8 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
       }}>{flying?'Leave the skiff':'Fly the skiff'}</Button></div>}
       {!agoraOpen && (!compact || !walking) && <div className="forum-play"><Button size="legacy" colors={colors} variant={compact ? (walking ? 'ghostOn' : 'bare') : (walking?'ghost':'primary')} flashSuccess={false} onClick={()=>{
         if(walking){exitWalk();return;}
-        setOverview(false);setWalking(true);
+        // Keep the bank as the walk origin until the walker exits or changes places.
+        setFollow(null); setFlying(false); if (!waterGarden) setPreset(null); setWalking(true);
         const canvas=worldRef.current?.querySelector('canvas');
         if(canvas){canvas.tabIndex=0;canvas.focus({preventScroll:true});}
         // Native WebViews may not support pointer lock. Drag + arrow look stays
@@ -804,6 +904,10 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
         try { const result=canvas?.requestPointerLock?.(); if(result && typeof result.catch==='function')void result.catch(()=>{}); } catch { /* drag look remains available */ }
       }}>{walking?'Return to overview':'Walk the world'}</Button></div>}
       {compact && !agoraOpen && <Button size="legacy" ref={deskToggleRef} colors={colors} variant={deskOpen ? 'ghostOn' : 'bare'} flashSuccess={false} aria-expanded={deskOpen} aria-controls="forum-agent-desk" onClick={toggleDesk}>Agent desk</Button>}
+      {canHide && <Button size="regular" colors={colors} className="world-clear-view" variant="bare" flashSuccess={false}
+        aria-pressed={clearView} aria-label="Unobstructed view"
+        title={clearView ? 'Show controls (Esc)' : 'Hide controls'}
+        onClick={() => setUnobstructed(current => !current)}>{clearView ? 'Show controls' : 'Hide controls'}</Button>}
       </div>
     </section>
     <aside className="forum-panel" id="forum-agent-desk" aria-label="Agent learning and task desk" aria-hidden={!deskOpen || agoraOpen} style={{ display: deskOpen && !agoraOpen ? 'flex' : 'none', flexDirection: 'column', padding: 0, overflow: 'hidden' }}>
@@ -845,8 +949,8 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
         <details className="agent-desk-disclosure"><summary>Tools & skills</summary>{capabilities}</details>
         <details className="habitat-world-settings"><summary>World details & attribution</summary><p className="note">Milky Way backdrop: ESA/Gaia/DPAC; CC BY-SA 3.0 IGO; acknowledgement A. Moitinho. <a href="https://www.esa.int/ESA_Multimedia/Images/2020/12/The_colour_of_the_sky_from_Gaia_s_Early_Data_Release_32" target="_blank" rel="noreferrer">Source</a> · <a href="https://creativecommons.org/licenses/by-sa/3.0/igo/" target="_blank" rel="noreferrer">License</a>. Artistic orientation and exposure; not epoch-calibrated. Procedural planets remain illustrative.</p></details>
       </div> : <>{workFeed}{capabilities}</>}
-      <footer>{compact ? 'Permagent / World' : 'World / Solar Forum'} <span>{compact ? 'The Solar Forum' : 'Architecture study'}</span></footer>
+      <footer>{compact ? placeLabel : 'World / Solar Forum'} <span>{compact ? 'The Solar Forum' : 'Architecture study'}</span></footer>
       </div>
     </aside>
-  </main></ForumActivity.Provider>;
+  </main></PassportRoom.Provider></ForumActivity.Provider>;
 }

@@ -479,17 +479,16 @@ async fn build_and_seal(
     // The pins in force, and the model the first attempt ran on.
     let config = Config::global();
     let mut pins = ck::RecordedPins::from_lookup(|key| config.get_param::<String>(key).ok());
-    let routing = meta.get("model_routing");
-    let text_of = |v: Option<&serde_json::Value>, key: &str| {
-        v.and_then(|r| r.get(key))
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_string)
-    };
-    if let (Some(provider), Some(model)) = (text_of(routing, "provider"), text_of(routing, "model"))
-    {
-        pins.first_attempt_worker = Some(ck::RolePin { provider, model });
+    if let Some((provider, model)) = previous_worker_identity(meta) {
+        pins.first_attempt_worker = Some(ck::RolePin {
+            provider: provider.to_string(),
+            model: model.to_string(),
+        });
     }
-    pins.first_attempt_role = text_of(routing, "role");
+    pins.first_attempt_role = previous_worker_route(meta)
+        .and_then(|r| r.get("role"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string);
 
     // What this boundary supports.
     let single = single_owner_mode();
@@ -542,7 +541,7 @@ async fn build_and_seal(
         if continuation_blockers.is_empty() {
             branches_supported.push("continue_same".into());
             branches_supported.push("continue_with".into());
-            if pins.roles.contains_key("worker_escalation") {
+            if ck::fallback_is_distinct(&pins, None) {
                 branches_supported.push("fallback".into());
             }
         } else {
@@ -825,6 +824,23 @@ pub async fn resume_single_owner(
         session: Some(Arc::new(session)),
         session_manager,
     };
-    dispatch_goal_fn(&context, &ProbeCache::new(), &card.id, None, Some(&policy)).await?;
+    let continue_same = if branch == ck::Branch::ContinueSame {
+        Some(
+            pins.edit
+                .as_ref()
+                .ok_or("continue_same requires an edit pin")?,
+        )
+    } else {
+        None
+    };
+    dispatch_goal_with_checkpoint_pin(
+        &context,
+        &ProbeCache::new(),
+        &card.id,
+        None,
+        Some(&policy),
+        continue_same,
+    )
+    .await?;
     Ok(())
 }

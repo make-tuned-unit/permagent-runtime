@@ -931,6 +931,28 @@ pub fn chair_system() -> String {
     )
 }
 
+/// Only a project-scoped Council can deliver a build plan. Showing the entire
+/// node schema to a portfolio chair encouraged small models to invent scripts
+/// and copy execution metadata into otherwise simple owner recommendations.
+fn chair_system_for(project_hint: Option<&str>) -> String {
+    if project_hint.is_some_and(|p| !p.trim().is_empty()) {
+        return chair_system();
+    }
+    format!(
+        "You chair a Council of LLMs. Answer the builder's question using the brief and the two rounds. \
+         Return one valid JSON object with these fields: \
+         {{\"headline\":string,\"markdown\":string,\"consensus\":[string],\
+         \"dissent\":[{{\"model\":string,\"claim\":string}}],\
+         \"actions\":[{{\"project_id\":string,\"project_name\":string,\"title\":string,\"description\":string}}]}}. \
+         Keep headline under 80 characters. Keep markdown to two sentences plus the verdict. \
+         Escape line breaks inside strings as \\n. Give up to five actions, exactly one if asked for one. \
+         Copy project IDs from the brief. Each action must stand alone. Name the task and its object \
+         in the title and say how a person can confirm success in the description. Use plain language. \
+         Omit commands, scripts, file paths and budgets. Member names belong only in dissent. {}",
+        verdict::prompt_clause()
+    )
+}
+
 /// The re-ask system prompt. Deliberately narrow: one line, nothing else.
 pub fn verdict_nag_system() -> &'static str {
     "You chaired a council report that did not end with its required ruling. Reply with \
@@ -1126,10 +1148,22 @@ pub async fn run_chair(
     round1: &[MemberResult],
     round2: &[MemberResult],
 ) -> Result<ChairReport, String> {
+    run_chair_for_project(caller, chair, brief_markdown, round1, round2, None).await
+}
+
+pub(crate) async fn run_chair_for_project(
+    caller: &dyn MemberCaller,
+    chair: &Member,
+    brief_markdown: &str,
+    round1: &[MemberResult],
+    round2: &[MemberResult],
+    project_hint: Option<&str>,
+) -> Result<ChairReport, String> {
+    let system = chair_system_for(project_hint);
     let user = render_rounds(brief_markdown, round1, round2);
     let raw = caller
         // permagent-dispatch: seam=council_chair_dispatch_v1 class=excluded reason=caller_owned_dispatch authority=council_member_caller
-        .complete_slot(CallKind::Chair, chair, &chair_system(), &user)
+        .complete_slot(CallKind::Chair, chair, &system, &user)
         .await?;
     let mut report = parse_chair(&raw.text);
     apply_verdict_gate(caller, chair, &mut report).await;
@@ -1191,7 +1225,14 @@ async fn apply_verdict_gate(caller: &dyn MemberCaller, chair: &Member, report: &
             verdict::NO_VERDICT_FLAG.to_string()
         }
     };
-    report.markdown = format!("{}\n\n{}", report.markdown.trim_end(), appended);
+    // A model may put the verdict inline, then repeat it exactly when asked
+    // for a standalone line. Keep the strict re-ask and display it just once.
+    let body = report.markdown.trim_end();
+    let body = body
+        .strip_suffix(&appended)
+        .filter(|prefix| prefix.ends_with(char::is_whitespace))
+        .unwrap_or(body);
+    report.markdown = format!("{}\n\n{}", body.trim_end(), appended);
 }
 
 /// One bounded re-ask for the verdict line alone. Returns `None` when the chair
@@ -1895,6 +1936,26 @@ mod tests {
         assert_eq!(v.rationale, "file the two homepage cards");
     }
 
+    #[tokio::test]
+    async fn confirmed_inline_verdict_becomes_one_standalone_line() {
+        let ruling = "VERDICT: ACT — Rehearse the clean restore.";
+        let caller = Scripted {
+            replies: Mutex::new(vec![
+                serde_json::json!({
+                    "headline": "Restore", "markdown": format!("Backup exists. {ruling}"),
+                    "consensus": [], "dissent": [], "actions": []
+                })
+                .to_string(),
+                ruling.to_owned(),
+            ]),
+        };
+        let report = run_chair(&caller, &member("chair"), "brief", &[], &[])
+            .await
+            .unwrap();
+        assert_eq!(report.markdown, format!("Backup exists.\n\n{ruling}"));
+        assert!(verdict::parse(&report.markdown).is_ok());
+    }
+
     /// A malformed value is treated exactly like an absent one — the strict
     /// parser is what makes the field queryable.
     #[tokio::test]
@@ -1934,6 +1995,20 @@ mod tests {
         let system = chair_system();
         assert!(system.contains(verdict::VERDICT_MARKER));
         assert!(system.contains("ACT|WATCH|HOLD"));
+    }
+
+    #[test]
+    fn only_a_project_scoped_chair_requests_a_build_plan() {
+        assert_eq!(chair_system_for(Some("project")), chair_system());
+        assert!(chair_system().contains("verification"));
+        for hint in [None, Some("  ")] {
+            let system = chair_system_for(hint);
+            assert!(system.contains("Each action must stand alone"));
+            assert!(system.contains("Omit commands, scripts, file paths and budgets"));
+            assert!(system.contains(verdict::VERDICT_MARKER));
+            assert!(!system.contains("verification"));
+            assert!(!system.contains("budget_limit"));
+        }
     }
 
     #[tokio::test]

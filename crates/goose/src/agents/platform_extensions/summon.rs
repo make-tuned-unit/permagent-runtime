@@ -3558,12 +3558,13 @@ fn record_delegate_dispatch(routing_receipt: &serde_json::Value) {
         .and_then(serde_json::Value::as_str);
     match (flag("cheapest_capable"), flag("pack_honored"), provider) {
         (Some(cheapest_capable), Some(pack_honored), Some(provider)) => {
-            crate::cost_router::routing_receipt::record_delegate_dispatch(
+            crate::cost_router::routing_receipt::record_delegate_route(
                 crate::cost_router::DelegateCostAudit {
                     cheapest_capable,
                     pack_honored,
                 },
                 provider,
+                routing_receipt["model"].as_str().unwrap_or_default(),
             );
         }
         _ => tracing::warn!(

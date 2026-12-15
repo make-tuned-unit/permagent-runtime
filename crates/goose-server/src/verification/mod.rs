@@ -1453,6 +1453,7 @@ async fn park_for_command_approval(
             // `skill_run` — no skill/inputs/session binding to carry.
             skill_id: None,
             inputs_hash: None,
+            skill_action_digest: None,
             minting_session_id: None,
         }),
         roadmap_approval: None,

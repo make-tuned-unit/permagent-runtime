@@ -44,6 +44,7 @@ pub struct TeachableFeature {
 pub const NAV_CATALOG_TABS: &[&str] = &[
     "Build",
     "Automate",
+    "Meetings",
     "Brain",
     "World",
     "Settings",
@@ -97,7 +98,7 @@ pub static TEACHABLE: &[TeachableFeature] = &[
         id: "scheduler",
         surface: SurfaceRef {
             tab: "Automate",
-            section: None,
+            section: Some("automations"),
         },
     },
     TeachableFeature {
@@ -118,7 +119,7 @@ pub static TEACHABLE: &[TeachableFeature] = &[
         id: "run_roster",
         surface: SurfaceRef {
             tab: "Automate",
-            section: None,
+            section: Some("activity"),
         },
     },
     TeachableFeature {
@@ -139,16 +140,13 @@ pub static TEACHABLE: &[TeachableFeature] = &[
         id: "voice",
         surface: SurfaceRef {
             tab: "Settings",
-            section: None,
+            section: Some("agent"),
         },
     },
     TeachableFeature {
         id: "meeting_dictation",
         surface: SurfaceRef {
-            // The Record button lives in the sidebar and is reachable from
-            // anywhere; Projects is where the note it produces lands, which is
-            // the half of the loop a user has to see to believe the other half.
-            tab: "Projects",
+            tab: "Meetings",
             section: None,
         },
     },

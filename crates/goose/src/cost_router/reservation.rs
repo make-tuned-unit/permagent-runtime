@@ -288,9 +288,9 @@ pub fn is_free_local_pair(provider: &str, model: &str) -> bool {
 /// the provider object declared, downgraded to [`CostTier::LocalFree`] when
 /// [`is_free_local_pair`] knows the pair costs nothing.
 ///
-/// Only ever downgrades. A pair the knowledge base does not vouch for keeps
-/// whatever the provider declared, so an unknown or genuinely metered endpoint
-/// still reserves money and is still refused when the budget is unknown.
+/// A cloud-tagged Ollama request cannot use a local authorization, even
+/// when a caller supplies a per-request model override. Explicit subscription
+/// billing is independent of this local-vs-cloud distinction.
 ///
 /// Callers must use the SAME answer for authorization and for settlement. The
 /// reservation seam (`agents::reply_parts::reserve_provider_invocation_for_model`)
@@ -299,6 +299,14 @@ pub fn is_free_local_pair(provider: &str, model: &str) -> bool {
 /// invocation has no reservation; refusing to settle silently") — so a call
 /// authorized as free but remembered as paid would simply fail one step later.
 pub fn effective_cost_tier(provider: &str, model: &str, declared: CostTier) -> CostTier {
+    if provider.eq_ignore_ascii_case("ollama")
+        && crate::providers::ollama::is_cloud_model_name(model)
+    {
+        return match declared {
+            CostTier::LocalFree => CostTier::PaidApi,
+            other => other,
+        };
+    }
     if declared.is_chargeable() && is_free_local_pair(provider, model) {
         CostTier::LocalFree
     } else {
@@ -467,8 +475,6 @@ pub fn plan_reservation_bound_for_prompt(
 
     // A free local pair holds no dollars, so it never needs a priced bound —
     // see [`is_free_local_pair`] for the failure this guard is the fix for.
-    // The declared tier is still honoured on its own: this only ever turns a
-    // chargeable claim into a free one, never the reverse.
     if !effective_cost_tier(provider, model, cost_tier).is_chargeable() {
         return Ok(None);
     }
@@ -1360,6 +1366,37 @@ mod tests {
         assert_eq!(
             plan_reservation_bound("ollama_cloud", "qwen3-coder", CostTier::PaidApi, &cfg, 1),
             Err(ReservationBoundError::MissingMaxOutput)
+        );
+    }
+
+    #[test]
+    fn ollama_cloud_route_cannot_get_a_free_reservation_or_stand_in_for_a_local_model() {
+        use crate::cost_router::fallback::{best_installed_ollama_model, LocalAvailability, Reach};
+        let mut available = LocalAvailability {
+            ollama: Reach::Up,
+            ollama_models: vec!["qwen3-coder:480b-cloud".into(), "qwen3:CLOUD".into()],
+            split: Reach::Down,
+        };
+        for model in &available.ollama_models {
+            assert!(!is_free_local_pair("ollama", model));
+            assert_eq!(
+                effective_cost_tier("ollama", model, CostTier::LocalFree),
+                CostTier::PaidApi
+            );
+            assert!(plan_reservation_bound(
+                "ollama",
+                model,
+                CostTier::LocalFree,
+                &config(Some(32_768), None),
+                1
+            )
+            .is_err());
+        }
+        assert!(best_installed_ollama_model(&available).is_none());
+        available.ollama_models.push("qwen3-coder:30b".into());
+        assert_eq!(
+            best_installed_ollama_model(&available).unwrap().model,
+            "qwen3-coder:30b"
         );
     }
 

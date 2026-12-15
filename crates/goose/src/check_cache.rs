@@ -10,30 +10,21 @@
 //! pathology one layer up (inside a worker's own `verify` tool calls — 3
 //! effectively-identical `cargo test` invocations back to back).
 //!
-//! This module is the shared primitive that closes both: a small, in-memory,
-//! per-process cache keyed on **(goal id, exact command, worktree content
-//! fingerprint)**. Any edit to the worktree changes the fingerprint, which is
-//! part of the key — there is no separate invalidation step, and a stale
-//! result can never be returned, because a stale key can never match a fresh
-//! fingerprint. Nothing is ever shared across goals (`goal_id` is part of the
-//! key) and nothing is ever "pre-cached" as a pass or fail before it has
-//! actually run once for that exact content.
+//! The completion check and trivial-review decision share a process-local
+//! cache keyed by goal, command and worktree fingerprint. The fingerprint
+//! covers the invocation directory, Git base, index and working tree, plus
+//! non-ignored untracked files. Store only when the pre- and post-check
+//! snapshots agree. Commands depending on other inputs must not rely on this cache.
 //!
-//! The content fingerprint deliberately avoids `git write-tree` (which
-//! requires staging every change into the index first — a mutation this
-//! module must never perform on a worktree it does not own) in favor of `git
-//! stash create`, which builds the same kind of commit object over the
-//! tracked+staged+unstaged tree WITHOUT touching the index, the working
-//! tree, or any stash ref (nothing is pushed onto `refs/stash`; the object is
-//! simply returned and left dangling for git's own GC). Untracked-but-not-
-//! ignored files are not covered by a stash object at all, so they are
-//! folded in separately: every path `git ls-files --others --exclude-
-//! standard` reports, sorted for determinism, each with its own file bytes,
-//! hashed together with the stash/HEAD commit id.
+//! `git stash create` snapshots tracked edits without pushing a stash or
+//! staging changes. Its commit ID includes timestamps and identity, so only
+//! the base commit and two *tree* IDs belong in the key. Untracked files are
+//! hashed separately. If a snapshot is incomplete, run the check again.
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::path::Path;
+use std::io::Read;
+use std::path::{Component, Path};
 use std::sync::{Mutex, OnceLock};
 
 use sha2::{Digest, Sha256};
@@ -90,7 +81,7 @@ pub fn hit_count(goal_id: &str) -> usize {
         .unwrap_or(0)
 }
 
-async fn run_git(working_dir: &Path, args: &[&str]) -> Option<String> {
+async fn run_git(working_dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
     let output = tokio::process::Command::new("git")
         .arg("-C")
         .arg(working_dir)
@@ -101,48 +92,142 @@ async fn run_git(working_dir: &Path, args: &[&str]) -> Option<String> {
     if !output.status.success() {
         return None;
     }
-    Some(String::from_utf8_lossy(&output.stdout).into_owned())
+    Some(output.stdout)
 }
 
-/// A content fingerprint for `working_dir`'s tracked+staged+unstaged tree
-/// state (the `git stash create`-style object described in the module doc,
-/// falling back to plain `HEAD` when there is nothing to stash) plus every
-/// untracked, non-ignored file's path and bytes. `None` on any git failure —
-/// not a repo, git not on `PATH`, a read error — because a cache that cannot
-/// PROVE the content is unchanged must never claim a hit; callers must treat
-/// `None` as "caching unavailable for this call", never as a wildcard key.
-pub async fn content_fingerprint(working_dir: &Path) -> Option<String> {
-    let stash = run_git(working_dir, &["stash", "create"]).await?;
-    let tracked_component = if stash.trim().is_empty() {
-        // Nothing to stash (clean tracked tree) — HEAD itself is the tracked
-        // content identity.
-        run_git(working_dir, &["rev-parse", "HEAD"]).await?
-    } else {
-        stash
-    };
+async fn tracked_identity(working_dir: &Path, stash: &[u8]) -> Option<Vec<u8>> {
+    let id = std::str::from_utf8(stash).ok()?.trim_end();
+    if id.is_empty() {
+        return run_git(working_dir, &["rev-parse", "HEAD"]).await;
+    }
+    if !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    // A stash's first parent is the base commit. Its second parent records
+    // the index, which can change without changing any working-tree bytes.
+    run_git(
+        working_dir,
+        &[
+            "rev-parse",
+            &format!("{id}^1"),
+            &format!("{id}^2^{{tree}}"),
+            &format!("{id}^{{tree}}"),
+        ],
+    )
+    .await
+}
 
-    let untracked_out =
-        run_git(working_dir, &["ls-files", "--others", "--exclude-standard"]).await?;
-    let mut paths: Vec<&str> = untracked_out
-        .lines()
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
-        .collect();
-    paths.sort_unstable();
+/// Refuse links anywhere below the workspace. Nonblocking opens also let us
+/// reject a FIFO before reading rather than hanging the verification loop.
+#[cfg(unix)]
+fn open_untracked(root: &Path, name: &[u8]) -> Option<std::fs::File> {
+    use rustix::fs::{openat, Mode, OFlags, CWD};
+    use std::os::unix::ffi::OsStrExt;
 
+    let path = Path::new(std::ffi::OsStr::from_bytes(name));
+    let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOFOLLOW;
+    let mut dir = openat(CWD, root, flags | OFlags::DIRECTORY, Mode::empty()).ok()?;
+    for part in path.parent()?.components() {
+        let Component::Normal(part) = part else {
+            return None;
+        };
+        dir = openat(&dir, part, flags | OFlags::DIRECTORY, Mode::empty()).ok()?;
+    }
+    let fd = openat(&dir, path.file_name()?, flags, Mode::empty()).ok()?;
+    Some(fd.into())
+}
+
+#[cfg(not(unix))]
+fn open_untracked(root: &Path, name: &[u8]) -> Option<std::fs::File> {
+    let mut path = root.to_path_buf();
+    for part in Path::new(std::str::from_utf8(name).ok()?).components() {
+        let Component::Normal(part) = part else {
+            return None;
+        };
+        path.push(part);
+        let meta = path.symlink_metadata().ok()?;
+        if meta.is_symlink() {
+            return None;
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if meta.file_attributes() & 0x400 != 0 {
+                // FILE_ATTRIBUTE_REPARSE_POINT
+                return None;
+            }
+        }
+    }
+    std::fs::File::open(path).ok()
+}
+
+fn hash_snapshot(root: &Path, tracked: &[u8], untracked: &[u8]) -> Option<String> {
     let mut hasher = Sha256::new();
-    hasher.update(tracked_component.trim().as_bytes());
-    for p in &paths {
-        // A NUL separator between fields so `("ab", "c")` and `("a", "bc")`
-        // never collide.
-        hasher.update(b"\0");
-        hasher.update(p.as_bytes());
-        hasher.update(b"\0");
-        if let Ok(bytes) = tokio::fs::read(working_dir.join(p)).await {
-            hasher.update(&bytes);
+    // Two packages in one clean repository have the same Git snapshot, but
+    // the same command in those directories can exercise different code.
+    let cwd = root.canonicalize().ok()?;
+    let cwd_bytes = cwd.as_os_str().as_encoded_bytes();
+    hasher.update((cwd_bytes.len() as u64).to_be_bytes());
+    hasher.update(cwd_bytes);
+    hasher.update((tracked.len() as u64).to_be_bytes());
+    hasher.update(tracked);
+    // Length-prefix every variable field. A binary file can itself contain
+    // the NUL-separated path and content of another file.
+    let mut paths = untracked.split(|&b| b == 0).collect::<Vec<_>>();
+    if !paths.pop()?.is_empty() {
+        return None; // truncated -z output
+    }
+    paths.sort_unstable();
+    let mut buf = [0u8; 32 * 1024];
+    for path in paths {
+        let mut file = open_untracked(root, path)?;
+        let meta = file.metadata().ok()?;
+        if !meta.is_file() {
+            return None;
+        }
+        hasher.update((path.len() as u64).to_be_bytes());
+        hasher.update(path);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            hasher.update(meta.permissions().mode().to_be_bytes());
+        }
+        hasher.update(meta.len().to_be_bytes());
+        let mut remaining = meta.len();
+        while remaining > 0 {
+            let len = remaining.min(buf.len() as u64) as usize;
+            file.read_exact(&mut buf[..len]).ok()?;
+            hasher.update(&buf[..len]);
+            remaining -= len as u64;
+        }
+        if file.read(&mut buf[..1]).ok()? != 0 {
+            return None;
         }
     }
     Some(hex::encode(hasher.finalize()))
+}
+
+/// A failed Git command, missing file or unsupported path disables reuse for
+/// this call. The caller must run the check instead of caching a partial key.
+pub async fn content_fingerprint(working_dir: &Path) -> Option<String> {
+    let stash = run_git(working_dir, &["stash", "create"]).await?;
+    let tracked = tracked_identity(working_dir, &stash).await?;
+    let untracked = run_git(
+        working_dir,
+        &[
+            "ls-files",
+            "-z",
+            "--others",
+            "--exclude-standard",
+            "--",
+            ":/",
+        ],
+    )
+    .await?;
+    let root = working_dir.to_owned();
+    tokio::task::spawn_blocking(move || hash_snapshot(&root, &tracked, &untracked))
+        .await
+        .ok()?
 }
 
 /// Look up a cached result for (`goal_id`, `command`, `tree_hash`). Callers
@@ -229,7 +314,11 @@ where
                 return (cached, true);
             }
             let result = check().await;
-            store(goal_id, command, &hash, result.clone());
+            // A formatter, generator or parallel worker can change inputs
+            // during a check. Do not attach its verdict to either snapshot.
+            if content_fingerprint(working_dir).await.as_ref() == Some(&hash) {
+                store(goal_id, command, &hash, result.clone());
+            }
             (result, false)
         }
         None => (check().await, false),
@@ -280,6 +369,105 @@ mod tests {
         let a = content_fingerprint(repo.path()).await.unwrap();
         let b = content_fingerprint(repo.path()).await.unwrap();
         assert_eq!(a, b, "no edit happened — the fingerprint must not move");
+    }
+
+    #[tokio::test]
+    async fn dirty_fingerprint_ignores_stash_dates_but_distinguishes_the_index() {
+        let repo = scratch_git_repo();
+        let root = repo.path();
+        std::fs::write(root.join("lib.rs"), "fn main() { println!(\"hello\"); }\n").unwrap();
+
+        // Force two timestamp-distinct snapshots without sleeping or changing
+        // the process environment shared with other tests.
+        let snapshot = |date: &str| {
+            let out = std::process::Command::new("git")
+                .current_dir(root)
+                .env("GIT_AUTHOR_DATE", date)
+                .env("GIT_COMMITTER_DATE", date)
+                .args(["stash", "create"])
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            out.stdout
+        };
+        let first = snapshot("2026-01-01T00:00:00Z");
+        let second = snapshot("2026-01-02T00:00:00Z");
+        assert_ne!(first, second);
+        let tracked = tracked_identity(root, &first).await.unwrap();
+        assert_eq!(tracked, tracked_identity(root, &second).await.unwrap());
+        let dirty = content_fingerprint(root).await.unwrap();
+        assert_eq!(Some(dirty.clone()), hash_snapshot(root, &tracked, b""));
+
+        run_git(root, &["add", "lib.rs"]).await.unwrap();
+        let staged = content_fingerprint(root).await.unwrap();
+        assert_ne!(dirty, staged);
+        std::fs::write(root.join("lib.rs"), "fn main() {}\n").unwrap();
+        assert_ne!(staged, content_fingerprint(root).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn untracked_binary_content_cannot_impersonate_a_second_file() {
+        let repo = scratch_git_repo();
+        let root = repo.path();
+        std::fs::write(root.join("a"), b"one\0b\0two").unwrap();
+        let single = content_fingerprint(root).await.unwrap();
+        std::fs::write(root.join("a"), b"one").unwrap();
+        std::fs::write(root.join("b"), b"two").unwrap();
+        assert_ne!(single, content_fingerprint(root).await.unwrap());
+        assert!(hash_snapshot(root, b"HEAD", b"missing\0").is_none());
+        assert!(hash_snapshot(root, b"HEAD", b"truncated").is_none());
+        assert!(hash_snapshot(root, b"HEAD", b"../outside\0").is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn untracked_names_preserve_whitespace_and_git_quoted_bytes() {
+        use std::os::unix::ffi::OsStrExt;
+        let repo = scratch_git_repo();
+        let root = repo.path();
+        let names: &[&[u8]] = &[
+            b" leading ",
+            b"line\nbreak",
+            // APFS refuses invalid UTF-8 at file creation.
+            #[cfg(target_os = "linux")]
+            b"raw-\xff",
+        ];
+        for name in names {
+            let path = root.join(std::ffi::OsStr::from_bytes(name));
+            std::fs::write(&path, b"one").unwrap();
+            let first = content_fingerprint(root).await.unwrap();
+            std::fs::write(path, b"two").unwrap();
+            assert_ne!(first, content_fingerprint(root).await.unwrap());
+        }
+        // Never alias a path that cannot be opened to a lossy replacement.
+        assert!(hash_snapshot(root, b"HEAD", b"missing-\xff\0").is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn untracked_symlinks_force_a_real_check_without_following_targets() {
+        use std::os::unix::fs::symlink;
+        let repo = scratch_git_repo();
+        let root = repo.path();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("file"), b"data").unwrap();
+        symlink(outside.path(), root.join("linked")).unwrap();
+        assert!(hash_snapshot(root, b"HEAD", b"linked/file\0").is_none());
+        assert!(content_fingerprint(root).await.is_none());
+        std::fs::remove_file(root.join("linked")).unwrap();
+        symlink(outside.path().join("file"), root.join("linked")).unwrap();
+        let counter = Arc::new(AtomicUsize::new(0));
+        for _ in 0..2 {
+            let (_, hit) = get_or_run(
+                "goal-untracked-link",
+                "check",
+                root,
+                counting_check(&counter, true),
+            )
+            .await;
+            assert!(!hit);
+        }
+        assert_eq!(counter.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]
@@ -366,6 +554,53 @@ mod tests {
     }
 
     // ── get_or_run: the brief's three pinning tests ─────────────────────
+
+    #[tokio::test]
+    async fn same_command_in_sibling_packages_cannot_share_a_verdict() {
+        let repo = scratch_git_repo();
+        let packages = [repo.path().join("one"), repo.path().join("two")];
+        let goal = "cache-sibling-packages";
+        let counter = Arc::new(AtomicUsize::new(0));
+        for package in &packages {
+            std::fs::create_dir(package).unwrap();
+        }
+        for (index, pass) in [true, false].into_iter().enumerate() {
+            let dir = &packages[index];
+            for hit in [false, true] {
+                let (result, cached) =
+                    get_or_run(goal, "test", dir, counting_check(&counter, pass)).await;
+                assert_eq!((result.passed, cached), (pass, hit));
+            }
+        }
+        assert_eq!(counter.load(Ordering::SeqCst), 2);
+        clear_goal(goal);
+    }
+
+    #[tokio::test]
+    async fn a_check_that_edits_inputs_cannot_seed_the_cache() {
+        let repo = scratch_git_repo();
+        let root = repo.path();
+        let original = std::fs::read(root.join("lib.rs")).unwrap();
+        let goal = "cache-changing-inputs";
+        let before = content_fingerprint(root).await.unwrap();
+        let (result, cached) = get_or_run(goal, "test", root, || async {
+            std::fs::write(root.join("lib.rs"), "fn changed() {}").unwrap();
+            CachedCheckResult { passed: true }
+        })
+        .await;
+        assert!(result.passed && !cached);
+        let after = content_fingerprint(root).await.unwrap();
+        assert_ne!(before, after);
+        assert!(lookup(goal, "test", &before).is_none());
+        assert!(lookup(goal, "test", &after).is_none());
+        std::fs::write(root.join("lib.rs"), original).unwrap();
+        let counter = Arc::new(AtomicUsize::new(0));
+        let (result, cached) =
+            get_or_run(goal, "test", root, counting_check(&counter, false)).await;
+        assert!(!result.passed && !cached);
+        assert_eq!(counter.load(Ordering::SeqCst), 1);
+        clear_goal(goal);
+    }
 
     /// Same command twice with no edit in between → one execution, and the
     /// second call reports a cache hit.

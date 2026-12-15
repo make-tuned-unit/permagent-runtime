@@ -605,11 +605,19 @@ pub fn parse_trade_row(v: &serde_json::Value) -> Option<TradeRow> {
         .map(str::trim)
         .filter(|s| !s.is_empty())?
         .to_uppercase();
-    let entry_price = json_number(v, &["entry_price", "entryPrice", "price"])?;
-    let shares = json_number(v, &["shares", "qty", "quantity"])? as i64;
-    if shares == 0 {
+    let entry_price =
+        json_number(v, &["entry_price", "entryPrice", "price"]).filter(|p| *p > 0.0)?;
+    // This ledger represents whole shares. A float-to-integer cast alone
+    // silently truncates fractional quantities and saturates large values.
+    let shares = json_number(v, &["shares", "qty", "quantity"])?;
+    if !(1.0..9_007_199_254_740_992.0).contains(&shares) || shares.fract() != 0.0 {
         return None;
     }
+    let entry_date = v
+        .get("entry_date")
+        .or_else(|| v.get("entryDate"))
+        .and_then(|s| s.as_str())
+        .filter(|s| !s.is_empty());
     Some(TradeRow {
         id: v
             .get("id")
@@ -619,12 +627,7 @@ pub fn parse_trade_row(v: &serde_json::Value) -> Option<TradeRow> {
                 _ => String::new(),
             })
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| {
-                format!(
-                    "{ticker}-{}",
-                    v.get("entry_date").and_then(|s| s.as_str()).unwrap_or("?")
-                )
-            }),
+            .unwrap_or_else(|| format!("{ticker}-{}", entry_date.unwrap_or("?"))),
         ticker,
         company_name: v
             .get("company_name")
@@ -632,14 +635,9 @@ pub fn parse_trade_row(v: &serde_json::Value) -> Option<TradeRow> {
             .and_then(|s| s.as_str())
             .unwrap_or("")
             .to_string(),
-        entry_date: v
-            .get("entry_date")
-            .or_else(|| v.get("entryDate"))
-            .and_then(|s| s.as_str())
-            .unwrap_or("")
-            .to_string(),
+        entry_date: entry_date.unwrap_or_default().to_string(),
         entry_price,
-        shares,
+        shares: shares as i64,
         exit_date: v
             .get("exit_date")
             .or_else(|| v.get("exitDate"))
@@ -673,7 +671,7 @@ impl From<&TradeRow> for TradeEntry {
 fn json_number(v: &serde_json::Value, keys: &[&str]) -> Option<f64> {
     for k in keys {
         if let Some(n) = v.get(*k) {
-            if let Some(f) = n.as_f64() {
+            if let Some(f) = n.as_f64().filter(|f| f.is_finite()) {
                 return Some(f);
             }
             if let Some(s) = n.as_str() {
@@ -697,7 +695,7 @@ pub fn parse_money(raw: &str) -> Option<f64> {
     if s.is_empty() || s.eq_ignore_ascii_case("n/a") {
         return None;
     }
-    s.parse().ok()
+    s.parse::<f64>().ok().filter(|f| f.is_finite())
 }
 
 /// The trades already recorded.
@@ -966,9 +964,7 @@ fn unreachable_msg(e: &reqwest::Error) -> String {
     }
 }
 
-/// `YYYY-MM-DD`, checked structurally. Not a full calendar validation — the
-/// point is to reject "yesterday", "08/07/26" and an empty string before they
-/// reach a trade row that every later performance number is computed from.
+/// Require a zero-padded calendar date before recording or closing a trade.
 fn is_iso_date(s: &str) -> bool {
     let b = s.as_bytes();
     b.len() == 10
@@ -977,6 +973,7 @@ fn is_iso_date(s: &str) -> bool {
         && b.iter()
             .enumerate()
             .all(|(i, c)| matches!(i, 4 | 7) || c.is_ascii_digit())
+        && s.parse::<chrono::NaiveDate>().is_ok()
 }
 
 #[cfg(test)]
@@ -986,6 +983,9 @@ mod tests {
     #[test]
     fn iso_dates_only() {
         assert!(is_iso_date("2026-08-07"));
+        assert!(is_iso_date("2024-02-29"));
+        assert!(!is_iso_date("2026-02-29"));
+        assert!(!is_iso_date("2026-04-31"));
         assert!(!is_iso_date("08/07/2026"));
         assert!(!is_iso_date("yesterday"));
         assert!(!is_iso_date(""));
@@ -1172,6 +1172,28 @@ mod tests {
         assert_eq!(parse_money("$1,240.00"), Some(1240.0));
         assert_eq!(parse_money("N/A"), None);
         assert_eq!(parse_money("52.1%"), Some(52.1));
+        for invalid in ["NaN", "inf", "-inf", "1e500"] {
+            assert_eq!(parse_money(invalid), None);
+        }
+    }
+
+    #[test]
+    fn trade_rows_retain_legacy_dates_and_never_round_quantities() {
+        let mut row = serde_json::json!({
+            "symbol":"abc", "entryDate":"2026-12-10", "entryPrice":"$5.20", "qty":"1,200.0"
+        });
+        let parsed = parse_trade_row(&row).unwrap();
+        assert_eq!(parsed.id, "ABC-2026-12-10");
+        assert_eq!(parsed.shares, 1200);
+        for qty in ["3.7", "-4", "0", "inf", "9007199254740993", "1e25"] {
+            row["qty"] = qty.into();
+            assert!(parse_trade_row(&row).is_none(), "{qty}");
+        }
+        row["qty"] = 5.into();
+        for price in ["NaN", "0", "-1", "1e500"] {
+            row["entryPrice"] = price.into();
+            assert!(parse_trade_row(&row).is_none(), "{price}");
+        }
     }
 
     #[test]

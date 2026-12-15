@@ -1,7 +1,7 @@
 import { useId, useState, type CSSProperties } from 'react';
 import { FiChevronDown, FiChevronRight } from 'react-icons/fi';
 import type { ChatMessage } from '../../lib/store';
-import { alpha, font, radius, space, textSize } from '../../styles/tokens';
+import { font, radius, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { BUBBLE_MAX_WIDTH, MessageBubble } from './MessageBubble';
 
@@ -123,7 +123,7 @@ export function summarizeWorkGroup(messages: readonly ChatMessage[], active: boo
   const toolCount = messages.reduce((sum, m) => sum + (m.tool_calls?.length ?? 0), 0);
   const stepCount = toolCount > 0 ? toolCount : messages.length;
   const noun = stepCount === 1 ? 'step' : 'steps';
-  return active ? `Working… (${stepCount} ${noun})` : `Worked through ${stepCount} ${noun}`;
+  return `${stepCount} ${noun}${active ? " so far" : ""}`;
 }
 
 export function AssistantWorkGroup({
@@ -156,11 +156,11 @@ export function AssistantWorkGroup({
         style={{
           '--pa-btn-fg': colors.textMuted,
           '--pa-btn-fg-hover': colors.text,
-          '--pa-btn-bg': alpha(colors.surface, 0.7),
-          '--pa-btn-bg-hover': colors.surfaceHi,
-          '--pa-btn-border': colors.border,
+          '--pa-btn-bg': 'transparent',
+          '--pa-btn-bg-hover': colors.fillHover,
+          '--pa-btn-border': 'transparent',
           '--pa-btn-pad': `${space.xs}px ${space.md}px`,
-          '--pa-btn-radius': `${radius.pill}px`,
+          '--pa-btn-radius': `${radius.md}px`,
           fontFamily: font.body,
           fontSize: textSize.caption,
           gap: space.xs,

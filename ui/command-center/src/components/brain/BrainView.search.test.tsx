@@ -197,6 +197,24 @@ describe('Brain search guards', () => {
     expect(container.textContent).not.toContain('memories matching');
   });
 
+  it('hides an obsolete hit before debounce, then times out and retries without retyping', async () => {
+    await renderBrain();
+    await typeSearch('caroline');
+    const input = searchInput();
+    act(() => { setInputValue(input, 'new'); });
+    expect(container.textContent).not.toContain(searchHit.preview);
+    act(() => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
+    expect(container.textContent).not.toContain(searchHit.preview);
+    searchBrainMock.mockReturnValueOnce(new Promise(() => {}));
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(12_001); });
+    expect(container.textContent).toContain('timed out');
+    expect(searchBrainMock.mock.calls[1][1]?.aborted).toBe(true);
+    searchBrainMock.mockResolvedValueOnce({ results: [], total: 0, query: 'new', offset: 0, limit: 50, fts_count: 0, spectral_count: 0, dedup_count: 0 });
+    await act(async () => { [...container.querySelectorAll('button')].find(b => b.textContent === 'Retry')!.click(); });
+    expect(container.textContent).toContain('No search results for "new"');
+  });
+
   it('clears previous-query rows while a different search is pending', async () => {
     await renderBrain();
     await typeSearch('caroline');
@@ -248,7 +266,7 @@ describe('Brain search guards', () => {
     await renderBrain();
     await typeSearch('caroline');
 
-    expect(searchBrainMock).toHaveBeenCalledWith({ q: 'caroline' });
+    expect(searchBrainMock).toHaveBeenCalledWith({ q: 'caroline' }, expect.any(AbortSignal));
     expect(String(searchBrainMock.mock.calls[0]?.[0]?.q)).toBe('caroline');
   });
 

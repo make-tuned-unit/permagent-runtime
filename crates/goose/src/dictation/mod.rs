@@ -83,13 +83,13 @@ pub const MEETING_DICTATION_FEATURE: crate::agents::self_knowledge::FeatureDescr
             },
             crate::agents::self_knowledge::TeachingStep {
                 title: "See what it wrote",
-                body: "After they press End meeting, open the project's notes. Read the meeting \
+                body: "After they press End meeting, open the Meetings library. Read the meeting \
                        with get_meeting before saying the notes or to-dos exist: they may still \
                        be writing, or need Write again. The to-dos are on the project board; \
                        per-person notes and follow-ups are on each linked person's page. Their \
                        edits to the summary always win.",
                 open_surface: Some(crate::agents::self_knowledge::SurfaceRef {
-                    tab: "Projects",
+                    tab: "Meetings",
                     section: None,
                 }),
                 confirm: None,

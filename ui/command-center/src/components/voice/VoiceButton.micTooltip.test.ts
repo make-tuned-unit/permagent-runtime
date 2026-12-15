@@ -16,8 +16,8 @@ describe('micTooltip', () => {
   });
 
   it('keeps the short status labels once a turn is under way', () => {
-    expect(micTooltip('recording', 'Henry')).toBe('Listening...');
-    expect(micTooltip('connecting', 'Henry')).toBe('Connecting...');
+    expect(micTooltip('recording', 'Henry')).toBe('Listening');
+    expect(micTooltip('connecting', 'Henry')).toBe('Connecting');
     expect(micTooltip('playing', 'Henry')).toMatch(/interrupt/i);
   });
 });

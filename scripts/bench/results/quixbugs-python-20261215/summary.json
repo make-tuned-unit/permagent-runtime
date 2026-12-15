@@ -1,0 +1,33 @@
+{
+  "already_passing": [],
+  "attempts": 230,
+  "calls": 0,
+  "control_errors": [],
+  "incomplete": [
+    "bitcount",
+    "find_first_in_sorted",
+    "levenshtein",
+    "longest_common_subsequence",
+    "mergesort",
+    "sqrt"
+  ],
+  "limit": 12,
+  "reference_ast_matches": [],
+  "results_sha256": "8e7d8ed6fc35aa1b2956829d9a894ac845a646390ac6a27771af7e48b9d2f877",
+  "revision": "4257f44b0ff1181dedaedee6a447e133219fcebf",
+  "scripts": {
+    "quixbugs.py": "57ed2e7acbfa59b0437f72bd61ad4a067fdff1517a8618d87cfaddb9e0175efc",
+    "repair.py": "15abc65a91f1ff2cd9d7d988dcbb4bd4518a227df54e701991b97633a1edfaaf",
+    "sandbox_python.py": "ac6e4fa53e5ed24439bbd1e032a5008c2813285ee579df0a381a5f904dfbec07"
+  },
+  "solved": [
+    "gcd",
+    "knapsack",
+    "next_permutation",
+    "quicksort",
+    "rpn_eval"
+  ],
+  "tasks": 40,
+  "tests": 276,
+  "upstream_skips": 2
+}

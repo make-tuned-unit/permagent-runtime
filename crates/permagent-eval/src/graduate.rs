@@ -43,12 +43,9 @@
 //! cost/latency/per-task evidence. [`select_evidence_source`] prefers the
 //! sidecar when `<FILE>.qual.json` exists on disk, falling back to `FILE`
 //! itself otherwise — see [`EvidenceSource`] for how a caller can tell which
-//! one actually fed a given [`RunEvidence`]. The one field the sidecar
-//! cannot supply is `dag_selection_pct` (not part of
-//! [`crate::qualification::RunQualificationRecord`]'s schema): a
-//! qual.json-sourced run reads that as `None`, same honest-absence
-//! treatment [`RunFile::dag_selection_pct`] already gets from a report that
-//! predates G3.
+//! one actually fed a given [`RunEvidence`]. A sidecar's selection fixtures
+//! supply `dag_selection_pct`; only complete, measured sidecars can supply
+//! comparable cost per solved task.
 //!
 //! [`RunFile`] reads the report shape exactly, plus a small set of
 //! additive, optional top-level fields ([`RunFile::run_id`],
@@ -84,11 +81,7 @@
 //!   absence).
 //! - `pass_pct >= MICRO_SUITE_PASS_FLOOR` (0.80).
 //! - `dag_selection_pct >= DAG_SELECTION_PASS_FLOOR` (0.95) — **carried by the
-//!   run itself**. No retained run produces this today (the G3 tool/DAG-
-//!   selection micro-fixtures do not exist yet, per the DAG doc's G2
-//!   table), so no role graduates through this pipeline until G3 lands.
-//!   That is intentional, matching the DAG doc's G6 stance: "do not
-//!   graduate on confounded data."
+//!   run itself**. Without selection evidence the run cannot qualify.
 //!
 //! `graduated` is true only when the trailing streak of qualifying runs (in
 //! the order the caller passed `--run` files) is at least
@@ -99,6 +92,8 @@ use anyhow::{anyhow, bail, Context, Result};
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::cost::CostReading;
@@ -193,6 +188,16 @@ pub fn default_smoke_task_id(role: WorkflowRole) -> Option<&'static str> {
 
 // ── RoleEvidence (mirrors cost_router::capability_directory::RoleEvidence) ─
 
+/// Totals over the qualifying window. Spend includes every failed attempt.
+/// Only samples with the same cohort hash describe comparable work.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct SolveCostSample {
+    pub cohort_sha256: String,
+    pub attempted: usize,
+    pub solved: usize,
+    pub total_cost_usd: f64,
+}
+
 /// Mirrors `capability_directory.rs`'s `RoleEvidence` field-for-field (same
 /// JSON shape, since that struct has no `#[serde(rename)]`s) — see the
 /// module doc's "duplication" note. Fields are public here (unlike the real
@@ -213,6 +218,8 @@ pub struct RoleEvidence {
     pub evidence_run_ids: Vec<String>,
     #[serde(default)]
     pub observed_cost_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solve_cost_sample: Option<SolveCostSample>,
     #[serde(default)]
     pub observed_latency_s: Option<f64>,
     #[serde(default)]
@@ -246,7 +253,7 @@ pub fn validate_graduation(
     }
     match micro_suite_pass_pct {
         None => return Err("graduated=true requires a micro_suite_pass_pct".to_string()),
-        Some(p) if p < MICRO_SUITE_PASS_FLOOR => {
+        Some(p) if !(MICRO_SUITE_PASS_FLOOR..=1.0).contains(&p) => {
             return Err(format!(
                 "graduated=true requires micro_suite_pass_pct >= {MICRO_SUITE_PASS_FLOOR:.2} \
                  (got {p:.2})"
@@ -255,7 +262,7 @@ pub fn validate_graduation(
         Some(_) => {}
     }
     if let Some(d) = dag_selection_pct {
-        if d < DAG_SELECTION_PASS_FLOOR {
+        if !(DAG_SELECTION_PASS_FLOOR..=1.0).contains(&d) {
             return Err(format!(
                 "graduated=true requires dag_selection_pct >= {DAG_SELECTION_PASS_FLOOR:.2} \
                  when present (got {d:.2})"
@@ -267,6 +274,7 @@ pub fn validate_graduation(
     }
     match snapshot_date {
         None => Err("graduated=true requires a snapshot_date".to_string()),
+        Some(d) if d > today => Err(format!("snapshot_date {d} is in the future")),
         Some(d) => {
             if (today - d).num_days() > KB_SNAPSHOT_STALE_AFTER_DAYS {
                 Err(format!(
@@ -311,6 +319,7 @@ impl RoleEvidence {
             dag_selection_pct,
             evidence_run_ids,
             observed_cost_usd,
+            solve_cost_sample: None,
             observed_latency_s,
             snapshot_date,
         })
@@ -326,7 +335,8 @@ impl RoleEvidence {
 pub struct RunFile {
     /// Stable identity for this run, e.g. `run-20260909T101500Z`. `None` for
     /// a plain `render_json` report produced before D2's stamping landed —
-    /// callers then fall back to `<path>#<tier>` (see [`resolve_run_id`]).
+    /// the CLI hashes the report bytes; [`resolve_run_id`] falls back to a path
+    /// for in-memory callers without access to the original document.
     #[serde(default)]
     pub run_id: Option<String>,
     /// RFC 3339 timestamp this run was recorded. `None` falls back to
@@ -432,6 +442,9 @@ pub struct RunEvidence {
     pub dag_selection_pct: Option<f64>,
     /// Which file actually fed this run's fields. See [`EvidenceSource`].
     pub source: EvidenceSource,
+    /// Per-run totals validated directly against the task rows. Never
+    /// reconstructed by dividing a report's summary or inherited cost.
+    solve_cost_sample: Option<SolveCostSample>,
 }
 
 /// Select the one tier this invocation is grading out of a run file's
@@ -585,6 +598,7 @@ pub fn build_run_evidence(
         smoke_passed_this_run,
         dag_selection_pct: file.dag_selection_pct,
         source: EvidenceSource::Report,
+        solve_cost_sample: None,
     })
 }
 
@@ -630,8 +644,8 @@ fn task_result_from_qual_evidence(t: &TaskQualificationEvidence) -> Result<TaskR
         solved: oracle.solved(),
         cost: CostReading {
             usd: t.cost_usd,
-            estimated: false,
-            ledger_rows: 0,
+            estimated: t.cost_estimated.unwrap_or(true),
+            ledger_rows: t.cost_ledger_rows.unwrap_or_default(),
             input_tokens: t.input_tokens,
             output_tokens: t.output_tokens,
             cache_read_tokens: t.cache_read_tokens,
@@ -737,15 +751,20 @@ pub fn select_qual_record<'a>(
         );
     }
     if let (Some(p), Some(m)) = (provider, model) {
-        return records
-            .iter()
-            .find(|r| r.provider == p && r.model == m)
-            .ok_or_else(|| {
-                anyhow!(
-                    "{}: no qualification record matches --provider {p} --model {m}",
-                    path.display()
-                )
-            });
+        let mut matches = records.iter().filter(|r| r.provider == p && r.model == m);
+        let selected = matches.next().ok_or_else(|| {
+            anyhow!(
+                "{}: no qualification record matches --provider {p} --model {m}",
+                path.display()
+            )
+        })?;
+        if matches.next().is_some() {
+            bail!(
+                "{}: multiple qualification records match --provider {p} --model {m}",
+                path.display()
+            );
+        }
+        return Ok(selected);
     }
     if records.len() == 1 {
         return Ok(&records[0]);
@@ -786,6 +805,74 @@ pub fn resolve_identity_from_qual_record(
         }
     }
     Ok((record.provider.clone(), record.model.clone()))
+}
+
+/// A zero is meaningful only when the ledger actually recorded it. Require
+/// the complete suite, including failed oracles. In particular, the report
+/// aggregate sums known costs even when other costs are missing.
+fn measured_run_cost(record: &RunQualificationRecord, smoke_task: &str) -> Option<SolveCostSample> {
+    let fixture = record.fixture_revision.as_deref()?;
+    let revision = record.binary.git_sha.as_deref();
+    let digest = record.binary.executable_sha256.as_deref();
+    let valid = |sha: &str, len| sha.len() == len && sha.bytes().all(|b| b.is_ascii_hexdigit());
+    if record.cassette_replay
+        || !valid(fixture, 40)
+        || (revision.is_none() && digest.is_none())
+        || revision.is_some_and(|sha| !valid(sha, 40))
+        || digest.is_some_and(|sha| !valid(sha, 64))
+    {
+        return None;
+    }
+    let mut fixtures = BTreeMap::new();
+    let mut total_cost_usd = 0.0;
+    let mut solved = 0;
+    for task in &record.tasks {
+        if task.not_run
+            || task.task_id.trim().is_empty()
+            || !matches!(task.result.as_str(), "pass" | "fail")
+            || task.cost_estimated != Some(false)
+            || task.cost_ledger_rows? == 0
+        {
+            return None;
+        }
+        let cost = task.cost_usd?;
+        if !cost.is_finite() || cost < 0.0 {
+            return None;
+        }
+        total_cost_usd += cost;
+        solved += usize::from(task.result == "pass");
+        fixtures.insert(
+            &task.task_id,
+            (
+                task.harness_timeout_secs,
+                &task.headless_autoland,
+                &task.headless_drain_secs,
+                task.seeded_state,
+                task.selection_correct.is_some(),
+            ),
+        );
+    }
+    if !total_cost_usd.is_finite() || solved == 0 || fixtures.len() != record.tasks.len() {
+        return None;
+    }
+    // Provider, model, run ID and outcomes intentionally do not contribute:
+    // comparison is across models, with ordering independent of task shuffle.
+    let cohort = serde_json::to_vec(&(
+        "permagent-solve-cost-v1",
+        fixture,
+        revision,
+        digest,
+        record.pinned_packs,
+        smoke_task,
+        &fixtures,
+    ))
+    .ok()?;
+    Some(SolveCostSample {
+        cohort_sha256: hex::encode(Sha256::digest(cohort)),
+        attempted: fixtures.len(),
+        solved,
+        total_cost_usd,
+    })
 }
 
 /// Build one [`RunEvidence`] from a selected, identity-resolved qualification
@@ -849,7 +936,7 @@ pub fn build_run_evidence_from_qual_json(
             .find(|t| t.task_id == id)
             .map(|t| t.result == "pass")
     });
-    Ok(RunEvidence {
+    let mut evidence = RunEvidence {
         run_id: record.run_id.clone(),
         snapshot_date,
         pass_pct,
@@ -858,7 +945,13 @@ pub fn build_run_evidence_from_qual_json(
         smoke_passed_this_run,
         dag_selection_pct: agg.dag_selection_pct,
         source: EvidenceSource::QualJson,
-    })
+        solve_cost_sample: None,
+    };
+    if run_qualifies(&evidence) {
+        evidence.solve_cost_sample =
+            role_smoke_default.and_then(|id| measured_run_cost(record, id));
+    }
+    Ok(evidence)
 }
 
 /// Load and resolve one `--run FILE` into an identity plus [`RunEvidence`],
@@ -886,6 +979,25 @@ pub fn select_evidence_source(
                 )
             })?;
         let record = select_qual_record(&records, &sidecar, provider, model)?;
+        // The A/B scorecard legitimately computes an aggregate over repeated
+        // tasks. Only directory graduation requires distinct fixtures.
+        let mut task_ids = BTreeSet::new();
+        if record
+            .tasks
+            .iter()
+            .any(|task| task.task_id.trim().is_empty() || !task_ids.insert(task.task_id.trim()))
+        {
+            bail!(
+                "{}: qualification task IDs must be nonempty and unique",
+                sidecar.display()
+            );
+        }
+        if record.cassette_replay {
+            bail!(
+                "{}: cassette replays cannot graduate a model",
+                sidecar.display()
+            );
+        }
         let (resolved_provider, resolved_model) =
             resolve_identity_from_qual_record(record, &sidecar, provider, model)?;
         let evidence = build_run_evidence_from_qual_json(
@@ -902,7 +1014,15 @@ pub fn select_evidence_source(
         .with_context(|| format!("parsing run report JSON from {}", path.display()))?;
     let tier = select_tier(&file, path, provider, model)?;
     let (resolved_provider, resolved_model) = resolve_identity(tier, path, provider, model)?;
-    let evidence = build_run_evidence(&file, tier, path, snapshot_date_flag, role_smoke_default)?;
+    let mut evidence =
+        build_run_evidence(&file, tier, path, snapshot_date_flag, role_smoke_default)?;
+    if file.run_id.is_none() {
+        // Copies or symlinks of a legacy report are still a single observation.
+        evidence.run_id = format!(
+            "report-sha256-{}",
+            hex::encode(Sha256::digest(raw.as_bytes()))
+        );
+    }
     Ok((resolved_provider, resolved_model, evidence))
 }
 
@@ -910,12 +1030,42 @@ pub fn select_evidence_source(
 /// gate. See the module doc's "The graduation gate" section.
 pub fn run_qualifies(run: &RunEvidence) -> bool {
     let smoke_ok = run.smoke_passed_this_run.unwrap_or(false);
-    let micro_ok = run.pass_pct >= MICRO_SUITE_PASS_FLOOR;
+    let micro_ok = (MICRO_SUITE_PASS_FLOOR..=1.0).contains(&run.pass_pct);
     let dag_ok = run
         .dag_selection_pct
-        .map(|p| p >= DAG_SELECTION_PASS_FLOOR)
+        .map(|p| (DAG_SELECTION_PASS_FLOOR..=1.0).contains(&p))
         .unwrap_or(false);
     smoke_ok && micro_ok && dag_ok
+}
+
+/// Use exactly the final graduation window. Missing, incomparable, or stale
+/// observations cannot be replaced with earlier or inherited measurements.
+fn measured_window(runs: &[RunEvidence], today: NaiveDate) -> Option<SolveCostSample> {
+    let window = runs.get(runs.len().checked_sub(REQUIRED_CONSECUTIVE_RUNS)?..)?;
+    let mut totals = SolveCostSample {
+        cohort_sha256: window
+            .first()?
+            .solve_cost_sample
+            .as_ref()?
+            .cohort_sha256
+            .clone(),
+        attempted: 0,
+        solved: 0,
+        total_cost_usd: 0.0,
+    };
+    for run in window {
+        let sample = run.solve_cost_sample.as_ref()?;
+        if run.source != EvidenceSource::QualJson
+            || sample.cohort_sha256 != totals.cohort_sha256
+            || !(0..=KB_SNAPSHOT_STALE_AFTER_DAYS).contains(&(today - run.snapshot_date).num_days())
+        {
+            return None;
+        }
+        totals.attempted = totals.attempted.checked_add(sample.attempted)?;
+        totals.solved = totals.solved.checked_add(sample.solved)?;
+        totals.total_cost_usd += sample.total_cost_usd;
+    }
+    totals.total_cost_usd.is_finite().then_some(totals)
 }
 
 /// The length of the trailing run of `true` values — same shape as
@@ -961,7 +1111,20 @@ pub fn compute_role_evidence(
     let mut evidence_run_ids: Vec<String> = existing
         .map(|e| e.evidence_run_ids.clone())
         .unwrap_or_default();
+    let mut batch_ids = BTreeSet::new();
     for run in runs {
+        if run.run_id.trim().is_empty() || !batch_ids.insert(run.run_id.trim()) {
+            return Err(
+                "graduation run IDs must be nonempty and unique within a batch".to_string(),
+            );
+        }
+        if !(0.0..=1.0).contains(&run.pass_pct)
+            || run
+                .dag_selection_pct
+                .is_some_and(|p| !(0.0..=1.0).contains(&p))
+        {
+            return Err("pass and selection rates must be finite and within [0,1]".to_string());
+        }
         if !evidence_run_ids.contains(&run.run_id) {
             evidence_run_ids.push(run.run_id.clone());
         }
@@ -994,7 +1157,7 @@ pub fn compute_role_evidence(
     let streak = trailing_true_streak(qualifies.into_iter());
     let graduated = streak >= REQUIRED_CONSECUTIVE_RUNS;
 
-    RoleEvidence::new(
+    let mut evidence = RoleEvidence::new(
         graduated,
         smoke_passed,
         micro_suite_pass_pct,
@@ -1004,7 +1167,11 @@ pub fn compute_role_evidence(
         observed_latency_s,
         snapshot_date,
         today,
-    )
+    )?;
+    if graduated {
+        evidence.solve_cost_sample = measured_window(runs, today);
+    }
+    Ok(evidence)
 }
 
 // ── Directory JSON (surgical patch — see the module doc) ────────────────
@@ -1183,9 +1350,22 @@ pub fn describe_change(
             .unwrap_or_else(|| "n/a".to_string())
     }
     fn line(e: &RoleEvidence) -> String {
+        let solve_cost = e
+            .solve_cost_sample
+            .as_ref()
+            .filter(|sample| sample.solved > 0)
+            .map(|sample| {
+                format!(
+                    "${:.6} ({}/{} solved)",
+                    sample.total_cost_usd / sample.solved as f64,
+                    sample.solved,
+                    sample.attempted
+                )
+            })
+            .unwrap_or_else(|| "n/a".into());
         format!(
             "graduated={} smoke_passed={} micro_suite={} dag_selection={} run_ids={} \
-             snapshot_date={}",
+             snapshot_date={} cost_per_solved={solve_cost}",
             e.graduated,
             e.smoke_passed,
             fmt_pct(e.micro_suite_pass_pct),
@@ -1253,7 +1433,24 @@ pub struct GraduateOutcome {
 /// role-flag resolution and the printed summary, both of which stay in
 /// `main.rs` since they are presentation, not the read/compute/write core.
 pub fn graduate_runs_into_directory(req: &GraduateRequest) -> Result<GraduateOutcome> {
-    let role_smoke_default = default_smoke_task_id(req.role);
+    graduate_runs_into_directory_with_smoke(req, None)
+}
+
+/// Select an explicit smoke fixture for roles without a built-in one. The
+/// requested fixture must pass in every qualifying sidecar.
+pub fn graduate_runs_into_directory_with_smoke(
+    req: &GraduateRequest,
+    smoke_task_id: Option<&str>,
+) -> Result<GraduateOutcome> {
+    let default = default_smoke_task_id(req.role);
+    if let Some(id) = smoke_task_id {
+        if id.trim().is_empty() || id.trim() != id {
+            bail!("--smoke-task-id must be nonempty without surrounding whitespace");
+        }
+        if default.is_some_and(|required| id != required) {
+            bail!("--smoke-task-id cannot replace the role's required smoke fixture");
+        }
+    }
     let mut identity: Option<(String, String)> = None;
     let mut run_evidences = Vec::new();
     let mut run_sources = Vec::new();
@@ -1263,8 +1460,11 @@ pub fn graduate_runs_into_directory(req: &GraduateRequest) -> Result<GraduateOut
             req.provider,
             req.model,
             req.snapshot_date,
-            role_smoke_default,
+            smoke_task_id.or(default),
         )?;
+        if smoke_task_id.is_some() && evidence.source != EvidenceSource::QualJson {
+            bail!("--smoke-task-id requires a qualification sidecar for every --run");
+        }
         match &identity {
             None => identity = Some((provider.clone(), model.clone())),
             Some((p, m)) if p == &provider && m == &model => {}
@@ -1340,6 +1540,7 @@ mod tests {
             smoke_passed_this_run: smoke,
             dag_selection_pct: dag,
             source: EvidenceSource::Report,
+            solve_cost_sample: None,
         }
     }
 
@@ -1976,6 +2177,8 @@ mod tests {
             oracle_timed_out: None,
             oracle_secs: None,
             cost_usd: Some(cost_usd),
+            cost_estimated: None,
+            cost_ledger_rows: None,
             // K18's split-cost fields: this test helper builds a
             // coordinator-only shape, so the worker halves are unknown.
             coordinator_usd: None,
@@ -2040,16 +2243,247 @@ mod tests {
                 path: "permagent".to_string(),
                 version: None,
                 git_sha: None,
+                executable_sha256: None,
             },
             provider: provider.to_string(),
             model: model.to_string(),
             pinned_packs: true,
+            cassette_replay: false,
             tasks: vec![qual_task("fizzbuzz", "pass", cost_usd, 10.0)],
             missing: Vec::new(),
             capability_verdict: None,
             input_tokens_per_solved_median: None,
             token_verdict: None,
             provider_unavailable: false,
+        }
+    }
+
+    fn measured_record(id: &str) -> RunQualificationRecord {
+        let mut tasks: Vec<_> = ["edit-smoke", "select", "a", "b", "c"]
+            .iter()
+            .map(|&name| {
+                TaskResult::new(
+                    name,
+                    "coding",
+                    OracleOutcome::Pass,
+                    CostReading::known(0.25, false, 1),
+                )
+            })
+            .collect();
+        tasks[1].selection_correct = Some(true);
+        tasks[4] = TaskResult::new(
+            "c",
+            "coding",
+            OracleOutcome::Fail,
+            CostReading::known(2.0, false, 3),
+        );
+        crate::qualification::build_run_qualification_record(
+            id,
+            Some("a".repeat(40)),
+            BinaryProvenance {
+                path: "harness".into(),
+                version: Some("1.0".into()),
+                git_sha: Some("b".repeat(40)),
+                executable_sha256: None,
+            },
+            "fixture",
+            "worker",
+            true,
+            &tasks,
+        )
+    }
+
+    fn measured_evidence(record: &RunQualificationRecord) -> Result<RunEvidence> {
+        build_run_evidence_from_qual_json(
+            record,
+            Path::new("fixture.qual.json"),
+            Some(&today().to_string()),
+            Some("edit-smoke"),
+        )
+    }
+
+    #[test]
+    fn explicit_worker_smoke_writes_a_matched_window_including_the_cost_of_failures() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths: Vec<_> = (0..3)
+            .map(|i| {
+                let mut record = measured_record(&format!("r{i}"));
+                record.tasks.rotate_left(i);
+                let path = dir.path().join(format!("run-{i}.json"));
+                std::fs::write(
+                    qual_json_sidecar_path(&path),
+                    serde_json::to_vec(&[record]).unwrap(),
+                )
+                .unwrap();
+                path
+            })
+            .collect();
+        let directory_path = dir.path().join("directory.json");
+        let date = today().to_string();
+        let mut request = GraduateRequest {
+            runs: &paths,
+            provider: None,
+            model: None,
+            role: WorkflowRole::Edit,
+            snapshot_date: Some(&date),
+            directory_path: &directory_path,
+            dry_run: false,
+        };
+        assert!(
+            !graduate_runs_into_directory(&request)
+                .unwrap()
+                .after
+                .graduated
+        );
+        let outcome =
+            graduate_runs_into_directory_with_smoke(&request, Some("edit-smoke")).unwrap();
+        assert!(outcome.after.graduated);
+        let sample = outcome.after.solve_cost_sample.as_ref().unwrap();
+        assert_eq!(
+            (sample.attempted, sample.solved, sample.total_cost_usd),
+            (15, 12, 9.0)
+        );
+        assert_eq!(sample.cohort_sha256.len(), 64);
+        let saved = load_directory_json(&directory_path).unwrap();
+        let read = existing_role_evidence(&saved, "fixture", "worker", WorkflowRole::Edit).unwrap();
+        assert_eq!(read, outcome.after);
+        let mut alternate = measured_record("other");
+        alternate.provider = "different".into();
+        alternate.model = "another".into();
+        let alternate = measured_evidence(&alternate)
+            .unwrap()
+            .solve_cost_sample
+            .unwrap();
+        assert_eq!(alternate.cohort_sha256, sample.cohort_sha256);
+        request.role = WorkflowRole::Orchestrate;
+        assert!(graduate_runs_into_directory_with_smoke(&request, Some("edit-smoke")).is_err());
+    }
+
+    #[test]
+    fn unmatched_partial_or_estimated_costs_never_reuse_a_previous_sample() {
+        let good: Vec<_> = ["a", "b", "c"]
+            .iter()
+            .map(|id| measured_evidence(&measured_record(id)).unwrap())
+            .collect();
+        let prior = compute_role_evidence(None, &good, today()).unwrap();
+        assert!(prior.solve_cost_sample.is_some());
+        for change in [
+            |r: &mut RunQualificationRecord| r.fixture_revision = Some("c".repeat(40)),
+            |r: &mut RunQualificationRecord| r.binary.git_sha = None,
+            |r: &mut RunQualificationRecord| r.cassette_replay = true,
+            |r: &mut RunQualificationRecord| r.binary.executable_sha256 = Some("c".repeat(64)),
+            |r: &mut RunQualificationRecord| r.binary.git_sha = Some("c".repeat(40)),
+            |r: &mut RunQualificationRecord| r.pinned_packs = false,
+            |r: &mut RunQualificationRecord| r.tasks[4].task_id = "different".into(),
+            |r: &mut RunQualificationRecord| r.tasks[4].harness_timeout_secs = Some(60),
+            |r: &mut RunQualificationRecord| r.tasks[4].cost_usd = None,
+            |r: &mut RunQualificationRecord| r.tasks[4].cost_usd = Some(-1.0),
+            |r: &mut RunQualificationRecord| r.tasks[4].cost_estimated = None,
+            |r: &mut RunQualificationRecord| r.tasks[4].cost_estimated = Some(true),
+            |r: &mut RunQualificationRecord| r.tasks[4].cost_ledger_rows = Some(0),
+            |r: &mut RunQualificationRecord| r.tasks[4].not_run = true,
+            |r: &mut RunQualificationRecord| r.tasks[4].result = "provider_refused".into(),
+        ] {
+            let mut record = measured_record("replacement");
+            change(&mut record);
+            let mut runs = good.clone();
+            runs[1] = measured_evidence(&record).unwrap();
+            let after = compute_role_evidence(Some(&prior), &runs, today()).unwrap();
+            assert!(after.solve_cost_sample.is_none());
+        }
+        let mut reports = good.clone();
+        reports[1] = qualifying_run("legacy", today());
+        let after = compute_role_evidence(Some(&prior), &reports, today()).unwrap();
+        assert!(after.graduated);
+        assert!(serde_json::to_value(after)
+            .unwrap()
+            .get("solve_cost_sample")
+            .is_none());
+        assert!(compute_role_evidence(Some(&prior), &good[..2], today())
+            .unwrap()
+            .solve_cost_sample
+            .is_none());
+    }
+
+    #[test]
+    fn exact_executable_digest_can_identify_a_harness_without_a_git_stamp() {
+        let mut record = measured_record("no-git");
+        record.binary.git_sha = None;
+        record.binary.executable_sha256 = Some("a".repeat(64));
+        let first = measured_evidence(&record)
+            .unwrap()
+            .solve_cost_sample
+            .unwrap();
+        record.binary.executable_sha256 = Some("b".repeat(64));
+        let second = measured_evidence(&record)
+            .unwrap()
+            .solve_cost_sample
+            .unwrap();
+        assert_ne!(first.cohort_sha256, second.cohort_sha256);
+        record.binary.executable_sha256 = Some("g".repeat(64));
+        assert!(measured_evidence(&record)
+            .unwrap()
+            .solve_cost_sample
+            .is_none());
+    }
+
+    #[test]
+    fn copies_of_a_legacy_report_without_a_run_id_count_only_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let date = today().to_string();
+        let runs: Vec<_> = (0..3)
+            .map(|i| {
+                let path = dir.path().join(format!("copy-{i}.json"));
+                let report = json!({
+                    "dag_selection_pct": 1.0,
+                    "tiers": [{
+                        "provider": "fixture", "model": "worker",
+                        "summary": {"attempted": 1, "solved": 1},
+                        "tasks": [{"task_id": "edit-smoke", "solved": true}]
+                    }]
+                });
+                std::fs::write(&path, serde_json::to_vec(&report).unwrap()).unwrap();
+                select_evidence_source(&path, None, None, Some(&date), Some("edit-smoke"))
+                    .unwrap()
+                    .2
+            })
+            .collect();
+        assert!(runs.iter().all(run_qualifies));
+        assert!(compute_role_evidence(None, &runs, today()).is_err());
+    }
+
+    #[test]
+    fn duplicate_runs_or_tasks_and_impossible_rates_cannot_buy_graduation() {
+        let mut record = measured_record("duplicate");
+        let run = measured_evidence(&record).unwrap();
+        assert!(compute_role_evidence(None, &vec![run; 3], today()).is_err());
+        record.tasks[4].task_id = "edit-smoke".into();
+        assert!(measured_evidence(&record)
+            .unwrap()
+            .solve_cost_sample
+            .is_none());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("duplicate.json");
+        std::fs::write(
+            qual_json_sidecar_path(&path),
+            serde_json::to_vec(&[record]).unwrap(),
+        )
+        .unwrap();
+        let err = select_evidence_source(
+            &path,
+            None,
+            None,
+            Some(&today().to_string()),
+            Some("edit-smoke"),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("unique"));
+        for invalid in [1.1, -0.1, f64::NAN, f64::INFINITY] {
+            for (pass, dag) in [(invalid, 1.0), (1.0, invalid)] {
+                let bad = self::run("bad", today(), pass, Some(true), Some(dag));
+                assert!(!run_qualifies(&bad));
+                assert!(compute_role_evidence(None, &[bad], today()).is_err());
+            }
         }
     }
 

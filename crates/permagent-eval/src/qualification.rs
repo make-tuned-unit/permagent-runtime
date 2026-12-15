@@ -333,6 +333,10 @@ pub struct BinaryProvenance {
     pub path: String,
     pub version: Option<String>,
     pub git_sha: Option<String>,
+    /// Digest of the resolved harness file. A package version by itself
+    /// cannot identify a build, and the CLI need not report a Git revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executable_sha256: Option<String>,
 }
 
 /// One task's retained evidence within a [`RunQualificationRecord`].
@@ -354,6 +358,12 @@ pub struct TaskQualificationEvidence {
     #[serde(default)]
     pub oracle_secs: Option<f64>,
     pub cost_usd: Option<f64>,
+    /// Preserve whether the ledger total includes unpriced estimates. Older
+    /// records have no such proof and cannot support measured cost rankings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_estimated: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_ledger_rows: Option<u64>,
     pub input_tokens: Option<i64>,
     pub output_tokens: Option<i64>,
     pub cache_read_tokens: Option<i64>,
@@ -517,6 +527,9 @@ pub struct RunQualificationRecord {
     pub provider: String,
     pub model: String,
     pub pinned_packs: bool,
+    /// Replayed provider calls do not establish fresh model spend.
+    #[serde(default)]
+    pub cassette_replay: bool,
     pub tasks: Vec<TaskQualificationEvidence>,
     /// Named record-level gaps (missing fixture revision, unknown binary
     /// version/git-sha, or a harness-log signal absent across every
@@ -585,6 +598,8 @@ pub fn build_run_qualification_record(
             oracle_timed_out: Some(r.oracle_timed_out),
             oracle_secs: Some(r.oracle_secs),
             cost_usd: r.cost.usd,
+            cost_estimated: Some(r.cost.estimated),
+            cost_ledger_rows: Some(r.cost.ledger_rows),
             input_tokens: r.cost.input_tokens,
             output_tokens: r.cost.output_tokens,
             cache_read_tokens: r.cost.cache_read_tokens,
@@ -675,6 +690,7 @@ pub fn build_run_qualification_record(
         provider: provider.into(),
         model: model.into(),
         pinned_packs,
+        cassette_replay: false,
         input_tokens_per_solved_median: input_tokens_per_solved_median(&tasks),
         capability_verdict: None,
         token_verdict: None,
@@ -1529,6 +1545,7 @@ mod tests {
             path: "/opt/permagent/bin/permagent".to_string(),
             version: Some("permagent 1.2.3".to_string()),
             git_sha: Some("cafebabecafebabecafebabecafebabecafebabe".to_string()),
+            executable_sha256: None,
         }
     }
 
@@ -1541,6 +1558,7 @@ mod tests {
                 path: "/bin/permagent".to_string(),
                 version: None,
                 git_sha: None,
+                executable_sha256: None,
             },
             "ollama",
             "qwen3",
@@ -1764,6 +1782,7 @@ mod tests {
                 path: "/bin/permagent".to_string(),
                 version: None,
                 git_sha: None,
+                executable_sha256: None,
             },
             "ollama",
             "qwen3",

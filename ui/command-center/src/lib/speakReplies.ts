@@ -2,9 +2,8 @@
 //
 // When enabled, each completed assistant reply is synthesized through the
 // local Kokoro primitive (POST /voice/synthesize — the W4 seam) and played.
-// Voice-first onboarding turns this ON when a walkthrough starts, with the
-// mute toggle in the chat header dropping it back to text; the preference
-// persists. Playback is best-effort and never blocks the text path: the reply
+// Walkthroughs follow the user's saved speaker preference in chat.
+// The preference persists. Playback is best-effort and never blocks the text path: the reply
 // is already on screen before the first audio byte exists.
 
 import { useSyncExternalStore } from 'react';

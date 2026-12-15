@@ -828,7 +828,6 @@
 .garden-lesson a {color:var(--forum-accent);}
 
 /* Garden materials are warm; controls use Permagent's shared theme and glass. */
-.forum-shell[data-habitat=true] .forum-brand,
 .habitat-agent-dock,
 .forum-shell .habitat-view-tools,
 .orchestrator-conversation,
@@ -837,13 +836,8 @@
   border:1px solid var(--forum-border); border-radius:var(--pa-radius-lg, 12px);
   box-shadow:var(--forum-shadow); backdrop-filter:var(--forum-blur); -webkit-backdrop-filter:var(--forum-blur);
 }
-.forum-shell[data-habitat=true] .forum-brand { padding:12px 16px; }
-.forum-shell[data-habitat=true] .forum-brand::before { content:""; width:3px; align-self:stretch; border-radius:var(--pa-radius-xs, 4px); background:var(--forum-ribbon); }
-.forum-shell[data-habitat=true] .forum-brand .eyebrow { font:600 var(--pa-text-micro, 11px)/14px var(--forum-body);}
-.forum-shell[data-habitat=true] .forum-brand h1 { font-size:var(--pa-text-title, 22px)!important; line-height:var(--pa-leading-title, 26px)!important; letter-spacing:-.01em; margin:4px 0 0; }
 .forum-shell[data-habitat=true] .forum-brand p { display:none; }
 .forum-shell[data-habitat=true] .forum-location,.forum-shell[data-habitat=true] .forum-live,.forum-shell[data-habitat=true] .forum-controls { display:none; }
-.forum-shell[data-habitat=true] .forum-lane-left { max-width:338px; bottom:22px; gap:12px; --forum-gutter:22px; }
 .forum-shell[data-habitat=true] .forum-auth-notice.habitat-auth { padding:12px!important; font-size:var(--pa-text-caption, 12px); background:var(--forum-panel)!important; }
 .habitat-auth-toggle { margin-left:12px; background:none; border:0; color:var(--forum-accent); cursor:pointer; text-decoration:underline; }
 /* The rail list and handle take their glass (and its Reduce Transparency
@@ -852,18 +846,17 @@
 .forum-shell[data-habitat=true] .forum-rail-list { background:var(--forum-glass); box-shadow:var(--forum-shadow); border-radius:0 var(--pa-radius-lg, 12px) var(--pa-radius-lg, 12px) 0; }
 .forum-shell[data-habitat=true] .forum-rail-handle { --pa-btn-bg:var(--forum-glass); }
 .forum-shell[data-habitat=true] .forum-rail-place { --pa-btn-radius:6px; }
-.forum-shell .habitat-view-tools { top:24px; right:24px; bottom:auto; flex-direction:row; align-items:center; justify-content:flex-start; gap:4px; padding:6px; pointer-events:auto; }
-.habitat-view-tools .pa-btn { font-size:var(--pa-text-caption, 12px); line-height:16px; min-height:32px; --pa-btn-pad:8px 12px; }
-.habitat-view-tools > .pa-btn:last-child { margin-left:4px; }
+.forum-shell .habitat-view-tools { bottom:auto; pointer-events:auto; }
+.habitat-view-tools .pa-btn { font-size:var(--pa-text-caption, 12px); line-height:16px; }
 /* Compact collaborators card (~310×135 idle): earlier denser hierarchy, ThemeColors. */
 /* The collaborator card shares the Places flex lane, so expanded Movement
    and Work feed content take space instead of covering the final place.
    Its own scroll area leaves room for the rail on short windows. */
 .forum-lane-left > .habitat-agent-dock { flex:0 1 auto; min-height:0; max-height:50%; }
-.habitat-agent-dock { width:310px; overflow-y:auto; box-sizing:border-box; padding:10px 12px 8px; font-size:var(--pa-text-micro, 11px); pointer-events:auto; }
-.habitat-agent-heading { display:flex; align-items:center; gap:8px; }
-.habitat-agent-emblem { width:28px; height:28px; flex-shrink:0; display:grid; place-items:center; overflow:hidden; border-radius:var(--pa-radius-pill, 999px); border:1px solid var(--identity, var(--forum-border-hi)); color:var(--identity, var(--forum-accent)); background:var(--forum-accent-soft); }
-.habitat-agent-emblem .hero-agent-portrait { width:28px; height:28px; }
+.habitat-agent-dock { overflow-y:auto; box-sizing:border-box; font-size:var(--pa-text-micro, 11px); pointer-events:auto; }
+.habitat-agent-heading { display:flex; align-items:center; gap:12px; }
+.habitat-agent-emblem { width:44px; height:44px; flex-shrink:0; display:grid; place-items:center; overflow:hidden; border-radius:var(--pa-radius-pill, 999px); border:1px solid var(--identity, var(--forum-border-hi)); color:var(--identity, var(--forum-accent)); background:var(--forum-accent-soft); }
+.habitat-agent-emblem .hero-agent-portrait { width:42px; height:42px; }
 .habitat-agent-heading > div { flex:1; min-width:0; }
 .habitat-agent-heading label { font:600 var(--pa-text-micro, 11px)/var(--pa-leading-micro, 14px) var(--forum-body); color:var(--forum-muted); display:block; margin-bottom:2px; }
 .forum-shell .habitat-agent-heading select { padding:0; border:0; color:var(--forum-text); font:600 var(--pa-text-body, 13px)/18px var(--forum-display); background:transparent; height:20px; cursor:pointer; color-scheme:var(--forum-color-scheme); }
@@ -913,18 +906,6 @@
 .orchestrator-transcript { max-height:180px; overflow-y:auto; border-top:1px solid var(--forum-border); margin-top:16px; padding-top:12px; font-size:var(--pa-text-caption, 12px); }
 .orchestrator-transcript b { color:var(--forum-accent); font-size:var(--pa-text-micro, 11px); }
 .orchestrator-transcript p { white-space:pre-wrap; line-height:1.5; margin:4px 0 12px; }
-@media(max-width:900px) {
-  .habitat-agent-dock { width:300px; }
-  .forum-shell[data-habitat=true] .forum-lane-left { bottom:16px; --forum-gutter:16px; }
-  .forum-shell .habitat-view-tools { right:16px; top:16px; }
-  .habitat-view-tools .pa-btn { --pa-btn-pad:8px; }
-}
-@media(max-width:620px) {
-  .forum-shell .habitat-view-tools { top:100px; }
-  .forum-shell[data-habitat=true] .forum-lane-left { max-width:260px; }
-  .forum-shell[data-habitat=true] .forum-lane-left { bottom:88px; }
-}
-
 /* A toolbar rests as a whole; an individual faded action reads as disabled. */
 .forum-world[data-hud='resting'] .habitat-view-tools .forum-play { opacity:1; }
 .habitat-world-settings { border-bottom:1px solid var(--forum-border); margin-bottom:16px; padding-bottom:12px; color:var(--forum-muted); font-size:var(--pa-text-caption, 12px); }
@@ -993,40 +974,14 @@
 }
 .forum-shell[data-narrow='true'][data-desk='open'] .forum-panel { border-left:0; border-top:1px solid var(--forum-border); padding:16px 20px; }
 @container forum-stage (max-width:520px) {
-  .forum-shell[data-habitat=true] .forum-brand { padding:8px 12px; gap:8px; }
   .forum-shell[data-habitat=true] .forum-brand .eyebrow { display:none; }
-  .forum-shell[data-habitat=true] .forum-brand h1 { font-size:var(--pa-text-heading, 15px)!important; line-height:var(--pa-leading-heading, 20px)!important; margin:0; }
-  .forum-shell[data-habitat=true] .forum-lane-left { --forum-gutter:12px; top:12px; max-width:calc(100% - 156px); }
-  .forum-shell .habitat-view-tools { top:12px; right:12px; flex-direction:column; align-items:stretch; gap:2px; padding:4px; }
-  .habitat-view-tools > .pa-btn:last-child { margin-left:0; }
-  .habitat-view-tools .pa-btn { min-height:28px; --pa-btn-pad:5px 10px; white-space:nowrap; }
 }
 
-/* L3: controls own a row; appearance never hides in the desk's scroll. */
-.forum-shell .habitat-view-tools {
-  left:var(--forum-space-xl); right:var(--forum-space-xl); top:var(--forum-space-xl);
-  flex-wrap:wrap; justify-content:flex-end; gap:var(--forum-space-xl);
-}
-.forum-shell[data-habitat=true] .forum-lane-left { top:calc(var(--forum-space-huge) * 3); }
 .forum-appearance-control { position:relative; pointer-events:auto; }
 .forum-appearance-panel { position:absolute; right:0; top:100%; width:280px; max-width:100%; min-width:220px; max-height:45vh; overflow-y:auto; z-index:var(--forum-z-appearance, 5); }
 .forum-appearance-panel[hidden] { display:none; }
 .forum-shell[data-habitat=false] .forum-appearance-panel { top:auto; bottom:100%; }
 .forum-shell .agent-desk-header .pa-btn { font-size:inherit; }
-@container forum-stage (max-width:520px) {
-  .forum-shell .habitat-view-tools { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--forum-space-xl); }
-  .habitat-view-tools > .pa-btn:last-child { margin-left:0; }
-  .habitat-view-tools .forum-play .pa-btn,.habitat-view-tools .forum-appearance-control > .pa-btn { width:100%; }
-  .forum-shell[data-habitat=true] .forum-lane-left { top:calc(var(--forum-space-huge) * 4 + var(--forum-space-xl)); }
-}
-
-@container forum-stage (max-width:520px) {
-  .habitat-view-tools .forum-agora-return > .pa-btn { width:100%; }
-  .forum-shell[data-habitat=true] .forum-world:has(.habitat-view-tools .forum-play) .forum-lane-left {
-    top:calc(var(--forum-space-huge) * 5 + var(--forum-space-xl));
-  }
-}
-
 .forum-shell .forum-agora-tools {
   top:var(--forum-space-xl);
   right:var(--forum-space-xl);
@@ -1061,3 +1016,229 @@
 .reader-desk-ask textarea { width:100%; min-height:112px; }
 
 .forum-shell .note-line { margin:8px 0; font-size:var(--pa-text-micro, 11px); line-height:1.5; color:var(--forum-muted); }
+
+/* The Solar Forum. Let the sky run behind the masthead. Light falls off at
+   the edges of the lens, leaving the agents and the gate at full exposure. */
+.forum-shell[data-habitat=true] .forum-world::after {
+  content:"";
+  position:absolute;
+  inset:0;
+  pointer-events:none;
+  z-index:var(--forum-z-lens, 1);
+  background:linear-gradient(to bottom,rgba(8,16,29,.52),transparent 18%),
+    radial-gradient(ellipse at 52% 46%,transparent 50%,rgba(7,18,34,.23) 100%);
+}
+.forum-shell[data-habitat=true] .forum-world[data-unobstructed]::after {
+  background:radial-gradient(ellipse at center,transparent 54%,rgba(7,18,34,.16));
+}
+.forum-shell[data-habitat=true] .forum-brand {
+  padding:0;
+  border:0;
+  background:none;
+  box-shadow:none;
+  gap:10px;
+  text-shadow:0 2px 8px #071323, 0 1px 3px #071323;
+}
+.forum-shell[data-habitat=true] .forum-brand::before {
+  width:44px;
+  height:44px;
+  flex-shrink:0;
+  align-self:center;
+  background:#ffe1a3;
+  mask:url('./solarCompass.svg') center / contain no-repeat;
+}
+.forum-shell[data-habitat=true] .forum-brand .eyebrow {
+  font-family:var(--forum-body);
+  font-weight:600;
+  color:#ffe6b6;
+  font-size:var(--pa-text-caption, 12px);
+}
+.forum-shell[data-habitat=true] .forum-brand h1 {
+  font-family:"Iowan Old Style", "Palatino Linotype", Georgia, serif;
+  font-weight:500 !important;
+  font-size:var(--pa-text-display, 26px) !important;
+  line-height:1.08 !important;
+  color:#fffaf0;
+  margin:2px 0 0;
+}
+.forum-shell[data-habitat=true] .forum-brand > .pa-btn[aria-pressed] {
+  background:var(--forum-glass);
+  border-radius:var(--pa-radius-pill, 999px);
+  min-height:32px;
+  min-width:32px;
+}
+.forum-shell[data-habitat=true] .forum-brand > .pa-btn[aria-pressed] .pa-btn__label > span { display:none; }
+.forum-shell[data-habitat=true] .forum-brand .forum-card-dismiss {
+  position:static;
+  pointer-events:auto;
+  order:2;
+  padding:4px;
+  color:#fffaf0;
+}
+.forum-shell[data-habitat=true] .forum-brand > .pa-btn[aria-pressed=true] { color:var(--forum-accent); }
+.forum-shell[data-habitat=true] .forum-world[data-hud='resting'] .forum-brand { opacity:.8; }
+.forum-shell[data-habitat=true] .forum-brand:focus-within { opacity:1; }
+.forum-shell[data-habitat=true] .forum-lane-left {
+  --forum-gutter:20px;
+  top:20px;
+  max-width:min(350px, 100%);
+  bottom:20px;
+  gap:16px;
+}
+.forum-shell[data-habitat=true] .forum-rail-handle { --pa-btn-pad:12px 10px; }
+.forum-shell[data-habitat=true] .forum-rail-handle-label { color:var(--forum-text); }
+.forum-shell[data-habitat=true] .forum-rail-place {
+  padding:10px 12px;
+  gap:4px;
+  border-radius:var(--pa-radius-md, 8px);
+}
+.forum-shell[data-habitat=true] .forum-rail-place[data-active=yes] {
+  box-shadow:inset 2px 0 var(--forum-accent);
+}
+.forum-shell[data-habitat=true] .habitat-view-tools {
+  display:flex;
+  flex-direction:row;
+  align-items:center;
+  justify-content:center;
+  flex-wrap:nowrap;
+  left:auto;
+  right:20px;
+  top:20px;
+  padding:4px;
+  gap:2px;
+  border-radius:var(--pa-radius-xl, 16px);
+  z-index:var(--forum-z-appearance, 5);
+}
+.habitat-view-tools .pa-btn { padding:8px 10px; min-height:36px; white-space:nowrap; }
+.habitat-view-tools > .pa-btn:last-child { margin-left:0; }
+.habitat-view-tools .forum-agora-return > .pa-btn {
+  background:var(--forum-accent-soft);
+  color:var(--forum-accent);
+  border-color:transparent;
+  border-radius:var(--pa-radius-lg, 12px);
+}
+.habitat-view-tools .forum-appearance-panel { top:calc(100% + 12px); }
+.habitat-view-tools > .pa-btn::before,
+.habitat-view-tools > div > .pa-btn::before {
+  content:"";
+  display:block;
+  flex:none;
+  width:17px;
+  height:17px;
+  background:currentColor;
+  mask:var(--world-icon) center / contain no-repeat;
+}
+.habitat-view-tools .forum-agora-return {
+  --world-icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7'%3E%3Cpath d='M2 21H22M5 21V11a7 7 0 0 1 14 0v10M8 21V11a4 4 0 0 1 8 0v10M12 1v5'/%3E%3C/svg%3E");
+}
+.habitat-view-tools > .pa-btn[aria-pressed] {
+  --world-icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linejoin='round'%3E%3Cpath d='M2 8l10-5 10 5-10 5zM2 12l10 5 10-5M2 16l10 5 10-5'/%3E%3C/svg%3E");
+}
+.habitat-view-tools > .world-water-garden[aria-pressed] {
+  --world-icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4h6a3 3 0 0 1 3 3v4M3 8h4a1 1 0 0 1 1 1v2m8 0V8a4 4 0 0 1 4-4h1M2 15q2.5-2 5 0t5 0 5 0 5 0M2 20q2.5-2 5 0t5 0 5 0 5 0'/%3E%3C/svg%3E");
+}
+.habitat-view-tools .forum-appearance-control {
+  --world-icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' stroke='black' stroke-width='1.7' fill='none' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='5'/%3E%3Cpath d='M12 1v2m0 18v2M1 12h2m18 0h2M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2'/%3E%3C/svg%3E");
+}
+.forum-shell[data-appearance=night] .habitat-view-tools .forum-appearance-control {
+  --world-icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' stroke='black' stroke-width='1.7' fill='none' stroke-linejoin='round'%3E%3Cpath d='M20 15A9 9 0 1 1 9 3a9 9 0 0 0 11 12zM16 2v6m-3-3h6m1 3v4m-2-2h4'/%3E%3C/svg%3E");
+}
+.habitat-view-tools .forum-play {
+  --world-icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' stroke='black' stroke-width='1.8' fill='none' stroke-linecap='round'%3E%3Ccircle cx='14' cy='4' r='2'/%3E%3Cpath d='M6 12l2-3 4-1 3 4 4 1M12 8l-2 6 5 3 1 5M10 14l-2 5-4 2'/%3E%3C/svg%3E");
+}
+.habitat-view-tools > .pa-btn[aria-expanded] {
+  --world-icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' stroke='black' stroke-width='1.7' fill='none' stroke-linejoin='round'%3E%3Crect x='3' y='6' width='18' height='13' rx='4'/%3E%3Cpath d='M12 6V2M8 11v3m8-3v3M1 11v4m22-4v4'/%3E%3C/svg%3E");
+}
+.habitat-view-tools > .world-clear-view[aria-pressed] {
+  --world-icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round'%3E%3Cpath d='M3 9V3h6m6 0h6v6m0 6v6h-6M9 21H3v-6'/%3E%3C/svg%3E");
+}
+.habitat-view-tools .world-clear-view[aria-pressed=false] .pa-btn__label {
+  display:block; position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%);
+}
+.forum-shell .forum-world[data-unobstructed] .habitat-view-tools > :not(.world-clear-view),
+.forum-world[data-unobstructed] .forum-lane-left > :is(.forum-brand,.forum-rail,.habitat-agent-dock,.forum-restore),
+.forum-world[data-unobstructed] .habitat-nameplate { display:none; }
+.forum-shell[data-habitat=true] .habitat-agent-dock {
+  width:326px;
+  padding:12px 16px 8px;
+  border-radius:var(--pa-radius-xl, 16px);
+  border-color:color-mix(in srgb,var(--identity) 30%,var(--forum-border));
+  background:radial-gradient(ellipse at top left,color-mix(in srgb,var(--identity) 14%,transparent),transparent 70%),var(--forum-glass);
+}
+.forum-shell .habitat-agent-heading select {
+  font-size:var(--pa-text-heading, 15px); height:24px; width:100%; text-overflow:ellipsis;
+}
+.habitat-agent-status { margin:10px 0 12px; }
+.habitat-station { color:color-mix(in srgb,var(--identity) 35%,var(--forum-text)); }
+.habitat-agent-actions .pa-btn {
+  min-height:36px;
+  font-size:var(--pa-text-caption, 12px);
+  border-radius:var(--pa-radius-md, 8px);
+}
+.habitat-agent-actions .habitat-sit {
+  background:var(--forum-accent);
+  color:var(--forum-ink);
+  border-color:transparent;
+}
+.habitat-agent-actions .habitat-sit:hover:not(:disabled) {
+  background:color-mix(in srgb,var(--forum-accent) 88%,var(--forum-text));
+  color:var(--forum-ink);
+}
+.habitat-nameplate {
+  padding:5px 10px;
+  border-radius:var(--pa-radius-lg, 12px);
+  box-shadow:0 4px 16px #08142544;
+}
+.habitat-nameplate span { margin-top:0; }
+/* Compact icon row on narrow panes. Labels remain accessible and visible
+   on hover/focus. Keep the appearance popover within the canvas edges. */
+@container forum-stage (max-width:1170px) {
+  .forum-shell[data-habitat=true] .habitat-view-tools { right:12px; top:12px; }
+  .habitat-view-tools > .pa-btn:not(.world-clear-view),
+  .habitat-view-tools > div > .pa-btn { min-width:40px; padding:8px; position:relative; }
+  .habitat-view-tools > .pa-btn:not(.world-clear-view) > .pa-btn__label,
+  .habitat-view-tools > div > .pa-btn > .pa-btn__label {
+    position:absolute; display:block; width:1px; height:1px;
+    overflow:hidden; clip-path:inset(50%);
+  }
+  .habitat-view-tools > .pa-btn:not(.world-clear-view):is(:hover,:focus-visible) > .pa-btn__label,
+  .habitat-view-tools > div > .pa-btn:is(:hover,:focus-visible):not([aria-expanded=true]) > .pa-btn__label {
+    clip-path:none; top:calc(100% + 12px); height:auto; width:max-content;
+    right:0; padding:6px 10px; color:var(--forum-text);
+    background:var(--forum-panel); border-radius:var(--pa-radius-md, 8px);
+  }
+  .habitat-view-tools .forum-appearance-panel { right:-48px; }
+}
+@container forum-stage (max-width:660px) {
+  .forum-shell[data-habitat=true] .forum-world .forum-lane-left {
+    --forum-gutter:12px; top:72px; bottom:80px; gap:10px;
+  }
+  .forum-shell[data-habitat=true] .habitat-view-tools { left:12px; right:12px; width:max-content; max-width:calc(100% - 24px); margin:auto; }
+  .forum-shell[data-habitat=true] .forum-brand h1 { font-size:var(--pa-text-title, 22px) !important; }
+  .forum-shell[data-habitat=true] .forum-brand::before { width:32px; height:32px; }
+  .forum-shell[data-habitat=true] .forum-brand { gap:8px; padding:0; }
+  .habitat-view-tools .forum-appearance-control { position:static; }
+  .habitat-view-tools .forum-appearance-control > p:not(.sr-only) {
+    position:absolute; top:100%; right:0; background:var(--forum-panel);
+  }
+  .habitat-view-tools .forum-appearance-panel { right:50%; transform:translateX(50%); max-width:calc(100cqw - 24px); }
+  .habitat-view-tools .forum-agora-return .pa-btn__label,
+  .habitat-view-tools > .pa-btn[aria-pressed]:not(.world-clear-view) .pa-btn__label { left:0; }
+  .habitat-view-tools .forum-appearance-control > .pa-btn .pa-btn__label { left:50%; transform:translateX(-50%); }
+  .forum-shell[data-habitat=true] .habitat-agent-dock { padding:8px 12px; }
+  .forum-shell[data-habitat=true][data-desk=open] .forum-brand { display:none; }
+}
+.forum-shell[data-habitat=true] .forum-brand > div { min-width:0; }
+.forum-shell[data-habitat=true] .forum-brand .eyebrow {
+  max-width:16em; overflow:hidden; white-space:nowrap; text-overflow:ellipsis;
+}
+@container forum-stage (max-width:340px) {
+  .habitat-view-tools > .pa-btn:not(.world-clear-view),
+  .habitat-view-tools > div > .pa-btn,
+  .habitat-view-tools > .world-clear-view { min-width:34px; padding-inline:6px; }
+}
+@container forum-stage (min-width:862px) and (max-width:1170px) {
+  .habitat-view-tools > .forum-play > .pa-btn > .pa-btn__label,
+  .habitat-view-tools > .forum-agora-return > .pa-btn > .pa-btn__label,
+  .habitat-view-tools > .pa-btn[aria-expanded] > .pa-btn__label { display:contents; }
+}

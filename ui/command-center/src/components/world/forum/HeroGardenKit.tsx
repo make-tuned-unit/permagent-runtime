@@ -15,6 +15,8 @@ import { createFoliageLod } from './gardenInstanceLod';
 import { GardenAssetBoundary } from './GardenAssetBoundary';
 import { GardenFerns } from './GardenFerns';
 import type { GardenDecorPlacement } from './gardenLayout';
+import { AgentCompass } from './AgentCompass';
+import { createGroundMarker } from './groundMarker';
 import { HabitatNameplate } from './HabitatNameplate';
 import { beginWorldFrame, endWorld, gaitGeometryFor, isUserBusy, syncAgentState, useHeroAgentController } from './heroAgentController';
 import { resetAmbientScheduler } from './agentAmbient';
@@ -22,6 +24,7 @@ import { tickWorldSocial } from './worldSocialTick';
 import { resetHabitatSocial, scheduleHabitatSocialPreparation, setHabitatSocialActive } from './habitatSocial';
 import { latchedWorldRig } from './heroRigInstanced';
 import { HeroRigInstanced } from './HeroRigInstancedMount';
+import { getReduceMotion } from '../../../styles/tokens';
 import { HERO_KIT_URL, agentKitUrl, applyPoseToPivots, buildHeroRobot, disposeHeroRobot, getWorldAgents, heroProportions, setHeroEyeMaterial } from './heroRobot';
 
 // Retain the bounded foreground flower population and all authored foliage.
@@ -59,12 +62,12 @@ function CraftedGardenAsset({url,placements}:{url:string;placements:readonly Gar
   const {scene}=useGLTF(url,false,false,extendForumLoader);
   return <GardenDecorInstances scene={scene} placements={placements}/>;
 }
-export function HeroGardenDecor(){
+export function HeroGardenDecor({night=false}:{night?:boolean}){
   const {scene}=useGLTF(HERO_KIT_URL,false,false,extendForumLoader);
   return <>
     <GardenDecorInstances scene={scene} placements={otherPlacements}/>
     <GardenAssetBoundary onFailure={keepFallback} fallback={<GardenDecorInstances scene={scene} placements={fernPlacements}/>}>
-      <Suspense fallback={<GardenDecorInstances scene={scene} placements={fernPlacements}/>}><GardenFerns placements={fernPlacements}/></Suspense>
+      <GardenFerns placements={fernPlacements} night={night}/>
     </GardenAssetBoundary>
     {craftedDecor.map(asset=>{
       const fallback=<GardenDecorInstances scene={scene} placements={asset.placements}/>;
@@ -76,6 +79,7 @@ export function HeroGardenDecor(){
 }
 function HeroRobot({id,index,state,live,authError,selected,hovered,name,conversation,following,directing,onSelect,onHover}:{id:string;index:number;state:keyof typeof STATE;live:boolean;authError:boolean;selected:boolean;hovered:boolean;name:string;conversation:boolean;following:string|null;directing:string|null;onSelect:(id:string)=>void;onHover:(id:string|null)=>void}){
   const {scene}=useGLTF(agentKitUrl(),false,false,extendForumLoader),root=useRef<Group>(null),station=stationFor(id);
+  const compass=useMemo(createGroundMarker,[]);
   const owned=useMemo(()=>buildHeroRobot(scene,id),[scene,id]);
   const gait=useMemo(()=>gaitGeometryFor(id,owned.limbs),[owned,id]);
   const ctl=useHeroAgentController(id,index,{selected,hovered,following:following===id,directing:directing===id,hud:state,live,authError,conversation},gait,ROSTER.length);
@@ -85,13 +89,15 @@ function HeroRobot({id,index,state,live,authError,selected,hovered,name,conversa
   useFrame(({clock,camera},dt)=>{
     // Simulation advance, work return, seat, motion layer: one controller shared with the instanced rig. This rig only applies the pose.
     const out=ctl.frame(dt,clock.elapsedTime,camera.position);
+    owned.opticBinding?.greet?.(selected || hovered || (conversation && id === 'henry'), dt, getReduceMotion());
     applyPoseToPivots(owned,out);
     const host=root.current;if(host){host.position.set(ctl.host.x,ctl.host.y,ctl.host.z);host.rotation.y=ctl.host.yaw;}
+    if(selected)compass.align(ctl.host.x,ctl.host.z,ctl.host.yaw);
   });
   const proportions=heroProportions(id);
   return <group ref={root} onClick={e=>{e.stopPropagation();onSelect(id);}} onPointerOver={e=>{e.stopPropagation();onHover(id);}} onPointerOut={()=>onHover(null)}>
     <group scale={proportions as [number,number,number]}><primitive object={owned.object} dispose={null}/></group>
-    {selected&&<mesh rotation-x={-Math.PI/2} position={[0,.028,0]}><ringGeometry args={[.46,.49,48]}/><meshBasicMaterial color={station.color} transparent opacity={.7} depthWrite={false}/></mesh>}
+    {selected && <AgentCompass marker={compass} color={station.color} working={live && state === 'working'} />}
     {!conversation&&(selected||hovered)&&<HabitatNameplate position={[0,2.05,0]}><b>{name}</b><span>{live?state:'Ambient presence'}</span></HabitatNameplate>}
   </group>;
 }

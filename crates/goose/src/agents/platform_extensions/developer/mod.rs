@@ -1,6 +1,7 @@
 pub mod edit;
 pub mod issue_observable;
 mod passive_files;
+mod revisions;
 pub mod search;
 pub mod shell;
 pub mod shell_call_log;
@@ -34,7 +35,6 @@ pub struct DeveloperClient {
     manager: Arc<crate::session::SessionManager>,
     goal_session: bool,
     shell_tool: Arc<ShellTool>,
-    edit_tools: Arc<EditTools>,
     tree_tool: Arc<TreeTool>,
     search_tool: Arc<SearchTool>,
     verify_tool: Arc<VerifyTool>,
@@ -89,7 +89,6 @@ impl DeveloperClient {
                 .is_some(),
             info,
             shell_tool: Arc::new(ShellTool::new()?),
-            edit_tools: Arc::new(EditTools::new()),
             tree_tool: Arc::new(TreeTool::new()),
             search_tool: Arc::new(SearchTool::new()),
             verify_tool: Arc::new(VerifyTool::with_session_manager(Arc::clone(
@@ -131,7 +130,7 @@ impl DeveloperClient {
             )),
             Tool::new(
                 "write".to_string(),
-                "Create a new file or overwrite an existing file. Creates parent directories if needed. The written file is read back and verified against the intended content before success is reported.".to_string(),
+                "Create a new file or overwrite an existing file. Creates parent directories if needed. If the file changed since your last read, reread it and merge those changes before retrying. The written file is read back and verified against the intended content before success is reported.".to_string(),
                 Self::schema::<FileWriteParams>(),
             )
             .annotate(ToolAnnotations::from_raw(
@@ -143,7 +142,7 @@ impl DeveloperClient {
             )),
             Tool::new(
                 "edit".to_string(),
-                "Edit a file by replacing `before` with `after` (use an empty `after` to delete). Matching tries exact text first, then falls back to whitespace- and indentation-insensitive matching, applying the first unique match; ambiguous or absent matches return an actionable error instead of guessing, and an edit whose replacement text is already in the file succeeds as a no-op (safe to retry). For supported languages, an edit that would introduce a new syntax error is rejected and the file left unchanged.".to_string(),
+                "Edit a file by replacing `before` with `after` (use an empty `after` to delete). Use unique exact text. Whitespace and indentation differences are tolerated unless the file changed since your last read. Reread changed files before retrying a fuzzy edit. Ambiguous matches fail. If the search text is absent and the replacement is already present, the edit can succeed as a no-op. For supported languages, an edit that would introduce a new syntax error is rejected and the file left unchanged.".to_string(),
                 Self::schema::<FileEditParams>(),
             )
             .annotate(ToolAnnotations::from_raw(
@@ -269,27 +268,28 @@ impl McpClientTrait for DeveloperClient {
                 Ok(None) => {}
             }
         }
+        let edits = EditTools::for_session(&ctx.session_id);
         match name {
             "shell" | "bash" => match Self::parse_args::<ShellParams>(arguments) {
                 Ok(params) => Ok(self.shell_tool.shell_with_cwd(params, working_dir).await),
                 Err(error) => Ok(ShellTool::error_result(&format!("Error: {error}"), None)),
             },
             "read" => match Self::parse_args::<FileReadParams>(arguments) {
-                Ok(params) => Ok(self.edit_tools.file_read_with_cwd(params, working_dir)),
+                Ok(params) => Ok(edits.file_read_with_cwd(params, working_dir)),
                 Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
                     "Error: {error}"
                 ))
                 .with_priority(0.0)])),
             },
             "write" => match Self::parse_args::<FileWriteParams>(arguments) {
-                Ok(params) => Ok(self.edit_tools.file_write_with_cwd(params, working_dir)),
+                Ok(params) => Ok(edits.file_write_with_cwd(params, working_dir)),
                 Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
                     "Error: {error}"
                 ))
                 .with_priority(0.0)])),
             },
             "edit" => match Self::parse_args::<FileEditParams>(arguments) {
-                Ok(params) => Ok(self.edit_tools.file_edit_with_cwd(params, working_dir)),
+                Ok(params) => Ok(edits.file_edit_with_cwd(params, working_dir)),
                 Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
                     "Error: {error}"
                 ))

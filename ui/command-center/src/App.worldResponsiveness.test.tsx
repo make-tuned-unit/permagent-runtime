@@ -108,7 +108,16 @@ it('traces twenty mixed switches and immediate follow-up actions across the real
     const started = performance.now(); trace.mark('leave input');
     act(() => useCommandCenter.setState(i % 2 ? { activePanel: 'settings' } : { activeWorkspaceId: 'home' }));
     if (trace.frames === 'always') hiddenAlways++;
-    act(() => useCommandCenter.setState({ activePanel: 'chat', activeWorkspaceId: 'build' }));
+    const openBuild = () => useCommandCenter.setState({ activePanel: 'chat', activeWorkspaceId: 'build' });
+    if (i === 0) {
+      // Include first-import time in the same latency budget. Even on the
+      // cold path the user must get feedback synchronously on click.
+      act(openBuild);
+      expect(host.textContent).toContain('Loading build');
+      await act(async () => { await import('./components/build/BuildView'); });
+    } else {
+      act(openBuild);
+    }
     expect(useCommandCenter.getState().activeWorkspaceId).toBe('build');
     expect(host.textContent).toContain('Build ready');
     trace.mark('follow-up feedback'); latencies.push(performance.now() - started);

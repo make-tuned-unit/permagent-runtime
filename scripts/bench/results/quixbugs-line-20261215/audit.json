@@ -1,0 +1,40 @@
+{
+  "differences": [
+    {
+      "original_checks": [
+        null
+      ],
+      "original_reference": 0,
+      "repeat_checks": [
+        2
+      ],
+      "repeat_reference": 0,
+      "task": "find_in_sorted"
+    },
+    {
+      "original_checks": [],
+      "original_reference": 0,
+      "repeat_checks": [],
+      "repeat_reference": null,
+      "task": "levenshtein"
+    }
+  ],
+  "original_sha256": "5b4ccfccbb4e1dfca57ceb901e316735f7cc4e8fc6d0391e300442c678220a82",
+  "repeat_control_errors": [
+    "levenshtein"
+  ],
+  "repeat_model": [
+    "detect_cycle",
+    "is_valid_parenthesization"
+  ],
+  "repeat_sha256": "814e5f9be8424b02fe9d6ebc7075805ddb0973a6e70b330c0a6ce12507d37df8",
+  "repeat_simulated": [
+    "detect_cycle",
+    "gcd",
+    "is_valid_parenthesization",
+    "knapsack",
+    "next_permutation",
+    "quicksort",
+    "rpn_eval"
+  ]
+}

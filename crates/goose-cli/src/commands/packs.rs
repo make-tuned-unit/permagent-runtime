@@ -5,17 +5,16 @@
 //! directory (D3, Round C Lane Z3) — the same per-model strengths/billing/
 //! graduation data the planner and worker router now read.
 //!
-//! Persisting NOTHING is the default and a first-class state: with no mapping the
-//! harness stays on the single session model — it never falls back to a built-in
-//! vendor pack (see `permagent::cost_router::role_map`). The recommendation is
-//! computed in `permagent::cost_router::recommend`; this is the CLI seam over it.
+//! Unpinned roles use automatic routing when eligible models are available.
+//! Apply fills only missing roles. Set changes a specific assignment.
 
 use anyhow::Result;
 use permagent::config::Config;
+use permagent::cost_router::role_map::role_model_is_enforceable;
 use permagent::cost_router::{
     clear_role_model, configured_role_models, derive_role_map_from_directory,
     discover_available_models_async, kb_is_stale, mappings_to_persist, recommend_configured_async,
-    recommend_from_available, role_model, set_role_model, AvailableModel, CapabilityDirectory,
+    role_map::fill_role_models, role_model, set_role_model, AvailableModel, CapabilityDirectory,
     Recommendation, RoleModel, WorkflowRole, KB_SNAPSHOT_DATE,
 };
 
@@ -136,7 +135,11 @@ fn parse_declared_models(spec: &str) -> Result<Vec<AvailableModel>> {
 /// (configured keys + a live probe of the local Ollama daemon for pulled models).
 async fn resolve_recommendation(models: Option<String>) -> Result<Recommendation> {
     match models {
-        Some(spec) => Ok(recommend_from_available(&parse_declared_models(&spec)?)),
+        Some(spec) => {
+            let available = parse_declared_models(&spec)?;
+            let directory = CapabilityDirectory::build(&available);
+            Ok(derive_role_map_from_directory(&available, &directory).recommendation(&available))
+        }
         None => Ok(recommend_configured_async().await),
     }
 }
@@ -160,13 +163,14 @@ async fn recommend_cmd(json: bool, models: Option<String>) -> Result<()> {
         return Ok(());
     }
 
-    println!("Objective per-role model recommendation");
-    println!(
-        "(by measured diff-format reliability, orchestration strength, and cost — no vendor bias)\n"
-    );
+    println!("Permagent  /  Model recommendations");
+    println!("Model data from {KB_SNAPSHOT_DATE}. Prices are estimates for comparing roles.\n");
 
+    if !result.excluded_models.is_empty() {
+        println!("Excluded from comparison due to missing or inconsistent rates or unsupported tools · {}",result.excluded_models.join(", "));
+    }
     if result.considered.is_empty() {
-        println!("No known models detected among your configured providers.");
+        println!("No eligible models to compare.");
         if !result.unknown_models.is_empty() {
             println!(
                 "Configured but not in the knowledge base: {}",
@@ -192,7 +196,7 @@ async fn recommend_cmd(json: bool, models: Option<String>) -> Result<()> {
                 "  (below capability floor)"
             };
             println!(
-                "  {role} {}/{}  [{}]  ~${:.2}/Mtok{fit}",
+                "  {role} {}/{}  [{}]  ${:.2} for 1M input + 1M output tokens{fit}",
                 r.provider, r.model, r.display_name, r.blended_cost_per_mtok
             );
             println!("              {} — {}", r.role.description(), r.reason);
@@ -204,7 +208,7 @@ async fn recommend_cmd(json: bool, models: Option<String>) -> Result<()> {
 
     if !result.estimated_models.is_empty() {
         println!(
-            "\nScored by model family (an estimate for that variant, not a measured row): {}",
+            "\nEstimated from related models in the same family · {}",
             result.estimated_models.join(", ")
         );
     }
@@ -216,33 +220,32 @@ async fn recommend_cmd(json: bool, models: Option<String>) -> Result<()> {
     }
     if kb_is_stale(chrono::Utc::now().date_naive()) {
         println!(
-            "\nNote: the model knowledge base snapshot is dated {KB_SNAPSHOT_DATE} — scores and \
-             prices are older than a quarter; treat them as estimates until refreshed."
+            "\nThe model data is over three months old. Confirm current prices before starting a large run."
         );
     }
     println!(
-        "\nThis is advisory. Run `permagent packs apply` to persist it and route each role to \
-         its model, or `permagent packs set --role <r> --provider <p> --model <m>` to pin one."
+        "\nRun `permagent packs apply --dry-run` to preview eligible unassigned roles. \
+         Use `permagent packs set --role <r> --provider <p> --model <m>` to change an assignment."
     );
     Ok(())
 }
 
 async fn apply_cmd(models: Option<String>, dry_run: bool) -> Result<()> {
     let result = resolve_recommendation(models).await?;
-    let to_persist = mappings_to_persist(&result.recommendations);
-
+    let configured = configured_role_models();
+    let mut to_persist = mappings_to_persist(&result.recommendations);
+    to_persist.retain(|(role, _, _)| !configured.iter().any(|(pin, _)| role == pin));
     if to_persist.is_empty() {
-        println!(
-            "Nothing to apply — no known models detected. The harness stays single-model (no \
-             vendor default). Set a provider key or pass `--models provider/model,...`."
-        );
+        println!("No eligible unconfigured roles to fill. Existing assignments are unchanged.");
         return Ok(());
     }
-
     if dry_run {
-        println!("Would route each workflow role to (no changes written):");
+        println!("Would fill these roles (no changes written)");
     } else {
-        println!("Routing each workflow role to its recommended model:");
+        if !fill_role_models(&to_persist)? {
+            anyhow::bail!("A role changed or has a partial configuration. Review `permagent packs show` before applying again.");
+        }
+        println!("Saved these assignments");
     }
     for (role, provider, model) in &to_persist {
         println!(
@@ -251,51 +254,59 @@ async fn apply_cmd(models: Option<String>, dry_run: bool) -> Result<()> {
             provider,
             model
         );
-        if !dry_run {
-            set_role_model(*role, provider, model)
-                .map_err(|e| anyhow::anyhow!("failed to persist {}: {}", role.as_str(), e))?;
-        }
-    }
-    // Roles the recommender could not fill (e.g. LOCAL with no on-device model)
-    // are left unset → those stay on the single session model.
-    let filled: std::collections::HashSet<_> = to_persist.iter().map(|(r, _, _)| *r).collect();
-    let unset: Vec<&str> = WorkflowRole::all()
-        .iter()
-        .filter(|r| !filled.contains(*r))
-        .map(|r| r.as_str())
-        .collect();
-    if !unset.is_empty() {
-        println!(
-            "\nLeft single-model (no recommended model): {}",
-            unset.join(", ")
-        );
     }
     if dry_run {
         println!("\n(dry run — re-run without --dry-run to persist)");
     } else {
-        println!("\nDone. `permagent packs show` to review, `permagent packs clear` to revert.");
+        println!("\nReview all assignments with `permagent packs show`.");
     }
     Ok(())
 }
 
-fn set_cmd(role: &str, provider: &str, model: &str) -> Result<()> {
-    let role = parse_role(role)?;
+fn assignment(provider: &str, model: &str) -> Result<RoleModel> {
     if provider.trim().is_empty() || model.trim().is_empty() {
         anyhow::bail!("--provider and --model must both be non-empty");
     }
-    set_role_model(role, provider.trim(), model.trim())
+    let pin = RoleModel {
+        provider: provider.trim().into(),
+        model: model.trim().into(),
+    };
+    if !role_model_is_enforceable(&pin) {
+        if matches!(
+            pin.provider.to_ascii_lowercase().as_str(),
+            "codex-acp" | "claude-acp"
+        ) {
+            anyhow::bail!("This ACP worker selects its own model. Use --model current.");
+        }
+        anyhow::bail!("This provider cannot enforce worker permissions. Choose another provider.");
+    }
+    Ok(pin)
+}
+
+fn set_cmd(role: &str, provider: &str, model: &str) -> Result<()> {
+    let role = parse_role(role)?;
+    let pin = assignment(provider, model)?;
+    set_role_model(role, &pin.provider, &pin.model)
         .map_err(|e| anyhow::anyhow!("failed to persist {}: {}", role.as_str(), e))?;
     println!(
-        "Set {} → {}/{}. This role now routes to that model.",
+        "Saved {} → {}/{}. Check the dispatch receipt for the model used.",
         role.as_str().to_uppercase(),
-        provider.trim(),
-        model.trim()
+        pin.provider,
+        pin.model
     );
     Ok(())
 }
 
 fn show_cmd(json: bool) -> Result<()> {
     let configured = configured_role_models();
+    for (role, rm) in &configured {
+        if let Err(why) = assignment(&rm.provider, &rm.model) {
+            eprintln!(
+                "Warning: {} assignment cannot be honored. {why}",
+                role.as_str()
+            );
+        }
+    }
 
     if json {
         let map: serde_json::Map<String, serde_json::Value> = configured
@@ -313,8 +324,8 @@ fn show_cmd(json: bool) -> Result<()> {
 
     if configured.is_empty() {
         println!(
-            "No role→model mapping configured — every workflow role runs on your single session \
-             model (no vendor default). Run `permagent packs apply` to route roles objectively."
+            "No saved role assignments. Delegated work can use automatic routing. \
+             Run `permagent packs recommend` to see candidate models."
         );
         return Ok(());
     }
@@ -333,7 +344,7 @@ fn show_cmd(json: bool) -> Result<()> {
         .map(|r| r.as_str())
         .collect();
     if !unset.is_empty() {
-        println!("  (single-model: {})", unset.join(", "));
+        println!("  Automatic routing available for {}", unset.join(", "));
     }
     Ok(())
 }
@@ -345,7 +356,7 @@ fn clear_cmd(role: Option<&str>) -> Result<()> {
             clear_role_model(role)
                 .map_err(|e| anyhow::anyhow!("failed to clear {}: {}", role.as_str(), e))?;
             println!(
-                "Cleared {} — it reverts to the single session model.",
+                "Cleared the saved {} assignment. Automatic routing can apply.",
                 role.as_str().to_uppercase()
             );
         }
@@ -354,7 +365,7 @@ fn clear_cmd(role: Option<&str>) -> Result<()> {
                 clear_role_model(role)
                     .map_err(|e| anyhow::anyhow!("failed to clear {}: {}", role.as_str(), e))?;
             }
-            println!("Cleared all role→model mappings — the harness is back to single-model.");
+            println!("Cleared all saved assignments. Automatic routing can apply.");
         }
     }
     Ok(())
@@ -371,7 +382,7 @@ pub enum PacksCommand {
         #[arg(long, value_name = "PROVIDER/MODEL,...")]
         models: Option<String>,
     },
-    /// Persist the objective recommendation — route each workflow role to its recommended model
+    /// Fill eligible unassigned roles and preserve existing pins
     Apply {
         /// Override auto-detection with a comma-separated list of provider/model pairs
         #[arg(long, value_name = "PROVIDER/MODEL,...")]
@@ -392,7 +403,7 @@ pub enum PacksCommand {
         #[arg(long)]
         model: String,
     },
-    /// Show the currently persisted role→model mapping (empty = single-model)
+    /// Show the currently saved role assignments
     Show {
         /// Print the mapping as JSON
         #[arg(long)]
@@ -409,7 +420,7 @@ pub enum PacksCommand {
         #[arg(long)]
         refresh: bool,
     },
-    /// Clear a role's mapping (or all roles), reverting to the single session model
+    /// Clear one or all saved role assignments to allow automatic routing
     Clear {
         /// Role to clear; omit to clear every role
         #[arg(long)]
@@ -420,6 +431,22 @@ pub enum PacksCommand {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn assignments_match_worker_dispatch_rules() {
+        for provider in [" cursor-agent ", "Cursor_Agent"] {
+            assert!(assignment(provider, "anything").is_err());
+        }
+        for provider in ["claude-acp", "codex-acp"] {
+            assert!(assignment(provider, "arbitrary").is_err());
+            assert!(assignment(provider, " current ").is_ok());
+        }
+        assert!(assignment("ollama", " ").is_err());
+        assert_eq!(
+            assignment(" ollama ", " local:tag ").unwrap().model,
+            "local:tag"
+        );
+    }
 
     #[test]
     fn parse_declared_models_parses_and_trims_valid_pairs() {

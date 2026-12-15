@@ -1,0 +1,11 @@
+{
+  "execution": "Permagent macOS sandbox in both runs",
+  "matching_verdicts": 164,
+  "openai_human_eval_commit": "b9453e8f1865df0a0057a1383767caa400acfbcf",
+  "pass_at_1": 0.8780487804878049,
+  "samples_sha256": "6ec88cb6fa5ce2460357ce4076dbb4ce834652368f3c015edbeebf34c64c9d29",
+  "source_sha256": {
+    "data": "e1351f0ded89b072490180ce94ce33b88bac4e38b26f08eb26ab0714586585ab",
+    "evaluation": "e926d5e9b8f1ec040096cd5952e8cf79f8dc0b7fb80ba6667ce604ffea0397bc"
+  }
+}

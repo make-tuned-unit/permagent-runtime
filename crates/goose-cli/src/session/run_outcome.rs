@@ -10,10 +10,13 @@
 //! has to look" from "something failed".
 //!
 //! Exit status of `permagent run` in a coding-harness session:
-//! - `0`: every goal the run owns reached Complete (or it dispatched none).
+//! - `0`: every goal the run owns reached Complete (or it dispatched none)
+//!   and no coordinator decision is waiting for a person.
 //! - [`AWAITING_REVIEW_EXIT_CODE`] (`3`): nothing failed; every goal is landed,
 //!   awaiting your review, or blocked only on a goal awaiting your review, and
-//!   headless auto-land was off for the run. Printed as "awaiting review".
+//!   headless auto-land was off for the run. Also returned for an otherwise
+//!   successful run that filed a still-open coordinator decision, even if
+//!   that question prevented the first goal. Printed as "awaiting review".
 //! - [`PROVIDER_REFUSED_EXIT_CODE`] (`4`): the model provider refused every
 //!   call for billing or authentication and no fallback model was configured
 //!   for the role. Nothing was wrong with the task or the agent; the run

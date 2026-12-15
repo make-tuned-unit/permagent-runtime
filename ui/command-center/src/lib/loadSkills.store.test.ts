@@ -16,7 +16,7 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 
 const { getSkills } = vi.hoisted(() => ({ getSkills: vi.fn() }));
 vi.mock('./api', () => ({
-  api: { getSkills },
+  api: { getSkills, deleteSkill: vi.fn(async () => undefined) },
   apiFetch: vi.fn(),
   getApiBaseUrl: () => 'http://localhost:1234',
   loadDaemonToken: vi.fn(),
@@ -63,4 +63,24 @@ describe('loadSkills', () => {
     await useCommandCenter.getState().loadSkills();
     expect(useCommandCenter.getState().skillsError).toBeNull();
   });
+});
+
+it('never replaces a new list with an older response or resurrects a deleted skill', async () => {
+  const state = useCommandCenter.getState();
+  let finish!: (items: unknown[]) => void;
+  const stale = () => new Promise(resolve => { finish = resolve; });
+  getSkills.mockImplementationOnce(stale).mockResolvedValueOnce([{ id: 'new' }]);
+  const earlier = state.loadSkills();
+  await state.loadSkills();
+  finish([{ id: 'old' }]);
+  await earlier;
+  expect(useCommandCenter.getState().skills[0].id).toBe('new');
+  getSkills.mockImplementationOnce(stale);
+  const beforeDelete = state.loadSkills();
+  await Promise.resolve();
+  await state.deleteSkill('new');
+  finish([{ id: 'new' }]);
+  await beforeDelete;
+  expect(useCommandCenter.getState().skills).toEqual([]);
+  expect(useCommandCenter.getState().skillsLoading).toBe(false);
 });

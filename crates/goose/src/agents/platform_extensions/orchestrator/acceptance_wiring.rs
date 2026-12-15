@@ -888,7 +888,7 @@ async fn escalation_available(
         return false;
     }
     let meta = &card.metadata_json;
-    if crate::cost_router::worker_escalation::escalation_worker().is_none() {
+    if available_escalation_worker(meta).is_err() {
         return false;
     }
     if meta

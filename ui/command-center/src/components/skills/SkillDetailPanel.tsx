@@ -5,13 +5,14 @@ import { font, space, alpha, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { IconButton } from '../common/IconButton';
-import { SkillEditor } from './SkillEditor';
+import { SkillEditor, type SkillDraft } from './SkillEditor';
 import { SkillExecutionHistory } from './SkillExecutionHistory';
 
 import { Tooltip } from '../common/Tooltip';
 import { Expand } from '../common/Expand';
 interface SkillDetailPanelProps {
   skill: SkillState;
+  drafts?: Map<string, SkillDraft>;
 }
 
 /** The header's three icon affordances all rest muted and come up to a colour
@@ -27,11 +28,16 @@ function iconVars(fg: string, fgHover: string, bgHover: string): CSSProperties {
   } as CSSProperties;
 }
 
-export function SkillDetailPanel({ skill }: SkillDetailPanelProps) {
+export function SkillDetailPanel(props: SkillDetailPanelProps) {
+  // Bind editor, execution history, and destructive confirmation to one skill.
+  return <SkillDetails key={props.skill.id} {...props} />;
+}
+
+function SkillDetails({ skill, drafts }: SkillDetailPanelProps) {
   const { colors } = useTheme();
   const deleteSkill = useCommandCenter(s => s.deleteSkill);
   const setSelectedSkillId = useCommandCenter(s => s.setSelectedSkillId);
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState(() => drafts?.has(skill.id) ?? false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [showDefinition, setShowDefinition] = useState(false);
   const [deleteFailed, setDeleteFailed] = useState(false);
@@ -46,7 +52,9 @@ export function SkillDetailPanel({ skill }: SkillDetailPanelProps) {
       setDeleteFailed(true);
       return false;
     }
-    setSelectedSkillId(null);
+    drafts?.delete(skill.id);
+    // The store clears the deleted selection. Never clear a newer selection.
+    if (useCommandCenter.getState().selectedSkillId === skill.id) setSelectedSkillId(null);
     return true;
   };
 
@@ -82,7 +90,8 @@ export function SkillDetailPanel({ skill }: SkillDetailPanelProps) {
               colors={colors}
               size="large"
               type="button"
-              onClick={() => setEditing(!editing)}
+              disabled={editing || confirmDelete}
+              onClick={() => setEditing(true)}
               label="Edit skill"
               style={iconVars(colors.textMuted, colors.cyan, colors.cyanSoft)}
             >
@@ -94,6 +103,7 @@ export function SkillDetailPanel({ skill }: SkillDetailPanelProps) {
               colors={colors}
               size="large"
               type="button"
+              disabled={editing || confirmDelete}
               onClick={() => setConfirmDelete(true)}
               label="Delete skill"
               style={iconVars(colors.textMuted, colors.danger, alpha(colors.danger, 0.102))}
@@ -119,7 +129,7 @@ export function SkillDetailPanel({ skill }: SkillDetailPanelProps) {
       {/* Delete confirmation */}
       {confirmDelete && (
         <div className="mx-4 mt-3 rounded-lg p-3" style={{ border: `1px solid ${alpha(colors.danger, 0.3)}`, background: alpha(colors.danger, 0.06) }}>
-          <p className="text-xs mb-2" style={{ fontFamily: font.mono, color: colors.danger }}>Delete this skill permanently?</p>
+          <p className="text-xs mb-2" style={{ fontFamily: font.mono, color: colors.danger }}>Permanently delete “{skill.name}”?</p>
           <div className="flex gap-2">
             <Button colors={colors} type="button" size="regular" onClick={handleDelete} style={dangerVars}>
               Delete
@@ -146,7 +156,7 @@ export function SkillDetailPanel({ skill }: SkillDetailPanelProps) {
       {/* Content */}
       <div className="flex-1 overflow-y-auto p-4 space-y-4">
         {editing ? (
-          <SkillEditor skill={skill} onClose={() => setEditing(false)} />
+          <SkillEditor skill={skill} drafts={drafts} onClose={() => setEditing(false)} />
         ) : (
           <>
             {/* Description */}

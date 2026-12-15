@@ -194,12 +194,20 @@ pub fn record(area: &str, key: &str) {
 /// Lane R63c: count ONE delegate child dispatch on the same counters a goal
 /// dispatch increments (`orchestrator::dispatch_goal_fn`): `dispatches`, then
 /// `cheapest_capable`/`pack_honored` per the audit, then `routed_local`/
-/// `routed_cloud` by the same `is_local_provider` classification. The line's
+/// `routed_cloud` by the same `is_local_route` classification. The line's
 /// keys are unchanged — a delegate child that runs a model is a dispatch, so
 /// the existing `cheapest_capable == dispatches && pack_honored ==
 /// dispatches` gate now sees it. `fallbacks` is goal-redispatch-only and is
 /// not touched here.
 pub fn record_delegate_dispatch(audit: super::delegate::DelegateCostAudit, provider: &str) {
+    record_delegate_route(audit, provider, "");
+}
+
+pub(crate) fn record_delegate_route(
+    audit: super::delegate::DelegateCostAudit,
+    provider: &str,
+    model: &str,
+) {
     record("cost_routing", "dispatches");
     if audit.cheapest_capable {
         record("cost_routing", "cheapest_capable");
@@ -207,7 +215,7 @@ pub fn record_delegate_dispatch(audit: super::delegate::DelegateCostAudit, provi
     if audit.pack_honored {
         record("cost_routing", "pack_honored");
     }
-    if super::is_local_provider(provider) {
+    if super::is_local_route(provider, model) {
         record("cost_routing", "routed_local");
     } else {
         record("cost_routing", "routed_cloud");
@@ -532,6 +540,17 @@ mod tests {
         assert!(local.pack_honored > before.pack_honored);
         assert!(local.routed_local > before.routed_local);
         assert_eq!(local.fallbacks, before.fallbacks);
+        record_delegate_route(
+            super::super::delegate::DelegateCostAudit {
+                cheapest_capable: false,
+                pack_honored: true,
+            },
+            "ollama",
+            "qwen3:cloud",
+        );
+        let hosted = snapshot();
+        assert_eq!(hosted.routed_local, local.routed_local);
+        assert_eq!(hosted.routed_cloud, local.routed_cloud + 1);
         reset();
     }
 

@@ -196,20 +196,13 @@ async fn verify_provenance(archive_data: &[u8], tag: &str) -> Result<bool> {
     ))
 }
 
-/// `permagent update`: refused.
-///
-/// 2026-11-06 flow stress test (Area 1): the inherited implementation below
-/// downloads UPSTREAM goose releases (`aaif-goose/goose`) and replaces the
-/// running binary in place — run from Permagent it would overwrite the
-/// Permagent CLI with goose. Permagent has no CLI release channel yet; the
-/// desktop app ships the CLI and updates it. Until a Permagent channel with
-/// its own provenance check exists, the command says so and changes nothing.
+/// The inherited updater targets upstream Goose. Never replace Permagent with it.
 pub async fn update(canary: bool, reconfigure: bool) -> Result<()> {
     let _ = (canary, reconfigure);
     bail!(
-        "`permagent update` is not available yet: the Permagent CLI is installed and updated by \
-         the Permagent desktop app. (This command used to download upstream goose releases, \
-         which would have replaced Permagent with goose, so it now does nothing.)"
+        "Self-update is disabled. For Permagent Terminal, verify the latest archive and run \
+         its ./install.sh again in the same installation directory. For a desktop-managed \
+         CLI, update the Permagent app. No files were changed."
     )
 }
 

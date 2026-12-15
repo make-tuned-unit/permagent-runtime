@@ -54,3 +54,9 @@ runner_home="$HOME/Library/Application Support/Permagent/MeshStage"
 5. Stop the runner with Control-C. A stopped or expired job releases its private attention cache. Weights stay in your Library for future sessions.
 
 The runner compares the model and tokenizer with their pinned hashes at startup. It serves one job at a time on loopback, on port 39841 for rank 0 or 39842 for rank 1. Each job allows up to 512 prompt tokens and 64 output tokens for up to two minutes. Group enrollment and chat transcripts are managed by Command Center. The model is small and can give inaccurate answers. [Model card](https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct)
+
+## Cancelling a request
+
+Either participant can cancel. Each app asks its own runner to drop the job's attention cache. If an app exits before that request arrives, the runner expires the job independently. A model step already in progress can finish computing, but the runner discards its result if the lease has expired. The model weights remain loaded while the runner is running.
+
+If the app cannot confirm cleanup, stop the local runner with Control-C, restart it and reconnect with the new code. Send a fresh request for approval. The runner remembers cancelled job IDs for the lifetime of the original grant, including a cancellation received before the start request.

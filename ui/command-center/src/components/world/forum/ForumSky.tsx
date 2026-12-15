@@ -1,9 +1,10 @@
-import { Suspense, useEffect, useMemo, useRef } from 'react';
+import { Suspense, useEffect, useMemo, useLayoutEffect } from 'react';
 import { useFrame } from '@react-three/fiber';
 import { useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
 import { getReduceMotion } from '../../../styles/tokens';
 import { birdFlight, meteorAt, skyHash } from './skyMotion';
+import { forumWeather, FORUM_WEATHER_GLSL } from './forumWeather';
 import { extendForumLoader } from './forumGltf';
 
 // Sky draw order. three sorts by `renderOrder` BEFORE distance, and the sky
@@ -62,9 +63,11 @@ function NightSky() {
 function GalacticSky() {
   return <mesh renderOrder={SKY_RENDER_ORDER.dome}>
     <sphereGeometry args={[4800,48,32]}/>
-    <shaderMaterial side={THREE.BackSide} depthWrite={false} toneMapped={false}
+    <shaderMaterial side={THREE.BackSide} depthWrite={false} toneMapped={false} uniforms={forumWeather}
       vertexShader={`varying vec3 direction;void main(){direction=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`}
-      fragmentShader={`varying vec3 direction;
+      fragmentShader={`#define FORUM_DOME
+${FORUM_WEATHER_GLSL}
+varying vec3 direction;
 float noise(vec3 p){return fract(sin(dot(p,vec3(127.1,311.7,74.7)))*43758.5453);}
 vec3 galaxy(vec3 d,vec3 center,float size,float tilt){
  center=normalize(center);float facing=dot(d,center);if(facing<.75)return vec3(0.);
@@ -77,7 +80,7 @@ vec3 galaxy(vec3 d,vec3 center,float size,float tilt){
 }
 void main(){vec3 d=normalize(direction);float plane=abs(dot(d,normalize(vec3(.18,.82,-.54))));
  float band=exp(-plane*plane*150.)*(.65+.35*noise(d*450.));
- vec3 color=vec3(.001,.003,.009)+vec3(.023,.03,.058)*band;
+ vec3 color=forumAtmosphere(d)+vec3(.023,.03,.058)*band;
  color+=galaxy(d,vec3(.35,.48,-.8),.13,.45);
  color+=galaxy(d,vec3(-.85,.37,.25),.08,-.7);
  color+=galaxy(d,vec3(.7,.32,.63),.095,1.2);
@@ -97,28 +100,6 @@ function Birds() {
     if(left)left.rotation.z=motion.flap;if(right)right.rotation.z=-motion.flap;
   }));
   return <group>{birds.map((bird,i)=><primitive key={i} object={bird} dispose={null}/>)}</group>;
-}
-// A thinner, higher-contrast cloud deck than the one this shipped with.
-// The plane sits at y = 105 over a 650 m square, so from a camera at terrace
-// height it covers every sight line above about 17 degrees of elevation —
-// which is where both sky bodies hang. At the old `smoothstep(.47,.7)` and
-// 0.78 alpha it was an overcast lid, and it was a large part of why the gas
-// giant measured *darker* than the day sky (job 19, bug 1): the disc was being
-// painted over by cloud. Sparser and more transparent, it reads as weather
-// rather than as a ceiling, and the sky gradient and the bodies come through.
-function Clouds() {
-  const material=useRef<THREE.ShaderMaterial>(null);
-  const uniforms=useMemo(()=>({time:{value:0}}),[]);
-  useFrame(({clock})=>{if(material.current)material.current.uniforms.time.value=getReduceMotion()?0:clock.elapsedTime;});
-  return <mesh position={[0,105,0]} rotation-x={-Math.PI/2}>
-    <planeGeometry args={[650,650]}/>
-    <shaderMaterial ref={material} uniforms={uniforms} transparent depthWrite={false} side={THREE.DoubleSide}
-      vertexShader={`varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`}
-      fragmentShader={`uniform float time;varying vec2 vUv;
-float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
-float noise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y);}
-void main(){vec2 p=vUv*8.+vec2(time*.002,0);float n=0.,a=.5;for(int i=0;i<5;i++){n+=noise(p)*a;p=p*2.03+1.7;a*=.5;}float edge=smoothstep(0.,.12,vUv.x)*smoothstep(0.,.12,vUv.y)*smoothstep(0.,.12,1.-vUv.x)*smoothstep(0.,.12,1.-vUv.y);float alpha=smoothstep(.58,.86,n)*edge*.46;gl_FragColor=vec4(mix(vec3(.69,.76,.82),vec3(1.),n),alpha);}`}/>
-  </mesh>;
 }
 // Celestial neighbours (north-star direction, job 12 P3/browser-side): a banded
 // gas giant well clear of the ridge over the harbour side, and a smaller pale
@@ -159,42 +140,17 @@ function selfLight(position: THREE.Vector3) {
   return position.clone().negate().normalize().add(new THREE.Vector3(0, .55, 0)).normalize();
 }
 
-/** The daylight sky.
- *
- * Day used to be a flat `<color attach="background">` of `ENV.marble` behind
- * an exponential haze — one cream tone from the horizon to the zenith, luma
- * ~233 everywhere. That is what made job 19 bug 1 unfixable by brightening:
- * the frame is 8-bit, so a disc can never be more than 255/233 = 1.09 times a
- * 233 sky, whatever the shader does. A sky with a real vertical gradient — the
- * deep blue overhead and the warm sunrise band at the horizon of
- * `docs/design/solar-forum/north-star.png` — puts the bodies' own elevations
- * at a luma the disc can clear, and is closer to the reference besides.
- *
- * The mix runs in three's linear working space and the exponent is tuned so
- * the band at 24-30 degrees of elevation — where the gas giant and the moon
- * hang — lands near half the horizon's luminance, while the first few degrees
- * above the horizon stay the warm tone the fog and the low key are matched to.
- */
+// Clouds live on the dome itself. There is no transparent plane to cut
+// through during flight, occlude the planets, or end above the horizon.
 function DaySky() {
-  const uniforms=useMemo(()=>({
-    uHorizon:{value:new THREE.Color('#FFE3BE')},
-    uZenith:{value:new THREE.Color('#0B2454')},
-    uSunGlow:{value:new THREE.Color('#FFD9A0')},
-    uSun:{value:SUNRISE_DIR.clone()},
-  }),[]);
   return <mesh renderOrder={SKY_RENDER_ORDER.dome}>
     <sphereGeometry args={[4800,48,32]}/>
-    <shaderMaterial side={THREE.BackSide} depthWrite={false} toneMapped={false} uniforms={uniforms}
+    <shaderMaterial side={THREE.BackSide} depthWrite={false} toneMapped={false} uniforms={forumWeather}
       vertexShader={`varying vec3 direction;void main(){direction=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`}
-      fragmentShader={`uniform vec3 uHorizon;uniform vec3 uZenith;uniform vec3 uSunGlow;uniform vec3 uSun;varying vec3 direction;
-void main(){vec3 d=normalize(direction);
- float height=pow(clamp(d.y,0.,1.),.30);
- vec3 color=mix(uHorizon,uZenith,height);
- // A soft warm bloom around the low sun, so the sunrise still reads as a
- // direction rather than as an even blue bowl.
- float sun=pow(max(dot(d,normalize(uSun)),0.),6.);
- color+=uSunGlow*sun*.55;
- gl_FragColor=vec4(color,1.);}`}/>
+      fragmentShader={`#define FORUM_DOME
+${FORUM_WEATHER_GLSL}
+varying vec3 direction;
+void main(){gl_FragColor=vec4(forumAtmosphere(normalize(direction)),1.);}`}/>
   </mesh>;
 }
 // The bodies keep their names across size and position changes so the in-app
@@ -315,10 +271,13 @@ function CelestialBodies() {
 }
 
 export function ForumSky({ appearance }: { appearance: 'day' | 'night' }) {
+  useLayoutEffect(() => {
+    forumWeather.forumNight.value = appearance === 'night' ? 1 : 0;
+  }, [appearance]);
   return <>
     <CelestialBodies/>
     {appearance === 'night' ? <NightSky/> : <>
-      <DaySky/><Clouds/><Suspense fallback={null}><Birds/></Suspense>
+      <DaySky/><Suspense fallback={null}><Birds/></Suspense>
       {/* The low sunrise sun, on the same bearing as ForumLighting's key. */}
       <mesh position={SUNRISE_DIR.clone().multiplyScalar(760)}><sphereGeometry args={[5.2,24,16]}/><meshBasicMaterial color="#FFF0CE" fog={false} toneMapped={false}/></mesh>
     </>}

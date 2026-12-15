@@ -250,6 +250,21 @@ describe('ModelsPanel Chat/Voice/Harness role table', () => {
     expect(roleRow('harness').querySelector('[data-testid="role-row-harness-notice"]')).toBeNull();
   });
 
+  it('describes the actual coordinator price, blocked reroute and worker overrides', async () => {
+    allowed.getConfig.mockResolvedValue({
+      resolved_routes: { harness: {
+        provider: 'anthropic', model: 'haiku', source: 'configured', declined_fallback: 'openai/mini',
+        input_usd_per_mtok: 0.5, output_usd_per_mtok: 3,
+      } },
+      harness_workers: [{ role: 'review', provider: 'custom', model: 'checker', input_usd_per_mtok: 0 }],
+    });
+    await mount(vi.fn());
+    const details = roleRow('harness').querySelector('details')!;
+    expect(details.querySelector('summary')?.textContent).toContain('$0.50 in / $3.00 out per Mtok');
+    expect(details.textContent).toContain('Provider switch blocked · openai/mini');
+    expect(details.textContent).toContain('review: custom/checker ($0.00 in / unknown out per Mtok)');
+  });
+
   it('falls back to the raw-key display when an older daemon sends no harness route', async () => {
     allowed.getConfig.mockResolvedValue({
       config: { GOOSE_PROVIDER: 'zai', GOOSE_MODEL: 'glm-5.3' },
@@ -416,21 +431,23 @@ describe('ModelsPanel roster pointer', () => {
 });
 
 describe('ModelsPanel role routing', () => {
-  it('surfaces Apply recommended routing as the first action when prompted', async () => {
+  it('surfaces a worker preview with an explicit fill action when supported', async () => {
     allowed.getPacks.mockResolvedValue({
       prompt: true,
+      can_fill_unconfigured: true,
       configured: [],
       recommendation: {
         considered: ['openai/gpt-5.4', 'ollama/qwen3'],
         recommendations: [
-          { role: 'edit', provider: 'openai', model: 'gpt-5.4' },
-          { role: 'mechanical', provider: 'ollama', model: 'qwen3' },
+          { role: 'edit', provider: 'openai', model: 'gpt-5.4', floor_met: true },
+          { role: 'mechanical', provider: 'ollama', model: 'qwen3', floor_met: true },
         ],
       },
     } as never);
 
     await mount(vi.fn());
-    expect(container.textContent).toContain('Apply recommended routing');
+    expect(container.textContent).toContain('Fill 2 unconfigured roles');
+    expect(allowed.applyPacks).not.toHaveBeenCalled();
   });
 });
 

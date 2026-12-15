@@ -766,7 +766,7 @@ pub(super) async fn fail_attempt(
     failure: Failure,
     facts: &[String],
 ) -> Result<(), String> {
-    let configured = crate::cost_router::worker_escalation::escalation_worker().is_some();
+    let configured = available_escalation_worker(&card.metadata_json).is_ok();
     let room = acceptance_wiring::redispatch_room_diagnostic(pool, card).await;
     settle_failure_with_diagnostic(pool, card, failure, facts, configured, room).await
 }

@@ -30,7 +30,7 @@ export function ChatView() {
   const chatSessionRouteEvidence = useCommandCenter(s => s.chatSessionRouteEvidence);
   const loadProviders = useCommandCenter(s => s.loadProviders);
   const configRev = useCommandCenter(s => s.configRev);
-  const chatMessages = useCommandCenter(s => s.chatMessages);
+  const messageCount = useCommandCenter(s => s.chatMessages?.length ?? 0);
   const chatHistoryLoaded = useCommandCenter(s => s.chatHistoryLoaded);
   const isStreaming = useCommandCenter(s => s.isStreaming);
   const sessionLoadError = useCommandCenter(s => s.sessionLoadError);
@@ -92,11 +92,11 @@ export function ChatView() {
   const modelReadiness = modelSetupReadiness({
     providers: providers ?? [], providerCheckKnown, providersError: !!providersError,
     chatRoute: chatResolvedRoute, sessionRouteEvidence: chatSessionRouteEvidence,
-    hasConversation: (chatMessages?.length ?? 0) > 0,
+    hasConversation: messageCount > 0,
   });
   const setupState = chatSetupState({
     modelReadiness, historyLoaded: !!chatHistoryLoaded,
-    messageCount: chatMessages?.length ?? 0, streaming: !!isStreaming,
+    messageCount, streaming: !!isStreaming,
     sessionLoadError: sessionLoadError ?? null, daemonAuthError: daemonAuthError ?? null,
     voiceActive: !!voiceConversation,
   });

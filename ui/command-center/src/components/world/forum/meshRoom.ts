@@ -23,6 +23,9 @@ import {
   type MeshSplitTransport,
 } from '../../../services/meshSplitExecutor';
 
+import { SplitTimer, type SplitTiming } from './splitTiming';
+import { PASSPORT_LIMIT } from '../../../services/agentPassport';
+
 export const MESH_SIGNAL_PROTOCOL = 'permagent-mesh-presence';
 export const MESH_SIGNAL_TTL_MS = 5 * 60_000;
 export const MESH_SIGNAL_MAX_CHARS = 64_000;
@@ -60,6 +63,7 @@ export interface MeshRoomSnapshot {
 }
 export type MeshSplitJobPhase = 'unavailable' | 'idle' | 'checking' | 'offered' | 'waiting-peer' | 'running' | 'complete' | 'cancelled' | 'error';
 export interface MeshSplitJobSnapshot {
+  timing?: SplitTiming;
   phase: MeshSplitJobPhase;
   jobId: string | null;
   role: MeshSplitRole | null;
@@ -180,7 +184,9 @@ interface ActiveMeshSplitJob {
   nextTokenCount: number;
   pendingTokenSequence: number | null;
   nextActivationPosition: number;
+  timing?: SplitTimer;
   sawFinalPrefill: boolean;
+  receivedCompletion: boolean;
   inbox: Array<{ type: 'activation'; frame: MeshSplitActivationFrame } | { type: 'token'; frame: MeshSplitTokenFrame } | { type: 'end'; reason: MeshSplitEndReason }>;
   inboxWaiters: Array<(item: ActiveMeshSplitJob['inbox'][number]) => void>;
   timer: ReturnType<typeof setTimeout> | null;
@@ -363,7 +369,9 @@ export class MeshRoomController {
   private verifiedIdentity: MeshVerifiedIdentity | null = null;
   private issuedChallenges = new Map<string, VerificationChallenge>();
   private verifiedPresence: VerifiedAgentPresence | null = null;
+  private localResponse: VerificationChallenge | null = null;
   private localComputeConsentExpiresAt: number | null = null;
+  private passportListeners = new Set<(source: string) => void>();
   private textListeners = new Set<(message: VerifiedRoomText) => void>();
   private turnConfiguration: RTCConfiguration | null = null;
   private splitExecutor: MeshSplitExecutor | null = null;
@@ -402,8 +410,10 @@ export class MeshRoomController {
   /** Select an enrolled, human-pinned group and the exact peer device before hosting/joining. */
   configureVerifiedIdentity(identity: MeshVerifiedIdentity | null) {
     if (this.pc) throw new Error('Disconnect before changing the room trust mode.');
-    this.verifiedIdentity = identity;
-    this.issuedChallenges.clear();
+    // Keep the selected endpoint independent of edits to the enrollment form.
+    this.verifiedIdentity = identity && { ...identity,
+      invitation: structuredClone(identity.invitation), grant: structuredClone(identity.grant) };
+    this.issuedChallenges.clear(); this.localResponse = null;
     this.verifiedPresence = null;
     this.localComputeConsentExpiresAt = null;
     this.cancelSplitJob('rejected', 'Verified device identity changed; split work was stopped.');
@@ -421,40 +431,56 @@ export class MeshRoomController {
     }
   }
 
+  private currentPair(identity: MeshVerifiedIdentity, presence: VerifiedAgentPresence,
+    pc: RTCPeerConnection, roomId: string) {
+    const local = identity.invitation;
+    const challenge = this.localResponse;
+    const now = this.now();
+    if (!challenge || this.channel?.readyState !== 'open' || !this.snapshot.peerPresent
+      || local.deviceKeyId === presence.deviceKeyId || identity.peerDeviceKeyId !== presence.deviceKeyId
+      || local.groupId !== identity.groupId || local.membershipEpoch !== presence.membershipEpoch
+      || !identity.service.isMembershipCurrent(local, now)) return null;
+    try {
+      const fingerprints = currentFingerprints(pc);
+      if (challenge.localDtlsFingerprint !== fingerprints.remoteDtlsFingerprint
+        || challenge.remoteDtlsFingerprint !== fingerprints.localDtlsFingerprint
+        || !identity.service.isPresenceAuthorized(presence, {
+          audience: VERIFIED_AUDIENCE, groupId: identity.groupId, roomId, sessionId: roomId, ...fingerprints, now,
+        })) return null;
+      return fingerprints;
+    } catch { return null; }
+  }
+
   /** Returns a current process-local authorization binding, never a persisted badge. */
   getVerifiedPeerBinding(): VerifiedRoomBinding | null {
     const identity = this.verifiedIdentity;
     const presence = this.verifiedPresence;
     const pc = this.pc;
     const roomId = this.snapshot.roomId;
-    if (!identity || !presence || !pc || !roomId || !this.snapshot.peerPresent) return null;
-    try {
-      const fingerprints = currentFingerprints(pc);
-      if (!identity.service.isPresenceAuthorized(presence, {
-        audience: VERIFIED_AUDIENCE, groupId: identity.groupId, roomId, sessionId: roomId, ...fingerprints,
-      })) {
-        if (this.snapshot.trust === 'verified') this.invalidateVerifiedPeer('The verified membership changed or expired. Disconnect and verify again.');
-        return null;
-      }
-      return {
-        local: {
-          agentId: identity.invitation.agentId, deviceKeyId: identity.invitation.deviceKeyId,
-          groupId: identity.invitation.groupId, scopes: [...identity.invitation.scopes],
-          computeConsentExpiresAt: this.localComputeConsentExpiresAt,
-        },
-        peer: {
-          agentId: presence.agentId, deviceKeyId: presence.deviceKeyId,
-          groupId: presence.groupId, scopes: [...presence.scopes],
-          computeConsentExpiresAt: presence.computeConsentExpiresAt,
-        },
-        pinAssurance: identity.pinAssurance,
-        peerAgentId: presence.agentId, peerDeviceKeyId: presence.deviceKeyId, groupId: presence.groupId,
-        roomId, sessionId: roomId, scopes: [...presence.scopes], expiresAt: presence.expiresAt,
-        membershipEpoch: presence.membershipEpoch,
-        ...fingerprints,
-        assurance: 'group-admin-approved device presence; local owner/issuer keys pinned; hardware not attested',
-      };
-    } catch { return null; }
+    if (!identity || !presence || !pc || !roomId || this.snapshot.trust !== 'verified') return null;
+    const fingerprints = this.currentPair(identity, presence, pc, roomId);
+    if (!fingerprints) {
+      this.invalidateVerifiedPeer('The verified membership changed or expired. Disconnect and verify again.');
+      return null;
+    }
+    return {
+      local: {
+        agentId: identity.invitation.agentId, deviceKeyId: identity.invitation.deviceKeyId,
+        groupId: identity.invitation.groupId, scopes: [...identity.invitation.scopes],
+        computeConsentExpiresAt: this.localComputeConsentExpiresAt,
+      },
+      peer: {
+        agentId: presence.agentId, deviceKeyId: presence.deviceKeyId,
+        groupId: presence.groupId, scopes: [...presence.scopes],
+        computeConsentExpiresAt: presence.computeConsentExpiresAt,
+      },
+      pinAssurance: identity.pinAssurance,
+      peerAgentId: presence.agentId, peerDeviceKeyId: presence.deviceKeyId, groupId: presence.groupId,
+      roomId, sessionId: roomId, scopes: [...presence.scopes], expiresAt: Math.min(identity.invitation.expiresAt, presence.expiresAt),
+      membershipEpoch: presence.membershipEpoch,
+      ...fingerprints,
+      assurance: 'group-admin-approved device presence; local owner/issuer keys pinned; hardware not attested',
+    };
   }
 
   /** A current bilateral compute grant plus signed local opt-in, not presence alone. */
@@ -519,6 +545,9 @@ export class MeshRoomController {
     const current = this.getVerifiedComputeBinding();
     if (!current || stableBindingKey(current) !== stableBindingKey(binding)) throw new Error('The verified compute session changed while checking the local runner.');
     await this.assertLocalComputeAuthorization(current);
+    // A second press, incoming offer or local runner change can win during
+    // describe()/authorization. Never replace a job and orphan its lease.
+    if (this.activeSplitJob || this.splitExecutor !== executor) throw new Error('The room or runner changed. Check the current job before trying again.');
     if (!isPinnedMeshSplitExecutor(description, 'rank0')) {
       throw new Error(`This device does not have the pinned ${MESH_SPLIT_MODEL.modelId} rank 0 stage available.`);
     }
@@ -547,11 +576,20 @@ export class MeshRoomController {
           dataScope: 'user-selected-plain-prompt-only-no-chat-history',
         },
       });
-      active.timer = setTimeout(() => this.finishSplitJob(active, 'expired', 'The split request expired before the peer accepted.'), Math.max(0, expiresAt - this.now()));
+      this.armSplitExpiry(active);
     } catch (error) {
       this.finishSplitJob(active, 'failed', actionableError(error));
       throw error;
     }
+  }
+
+  private armSplitExpiry(active: ActiveMeshSplitJob) {
+    active.timer = setTimeout(() => {
+      const running = this.snapshot.splitJob.phase === 'running';
+      this.finishSplitJob(active, 'expired', running
+        ? 'The compute lease expired during generation. Check both devices and try a shorter request.'
+        : 'The split request expired before it was accepted.');
+    }, Math.max(0, active.job.expiresAt - this.now()));
   }
 
   /** Explicitly accept the current remote rank-0 offer. */
@@ -566,10 +604,11 @@ export class MeshRoomController {
     this.assertSplitCurrent(active);
     await this.assertLocalComputeAuthorization(this.getVerifiedComputeBinding()!, active);
     if (!isPinnedMeshSplitExecutor(description, 'rank1')) throw new Error('The local rank 1 runner is no longer available for the pinned model.');
-    this.publish({ ...this.snapshot, splitJob: { ...this.snapshot.splitJob, phase: 'running', message: 'Starting the pinned rank 1 stage for this accepted prompt.' } });
+    if (this.snapshot.splitJob.phase !== 'offered') throw new Error('This request has already been accepted.');
     this.sendSplitPacket(active, 'split-decision', {
       binding: splitBindingTag(this.getVerifiedComputeBinding()!, false), decision: 'accept',
     });
+    this.publish({ ...this.snapshot, splitJob: { ...this.snapshot.splitJob, phase: 'running', message: 'Processing the approved request on this Mac.' } });
     void this.runSplitRank1(active);
   }
 
@@ -583,7 +622,7 @@ export class MeshRoomController {
   }
 
   /** Cancel locally and notify the peer; both runners must release stage cache/KV state. */
-  cancelSplitJob(reason: MeshSplitEndReason = 'cancelled', message = 'The split job was cancelled.') {
+  cancelSplitJob(reason: Exclude<MeshSplitEndReason, 'complete'> = 'cancelled', message = 'The split job was cancelled.') {
     const active = this.activeSplitJob;
     if (!active) return;
     this.sendSplitTerminal(active, reason);
@@ -676,6 +715,33 @@ export class MeshRoomController {
         catch { /* local trust is already cleared; notification is best effort */ }
       }
     }
+  }
+
+  // Separate from chat and compute. This transports an untrusted document.
+  // Only the recipient's independent issuer policy can establish its meaning.
+  subscribePassports(listener: (source: string) => void) {
+    this.passportListeners.add(listener);
+    return () => { this.passportListeners.delete(listener); };
+  }
+
+  passportSession(expected: VerifiedRoomBinding, issuer: string): boolean {
+    const live = this.getVerifiedPeerBinding();
+    const admin = this.verifiedIdentity?.invitation;
+    return !!live && !!issuer && !!admin && live.roomId === expected.roomId && live.sessionId === expected.sessionId
+      && live.groupId === expected.groupId && live.membershipEpoch === expected.membershipEpoch
+      && live.local.deviceKeyId === expected.local.deviceKeyId && live.peer.deviceKeyId === expected.peer.deviceKeyId
+      && live.local.agentId === expected.local.agentId && live.peer.agentId === expected.peer.agentId
+      && live.localDtlsFingerprint === expected.localDtlsFingerprint && live.remoteDtlsFingerprint === expected.remoteDtlsFingerprint
+      && ![admin.ownerKeyId, admin.issuerKeyId, live.local.deviceKeyId, live.peer.deviceKeyId].includes(issuer);
+  }
+
+  presentPassport(expected: VerifiedRoomBinding, issuer: string, source: string) {
+    const channel = this.channel;
+    if (!this.passportSession(expected, issuer) || !channel || channel.readyState !== 'open'
+      || !source || source.length > PASSPORT_LIMIT || channel.bufferedAmount > MAX_ROOM_BUFFERED_BYTES)
+      throw Error('Check the room, peer and independent issuer before presenting.');
+    channel.send(JSON.stringify({ v: 1, type: 'agent-passport', roomId: expected.roomId,
+      sender: expected.local.deviceKeyId, recipient: expected.peer.deviceKeyId, source }));
   }
 
   subscribeVerifiedText(listener: (message: VerifiedRoomText) => void): () => void {
@@ -810,7 +876,7 @@ export class MeshRoomController {
     const pc = this.pc;
     this.channel = null; this.pc = null; this.helloSent = false;
     this.verifiedHandshakeStarted = false;
-    this.issuedChallenges.clear(); this.verifiedPresence = null; this.localComputeConsentExpiresAt = null;
+    this.issuedChallenges.clear(); this.localResponse = null; this.verifiedPresence = null; this.localComputeConsentExpiresAt = null;
     this.usedSplitJobIds.clear();
     this.turnConfiguration = null;
     try { channel?.close(); } catch { /* already closed */ }
@@ -852,7 +918,7 @@ export class MeshRoomController {
       const oldPc = this.pc;
       this.pc = null;
       this.helloSent = false;
-      this.issuedChallenges.clear(); this.verifiedPresence = null; this.localComputeConsentExpiresAt = null;
+      this.issuedChallenges.clear(); this.localResponse = null; this.verifiedPresence = null; this.localComputeConsentExpiresAt = null;
       this.usedSplitJobIds.clear();
       this.verifiedHandshakeStarted = false;
       try { oldPc?.close(); } catch { /* already closed */ }
@@ -894,9 +960,10 @@ export class MeshRoomController {
       this.verifiedHandshakeStarted = true;
       const challenge = identity.service.createChallenge({
         audience: VERIFIED_AUDIENCE, roomId, groupId: identity.groupId,
-        deviceKeyId: identity.peerDeviceKeyId, sessionId: roomId, ...fingerprints,
+        deviceKeyId: identity.peerDeviceKeyId, sessionId: roomId, ...fingerprints, now: this.now(),
       });
       this.issuedChallenges.set(challenge.challengeId, challenge);
+      if (this.snapshot.peerPresent) this.watchChallengeExpiry(challenge);
       this.publish({ ...this.snapshot, trust: 'verifying', peerAgent: null, peerScopes: [], message: 'Checking the other device against the pinned group…' });
       channel.send(JSON.stringify({ v: 1, type: 'verify-challenge', roomId, challenge }));
     } catch (error) {
@@ -912,7 +979,9 @@ export class MeshRoomController {
     const message = packet as Record<string, unknown>;
     const keys = Object.keys(message).sort().join(',');
     if (keys === 'roomId,type,v' && message.v === 1 && message.type === 'hello' && message.roomId === roomId) {
+      if (this.snapshot.peerPresent) return; // A duplicate hello cannot reset a proof or its deadline.
       this.clearExpiry();
+      for (const challenge of this.issuedChallenges.values()) this.watchChallengeExpiry(challenge);
       this.publish({ ...this.snapshot, phase: 'connected', peerPresent: true, roomId, signal: '', trust: this.verifiedIdentity ? 'verifying' : 'guest', message: this.verifiedIdentity ? 'Friend connected; verifying their pinned device…' : 'Friend is present in this Agora (guest, unverified).' });
       return;
     }
@@ -930,6 +999,16 @@ export class MeshRoomController {
     if (keys === 'evidence,roomId,type,v' && message.type === 'verify-response') {
       try { await this.acceptVerifiedProof(pc, channel, roomId, message.evidence); }
       catch { if (this.pc === pc && this.channel === channel) this.invalidateVerifiedPeer('Could not verify the device proof. Disconnect and check the pinned group package.'); }
+      return;
+    }
+    if (keys === 'recipient,roomId,sender,source,type,v' && message.type === 'agent-passport') {
+      const binding = this.getVerifiedPeerBinding();
+      const source = message.source;
+      if (binding && binding.roomId === roomId && message.sender === binding.peer.deviceKeyId
+        && message.recipient === binding.local.deviceKeyId && typeof source === 'string'
+        && source.length > 0 && source.length <= PASSPORT_LIMIT) {
+        this.passportListeners.forEach(listener => listener(source));
+      }
       return;
     }
     if (keys === 'body,recipientDeviceKeyId,roomId,senderDeviceKeyId,sessionId,type,v'
@@ -968,11 +1047,14 @@ export class MeshRoomController {
       if (message.decision === 'reject') {
         this.finishSplitJob(active, 'rejected', 'The peer declined. The prompt was not sent.');
       } else if (message.decision === 'accept' && active.prompt !== undefined) {
+        active.timing = new SplitTimer();
         this.publish({ ...this.snapshot, splitJob: { ...this.snapshot.splitJob, phase: 'running', message: 'The peer accepted. Sending bounded activations to its pinned rank 1 stage.' } });
         void this.runSplitRank0(active);
       } else channel.close();
       return;
     }
+    if ((message.type === 'split-activation' || message.type === 'split-token')
+        && this.snapshot.splitJob.phase !== 'running') throw new Error('The split job has not been accepted.');
     if (message.type === 'split-activation' && keys === 'binding,frame,jobId,payload,roomId,sessionId,type,v'
       && active.role === 'rank1' && message.payload && typeof message.payload === 'string'
       && bindingTagMatches(this.getVerifiedComputeBinding()!, message.binding)) {
@@ -1009,11 +1091,17 @@ export class MeshRoomController {
       && bindingTagMatches(this.getVerifiedComputeBinding()!, message.binding, active.role === 'rank0')
       && ['complete', 'cancelled', 'rejected', 'expired', 'failed'].includes(String(message.reason))) {
       const reason = message.reason as MeshSplitEndReason;
-      if (reason === 'complete' && active.role === 'rank1') {
+      // Only the requesting executor can finish the answer. The second
+      // stage cannot turn an unaccepted or incomplete job into a success.
+      if (reason === 'complete' && (active.role !== 'rank1' || this.snapshot.splitJob.phase !== 'running'
+          || !active.nextTokenCount || active.pendingTokenSequence !== null)) {
+        throw new Error('Unexpected completion before the final token exchange.');
+      }
+      if (reason === 'complete') {
         this.deliverSplitInbox(active, { type: 'end', reason });
       } else {
         this.deliverSplitInbox(active, { type: 'end', reason });
-        this.finishSplitJob(active, reason, reason === 'complete' ? 'The peer completed its split stage.' : `The peer ended the split job (${reason}).`);
+        this.finishSplitJob(active, reason, `The peer ended the split job (${reason}).`);
       }
       return;
     }
@@ -1047,8 +1135,9 @@ export class MeshRoomController {
       this.rejectIncomingSplitOffer(message, 'The split request is malformed, expired, replayed, or exceeds the fixed local limits.');
       return;
     }
+    const executor = this.splitExecutor;
     let description;
-    try { description = await this.splitExecutor.describe(); } catch { description = null; }
+    try { description = await executor.describe(); } catch { description = null; }
     const current = this.getVerifiedComputeBinding();
     if (!current || stableBindingKey(current) !== stableBindingKey(binding)
       || !isPinnedMeshSplitExecutor(description, 'rank1')) {
@@ -1057,6 +1146,10 @@ export class MeshRoomController {
     }
     try { await this.assertLocalComputeAuthorization(current); }
     catch { this.rejectIncomingSplitOffer(message, 'Local compute consent or the current roster changed. Reconnect after restoring owner authorization.'); return; }
+    if (this.activeSplitJob || executor !== this.splitExecutor || Number(offer.expiresAt) <= this.now()) {
+      this.rejectIncomingSplitOffer(message, 'The room or runner changed while checking the offer.');
+      return;
+    }
     const job: MeshSplitJob = {
       jobId: offer.jobId, model: MESH_SPLIT_MODEL, role: 'rank1', layerStart: 15, layerEndExclusive: 30,
       maxPromptTokens: MESH_SPLIT_LIMITS.maxPromptTokens, maxOutputTokens: MESH_SPLIT_LIMITS.maxOutputTokens,
@@ -1066,7 +1159,7 @@ export class MeshRoomController {
     const active = this.createActiveSplitJob(job, 'rank1', this.splitExecutor, current);
     this.activeSplitJob = active;
     this.usedSplitJobIds.add(job.jobId);
-    active.timer = setTimeout(() => this.finishSplitJob(active, 'expired', 'The peer request expired before it was accepted.'), Math.max(0, job.expiresAt - this.now()));
+    this.armSplitExpiry(active);
     this.publish({ ...this.snapshot, splitJob: {
       phase: 'offered', jobId: job.jobId, role: 'rank1', peerAgentId: current.peer.agentId, answer: null,
       message: `Verified peer requests a 512-token, 64-output-token split using the pinned 135M model. Accept to send the user-selected prompt as hidden-state activations; no Chat history is included.`,
@@ -1103,7 +1196,7 @@ export class MeshRoomController {
       transport: undefined as unknown as MeshSplitTransport,
       nextSendSequence: 0, nextReceiveSequence: 0, nextActivationPosition: 0,
       nextTokenCount: 0, pendingTokenSequence: null,
-      sawFinalPrefill: false,
+      sawFinalPrefill: false, receivedCompletion: false,
       inbox: [], inboxWaiters: [], timer: null,
     };
     active.transport = {
@@ -1116,10 +1209,11 @@ export class MeshRoomController {
         if (frame.sequence !== active.nextSendSequence) throw new Error('Rank 0 sent an out-of-order activation frame.');
         active.nextSendSequence++;
         if (frame.returnToken) active.pendingTokenSequence = frame.sequence;
-        this.sendSplitPacket(active, 'split-activation', {
+        const sent = this.sendSplitPacket(active, 'split-activation', {
           binding: splitBindingTag(this.getVerifiedComputeBinding()!, true),
           frame: { ...frame, bytes: undefined }, payload: bytesToBase64(frame.bytes),
         });
+        active.timing?.sent(sent, frame.phase === 'prefill' ? frame.positionCount : 0);
         active.nextActivationPosition += frame.positionCount;
       },
       receiveActivation: async signal => {
@@ -1130,7 +1224,10 @@ export class MeshRoomController {
         this.assertSplitCurrent(active);
         await this.assertLocalComputeAuthorization(this.getVerifiedComputeBinding()!, active);
         if (item.type === 'end') {
-          if (item.reason === 'complete') return null;
+          if (item.reason === 'complete') {
+            active.receivedCompletion = true;
+            return null;
+          }
           throw new Error(`Peer ended the split stage (${item.reason}).`);
         }
         if (item.type !== 'activation') throw new Error('Received an unexpected split-stage token.');
@@ -1141,7 +1238,7 @@ export class MeshRoomController {
         await this.assertLocalComputeAuthorization(this.getVerifiedComputeBinding()!, active);
         this.assertSplitCurrent(active);
         if (role !== 'rank1') throw new Error('Only rank 1 can return generated token IDs.');
-      this.validateTokenFrame(frame);
+        this.validateTokenFrame(frame);
         if (frame.sequence !== active.pendingTokenSequence || active.nextTokenCount >= active.job.maxOutputTokens) throw new Error('Rank 1 returned a token without a matching generation request.');
         active.pendingTokenSequence = null;
         active.nextTokenCount++;
@@ -1157,6 +1254,7 @@ export class MeshRoomController {
         this.assertSplitCurrent(active);
         await this.assertLocalComputeAuthorization(this.getVerifiedComputeBinding()!, active);
         if (item.type !== 'token') throw new Error('Received an unexpected split-stage frame.');
+        active.timing?.returned();
         return item.frame;
       },
     };
@@ -1217,7 +1315,9 @@ export class MeshRoomController {
       || (frame.phase !== 'prefill' && frame.phase !== 'decode')
       || frame.positionStart !== active.nextActivationPosition
       || active.nextActivationPosition + frame.positionCount > active.job.maxPromptTokens + active.job.maxOutputTokens
-      || (frame.phase === 'prefill' && active.sawFinalPrefill)
+      || active.pendingTokenSequence !== null || active.nextTokenCount >= active.job.maxOutputTokens
+      || (frame.phase === 'prefill' && (active.sawFinalPrefill
+        || frame.positionStart + frame.positionCount > active.job.maxPromptTokens))
       || (frame.phase === 'decode' && !active.sawFinalPrefill)) {
       throw new Error('The stage returned a malformed or out-of-order BF16 activation frame.');
     }
@@ -1226,7 +1326,7 @@ export class MeshRoomController {
 
   private validateTokenFrame(frame: MeshSplitTokenFrame) {
     if (!frame || !Number.isInteger(frame.sequence) || frame.sequence < 0
-      || !Number.isInteger(frame.tokenId) || frame.tokenId < 0 || frame.tokenId > 1_000_000) {
+      || !Number.isInteger(frame.tokenId) || frame.tokenId < 0 || frame.tokenId >= 49_152) {
       throw new Error('Rank 1 returned an invalid or over-budget token ID.');
     }
   }
@@ -1242,6 +1342,7 @@ export class MeshRoomController {
     const packetBytes = new TextEncoder().encode(packet).byteLength;
     if (channel.bufferedAmount + packetBytes > MAX_ROOM_BUFFERED_BYTES) throw new Error('The verified room transport is at its bounded queue limit; cancel or retry after it drains.');
     channel.send(packet);
+    return packetBytes;
   }
 
   private sendSplitTerminal(active: ActiveMeshSplitJob, reason: MeshSplitEndReason) {
@@ -1250,7 +1351,11 @@ export class MeshRoomController {
       this.sendSplitPacket(active, 'split-end', {
         binding: splitBindingTag(this.getVerifiedComputeBinding()!, active.role === 'rank0'), reason,
       });
-    } catch { /* disconnect/withdrawal still aborts local work and closes its runner */ }
+    } catch (error) {
+      // A failed send must not turn into a successful completion on rank 0.
+      // Cancellation and failure still tear down the local job if the peer left.
+      if (reason === 'complete') throw error;
+    }
   }
 
   private waitSplitInbox(active: ActiveMeshSplitJob, signal: AbortSignal): Promise<ActiveMeshSplitJob['inbox'][number]> {
@@ -1290,8 +1395,14 @@ export class MeshRoomController {
         || result.generatedTokens < 0 || result.generatedTokens > active.job.maxOutputTokens) {
         throw new Error('The local rank 0 runner returned an invalid result.');
       }
+      if (!active.sawFinalPrefill || !active.nextTokenCount || active.pendingTokenSequence !== null
+        || result.generatedTokens > active.nextTokenCount || active.nextTokenCount - result.generatedTokens > 1) {
+        throw new Error('The local result does not match the returned token count.');
+      }
+      await this.assertLocalComputeAuthorization(this.getVerifiedComputeBinding()!, active);
+      this.assertSplitCurrent(active);
       this.sendSplitTerminal(active, 'complete');
-      this.finishSplitJob(active, 'complete', 'Split inference completed on the two pinned stages.', result.answer);
+      this.finishSplitJob(active, 'complete', 'Split inference completed on the two pinned stages.', result.answer, active.timing?.finish(result.generatedTokens));
     } catch (error) {
       if (this.activeSplitJob === active) {
         this.sendSplitTerminal(active, 'failed');
@@ -1307,9 +1418,11 @@ export class MeshRoomController {
       this.assertSplitCurrent(active);
       const result = await active.executor.runRank1({ job: active.job, transport: active.transport, signal: active.controller.signal });
       this.assertSplitCurrent(active);
-      if (!Number.isInteger(result.generatedTokens) || result.generatedTokens < 0 || result.generatedTokens > active.job.maxOutputTokens) {
-        throw new Error('The local rank 1 runner returned an invalid result.');
+      if (!active.receivedCompletion || result.generatedTokens !== active.nextTokenCount) {
+        throw new Error('Rank 1 stopped without a matching completion from the requester.');
       }
+      await this.assertLocalComputeAuthorization(this.getVerifiedComputeBinding()!, active);
+      this.assertSplitCurrent(active);
       this.finishSplitJob(active, 'complete', 'Rank 1 finished and released its request cache.');
     } catch (error) {
       if (this.activeSplitJob === active) {
@@ -1319,20 +1432,22 @@ export class MeshRoomController {
     }
   }
 
-  private finishSplitJob(active: ActiveMeshSplitJob, reason: MeshSplitEndReason, message: string, answer?: string) {
+  private finishSplitJob(active: ActiveMeshSplitJob, reason: MeshSplitEndReason, message: string, answer?: string, timing?: SplitTiming) {
     if (this.activeSplitJob !== active) return;
     this.activeSplitJob = null;
     if (active.timer) clearTimeout(active.timer);
     active.timer = null;
     active.controller.abort();
+    active.inbox.length = 0;
+    active.prompt = undefined;
     for (const waiter of active.inboxWaiters.splice(0)) waiter({ type: 'end', reason });
-    try { void active.executor.cancel(active.job.jobId); } catch { /* local cleanup is best effort */ }
+    try { void Promise.resolve(active.executor.cancel(active.job.jobId)).catch(() => {}); } catch { /* best effort */ }
     const phase: MeshSplitJobPhase = reason === 'complete' ? 'complete'
       : reason === 'cancelled' ? 'cancelled'
         : reason === 'rejected' ? 'cancelled' : 'error';
     this.publish({ ...this.snapshot, splitJob: {
       phase, jobId: active.job.jobId, role: active.role, peerAgentId: this.snapshot.peerAgent,
-      answer: answer ?? null, message,
+      answer: answer ?? null, message, ...(timing ? { timing } : {}),
     } });
   }
 
@@ -1355,7 +1470,7 @@ export class MeshRoomController {
     if (!identity || !raw || typeof raw !== 'object' || Array.isArray(raw)) { channel.close(); return; }
     const challenge = raw as VerificationChallenge;
     const fingerprints = currentFingerprints(pc);
-    if (challenge.roomId !== roomId || challenge.groupId !== identity.groupId
+    if (!this.issuedChallenges.size || this.localResponse || challenge.roomId !== roomId || challenge.groupId !== identity.groupId
       || challenge.audience !== VERIFIED_AUDIENCE || challenge.sessionId !== roomId
       || challenge.deviceKeyId !== identity.invitation.deviceKeyId
       || challenge.localDtlsFingerprint !== fingerprints.remoteDtlsFingerprint
@@ -1367,16 +1482,18 @@ export class MeshRoomController {
     let ownerRosterAttestation;
     if (identity.ownerRosterProvider) {
       const current = await identity.ownerRosterProvider(challenge);
+      if (this.pc !== pc || this.channel !== channel || this.verifiedIdentity !== identity || !this.issuedChallenges.size) return;
       if (current.invitation.deviceKeyId !== identity.invitation.deviceKeyId) {
         throw new Error('The owner profile device changed. Re-select the stored group before reconnecting.');
       }
       identity.service.refreshFrom(current.service);
-      identity.invitation = current.invitation;
-      identity.grant = current.grant;
+      identity.invitation = structuredClone(current.invitation);
+      identity.grant = structuredClone(current.grant);
       ownerRosterAttestation = current.attestation;
     }
     const computeConsent = await identity.computeConsentProvider?.(challenge);
-    if (this.pc !== pc || this.channel !== channel || this.snapshot.roomId !== roomId || this.verifiedIdentity !== identity) return;
+    if (this.pc !== pc || this.channel !== channel || this.snapshot.roomId !== roomId || this.verifiedIdentity !== identity
+      || !this.issuedChallenges.size) return;
     this.localComputeConsentExpiresAt = computeConsent
       && computeConsent.challengeId === challenge.challengeId
       && computeConsent.membershipEpoch === identity.invitation.membershipEpoch
@@ -1385,6 +1502,14 @@ export class MeshRoomController {
       ? computeConsent.expiresAt : null;
     this.publish({ ...this.snapshot, splitJob: this.snapshot.splitJob });
     const signature = await signGroupPayload(identity.devicePrivateKey, deviceChallengePayload(identity.invitation, challenge));
+    const localValid = await identity.service.verifyLocalResponse(
+      identity.invitation, identity.grant, challenge, signature, this.now());
+    if (this.pc !== pc || this.channel !== channel || this.verifiedIdentity !== identity || !this.issuedChallenges.size) return;
+    if (!localValid || challenge.expiresAt <= this.now() || !identity.service.isMembershipCurrent(identity.invitation, this.now())) {
+      this.invalidateVerifiedPeer('This device no longer has a current signed membership. Check the group and reconnect.');
+      return;
+    }
+    this.localResponse = challenge;
     const evidence: VerifiedPeerEvidence = {
       challenge, invitation: identity.invitation, grant: identity.grant,
       deviceProof: {
@@ -1416,7 +1541,7 @@ export class MeshRoomController {
     }
     const fingerprints = currentFingerprints(pc);
     const result = await identity.service.verifyPeer({
-      challengeId: issued.challengeId,
+      challengeId: issued.challengeId, now: this.now(),
       expectedAudience: VERIFIED_AUDIENCE,
       expectedRoomId: roomId,
       expectedSessionId: roomId,
@@ -1427,7 +1552,6 @@ export class MeshRoomController {
       grant: evidence.grant,
       deviceProof: evidence.deviceProof,
     });
-    this.issuedChallenges.delete(issued.challengeId);
     if (this.pc !== pc || this.channel !== channel || channel.readyState !== 'open'
       || this.snapshot.roomId !== roomId || this.verifiedIdentity !== identity) return;
     const ownerDevice = Boolean(identity.ownerRosterProvider);
@@ -1437,10 +1561,10 @@ export class MeshRoomController {
     // WebCrypto verification is async; a room can close or be replaced while it runs.
     if (this.pc !== pc || this.channel !== channel || channel.readyState !== 'open'
       || this.snapshot.roomId !== roomId || this.verifiedIdentity !== identity) return;
-    if (!result.ok || !rosterResult.ok || !identity.service.isPresenceAuthorized(result.presence, {
-      audience: VERIFIED_AUDIENCE, groupId: identity.groupId, roomId, sessionId: roomId,
-      ...fingerprints,
-    })) {
+    if (this.issuedChallenges.get(issued.challengeId) !== issued) return;
+    this.issuedChallenges.delete(issued.challengeId);
+    if (!result.ok || !rosterResult.ok || issued.expiresAt <= this.now()
+      || !this.currentPair(identity, result.presence, pc, roomId)) {
       const reason = !result.ok ? result.reason : !rosterResult.ok ? rosterResult.reason : 'membership_changed';
       const recovery = reason === 'owner_attestation_missing'
         ? ' Only the owner-held device can attest the current roster; reconnect with that device or import a current signed member update.'
@@ -1451,17 +1575,40 @@ export class MeshRoomController {
       return;
     }
     this.verifiedPresence = result.presence;
+    this.watchMembershipExpiry(result.presence, Math.min(identity.invitation.expiresAt, result.presence.expiresAt));
     const pinDescription = identity.pinAssurance === 'out-of-band-confirmed'
       ? 'owner/issuer fingerprints were confirmed out of band'
       : 'owner/issuer keys were created and pinned on this device';
     this.publish({ ...this.snapshot, phase: 'connected', peerPresent: true, trust: 'verified', peerAgent: result.presence.agentId, peerScopes: [...result.presence.scopes], message: `Verified ${result.presence.agentId} for group-admin-approved presence; ${pinDescription}. Hardware is not attested.` });
   }
 
+  // After hello, reuse the invitation timer for the challenge, then the
+  // membership deadline. Every disconnect path cancels the active timer.
+  private watchChallengeExpiry(challenge: VerificationChallenge) {
+    this.clearExpiry();
+    this.expiryTimer = setTimeout(() => {
+      if (this.issuedChallenges.get(challenge.challengeId) === challenge) {
+        this.invalidateVerifiedPeer('Device verification timed out. Disconnect and verify again.');
+      }
+    }, Math.max(0, challenge.expiresAt - this.now()));
+  }
+
+  private watchMembershipExpiry(presence: VerifiedAgentPresence, expiresAt: number) {
+    this.clearExpiry();
+    this.expiryTimer = setTimeout(() => {
+      if (this.verifiedPresence !== presence) return;
+      this.refreshVerifiedState();
+      // Browser timers are signed 32-bit. Longer memberships need another slice.
+      if (this.verifiedPresence === presence) this.watchMembershipExpiry(presence, expiresAt);
+    }, Math.min(2_147_483_647, Math.max(1, expiresAt - this.now())));
+  }
+
   private invalidateVerifiedPeer(message: string) {
+    if (this.snapshot.peerPresent) this.clearExpiry();
     this.verifiedPresence = null;
     this.localComputeConsentExpiresAt = null;
     this.cancelSplitJob('rejected', 'Verified membership changed; split work was stopped.');
-    this.issuedChallenges.clear();
+    this.issuedChallenges.clear(); this.localResponse = null;
     this.publish({ ...this.snapshot, trust: 'failed', peerAgent: null, peerScopes: [], message });
   }
 
@@ -1494,7 +1641,7 @@ export class MeshRoomController {
     this.clearExpiry(); this.activeExpiresAt = null;
     this.channel = null; this.pc = null; this.helloSent = false;
     this.verifiedHandshakeStarted = false;
-    this.issuedChallenges.clear(); this.verifiedPresence = null; this.localComputeConsentExpiresAt = null;
+    this.issuedChallenges.clear(); this.localResponse = null; this.verifiedPresence = null; this.localComputeConsentExpiresAt = null;
     this.usedSplitJobIds.clear();
     this.turnConfiguration = null;
     try { channel?.close(); } catch { /* already closed */ }
@@ -1521,7 +1668,7 @@ export class MeshRoomController {
     const channel = this.channel; const pc = this.pc;
     this.channel = null; this.pc = null; this.helloSent = false;
     this.verifiedHandshakeStarted = false;
-    this.issuedChallenges.clear(); this.verifiedPresence = null; this.localComputeConsentExpiresAt = null;
+    this.issuedChallenges.clear(); this.localResponse = null; this.verifiedPresence = null; this.localComputeConsentExpiresAt = null;
     this.usedSplitJobIds.clear();
     this.turnConfiguration = null;
     try { channel?.close(); } catch { /* already closed */ }

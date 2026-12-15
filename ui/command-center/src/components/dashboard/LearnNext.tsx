@@ -18,7 +18,6 @@ import { IconButton } from '../common/IconButton';
 import { HomeBanner, bannerGhostBtn, bannerPrimaryBtn } from './HomeBanner';
 import { useBannerSlot } from './bannerSlot';
 import { useCommandCenter } from '../../lib/store';
-import { setSpeakReplies } from '../../lib/speakReplies';
 import { toolLabel } from '../../lib/toolLabel';
 
 import { Tooltip } from '../common/Tooltip';
@@ -160,9 +159,7 @@ export function LearnNext({ modelConfigured = true }: { modelConfigured?: boolea
     // the immediate feedback that makes the tour feel alive — was invisible.
     setActivePanel('chat');
     openChatDock();
-    // Voice-first onboarding (#18): the agent TALKS through the walkthrough;
-    // the chat header's mute drops it back to text (and persists).
-    setSpeakReplies(true);
+    // A walkthrough follows the existing spoken-replies preference.
     void sendMessage(
       `I haven't used ${item.display_name} yet — walk me through it and show me how it works.`,
       undefined,

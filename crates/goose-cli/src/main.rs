@@ -1,16 +1,40 @@
 // Deep async state machines (headless run + checkpoint resume) exceed the default query depth.
 #![recursion_limit = "512"]
 use anyhow::Result;
-use permagent_cli::cli::cli;
+use clap::Parser;
+use permagent_cli::cli::{prepare_code, run_cli, Cli};
 
 // The runtime comes from `permagent::runtime::build_runtime`, not `#[tokio::main]`:
 // a headless reviewer round needs more than tokio's default 2 MiB worker stack
 // (see that module's documentation).
 fn main() -> Result<()> {
-    permagent::runtime::build_runtime()?.block_on(async_main())
+    // Pin the approval policy only in this process, before any runtime
+    // threads exist. A dry run must also precede file logging and telemetry.
+    let first = std::env::args_os().nth(1);
+    let prepared = match first.as_deref().and_then(|arg| arg.to_str()) {
+        Some("--help" | "-h" | "help" | "--version" | "-V") => {
+            // Clap displays help/version and exits before creating a profile.
+            Cli::parse();
+            return Ok(());
+        }
+        #[cfg(target_os = "macos")]
+        Some("repair") => {
+            let status = permagent_cli::cli::run_repair(&Cli::parse())?;
+            std::process::exit(status);
+        }
+        Some("code") => {
+            let Some((cli, mode)) = prepare_code()? else {
+                return Ok(());
+            };
+            std::env::set_var("GOOSE_MODE", mode.to_string());
+            Some(cli)
+        }
+        _ => None,
+    };
+    permagent::runtime::build_runtime()?.block_on(async_main(prepared))
 }
 
-async fn async_main() -> Result<()> {
+async fn async_main(prepared: Option<Cli>) -> Result<()> {
     if std::env::args_os()
         .nth(1)
         .is_some_and(|arg| arg == "--permagent-code-mode-worker")
@@ -49,7 +73,7 @@ async fn async_main() -> Result<()> {
         eprintln!("Warning: Failed to initialize logging: {}", e);
     }
 
-    let result = cli().await;
+    let result = run_cli(prepared.unwrap_or_else(Cli::parse)).await;
 
     #[cfg(feature = "otel")]
     if permagent::otel::otlp::is_otlp_initialized() {

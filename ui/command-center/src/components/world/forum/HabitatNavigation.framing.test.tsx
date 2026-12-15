@@ -126,3 +126,45 @@ it.each([
   expect(scene.camera.position.toArray()).toEqual([x + 2.9, y + 2.05, z + 4.1]);
   expect(scene.controls.target.toArray()).toEqual([x, y + 1, z]);
 });
+
+it.each([false, true])('arrives at the moving agent and only tracks after landing in Follow mode (follow=%s)', following => {
+  render(false);
+  const id = 'approach-test';
+  const person = ensureForumMotion(id, { x: -2, y: 0, z: -8 });
+  Object.assign(person, { x: -2, y: 0, z: -8, heading: 0 });
+  render(false, true, { focusAgent: { id, revision: 1 }, follow: following ? id : null });
+  Object.assign(person, { x: -1.9, y: .2, z: -8.4 });
+  scene.frame({}, .425);
+  Object.assign(person, { x: -1.75, y: .5, z: -8.9, heading: Math.PI / 2 });
+  scene.frame({}, .425);
+  const frame = agentFocusCamera([person.x, person.y, person.z], 0, 2.05, 1);
+  expect(scene.controls.target.toArray()).toEqual(frame.target);
+  expect(scene.camera.position.distanceTo(new Vector3(...frame.position))).toBeLessThan(1e-6);
+  person.x += .125;
+  scene.frame({}, 1 / 60);
+  expect(scene.controls.target.x).toBeCloseTo(following ? person.x : frame.target[0]);
+  expect(scene.camera.position.x).toBeCloseTo(frame.position[0] + (following ? .125 : 0));
+});
+
+it('tracks the first frame of reduced-motion Follow and preserves subsequent manual orbit and pan', () => {
+  setReduceMotion(true);
+  const id = 'follow-test';
+  const person = ensureForumMotion(id, { x: 0, y: 0, z: 0 });
+  render(false, true, { focusAgent: { id, revision: 1 }, follow: id });
+  person.x = .25;
+  scene.frame({}, .016);
+  expect(scene.controls.target.x).toBeCloseTo(.25);
+  scene.onStart();
+  scene.camera.position.set(8, 7, 9); scene.controls.target.set(-2, 1, -6);
+  Object.assign(person, { x: .5, y: .5, z: -1 });
+  scene.frame({}, .016);
+  expect(scene.camera.position.toArray()).toEqual([8.25, 7.5, 8]);
+  expect(scene.controls.target.toArray()).toEqual([-1.75, 1.5, -7]);
+});
+
+it('frames a known workstation if selection precedes the agent rig', () => {
+  render(false, true, { focusAgent: { id: 'librarian', revision: 1 } });
+  expect(scene.controls.target.toArray()).toEqual([-10, 4.4, -19]);
+  // Stay in the room, in front of the bookcases.
+  expect(scene.camera.position.z).toBeGreaterThan(-22);
+});

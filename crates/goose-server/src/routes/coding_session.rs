@@ -357,7 +357,7 @@ fn tail_chars(s: &str, max: usize) -> &str {
     }
 }
 
-async fn summarize(req: &CodingSessionReq) -> Option<String> {
+async fn summarize(state: &AppState, req: &CodingSessionReq) -> Option<String> {
     let config = permagent::config::Config::global();
     let provider_name = config.get_goose_provider().ok()?;
     let model_name = config.get_goose_model().ok()?;
@@ -382,15 +382,18 @@ async fn summarize(req: &CodingSessionReq) -> Option<String> {
         req.duration_secs.unwrap_or(0) / 60,
         tail_chars(&req.transcript, MAX_TRANSCRIPT_CHARS),
     ));
-    let (response, _usage) = provider
-        .complete_fast(
-            "coding-session-summary",
-            system,
-            std::slice::from_ref(&user),
-            &[],
-        )
-        .await
-        .ok()?;
+    let response = permagent::agents::reply_parts::complete_coding_session_summary(
+        state.agent_manager.session_manager_arc(),
+        provider,
+        system,
+        &user,
+    )
+    .await
+    .ok()?;
+    parse_summary(&response)
+}
+
+fn parse_summary(response: &Message) -> Option<String> {
     let text = response.as_concat_text();
     let (start, end) = (text.find('{')?, text.rfind('}')?);
     let v: serde_json::Value = serde_json::from_str(text.get(start..=end)?).ok()?;
@@ -430,13 +433,31 @@ async fn summarize_and_store(
         "Brain is not available".to_string(),
     ))?;
 
-    let Some(summary) = summarize(&req).await else {
-        return Ok(Json(CodingSessionResp {
-            stored: false,
-            summary: None,
-        }));
-    };
+    let summary = summarize(&state, &req).await;
+    store_if_summarized(summary, async |text| {
+        remember_summary(brain, &req, text).await
+    })
+    .await
+}
 
+async fn store_if_summarized(
+    summary: Option<String>,
+    remember: impl std::ops::AsyncFnOnce(&str) -> Result<(), (StatusCode, String)>,
+) -> Result<Json<CodingSessionResp>, (StatusCode, String)> {
+    if let Some(text) = summary.as_deref() {
+        remember(text).await?;
+    }
+    Ok(Json(CodingSessionResp {
+        stored: summary.is_some(),
+        summary,
+    }))
+}
+
+async fn remember_summary(
+    brain: &permagent::brain_handle::SafeBrain,
+    req: &CodingSessionReq,
+    summary: &str,
+) -> Result<(), (StatusCode, String)> {
     let project = req
         .cwd
         .as_deref()
@@ -483,10 +504,7 @@ async fn summarize_and_store(
         })?;
 
     tracing::info!(target: "coding_session", key = %key, "coding-session summary remembered");
-    Ok(Json(CodingSessionResp {
-        stored: true,
-        summary: Some(summary),
-    }))
+    Ok(())
 }
 
 /// What the harness announces when a turn ends. No numbers: see
@@ -655,6 +673,41 @@ mod tests {
         BillingEvidence, BudgetScopeProjection, CapTriplet, ProjectionBand, ProjectionProvenance,
         BUDGET_PROJECTION_VERSION,
     };
+
+    #[tokio::test]
+    async fn refused_coding_summary_never_writes_a_memory() {
+        for summary in [
+            None, // No provider or accounting refused the call.
+            parse_summary(&Message::assistant().with_text("I cannot summarize this.")),
+            parse_summary(&Message::assistant().with_text(r#"{"summary":"  "}"#)),
+        ] {
+            let Json(response) = store_if_summarized(summary, async |_| {
+                panic!("refusal must not reach the Brain")
+            })
+            .await
+            .unwrap();
+            assert!(!response.stored);
+            assert!(response.summary.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn coding_summary_reports_storage_only_after_a_successful_write() {
+        let summary = parse_summary(&Message::assistant().with_text(r#"{"summary":" Done "}"#));
+        let Json(response) = store_if_summarized(summary.clone(), async |text| {
+            assert_eq!(text, "Done");
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert!(response.stored);
+        assert_eq!(response.summary.as_deref(), Some("Done"));
+        assert!(store_if_summarized(summary, async |_| {
+            Err((StatusCode::INTERNAL_SERVER_ERROR, "write failed".into()))
+        })
+        .await
+        .is_err());
+    }
 
     fn sample_budget() -> BudgetProjection {
         let cap = CapTriplet {

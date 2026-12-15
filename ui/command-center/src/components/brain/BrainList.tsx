@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback, useMemo, type CSSProperties } from 'react';
 import { concentric, duration, ease, font, radius, space, textSize, alpha } from '../../styles/tokens';
+import { readWithDeadline } from '../../lib/readWithDeadline';
 import { api } from '../../lib/api';
 import { Button } from '../common/Button';
 import { ListRow } from '../common/ListRow';
@@ -46,6 +47,7 @@ interface BrainListProps {
   searchResults?: GraphMemory[] | null;
   searchLoading?: boolean;
   searchError?: string | null;
+  retrySearch?: () => void;
   entities?: GraphEntity[];
   /** The graph's memory sample — used to count each entity's linked memories,
    *  the same count the side panel's MEMORIES stat shows. */
@@ -87,7 +89,7 @@ interface PageState {
 }
 
 export function BrainList({
-  onSelect, selectedId, timeValue, searchQuery, searchResults, searchLoading, searchError,
+  onSelect, selectedId, timeValue, searchQuery, searchResults, searchLoading, searchError, retrySearch,
   entities = [], graphMemories = [], filters,
 }: BrainListProps) {
   const { colors, reduceMotion } = useTheme();
@@ -113,6 +115,7 @@ export function BrainList({
   const scrollRef = useRef<HTMLDivElement>(null);
   const loadingMore = useRef(false);
   const requestGeneration = useRef(0);
+  const pageRead = useRef<AbortController | null>(null);
   const isSearch = !!(searchQuery && searchQuery.trim());
 
   // The List's "sources" filter row (R5, UX_BENCHMARK_RESEARCH §5). `null` =
@@ -137,16 +140,20 @@ export function BrainList({
     if (!workspaceVisible || isSearch) return;
     setState({ memories: [], total: 0, hasMore: false, loading: true, error: false, lastTimestamp: null, lastId: null, searchOffset: 0 });
     loadPage(true);
-    return () => { requestGeneration.current++; loadingMore.current = false; };
+    return () => { requestGeneration.current++; loadingMore.current = false; pageRead.current?.abort(); };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchQuery, timeValue, sourceFilter, isSearch, workspaceVisible]);
 
   // Resolves `true` only when a page actually landed, so the Retry button that
   // awaits it cannot tick success over the error it is standing next to.
   const loadPage = useCallback(async (reset = false) => {
-    if (isSearch) return false;
+    if (isSearch || !workspaceVisible) return false;
     if (loadingMore.current && !reset) return false;
     loadingMore.current = true;
+    pageRead.current?.abort();
+    const controller = new AbortController();
+    pageRead.current = controller;
+    if (!reset) setState(prev => ({ ...prev, loading: true, error: false }));
     const generation = reset ? ++requestGeneration.current : requestGeneration.current;
 
     try {
@@ -169,7 +176,7 @@ export function BrainList({
       }
       if (sourceFilter) params.source = sourceFilter;
 
-      const res = await api.getBrainMemories(params);
+      const res = await readWithDeadline(signal => api.getBrainMemories(params, signal), 12_000, controller.signal);
       if (generation !== requestGeneration.current) return false;
       if (!res || !Array.isArray(res.memories)) throw new Error('Invalid memories response');
 
@@ -202,7 +209,7 @@ export function BrainList({
       if (generation === requestGeneration.current) loadingMore.current = false;
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state, searchQuery, isSearch, timeValue, sourceFilter]);
+  }, [state, searchQuery, isSearch, timeValue, sourceFilter, workspaceVisible]);
 
   // Restore a hidden row — from Undo (cancels the pending delete before it
   // fires) or from a failed delete (the timer already fired; cancelling again
@@ -252,12 +259,12 @@ export function BrainList({
     const el = scrollRef.current;
     setListScrolled(!!el && el.scrollTop > 2);
     if (isSearch) return;
-    if (!el || !state.hasMore || state.loading) return;
+    if (!el || !state.hasMore || state.loading || state.error) return;
     const threshold = 200;
     if (el.scrollHeight - el.scrollTop - el.clientHeight < threshold) {
       loadPage(false);
     }
-  }, [loadPage, state.hasMore, state.loading, isSearch]);
+  }, [loadPage, state.hasMore, state.loading, state.error, isSearch]);
 
   const rawMemories = isSearch ? (searchResults ?? []) : state.memories;
   // Rows mid-"Forget" vanish immediately (R8-adjacent instant feedback) —
@@ -403,17 +410,17 @@ export function BrainList({
           </div>
         )}
 
-        {showMemories && !displayLoading && displayError && displayMemories.length === 0 && (
+        {showMemories && !displayLoading && displayError && (
           <div style={{ padding: 40, textAlign: 'center', fontFamily: font.body, fontSize: textSize.small }}>
             <div style={{ color: colors.textMuted, marginBottom: space.lg }}>
-              {isSearch ? `Could not search your Brain: ${displayError}` : "Couldn't load memories."}
+              {isSearch ? `Could not search your Brain: ${displayError}` : state.memories.length ? "Couldn't load more memories." : "Couldn't load memories."}
             </div>
-            {!isSearch && (
+            {(!isSearch || retrySearch) && (
               <Button size="regular"
                 colors={colors}
                 variant="ghostOn"
                 type="button"
-                onClick={() => loadPage(true)}
+                onClick={isSearch ? retrySearch : () => loadPage(state.memories.length === 0)}
                 style={{
                   '--pa-btn-bg': 'transparent',
                   '--pa-btn-fg': colors.accentText,
@@ -436,7 +443,7 @@ export function BrainList({
           </div>
         )}
 
-        {showMemories && !isSearch && state.hasMore && !state.loading && (
+        {showMemories && !isSearch && state.hasMore && !state.loading && !state.error && (
           <div style={{ padding: space.xl, textAlign: 'center', fontFamily: font.mono, fontSize: textSize.caption1, color: colors.textMuted }}>
             Scroll for more...
           </div>

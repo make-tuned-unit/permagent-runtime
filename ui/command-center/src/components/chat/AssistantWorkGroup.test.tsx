@@ -41,7 +41,7 @@ describe('AssistantWorkGroup', () => {
     expect(items.map(i => i.kind)).toEqual(['message', 'work_group', 'message']);
     if (items[1].kind === 'work_group') {
       expect(items[1].messages.map(m => m.id)).toEqual(['a1', 'a2']);
-      expect(summarizeWorkGroup(items[1].messages, false)).toBe('Worked through 2 steps');
+      expect(summarizeWorkGroup(items[1].messages, false)).toBe('2 steps');
     }
     if (items[2].kind === 'message') {
       expect(items[2].message.id).toBe('a3');
@@ -96,12 +96,12 @@ describe('AssistantWorkGroup', () => {
       }),
     ];
     const html = renderToStaticMarkup(<AssistantWorkGroup messages={work} active={false} />);
-    expect(html).toContain('Worked through 2 steps');
+    expect(html).toContain('2 steps');
     expect(html).toContain('aria-expanded="false"');
     expect(html).not.toContain('Checking…');
   });
 
-  it('collapses a live streaming tool turn into Working… and streams only the final answer below', () => {
+  it('collapses a live streaming tool turn into a step count and streams only the final answer below', () => {
     const runningMsgs = [
       mkMsg({ id: 'u1', role: 'user', content: 'review picks' }),
       mkMsg({

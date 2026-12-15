@@ -22,7 +22,7 @@ import { useTheme } from './styles/useTheme';
 interface Feed { state: string | null; level: number }
 
 /** The CURRENT Henry: the same hero kit GLB and builder World renders at the Commons Table. */
-function HenryBody({ feed, reduce, onModelReady }: { feed: React.MutableRefObject<Feed>; reduce: boolean; onModelReady: () => void }) {
+function HenryBody({ feed, reduce, active, onModelReady }: { active: boolean; feed: React.MutableRefObject<Feed>; reduce: boolean; onModelReady: () => void }) {
   const { advance } = useThree();
   const { scene } = useGLTF(agentKitUrl(), false, false, extendForumLoader);
   const owned = useMemo(() => {
@@ -53,15 +53,11 @@ function HenryBody({ feed, reduce, onModelReady }: { feed: React.MutableRefObjec
   }), [draw]);
   useEffect(() => () => loop.dispose(), [loop]);
 
-  // Re-evaluate on the 150 ms feed heartbeat: running frames only while Henry listens or speaks.
+  // Audio levels travel through the ref. Only a change of animation state
+  // needs to start or stop the frame loop.
   useEffect(() => {
-    const evaluate = () => loop.setActive(floatAnimating(feed.current.state, reduce), performance.now());
-    evaluate();
-    const id = window.setInterval(() => {
-      if (floatAnimating(feed.current.state, reduce) !== loop.isRunning()) evaluate();
-    }, 150);
-    return () => window.clearInterval(id);
-  }, [loop, feed, reduce]);
+    loop.setActive(active, performance.now());
+  }, [loop, active]);
 
   const proportions = heroProportions('henry');
   return (
@@ -148,16 +144,19 @@ export default function FloatWidgetApp() {
   }, []);
 
   useEffect(() => {
-    const id = window.setInterval(() => {
-      const live = readLiveConversation();
+    if (!visible) return;
+    const sync = () => {
+      const live = readLiveConversation('float');
       const err = readFloatVoiceError();
       feed.current = { state: live?.state ?? null, level: live?.level ?? 0 };
       setState(prev => (prev === feed.current.state ? prev : feed.current.state));
       setVoiceActive(prev => (prev === !!live ? prev : !!live));
       setVoiceError(prev => (prev === err ? prev : err));
-    }, 150);
+    };
+    sync();
+    const id = window.setInterval(sync, 150);
     return () => window.clearInterval(id);
-  }, []);
+  }, [visible]);
 
   // Hidden: release the WebGL context entirely (the Canvas unmounts).
   useEffect(() => {
@@ -221,7 +220,7 @@ export default function FloatWidgetApp() {
             onCreated={({ camera, gl }) => { camera.lookAt(0, 0.95, 0); gl.setClearColor(new THREE.Color(0), 0); }}
             style={{ pointerEvents: 'none' }}
           >
-            <Suspense fallback={null}><HenryBody feed={feed} reduce={reduce} onModelReady={onModelReady} /></Suspense>
+            <Suspense fallback={null}><HenryBody feed={feed} reduce={reduce} active={floatAnimating(state, reduce)} onModelReady={onModelReady} /></Suspense>
           </Canvas>
           </FloatModelBoundary>
           </>

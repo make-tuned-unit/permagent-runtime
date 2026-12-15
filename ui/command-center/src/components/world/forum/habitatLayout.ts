@@ -21,6 +21,10 @@ export type Point3 = [number, number, number];
  * table, and water route sharing the eye-level frame. Default World entry when
  * this mounted session has no camera state; Overview is an explicit action. */
 export const HABITAT_ARRIVAL = {position: [0, 1.60, 6.0] as Point3, target: [-1.1, 1.30, -1.5] as Point3, fov: 72};
+// In a tall phone viewport the bridge and cascade would sit beyond the
+// right edge. Step left to keep Henry, the gate and the water together.
+const PHONE_ARRIVAL = {position: [-1.1, 1.60, 6.35] as Point3, target: [.6, 1.40, -2.5] as Point3, fov: 72};
+export const habitatArrivalCamera = (aspect: number) => aspect <= .6 ? PHONE_ARRIVAL : HABITAT_ARRIVAL;
 /** L3 / W6 camera contract: southeast, outside the arrival arbor, looking
  * along the connected terraces and north bridge. The lower elevation exposes
  * the inhabited pavilion fronts instead of filling the view with their roofs.
@@ -36,6 +40,13 @@ export function habitatOverviewCamera(aspect = HABITAT_OVERVIEW_ASPECT) {
  * contract. Orbiting around the arrival should reveal a second lived-in
  * foreground, not an empty service side of the set. */
 export const HABITAT_ARRIVAL_REVERSE = {position: [-1.5, 1.60, 4.5] as Point3, target: [-1.5, 2.0, 10.0] as Point3, fov: 80};
+/** West bank, looking across the cascade toward the conservatory. The
+ * viewpoint is on the path so orbit and first-person walking can share it. */
+export const WATER_GARDEN_CAMERA = {
+  position: [1.25, 1.60, -3.90] as Point3,
+  target: [5.45, .67, -7.15] as Point3,
+  fov: 68,
+};
 export const ORCHESTRATOR_TABLE_SEAT: Point3 = [-3,0,1.1];
 export const TABLE_CONVERSATION_CAMERA = {position:[-3,1.50,4.80] as Point3,target:[-3,1.28,1.1] as Point3,fov:34};
 // Both the crafted table and its original fallback meet this usable surface.
@@ -65,7 +76,7 @@ export type Station = {id:string;name:string;detail:string;position:Point3;headi
 // Colour and cloth come from the one identity table (AGENT_LOOK; bible A1/A9): trim = AGENT_TRIM, cloth = primary cloth.
 const station = (id:AgentLookId,name:string,detail:string,x:number,z:number,pace:number,gesture:Station['gesture']):Station => ({id,name,detail,position:[x,habitatHeight(z),z],heading:Math.PI,color:AGENT_LOOK[id].trim,cloth:AGENT_LOOK[id].cloth[0],pace,gesture});
 export const HABITAT_STATIONS: Station[] = [
-  {...station('henry','The commons','Plans, briefs & coordination',-1.1,3.1,1.0,'explain'),heading:-Math.PI/2},
+  {...station('henry','The commons','Plans, briefs & coordination',-1.1,3.1,1.0,'explain'),heading:-.32},
   station('librarian','Garden archive','Memory, sources & provenance',-10,-19,.8,'read'),
   station('reader','Reading room','Documents & interpretation',-6,-17,1.12,'read'),
   station('watcher','Lookout','Signals & observations',11,-23,.95,'scan'),
@@ -185,7 +196,7 @@ const decorSolids: HabitatSolid[] = HABITAT_DECOR.filter(p => p.solid).map(p => 
   const size = decorSolidSize(p);
   return { name: p.asset, at: [p.position[0], p.position[1] + size[1] / 2, p.position[2]], size };
 });
-const navigationSolids = [...HABITAT_SOLIDS, ...decorSolids];
+export const navigationSolids: readonly HabitatSolid[] = [...HABITAT_SOLIDS, ...decorSolids];
 const bandSize = 4;
 const indexedMargin = 0.5;
 const solidsByBand = new Map<number, HabitatSolid[]>();

@@ -74,6 +74,23 @@ it('waits for a detached draft handoff before showing a queued setup request', (
   expect(peekChatSetupIntent()).toBe('Help me set up Tailscale');
 });
 
+it('keeps a drop received during handoff alongside the incoming files and text', () => {
+  window.history.replaceState({}, '', '/?view=chat&draft_handoff=test-marker');
+  const ref = createRef<ChatInputHandle>();
+  const incoming = new File(['original'], 'original.txt');
+  const dropped = new File(['later'], 'later.txt');
+  act(() => root.render(<ChatInput ref={ref} />));
+  act(() => ref.current!.addFiles([dropped]));
+  expect(ref.current!.freezeDraft()).toBeNull();
+  act(() => ref.current!.restoreDraft('Original question', [incoming]));
+  expect(field().value).toBe('Original question');
+  expect(container.textContent).toContain('original.txt');
+  expect(container.textContent).toContain('later.txt');
+  const draft = useCommandCenter.getState().getChatDraftForSession(null);
+  expect(draft.files[0]).toBe(incoming);
+  expect(draft.files[1]).toBe(dropped);
+});
+
 it('keeps a new setup request pending while an empty detached draft is frozen for return', () => {
   window.history.replaceState({}, '', '/?view=chat');
   const ref = createRef<ChatInputHandle>();
@@ -167,6 +184,21 @@ it('does not consume the wizard intent in a StrictMode state initializer', () =>
   act(() => root.render(<ChatInput />));
   expect(field().value).toBe('My first message');
   expect(localStorage.getItem('permagent-wizard-intent')).toBeNull();
+});
+
+it('persists the wizard draft before promoting a second setup request', () => {
+  stashWizardIntent('My first message');
+  expect(stashChatSetupIntent('Help me set up Tailscale')).toBe(true);
+  act(() => root.render(<ChatInput />));
+  expect(field().value).toBe('My first message');
+  expect(peekChatSetupIntent()).toBe('Help me set up Tailscale');
+  act(() => root.unmount());
+  root = createRoot(container);
+  act(() => root.render(<ChatInput />));
+  expect(field().value).toBe('My first message');
+  type('');
+  expect(field().value).toBe('Help me set up Tailscale');
+  expect(peekChatSetupIntent()).toBeNull();
 });
 
 it('leaves the request for the detached window while the main dock is losing ownership', () => {

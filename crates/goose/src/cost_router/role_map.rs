@@ -198,13 +198,19 @@ pub fn derive_role(
 }
 
 /// Pure: the `(role, provider, model)` triples `permagent packs apply` should
-/// persist from an objective recommendation — every role the recommender gave a
+/// persist from an objective recommendation — every floor-clearing role with a
 /// concrete model. Filters out roles with no model (e.g. `Local` when the user has
 /// no on-device model), which are advisory-only and must not write an empty
 /// mapping. Split out so `apply` is testable without touching config.
 pub fn mappings_to_persist(recs: &[RoleRecommendation]) -> Vec<(WorkflowRole, String, String)> {
     recs.iter()
-        .filter(|r| !r.provider.is_empty() && !r.model.is_empty())
+        .filter(|r| r.floor_met && !r.provider.trim().is_empty() && !r.model.trim().is_empty())
+        .filter(|r| {
+            role_model_is_enforceable(&RoleModel {
+                provider: r.provider.clone(),
+                model: r.model.clone(),
+            })
+        })
         .map(|r| (r.role, r.provider.clone(), r.model.clone()))
         .collect()
 }
@@ -217,11 +223,8 @@ pub fn should_prompt_role_routing(configured_empty: bool, recs: &[RoleRecommenda
         return false;
     }
     let mut distinct = std::collections::HashSet::new();
-    for r in recs {
-        if r.provider.is_empty() || r.model.is_empty() {
-            continue;
-        }
-        distinct.insert((r.provider.as_str(), r.model.as_str()));
+    for (_, provider, model) in mappings_to_persist(recs) {
+        distinct.insert((provider, model));
     }
     distinct.len() >= 2
 }
@@ -344,10 +347,25 @@ pub fn set_role_model(
     model: &str,
 ) -> Result<(), crate::config::ConfigError> {
     let cfg = crate::config::Config::global();
-    cfg.set_param(&provider_key(role), provider.to_string())?;
-    cfg.set_param(&model_key(role), model.to_string())?;
+    cfg.set_params([(provider_key(role), provider), (model_key(role), model)])?;
     super::derived::invalidate_derived_role_map();
     Ok(())
+}
+
+/// Save a reviewed batch without replacing a concurrent edit or half a pin.
+pub fn fill_role_models(
+    routes: &[(WorkflowRole, String, String)],
+) -> Result<bool, crate::config::ConfigError> {
+    let params = routes
+        .iter()
+        .flat_map(|(role, provider, model)| {
+            [
+                (provider_key(*role), provider.clone()),
+                (model_key(*role), model.clone()),
+            ]
+        })
+        .collect::<Vec<_>>();
+    crate::config::Config::global().set_missing_params(&params)
 }
 
 /// Remove a role's mapping (back to single-model for that role). `Config::delete`
@@ -676,6 +694,12 @@ mod tests {
             rec(WorkflowRole::Mechanical, "ollama", "qwen3-coder"),
             // No local model configured → empty provider/model → not persisted.
             rec(WorkflowRole::Local, "", ""),
+            rec(WorkflowRole::Review, "cursor-agent", "worker"),
+            rec(WorkflowRole::Edit, "codex-acp", "unselectable"),
+            RoleRecommendation {
+                floor_met: false,
+                ..rec(WorkflowRole::Review, "openai", "weak")
+            },
         ];
         let persisted = mappings_to_persist(&recs);
         assert_eq!(persisted.len(), 2, "the empty Local rec must be skipped");

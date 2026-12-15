@@ -105,7 +105,7 @@ const BUDGET = {
   // Zero: C3 retired Lightbox's, the last (its scrim is a token colour now).
   twBackdrop: {} as Record<string, number>,
   twZ: {
-    'App.tsx': 3,
+    'App.tsx': 1,
     'components/browser': 1,
     'components/chat': 2,
     'components/terminal': 2,
@@ -167,7 +167,7 @@ const BUDGET = {
   } as Record<string, number>,
   legacyButton: {
     'ChatApp.tsx': 3,
-    'components/automate': 8,
+    'components/automate': 7,
     'components/brain': 6,
     'components/browser': 18,
     'components/build': 6,

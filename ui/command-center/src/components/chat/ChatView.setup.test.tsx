@@ -98,7 +98,7 @@ it('treats a successful empty registry as setup needed and routes to Models with
   await act(async () => root.render(<ChatView />));
   expect(mocks.loadProviders).toHaveBeenCalledTimes(1);
   expect(host.querySelector('[data-testid="chat-setup-card"]')?.getAttribute('data-state')).toBe('needs-model');
-  expect(host.textContent).toContain('Chat needs a selected model before it can reply');
+  expect(host.textContent).toContain('Choose a chat model');
   expect(host.querySelector('[data-testid="chat-input"]')?.getAttribute('data-readiness')).toBe('needs-model');
   expect(host.querySelector('[data-testid="message-list"]')).toBeNull();
   const open = [...host.querySelectorAll('button')].find(button => button.textContent === 'Open model setup')!;
@@ -144,8 +144,8 @@ it('offers retry without claiming a provider is missing after a failed read', as
   await act(async () => root.render(<ChatView />));
   const card = host.querySelector('[data-testid="chat-setup-card"]');
   expect(card?.getAttribute('data-state')).toBe('unavailable');
-  expect(card?.textContent).toContain('could not confirm');
-  expect(card?.textContent).not.toContain('Chat needs a selected model');
+  expect(card?.textContent).toContain('Couldn’t check the chat model');
+  expect(card?.textContent).not.toContain('Choose a chat model');
   expect([...host.querySelectorAll('button')].some(button => button.textContent === 'Retry check')).toBe(true);
 });
 

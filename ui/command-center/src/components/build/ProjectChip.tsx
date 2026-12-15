@@ -6,6 +6,7 @@ import { useTheme } from '../../styles/useTheme';
 import { useCommandCenter, navigateToTool } from '../../lib/store';
 import { Button, sizeVars } from '../common/Button';
 import { launchTooltip, SUBSCRIPTION_FIRST_HINT } from '../grow/codingAgents';
+import { HarnessRouteDetails } from './HarnessRouteDetails';
 import { harnessLaunchDetail, harnessLaunchLine, useHarnessLaunchRoute } from './harnessRoute';
 
 import { Tooltip } from '../common/Tooltip';
@@ -274,7 +275,8 @@ function ProjectAgents({ project, onLaunch, onVisit }: {
   const { colors } = useTheme();
   // 2026-11-06, flow-tests Area 3 B1: name the model the Permagent button
   // starts on, its price, and whether it is the user's choice — BEFORE launch.
-  const harnessRoute = useHarnessLaunchRoute();
+  const configRev = useCommandCenter(s => s.configRev);
+  const harnessRoute = useHarnessLaunchRoute(configRev);
   return (
         <div id={`project-agents-${project.id}`} style={{ padding: `${space.xs}px ${space.md}px ${space.md}px ${space.md}px`, display: 'flex', gap: space.sm, flexWrap: 'wrap' }}>
           <div
@@ -340,6 +342,7 @@ function ProjectAgents({ project, onLaunch, onVisit }: {
               }}
             >
               Permagent {harnessLaunchLine(harnessRoute)}
+              <HarnessRouteDetails route={harnessRoute} launcher />
             </div>
           )}
         </div>

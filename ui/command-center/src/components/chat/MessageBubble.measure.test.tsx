@@ -49,10 +49,14 @@ describe('bubble reading measure (C3)', () => {
     act(() => {
       root.render(<MessageBubble message={{ id: 'm', role, content: 'x'.repeat(400), timestamp: '2026-09-24T15:21:00Z' }} />);
     });
-    const bubble = container.querySelector('.rounded-xl') as HTMLElement;
+    const bubble = container.querySelector('[data-message-role="' + role + '"]') as HTMLElement;
     // Declared in the inline style, not as a Tailwind class, so the one value
     // is shared with the greeting bubble and cannot drift from it.
     expect(bubble.getAttribute('style')).toContain('max-width: min(85%, 72ch)');
     expect(bubble.className).not.toContain('max-w-');
+    if (role === 'assistant') {
+      expect(bubble.style.boxShadow).toBe('');
+      expect(bubble.style.backgroundColor).toBe('');
+    }
   });
 });

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { orbAmp, orbBands, orbMotionFor, orbSpin } from './orbDrive';
+import { voiceStateLabel } from './voiceStatus';
 import { useTheme } from '../../styles/useTheme';
 import type { ThemeColors } from '../../styles/useTheme';
 import { duration, ease, font, space, textSize } from '../../styles/tokens';
@@ -159,17 +160,10 @@ export function orbLabel({
   errorText?: string | null;
   spotterDeaf?: boolean;
 }): string {
-  const speaking = state === 'playing';
-  const thinking = state === 'processing' || state === 'connecting';
-  if (speaking) return 'Speaking';
-  if (thinking) return 'Thinking…';
-  if (state === 'error') return errorText || 'Voice error — click to exit';
-  if (state === 'idle') return 'Reconnecting…';
-  // Only in the resting state: once a turn is open, "Listening" is the truth.
-  // It outranks the wake hint because the gate is still armed when it fires.
-  if (spotterDeaf && state === 'ready') return WAKE_DEAF_HINT;
-  if (wakeHint) return wakeHint;
-  return 'Listening';
+  if (state === 'ready' && spotterDeaf) return WAKE_DEAF_HINT;
+  if (state === 'ready' && wakeHint) return wakeHint;
+  if (state === 'error' && errorText) return errorText;
+  return voiceStateLabel(state);
 }
 
 export function VoiceOrb({
@@ -525,7 +519,8 @@ export function VoiceOrb({
         />
       </div>
 
-      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: space.md }}>
+      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: space.md,
+        maxWidth: '100%', paddingInline: space.lg, textAlign: 'center', overflowWrap: 'anywhere' }}>
         <span
           data-testid="voice-orb-label"
           role="status"
@@ -544,7 +539,7 @@ export function VoiceOrb({
           {label}
         </span>
         <span style={{ fontFamily: font.body, fontSize: textSize.micro, color: colors.textDim }}>
-          click anywhere to end the conversation
+          Click anywhere to end voice chat
         </span>
       </div>
       </div>

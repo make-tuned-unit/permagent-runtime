@@ -300,6 +300,7 @@ describe('CostStatusline', () => {
     await act(async () => { trigger.focus(); });
     const detail = document.querySelector('[data-testid="cost-budget-detail"]');
     expect(detail?.textContent).toContain('settled $0.53');
+    expect(detail?.textContent).toContain('billing paid_api · cost reservations');
     expect(detail?.textContent).not.toContain('priced and settled');
     expect(detail?.textContent).toContain('unconfirmed (held for calls whose charge could not be confirmed) $1.56');
     expect(detail?.textContent).toContain('budget left about $47.91 (unconfirmed)');

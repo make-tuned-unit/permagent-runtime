@@ -6,19 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react-dom/test-utils';
 
-// The card polls chitin.id through the shared store. Stand the store in with
-// each status the header can show, so no network is touched.
-const store = {
-  data: null as null | Record<string, unknown>,
-  loading: false,
-  connectivity: 'ok' as 'ok' | 'offline',
-  lastSuccessfulFetch: null as Date | null,
-  startPolling: () => {},
-  stopPolling: () => {},
-};
-vi.mock('../../../stores/identityStore', () => ({
-  useIdentityStore: (pick: (s: typeof store) => unknown) => pick(store),
-}));
+const { loadGroups, navigate } = vi.hoisted(() => ({ loadGroups: vi.fn(), navigate: vi.fn() }));
+vi.mock('../../../services/verifiedAgentEnrollment', () => ({ loadVerifiedGroups: loadGroups }));
+vi.mock('../../../lib/store', () => ({ navigateToTool: navigate }));
+vi.mock('../../../stores/identityStore', () => { throw new Error('World must not import the legacy identity store'); });
+import { PassportRoom, openIdentityAgora, useAgoraIdentityRequest } from './passportRoom';
 vi.mock('../shared/useOrchestratorName', () => ({ useOrchestratorName: () => 'Ada' }));
 import { ForumPassport } from './ForumPassport';
 
@@ -61,29 +53,35 @@ let root: Root;
 let host: HTMLDivElement;
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 beforeEach(() => {
+  loadGroups.mockReset().mockResolvedValue([]);
   host = document.createElement('div');
   document.body.append(host);
   root = createRoot(host);
 });
 afterEach(() => { act(() => root.unmount()); host.remove(); });
 
-const STATES: Array<[string, () => void]> = [
-  ['not yet read', () => { store.lastSuccessfulFetch = null; store.loading = false; }],
-  ['reading', () => { store.lastSuccessfulFetch = null; store.loading = true; }],
-  ['offline', () => { store.lastSuccessfulFetch = new Date(); store.connectivity = 'offline'; }],
-  ['verified', () => { store.lastSuccessfulFetch = new Date(); store.connectivity = 'ok'; store.data = { soulValid: true }; }],
-];
+function group(expiresAt = Date.now() + 60_000) {
+  const claims = { groupId: 'group-1234', agentId: 'Aster', deviceKeyId: 'public-device-fingerprint', membershipEpoch: 2, expiresAt };
+  return {
+    ...claims, localDeviceKeyId: claims.deviceKeyId, localAgentId: claims.agentId,
+    pinAssurance: 'founder-created', invitation: claims, grant: claims,
+    members: [{ ...claims, revoked: false }],
+    get localDevicePrivateKey() { throw new Error('Private keys must never enter the view'); },
+  };
+}
 
 describe('the passport header never runs its two phrases together', () => {
-  it.each(STATES)('renders exactly the eyebrow and the status (%s)', (_label, set) => {
-    set();
-    act(() => root.render(<ForumPassport />));
+  it.each(['loading', 'empty', 'saved', 'unavailable'])('renders the eyebrow and status (%s)', async state => {
+    if (state === 'loading') loadGroups.mockReturnValue(new Promise(() => {}));
+    if (state === 'saved') loadGroups.mockResolvedValue([group()]);
+    if (state === 'unavailable') loadGroups.mockRejectedValue(new Error('private storage details'));
+    await act(async () => root.render(<ForumPassport />));
     const head = host.querySelector('.forum-passport-head')!;
-    expect(head, 'header rendered').not.toBeNull();
     const kids = Array.from(head.children);
     expect(kids.map(k => k.className)).toEqual(['eyebrow', 'forum-passport-status']);
-    expect(kids[0].textContent).toBe('Sovereign Passport');
+    expect(kids[0].textContent).toBe('Permagent ID');
     expect(kids[1].textContent!.length).toBeGreaterThan(0);
+    expect(host.textContent).not.toMatch(/Chitin|Sovereign|private storage details/i);
   });
 
   it('lets the header row wrap between the two phrases', () => {
@@ -106,21 +104,52 @@ describe('the passport header never runs its two phrases together', () => {
   });
 });
 
-describe('ForumPassport — no identity linked', () => {
-  it('renders the neutral unlinked state and no identifiers', () => {
-    (store as { linked?: boolean | null }).linked = false;
-    store.data = { did: 'did:example:someone', passportId: 5 };
-    const host = document.createElement('div');
-    document.body.appendChild(host);
-    const root = createRoot(host);
-    act(() => root.render(<ForumPassport />));
-    expect(host.textContent).toContain('No on-chain identity linked');
-    expect(host.textContent).not.toContain('did:example');
-    expect(host.querySelector('[data-testid="forum-passport-chitin"]')).toBeNull();
-    act(() => root.unmount());
-    host.remove();
-    (store as { linked?: boolean | null }).linked = null;
-    store.data = null;
+describe('Permagent ID', () => {
+  it('keeps the configured name and device enrollment separate from live peer proof', async () => {
+    loadGroups.mockResolvedValue([group()]);
+    const openAgora = vi.fn();
+    const render = (peerPresent: boolean) => act(async () => root.render(
+      <PassportRoom.Provider value={{ room: { phase: 'connected', peerPresent, trust: 'verified', peerAgent: 'Vega' }, openAgora }}>
+        <ForumPassport />
+      </PassportRoom.Provider>));
+    await render(false);
+    expect(host.textContent).toContain('Ada');
+    expect(host.textContent).toContain('Aster');
+    expect(host.textContent).toContain('public-device-fingerprint');
+    expect(host.textContent).toContain('No live peer');
+    expect(host.textContent).not.toContain('Vega');
+    await render(true);
+    expect(host.textContent).toContain('Device verified');
+    expect(host.textContent).toContain('Vega');
+    act(() => host.querySelector<HTMLButtonElement>('.forum-passport-more')!.click());
+    expect(openAgora).toHaveBeenCalledOnce();
+  });
+
+  it('recovers from a storage failure and marks expired enrollments without claiming proof', async () => {
+    loadGroups.mockRejectedValueOnce(new Error('offline')).mockResolvedValue([group(10)]);
+    await act(async () => root.render(<ForumPassport />));
+    expect(host.textContent).toContain('Storage unavailable');
+    await act(async () => host.querySelector<HTMLButtonElement>('button')!.click());
+    expect(host.textContent).toContain('Expired');
+    expect(host.textContent).not.toContain('Device verified');
+  });
+
+  it('delivers a settings request once, after World becomes visible', () => {
+    const enter = vi.fn();
+    function World({ visible }: { visible: boolean }) {
+      useAgoraIdentityRequest(visible, enter);
+      return null;
+    }
+    navigate.mockReturnValueOnce(false).mockReturnValueOnce(true);
+    expect(openIdentityAgora()).toBe(false);
+    act(() => root.render(<World visible />));
+    expect(enter).not.toHaveBeenCalled();
+    act(() => root.render(<World visible={false} />));
+    act(() => { expect(openIdentityAgora()).toBe(true); });
+    expect(enter).not.toHaveBeenCalled();
+    act(() => root.render(<World visible />));
+    act(() => root.render(<World visible />));
+    expect(enter).toHaveBeenCalledOnce();
   });
 });
 

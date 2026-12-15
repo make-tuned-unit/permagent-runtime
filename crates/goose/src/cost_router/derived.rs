@@ -20,14 +20,12 @@
 //!   `packs::ModelPacks::default()` are not consulted here.
 //! - The recommender scores by knowledge-base ROW; an installed Ollama tag such
 //!   as `qwen3-coder:30b` resolves to the `qwen3-coder` row as a family estimate.
-//!   The map is keyed back to the id the user actually has ([`realize`]) — it
+//!   The map is keyed back to the id the user actually has (the exact inventory pair) — it
 //!   routes to `ollama/qwen3-coder:30b`, never to an untagged id that may not be
 //!   pulled — and the provenance records the estimate.
-//! - A role whose best available model does NOT clear its floor
-//!   ([`RoleRecommendation::floor_met`] == `false`) is NOT derived: dispatch
-//!   falls through to the session model, exactly as if nothing were configured.
-//!   The router does not knowingly under-fit; the recommender's warning is the
-//!   user's cue to add a stronger model or pin the role by hand.
+//! - Filter unsuccessful role evaluations first. Within a role's quality
+//!   band, compare matched cost per solved task or deployment rates. A
+//!   graduated model can fill a role where the static floor has no match.
 //!
 //! ## Provenance
 //!
@@ -58,11 +56,13 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
+use super::assess::ProviderUsageBalance;
+use super::capability_directory::CapabilityDirectory;
 use super::inventory::{
     Availability, CandidateSource, InventorySnapshot, ModelCandidate, ProviderKind,
 };
-use super::knowledge::{lookup_with_confidence, LookupConfidence};
-use super::recommend::{recommend_from_available, AvailableModel, WorkflowRole};
+use super::knowledge::LookupConfidence;
+use super::recommend::{AvailableModel, WorkflowRole};
 use super::role_map::RoleModel;
 
 /// Why a derived entry was chosen — carried into the routing receipt.
@@ -106,6 +106,9 @@ impl Provenance {
 /// (dispatch then stays on the session model everywhere).
 #[derive(Debug, Clone)]
 pub struct DerivedRoleMap {
+    roster: Option<Arc<CapabilityDirectory>>,
+    pinned_editor: Option<RoleModel>,
+    decisions: HashMap<WorkflowRole, super::selection::Decision>,
     pub by_role: HashMap<WorkflowRole, RoleModel>,
     pub provenance: HashMap<WorkflowRole, Provenance>,
     pub derived_at: chrono::DateTime<chrono::Utc>,
@@ -131,6 +134,9 @@ impl DerivedRoleMap {
     /// The no-model map: every role falls through to the session model.
     pub fn empty() -> Self {
         Self {
+            roster: None,
+            pinned_editor: None,
+            decisions: HashMap::new(),
             by_role: HashMap::new(),
             provenance: HashMap::new(),
             derived_at: chrono::Utc::now(),
@@ -151,206 +157,224 @@ impl DerivedRoleMap {
     }
 }
 
-/// Map a recommended knowledge-base row (`provider`/`model`) back to an id the
-/// user ACTUALLY has. Prefers the exact id, then an alias (same weights), then
-/// the first (sorted) family variant — so an installed `qwen3-coder:30b` is what
-/// gets routed to, never a bare `qwen3-coder` that may not be pulled. `None`
-/// when no available id resolves to that row (defensive: the recommender only
-/// recommends from `available`, so this should not happen).
-fn realize(
-    available: &[AvailableModel],
-    provider: &str,
-    model: &str,
-) -> Option<(String, LookupConfidence)> {
-    if available
-        .iter()
-        .any(|a| a.provider == provider && a.model == model)
-    {
-        return Some((model.to_string(), LookupConfidence::Exact));
-    }
-    let rank = |c: LookupConfidence| match c {
-        LookupConfidence::Exact => 0u8,
-        LookupConfidence::Alias => 1,
-        LookupConfidence::FamilyEstimate => 2,
-    };
-    available
-        .iter()
-        .filter(|a| a.provider.eq_ignore_ascii_case(provider))
-        .filter_map(|a| {
-            let (row, conf) = lookup_with_confidence(&a.provider, &a.model)?;
-            (row.provider == provider && row.model == model).then(|| (a.model.clone(), conf))
-        })
-        .min_by(|(am, ac), (bm, bc)| rank(*ac).cmp(&rank(*bc)).then(am.cmp(bm)))
-}
-
-/// Pure: derive the best-fit map from the models the user has. Only roles whose
-/// recommendation names a concrete model that clears the role's floor are
-/// entered; each is keyed to an id actually in `available`.
-///
-/// `WorkflowRole::Orchestrate` is a special case (the 2026-09-09 "plan on the
-/// strongest, work on the cheapest graduated" ruling, `capability_directory`
-/// D2): it is NOT picked by [`recommend_from_available`]'s cheapest-that-
-/// clears-the-floor family of ranks — it is picked by
-/// [`super::capability_directory::CapabilityDirectory::planner`], which is
-/// built from the SAME `available` models so the directory and this map can
-/// never disagree. Every other role keeps the existing cheapest-that-clears
-/// rule, with one addition: a role whose evidence shows a sub-[`super::
-/// capability_directory::MICRO_SUITE_PASS_FLOOR`] micro-suite pass rate is
-/// EXCLUDED from that role even though the KB heuristic would otherwise admit
-/// it — evidence beats the heuristic in both directions.
+/// Derive only exact inventory identities. The capability directory has
+/// already resolved aliases and family estimates for strength scoring.
 pub fn derive_role_map(available: &[AvailableModel]) -> DerivedRoleMap {
-    let directory =
-        super::capability_directory::CapabilityDirectory::build_with_persisted(available, None);
+    let directory = CapabilityDirectory::build_with_persisted(available, None);
     derive_role_map_from_directory(available, &directory)
 }
 
-/// The pure core of [`derive_role_map`], parameterized on an already-built
-/// [`super::capability_directory::CapabilityDirectory`] — so a caller that HAS
-/// persisted graduation evidence (the IO wrapper, [`derived_role_map`], via
-/// [`super::capability_directory::CapabilityDirectory::build`]) can have that
-/// evidence actually reach routing, while [`derive_role_map`] itself stays a
-/// pure, no-IO, KB-only convenience for tests and any caller with no
-/// evidence to merge. Both entry points share this ONE selection logic — the
-/// directory and the routing can never disagree.
 pub fn derive_role_map_from_directory(
     available: &[AvailableModel],
-    directory: &super::capability_directory::CapabilityDirectory,
+    directory: &CapabilityDirectory,
 ) -> DerivedRoleMap {
-    let rec = recommend_from_available(available);
+    let mut roster = directory.clone();
+    roster.cards.retain(|card| {
+        available
+            .iter()
+            .any(|a| a.provider == card.provider && a.model == card.model)
+    });
+    rank_roster(roster, None)
+}
+
+/// Prices and locality are deployment facts. A KB alias is never proof of
+/// loopback or of a free provider. Keep unavailable prices visible in the
+/// inventory but out of automatic cost comparisons.
+pub(crate) fn live_roster(
+    directory: &CapabilityDirectory,
+    snapshot: &InventorySnapshot,
+) -> CapabilityDirectory {
+    let mut roster = directory.clone();
+    roster.cards.retain_mut(|card| {
+        let Some(candidate) = snapshot.find(&card.provider, &card.model) else {
+            return false;
+        };
+        if !candidate_is_in_derived_pool(candidate)
+            || candidate.supports_tools == Some(false)
+            || candidate.price_status != super::inventory::PriceStatus::Priced
+        {
+            return false;
+        }
+        let Some(price) = &candidate.price else {
+            return false;
+        };
+        let (Some(input), Some(output)) = (price.input, price.output) else {
+            return false;
+        };
+        if !input.is_finite()
+            || !output.is_finite()
+            || input < 0.0
+            || output < 0.0
+            || (candidate.is_paid() && input == 0.0 && output == 0.0)
+        {
+            return false;
+        }
+        card.is_local = candidate.locality == crate::providers::base::AdapterLocality::Local
+            && candidate.billing == crate::providers::base::BillingClass::SelfHosted;
+        card.input_usd_per_mtok = input;
+        card.output_usd_per_mtok = output;
+        true
+    });
+    roster
+}
+
+fn rank_roster(roster: CapabilityDirectory, pinned_editor: Option<RoleModel>) -> DerivedRoleMap {
     let mut map = DerivedRoleMap::empty();
-
-    if let Some((rm, _reason)) = directory.planner() {
-        // `_reason` (Strongest / CostTieBreak / OnlyCandidate) is surfaced by
-        // the roadmap-creation receipt in `orchestrator.rs`, not by the
-        // generic per-goal `Provenance` this map carries for every role.
-        if let Some((model, confidence)) = realize(available, &rm.provider, &rm.model) {
-            let picked_card = directory
-                .cards
-                .iter()
-                .find(|c| c.provider == rm.provider && c.model == rm.model);
-            let cost_hint = picked_card
-                .map(|c| c.blended_cost_per_mtok())
-                .unwrap_or(0.0);
-            // Ordinarily the planner only ever picks a floor-clearer, so this
-            // is `true` in every case the current (no-evidence-pipeline) build
-            // can produce; computed rather than hardcoded so a future
-            // graduated-but-below-floor pick (real evidence beating the KB
-            // heuristic) still reports its provenance honestly.
-            let floor_met = picked_card
-                .map(|c| {
-                    c.strengths.orchestration
-                        >= WorkflowRole::Orchestrate
-                            .capability_floor()
-                            .orchestration_min
-                })
-                .unwrap_or(true);
-            map.by_role.insert(
-                WorkflowRole::Orchestrate,
-                RoleModel {
-                    provider: rm.provider,
-                    model,
-                },
-            );
-            map.provenance.insert(
-                WorkflowRole::Orchestrate,
-                Provenance {
-                    floor_met,
-                    confidence,
-                    cost_hint,
-                },
-            );
-        }
+    map.roster = Some(Arc::new(roster));
+    map.pinned_editor = pinned_editor;
+    for role in WorkflowRole::all() {
+        map.select(role, &ProviderUsageBalance::default());
     }
+    map
+}
 
-    for r in rec.recommendations {
-        if r.role == WorkflowRole::Orchestrate {
-            continue; // handled above by the planner
-        }
-        if r.provider.is_empty() || r.model.is_empty() {
-            continue;
-        }
-        if r.floor_met {
-            if let Some(card) = directory
-                .cards
+impl DerivedRoleMap {
+    /// Render only choices the router can make. Canonical knowledge-base IDs
+    /// are useful for scoring, but unsuitable for persisting a deployment.
+    pub fn recommendation(&self, available: &[AvailableModel]) -> super::recommend::Recommendation {
+        use super::recommend::{Recommendation, RoleRecommendation};
+        let cards = self
+            .roster
+            .as_ref()
+            .map(|d| d.cards.as_slice())
+            .unwrap_or_default();
+        let mut result = Recommendation {
+            recommendations: Vec::new(),
+            considered: cards
                 .iter()
-                .find(|c| c.provider == r.provider && c.model == r.model)
-            {
-                if super::capability_directory::evidence_excludes_role(card, r.role) {
-                    continue;
+                .map(|c| format!("{}/{}", c.provider, c.model))
+                .collect(),
+            unknown_models: Vec::new(),
+            excluded_models: Vec::new(),
+            estimated_models: Vec::new(),
+        };
+        let scored: std::collections::HashSet<_> = result.considered.iter().collect();
+        for a in available {
+            let included = scored.contains(&a.label());
+            match super::knowledge::lookup_with_confidence(&a.provider, &a.model) {
+                None if !included => result.unknown_models.push(a.label()),
+                Some(_) if !included => result.excluded_models.push(a.label()),
+                Some((_, LookupConfidence::FamilyEstimate)) => {
+                    result.estimated_models.push(a.label())
                 }
+                _ => {}
             }
-            let Some((model, confidence)) = realize(available, &r.provider, &r.model) else {
+        }
+        for labels in [
+            &mut result.considered,
+            &mut result.unknown_models,
+            &mut result.excluded_models,
+            &mut result.estimated_models,
+        ] {
+            labels.sort();
+            labels.dedup();
+        }
+        for role in WorkflowRole::all() {
+            let Some((rm, provenance)) = self.get(role) else {
                 continue;
             };
-            map.by_role.insert(
-                r.role,
-                RoleModel {
-                    provider: r.provider.clone(),
-                    model,
-                },
-            );
-            map.provenance.insert(
-                r.role,
-                Provenance {
-                    floor_met: true,
-                    confidence,
-                    cost_hint: r.blended_cost_per_mtok,
-                },
-            );
-            continue;
-        }
-
-        // G7 finding F4 (admit direction — D2's "evidence beats the KB
-        // heuristic in both directions" rule, previously only implemented
-        // for the exclude direction above and for Orchestrate's `planner()`):
-        // the KB heuristic alone rejects this role, but a card carrying
-        // GRADUATED evidence for it must still be admitted even though its
-        // static knowledge-base strength is below the floor. `graduated()`
-        // is only constructible once the pass-rate floor is actually
-        // cleared (`validate_graduation`, G7 finding F3), and
-        // `evidence_excludes_role` is checked too as defense-in-depth
-        // against a grandfathered/stale record — so this can never admit a
-        // model the evidence itself would exclude. Ties broken by cost,
-        // among the models the user actually has (`available`, via
-        // `realize`).
-        if let Some(evidenced) = directory
-            .cards
-            .iter()
-            .filter(|c| {
-                c.role(r.role).map(|e| e.graduated()).unwrap_or(false)
-                    && !super::capability_directory::evidence_excludes_role(c, r.role)
-            })
-            .min_by(|a, b| {
-                a.blended_cost_per_mtok()
-                    .total_cmp(&b.blended_cost_per_mtok())
-                    .then_with(|| a.provider.cmp(&b.provider))
-                    .then_with(|| a.model.cmp(&b.model))
-            })
-        {
-            let Some((model, confidence)) =
-                realize(available, &evidenced.provider, &evidenced.model)
+            let Some(card) = cards
+                .iter()
+                .find(|c| c.provider == rm.provider && c.model == rm.model)
             else {
                 continue;
             };
-            map.by_role.insert(
-                r.role,
-                RoleModel {
-                    provider: evidenced.provider.clone(),
-                    model,
-                },
-            );
-            map.provenance.insert(
-                r.role,
-                Provenance {
-                    // Honest: the KB floor is NOT met — evidence overrode it.
-                    floor_met: false,
-                    confidence,
-                    cost_hint: evidenced.blended_cost_per_mtok(),
-                },
-            );
+            let Some(d) = self.decisions.get(&role) else {
+                continue;
+            };
+            let mut warnings = Vec::new();
+            if !provenance.floor_met {
+                warnings.push("Qualified by evaluation only. Automatic pinning requires the capability floor.".into());
+            }
+            if role.is_cache_heavy()
+                && super::knowledge::lookup(&rm.provider, &rm.model)
+                    .is_some_and(|m| !m.cache_support)
+            {
+                warnings.push("Prompt caching is unavailable for this context-heavy role.".into());
+            }
+            if d.evidence_exclusions > 0 {
+                warnings.push(format!(
+                    "Excluded {} candidate(s) after unsuccessful role evaluations.",
+                    d.evidence_exclusions
+                ));
+            }
+            let reason = match (d.cost_per_solved, d.solved, d.attempted) {
+                (Some(cost), Some(solved), Some(attempted)) => format!(
+                    "${cost:.4} per solved task across {attempted} attempts ({solved} solved). Compared {} models on the same tasks.", d.comparisons),
+                _ if d.reference_usd == 0.0 => "No incremental token charge for this deployment.".to_owned(),
+                _ => format!("Estimated ${:.4} for 8k input and 1k output tokens at current rates.", d.reference_usd),
+            };
+            result.recommendations.push(RoleRecommendation {
+                role,
+                provider: rm.provider.clone(),
+                model: rm.model.clone(),
+                display_name: card.display_name.clone(),
+                family: card.family.clone(),
+                blended_cost_per_mtok: provenance.cost_hint,
+                reason,
+                warnings,
+                floor_met: provenance.floor_met,
+            });
         }
+        result
     }
-    map
+
+    /// Re-rank for this goal only. The shared cache stays immutable, and the
+    /// route receipt changes together with the selected model and its price.
+    pub(crate) fn select(
+        &mut self,
+        role: WorkflowRole,
+        balance: &ProviderUsageBalance,
+    ) -> Option<RoleModel> {
+        let Some(roster) = self.roster.as_ref() else {
+            return self
+                .by_role
+                .get(&role)
+                .filter(|rm| !balance.excluded_providers.contains(&rm.provider))
+                .cloned();
+        };
+        let editor_family = self
+            .pinned_editor
+            .as_ref()
+            .or_else(|| self.by_role.get(&WorkflowRole::Edit))
+            .and_then(|rm| {
+                roster
+                    .cards
+                    .iter()
+                    .find(|c| c.provider == rm.provider && c.model == rm.model)
+                    .map(|c| c.family.as_str())
+                    .or_else(|| super::knowledge::lookup(&rm.provider, &rm.model).map(|m| m.family))
+            });
+        let (card, provenance, decision) =
+            super::selection::choose(roster, role, balance, editor_family)?;
+        let chosen = super::selection::route(card);
+        self.by_role.insert(role, chosen.clone());
+        self.provenance.insert(role, provenance);
+        self.decisions.insert(role, decision);
+        Some(chosen)
+    }
+}
+
+pub(super) fn balanced_snapshot_pick(
+    role: WorkflowRole,
+    snapshot: &InventorySnapshot,
+    balance: &ProviderUsageBalance,
+    avoid_family: Option<&str>,
+) -> Option<super::assess::BalancedSeatPick> {
+    let available = available_models_from_snapshot(snapshot);
+    let mut roster = live_roster(&CapabilityDirectory::build(&available), snapshot);
+    roster.cards.retain(|card| {
+        Some(card.family.as_str()) != avoid_family
+            && snapshot
+                .find(&card.provider, &card.model)
+                .is_some_and(|c| c.availability == Availability::Available)
+    });
+    let (card, _, _) = super::selection::choose(&roster, role, balance, None)?;
+    Some(super::assess::BalancedSeatPick {
+        provider: card.provider.clone(),
+        model: card.model.clone(),
+        family: card.family.clone(),
+    })
 }
 
 // ── Process-wide cache ───────────────────────────────────────────────────────
@@ -399,6 +423,19 @@ fn cached_directory_for(
         && cached_id == snapshot_id
         && *cached_generation == generation)
         .then(|| dir.clone())
+}
+
+/// Keep planner and worker evidence on the exact captured inventory. A
+/// concurrent refresh must never substitute a different generation here.
+pub(crate) fn directory_for_snapshot(
+    snapshot: &InventorySnapshot,
+    generation: u64,
+) -> Arc<CapabilityDirectory> {
+    cached_directory_for(snapshot.snapshot_id(), generation).unwrap_or_else(|| {
+        Arc::new(CapabilityDirectory::build(&available_models_from_snapshot(
+            snapshot,
+        )))
+    })
 }
 
 /// The live capability directory — projected from the same versioned decision
@@ -450,13 +487,16 @@ pub async fn derived_role_map() -> Arc<DerivedRoleMap> {
             }
             continue;
         }
-        let available = available_models_from_snapshot(&snapshot);
-        let directory = cached_directory_for(&snapshot_id, generation).unwrap_or_else(|| {
-            Arc::new(super::capability_directory::CapabilityDirectory::build(
-                &available,
-            ))
-        });
-        let mut map = derive_role_map_from_directory(&available, &directory);
+        let directory = directory_for_snapshot(&snapshot, generation);
+        let editor = snapshot
+            .pins()
+            .iter()
+            .find(|pin| pin.label == WorkflowRole::Edit.as_str())
+            .map(|pin| RoleModel {
+                provider: pin.provider.clone(),
+                model: pin.model.clone(),
+            });
+        let mut map = rank_roster(live_roster(&directory, &snapshot), editor);
         map.inventory_snapshot_id = Some(snapshot_id.clone());
         map.inventory_candidates = inventory_candidate_provenance(&snapshot);
         let map = Arc::new(map);
@@ -649,7 +689,9 @@ pub fn model_routing_receipt(
             "summary": "configured",
         }),
         Some((rm, RoleSource::Derived)) => {
-            let prov = derived.provenance.get(&role);
+            let matches_pick = derived.by_role.get(&role) == Some(rm);
+            let prov = derived.provenance.get(&role).filter(|_| matches_pick);
+            let decision = derived.decisions.get(&role).filter(|_| matches_pick);
             let summary = match prov {
                 Some(p) => format!("derived ({})", p.describe()),
                 None => "derived".to_string(),
@@ -662,6 +704,14 @@ pub fn model_routing_receipt(
                 "floor_met": prov.map(|p| p.floor_met),
                 "confidence": prov.map(|p| p.confidence),
                 "cost_hint_per_mtok": prov.map(|p| p.cost_hint),
+                "selection_basis": decision.map(|d| d.basis),
+                "comparison_count": decision.map(|d| d.comparisons),
+                "evidence_exclusions": decision.map(|d| d.evidence_exclusions),
+                "reference_8k_in_1k_out_usd": decision.map(|d| d.reference_usd),
+                "cost_per_solved_usd": decision.and_then(|d| d.cost_per_solved),
+                "cohort_sha256": decision.and_then(|d| d.cohort.as_deref()),
+                "solved": decision.and_then(|d| d.solved),
+                "attempted": decision.and_then(|d| d.attempted),
                 "derived_at": derived.derived_at.to_rfc3339(),
                 "summary": summary,
             })
@@ -1313,6 +1363,27 @@ mod tests {
     }
 
     #[test]
+    fn review_prefers_a_different_family_from_the_pinned_editor() {
+        let available = vec![am("openai", "gpt-5.6"), am("anthropic", "claude-opus-4-8")];
+        let mut roster = CapabilityDirectory::build_with_persisted(&available, None);
+        for card in &mut roster.cards {
+            card.strengths.orchestration = 0.90;
+            card.strengths.edit_format = 0.99;
+            card.input_usd_per_mtok = if card.provider == "openai" { 0.5 } else { 5.0 };
+            card.output_usd_per_mtok = 1.0;
+        }
+        let live = rank_roster(
+            roster,
+            Some(RoleModel {
+                provider: "anthropic".into(),
+                model: "claude-opus-4-8".into(),
+            }),
+        );
+        assert_eq!(live.get(WorkflowRole::Edit).unwrap().0.provider, "openai");
+        assert_eq!(live.get(WorkflowRole::Review).unwrap().0.provider, "openai");
+    }
+
+    #[test]
     fn shared_inventory_projection_keeps_configured_cloud_and_observed_local_roster() {
         use crate::cost_router::inventory::{
             AdapterInput, Availability, CandidateSource, InventoryInputs, PinInput,
@@ -1387,6 +1458,34 @@ mod tests {
             "a canonical local family in adapter metadata is not proof that the model is installed"
         );
 
+        let directory = CapabilityDirectory::build_with_persisted(&available, None);
+        assert!(
+            directory.planner().is_some(),
+            "catalog sees the capable cloud model"
+        );
+        let planner_roster = live_roster(&directory, &snapshot);
+        assert!(
+            planner_roster.planner().is_none(),
+            "unpriced planner must be excluded"
+        );
+        let live = rank_roster(planner_roster, None);
+        assert_eq!(
+            live.get(WorkflowRole::Mechanical).unwrap().0.model,
+            "qwen3-coder:30b"
+        );
+        assert!(
+            live.get(WorkflowRole::Orchestrate).is_none(),
+            "unpriced cloud"
+        );
+        assert_eq!(
+            live.recommendation(&available).considered,
+            vec!["ollama/qwen3-coder:30b"]
+        );
+
+        assert_eq!(
+            live.recommendation(&available).excluded_models,
+            vec!["openai/gpt-5.6"]
+        );
         let facts = inventory_candidate_provenance(&snapshot);
         assert_eq!(
             facts["user-gateway/user-model-alpha"].sources,

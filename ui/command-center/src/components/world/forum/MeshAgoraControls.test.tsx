@@ -78,7 +78,7 @@ it('associates unique labels with fields in two simultaneously mounted controls'
 it('keeps optional TURN credentials masked and applies them only in the local room controller', () => {
   const configure = vi.spyOn(room, 'configureTurnRelay');
   const view = mount(true);
-  const details = view.querySelector('details')!;
+  const details = [...view.querySelectorAll('details')].find(item => item.querySelector('summary')?.textContent === 'Connection details')!;
   details.open = true;
   const inputs = [...details.querySelectorAll('input')];
   const address = inputs.find(input => input.placeholder.startsWith('turn:'))!;

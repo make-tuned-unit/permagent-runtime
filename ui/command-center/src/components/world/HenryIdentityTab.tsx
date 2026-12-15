@@ -2,6 +2,8 @@ import { useEffect, useState, useCallback, type CSSProperties } from 'react';
 import { Section, StatRow } from './HudShell';
 import { useIdentityStore } from '../../stores/identityStore';
 import { computePortalEligibility } from '../../utils/portalEligibility';
+import { DeviceEnrollments, useDeviceEnrollments } from './DeviceEnrollments';
+import { openIdentityAgora } from './forum/passportRoom';
 import { IdentityUnlinked } from './IdentityUnlinked';
 import { duration, ease, radius, space, textSize, alpha, font } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
@@ -68,6 +70,24 @@ function connectivityColor(c: { success: string; warning: string; dangerStrong: 
 // ── Component ────────────────────────────────────────────────────
 
 export function HenryIdentityTab() {
+  const { colors } = useTheme();
+  const groups = useDeviceEnrollments();
+  const [showLegacy, setShowLegacy] = useState(false);
+  const [missing, setMissing] = useState(false);
+  return <div style={{ padding: space.lg, color: colors.text, fontSize: textSize.small }}>
+    <strong>Permagent ID</strong>
+    <p>Agora checks a live device key against the group roster. A saved membership alone cannot verify a peer.</p>
+    <DeviceEnrollments {...groups}/>
+    <Button colors={colors} size="regular" flashSuccess={false} onClick={() => setMissing(!openIdentityAgora())}>Open Agora</Button>
+    {missing && <p role="alert">Add World to your workspaces to open Agora.</p>}
+    <details style={{ marginTop: space.lg }} onToggle={event => setShowLegacy(event.currentTarget.open)}>
+      <summary>Legacy identity links</summary>
+      {showLegacy && <LegacyIdentity/>}
+    </details>
+  </div>;
+}
+
+function LegacyIdentity() {
   const { colors } = useTheme();
   const { data: id, linked, loading, connectivity, lastSuccessfulFetch, refresh, startPolling, stopPolling } = useIdentityStore();
 
@@ -167,7 +187,7 @@ export function HenryIdentityTab() {
       </Section>
 
       {/* PORTAL READINESS */}
-      <Section title="Portal Readiness" trimColor={colors.cyan}>
+      <Section title="Legacy profile checks" trimColor={colors.cyan}>
         <CheckRow
           label="Sealed"
           pass={eligibility.sealed}
@@ -197,8 +217,8 @@ export function HenryIdentityTab() {
           color: eligibility.ready ? colors.success : colors.textDim,
         }}>
           {eligibility.ready
-            ? 'Ready'
-            : 'NOT READY — verification actions coming soon'}
+            ? 'Legacy checks passed. These checks do not verify Agora membership.'
+            : 'Legacy profile incomplete. Agora uses Permagent ID.'}
         </div>
       </Section>
 

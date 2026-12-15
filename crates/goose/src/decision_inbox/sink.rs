@@ -208,6 +208,12 @@ impl DecisionSink for SqlDecisionSink {
             "Escalation persisted as decision row"
         );
 
+        if decision.goal_id.is_none() && decision.kind != "malformed" {
+            if let Some(session) = draft.source_session_id.as_deref() {
+                crate::receipts::record_unbound_decision(session, &decision.id);
+            }
+        }
+
         Ok(RecordedDecision {
             decision_id: decision.id,
         })

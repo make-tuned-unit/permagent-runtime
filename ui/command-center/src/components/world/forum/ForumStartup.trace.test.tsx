@@ -7,10 +7,16 @@ import { it, vi, expect, afterEach } from 'vitest';
 import { writeFileSync } from 'node:fs';
 const gpu = vi.hoisted(() => ({ frames: new Set<() => void>(), canvas: document.createElement('canvas'), builds: 0 }));
 vi.mock('@react-three/fiber', async () => {
-  const { Scene } = await import('three');
-  const scene = new Scene(), state = { scene, gl: { domElement: gpu.canvas }, setEvents: () => {} };
+  const { Scene, PerspectiveCamera } = await import('three');
+  const scene = new Scene(), state = { scene, camera: new PerspectiveCamera(), gl: { domElement: gpu.canvas, xr: { isPresenting: false } }, setEvents: () => {} };
   return {
-    useFrame: (cb: () => void) => useEffect(() => { gpu.frames.add(cb); return () => { gpu.frames.delete(cb); }; }, [cb]),
+    useFrame: (cb: (root: typeof state, delta: number) => void) => useEffect(() => {
+      // Supply Fiber's real callback shape. The camera starts below both water
+      // levels so the CPU-only fixture never asks the double to render a mirror.
+      const frame = () => cb(state, 1 / 60);
+      gpu.frames.add(frame);
+      return () => { gpu.frames.delete(frame); };
+    }, [cb]),
     useThree: (pick: (state: unknown) => unknown) => pick ? pick(state) : state,
     Canvas: ({children, className}: {children: ReactNode; className: string}) => {
       useMemo(() => measureForumStartup('Canvas creation (DOM / GPU double)', () => document.createElement('canvas')), []);

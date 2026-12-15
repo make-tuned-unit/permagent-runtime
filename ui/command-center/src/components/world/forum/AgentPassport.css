@@ -1,0 +1,26 @@
+.forum-mesh-controls .passport-book {
+  margin:10px 0;
+  padding:14px;
+  overflow-wrap:anywhere;
+  color:var(--forum-text);
+  border:1px solid var(--forum-border);
+  border-radius:var(--pa-radius-lg);
+  background:radial-gradient(ellipse at 92% 0%,var(--forum-accent-soft),transparent 62%),var(--forum-inset);
+}
+.passport-book > div:first-child {
+  padding:0 0 12px;
+  border-bottom:1px dashed var(--forum-border);
+  display:grid;
+  gap:4px;
+}
+.passport-book > div:first-child span:first-child {
+  font:600 var(--pa-text-micro) var(--forum-mono);
+}
+.passport-book > div:first-child strong { font-size:var(--pa-text-heading) }
+.passport-book > div:first-child span:last-child { color:var(--forum-accent) }
+.forum-mesh-controls .passport-book dl { display:grid; grid-template-columns:auto 1fr; gap:4px 8px; margin-block:10px }
+.forum-mesh-controls .passport-book details dl,
+.forum-mesh-controls .passport-book dl div { display:block }
+.forum-mesh-controls .passport-book dt { color:var(--forum-muted) }
+.forum-mesh-controls .passport-book dd { margin:0; font-family:inherit }
+.forum-enrollment-task code,.agora-proof code { overflow-wrap:anywhere; font:var(--pa-text-micro) var(--forum-mono) }

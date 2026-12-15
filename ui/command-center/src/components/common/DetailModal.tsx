@@ -102,9 +102,8 @@ interface Props {
 /** Everything inside the panel a keyboard can land on. Order is DOM order,
  *  which is the tab order for everything this shell contains. */
 const FOCUSABLE = [
-  'a[href]', 'button:not([disabled])', 'textarea:not([disabled])',
-  'input:not([disabled])', 'select:not([disabled])', '[tabindex]:not([tabindex="-1"])',
-].join(',');
+  'a[href]', 'button', 'textarea', 'input', 'select', '[tabindex]',
+].map(selector => selector + ':not([disabled]):not([tabindex="-1"])').join(',');
 
 /** `align: 'top'`'s fixed distance from the viewport's top edge — composed
  *  from the space scale (3 × `huge`) rather than a bare px literal. */
@@ -121,6 +120,10 @@ export function DetailModal({
   // remote browser) and for a docked pane it stays the opaque surface.
   const panelGlass = useGlass('panel');
   const panelRef = useRef<HTMLDivElement>(null);
+  // React applies child autoFocus during commit, before either parent effect.
+  // Keep the previous focus for those dialogs, including under StrictMode.
+  const [focusBeforeMount] = useState(() => typeof document === 'undefined'
+    ? null : document.activeElement as HTMLElement | null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const titleRef = useRef<HTMLSpanElement>(null);
   const titleId = useId();
@@ -230,8 +233,9 @@ export function DetailModal({
     // so pulling focus into it — and pushing focus back out on close — would
     // take the caret out of whatever they were actually doing.
     if (!modal) return;
-    const opener = document.activeElement as HTMLElement | null;
     const panel = panelRef.current;
+    const opener = panel?.contains(document.activeElement) ? focusBeforeMount
+      : document.activeElement as HTMLElement | null;
     // A consumer that autofocuses its own field has already made the better
     // choice — don't take it back.
     // Focus already inside a popover that belongs to this modal stays there.
@@ -250,8 +254,10 @@ export function DetailModal({
       const first = panel.querySelector<HTMLElement>(FOCUSABLE);
       (first ?? panel).focus();
     }
-    return () => { opener?.focus?.(); };
-  }, [modal]);
+    return () => {
+      if (document.activeElement === document.body || panel?.contains(document.activeElement)) opener?.focus?.();
+    };
+  }, [modal, focusBeforeMount]);
 
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {

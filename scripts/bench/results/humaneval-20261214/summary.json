@@ -1,0 +1,35 @@
+{
+  "api_usd_per_solve": 0.0,
+  "calls": 164,
+  "files": {
+    "answers.jsonl": "ce0dfad01f15d63261d8ebbf264a12f4fef2bd34348cb2c4c78ff6df60610d5d",
+    "manifest.json": "723e785bf9445060f872ead0c13402131d0abfcac6a37187bce62e37f3cfb9aa",
+    "samples.jsonl": "6ec88cb6fa5ce2460357ce4076dbb4ce834652368f3c015edbeebf34c64c9d29",
+    "verdicts.jsonl": "d079e550f9f7a687fdc2ecdff41aa71f7900cda98af7042284ae7c9a997d14ac"
+  },
+  "formats": {
+    "definition": 164
+  },
+  "generation_seconds": 2619.637,
+  "grader_sha256": "3085bb4a829a663cc996d08b68fe422c37276c908c3973de62ed7bd5a4f6d19f",
+  "local_api_usd": 0.0,
+  "median_seconds": 13.7405,
+  "observed_tokens": {
+    "input_tokens": 687195,
+    "output_tokens": 22311
+  },
+  "observed_tokens_per_solve": 4927.125,
+  "operational_failures": 0,
+  "pass_at_1": 0.8780487804878049,
+  "results": {
+    "failed: AssertionError": 18,
+    "failed: IndexError": 1,
+    "failed: NameError": 1,
+    "passed": 144
+  },
+  "scope": "HumanEval Python, one CLI generation per task. Local evaluation, no routing comparison.",
+  "scorer_sha256": "b457e92d4a6cf98409c51e4ac87e1bc7768e1d9c543c9a0ea6af69b767269d74",
+  "solved": 144,
+  "tasks": 164,
+  "unique_system_prompts": 1
+}

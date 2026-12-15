@@ -1050,7 +1050,9 @@ export function useVoice(options: UseVoiceOptions = {}) {
     }
   }, [fireNav]);
 
+  const stateVersion = useRef(0);
   const setStateAndEmit = useCallback((newState: VoiceState) => {
+    stateVersion.current++;
     if (stateRef.current === 'playing' || newState === 'playing') lastPlayingAtRef.current = Date.now();
     stateRef.current = newState;
     setState(newState);
@@ -1370,17 +1372,18 @@ export function useVoice(options: UseVoiceOptions = {}) {
               keepNoticeUntilRef.current = nowMs + EMPTY_TURN_NOTICE_MS;
               setError(notice);
               setTimeout(() => {
-                if (Date.now() >= keepNoticeUntilRef.current) setError(null);
+                if (Date.now() >= keepNoticeUntilRef.current) setError(value => value === notice ? null : value);
               }, EMPTY_TURN_NOTICE_MS + 50);
             }
             break;
           }
           case 'idle':
+            serverErrorRef.current = null;
             if (stateRef.current === 'recording') teardownCaptureRef.current?.();
             if (Date.now() >= keepNoticeUntilRef.current) setError(null);
             setStateAndEmit('ready');
             break;
-          case 'error':
+          case 'error': {
             if (stateRef.current === 'recording') teardownCaptureRef.current?.();
             if (isTransientVoiceIdle(msg.message)) {
               setError(null);
@@ -1391,8 +1394,13 @@ export function useVoice(options: UseVoiceOptions = {}) {
             setError(msg.message ?? 'Unknown voice error');
             emit({ type: 'error', error: msg.message ?? 'Unknown voice error' });
             setStateAndEmit('error');
+            // A later idle, new recording, second error or different socket owns
+            // the state by the time this delayed recovery runs.
+            const failedAt = stateVersion.current;
+            const socket = wsRef.current;
             setTimeout(() => {
-              if (wsRef.current?.readyState === WebSocket.OPEN) {
+              if (stateVersion.current === failedAt && wsRef.current === socket && socket?.readyState === WebSocket.OPEN) {
+                serverErrorRef.current = null;
                 // Recovering on a live socket: also clear the error string so a
                 // transient server error doesn't linger as a sticky red label
                 // over the recovered "Hold to talk" state.
@@ -1401,6 +1409,7 @@ export function useVoice(options: UseVoiceOptions = {}) {
               }
             }, 2000);
             break;
+          }
         }
       } catch (e) {
         console.error('[useVoice] message parse error:', e);
@@ -1498,6 +1507,7 @@ export function useVoice(options: UseVoiceOptions = {}) {
       ws.onerror = () => {};
 
       ws.onclose = (ev) => {
+        if (wsRef.current !== ws || epoch !== connectEpochRef.current) return;
         const detail = `code=${ev.code} reason=${ev.reason || '(none)'} wasClean=${ev.wasClean}`;
         console.log(`[useVoice] ws.onclose: ${detail}`);
         wsRef.current = null;
@@ -1524,7 +1534,9 @@ export function useVoice(options: UseVoiceOptions = {}) {
 
           if (activeRef.current) {
             setTimeout(() => {
-              if (activeRef.current && !connectingRef.current) {
+              // This closure carries a session ID. A retry, End, or session
+              // change supersedes it even when the new connection is ready.
+              if (epoch === connectEpochRef.current && activeRef.current && !connectingRef.current && !wsRef.current) {
                 connectingRef.current = true;
                 connectSocket()
                   .catch(() => {})
@@ -1532,7 +1544,9 @@ export function useVoice(options: UseVoiceOptions = {}) {
               }
             }, 2000);
           } else {
-            setTimeout(() => setStateAndEmit('idle'), 2000);
+            setTimeout(() => {
+              if (epoch === connectEpochRef.current && !activeRef.current) setStateAndEmit('idle');
+            }, 2000);
           }
         } else {
           setStateAndEmit('idle');
@@ -2669,9 +2683,26 @@ export function useVoice(options: UseVoiceOptions = {}) {
   useEffect(() => {
     return () => {
       activationAttemptRef.current++;
+      handsFreeAttemptRef.current++;
       connectEpochRef.current++;
       activeRef.current = false;
+      navTimerRef.current.cancel();
+      if (interruptTimerRef.current) clearTimeout(interruptTimerRef.current);
       if (wakeRetryRef.current) clearTimeout(wakeRetryRef.current);
+      // A removed voice home must not leave audio playing or a connection
+      // promise pending. Drop capture locally without submitting the turn.
+      const reject = readyRejectRef.current;
+      readyRejectRef.current = null;
+      readyResolveRef.current = null;
+      reject?.(new Error('Voice session closed'));
+      if (playingRef.current || playbackCtxRef.current) {
+        finishReplyRef.current?.('halt');
+        clearPlayback();
+        playingRef.current = false;
+        audioQueueRef.current = [];
+        playbackCtxRef.current?.close().catch(() => {});
+        playbackCtxRef.current = null;
+      }
       processorRef.current?.disconnect();
       audioCtxRef.current?.close().catch(() => {});
       mediaStreamRef.current?.getTracks().forEach(t => t.stop());

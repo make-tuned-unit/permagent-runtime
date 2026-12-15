@@ -11,6 +11,7 @@ import * as THREE from 'three';
 vi.mock('@react-three/fiber', () => ({ useFrame: () => {} }));
 vi.mock('@react-three/drei', () => ({ useGLTF: Object.assign(() => ({ scene: new THREE.Group() }), { preload: () => {} }) }));
 import { projectPoint } from './vistaCamera';
+import { forumWeather } from './forumWeather';
 import { FORUM_LIGHT } from './ForumLighting';
 import { ForumSky, createCelestialBodies, CELESTIAL_NAMES, SKY_RENDER_ORDER, GAS_GIANT_POS, MOON_POS, GAS_GIANT_RADIUS, MOON_RADIUS } from './ForumSky';
 
@@ -118,6 +119,9 @@ it('mounts both bodies in the night scene and in the day scene', () => {
     const host = document.createElement('div');
     const root = createRoot(host);
     act(() => root.render(<ForumSky appearance={appearance} />));
+    expect(forumWeather.forumNight.value).toBe(appearance === 'night' ? 1 : 0);
+    expect(host.querySelectorAll('planeGeometry')).toHaveLength(0);
+    expect(host.querySelector('shaderMaterial')?.getAttribute('fragmentShader')).toContain('forumAtmosphere');
     for (const name of [CELESTIAL_NAMES.gasGiant, CELESTIAL_NAMES.moon]) {
       expect(host.querySelectorAll(`primitive[name="${name}"]`).length).toBe(1);
     }

@@ -63,8 +63,8 @@ use std::path::{Path, PathBuf};
 use permagent_eval::ab::{self, AbReport, ArmConfig, Knob};
 use permagent_eval::cost::LedgerCostReader;
 use permagent_eval::graduate::{
-    default_directory_path, describe_change, graduate_runs_into_directory, GraduateRequest,
-    WorkflowRole,
+    default_directory_path, describe_change, graduate_runs_into_directory_with_smoke,
+    GraduateRequest, WorkflowRole,
 };
 use permagent_eval::invocation::build_invocation;
 use permagent_eval::metrics::TaskResult;
@@ -426,6 +426,11 @@ struct GraduateArgs {
     /// fixture capability here ultimately measures").
     #[arg(long)]
     worker: bool,
+
+    /// Required smoke fixture for a role without a built-in one. Every
+    /// --run must have a qualification sidecar. Existing role defaults stand.
+    #[arg(long, value_name = "TASK_ID")]
+    smoke_task_id: Option<String>,
 
     /// Fallback date (YYYY-MM-DD) for a run record with no `generated_at`.
     #[arg(long, value_name = "YYYY-MM-DD")]
@@ -2716,15 +2721,18 @@ fn cmd_graduate(args: GraduateArgs) -> Result<()> {
         Some(p) => p.clone(),
         None => default_directory_path()?,
     };
-    let outcome = graduate_runs_into_directory(&GraduateRequest {
-        runs: &args.runs,
-        provider: args.provider.as_deref(),
-        model: args.model.as_deref(),
-        role,
-        snapshot_date: args.snapshot_date.as_deref(),
-        directory_path: &directory_path,
-        dry_run: args.dry_run,
-    })?;
+    let outcome = graduate_runs_into_directory_with_smoke(
+        &GraduateRequest {
+            runs: &args.runs,
+            provider: args.provider.as_deref(),
+            model: args.model.as_deref(),
+            role,
+            snapshot_date: args.snapshot_date.as_deref(),
+            directory_path: &directory_path,
+            dry_run: args.dry_run,
+        },
+        args.smoke_task_id.as_deref(),
+    )?;
 
     let summary = describe_change(
         &outcome.provider,
@@ -2862,12 +2870,10 @@ fn stamp_task_order(
 fn stamp_session_provenance(
     mut value: serde_json::Value,
     permagent_bin: &str,
+    bin_sha: Option<&str>,
     reports: &[TierReport],
 ) -> serde_json::Value {
-    use permagent_eval::provenance::{
-        bin_sha256_best_effort, session_provenance, RunModelProvenance,
-    };
-    let bin_sha = bin_sha256_best_effort(permagent_bin);
+    use permagent_eval::provenance::{session_provenance, RunModelProvenance};
     let tier_rows: Vec<(String, String, String, RunModelProvenance)> = reports
         .iter()
         .map(|tr| {
@@ -2897,7 +2903,7 @@ fn stamp_session_provenance(
             (tr.tier.clone(), tr.provider.clone(), tr.model.clone(), scan)
         })
         .collect();
-    let prov = session_provenance(permagent_bin, bin_sha.as_deref(), &tier_rows);
+    let prov = session_provenance(permagent_bin, bin_sha, &tier_rows);
     if let Some(obj) = value.as_object_mut() {
         obj.insert("provenance".to_string(), prov);
     }
@@ -3171,12 +3177,18 @@ fn cmd_run(args: RunArgs) -> Result<()> {
     // --snapshot-date flags on a fresh run.
     let generated_at = chrono::Utc::now();
     let run_id = format!("run-{}", generated_at.format("%Y%m%dT%H%M%SZ"));
+    let bin_sha = if args.format == "json" || args.out.is_some() {
+        harness_executable_sha256(&cfg.permagent_bin)
+    } else {
+        None
+    };
     let rendered = match args.format.as_str() {
         "json" => {
             let value = stamp_json_envelope(render_json(&reports), &run_id, generated_at);
             let value = stamp_dag_selection_pct(value, overall_dag_selection_pct(&reports));
             let value = stamp_task_order(value, task_order_seed, &task_order);
-            let value = stamp_session_provenance(value, &cfg.permagent_bin, &reports);
+            let value =
+                stamp_session_provenance(value, &cfg.permagent_bin, bin_sha.as_deref(), &reports);
             serde_json::to_string_pretty(&value)?
         }
         "md" => render_markdown(&reports),
@@ -3202,7 +3214,13 @@ fn cmd_run(args: RunArgs) -> Result<()> {
 
         // X-obs-1: every run that writes a report also writes the sibling
         // qualification record `permagent-eval qualify --record` reads.
-        let records = build_qualification_records(&tasks_dir, &cfg.permagent_bin, &reports);
+        let records = build_qualification_records(
+            &tasks_dir,
+            &cfg.permagent_bin,
+            bin_sha,
+            replaying,
+            &reports,
+        );
         match serde_json::to_vec_pretty(&records)
             .map_err(anyhow::Error::from)
             .and_then(|json| {
@@ -3461,6 +3479,8 @@ fn qualification_run_stamp() -> u128 {
 fn build_qualification_records(
     tasks_dir: &Path,
     bin_path: &str,
+    executable_sha256: Option<String>,
+    cassette_replay: bool,
     reports: &[TierReport],
 ) -> Vec<RunQualificationRecord> {
     let fixture_revision = fixture_revision(tasks_dir);
@@ -3468,6 +3488,7 @@ fn build_qualification_records(
         path: bin_path.to_string(),
         version: detect_binary_version(bin_path),
         git_sha: detect_binary_git_sha(bin_path),
+        executable_sha256,
     };
     let stamp = qualification_run_stamp();
     reports
@@ -3482,6 +3503,7 @@ fn build_qualification_records(
                 tr.pinned_packs,
                 &tr.results,
             );
+            record.cassette_replay = cassette_replay;
             record.capability_verdict = capability_verdict(
                 &record,
                 &tr.tier,
@@ -3741,6 +3763,7 @@ fn cmd_ab(args: AbArgs) -> Result<()> {
         path: bin_path.clone(),
         version: detect_binary_version(&bin_path),
         git_sha: detect_binary_git_sha(&bin_path),
+        executable_sha256: harness_executable_sha256(&bin_path),
     };
     let stamp = qualification_run_stamp();
     let mut records = vec![
@@ -4274,6 +4297,33 @@ fn binary_resolves(bin: &str) -> bool {
     std::env::split_paths(&paths).any(|dir| dir.join(bin).exists())
 }
 
+/// Hash the same executable used by the harness. Bare commands are resolved
+/// via PATH on Unix, never by silently hashing a namesake in the current
+/// directory. Relative PATH entries can resolve differently in each task.
+fn harness_executable_sha256(bin: &str) -> Option<String> {
+    use permagent_eval::provenance::bin_sha256_best_effort;
+    if Path::new(bin).is_absolute() {
+        return bin_sha256_best_effort(bin);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for dir in std::env::split_paths(&std::env::var_os("PATH")?) {
+            if !dir.is_absolute() {
+                return None;
+            }
+            let path = dir.join(bin);
+            if path
+                .metadata()
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            {
+                return bin_sha256_best_effort(path.to_str()?);
+            }
+        }
+    }
+    None
+}
+
 fn resolved_binary(bin: &str) -> String {
     let path = Path::new(bin);
     if path.is_absolute() || path.components().count() <= 1 {
@@ -4367,6 +4417,29 @@ mod tests {
         ).unwrap();
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(detect_binary_git_sha(binary.to_str().unwrap()), None);
+    }
+
+    #[test]
+    fn graduate_qualification_retains_executable_digest_and_replay_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("harness");
+        std::fs::write(&file, "abc").unwrap();
+        let bin = file.to_str().unwrap();
+        let digest = harness_executable_sha256(bin);
+        assert_eq!(
+            digest.as_deref(),
+            Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        );
+        let records = build_qualification_records(
+            dir.path(),
+            bin,
+            digest.clone(),
+            true,
+            &[tier_report("baseline", 1, 1)],
+        );
+        assert_eq!(records[0].binary.executable_sha256, digest);
+        assert!(records[0].binary.git_sha.is_none());
+        assert!(records[0].cassette_replay);
     }
 
     #[test]
@@ -5018,6 +5091,7 @@ mod tests {
                 path: "unused".to_string(),
                 version: None,
                 git_sha: None,
+                executable_sha256: None,
             },
             "test-provider",
             "test-model",
@@ -5175,6 +5249,7 @@ mod tests {
                 path: "/opt/permagent".to_string(),
                 version: Some("1.0.0".to_string()),
                 git_sha: Some("cafebabecafebabecafebabecafebabecafebabe".to_string()),
+                executable_sha256: None,
             },
             "anthropic",
             "claude-sonnet-5",
@@ -5560,6 +5635,8 @@ nodes:
             "claude-sonnet-5",
             "--role",
             "edit",
+            "--smoke-task-id",
+            "edit-fixture",
             "--dry-run",
         ])
         .unwrap();
@@ -5572,6 +5649,7 @@ nodes:
         );
         assert_eq!(args.provider.as_deref(), Some("anthropic"));
         assert_eq!(args.role.as_deref(), Some("edit"));
+        assert_eq!(args.smoke_task_id.as_deref(), Some("edit-fixture"));
         assert!(args.dry_run);
     }
 
@@ -5620,6 +5698,7 @@ nodes:
             model: None,
             role: None,
             worker: false,
+            smoke_task_id: None,
             snapshot_date: None,
             directory: Some(directory_path.clone()),
             dry_run: true,
@@ -5651,6 +5730,7 @@ nodes:
             model: None,
             role: None,
             worker: false,
+            smoke_task_id: None,
             snapshot_date: None,
             directory: Some(directory_path.clone()),
             dry_run: false,
@@ -5691,6 +5771,7 @@ nodes:
             model: None,
             role: None,
             worker: false,
+            smoke_task_id: None,
             snapshot_date: None,
             directory: Some(directory_path.clone()),
             dry_run: false,
@@ -5725,6 +5806,7 @@ nodes:
             model: None,
             role: None,
             worker: false,
+            smoke_task_id: None,
             snapshot_date: None,
             directory: Some(dir.path().join("capability_directory.json")),
             dry_run: false,
@@ -5995,6 +6077,7 @@ nodes:
                 path: "unused".to_string(),
                 version: None,
                 git_sha: None,
+                executable_sha256: None,
             },
             "custom_deepseek",
             "deepseek-chat",

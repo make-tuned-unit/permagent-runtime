@@ -1,0 +1,40 @@
+{"checks": [], "control": 0, "name": "bitcount", "tests": 9}
+{"checks": [], "control": 0, "name": "breadth_first_search", "tests": 5}
+{"checks": [], "control": 0, "name": "bucketsort", "tests": 7}
+{"checks": [], "control": 0, "name": "depth_first_search", "tests": 5}
+{"checks": [0, 0], "control": 0, "name": "detect_cycle", "patch": "--- a/detect_cycle.py\n+++ b/detect_cycle.py\n@@ -1,7 +1,7 @@\n def detect_cycle(node):\n     hare = tortoise = node\n \n-    while True:\n+    while hare and hare.successor:\n         if hare.successor is None:\n             return False\n \n", "sha256": "64834312029baeb4927b647239a4ab9721d8132c08867ca4812ed0860bb9773e", "tests": 6}
+{"checks": [null], "control": 0, "name": "find_first_in_sorted", "patch": "--- a/find_first_in_sorted.py\n+++ b/find_first_in_sorted.py\n@@ -1,6 +1,6 @@\n def find_first_in_sorted(arr, x):\n     lo = 0\n-    hi = len(arr)\n+    hi = len(arr) - 1\n \n     while lo <= hi:\n         mid = (lo + hi) // 2\n", "sha256": "6e329dd11f313b903f8c2e2439e92e4319d6a51db28e5141d9acb39da7c2287b", "tests": 7}
+{"checks": [null], "control": 0, "name": "find_in_sorted", "patch": "--- a/find_in_sorted.py\n+++ b/find_in_sorted.py\n@@ -10,7 +10,7 @@\n         else:\n             return mid\n \n-    return binsearch(0, len(arr))\n+    return binsearch(0, len(arr) - 1)\n \n \n \n", "sha256": "a6f9502bdc3c0654cd9fcb8a5185b1e8b3a1baa8716cbd4a6e534bff2c77e824", "tests": 7}
+{"checks": [], "control": 0, "name": "flatten", "tests": 7}
+{"checks": [], "control": 0, "name": "gcd", "tests": 6}
+{"checks": [], "control": 0, "name": "get_factors", "tests": 11}
+{"checks": [], "control": 0, "name": "hanoi", "tests": 8}
+{"checks": [0, 0], "control": 0, "name": "is_valid_parenthesization", "patch": "--- a/is_valid_parenthesization.py\n+++ b/is_valid_parenthesization.py\n@@ -9,7 +9,7 @@\n             if depth < 0:\n                 return False\n \n-    return True\n+    return depth == 0\n \n \n \"\"\"\n", "sha256": "199d5fef091f2092c24b2569128400887754b47490598ae45729d2dcc4054944", "tests": 3}
+{"checks": [], "control": 0, "name": "kheapsort", "tests": 4}
+{"checks": [], "control": 0, "name": "knapsack", "tests": 9}
+{"checks": [4], "control": 0, "name": "kth", "patch": "--- a/kth.py\n+++ b/kth.py\n@@ -9,7 +9,7 @@\n     if k < num_less:\n         return kth(below, k)\n     elif k >= num_lessoreq:\n-        return kth(above, k)\n+        return kth(above, k - num_less)\n     else:\n         return pivot\n \n", "sha256": "fa73f59075b08151c44b32aee02d6f2f7ddbc5cc093ca6e34602d001fa25398f", "tests": 7}
+{"checks": [], "control": 0, "name": "lcs_length", "tests": 9}
+{"checks": [], "control": 0, "name": "levenshtein", "tests": 6}
+{"checks": [], "control": 0, "name": "lis", "tests": 12}
+{"checks": [], "control": 0, "name": "longest_common_subsequence", "tests": 10}
+{"checks": [6], "control": 0, "name": "max_sublist_sum", "patch": "--- a/max_sublist_sum.py\n+++ b/max_sublist_sum.py\n@@ -1,6 +1,6 @@\n \n def max_sublist_sum(arr):\n-    max_ending_here = 0\n+    max_ending_here = max(0, max_ending_here + x)\n     max_so_far = 0\n \n     for x in arr:\n", "sha256": "245742fb4ee97a006aaeeec126b2cea13b25f9663f2c24750ddae682b3f5beb2", "tests": 6}
+{"checks": [], "control": 0, "name": "mergesort", "tests": 14}
+{"checks": [], "control": 0, "name": "minimum_spanning_tree", "tests": 3}
+{"checks": [], "control": 0, "name": "next_palindrome", "tests": 5}
+{"checks": [8], "control": 0, "name": "next_permutation", "patch": "--- a/next_permutation.py\n+++ b/next_permutation.py\n@@ -7,7 +7,7 @@\n                     next_perm = list(perm)\n                     next_perm[i], next_perm[j] = perm[j], perm[i]\n                     next_perm[i + 1:] = reversed(next_perm[i + 1:])\n-                    return next_perm\n+                    next_perm[i + 1:] = reversed(next_perm[i + 1:])\n \n \n \n", "sha256": "da22fbc41c87eeb58f285831d732bee0cbaa6d55d9b91b67f3703b6bd9e45dfc", "tests": 8}
+{"checks": [], "control": 0, "name": "pascal", "tests": 5}
+{"checks": [], "control": 0, "name": "possible_change", "tests": 10}
+{"checks": [], "control": 0, "name": "powerset", "tests": 5}
+{"checks": [], "control": 0, "name": "quicksort", "tests": 13}
+{"checks": [], "control": 0, "name": "reverse_linked_list", "tests": 3}
+{"checks": [], "control": 0, "name": "rpn_eval", "tests": 6}
+{"checks": [], "control": 0, "name": "shortest_path_length", "tests": 4}
+{"checks": [], "control": 0, "name": "shortest_path_lengths", "tests": 4}
+{"checks": [], "control": 0, "name": "shortest_paths", "tests": 3}
+{"checks": [5], "control": 0, "name": "shunting_yard", "patch": "--- a/shunting_yard.py\n+++ b/shunting_yard.py\n@@ -9,7 +9,7 @@\n \n     rpntokens = []\n     opstack = []\n-    for token in tokens:\n+    while opstack and precedence[token] <= precedence[opstack[-1]]:\n         if isinstance(token, int):\n             rpntokens.append(token)\n         else:\n", "sha256": "a00e6d9b10156db427a68fdc1cbc2edbe133c48f92d0f9e7619e8f85738aaefd", "tests": 6}
+{"checks": [], "control": 0, "name": "sieve", "tests": 6}
+{"checks": [null], "control": 0, "name": "sqrt", "patch": "--- a/sqrt.py\n+++ b/sqrt.py\n@@ -3,7 +3,7 @@\n     approx = x / 2\n     while abs(x - approx) > epsilon:\n         approx = 0.5 * (approx + x / approx)\n-    return approx\n+    approx = 0.5 * (approx + x / approx)\n \n \"\"\"\n Square Root\n", "sha256": "c259455a051c8dbbd881ab8506b9846628e9c725888513cfb214caccf08d4aed", "tests": 7}
+{"checks": [], "control": 0, "name": "subsequences", "tests": 12}
+{"checks": [10], "control": 0, "name": "to_base", "patch": "--- a/to_base.py\n+++ b/to_base.py\n@@ -7,7 +7,7 @@\n         i = num % b\n         num = num // b\n         result = result + alphabet[i]\n-    return result\n+    result = alphabet[i] + result\n \n \n \n", "sha256": "580d5324d0639e505aecf34752c20bd4121171d9fa782f85c900577760b49231", "tests": 10}
+{"checks": [], "control": 0, "name": "topological_ordering", "tests": 3}
+{"checks": [5], "control": 0, "name": "wrap", "patch": "--- a/wrap.py\n+++ b/wrap.py\n@@ -24,5 +24,5 @@\n Output:\n     An ordered list of strings, each no longer than the column width, such that the concatenation of the strings returns the original text,\n and such that no word in the original text is broken into two parts unless necessary.  The original amount of spaces are preserved (e.g. spaces\n-at the start or end of each line aren't trimmed.),Wrapping Text\r\n+Wrapping Text\n \"\"\"\n", "sha256": "5a9fed952ae0806e9f67b09884cb5d1aed1a3467af86f6dcd460dcdb82258403", "tests": 5}

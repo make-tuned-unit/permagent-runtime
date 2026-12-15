@@ -7,11 +7,13 @@
 // Reuses ChatView (the same component the detached window renders), so the two
 // modes are the same chat, not two implementations.
 
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { Suspense, useCallback, useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { FiExternalLink, FiVolume2, FiVolumeX, FiX } from 'react-icons/fi';
 import { Button } from '../common/Button';
 import { hardScrollEdgeSurface, VIEW_HEADER_MIN_HEIGHT, VIEW_HEADER_PADDING_Y } from '../common/ViewHeader';
-import { ChatView } from './ChatView';
+import { LazyChatView } from './lazyChat';
+import { PanelLoading } from '../common/lazyPanel';
+import { ErrorBoundary } from '../common/ErrorBoundary';
 import { useCommandCenter } from '../../lib/store';
 import { useFloatActive } from '../../lib/floatHenryState';
 import { createChatWindow } from '../../lib/chatWindow';
@@ -396,7 +398,9 @@ export function ChatDock() {
 
         {/* The chat itself — same component as the detached window */}
         <div style={{ flex: 1, minHeight: 0 }}>
-          <ChatView />
+          <ErrorBoundary surface="chat">
+            <Suspense fallback={<PanelLoading name="chat" />}><LazyChatView /></Suspense>
+          </ErrorBoundary>
         </div>
       </div>
     </div>

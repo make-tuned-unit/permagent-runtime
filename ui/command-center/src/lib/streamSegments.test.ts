@@ -99,6 +99,21 @@ describe('segment breaks in the live stream', () => {
     expect(streamed().content).toBe('compare it to how the harness works.\n\nLet me dig deeper');
   });
 
+  it('updates only the live row when a system message follows it', () => {
+    const incoming = streamed();
+    const before: ChatMessage = { ...incoming, role: 'user', id: 'earlier', content: 'question' };
+    const after: ChatMessage = { ...incoming, role: 'system', id: 'later', content: 'notice' };
+    const rows = [before, incoming, after];
+    useCommandCenter.setState({ chatMessages: rows });
+    useCommandCenter.getState().handleSessionEvent(assistantText('answer'));
+    const current = useCommandCenter.getState().chatMessages;
+    expect(current).not.toBe(rows);
+    expect(current[0]).toBe(before);
+    expect(current[1].content).toBe('answer');
+    expect(incoming.content).toBe('');
+    expect(current[2]).toBe(after);
+  });
+
   it('keeps plain token deltas exactly concatenated within a segment', () => {
     const handle = useCommandCenter.getState().handleSessionEvent;
     handle(assistantText('I need'));

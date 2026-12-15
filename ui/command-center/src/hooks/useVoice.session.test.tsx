@@ -176,11 +176,26 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
 describe('useVoice — session rebinding', () => {
+  it('releases a pending start when the voice home is removed before socket readiness', async () => {
+    render('removed');
+    let activation!: Promise<void>;
+    act(() => { activation = hook.current!.activate(); });
+    await flush();
+    const ws = MockWebSocket.instances[0];
+    expect(ws.closed).toBe(false);
+    act(() => root.render(null));
+    await activation;
+    expect(ws.closed).toBe(true);
+    ws.serverReady();
+    expect(ws.jsonSent()).toEqual([]);
+  });
+
   it('stops a late mic stream from Start A without replacing Start B’s stream', async () => {
     const first = deferred<MediaStream>();
     const second = deferred<MediaStream>();
@@ -374,6 +389,35 @@ describe('useVoice — session rebinding', () => {
     act(() => hook.current!.startRecording('vad'));
     const recordingProcessors = createdProcessors.filter(p => !p.disconnect.mock.calls.length);
     expect(recordingProcessors.length).toBeLessThanOrEqual(1);
+  });
+
+  it('does not reset a fresh recording when the previous error recovery timer fires', async () => {
+    vi.useFakeTimers();
+    const ws = await activateTo('session-A');
+    act(() => {
+      ws.onmessage?.({ data: JSON.stringify({ type: 'error', message: 'Recording failed' }) });
+      ws.onmessage?.({ data: JSON.stringify({ type: 'idle' }) });
+      hook.current!.startRecording();
+    });
+    expect(hook.current!.state).toBe('recording');
+    act(() => { vi.advanceTimersByTime(2100); });
+    expect(hook.current!.state).toBe('recording');
+  });
+
+  it('never reconnects a previous session over the new socket after a dropped connection', async () => {
+    vi.useFakeTimers();
+    const first = await activateTo('session-A');
+    act(() => { first.onclose?.({ code: 1006, reason: 'Lost connection', wasClean: false }); });
+    render('session-B');
+    await flush();
+    const second = MockWebSocket.instances[1];
+    act(() => { second.serverReady(); });
+    await flush();
+    act(() => { vi.advanceTimersByTime(2100); });
+    await flush();
+    expect(second.closed).toBe(false);
+    expect(MockWebSocket.instances).toHaveLength(2);
+    expect(second.url).toContain('session_id=session-B');
   });
 
   it('drops an in-flight recording on session switch — never sends stop to the old session', async () => {

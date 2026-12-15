@@ -25,6 +25,13 @@ import {
 } from '../../lib/voiceHandoff';
 
 export function VoiceHost() {
+  // A deleted home needs a fresh binding. Unmount the old engine so its
+  // pending capture, socket and playback cannot continue into the new chat.
+  const revision = useCommandCenter(s => s.voiceHomeRevision);
+  return <VoiceBinding key={revision} adoptOnLaunch={revision === 0} />;
+}
+
+function VoiceBinding({ adoptOnLaunch }: { adoptOnLaunch: boolean }) {
   // Voice speaks into ONE dedicated, persistent, non-coding conversation
   // (decision D1) — never into whatever chat session the dock happens to be on.
   const [voiceSessionId, setVoiceSessionId] = useState<string | null>(null);
@@ -58,10 +65,13 @@ export function VoiceHost() {
       resolveVoiceHomeSession().then(
         id => {
           if (cancelled) return;
-          setVoiceSessionId(id);
+          setVoiceSessionId(useCommandCenter.getState().currentChatSessionId ?? id);
           // First sight of the current chat this launch: the dock adopts it too.
           const store = useCommandCenter.getState();
-          if (!store.currentChatSessionId
+          if (!adoptOnLaunch && !store.currentChatSessionId) {
+            // Rebinding voice after a delete must leave a different open draft alone.
+            useCommandCenter.setState({ currentChatSessionId: id });
+          } else if (!store.currentChatSessionId
             && store.getChatSessionSelectionEpoch() === startingSelectionEpoch) {
             store.applyCurrentChatSession(id);
           }
@@ -71,7 +81,7 @@ export function VoiceHost() {
     };
     attempt();
     return () => { cancelled = true; if (timer) clearTimeout(timer); };
-  }, []);
+  }, [adoptOnLaunch]);
 
   // Follow the suite's current chat live. A voice turn in flight is never
   // re-bound mid-sentence (useVoice reconnects on a session change): the new

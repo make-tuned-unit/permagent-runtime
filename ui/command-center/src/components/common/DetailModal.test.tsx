@@ -88,6 +88,18 @@ it('leaves an autofocused field alone', () => {
   expect((document.activeElement as HTMLElement)?.dataset?.testid).toBe('field');
 });
 
+it('returns to the opener when React autofocused a child before effects', () => {
+  const opener = document.createElement('button');
+  document.body.append(opener);
+  try {
+    opener.focus();
+    render(<input autoFocus />);
+    expect(dialog().contains(document.activeElement)).toBe(true);
+    act(() => root.render(null));
+    expect(document.activeElement).toBe(opener);
+  } finally { opener.remove(); }
+});
+
 it('keeps Tab inside the panel, in both directions', () => {
   render(<><button>First inside</button><button>Second inside</button></>);
   const panel = dialog();

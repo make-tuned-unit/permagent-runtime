@@ -1,0 +1,83 @@
+{
+  "compact": {
+    "api_usd": 0.0,
+    "calls": 34,
+    "input_tokens": 67256,
+    "output_tokens": 9823,
+    "rate": 0.0,
+    "seconds": 692.821,
+    "solved": 0,
+    "tasks": 34,
+    "tokens": 77079,
+    "tokens_per_solve": null
+  },
+  "files": {
+    "answers.jsonl": "4f38694298612982ec828a5fe2ad2f0b2ac33cbfec4db969edd62a481f65f526",
+    "controls.json": "0597dfe1b77f4111464876491a7132fed83769a92f5307c6479ec9a02ee51310",
+    "manifest.json": "743997ac936695a1121b5fd3b30fcbe3894918141400cc51e809bb02753cb025",
+    "verdicts.jsonl": "ec89a2407b9c128850a0c97cdd4a9b22e2706382dd43c287d42e3d3315887581"
+  },
+  "full": {
+    "api_usd": 0.0,
+    "calls": 34,
+    "input_tokens": 163458,
+    "output_tokens": 11260,
+    "rate": 0.0,
+    "seconds": 890.17,
+    "solved": 0,
+    "tasks": 34,
+    "tokens": 174718,
+    "tokens_per_solve": null
+  },
+  "offline_oracle": {
+    "compact_then_full": {
+      "api_usd": 0.0,
+      "calls": 68,
+      "input_tokens": 230714,
+      "output_tokens": 21083,
+      "rate": 0.0,
+      "seconds": 1582.991,
+      "solved": 0,
+      "tasks": 34,
+      "tokens": 251797,
+      "tokens_per_solve": null
+    },
+    "full_then_compact": {
+      "api_usd": 0.0,
+      "calls": 68,
+      "input_tokens": 230714,
+      "output_tokens": 21083,
+      "rate": 0.0,
+      "seconds": 1582.991,
+      "solved": 0,
+      "tasks": 34,
+      "tokens": 251797,
+      "tokens_per_solve": null
+    }
+  },
+  "operational_errors": 0,
+  "paired": {
+    "both_solved": 0,
+    "compact_minus_full_rate": 0.0,
+    "compact_minus_full_tokens_per_solve": null,
+    "compact_only_solved": 0,
+    "draws": 10000,
+    "full_only_solved": 0,
+    "mcnemar_exact_two_sided_p": 1.0,
+    "neither_solved": 34,
+    "paired_bootstrap_95_rate": [
+      0.0,
+      0.0
+    ],
+    "paired_bootstrap_95_tokens_per_solve": null,
+    "seed": 20261214,
+    "undefined_token_draws": 10000
+  },
+  "scope": "Aider Polyglot Python track only, Permagent one-turn proposals. Local evaluation.",
+  "scripts": {
+    "humaneval_grade.py": "3085bb4a829a663cc996d08b68fe422c37276c908c3973de62ed7bd5a4f6d19f",
+    "polyglot_grade.py": "d46cc68ff355ba57d32fdd54392790a46d9c4fc7372d427c0795b5f13d568728",
+    "polyglot_score.py": "82b0e7f4fc2c433bc6664b9e56168e97e03d367bbcc97f940e23a9e2535af7f1",
+    "polyglot_stats.py": "12db40eee9a7484c85072efafb85afe15819c729a4397056023ae74593f9371a"
+  }
+}

@@ -11,7 +11,9 @@ import { useCommandCenter } from './store';
 
 export function askAbout(question: string): void {
   const state = useCommandCenter.getState();
-  const existing = state.chatDraft?.text ?? '';
+  // Navigation with the dock closed can leave chatDraft pointing at the
+  // previous session until the composer mounts. Only append to this chat.
+  const existing = state.getChatDraftForSession(state.chatSessionId).text;
   // A second click must not stack the same question again.
   if (!existing.includes(question)) state.insertChatDraft([existing, question].filter(Boolean).join('\n\n'));
   state.openChatDock();

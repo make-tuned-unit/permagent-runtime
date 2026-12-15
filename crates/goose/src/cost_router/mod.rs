@@ -78,6 +78,7 @@ pub mod reviewer_pick;
 pub mod role_map;
 pub mod routing_matrix;
 pub mod routing_receipt;
+mod selection;
 pub mod snapshot;
 pub mod spend_governor;
 pub mod tier;
@@ -387,6 +388,14 @@ pub fn is_local_provider(provider: &str) -> bool {
     // name rule below answers only when no adapter contract is known for this
     // id (a CLI run that never built the inventory, or an unregistered id).
     inventory::provider_is_local(provider, legacy_name_is_local)
+}
+
+/// Prefer the deployment over a provider-only label whenever a model is
+/// known. A loopback Ollama daemon can forward a cloud tag off device.
+pub fn is_local_route(provider: &str, model: &str) -> bool {
+    !(provider.trim().eq_ignore_ascii_case("ollama")
+        && crate::providers::ollama::is_cloud_model_name(model))
+        && is_local_provider(provider)
 }
 
 /// The legacy provider-id rule: used only as the fallback when no adapter is

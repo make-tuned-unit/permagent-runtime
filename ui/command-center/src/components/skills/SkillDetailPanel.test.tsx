@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../../lib/store', () => {
   const state = {
+    selectedSkillId: 's1',
     deleteSkill: mocks.deleteSkill,
     setSelectedSkillId: mocks.setSelectedSkillId,
   };
@@ -25,7 +26,7 @@ vi.mock('../../lib/store', () => {
   );
   return { useCommandCenter };
 });
-vi.mock('./SkillEditor', () => ({ SkillEditor: () => null }));
+
 vi.mock('./SkillExecutionHistory', () => ({ SkillExecutionHistory: () => null }));
 
 import { SkillDetailPanel } from './SkillDetailPanel';
@@ -88,4 +89,31 @@ it('closes the panel when the delete lands', async () => {
 
   expect(mocks.setSelectedSkillId).toHaveBeenCalledWith(null);
   expect(container.textContent).not.toMatch(/Couldn't delete/i);
+});
+
+it('keeps drafts per skill, discards on Cancel and never moves a confirmation to another skill', async () => {
+  const drafts = new Map();
+  const show = async (id: string) => {
+    await act(async () => { root.render(<SkillDetailPanel drafts={drafts} skill={{ id, name: id, description: '' }} />); });
+  };
+  const press = (label: string) => act(() => container.querySelector<HTMLButtonElement>('[aria-label="' + label + '"]')!.click());
+  await show('first');
+  press('Delete skill');
+  expect(container.textContent).toContain('Permanently delete “first”');
+  await show('second');
+  expect(container.textContent).not.toContain('Permanently delete');
+  press('Edit skill');
+  const input = container.querySelector('input')!;
+  expect(input.labels?.[0].textContent).toContain('Name');
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'changed');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await show('first');
+  expect(container.querySelector('input')).toBeNull();
+  await show('second');
+  expect(container.querySelector('input')!.value).toBe('changed');
+  act(() => buttonNamed(/^Cancel$/).click());
+  expect(drafts.size).toBe(0);
+  expect(mocks.deleteSkill).not.toHaveBeenCalled();
 });

@@ -14,6 +14,7 @@ vi.mock('./forumStartup', () => ({
 // the real HabitatScene component and its terrain build hook, not their assets.
 vi.mock('./HabitatArchitecture', () => ({ HabitatArchitecture: () => null }));
 vi.mock('./HabitatPlanting', () => ({ HabitatPlanting: () => null }));
+vi.mock('./GardenLight', () => ({ GardenLights: () => null }));
 vi.mock('./HabitatWater', () => ({ HabitatWater: () => null }));
 
 import { HabitatScene } from './HabitatScene';

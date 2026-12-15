@@ -1,0 +1,96 @@
+{
+  "model": {
+    "model_id": "illustrative-64-layer-4bit",
+    "total_layers": 64,
+    "hidden_size": 5120,
+    "total_weight_bytes": 16750372454,
+    "embedding_bytes": 912680550,
+    "kv_bytes_per_layer_per_token": 4096,
+    "max_context_tokens": 8192,
+    "activation_overhead_bytes": 268435456
+  },
+  "initiator": "desk",
+  "prompt_tokens": 2048,
+  "output_tokens": 128,
+  "kv_slots": 1,
+  "devices": [
+    {
+      "id": "desk",
+      "usable_memory_bytes": 12348030976,
+      "prefill_ms_per_layer": 80,
+      "decode_ms_per_layer": 1.1,
+      "head_ms": 3
+    },
+    {
+      "id": "studio",
+      "usable_memory_bytes": 11811160064,
+      "prefill_ms_per_layer": 62,
+      "decode_ms_per_layer": 0.8,
+      "head_ms": 2
+    },
+    {
+      "id": "laptop",
+      "usable_memory_bytes": 12884901888,
+      "prefill_ms_per_layer": 90,
+      "decode_ms_per_layer": 1.3,
+      "head_ms": 4
+    },
+    {
+      "id": "busy",
+      "usable_memory_bytes": 536870912,
+      "prefill_ms_per_layer": 72,
+      "decode_ms_per_layer": 1,
+      "head_ms": 3
+    }
+  ],
+  "links": [
+    {
+      "source": "desk",
+      "target": "studio",
+      "rtt_ms": 6,
+      "goodput_mbps": 250
+    },
+    {
+      "source": "studio",
+      "target": "desk",
+      "rtt_ms": 6,
+      "goodput_mbps": 190
+    },
+    {
+      "source": "desk",
+      "target": "laptop",
+      "rtt_ms": 3,
+      "goodput_mbps": 45
+    },
+    {
+      "source": "laptop",
+      "target": "desk",
+      "rtt_ms": 3,
+      "goodput_mbps": 52
+    },
+    {
+      "source": "studio",
+      "target": "laptop",
+      "rtt_ms": 9,
+      "goodput_mbps": 104
+    },
+    {
+      "source": "laptop",
+      "target": "studio",
+      "rtt_ms": 9,
+      "goodput_mbps": 118
+    },
+    {
+      "source": "desk",
+      "target": "busy",
+      "rtt_ms": 1,
+      "goodput_mbps": 355
+    },
+    {
+      "source": "busy",
+      "target": "desk",
+      "rtt_ms": 1,
+      "goodput_mbps": 301
+    }
+  ]
+}

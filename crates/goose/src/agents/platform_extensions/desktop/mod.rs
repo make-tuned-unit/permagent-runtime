@@ -124,6 +124,26 @@ fn flag_enabled() -> bool {
         .unwrap_or(false)
 }
 
+/// Shared by the local readiness panel and desktop_status. The platform check
+/// never asks for permission, lists applications or reads window contents.
+#[derive(Debug, Serialize)]
+pub struct DesktopReadiness {
+    pub supported: bool,
+    pub flag_enabled: bool,
+    pub accessibility_granted: Option<bool>,
+}
+
+pub async fn desktop_readiness() -> std::result::Result<DesktopReadiness, String> {
+    let trusted = tokio::task::spawn_blocking(platform::ax_trusted)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(DesktopReadiness {
+        supported: platform::is_supported(),
+        flag_enabled: flag_enabled(),
+        accessibility_granted: trusted,
+    })
+}
+
 fn disabled_message() -> String {
     format!(
         "Desktop Control is turned off. Only the user can turn it on: tell them to set \
@@ -410,12 +430,12 @@ impl DesktopClient {
     }
 
     async fn handle_status(&self) -> std::result::Result<String, String> {
-        let supported = platform::is_supported();
-        let flag_on = flag_enabled();
-        let trusted = tokio::task::spawn_blocking(platform::ax_trusted)
-            .await
-            .map_err(|e| e.to_string())?;
-        Ok(render_status(supported, flag_on, trusted))
+        let state = desktop_readiness().await?;
+        Ok(render_status(
+            state.supported,
+            state.flag_enabled,
+            state.accessibility_granted,
+        ))
     }
 
     async fn handle_apps(

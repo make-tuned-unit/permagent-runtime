@@ -57,11 +57,14 @@ export function HabitatAgentDock({ selected, name, directing, following, onSelec
     </div>
     {movementOpen && <div id="habitat-movement" className="habitat-movement">
       <div className="habitat-movement-actions">
-        <Button size="legacy" {...button} variant={directing ? 'ghostOn' : 'ghost'} aria-pressed={directing} onClick={onDirect}>{directing ? 'Cancel destination' : 'Move agent'}</Button>
+        <Button size="legacy" {...button} variant={directing ? 'ghostOn' : 'ghost'} aria-pressed={directing} aria-keyshortcuts={directing ? 'Escape' : undefined} onClick={onDirect}>{directing ? 'Cancel destination' : 'Move agent'}</Button>
         <Button size="legacy" {...button} variant={following ? 'ghostOn' : 'ghost'} aria-pressed={following} onClick={onFollow}>{following ? 'Stop following' : 'Follow'}</Button>
-        <Button size="legacy" {...button} onClick={() => commandHabitatAgent(selected, [...station.position], 'Walking to workstation', true, 'user')}>To workstation</Button>
+        <Button size="legacy" {...button} onClick={() => {
+          const accepted = commandHabitatAgent(selected, [...station.position], 'Walking to workstation', true, 'user');
+          if (accepted && directing) onDirect();
+        }}>To workstation</Button>
       </div>
-      {directing && <div className="habitat-destinations"><p>Click a clear path, or choose a place.</p>{HABITAT_PLACES.map(p => <Button size="legacy" {...button} key={p.id} onClick={() => { if (commandHabitatAgent(selected, p.id === 'commons' ? [.5, 0, 4.8] : [p.position[0], p.position[1], p.position[2] + 1.5], `Walking to ${p.name.toLowerCase()}`)) onDirect(); }}>{p.name}</Button>)}</div>}
+      {directing && <div className="habitat-destinations"><p role="status">Pick a path or place. Esc cancels.</p>{HABITAT_PLACES.map(p => <Button size="legacy" {...button} key={p.id} onClick={() => { if (commandHabitatAgent(selected, p.id === 'commons' ? [.5, 0, 4.8] : [p.position[0], p.position[1], p.position[2] + 1.5], `Walking to ${p.name.toLowerCase()}`)) onDirect(); }}>{p.name}</Button>)}</div>}
     </div>}
     {(movementOpen || travel?.moving || (travel && travel.label !== 'At workstation')) && <div className="habitat-travel" role="status"><span>{travel?.label ?? 'At workstation'}</span>{travel?.moving && <Button size="legacy" {...button} onClick={() => stopHabitatAgent(selected)}>Stop</Button>}</div>}
     {watching && <div id="habitat-work-feed" className="habitat-work-feed"><b>{station.detail}</b><p>{authError ? 'Connect to your agent to see live work here.' : working ? 'Your agent reports active work. Their workstation reflects that state.' : 'No active work is reported. Give a brief to request a task.'}</p>{events.filter(e => e.id === selected).slice(0, 4).map((e, i) => <div key={`${e.time}-${i}`}><time>{e.time}</time> {e.line.replace(/_/g, ' ')}</div>)}</div>}

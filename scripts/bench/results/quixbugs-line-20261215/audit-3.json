@@ -1,0 +1,65 @@
+{
+  "incomplete_checks": [
+    {
+      "failures": null,
+      "kind": "proposal",
+      "name": "find_first_in_sorted",
+      "returncode": -9,
+      "sha256": "6e329dd11f313b903f8c2e2439e92e4319d6a51db28e5141d9acb39da7c2287b",
+      "wall_s": 4.006
+    },
+    {
+      "failures": null,
+      "kind": "proposal",
+      "name": "find_in_sorted",
+      "returncode": -9,
+      "sha256": "a6f9502bdc3c0654cd9fcb8a5185b1e8b3a1baa8716cbd4a6e534bff2c77e824",
+      "wall_s": 4.027
+    },
+    {
+      "failures": null,
+      "kind": "reference",
+      "name": "levenshtein",
+      "returncode": -9,
+      "sha256": "9c44bb70893dbce0af02c54f97dc56cd859cc8dbc08e2985b581d79590abe837",
+      "wall_s": 4.061
+    },
+    {
+      "failures": null,
+      "kind": "proposal",
+      "name": "sqrt",
+      "returncode": -9,
+      "sha256": "c259455a051c8dbbd881ab8506b9846628e9c725888513cfb214caccf08d4aed",
+      "wall_s": 4.017
+    }
+  ],
+  "report": {
+    "differences": [
+      {
+        "original_checks": [],
+        "original_reference": 0,
+        "repeat_checks": [],
+        "repeat_reference": null,
+        "task": "levenshtein"
+      }
+    ],
+    "original_sha256": "5b4ccfccbb4e1dfca57ceb901e316735f7cc4e8fc6d0391e300442c678220a82",
+    "repeat_control_errors": [
+      "levenshtein"
+    ],
+    "repeat_model": [
+      "detect_cycle",
+      "is_valid_parenthesization"
+    ],
+    "repeat_sha256": "391c4349165841cecd36d0164901b5b339cefd4e36d2a9d0bcc7496e8ecd7055",
+    "repeat_simulated": [
+      "detect_cycle",
+      "gcd",
+      "is_valid_parenthesization",
+      "knapsack",
+      "next_permutation",
+      "quicksort",
+      "rpn_eval"
+    ]
+  }
+}

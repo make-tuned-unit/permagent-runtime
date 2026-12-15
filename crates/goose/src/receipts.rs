@@ -202,6 +202,8 @@ struct Registry {
     counts: [AtomicU64; FIELDS.len()],
     known: [AtomicBool; FIELDS.len()],
     seen: Mutex<HashSet<(usize, String)>>,
+    // In-memory only. Never write session or decision identifiers to the sidecar.
+    decisions: Mutex<Vec<(String, String)>>,
 }
 
 impl Default for Registry {
@@ -210,6 +212,7 @@ impl Default for Registry {
             counts: std::array::from_fn(|_| AtomicU64::new(0)),
             known: std::array::from_fn(|i| AtomicBool::new(FIELDS[i].2)),
             seen: Mutex::new(HashSet::new()),
+            decisions: Mutex::new(Vec::new()),
         }
     }
 }
@@ -234,6 +237,27 @@ impl Registry {
             self.known[i].store(FIELDS[i].2, Ordering::Relaxed);
         }
         self.seen.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.decisions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }
+
+    fn record_decision(&self, session: &str, id: &str) {
+        self.decisions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((session.to_owned(), id.to_owned()));
+    }
+
+    fn session_decisions(&self, session: &str) -> Vec<String> {
+        self.decisions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|(owner, _)| owner == session)
+            .map(|(_, id)| id.clone())
+            .collect()
     }
 
     fn snapshot(&self) -> Snapshot {
@@ -335,6 +359,18 @@ pub fn record_once(area: &str, key: &str, identity: &str) {
         REGISTRY.record(area, key, 1, Some(identity));
         write_sidecar();
     }
+}
+
+/// Track decisions filed before the coordinator had a goal to attach them to.
+pub(crate) fn record_unbound_decision(session: &str, id: &str) {
+    if is_active() {
+        REGISTRY.record_decision(session, id);
+    }
+}
+
+/// Candidates only. The CLI checks their final status after the worker drain.
+pub fn session_decisions(session: &str) -> Vec<String> {
+    REGISTRY.session_decisions(session)
 }
 
 pub fn snapshot() -> Snapshot {
@@ -450,6 +486,19 @@ impl Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decision_ids_are_private_to_one_session_and_one_run() {
+        let registry = Registry::default();
+        let before = registry.snapshot();
+        registry.record_decision("coordinator", "a");
+        registry.record_decision("worker", "b");
+        registry.record_decision("coordinator", "c");
+        assert_eq!(registry.session_decisions("coordinator"), ["a", "c"]);
+        assert_eq!(registry.snapshot(), before);
+        registry.reset();
+        assert!(registry.session_decisions("coordinator").is_empty());
+    }
 
     #[test]
     fn receipts_increment_snapshot_and_deduplicate() {

@@ -22,6 +22,11 @@ describe('narrow forum shell', () => {
     expect(CSS).toMatch(/\.forum-world\s*\{[^}]*container:forum-stage \/ inline-size/);
     const q = /@container forum-stage \(max-width:520px\)\s*\{([\s\S]*?)\n\}/.exec(CSS);
     expect(q?.[1]).toMatch(/\.forum-brand \.eyebrow\s*\{\s*display:none/);
-    expect(q?.[1]).toMatch(/\.habitat-view-tools\s*\{[^}]*flex-direction:column/);
+    // The icon row stays above the title even with the chat dock open.
+    const narrow = /@container forum-stage \(max-width:660px\)\s*\{([\s\S]*?)\n\}/.exec(CSS);
+    expect(narrow?.[1]).toMatch(/\.habitat-view-tools\s*\{[^}]*max-width:calc\(100% - 24px\)/);
+    expect(narrow?.[1]).toMatch(/\.forum-lane-left\s*\{[^}]*top:72px/);
+    expect(CSS).toMatch(/\.habitat-view-tools\s*\{[^}]*flex-direction:row/);
+    expect(CSS).not.toMatch(/:has\(\.habitat-view-tools \.forum-play\) \.forum-lane-left/);
   });
 });

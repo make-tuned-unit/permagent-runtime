@@ -45,7 +45,7 @@ exports[`DOM World appearance 1024x640 dark dock-closed 1`] = `
             <div
               class="eyebrow"
             >
-              Permagent / World
+              Arrival table
             </div>
             <h1
               style="font-size: 26px; line-height: 32px; font-weight: 700;"
@@ -564,6 +564,18 @@ exports[`DOM World appearance 1024x640 dark dock-closed 1`] = `
             Overview
           </span>
         </button>
+        <button
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-water-garden"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Water garden
+          </span>
+        </button>
         <div
           class="forum-appearance-control"
         >
@@ -677,6 +689,20 @@ exports[`DOM World appearance 1024x640 dark dock-closed 1`] = `
             class="pa-btn__label"
           >
             Agent desk
+          </span>
+        </button>
+        <button
+          aria-label="Unobstructed view"
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-clear-view"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+          title="Hide controls"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Hide controls
           </span>
         </button>
       </div>
@@ -1069,7 +1095,7 @@ exports[`DOM World appearance 1024x640 dark dock-closed 1`] = `
           </details>
         </div>
         <footer>
-          Permagent / World
+          Arrival table
            
           <span>
             The Solar Forum
@@ -1126,7 +1152,7 @@ exports[`DOM World appearance 1024x640 dark dock-open 1`] = `
             <div
               class="eyebrow"
             >
-              Permagent / World
+              Arrival table
             </div>
             <h1
               style="font-size: 26px; line-height: 32px; font-weight: 700;"
@@ -1645,6 +1671,18 @@ exports[`DOM World appearance 1024x640 dark dock-open 1`] = `
             Overview
           </span>
         </button>
+        <button
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-water-garden"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Water garden
+          </span>
+        </button>
         <div
           class="forum-appearance-control"
         >
@@ -1758,6 +1796,20 @@ exports[`DOM World appearance 1024x640 dark dock-open 1`] = `
             class="pa-btn__label"
           >
             Agent desk
+          </span>
+        </button>
+        <button
+          aria-label="Unobstructed view"
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-clear-view"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+          title="Hide controls"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Hide controls
           </span>
         </button>
       </div>
@@ -2150,7 +2202,7 @@ exports[`DOM World appearance 1024x640 dark dock-open 1`] = `
           </details>
         </div>
         <footer>
-          Permagent / World
+          Arrival table
            
           <span>
             The Solar Forum
@@ -2207,7 +2259,7 @@ exports[`DOM World appearance 1024x640 silver dock-closed 1`] = `
             <div
               class="eyebrow"
             >
-              Permagent / World
+              Arrival table
             </div>
             <h1
               style="font-size: 26px; line-height: 32px; font-weight: 700;"
@@ -2726,6 +2778,18 @@ exports[`DOM World appearance 1024x640 silver dock-closed 1`] = `
             Overview
           </span>
         </button>
+        <button
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-water-garden"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Water garden
+          </span>
+        </button>
         <div
           class="forum-appearance-control"
         >
@@ -2839,6 +2903,20 @@ exports[`DOM World appearance 1024x640 silver dock-closed 1`] = `
             class="pa-btn__label"
           >
             Agent desk
+          </span>
+        </button>
+        <button
+          aria-label="Unobstructed view"
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-clear-view"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+          title="Hide controls"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Hide controls
           </span>
         </button>
       </div>
@@ -3231,7 +3309,7 @@ exports[`DOM World appearance 1024x640 silver dock-closed 1`] = `
           </details>
         </div>
         <footer>
-          Permagent / World
+          Arrival table
            
           <span>
             The Solar Forum
@@ -3288,7 +3366,7 @@ exports[`DOM World appearance 1024x640 silver dock-open 1`] = `
             <div
               class="eyebrow"
             >
-              Permagent / World
+              Arrival table
             </div>
             <h1
               style="font-size: 26px; line-height: 32px; font-weight: 700;"
@@ -3807,6 +3885,18 @@ exports[`DOM World appearance 1024x640 silver dock-open 1`] = `
             Overview
           </span>
         </button>
+        <button
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-water-garden"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Water garden
+          </span>
+        </button>
         <div
           class="forum-appearance-control"
         >
@@ -3920,6 +4010,20 @@ exports[`DOM World appearance 1024x640 silver dock-open 1`] = `
             class="pa-btn__label"
           >
             Agent desk
+          </span>
+        </button>
+        <button
+          aria-label="Unobstructed view"
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-clear-view"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+          title="Hide controls"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Hide controls
           </span>
         </button>
       </div>
@@ -4312,7 +4416,7 @@ exports[`DOM World appearance 1024x640 silver dock-open 1`] = `
           </details>
         </div>
         <footer>
-          Permagent / World
+          Arrival table
            
           <span>
             The Solar Forum
@@ -4369,7 +4473,7 @@ exports[`DOM World appearance 1280x800 dark dock-closed 1`] = `
             <div
               class="eyebrow"
             >
-              Permagent / World
+              Arrival table
             </div>
             <h1
               style="font-size: 26px; line-height: 32px; font-weight: 700;"
@@ -4888,6 +4992,18 @@ exports[`DOM World appearance 1280x800 dark dock-closed 1`] = `
             Overview
           </span>
         </button>
+        <button
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-water-garden"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Water garden
+          </span>
+        </button>
         <div
           class="forum-appearance-control"
         >
@@ -5001,6 +5117,20 @@ exports[`DOM World appearance 1280x800 dark dock-closed 1`] = `
             class="pa-btn__label"
           >
             Agent desk
+          </span>
+        </button>
+        <button
+          aria-label="Unobstructed view"
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-clear-view"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+          title="Hide controls"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Hide controls
           </span>
         </button>
       </div>
@@ -5393,7 +5523,7 @@ exports[`DOM World appearance 1280x800 dark dock-closed 1`] = `
           </details>
         </div>
         <footer>
-          Permagent / World
+          Arrival table
            
           <span>
             The Solar Forum
@@ -5450,7 +5580,7 @@ exports[`DOM World appearance 1280x800 dark dock-open 1`] = `
             <div
               class="eyebrow"
             >
-              Permagent / World
+              Arrival table
             </div>
             <h1
               style="font-size: 26px; line-height: 32px; font-weight: 700;"
@@ -5967,6 +6097,18 @@ exports[`DOM World appearance 1280x800 dark dock-open 1`] = `
             class="pa-btn__label"
           >
             Overview
+          </span>
+        </button>
+        <button
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-water-garden"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Water garden
           </span>
         </button>
         <div
@@ -6084,6 +6226,20 @@ exports[`DOM World appearance 1280x800 dark dock-open 1`] = `
             Agent desk
           </span>
         </button>
+        <button
+          aria-label="Unobstructed view"
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-clear-view"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+          title="Hide controls"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Hide controls
+          </span>
+        </button>
       </div>
     </section>
     <aside
@@ -6474,7 +6630,7 @@ exports[`DOM World appearance 1280x800 dark dock-open 1`] = `
           </details>
         </div>
         <footer>
-          Permagent / World
+          Arrival table
            
           <span>
             The Solar Forum
@@ -6531,7 +6687,7 @@ exports[`DOM World appearance 1280x800 silver dock-closed 1`] = `
             <div
               class="eyebrow"
             >
-              Permagent / World
+              Arrival table
             </div>
             <h1
               style="font-size: 26px; line-height: 32px; font-weight: 700;"
@@ -7050,6 +7206,18 @@ exports[`DOM World appearance 1280x800 silver dock-closed 1`] = `
             Overview
           </span>
         </button>
+        <button
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-water-garden"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Water garden
+          </span>
+        </button>
         <div
           class="forum-appearance-control"
         >
@@ -7163,6 +7331,20 @@ exports[`DOM World appearance 1280x800 silver dock-closed 1`] = `
             class="pa-btn__label"
           >
             Agent desk
+          </span>
+        </button>
+        <button
+          aria-label="Unobstructed view"
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-clear-view"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+          title="Hide controls"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Hide controls
           </span>
         </button>
       </div>
@@ -7555,7 +7737,7 @@ exports[`DOM World appearance 1280x800 silver dock-closed 1`] = `
           </details>
         </div>
         <footer>
-          Permagent / World
+          Arrival table
            
           <span>
             The Solar Forum
@@ -7612,7 +7794,7 @@ exports[`DOM World appearance 1280x800 silver dock-open 1`] = `
             <div
               class="eyebrow"
             >
-              Permagent / World
+              Arrival table
             </div>
             <h1
               style="font-size: 26px; line-height: 32px; font-weight: 700;"
@@ -8129,6 +8311,18 @@ exports[`DOM World appearance 1280x800 silver dock-open 1`] = `
             class="pa-btn__label"
           >
             Overview
+          </span>
+        </button>
+        <button
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-water-garden"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Water garden
           </span>
         </button>
         <div
@@ -8246,6 +8440,20 @@ exports[`DOM World appearance 1280x800 silver dock-open 1`] = `
             Agent desk
           </span>
         </button>
+        <button
+          aria-label="Unobstructed view"
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-clear-view"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+          title="Hide controls"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Hide controls
+          </span>
+        </button>
       </div>
     </section>
     <aside
@@ -8636,7 +8844,7 @@ exports[`DOM World appearance 1280x800 silver dock-open 1`] = `
           </details>
         </div>
         <footer>
-          Permagent / World
+          Arrival table
            
           <span>
             The Solar Forum
@@ -8693,7 +8901,7 @@ exports[`DOM World arrival 1024x640 dark dock-closed 1`] = `
             <div
               class="eyebrow"
             >
-              Permagent / World
+              Arrival table
             </div>
             <h1
               style="font-size: 26px; line-height: 32px; font-weight: 700;"
@@ -9212,6 +9420,18 @@ exports[`DOM World arrival 1024x640 dark dock-closed 1`] = `
             Overview
           </span>
         </button>
+        <button
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-water-garden"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Water garden
+          </span>
+        </button>
         <div
           class="forum-appearance-control"
         >
@@ -9327,6 +9547,20 @@ exports[`DOM World arrival 1024x640 dark dock-closed 1`] = `
             class="pa-btn__label"
           >
             Agent desk
+          </span>
+        </button>
+        <button
+          aria-label="Unobstructed view"
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-clear-view"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+          title="Hide controls"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Hide controls
           </span>
         </button>
       </div>
@@ -9719,7 +9953,7 @@ exports[`DOM World arrival 1024x640 dark dock-closed 1`] = `
           </details>
         </div>
         <footer>
-          Permagent / World
+          Arrival table
            
           <span>
             The Solar Forum
@@ -9776,7 +10010,7 @@ exports[`DOM World arrival 1024x640 dark dock-open 1`] = `
             <div
               class="eyebrow"
             >
-              Permagent / World
+              Arrival table
             </div>
             <h1
               style="font-size: 26px; line-height: 32px; font-weight: 700;"
@@ -10295,6 +10529,18 @@ exports[`DOM World arrival 1024x640 dark dock-open 1`] = `
             Overview
           </span>
         </button>
+        <button
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-water-garden"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Water garden
+          </span>
+        </button>
         <div
           class="forum-appearance-control"
         >
@@ -10410,6 +10656,20 @@ exports[`DOM World arrival 1024x640 dark dock-open 1`] = `
             class="pa-btn__label"
           >
             Agent desk
+          </span>
+        </button>
+        <button
+          aria-label="Unobstructed view"
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-clear-view"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+          title="Hide controls"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Hide controls
           </span>
         </button>
       </div>
@@ -10802,7 +11062,7 @@ exports[`DOM World arrival 1024x640 dark dock-open 1`] = `
           </details>
         </div>
         <footer>
-          Permagent / World
+          Arrival table
            
           <span>
             The Solar Forum
@@ -10859,7 +11119,7 @@ exports[`DOM World arrival 1024x640 silver dock-closed 1`] = `
             <div
               class="eyebrow"
             >
-              Permagent / World
+              Arrival table
             </div>
             <h1
               style="font-size: 26px; line-height: 32px; font-weight: 700;"
@@ -11378,6 +11638,18 @@ exports[`DOM World arrival 1024x640 silver dock-closed 1`] = `
             Overview
           </span>
         </button>
+        <button
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-water-garden"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Water garden
+          </span>
+        </button>
         <div
           class="forum-appearance-control"
         >
@@ -11493,6 +11765,20 @@ exports[`DOM World arrival 1024x640 silver dock-closed 1`] = `
             class="pa-btn__label"
           >
             Agent desk
+          </span>
+        </button>
+        <button
+          aria-label="Unobstructed view"
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-clear-view"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+          title="Hide controls"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Hide controls
           </span>
         </button>
       </div>
@@ -11885,7 +12171,7 @@ exports[`DOM World arrival 1024x640 silver dock-closed 1`] = `
           </details>
         </div>
         <footer>
-          Permagent / World
+          Arrival table
            
           <span>
             The Solar Forum
@@ -11942,7 +12228,7 @@ exports[`DOM World arrival 1024x640 silver dock-open 1`] = `
             <div
               class="eyebrow"
             >
-              Permagent / World
+              Arrival table
             </div>
             <h1
               style="font-size: 26px; line-height: 32px; font-weight: 700;"
@@ -12461,6 +12747,18 @@ exports[`DOM World arrival 1024x640 silver dock-open 1`] = `
             Overview
           </span>
         </button>
+        <button
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-water-garden"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Water garden
+          </span>
+        </button>
         <div
           class="forum-appearance-control"
         >
@@ -12576,6 +12874,20 @@ exports[`DOM World arrival 1024x640 silver dock-open 1`] = `
             class="pa-btn__label"
           >
             Agent desk
+          </span>
+        </button>
+        <button
+          aria-label="Unobstructed view"
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-clear-view"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+          title="Hide controls"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Hide controls
           </span>
         </button>
       </div>
@@ -12968,7 +13280,7 @@ exports[`DOM World arrival 1024x640 silver dock-open 1`] = `
           </details>
         </div>
         <footer>
-          Permagent / World
+          Arrival table
            
           <span>
             The Solar Forum
@@ -13025,7 +13337,7 @@ exports[`DOM World arrival 1280x800 dark dock-closed 1`] = `
             <div
               class="eyebrow"
             >
-              Permagent / World
+              Arrival table
             </div>
             <h1
               style="font-size: 26px; line-height: 32px; font-weight: 700;"
@@ -13544,6 +13856,18 @@ exports[`DOM World arrival 1280x800 dark dock-closed 1`] = `
             Overview
           </span>
         </button>
+        <button
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-water-garden"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Water garden
+          </span>
+        </button>
         <div
           class="forum-appearance-control"
         >
@@ -13659,6 +13983,20 @@ exports[`DOM World arrival 1280x800 dark dock-closed 1`] = `
             class="pa-btn__label"
           >
             Agent desk
+          </span>
+        </button>
+        <button
+          aria-label="Unobstructed view"
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-clear-view"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+          title="Hide controls"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Hide controls
           </span>
         </button>
       </div>
@@ -14051,7 +14389,7 @@ exports[`DOM World arrival 1280x800 dark dock-closed 1`] = `
           </details>
         </div>
         <footer>
-          Permagent / World
+          Arrival table
            
           <span>
             The Solar Forum
@@ -14108,7 +14446,7 @@ exports[`DOM World arrival 1280x800 dark dock-open 1`] = `
             <div
               class="eyebrow"
             >
-              Permagent / World
+              Arrival table
             </div>
             <h1
               style="font-size: 26px; line-height: 32px; font-weight: 700;"
@@ -14627,6 +14965,18 @@ exports[`DOM World arrival 1280x800 dark dock-open 1`] = `
             Overview
           </span>
         </button>
+        <button
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-water-garden"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Water garden
+          </span>
+        </button>
         <div
           class="forum-appearance-control"
         >
@@ -14742,6 +15092,20 @@ exports[`DOM World arrival 1280x800 dark dock-open 1`] = `
             class="pa-btn__label"
           >
             Agent desk
+          </span>
+        </button>
+        <button
+          aria-label="Unobstructed view"
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-clear-view"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+          title="Hide controls"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Hide controls
           </span>
         </button>
       </div>
@@ -15134,7 +15498,7 @@ exports[`DOM World arrival 1280x800 dark dock-open 1`] = `
           </details>
         </div>
         <footer>
-          Permagent / World
+          Arrival table
            
           <span>
             The Solar Forum
@@ -15191,7 +15555,7 @@ exports[`DOM World arrival 1280x800 silver dock-closed 1`] = `
             <div
               class="eyebrow"
             >
-              Permagent / World
+              Arrival table
             </div>
             <h1
               style="font-size: 26px; line-height: 32px; font-weight: 700;"
@@ -15710,6 +16074,18 @@ exports[`DOM World arrival 1280x800 silver dock-closed 1`] = `
             Overview
           </span>
         </button>
+        <button
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-water-garden"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Water garden
+          </span>
+        </button>
         <div
           class="forum-appearance-control"
         >
@@ -15825,6 +16201,20 @@ exports[`DOM World arrival 1280x800 silver dock-closed 1`] = `
             class="pa-btn__label"
           >
             Agent desk
+          </span>
+        </button>
+        <button
+          aria-label="Unobstructed view"
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-clear-view"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+          title="Hide controls"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Hide controls
           </span>
         </button>
       </div>
@@ -16217,7 +16607,7 @@ exports[`DOM World arrival 1280x800 silver dock-closed 1`] = `
           </details>
         </div>
         <footer>
-          Permagent / World
+          Arrival table
            
           <span>
             The Solar Forum
@@ -16274,7 +16664,7 @@ exports[`DOM World arrival 1280x800 silver dock-open 1`] = `
             <div
               class="eyebrow"
             >
-              Permagent / World
+              Arrival table
             </div>
             <h1
               style="font-size: 26px; line-height: 32px; font-weight: 700;"
@@ -16793,6 +17183,18 @@ exports[`DOM World arrival 1280x800 silver dock-open 1`] = `
             Overview
           </span>
         </button>
+        <button
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-water-garden"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Water garden
+          </span>
+        </button>
         <div
           class="forum-appearance-control"
         >
@@ -16908,6 +17310,20 @@ exports[`DOM World arrival 1280x800 silver dock-open 1`] = `
             class="pa-btn__label"
           >
             Agent desk
+          </span>
+        </button>
+        <button
+          aria-label="Unobstructed view"
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-clear-view"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+          title="Hide controls"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Hide controls
           </span>
         </button>
       </div>
@@ -17300,7 +17716,7 @@ exports[`DOM World arrival 1280x800 silver dock-open 1`] = `
           </details>
         </div>
         <footer>
-          Permagent / World
+          Arrival table
            
           <span>
             The Solar Forum
@@ -17357,7 +17773,7 @@ exports[`DOM World desk 1024x640 dark dock-closed 1`] = `
             <div
               class="eyebrow"
             >
-              Permagent / World
+              Arrival table
             </div>
             <h1
               style="font-size: 26px; line-height: 32px; font-weight: 700;"
@@ -17685,6 +18101,18 @@ exports[`DOM World desk 1024x640 dark dock-closed 1`] = `
             class="pa-btn__label"
           >
             Overview
+          </span>
+        </button>
+        <button
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-water-garden"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Water garden
           </span>
         </button>
         <div
@@ -18193,7 +18621,7 @@ exports[`DOM World desk 1024x640 dark dock-closed 1`] = `
           </details>
         </div>
         <footer>
-          Permagent / World
+          Arrival table
            
           <span>
             The Solar Forum
@@ -18250,7 +18678,7 @@ exports[`DOM World desk 1024x640 dark dock-open 1`] = `
             <div
               class="eyebrow"
             >
-              Permagent / World
+              Arrival table
             </div>
             <h1
               style="font-size: 26px; line-height: 32px; font-weight: 700;"
@@ -18578,6 +19006,18 @@ exports[`DOM World desk 1024x640 dark dock-open 1`] = `
             class="pa-btn__label"
           >
             Overview
+          </span>
+        </button>
+        <button
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-water-garden"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Water garden
           </span>
         </button>
         <div
@@ -19086,7 +19526,7 @@ exports[`DOM World desk 1024x640 dark dock-open 1`] = `
           </details>
         </div>
         <footer>
-          Permagent / World
+          Arrival table
            
           <span>
             The Solar Forum
@@ -19143,7 +19583,7 @@ exports[`DOM World desk 1024x640 silver dock-closed 1`] = `
             <div
               class="eyebrow"
             >
-              Permagent / World
+              Arrival table
             </div>
             <h1
               style="font-size: 26px; line-height: 32px; font-weight: 700;"
@@ -19471,6 +19911,18 @@ exports[`DOM World desk 1024x640 silver dock-closed 1`] = `
             class="pa-btn__label"
           >
             Overview
+          </span>
+        </button>
+        <button
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-water-garden"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Water garden
           </span>
         </button>
         <div
@@ -19979,7 +20431,7 @@ exports[`DOM World desk 1024x640 silver dock-closed 1`] = `
           </details>
         </div>
         <footer>
-          Permagent / World
+          Arrival table
            
           <span>
             The Solar Forum
@@ -20036,7 +20488,7 @@ exports[`DOM World desk 1024x640 silver dock-open 1`] = `
             <div
               class="eyebrow"
             >
-              Permagent / World
+              Arrival table
             </div>
             <h1
               style="font-size: 26px; line-height: 32px; font-weight: 700;"
@@ -20364,6 +20816,18 @@ exports[`DOM World desk 1024x640 silver dock-open 1`] = `
             class="pa-btn__label"
           >
             Overview
+          </span>
+        </button>
+        <button
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-water-garden"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Water garden
           </span>
         </button>
         <div
@@ -20872,7 +21336,7 @@ exports[`DOM World desk 1024x640 silver dock-open 1`] = `
           </details>
         </div>
         <footer>
-          Permagent / World
+          Arrival table
            
           <span>
             The Solar Forum
@@ -20929,7 +21393,7 @@ exports[`DOM World desk 1280x800 dark dock-closed 1`] = `
             <div
               class="eyebrow"
             >
-              Permagent / World
+              Arrival table
             </div>
             <h1
               style="font-size: 26px; line-height: 32px; font-weight: 700;"
@@ -21257,6 +21721,18 @@ exports[`DOM World desk 1280x800 dark dock-closed 1`] = `
             class="pa-btn__label"
           >
             Overview
+          </span>
+        </button>
+        <button
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-water-garden"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Water garden
           </span>
         </button>
         <div
@@ -21765,7 +22241,7 @@ exports[`DOM World desk 1280x800 dark dock-closed 1`] = `
           </details>
         </div>
         <footer>
-          Permagent / World
+          Arrival table
            
           <span>
             The Solar Forum
@@ -21822,7 +22298,7 @@ exports[`DOM World desk 1280x800 dark dock-open 1`] = `
             <div
               class="eyebrow"
             >
-              Permagent / World
+              Arrival table
             </div>
             <h1
               style="font-size: 26px; line-height: 32px; font-weight: 700;"
@@ -22150,6 +22626,18 @@ exports[`DOM World desk 1280x800 dark dock-open 1`] = `
             class="pa-btn__label"
           >
             Overview
+          </span>
+        </button>
+        <button
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-water-garden"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Water garden
           </span>
         </button>
         <div
@@ -22658,7 +23146,7 @@ exports[`DOM World desk 1280x800 dark dock-open 1`] = `
           </details>
         </div>
         <footer>
-          Permagent / World
+          Arrival table
            
           <span>
             The Solar Forum
@@ -22715,7 +23203,7 @@ exports[`DOM World desk 1280x800 silver dock-closed 1`] = `
             <div
               class="eyebrow"
             >
-              Permagent / World
+              Arrival table
             </div>
             <h1
               style="font-size: 26px; line-height: 32px; font-weight: 700;"
@@ -23043,6 +23531,18 @@ exports[`DOM World desk 1280x800 silver dock-closed 1`] = `
             class="pa-btn__label"
           >
             Overview
+          </span>
+        </button>
+        <button
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-water-garden"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Water garden
           </span>
         </button>
         <div
@@ -23551,7 +24051,7 @@ exports[`DOM World desk 1280x800 silver dock-closed 1`] = `
           </details>
         </div>
         <footer>
-          Permagent / World
+          Arrival table
            
           <span>
             The Solar Forum
@@ -23608,7 +24108,7 @@ exports[`DOM World desk 1280x800 silver dock-open 1`] = `
             <div
               class="eyebrow"
             >
-              Permagent / World
+              Arrival table
             </div>
             <h1
               style="font-size: 26px; line-height: 32px; font-weight: 700;"
@@ -23938,6 +24438,18 @@ exports[`DOM World desk 1280x800 silver dock-open 1`] = `
             Overview
           </span>
         </button>
+        <button
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-water-garden"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Water garden
+          </span>
+        </button>
         <div
           class="forum-appearance-control"
         >
@@ -24444,7 +24956,7 @@ exports[`DOM World desk 1280x800 silver dock-open 1`] = `
           </details>
         </div>
         <footer>
-          Permagent / World
+          Arrival table
            
           <span>
             The Solar Forum
@@ -24501,7 +25013,7 @@ exports[`DOM World overview 1024x640 dark dock-closed 1`] = `
             <div
               class="eyebrow"
             >
-              Permagent / World
+              Overview
             </div>
             <h1
               style="font-size: 26px; line-height: 32px; font-weight: 700;"
@@ -25019,6 +25531,18 @@ exports[`DOM World overview 1024x640 dark dock-closed 1`] = `
             Overview
           </span>
         </button>
+        <button
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-water-garden"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Water garden
+          </span>
+        </button>
         <div
           class="forum-appearance-control"
         >
@@ -25134,6 +25658,20 @@ exports[`DOM World overview 1024x640 dark dock-closed 1`] = `
             class="pa-btn__label"
           >
             Agent desk
+          </span>
+        </button>
+        <button
+          aria-label="Unobstructed view"
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-clear-view"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+          title="Hide controls"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Hide controls
           </span>
         </button>
       </div>
@@ -25526,7 +26064,7 @@ exports[`DOM World overview 1024x640 dark dock-closed 1`] = `
           </details>
         </div>
         <footer>
-          Permagent / World
+          Overview
            
           <span>
             The Solar Forum
@@ -25583,7 +26121,7 @@ exports[`DOM World overview 1024x640 dark dock-open 1`] = `
             <div
               class="eyebrow"
             >
-              Permagent / World
+              Overview
             </div>
             <h1
               style="font-size: 26px; line-height: 32px; font-weight: 700;"
@@ -26101,6 +26639,18 @@ exports[`DOM World overview 1024x640 dark dock-open 1`] = `
             Overview
           </span>
         </button>
+        <button
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-water-garden"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Water garden
+          </span>
+        </button>
         <div
           class="forum-appearance-control"
         >
@@ -26216,6 +26766,20 @@ exports[`DOM World overview 1024x640 dark dock-open 1`] = `
             class="pa-btn__label"
           >
             Agent desk
+          </span>
+        </button>
+        <button
+          aria-label="Unobstructed view"
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-clear-view"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+          title="Hide controls"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Hide controls
           </span>
         </button>
       </div>
@@ -26608,7 +27172,7 @@ exports[`DOM World overview 1024x640 dark dock-open 1`] = `
           </details>
         </div>
         <footer>
-          Permagent / World
+          Overview
            
           <span>
             The Solar Forum
@@ -26665,7 +27229,7 @@ exports[`DOM World overview 1024x640 silver dock-closed 1`] = `
             <div
               class="eyebrow"
             >
-              Permagent / World
+              Overview
             </div>
             <h1
               style="font-size: 26px; line-height: 32px; font-weight: 700;"
@@ -27183,6 +27747,18 @@ exports[`DOM World overview 1024x640 silver dock-closed 1`] = `
             Overview
           </span>
         </button>
+        <button
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-water-garden"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Water garden
+          </span>
+        </button>
         <div
           class="forum-appearance-control"
         >
@@ -27298,6 +27874,20 @@ exports[`DOM World overview 1024x640 silver dock-closed 1`] = `
             class="pa-btn__label"
           >
             Agent desk
+          </span>
+        </button>
+        <button
+          aria-label="Unobstructed view"
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-clear-view"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+          title="Hide controls"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Hide controls
           </span>
         </button>
       </div>
@@ -27690,7 +28280,7 @@ exports[`DOM World overview 1024x640 silver dock-closed 1`] = `
           </details>
         </div>
         <footer>
-          Permagent / World
+          Overview
            
           <span>
             The Solar Forum
@@ -27747,7 +28337,7 @@ exports[`DOM World overview 1024x640 silver dock-open 1`] = `
             <div
               class="eyebrow"
             >
-              Permagent / World
+              Overview
             </div>
             <h1
               style="font-size: 26px; line-height: 32px; font-weight: 700;"
@@ -28265,6 +28855,18 @@ exports[`DOM World overview 1024x640 silver dock-open 1`] = `
             Overview
           </span>
         </button>
+        <button
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-water-garden"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Water garden
+          </span>
+        </button>
         <div
           class="forum-appearance-control"
         >
@@ -28380,6 +28982,20 @@ exports[`DOM World overview 1024x640 silver dock-open 1`] = `
             class="pa-btn__label"
           >
             Agent desk
+          </span>
+        </button>
+        <button
+          aria-label="Unobstructed view"
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-clear-view"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+          title="Hide controls"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Hide controls
           </span>
         </button>
       </div>
@@ -28772,7 +29388,7 @@ exports[`DOM World overview 1024x640 silver dock-open 1`] = `
           </details>
         </div>
         <footer>
-          Permagent / World
+          Overview
            
           <span>
             The Solar Forum
@@ -28829,7 +29445,7 @@ exports[`DOM World overview 1280x800 dark dock-closed 1`] = `
             <div
               class="eyebrow"
             >
-              Permagent / World
+              Overview
             </div>
             <h1
               style="font-size: 26px; line-height: 32px; font-weight: 700;"
@@ -29347,6 +29963,18 @@ exports[`DOM World overview 1280x800 dark dock-closed 1`] = `
             Overview
           </span>
         </button>
+        <button
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-water-garden"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Water garden
+          </span>
+        </button>
         <div
           class="forum-appearance-control"
         >
@@ -29462,6 +30090,20 @@ exports[`DOM World overview 1280x800 dark dock-closed 1`] = `
             class="pa-btn__label"
           >
             Agent desk
+          </span>
+        </button>
+        <button
+          aria-label="Unobstructed view"
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-clear-view"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+          title="Hide controls"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Hide controls
           </span>
         </button>
       </div>
@@ -29854,7 +30496,7 @@ exports[`DOM World overview 1280x800 dark dock-closed 1`] = `
           </details>
         </div>
         <footer>
-          Permagent / World
+          Overview
            
           <span>
             The Solar Forum
@@ -29911,7 +30553,7 @@ exports[`DOM World overview 1280x800 dark dock-open 1`] = `
             <div
               class="eyebrow"
             >
-              Permagent / World
+              Overview
             </div>
             <h1
               style="font-size: 26px; line-height: 32px; font-weight: 700;"
@@ -30429,6 +31071,18 @@ exports[`DOM World overview 1280x800 dark dock-open 1`] = `
             Overview
           </span>
         </button>
+        <button
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-water-garden"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Water garden
+          </span>
+        </button>
         <div
           class="forum-appearance-control"
         >
@@ -30546,6 +31200,20 @@ exports[`DOM World overview 1280x800 dark dock-open 1`] = `
             Agent desk
           </span>
         </button>
+        <button
+          aria-label="Unobstructed view"
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-clear-view"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+          title="Hide controls"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Hide controls
+          </span>
+        </button>
       </div>
     </section>
     <aside
@@ -30936,7 +31604,7 @@ exports[`DOM World overview 1280x800 dark dock-open 1`] = `
           </details>
         </div>
         <footer>
-          Permagent / World
+          Overview
            
           <span>
             The Solar Forum
@@ -30993,7 +31661,7 @@ exports[`DOM World overview 1280x800 silver dock-closed 1`] = `
             <div
               class="eyebrow"
             >
-              Permagent / World
+              Overview
             </div>
             <h1
               style="font-size: 26px; line-height: 32px; font-weight: 700;"
@@ -31511,6 +32179,18 @@ exports[`DOM World overview 1280x800 silver dock-closed 1`] = `
             Overview
           </span>
         </button>
+        <button
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-water-garden"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Water garden
+          </span>
+        </button>
         <div
           class="forum-appearance-control"
         >
@@ -31626,6 +32306,20 @@ exports[`DOM World overview 1280x800 silver dock-closed 1`] = `
             class="pa-btn__label"
           >
             Agent desk
+          </span>
+        </button>
+        <button
+          aria-label="Unobstructed view"
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-clear-view"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+          title="Hide controls"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Hide controls
           </span>
         </button>
       </div>
@@ -32018,7 +32712,7 @@ exports[`DOM World overview 1280x800 silver dock-closed 1`] = `
           </details>
         </div>
         <footer>
-          Permagent / World
+          Overview
            
           <span>
             The Solar Forum
@@ -32075,7 +32769,7 @@ exports[`DOM World overview 1280x800 silver dock-open 1`] = `
             <div
               class="eyebrow"
             >
-              Permagent / World
+              Overview
             </div>
             <h1
               style="font-size: 26px; line-height: 32px; font-weight: 700;"
@@ -32593,6 +33287,18 @@ exports[`DOM World overview 1280x800 silver dock-open 1`] = `
             Overview
           </span>
         </button>
+        <button
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-water-garden"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Water garden
+          </span>
+        </button>
         <div
           class="forum-appearance-control"
         >
@@ -32708,6 +33414,20 @@ exports[`DOM World overview 1280x800 silver dock-open 1`] = `
             class="pa-btn__label"
           >
             Agent desk
+          </span>
+        </button>
+        <button
+          aria-label="Unobstructed view"
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-clear-view"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+          title="Hide controls"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Hide controls
           </span>
         </button>
       </div>
@@ -33100,7 +33820,7 @@ exports[`DOM World overview 1280x800 silver dock-open 1`] = `
           </details>
         </div>
         <footer>
-          Permagent / World
+          Overview
            
           <span>
             The Solar Forum
@@ -33157,7 +33877,7 @@ exports[`DOM World overview-desk 1024x640 dark dock-closed 1`] = `
             <div
               class="eyebrow"
             >
-              Permagent / World
+              Overview
             </div>
             <h1
               style="font-size: 26px; line-height: 32px; font-weight: 700;"
@@ -33484,6 +34204,18 @@ exports[`DOM World overview-desk 1024x640 dark dock-closed 1`] = `
             class="pa-btn__label"
           >
             Overview
+          </span>
+        </button>
+        <button
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-water-garden"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Water garden
           </span>
         </button>
         <div
@@ -33992,7 +34724,7 @@ exports[`DOM World overview-desk 1024x640 dark dock-closed 1`] = `
           </details>
         </div>
         <footer>
-          Permagent / World
+          Overview
            
           <span>
             The Solar Forum
@@ -34049,7 +34781,7 @@ exports[`DOM World overview-desk 1024x640 dark dock-open 1`] = `
             <div
               class="eyebrow"
             >
-              Permagent / World
+              Overview
             </div>
             <h1
               style="font-size: 26px; line-height: 32px; font-weight: 700;"
@@ -34376,6 +35108,18 @@ exports[`DOM World overview-desk 1024x640 dark dock-open 1`] = `
             class="pa-btn__label"
           >
             Overview
+          </span>
+        </button>
+        <button
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-water-garden"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Water garden
           </span>
         </button>
         <div
@@ -34884,7 +35628,7 @@ exports[`DOM World overview-desk 1024x640 dark dock-open 1`] = `
           </details>
         </div>
         <footer>
-          Permagent / World
+          Overview
            
           <span>
             The Solar Forum
@@ -34941,7 +35685,7 @@ exports[`DOM World overview-desk 1024x640 silver dock-closed 1`] = `
             <div
               class="eyebrow"
             >
-              Permagent / World
+              Overview
             </div>
             <h1
               style="font-size: 26px; line-height: 32px; font-weight: 700;"
@@ -35268,6 +36012,18 @@ exports[`DOM World overview-desk 1024x640 silver dock-closed 1`] = `
             class="pa-btn__label"
           >
             Overview
+          </span>
+        </button>
+        <button
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-water-garden"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Water garden
           </span>
         </button>
         <div
@@ -35776,7 +36532,7 @@ exports[`DOM World overview-desk 1024x640 silver dock-closed 1`] = `
           </details>
         </div>
         <footer>
-          Permagent / World
+          Overview
            
           <span>
             The Solar Forum
@@ -35833,7 +36589,7 @@ exports[`DOM World overview-desk 1024x640 silver dock-open 1`] = `
             <div
               class="eyebrow"
             >
-              Permagent / World
+              Overview
             </div>
             <h1
               style="font-size: 26px; line-height: 32px; font-weight: 700;"
@@ -36160,6 +36916,18 @@ exports[`DOM World overview-desk 1024x640 silver dock-open 1`] = `
             class="pa-btn__label"
           >
             Overview
+          </span>
+        </button>
+        <button
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-water-garden"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Water garden
           </span>
         </button>
         <div
@@ -36668,7 +37436,7 @@ exports[`DOM World overview-desk 1024x640 silver dock-open 1`] = `
           </details>
         </div>
         <footer>
-          Permagent / World
+          Overview
            
           <span>
             The Solar Forum
@@ -36725,7 +37493,7 @@ exports[`DOM World overview-desk 1280x800 dark dock-closed 1`] = `
             <div
               class="eyebrow"
             >
-              Permagent / World
+              Overview
             </div>
             <h1
               style="font-size: 26px; line-height: 32px; font-weight: 700;"
@@ -37052,6 +37820,18 @@ exports[`DOM World overview-desk 1280x800 dark dock-closed 1`] = `
             class="pa-btn__label"
           >
             Overview
+          </span>
+        </button>
+        <button
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-water-garden"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Water garden
           </span>
         </button>
         <div
@@ -37560,7 +38340,7 @@ exports[`DOM World overview-desk 1280x800 dark dock-closed 1`] = `
           </details>
         </div>
         <footer>
-          Permagent / World
+          Overview
            
           <span>
             The Solar Forum
@@ -37617,7 +38397,7 @@ exports[`DOM World overview-desk 1280x800 dark dock-open 1`] = `
             <div
               class="eyebrow"
             >
-              Permagent / World
+              Overview
             </div>
             <h1
               style="font-size: 26px; line-height: 32px; font-weight: 700;"
@@ -37944,6 +38724,18 @@ exports[`DOM World overview-desk 1280x800 dark dock-open 1`] = `
             class="pa-btn__label"
           >
             Overview
+          </span>
+        </button>
+        <button
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-water-garden"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Water garden
           </span>
         </button>
         <div
@@ -38452,7 +39244,7 @@ exports[`DOM World overview-desk 1280x800 dark dock-open 1`] = `
           </details>
         </div>
         <footer>
-          Permagent / World
+          Overview
            
           <span>
             The Solar Forum
@@ -38509,7 +39301,7 @@ exports[`DOM World overview-desk 1280x800 silver dock-closed 1`] = `
             <div
               class="eyebrow"
             >
-              Permagent / World
+              Overview
             </div>
             <h1
               style="font-size: 26px; line-height: 32px; font-weight: 700;"
@@ -38836,6 +39628,18 @@ exports[`DOM World overview-desk 1280x800 silver dock-closed 1`] = `
             class="pa-btn__label"
           >
             Overview
+          </span>
+        </button>
+        <button
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-water-garden"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Water garden
           </span>
         </button>
         <div
@@ -39344,7 +40148,7 @@ exports[`DOM World overview-desk 1280x800 silver dock-closed 1`] = `
           </details>
         </div>
         <footer>
-          Permagent / World
+          Overview
            
           <span>
             The Solar Forum
@@ -39401,7 +40205,7 @@ exports[`DOM World overview-desk 1280x800 silver dock-open 1`] = `
             <div
               class="eyebrow"
             >
-              Permagent / World
+              Overview
             </div>
             <h1
               style="font-size: 26px; line-height: 32px; font-weight: 700;"
@@ -39728,6 +40532,18 @@ exports[`DOM World overview-desk 1280x800 silver dock-open 1`] = `
             class="pa-btn__label"
           >
             Overview
+          </span>
+        </button>
+        <button
+          aria-pressed="false"
+          class="pa-btn pa-btn--bare world-water-garden"
+          data-size="regular"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+        >
+          <span
+            class="pa-btn__label"
+          >
+            Water garden
           </span>
         </button>
         <div
@@ -40236,7 +41052,7 @@ exports[`DOM World overview-desk 1280x800 silver dock-open 1`] = `
           </details>
         </div>
         <footer>
-          Permagent / World
+          Overview
            
           <span>
             The Solar Forum

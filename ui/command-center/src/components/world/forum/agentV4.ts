@@ -20,6 +20,7 @@ import { AGENT_LOOK, type AgentLookId, type AgentOptic, type OpticShape } from '
 import { acquireSharedMaterial, cloneHeroAsset, heroEyeColor, heroEyeIntensity, heroIdentity, makeRobotMaterial } from './heroBlueprint';
 import { opticPose, patchAgentOpticMaterial } from './heroOptic';
 import type { WorldOpticMode } from './heroRobot';
+import { createAgentExpression } from './agentExpression';
 import { heroNode } from './heroRig';
 
 type Ctx2D = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
@@ -179,6 +180,7 @@ function createFaceTexture(id: string): CanvasTexture | null {
   ctx.fillStyle = '#000000';
   ctx.fillRect(0, 0, maybeCanvas.width, maybeCanvas.height);
   ctx.fillStyle = '#ffffff';
+  ctx.strokeStyle = '#ffffff';
   ctx.translate(maybeCanvas.width * 0.5, maybeCanvas.height * 0.5);
   ctx.rotate(-look.optic.slant);
 
@@ -261,7 +263,7 @@ function faceplatePointFromHead(head: Object3D | undefined, point: Vector2): Vec
   return new Vector2(headPoint.x, headPoint.y);
 }
 
-export function assembleAgentV4(scene: Object3D, id: string, opticMode: WorldOpticMode = 'legacy'): HeroRobotParts {
+export function assembleAgentV4(scene: Object3D, id: string, opticMode: WorldOpticMode = 'expressive'): HeroRobotParts {
   const object = cloneHeroAsset(scene, 'robot');
   const materials: Material[] = [];
   const ownMaterials: Material[] = [];
@@ -282,7 +284,7 @@ export function assembleAgentV4(scene: Object3D, id: string, opticMode: WorldOpt
       materials.push(cached);
     } else if (source.name.startsWith('Faceplate')) {
       const face = makeRobotMaterial(source, heroIdentity(id).ceramicTint);
-      if (opticMode === 'shader' && look) {
+      if (opticMode !== 'legacy' && look) {
         opticFaceMaterial = face;
       } else {
         face.emissiveMap = createFaceTexture(id);
@@ -367,7 +369,15 @@ export function assembleAgentV4(scene: Object3D, id: string, opticMode: WorldOpt
     mouth.scale.set(0.055, 0.004, 0.013);
     object.userData.mouthBaseScale = { x: 0.055, y: 0.004, z: 0.013 };
   }
-  if (opticFaceMaterial && look) {
+  if (opticMode === 'expressive' && head && opticFaceMaterial && look) {
+    const { mesh, binding } = createAgentExpression(id as AgentLookId, heroEyeColor(id), heroEyeIntensity(id, false, 'idle'));
+    head.add(mesh);
+    geometries.push(mesh.geometry);
+    ownMaterials.push(mesh.material);
+    materials.push(mesh.material);
+    opticBinding = binding;
+    mouth.visible = false;
+  } else if (opticFaceMaterial && look) {
     const voiceCenter = faceplatePointFromHead(head, new Vector2(mouth.position.x, mouth.position.y));
     const initial = opticPose({ eyesX: 0, eyesY: 1, mouth: { w: 0.05, h: 0.004 } }, look.optic, heroEyeColor(id), heroEyeIntensity(id, false, 'idle'), voiceCenter);
     opticBinding = patchAgentOpticMaterial(opticFaceMaterial, look.optic, initial, id === 'henry');

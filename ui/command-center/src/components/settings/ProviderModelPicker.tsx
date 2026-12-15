@@ -131,7 +131,7 @@ export function ProviderModelPicker({ value, onChange, onUseSession, sessionActi
   }, [configured, models]);
 
   const selectedProvider = providers.find(p => p.name === value.provider);
-  const selectedLabel = value.model ? describeModel(value.model).label : null;
+  const selectedLabel = !sessionActive && value.model ? describeModel(value.model).label : null;
 
   const visible = useMemo(() => {
     const q = query.trim();
@@ -364,6 +364,7 @@ export function ProviderModelPicker({ value, onChange, onUseSession, sessionActi
           type="button"
           role="menuitem"
           className="pa-btn w-full"
+          aria-current={sessionActive || undefined}
           onClick={() => { onUseSession(); setOpen(false); }}
           style={{
             '--pa-btn-fg': sessionActive ? colors.accentText : colors.text,
@@ -432,7 +433,7 @@ export function ProviderModelPicker({ value, onChange, onUseSession, sessionActi
             >{modelErrors[provider.name]}</div>}
 
             {isExpanded && entries.map(entry => {
-              const active = value.provider === provider.name && value.model === entry.id;
+              const active = !sessionActive && value.provider === provider.name && value.model === entry.id;
               return <button
                 type="button"
                 role="menuitem"

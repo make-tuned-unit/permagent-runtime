@@ -1,74 +1,21 @@
-import { useRef, useEffect, useMemo, useState, useCallback, type CSSProperties } from 'react';
-import { FiChevronDown, FiMessageSquare, FiVolume2 } from 'react-icons/fi';
+import { useRef, useEffect, useLayoutEffect, useMemo, useState, useCallback, type CSSProperties } from 'react';
+import { FiChevronDown, FiVolume2 } from 'react-icons/fi';
 import { useCommandCenter } from '../../lib/store';
 import { font, radius, space, textSize, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
-import { BUBBLE_MAX_WIDTH, MessageBubble } from './MessageBubble';
-import { AssistantWorkGroup, groupChatItems } from './AssistantWorkGroup';
+import { BUBBLE_MAX_WIDTH, TranscriptBubble } from './MessageBubble';
+import { AssistantWorkGroup, type GroupedChatItem } from './AssistantWorkGroup';
 import { StreamingIndicator } from './StreamingIndicator';
 import { usePersona } from '../settings/useSettings';
 import { useVoicePreview } from '../../lib/useVoices';
 import { hasSpokenKey, markReplySpoken, replyDedupeKey } from '../../lib/speakReplies';
-import type { ChatMessage } from '../../lib/store';
 
 import { Tooltip } from '../common/Tooltip';
 import { useEnteringIds } from '../common/useEnteringIds';
 import { resetActivitySource, useFeedActivity } from '../common/useSurfaceMotion';
-import { toolActivityId } from '../tool-results/ToolResult';
-import type { ActivitySnapshot } from '../../lib/surfaceActivity';
-/** A contentless assistant message renders as a bare name-and-time bubble —
- *  which is exactly what the streaming placeholder is before its first token,
- *  sitting above the StreamingIndicator as a second empty bubble (reported
- *  2026-08-06). Nothing to read ⇒ nothing to draw; the indicator alone
- *  carries the in-flight state. Exported pure for the regression test.
- *
- *  The rule is role-agnostic: it used to exempt every non-assistant message,
- *  so an empty user-role message (a tool-result carrier from history, 2026-09-24)
- *  drew a bare "You 03:21 PM" bubble between two assistant turns. The carrier is
- *  dropped where history is converted (isToolResultCarrier); this is the
- *  backstop so no role can ever draw a bubble with nothing in it. */
-export function isRenderableChatMessage(msg: ChatMessage): boolean {
-  return !!msg.content?.trim()
-    || !!msg.thinking?.trim()
-    || (msg.images?.length ?? 0) > 0
-    || (msg.tool_calls?.length ?? 0) > 0
-    || !!msg.context_attached
-    // A turn that produced only a notice ("out of credit") has no text and no
-    // tools, and was dropped here — which is how a daemon that explained
-    // itself on every turn still read as an agent saying nothing at all.
-    || !!msg.notice;
-}
-
-/** The entrance key of each row: the turn it belongs to (user messages count
- *  the turns) and its role. Every assistant row of one turn shares a key, so a
- *  reply that is split into several rows when the turn finishes is still the
- *  one reply the owner watched arrive. Exported pure for its test. */
-export function turnSlotKeys(messages: readonly ChatMessage[]): string[] {
-  let turn = 0;
-  return messages.map(m => {
-    if (m.role === 'user') turn += 1;
-    return `${turn}:${m.role}`;
-  });
-}
-
-/** What the motion layer is told about tool calls, and only what the data says:
- *  a call is running only if it arrived on the live stream of the turn in
- *  flight and is not parked for the owner's approval. A result-less call from
- *  history, or one waiting for approval, is not fed at all. A result is a
- *  confirmed finish. Exported pure for its test. */
-export function toolSnapshot(messages: readonly ChatMessage[], streaming: boolean): ActivitySnapshot {
-  const entities: { id: string; revision: string }[] = [];
-  const terminalIds: string[] = [];
-  for (const m of messages) {
-    (m.tool_calls ?? []).forEach((tc, i) => {
-      const id = toolActivityId(m.id, tc, i);
-      if (tc.result !== undefined) terminalIds.push(id);
-      else if (streaming && tc.live === true && tc.awaitingApproval !== true) entities.push({ id, revision: 'running' });
-    });
-  }
-  return { source: 'tools', entities, ok: true, terminalIds };
-}
+import { chatTimeline, type ChatTimeline } from './chatTimeline';
+export { isRenderableChatMessage, turnSlotKeys, toolSnapshot } from './chatTimeline';
 
 /** Slack, in pixels, that still counts as "reading the live end" — someone a
  *  line or two off the bottom is following the stream, not browsing history. */
@@ -105,9 +52,29 @@ export function isLayoutDrivenScroll(
   return now.scrollHeight - now.scrollTop - now.clientHeight <= explained;
 }
 
+function renderChatItem(item: GroupedChatItem, entering: ReadonlySet<string>, agentName: string, streamId: string | null) {
+  return item.kind === 'work_group' ? (
+    <AssistantWorkGroup
+      key={item.id}
+      messages={item.messages}
+      active={item.active}
+      entering={entering.has(item.slotKey)}
+    />
+  ) : (
+    <TranscriptBubble
+      key={item.message.id}
+      message={item.message}
+      agentName={agentName}
+      isLiveStream={streamId === item.message.id}
+      entering={entering.has(item.slotKey)}
+    />
+  );
+}
+
 export function MessageList() {
   const { colors } = useTheme();
   const chatMessages = useCommandCenter(s => s.chatMessages);
+  const streamId = useCommandCenter(s => s._streamingMessageId);
   const isStreaming = useCommandCenter(s => s.isStreaming);
   const agentName = useCommandCenter(s => s.agentName);
   // C8 / #568 lesson: a transient history-load failure surfaces inline with a
@@ -136,6 +103,7 @@ export function MessageList() {
   const chatSendNonce = useCommandCenter(s => s.chatSendNonce);
 
   const scrollRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   const [autoScroll, setAutoScroll] = useState(true);
   const [showJump, setShowJump] = useState(false);
   // Where our own last scroll write landed, so the scroll event it provokes is
@@ -162,7 +130,8 @@ export function MessageList() {
     if (pinFrame.current !== null) return; // a write is already queued this frame
     pinFrame.current = requestAnimationFrame(() => {
       pinFrame.current = null;
-      pinToBottom();
+      // The reader may have scrolled away since this frame was queued.
+      if (autoScrollRef.current) pinToBottom();
     });
   }, [pinToBottom]);
 
@@ -175,20 +144,24 @@ export function MessageList() {
     schedulePin();
   }, [schedulePin]);
 
-  // Keep the baseline fresh while the box resizes with nobody scrolling (the
-  // composer growing): otherwise the reader's first scroll-up afterwards would
-  // read as layout-driven and be re-pinned. Feature-detected for jsdom.
+  // A paced reply, an image or deferred formatting can change height long
+  // after the final store update. Observe one content box for the whole list.
   useEffect(() => {
     const el = scrollRef.current;
-    if (!el || typeof ResizeObserver === 'undefined') return;
+    const content = contentRef.current;
+    if (!el || !content || typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(() => {
-      if (autoScrollRef.current) {
-        pinnedSize.current = { scrollHeight: el.scrollHeight, clientHeight: el.clientHeight };
-      }
+      if (!autoScrollRef.current) return;
+      const { scrollHeight, clientHeight } = el;
+      const previous = pinnedSize.current;
+      if (previous?.scrollHeight === scrollHeight && previous.clientHeight === clientHeight) return;
+      pinnedSize.current = { scrollHeight, clientHeight };
+      schedulePin();
     });
     ro.observe(el);
+    ro.observe(content);
     return () => ro.disconnect();
-  }, []);
+  }, [schedulePin]);
 
   const handleScroll = useCallback(() => {
     const el = scrollRef.current;
@@ -212,31 +185,19 @@ export function MessageList() {
     setShowJump(!atBottom);
   }, [schedulePin]);
 
-  const timeline = useMemo(() => {
-    return [...chatMessages].sort((a, b) =>
-      new Date(a.timestamp || 0).getTime() - new Date(b.timestamp || 0).getTime()
-    );
-  }, [chatMessages]);
-  const renderable = useMemo(() => timeline.filter(isRenderableChatMessage), [timeline]);
-  // A message that arrives after the conversation has loaded enters once; the
-  // loaded history, a remount or another session's history never animates.
-  // Keyed by TURN and role (`turnSlotKeys`), not by message id or position: the
-  // Finish rehydrate swaps a streamed reply's client id for the daemon's AND
-  // splits the one live aggregate into several rows (text, tools, text), none
-  // of which is new to the owner.
-  const slotKeys = useMemo(() => turnSlotKeys(renderable), [renderable]);
-  const groupedItems = useMemo(
-    () => groupChatItems(renderable, slotKeys, isStreaming),
-    [renderable, slotKeys, isStreaming],
-  );
-  const entering = useEnteringIds(`chat:${chatSessionId ?? ''}`, chatHistoryLoaded ? [...new Set(slotKeys)] : null);
+  const previous = useRef<ChatTimeline>();
+  const timeline = useMemo(() => chatTimeline(chatMessages, isStreaming, previous.current), [chatMessages, isStreaming]);
+  useLayoutEffect(() => { previous.current = timeline; }, [timeline]);
+  const entering = useEnteringIds(`chat:${chatSessionId ?? ''}`, chatHistoryLoaded ? timeline.slots : null);
+  // Keep the list flat so completing a turn never remounts a paced bubble.
+  const history = useMemo(() => timeline.history.map(item => renderChatItem(item, entering, agentName, streamId)),
+    [timeline.history, entering, agentName, streamId]);
 
   // Tool calls: a live call without a result is running (never one from history, never one waiting for approval); when its result lands it is
   // a confirmed finish. The first loaded list is a silent baseline, and a
   // different conversation starts a new one.
   useEffect(() => { resetActivitySource('tools'); }, [chatSessionId]);
-  const toolSnap = useMemo(() => (chatHistoryLoaded ? toolSnapshot(renderable, isStreaming) : null), [renderable, chatHistoryLoaded, isStreaming]);
-  useFeedActivity(toolSnap);
+  useFeedActivity(chatHistoryLoaded ? timeline.tools : null);
 
   // Keep the live end in view while the reply streams.
   //
@@ -269,6 +230,7 @@ export function MessageList() {
 
   useEffect(() => () => {
     if (pinFrame.current !== null) cancelAnimationFrame(pinFrame.current);
+    pinFrame.current = null;
   }, []);
 
   const jumpToBottom = () => {
@@ -281,23 +243,24 @@ export function MessageList() {
     setShowJump(false);
   };
 
+  const showEmpty = chatMessages.length === 0 && !isStreaming && chatHistoryLoaded && !sessionLoadError && !daemonAuthError;
+
   // Auto-speak the greeting once when the empty chat first shows it. Gated on
   // history having SETTLED (not "list is momentarily empty"), and deduped via
   // the cross-window spoken-reply ring — a per-mount ref is structurally
   // incapable of surviving a pop-out, so the new window re-spoke it.
   useEffect(() => {
-    if (timeline.length === 0 && !isStreaming && chatHistoryLoaded && greeting) {
+    if (showEmpty && greeting) {
       const key = replyDedupeKey(chatSessionId, greeting);
       if (!hasSpokenKey(key)) {
         markReplySpoken(chatSessionId, greeting);
         void speak(persona?.voice_id, greeting);
       }
     }
-  }, [timeline.length, isStreaming, chatHistoryLoaded, greeting, chatSessionId, persona?.voice_id, speak]);
+  }, [showEmpty, greeting, chatSessionId, persona?.voice_id, speak]);
 
   // Visible for the WHOLE in-flight turn — not just before the first token —
-  // so mid-turn tool-use silences still read as alive ("Thinking…" escalates
-  // with elapsed time; see StreamingIndicator.stageLabel).
+  // including while a tool runs or an approval is waiting.
   const showStreamingIndicator = isStreaming;
 
   return (
@@ -352,23 +315,21 @@ export function MessageList() {
           </div>
         )}
 
-        {timeline.length === 0 && !isStreaming && chatHistoryLoaded && !sessionLoadError && (
+        {showEmpty && (
           greeting ? (
             // Agent's in-character opening, rendered as a top-left assistant
             // bubble (matches MessageBubble's assistant styling) — the identity
             // moment. Display-only; not part of the conversation timeline.
             <div className="flex justify-start">
               <div
-                className="rounded-xl px-3.5 py-2.5"
+                className="py-1"
                 style={{
                   maxWidth: BUBBLE_MAX_WIDTH,
-                  backgroundColor: colors.surface,
-                  boxShadow: colors.cardHighlight ? `${colors.cardShadow}, ${colors.cardHighlight}` : colors.cardShadow,
                   overflowWrap: 'break-word', wordBreak: 'break-word', minWidth: 0,
                 }}
               >
                 <div className="flex items-center gap-2 mb-1">
-                  <span className="text-pa-micro" style={{ fontFamily: font.display, fontWeight: 600, color: colors.textMuted }}>
+                  <span className="text-pa-caption" style={{ fontFamily: font.body, fontWeight: 600, color: colors.text }}>
                     {agentName}
                   </span>
                   <Tooltip content="Hear greeting">
@@ -395,31 +356,20 @@ export function MessageList() {
               </div>
             </div>
           ) : (
-            <div className="flex flex-col items-center justify-center h-full text-xs text-center gap-2" style={{ color: colors.textMuted, fontFamily: font.body }}>
-              <FiMessageSquare size={24} style={{ opacity: 0.3, color: colors.accentText }} />
-              <div>Send a message to start a conversation with your agent.</div>
+            <div className="pa-empty-chat" style={{ color: colors.textMuted, fontFamily: font.body,
+              fontSize: textSize.caption, display: 'flex', alignItems: 'flex-end', height: '100%' }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.lg, paddingBottom: space.sm }}>
+                <span><kbd>Enter</kbd> to send</span>
+                <span><kbd>Shift + Enter</kbd> for a new line</span>
+              </div>
             </div>
           )
         )}
 
-        {groupedItems.map(item =>
-          item.kind === 'work_group' ? (
-            <AssistantWorkGroup
-              key={item.id}
-              messages={item.messages}
-              active={item.active}
-              entering={entering.has(item.slotKey)}
-            />
-          ) : (
-            <MessageBubble
-              key={item.message.id}
-              message={item.message}
-              entering={entering.has(item.slotKey)}
-            />
-          ),
-        )}
-
-        {showStreamingIndicator && <StreamingIndicator />}
+        <div ref={contentRef} className="space-y-3 empty:hidden">
+          {history.concat(timeline.live.map(item => renderChatItem(item, entering, agentName, streamId)))}
+          {showStreamingIndicator && <StreamingIndicator />}
+        </div>
       </div>
 
       {showJump && (

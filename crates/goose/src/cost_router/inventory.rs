@@ -692,16 +692,28 @@ pub fn build_snapshot(
     for ((provider, model), r) in raw {
         let adapter = adapters.get(provider.as_str());
         let registered = adapter.is_some();
-        let contract = adapter.map(|a| &a.contract).unwrap_or(&unregistered);
+        let adapter_contract = adapter.map(|a| &a.contract).unwrap_or(&unregistered);
+        // A pin or cached catalogue can name an Ollama proxy even though
+        // installation discovery excluded it. Never inherit the daemon's $0
+        // self-hosted contract for that deployment.
+        let cloud_proxy = (provider.eq_ignore_ascii_case("ollama")
+            && crate::providers::ollama::is_cloud_model_name(&model))
+        .then(|| AdapterContract {
+            billing: BillingClass::Unknown,
+            locality: AdapterLocality::Remote,
+            ..adapter_contract.clone()
+        });
+        let contract = cloud_proxy.as_ref().unwrap_or(adapter_contract);
         let provider_type = adapter
             .map(|a| a.provider_type)
             .unwrap_or(ProviderType::Custom);
         let configured = adapter.map(|a| a.configured).unwrap_or(false);
         // A local, self-hosted adapter's own catalogue is not evidence that a
         // model is present. Only an installed listing, an advertisement, a
-        // user entry or a pin keeps such a route configured.
+        // user entry or a pin keeps such a route configured. Use the source
+        // adapter here, even if a cloud tag overrides deployment billing.
         let configured = configured
-            && !(contract_is_local(contract)
+            && !(contract_is_local(adapter_contract)
                 && r.sources
                     .iter()
                     .all(|source| *source == CandidateSource::CachedMetadata));
@@ -729,6 +741,7 @@ pub fn build_snapshot(
         };
 
         let (price_value, price_status) = match contract.billing {
+            BillingClass::Unknown if cloud_proxy.is_some() => (None, PriceStatus::Unpriced),
             BillingClass::SelfHosted => (
                 Some(zero_price("contract:self_hosted")),
                 PriceStatus::Priced,
@@ -2241,28 +2254,7 @@ async fn probe_local_ollama_listing() -> (String, Option<Vec<String>>) {
             None => break,
         }
     }
-    let Ok(payload) = serde_json::from_slice::<serde_json::Value>(&body) else {
-        return (endpoint_ref, None);
-    };
-    let Some(models) = payload.get("models").and_then(serde_json::Value::as_array) else {
-        return (endpoint_ref, None);
-    };
-    if !models.iter().all(|model| {
-        model
-            .get("name")
-            .and_then(serde_json::Value::as_str)
-            .is_some()
-    }) {
-        return (endpoint_ref, None);
-    }
-    let names = models
-        .iter()
-        .filter_map(|model| model.get("name")?.as_str())
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .map(str::to_string)
-        .collect();
-    (endpoint_ref, Some(names))
+    (endpoint_ref, super::recommend::local_ollama_tags(&body))
 }
 
 /// Whether an inventory snapshot has been built in this process. A CLI may
@@ -3695,6 +3687,29 @@ mod tests {
         assert_eq!(cloud.price_status, PriceStatus::Priced);
         assert_ne!(cloud.price.as_ref().unwrap().input, Some(0.0));
         drop(s);
+    }
+
+    #[test]
+    fn ollama_cloud_route_pin_does_not_inherit_the_local_adapter_price() {
+        let mut inputs = fixture_inputs();
+        inputs.pins.push(PinInput {
+            label: "edit".into(),
+            provider: "ollama".into(),
+            model: "qwen3-coder:480b-cloud".into(),
+        });
+        let snapshot = build(inputs);
+        let cloud = snapshot.find("ollama", "qwen3-coder:480b-cloud").unwrap();
+        assert_eq!(cloud.locality, AdapterLocality::Remote);
+        assert!(cloud.is_paid());
+        assert_eq!(cloud.price_status, PriceStatus::Unpriced);
+        assert!(cloud.price.is_none());
+        let auto = snapshot.eligible_for(&EligibilityConstraints::default());
+        assert!(auto
+            .reasons_for(&cloud.candidate_id)
+            .contains(&ExclusionReason::PriceUnknown));
+        let local = snapshot.find("ollama", "qwen3-coder:30b").unwrap();
+        assert_eq!(local.locality, AdapterLocality::Local);
+        assert!(!local.is_paid());
     }
 
     #[test]

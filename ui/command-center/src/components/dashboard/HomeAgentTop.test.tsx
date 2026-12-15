@@ -120,7 +120,7 @@ describe('Home agent top: data present', () => {
 
   it('distinguishes an unavailable insights response from a confirmed quiet day', () => {
     render(dash(), null, { watcherInsightFailed: true });
-    expect(q('home-watcher-error')?.textContent).toBe('Couldn’t load today’s Watcher insight. No confirmed observation is available.');
+    expect(q('home-watcher-error')?.textContent).toBe('Couldn’t load today’s update.');
     expect(q('home-watcher-quiet')).toBeNull();
   });
 
@@ -262,7 +262,7 @@ describe('Home agent top: empty', () => {
     render(dash({ stats: { sessions_today: 0, sessions_total: 0, memory_count: 0, memory_delta_today: 0 } }),
       { ...insights(), fleetKpis: { projectCount: 0, activeGoalCount: 0, stalledGoalCount: 0, pendingDecisionCount: 0, sessionsToday: 0 } });
     expect(q('home-briefing')).toBeNull();
-    expect(q('home-empty')!.textContent).toContain('Aria will report here');
+    expect(q('home-empty')!.textContent).toContain('Recent work');
     act(() => q('home-empty')!.querySelector<HTMLButtonElement>('button')!.click());
     expect(handlers.onChat).toHaveBeenCalledOnce();
   });

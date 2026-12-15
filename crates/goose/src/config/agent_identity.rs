@@ -148,8 +148,10 @@ pub const VOICE_FEATURE: crate::agents::self_knowledge::FeatureDescriptor =
         state_source: crate::agents::self_knowledge::StateSource::Static,
         teaching: &[crate::agents::self_knowledge::TeachingStep {
             title: "Talk instead of type",
-            body: "Show the user the mic control: hold to talk, release to send. Your reply \
-                   comes back both as text and spoken in the voice they chose for you.",
+            body: "Open chat and point out the mic. On desktop, select it to connect, then hold \
+                   the mic to talk and release to send, or choose Hands-free. End voice stops \
+                   the session. The speaker control for reading typed chat replies is a separate \
+                   preference. Leave that choice to the user.",
             open_surface: None,
             confirm: None,
         }],

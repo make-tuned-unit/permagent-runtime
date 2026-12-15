@@ -114,6 +114,26 @@ jobs:
             "https://github.com/k2-fsa/sherpa-onnx/releases/download/v${SHERPA_ONNX_VERSION}/${SHERPA_ONNX_STEM}.tar.bz2" \
             | tar xj -C "${HOME}/sherpa-onnx-prebuilt"
           ls "${SHERPA_ONNX_LIB_DIR}"
+      - name: Verify offline benchmark evidence checks
+        run: |
+          python3 -B -m unittest \
+            scripts.bench.test_humaneval_bundle scripts.bench.test_humaneval_score \
+            scripts.bench.test_humaneval_upstream scripts.bench.test_humaneval_grade \
+            scripts.bench.test_polyglot_grade scripts.bench.test_polyglot_score scripts.bench.test_polyglot_stats \
+            scripts.bench.test_polyglot_feedback scripts.bench.test_polyglot_repair scripts.bench.test_polyglot_receipts \
+            scripts.bench.test_polyglot_switch scripts.bench.test_quixbugs scripts.bench.test_quixbugs_line \
+            scripts.bench.test_polyglot_bundle scripts.bench.test_polyglot_audit scripts.bench.test_swe_evidence
+          python3 -B scripts/bench/polyglot_audit.py > /dev/null
+      - name: Verify terminal installer and archive scripts
+        if: runner.os == 'macOS'
+        run: |
+          for file in build_cli.sh scripts/terminal/*.sh; do /bin/bash -n "$file"; done
+          scripts/terminal/test-install.sh
+          python3 -m compileall -q scripts/terminal
+          python3 -B scripts/terminal/test-usage.py
+          python3 -B scripts/terminal/test-propose.py
+          python3 -B scripts/terminal/test-repair.py
+          python3 -B scripts/terminal/test-repair-local.py
       - name: Unit and integration tests
         shell: bash
         run: |
@@ -159,8 +179,15 @@ jobs:
         run: npm ci
       - name: Typecheck
         run: npm run typecheck
+      - name: Mesh placement and runner contracts
+        working-directory: scripts/mesh-stage
+        run: python3 -B -m unittest discover
       - name: Build native and browser frontends
-        run: node scripts/build-desktop.mjs
+        run: node scripts/build-desktop.mjs --manifest
+      - name: Check startup sizes for both frontends
+        run: |
+          node scripts/check-startup-size.mjs dist
+          node scripts/check-startup-size.mjs dist-browser
       - name: Tests
         run: npm test
 

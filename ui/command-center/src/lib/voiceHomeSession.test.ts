@@ -5,7 +5,7 @@ vi.mock('./api', () => ({
 }));
 
 import { api } from './api';
-import { resetVoiceHomeSession, resolveVoiceHomeSession, setCachedCurrentChatSession } from './voiceHomeSession';
+import { forgetVoiceSession, resetVoiceHomeSession, resolveVoiceHomeSession, setCachedCurrentChatSession } from './voiceHomeSession';
 
 const home = vi.mocked(api.getVoiceHomeSession);
 const create = vi.mocked(api.createSession);
@@ -80,6 +80,27 @@ describe('resolveVoiceHomeSession', () => {
     expect(create).toHaveBeenCalledTimes(1);
     // Created with no working dir and no project: never a coding session.
     expect(create).toHaveBeenCalledWith();
+  });
+
+  it('rejects a home removed before its lookup completed', async () => {
+    home.mockResolvedValueOnce({ session_id: 'old', name: 'old', created: false })
+      .mockResolvedValueOnce({ session_id: 'new', name: 'new', created: true });
+    const lookup = resolveVoiceHomeSession();
+    forgetVoiceSession('old');
+    await expect(lookup).rejects.toThrow('deleted');
+    expect(await resolveVoiceHomeSession()).toBe('new');
+  });
+
+  it('forgets a deleted offline fallback without dropping the next session on a repeated event', async () => {
+    home.mockRejectedValue(new Error('down'));
+    create.mockResolvedValueOnce({ id: 'deleted' } as never).mockResolvedValueOnce({ id: 'new' } as never);
+    expect(await resolveVoiceHomeSession()).toBe('deleted');
+    expect(forgetVoiceSession('other')).toBe(false);
+    expect(forgetVoiceSession('deleted')).toBe(true);
+    expect(await resolveVoiceHomeSession()).toBe('new');
+    expect(forgetVoiceSession('deleted')).toBe(false);
+    expect(await resolveVoiceHomeSession()).toBe('new');
+    expect(create).toHaveBeenCalledTimes(2);
   });
 
   it('prefers the daemon again once it answers, dropping the fallback', async () => {

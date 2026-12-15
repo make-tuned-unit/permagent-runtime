@@ -1,38 +1,40 @@
 import { loadForumModule } from '../world/forum/forumStartup';
-import { useCallback, lazy, Suspense, useEffect, useState, type CSSProperties } from 'react';
+import { useCallback, Suspense, useEffect, useState, type CSSProperties } from 'react';
 import { Panel, Group, Separator } from 'react-resizable-panels';
 import { useCommandCenter } from '../../lib/store';
 import { font, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import type { LayoutNode, LayoutSplit, LayoutPanel, ToolType } from '../../lib/store';
-import { ChatView } from '../chat/ChatView';
-import { SkillsPanel } from '../skills/SkillsPanel';
-import { TerminalManager } from '../terminal/TerminalManager';
-import { Browser } from '../browser';
+import { lazyPanel, PanelLoading } from '../common/lazyPanel';
+import { LazyChatView } from '../chat/lazyChat';
 // The `world` tool renders the Solar Forum (`ForumAppView`), which supplies the
 // real workspace navigation, goal detail, Skills overlay and agent settings.
 // `shouldUseLegacyWorld()` is the single rollback lever back to the original
 // `WorldView` (see world/forum/worldRoute.ts). Both branches stay behind the
 // same `lazy()` so neither Three.js bundle is fetched until a World panel is
 // actually rendered; the flag is read once, at that first render.
-const LazyWorldRoute = lazy(() => loadForumModule('World lazy module', async () => {
+const LazyWorldRoute = lazyPanel(() => loadForumModule('World lazy module', async () => {
   const { shouldUseLegacyWorld } = await import('../world/forum/worldRoute');
   if (shouldUseLegacyWorld()) {
     return { default: (await import('../world/WorldView')).WorldView };
   }
   return { default: (await import('../world/forum/ForumAppView')).ForumAppView };
 }));
-import { ExecutionTrace } from '../trace/ExecutionTrace';
-import { BrainView } from '../brain/BrainView';
 import { ErrorBoundary } from '../common/ErrorBoundary';
-import { Dashboard } from '../dashboard/Dashboard';
-import { BuildView } from '../build/BuildView';
-import { GrowView } from '../grow/GrowView';
-import { FinanceView } from '../finance/FinanceView';
-import { AutomateView } from '../automate/AutomateView';
-import { ProjectsView } from '../projects/ProjectsView';
-import { PeopleView } from '../people/PeopleView';
 import { useWorkspaceVisible, WorkspaceVisible } from '../../lib/workspaceVisibility';
+
+const SkillsPanel = lazyPanel(async () => ({ default: (await import('../skills/SkillsPanel')).SkillsPanel }));
+const TerminalManager = lazyPanel(async () => ({ default: (await import('../terminal/TerminalManager')).TerminalManager }));
+const Browser = lazyPanel(async () => ({ default: (await import('../browser')).Browser }));
+const ExecutionTrace = lazyPanel(async () => ({ default: (await import('../trace/ExecutionTrace')).ExecutionTrace }));
+const BrainView = lazyPanel(async () => ({ default: (await import('../brain/BrainView')).BrainView }));
+const Dashboard = lazyPanel(async () => ({ default: (await import('../dashboard/Dashboard')).Dashboard }));
+const BuildView = lazyPanel(async () => ({ default: (await import('../build/BuildView')).BuildView }));
+const GrowView = lazyPanel(async () => ({ default: (await import('../grow/GrowView')).GrowView }));
+const FinanceView = lazyPanel(async () => ({ default: (await import('../finance/FinanceView')).FinanceView }));
+const AutomateView = lazyPanel(async () => ({ default: (await import('../automate/AutomateView')).AutomateView }));
+const ProjectsView = lazyPanel(async () => ({ default: (await import('../projects/ProjectsView')).ProjectsView }));
+const PeopleView = lazyPanel(async () => ({ default: (await import('../people/PeopleView')).PeopleView }));
 
 // First visibility pays for the lazy module and scene once. Later switches
 // retain the scene but synchronously revoke rendering/input ownership; they
@@ -41,11 +43,11 @@ function WorldPanel() {
   const visible = useWorkspaceVisible();
   const [visited, setVisited] = useState(false);
   useEffect(() => { if (visible) setVisited(true); }, [visible]);
-  return visible || visited ? <Suspense fallback={<div role="status" aria-live="polite">Loading World…</div>}><LazyWorldRoute visible={visible} /></Suspense> : null;
+  return visible || visited ? <Suspense fallback={<PanelLoading name="World" />}><LazyWorldRoute visible={visible} /></Suspense> : null;
 }
 
 const TOOL_COMPONENTS: Record<ToolType, React.ComponentType> = {
-  chat: ChatView,
+  chat: LazyChatView,
   skills: SkillsPanel,
   trace: ExecutionTrace,
   world: WorldPanel,
@@ -111,8 +113,8 @@ function LayoutNodeRenderer({
       );
     }
     return (
-      <ErrorBoundary surface={panel.tool}>
-        <Suspense fallback={<div className="flex h-full items-center justify-center text-xs" style={{ fontFamily: font.body, color: colors.textMuted }}>Loading...</div>}>
+      <ErrorBoundary key={panel.tool} surface={panel.tool}>
+        <Suspense fallback={<PanelLoading name={panel.tool} />}>
           <Component />
         </Suspense>
       </ErrorBoundary>

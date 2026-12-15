@@ -313,14 +313,17 @@ export function SessionsList({ onClose }: { onClose?: () => void } = {}) {
   // is focused, and the preview pane's Rename button — none of them own a
   // local boolean, they all just point this at a session id (or clear it).
   const [renamingId, setRenamingId] = useState<string | null>(null);
-  const [kind, setKind] = useState<SessionKind>('conversation');
-  const [query, setQuery] = useState('');
+  const [kind, setKind] = useState<SessionKind | 'draft'>('conversation');
+  // Keep the two inputs separate. Switching back must never send a private
+  // draft search to the transcript endpoint.
+  const sessionSearch = useState('');
+  const draftSearch = useState('');
+  const browsingDrafts = kind === 'draft';
+  const [query, setQuery] = browsingDrafts ? draftSearch : sessionSearch;
   const [insights, setInsights] = useState<{ total_sessions: number; total_tokens: number } | null>(null);
-  // Session ids the full-transcript search (S3) found that the client-side
-  // label/first-message filter below would have missed — a match on turn 40,
-  // say. `null` means "no server search has run for this query yet or it
-  // failed"; failing never removes a match the client filter already found.
-  const [deepMatches, setDeepMatches] = useState<Set<string> | null>(null);
+  const drafts = useCommandCenter(s => s.chatDraftsBySession);
+  const [deep, setDeep] = useState<{ query: string; ids: Set<string> | null } | null>(null);
+  const [retrySearch, setRetrySearch] = useState(0);
   const [forking, setForking] = useState<string | null>(null);
   // The list/preview split (≥1100px of available width): `selectedId` follows focus (click, or
   // Enter/↑/↓ from the keyboard) and persists; `hoverId` is a lingering
@@ -338,41 +341,56 @@ export function SessionsList({ onClose }: { onClose?: () => void } = {}) {
   useEffect(() => { loadSessions(); }, [loadSessions]);
 
   useEffect(() => {
-    api.getSessionInsights().then(raw => setInsights(normalizeInsights(raw))).catch(() => setInsights(null));
+    let current = true;
+    api.getSessionInsights().then(raw => { if (current) setInsights(normalizeInsights(raw)); })
+      .catch(() => { if (current) setInsights(null); });
+    return () => { current = false; };
   }, [sessions.length]);
 
-  // Debounced server-side search over full message content (api.searchSessions
-  // hits /api/sessions/search). The client-side substring filter below runs
-  // synchronously on every keystroke regardless — this only ever ADDS matches
-  // once the daemon answers, so typing never waits on the network and an
-  // offline daemon degrades to exactly the old label-only search.
+  // Never expose the previous query's hits during debounce, even for one
+  // render. Local matches stay usable if transcript search is unavailable.
+  const term = query.trim();
+  const transcriptTerm = browsingDrafts ? '' : term;
+  const deepMatches = deep?.query === transcriptTerm ? deep.ids : undefined;
   useEffect(() => {
-    const q = query.trim();
-    if (!q) { setDeepMatches(null); return; }
-    let cancelled = false;
-    const t = setTimeout(() => {
-      api.searchSessions(q).then(results => {
-        if (!cancelled) setDeepMatches(new Set(results.map(r => r.id)));
-      }).catch(() => { if (!cancelled) setDeepMatches(null); });
+    setDeep(null);
+    if (!transcriptTerm) return;
+    const read = new AbortController();
+    const failed = () => setDeep({ query: transcriptTerm, ids: null });
+    const timeout = setTimeout(() => { read.abort(); failed(); }, 10000);
+    const delay = setTimeout(() => {
+      api.searchSessions(transcriptTerm, 50, read.signal).then(results => {
+        if (!read.signal.aborted) setDeep({ query: transcriptTerm, ids: new Set(results.map(r => r.id)) });
+      }).catch(() => { if (!read.signal.aborted) failed(); }).finally(() => clearTimeout(timeout));
     }, 250);
-    return () => { cancelled = true; clearTimeout(t); };
-  }, [query]);
+    return () => { clearTimeout(delay); clearTimeout(timeout); read.abort(); };
+  }, [transcriptTerm, retrySearch]);
 
   // One label, one classification per session (lib/sessionLabel.ts). The
   // list is the whole of GET /api/sessions — it is not paginated — so the
   // search and the counts run over every session the daemon lists.
   const rows = useMemo(() => sessions.map(toRow), [sessions]);
-  const needle = query.trim().toLowerCase();
+  const needle = term.toLowerCase();
   const matching = useMemo(
-    () => (needle ? rows.filter(r => r.haystack.includes(needle) || deepMatches?.has(r.session.id)) : rows),
-    [rows, needle, deepMatches],
+    () => (needle && !browsingDrafts ? rows.filter(r => r.haystack.includes(needle) || deepMatches?.has(r.session.id)) : rows),
+    [rows, needle, deepMatches, browsingDrafts],
   );
   const counts = useMemo(() => {
     const c: Record<SessionKind, number> = { conversation: 0, agent_run: 0, system: 0 };
     for (const r of matching) c[r.kind] += 1;
     return c;
   }, [matching]);
-  const visible = matching.filter(r => r.kind === kind);
+  const unsent = useMemo(() => new Set(rows.filter(r => {
+    const draft = drafts[r.session.id];
+    return draft?.text.trim() || draft?.files.length;
+  }).map(r => r.session.id)), [drafts, rows]);
+  const draftRows = matching.filter(r => {
+    if (!unsent.has(r.session.id)) return false;
+    if (!browsingDrafts || !needle || r.haystack.includes(needle)) return true;
+    const draft = drafts[r.session.id];
+    return draft.text.toLowerCase().includes(needle) || draft.files.some(file => file.name.toLowerCase().includes(needle));
+  });
+  const visible = kind === 'draft' ? draftRows : matching.filter(r => r.kind === kind);
   const activeFilter = SESSION_FILTERS.find(f => f.kind === kind) ?? SESSION_FILTERS[0];
   const previewId = hoverId ?? selectedId;
   const previewRow = visible.find(r => r.session.id === previewId);
@@ -412,7 +430,8 @@ export function SessionsList({ onClose }: { onClose?: () => void } = {}) {
   };
 
   const handleSelect = async (sessionId: string) => {
-    await switchToSession(sessionId);
+    // Reopening the active conversation must not disconnect its live stream.
+    if (sessionId !== useCommandCenter.getState().chatSessionId) await switchToSession(sessionId);
     openChatDock();
     setActivePanel('chat');
   };
@@ -514,10 +533,11 @@ export function SessionsList({ onClose }: { onClose?: () => void } = {}) {
               bare input's own was suppressed inline). */}
           <SearchField
             data-testid="sessions-search"
-            aria-label="Search sessions"
+            aria-label={browsingDrafts ? 'Search drafts locally' : 'Search sessions'}
+            autoComplete="off" spellCheck={false}
             value={query}
             onChange={e => setQuery(e.target.value)}
-            placeholder="Search sessions…"
+            placeholder={browsingDrafts ? 'Search drafts and file names locally…' : 'Search sessions…'}
             style={{ flex: '1 1 200px', minWidth: 0, maxWidth: 360 }}
           />
           <div role="group" aria-label="Session kind" style={{ display: 'flex', flexWrap: 'wrap', gap: space.sm }}>
@@ -534,7 +554,18 @@ export function SessionsList({ onClose }: { onClose?: () => void } = {}) {
                 <span style={{ fontFamily: font.mono, opacity: 0.8 }}>{counts[f.kind]}</span>
               </Chip>
             ))}
+            {(unsent.size > 0 || kind === 'draft') && (
+              <Chip kind="filter" tone="accent" pressed={kind === 'draft'}
+                onClick={() => setKind('draft')} data-testid="sessions-filter-draft">
+                Drafts <span style={{ fontFamily: font.mono }}>{draftRows.length}</span>
+              </Chip>
+            )}
           </div>
+          {transcriptTerm && deepMatches === undefined && <span role="status" style={{ fontSize: textSize.caption, color: colors.textMuted }}>Searching messages…</span>}
+          {transcriptTerm && deepMatches === null && <div role="status" style={{ fontSize: textSize.caption, color: colors.textMuted }}>
+            Full message search is unavailable. Showing local matches.{' '}
+            <Button type="button" colors={colors} size="small" onClick={() => { setDeep(null); setRetrySearch(v => v + 1); }}>Retry search</Button>
+          </div>}
         </div>
       )}
 
@@ -610,13 +641,15 @@ export function SessionsList({ onClose }: { onClose?: () => void } = {}) {
           </div>
         )}
 
-        {!sessionsError && sessions.length > 0 && visible.length === 0 && (
+        {!sessionsError && sessions.length > 0 && visible.length === 0 && (!transcriptTerm || deepMatches !== undefined) && (
           <div
             data-testid="sessions-filter-empty"
             className="flex flex-col items-center justify-center text-center"
             style={{ padding: space.huge, gap: space.sm, fontSize: textSize.caption, color: colors.textMuted }}
           >
-            {needle ? `No ${activeFilter.label.toLowerCase()} match “${query.trim()}”.` : activeFilter.empty}
+            {needle ? `No ${kind === 'draft' ? 'drafts' : activeFilter.label.toLowerCase()} match “${term}”.`
+              : kind === 'draft' ? 'No unsent drafts in this window.' : activeFilter.empty}
+            {needle && <Button colors={colors} type="button" size="small" onClick={() => setQuery('')}>Clear search</Button>}
           </div>
         )}
 
@@ -724,6 +757,7 @@ export function SessionsList({ onClose }: { onClose?: () => void } = {}) {
                     marginTop: space.xs, fontFamily: font.body, fontSize: textSize.micro, color: colors.textMuted,
                   }}
                 >
+                  {unsent.has(s.id) && <Chip kind="static" tone="accent" title="Unsent draft in this window">Draft</Chip>}
                   {project && (
                     <Chip kind="static" quiet title={`Project: ${project}`} data-testid="session-row-project">
                       {project}
@@ -813,7 +847,9 @@ export function SessionsList({ onClose }: { onClose?: () => void } = {}) {
       {confirmDelete && (
         <ConfirmDialog
           title="Delete session?"
-          consequence="This permanently deletes the conversation and every message in it. There is no undo."
+          consequence={unsent.has(confirmDelete)
+            ? 'This permanently deletes the conversation, messages and its unsent draft. There is no undo.'
+            : 'This permanently deletes the conversation and every message in it. There is no undo.'}
           confirmLabel="Delete"
           failureLabel="Couldn't delete the session"
           onConfirm={() => handleDelete(confirmDelete)}
@@ -832,37 +868,50 @@ export function SessionsList({ onClose }: { onClose?: () => void } = {}) {
  *  switched rows before the daemon answered) is dropped. */
 const PREVIEW_CACHE_TTL_MS = 15_000;
 
+// Keep only the two visible excerpts and counts. A full session can contain
+// many megabytes of tool output and images, even when the preview is tiny.
+function summarizePreview(s: Session) {
+  const excerpt = (text: string | null) => text && text.length > 1600 ? text.slice(0, 1599) + '…' : text;
+  return {
+    first: excerpt(firstUserText(s)), last: excerpt(lastAssistantText(s)),
+    tokens: s.accumulated_total_tokens ?? s.total_tokens ?? null,
+    message_count: s.message_count,
+  };
+}
+
+type Preview = ReturnType<typeof summarizePreview>;
 function useSessionDetail(id: string | null) {
-  const cache = useRef<Map<string, { at: number; session: Session }>>(new Map());
+  const cache = useRef(new Map<string, { at: number; data: Preview }>());
   const [reloadKey, setReloadKey] = useState(0);
-  const [state, setState] = useState<{ data: Session | null; loading: boolean; error: boolean }>({
-    data: null, loading: false, error: false,
-  });
-
+  const [state, setState] = useState<{ id: string; data: Preview | null } | null>(null);
   useEffect(() => {
-    if (!id) { setState({ data: null, loading: false, error: false }); return; }
-    // A cached copy older than the TTL is refetched: another device (or a
-    // server-side truncation) may have changed the session since it was seen.
+    if (!id) { setState(null); return; }
+    const now = Date.now();
+    for (const [key, entry] of cache.current) {
+      if (now - entry.at >= PREVIEW_CACHE_TTL_MS) cache.current.delete(key);
+    }
     const cached = cache.current.get(id);
-    if (cached && Date.now() - cached.at < PREVIEW_CACHE_TTL_MS) { setState({ data: cached.session, loading: false, error: false }); return; }
-    let cancelled = false;
-    setState({ data: null, loading: true, error: false });
-    api.getSession(id).then(s => {
-      if (cancelled) return;
-      cache.current.set(id, { at: Date.now(), session: s });
-      setState({ data: s, loading: false, error: false });
+    if (cached) { setState({ id, data: cached.data }); return; }
+    setState(null);
+    const read = new AbortController();
+    const timeout = setTimeout(() => { read.abort(); setState({ id, data: null }); }, 12000);
+    api.getSession(id, read.signal).then(s => {
+      if (read.signal.aborted) return;
+      const data = summarizePreview(s);
+      if (cache.current.size >= 12) cache.current.delete(cache.current.keys().next().value!);
+      cache.current.set(id, { at: Date.now(), data });
+      setState({ id, data });
     }).catch(() => {
-      if (!cancelled) setState({ data: null, loading: false, error: true });
-    });
-    return () => { cancelled = true; };
+      if (!read.signal.aborted) setState({ id, data: null });
+    }).finally(() => clearTimeout(timeout));
+    return () => { read.abort(); clearTimeout(timeout); };
   }, [id, reloadKey]);
-
   const retry = () => {
     if (id) cache.current.delete(id);
     setReloadKey(k => k + 1);
   };
-
-  return { ...state, retry };
+  const current = state?.id === id ? state : null;
+  return { data: current?.data ?? null, loading: !!id && !current, error: current?.data === null, retry };
 }
 
 /** The first user-visible user message and the last agent-visible assistant
@@ -954,7 +1003,7 @@ function SessionPreviewPane({ row, onOpen, onFork, onDelete, onRename, onOpenGoa
   const s = row.session;
   const goalProjectId = s.goal_project_id ?? s.project_id ?? null;
   const kindLabel = SESSION_FILTERS.find(f => f.kind === row.kind)?.label ?? 'Session';
-  const tokens = data ? (data.accumulated_total_tokens ?? data.total_tokens ?? null) : null;
+  const tokens = data?.tokens;
 
   return (
     <div data-testid="session-preview" style={{
@@ -1058,8 +1107,8 @@ function SessionPreviewPane({ row, onOpen, onFork, onDelete, onRename, onOpenGoa
               <span>{data.message_count} message{data.message_count !== 1 ? 's' : ''}</span>
               {typeof tokens === 'number' && <span>{formatCompact(tokens)} tokens</span>}
             </div>
-            <PreviewMessage label="First message" text={firstUserText(data)} />
-            <PreviewMessage label="Last reply" text={lastAssistantText(data)} />
+            <PreviewMessage label="First message" text={data.first} />
+            <PreviewMessage label="Last reply" text={data.last} />
           </>
         )}
       </div>

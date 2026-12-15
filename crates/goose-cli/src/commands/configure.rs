@@ -121,13 +121,10 @@ pub fn configure_telemetry_consent_dialog() -> anyhow::Result<bool> {
 
 async fn handle_first_time_setup(config: &Config) -> anyhow::Result<()> {
     println!();
+    println!("{}", style("Permagent  /  Connect a model").dim());
     println!(
         "{}",
-        style("Welcome to Permagent! Let's get you set up.").dim()
-    );
-    println!(
-        "{}",
-        style("  you can rerun this command later to update your configuration").dim()
+        style("Choose a local or hosted provider. Testing a hosted model can incur charges.").dim()
     );
     println!();
 
@@ -139,8 +136,13 @@ async fn handle_first_time_setup(config: &Config) -> anyhow::Result<()> {
 
     let setup_method = cliclack::select("How would you like to set up your provider?")
         .item(
+            "manual",
+            "Choose a provider",
+            "Use a local model or connect an existing account",
+        )
+        .item(
             "openrouter",
-            "OpenRouter Login (Recommended)",
+            "OpenRouter Login",
             "Sign in with OpenRouter to automatically configure models",
         )
         .item(
@@ -148,41 +150,29 @@ async fn handle_first_time_setup(config: &Config) -> anyhow::Result<()> {
             "Tetrate Agent Router Service Login",
             "Sign in with Tetrate Agent Router Service to automatically configure models",
         )
-        .item(
-            "manual",
-            "Manual Configuration",
-            "Choose a provider and enter credentials manually",
-        )
         .interact()?;
 
     match setup_method {
         "openrouter" => {
             if let Err(e) = handle_openrouter_auth().await {
                 let _ = config.clear();
-                println!(
-                    "\n  {} OpenRouter authentication failed: {} \n  Please try again or use manual configuration",
-                    style("Error").red().italic(),
-                    e,
-                );
+                anyhow::bail!("OpenRouter login failed. Run `permagent configure` to try again or choose another provider. {e}");
             }
         }
         "tetrate" => {
             if let Err(e) = handle_tetrate_auth().await {
                 let _ = config.clear();
-                println!(
-                    "\n  {} Tetrate Agent Router Service authentication failed: {} \n  Please try again or use manual configuration",
-                    style("Error").red().italic(),
-                    e,
-                );
+                anyhow::bail!("Tetrate login failed. Run `permagent configure` to try again or choose another provider. {e}");
             }
         }
-        "manual" => handle_manual_provider_setup(config).await,
+        "manual" => handle_manual_provider_setup(config).await?,
         _ => unreachable!(),
     }
+    println!("Next, open a trusted Git checkout and run `permagent code`.");
     Ok(())
 }
 
-async fn handle_manual_provider_setup(config: &Config) {
+async fn handle_manual_provider_setup(config: &Config) -> anyhow::Result<()> {
     match configure_provider_dialog().await {
         Ok(true) => {
             println!(
@@ -197,17 +187,15 @@ async fn handle_manual_provider_setup(config: &Config) {
         }
         Ok(false) => {
             let _ = config.clear();
-            println!(
-                "\n  {}: We did not save your config, inspect your credentials\n   and run '{}' again to ensure Permagent can connect",
-                style("Warning").yellow().italic(),
-                style("permagent configure").cyan()
-            );
+            anyhow::bail!("Provider check failed. Run `permagent configure` to retry.");
         }
         Err(e) => {
             let _ = config.clear();
             print_manual_config_error(&e);
+            anyhow::bail!("Provider setup did not finish.");
         }
     }
+    Ok(())
 }
 
 fn print_manual_config_error(e: &anyhow::Error) {
@@ -324,8 +312,8 @@ async fn handle_existing_config() -> anyhow::Result<()> {
         .item("remove", "Remove Extension", "Remove an extension")
         .item(
             "settings",
-            "goose settings",
-            "Set the goose mode, Tool Output, Tool Permissions, Experiment, goose recipe github repo and more",
+            "Permagent settings",
+            "Manage approvals, tool output, permissions and recipe sources",
         )
         .interact()?;
 
@@ -334,7 +322,10 @@ async fn handle_existing_config() -> anyhow::Result<()> {
         "add" => configure_extensions_dialog(),
         "remove" => remove_extension_dialog(),
         "settings" => configure_settings_dialog().await,
-        "providers" => configure_provider_dialog().await.map(|_| ()),
+        "providers" => {
+            anyhow::ensure!(configure_provider_dialog().await?, "Provider check failed.");
+            Ok(())
+        }
         "custom_providers" => configure_custom_provider_dialog().await,
         _ => unreachable!(),
     }
@@ -1294,8 +1285,8 @@ pub async fn configure_settings_dialog() -> anyhow::Result<()> {
     #[allow(unused_mut)]
     let mut setting_select = cliclack::select("What setting would you like to configure?").item(
         "goose_mode",
-        "goose mode",
-        "Configure goose mode",
+        "tool approval mode",
+        "Configure tool approval mode",
     );
     #[cfg(feature = "telemetry")]
     {
@@ -1333,8 +1324,8 @@ pub async fn configure_settings_dialog() -> anyhow::Result<()> {
         )
         .item(
             "recipe",
-            "goose recipe github repo",
-            "goose will pull recipes from this repo if not found locally.",
+            "Recipe repository",
+            "Fetch recipes from this GitHub repository when unavailable locally.",
         )
         .interact()?;
 
@@ -1387,7 +1378,7 @@ pub fn configure_goose_mode_dialog() -> anyhow::Result<()> {
         );
     }
 
-    let mode = cliclack::select("Which goose mode would you like to configure?")
+    let mode = cliclack::select("Which tool approval mode would you like to configure?")
         .item(
             GooseMode::Auto,
             "Auto Mode",
@@ -1772,10 +1763,8 @@ fn configure_recipe_dialog() -> anyhow::Result<()> {
     let default_recipe_repo = std::env::var(key_name)
         .ok()
         .or_else(|| config.get_param(key_name).unwrap_or(None));
-    let mut recipe_repo_input = cliclack::input(
-        "Enter your goose recipe GitHub repo (owner/repo): eg: my_org/goose-recipes",
-    )
-    .required(false);
+    let mut recipe_repo_input =
+        cliclack::input("GitHub recipe repository (owner/repo)").required(false);
     if let Some(recipe_repo) = default_recipe_repo {
         recipe_repo_input = recipe_repo_input.default_input(&recipe_repo);
     }

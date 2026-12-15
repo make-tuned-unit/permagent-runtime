@@ -19,7 +19,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRoot, type Root } from 'react-dom/client';
-import { act } from 'react-dom/test-utils';
+import { act, StrictMode } from 'react';
 import { create } from 'zustand';
 
 interface Msg {
@@ -29,11 +29,12 @@ interface Msg {
   timestamp: string;
 }
 
-const hoisted = vi.hoisted(() => ({ store: null as unknown as ReturnType<typeof makeStore> }));
+const hoisted = vi.hoisted(() => ({ store: null as unknown as ReturnType<typeof makeStore>, reads: 0 }));
 
 function makeStore() {
   return create<{
     chatMessages: Msg[];
+    _streamingMessageId: string | null;
     isStreaming: boolean;
     agentName: string;
     sessionLoadError: string | null;
@@ -43,6 +44,7 @@ function makeStore() {
     loadSessionMessages: () => void;
   }>(() => ({
     chatMessages: [],
+    _streamingMessageId: null,
     isStreaming: true,
     agentName: 'Henry',
     sessionLoadError: null,
@@ -56,7 +58,12 @@ function makeStore() {
 vi.mock('../../lib/store', () => {
   const s = makeStore();
   hoisted.store = s;
-  return { useCommandCenter: s };
+  const useCommandCenter = Object.assign(
+    <T,>(select: (state: ReturnType<typeof s.getState>) => T) => s(state => {
+      hoisted.reads++;
+      return select(state);
+    }), s);
+  return { useCommandCenter, recordStreamVisibleContent: vi.fn() };
 });
 vi.mock('../settings/useSettings', () => ({ usePersona: () => ({ data: undefined }) }));
 vi.mock('../../lib/useVoices', () => ({ useVoicePreview: () => ({ preview: vi.fn(), playingId: null }) }));
@@ -68,8 +75,8 @@ vi.mock('../../lib/speakReplies', () => ({
 
 // react-markdown is the expensive child; count how often it is asked to parse.
 const markdownParses: string[] = [];
-vi.mock('./MarkdownContent', () => ({
-  MarkdownContent: ({ content }: { content: string }) => {
+vi.mock('./DeferredMarkdown', () => ({
+  DeferredMarkdown: ({ content }: { content: string }) => {
     markdownParses.push(content);
     return null;
   },
@@ -112,7 +119,7 @@ beforeEach(() => {
   frames = [];
   scroller = undefined as unknown as typeof scroller;
   vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => { frames.push(cb); return frames.length; });
-  vi.stubGlobal('cancelAnimationFrame', () => {});
+  vi.stubGlobal('cancelAnimationFrame', (id: number) => { delete frames[id - 1]; });
   Element.prototype.scrollIntoView = function (arg?: unknown) { scrollIntoViewCalls.push(arg); };
   container = document.createElement('div');
   document.body.appendChild(container);
@@ -121,6 +128,8 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => root.unmount());
+  hoisted.store.setState(hoisted.store.getInitialState());
+  vi.useRealTimers();
   container.remove();
   vi.unstubAllGlobals();
 });
@@ -134,6 +143,7 @@ const SETTLED: Msg[] = Array.from({ length: 8 }, (_, i) => ({
 
 async function mountWithStream() {
   hoisted.store.setState({
+    isStreaming: true,
     chatMessages: [...SETTLED, { id: 'live', role: 'assistant', content: 'Hel', timestamp: new Date(2026, 0, 1, 1).toISOString() }],
   });
   await act(async () => { root.render(<MessageList />); });
@@ -151,6 +161,37 @@ async function streamDelta(text: string, grewBy = 40) {
 }
 
 describe('streaming does not re-parse the whole transcript', () => {
+  it('keeps store subscriptions independent of the number of ordinary messages', async () => {
+    await mountWithStream();
+    function readsOnUnrelatedChange() {
+      hoisted.reads = 0;
+      act(() => hoisted.store.setState({}));
+      return hoisted.reads;
+    }
+    const short = readsOnUnrelatedChange();
+    expect(short).toBeGreaterThan(0);
+    const history = Array.from({ length: 100 }, (_, i) => ({ ...SETTLED[i % SETTLED.length], id: 'row-' + i }));
+    act(() => hoisted.store.setState({ chatMessages: history }));
+    expect(container.querySelectorAll('[data-message-role]')).toHaveLength(100);
+    expect(readsOnUnrelatedChange()).toBe(short);
+  });
+
+  it('keeps a paced reply mounted when it becomes history and updates the author name', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    hoisted.store.setState({ _streamingMessageId: 'live' });
+    await mountWithStream();
+    const rows = container.querySelectorAll('[data-message-role]');
+    const row = rows[rows.length - 1];
+    expect(row.textContent).toContain('Show all');
+    act(() => hoisted.store.setState(s => ({
+      _streamingMessageId: null, isStreaming: false, agentName: 'Ada',
+      chatMessages: [...s.chatMessages, { id: 'next', role: 'user', content: 'Next', timestamp: '2026-01-02T00:00:00Z' }],
+    })));
+    expect(row.isConnected).toBe(true);
+    expect(row.textContent).toContain('Ada');
+    expect(row.textContent).toContain('Show all');
+  });
+
   it('a delta re-renders only the message that changed', async () => {
     await mountWithStream();
     const assistantBubbles = SETTLED.filter(m => m.role === 'assistant').length + 1;
@@ -169,6 +210,52 @@ describe('streaming does not re-parse the whole transcript', () => {
 });
 
 describe('autoscroll pins without animating', () => {
+  it('reschedules the initial pin after Strict Mode replays the mount', async () => {
+    hoisted.store.setState({ chatMessages: SETTLED, isStreaming: false });
+    await act(async () => root.render(<StrictMode><MessageList /></StrictMode>));
+    const s = instrumentScroller();
+    flushFrames();
+    expect(s.writes).toEqual([1500]);
+  });
+
+  it('honors a scroll away after the next frame was already requested', async () => {
+    await mountWithStream();
+    const s = instrumentScroller();
+    flushFrames();
+    await streamDelta('lo');
+    await scrollReaderUp(s);
+    flushFrames();
+    expect(s.scrollTop).toBe(200);
+    expect(s.writes).toEqual([1500]);
+  });
+
+  it('follows late formatting and paced text after Finish, only while reading the end', async () => {
+    const observed = new Map<Element, () => void>();
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private notify: () => void) {}
+      observe(el: Element) { observed.set(el, this.notify); }
+      disconnect() {}
+    });
+    await mountWithStream();
+    const s = instrumentScroller();
+    await act(async () => hoisted.store.setState({ isStreaming: false }));
+    flushFrames();
+    const row = s.el.querySelector('[data-message-role]')!;
+    const body = [...observed.keys()].find(el => el !== s.el && el.contains(row));
+    expect(body).toBeDefined();
+    const resize = observed.get(body!)!;
+    s.scrollHeight += 90;
+    resize();
+    resize();
+    flushFrames();
+    expect(s.writes).toEqual([1500, 1590]);
+    await scrollReaderUp(s);
+    s.scrollHeight += 90;
+    resize();
+    flushFrames();
+    expect(s.scrollTop).toBe(200);
+  });
+
   it('never uses smooth scrollIntoView, and writes scrollTop at most once per frame', async () => {
     await mountWithStream();
     const s = instrumentScroller();

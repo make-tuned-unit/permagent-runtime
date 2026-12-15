@@ -129,7 +129,10 @@ export function BrainView() {
   const [modeBeforeSearch, setModeBeforeSearch] = useState<ViewMode>(readViewMode);
 
   const { data, loading, error, refresh } = useBrainData();
-  const { results: searchResults, loading: searchLoading, error: searchError } = useBrainSearch(debouncedSearch, workspaceVisible);
+  // During debounce neither Enter nor the graph should act on the previous phrase.
+  const waitingForQuery = search.trim() !== debouncedSearch;
+  const ranked = useBrainSearch(waitingForQuery ? '' : debouncedSearch, workspaceVisible);
+  const searchResults = waitingForQuery ? null : ranked.results;
   const searchMemories = useMemo(
     () => (searchResults ?? []).map(searchResultToGraphMemory),
     [searchResults],
@@ -442,7 +445,7 @@ export function BrainView() {
 
   // Centre the graph on the top ranked hit once search results land.
   useEffect(() => {
-    if (!debouncedSearch.trim()) {
+    if (waitingForQuery || !debouncedSearch.trim()) {
       sceneRef.current?.clearSearchFocus();
       return;
     }
@@ -450,7 +453,7 @@ export function BrainView() {
     if (!top) return;
     const nodeId = resolveSearchGraphNode(top, data?.memories ?? []);
     sceneRef.current?.focusSearchHit(nodeId, top.preview);
-  }, [debouncedSearch, searchResults, data, sceneEpoch]);
+  }, [debouncedSearch, searchResults, data, sceneEpoch, waitingForQuery]);
 
   const openSearchResult = useCallback((result: BrainSearchResult) => {
     const mem = searchResultToGraphMemory(result);
@@ -587,8 +590,10 @@ export function BrainView() {
         {/* Search */}
         <div style={{ flex: '1 1 200px', minWidth: 200, maxWidth: 360 }}>
           <input
+            aria-label="Search memories and conversations"
             value={search} onChange={e => setSearch(e.target.value)}
             onKeyDown={e => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === 'Enter' && debouncedSearch.trim() && searchResults?.[0]) {
                 e.preventDefault();
                 openSearchResult(searchResults[0]);
@@ -764,10 +769,11 @@ export function BrainView() {
             onSelect={onSelect}
             selectedId={selected?.id ?? null}
             timeValue={timeValue}
-            searchQuery={debouncedSearch}
+            searchQuery={search.trim()}
             searchResults={searchMemories}
-            searchLoading={searchLoading}
-            searchError={searchError}
+            searchLoading={waitingForQuery || ranked.loading}
+            searchError={waitingForQuery ? null : ranked.error}
+            retrySearch={ranked.retry}
             entities={data?.entities ?? []}
             graphMemories={data?.memories ?? []}
             filters={filters}

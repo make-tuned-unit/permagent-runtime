@@ -51,6 +51,19 @@ describe('cross-window appearance sync', () => {
     expect(tokens.getTheme()).toBe('silver');
   });
 
+  it('updates CSS motion on storage events or focus without waiting for a component to mount', async () => {
+    const { tokens } = await loadTokens(false);
+    tokens.setReduceMotion(false);
+    const ds = document.documentElement.dataset;
+    expect(ds.reduceMotion).toBe('false');
+    localStorage.setItem('permagent-reduce-motion', 'true');
+    window.dispatchEvent(new StorageEvent('storage', { key: 'permagent-reduce-motion', newValue: 'true' }));
+    expect(ds.reduceMotion).toBe('true');
+    localStorage.setItem('permagent-reduce-motion', 'false');
+    window.dispatchEvent(new Event('focus'));
+    expect(ds.reduceMotion).toBe('false');
+  });
+
   it('emits the new values in a Tauri event payload on user changes', async () => {
     const { tokens, emit, listen } = await loadTokens(true);
     expect(listen).toHaveBeenCalledWith(EVENT, expect.any(Function));

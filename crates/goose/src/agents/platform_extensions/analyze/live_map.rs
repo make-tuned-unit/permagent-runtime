@@ -1953,30 +1953,97 @@ pub fn fit_lines(block: &str, max_chars: usize, max_lines: Option<usize>) -> Str
     out
 }
 
-/// A file's symbols, most-referenced first, at most [`SYMBOLS_PER_FILE`], with
-/// "+N more" after. `None` when the file has no symbols in the map.
-fn file_section(live: &LiveMap, abs: &Path, index: &SymbolIndex<'_>) -> Option<String> {
+/// Prioritize code names from this goal. A roadmap's planner identifiers
+/// can also describe sibling goals, so only promote ones named here.
+fn compact_targets(goal: &str, planner: &[String], index: &SymbolIndex<'_>) -> HashSet<String> {
+    let mut names: HashSet<String> = goal_code_identifiers(goal)
+        .iter()
+        .map(|id| norm_ident(id))
+        .collect();
+    names.extend(
+        planner
+            .iter()
+            .filter(|id| !id.is_empty() && names_word(goal, id))
+            .map(|id| norm_ident(id)),
+    );
+    // Single-word symbols are useful too, unless ambiguous or generic.
+    for word in goal.split_whitespace().map(ident_token) {
+        if is_kebab_ident(word) || (index.definers.contains_key(word) && index.distinctive(word)) {
+            names.insert(norm_ident(word));
+        }
+    }
+    names
+}
+
+struct CompactFile<'a> {
+    targets: &'a HashSet<String>,
+    bytes: usize,
+    lines: usize,
+}
+
+/// Compact seed files favor the task's symbols before reference counts.
+/// Keep the ordinary profile and one-hop neighbours on their original ranking.
+fn file_section(
+    live: &LiveMap,
+    abs: &Path,
+    index: &SymbolIndex<'_>,
+    compact: Option<CompactFile<'_>>,
+) -> Option<String> {
     let ft = live.tags.get(abs)?;
     if ft.defs.is_empty() {
         return None;
     }
     let rel = rel_of(&live.root, abs)?;
-    let mut defs: Vec<&repo_map::Def> = ft.defs.iter().collect();
-    defs.sort_by(|a, b| {
-        index
-            .refs_to(&b.name)
-            .cmp(&index.refs_to(&a.name))
+    let limit = compact.as_ref().map_or(usize::MAX, |c| c.bytes);
+    let lines = compact
+        .as_ref()
+        .map_or(usize::MAX, |c| c.lines.saturating_sub(1)); // path
+    let mut defs: Vec<_> = ft
+        .defs
+        .iter()
+        .map(|d| {
+            let targeted = compact
+                .as_ref()
+                .is_some_and(|c| c.targets.contains(&norm_ident(&d.name)));
+            (targeted, d)
+        })
+        .collect();
+    defs.sort_by(|(target_a, a), (target_b, b)| {
+        target_b
+            .cmp(target_a)
+            .then_with(|| index.refs_to(&b.name).cmp(&index.refs_to(&a.name)))
             .then(a.line.cmp(&b.line))
             .then_with(|| a.name.cmp(&b.name))
     });
     let mut out = format!("{rel}:\n");
-    for d in defs.iter().take(SYMBOLS_PER_FILE) {
-        out.push_str("  ");
-        out.push_str(&repo_map::def_label(d));
-        out.push('\n');
+    let mut shown = 0;
+    for &(targeted, d) in defs.iter().take(SYMBOLS_PER_FILE) {
+        if shown == lines {
+            break;
+        }
+        let mut label = repo_map::def_label(d);
+        let available = limit.saturating_sub(out.len() + 3); // indent and newline
+        if label.len() > available && targeted {
+            // A long parameter list must not hide the target's location.
+            let mut short = d.clone();
+            short.signature = None;
+            label = repo_map::def_label(&short);
+        }
+        if label.len() <= available {
+            out.push_str("  ");
+            out.push_str(&label);
+            out.push('\n');
+            shown += 1;
+        }
     }
-    if defs.len() > SYMBOLS_PER_FILE {
-        out.push_str(&format!("  +{} more\n", defs.len() - SYMBOLS_PER_FILE));
+    if shown == 0 {
+        return None;
+    }
+    if defs.len() > shown && shown < lines {
+        let note = format!("  +{} more\n", defs.len() - shown);
+        if out.len() + note.len() <= limit {
+            out.push_str(&note);
+        }
     }
     Some(out)
 }
@@ -2103,6 +2170,8 @@ pub fn render_brief_block(
                               then signature:line, most-referenced first):\n";
     let label = if seeds.is_empty() {
         REST_LABEL
+    } else if bounds.max_chars.is_some() {
+        "Symbols for this goal — the \"Start here\" files first, then neighbours (signature:line):\n"
     } else {
         RANKED_LABEL
     };
@@ -2115,11 +2184,40 @@ pub fn render_brief_block(
         let start: Vec<PathBuf> = seeds.iter().map(|s| live.root.join(&s.path)).collect();
         let near = neighbours(live, &start, &index);
         let mut ranked = String::new();
-        for abs in start.iter().chain(near.iter()) {
+        let targets = (bounds.max_chars.is_some() && !start.is_empty())
+            .then(|| compact_targets(goal_text, planner_identifiers, &index));
+        // Share the compact byte and line budgets between mapped seeds. A large file
+        // first in the list must not crowd out a later target. Unused space
+        // rolls forward to the next file, then to the one-hop neighbours.
+        let mapped: Vec<_> = start
+            .iter()
+            .filter(|abs| live.tags.get(*abs).is_some_and(|ft| !ft.defs.is_empty()))
+            .collect();
+        for (i, abs) in mapped.iter().copied().chain(near.iter()).enumerate() {
             if shown.contains(abs) {
                 continue;
             }
-            let Some(section) = file_section(live, abs, &index) else {
+            let compact = targets
+                .as_ref()
+                .filter(|_| i < mapped.len())
+                .map(|targets| {
+                    let left = mapped.len() - i;
+                    let used =
+                        block.lines().count() + label.lines().count() + ranked.lines().count();
+                    CompactFile {
+                        targets,
+                        bytes: body_cap.saturating_sub(head + ranked.len()) / left,
+                        lines: bounds.max_lines.map_or(usize::MAX, |max| {
+                            // Under extreme limits prefer the first seed over a dangling path.
+                            let remaining = max.saturating_sub(used);
+                            (remaining / left).max(2).min(remaining)
+                        }),
+                    }
+                });
+            let Some(section) = file_section(live, abs, &index, compact) else {
+                if i < mapped.len() {
+                    neighbours_over_budget += 1;
+                }
                 continue;
             };
             if head + ranked.len() + section.len() > body_cap {
@@ -2667,6 +2765,94 @@ mod tests {
             "{unanchored}"
         );
         assert!(unanchored.contains("map_query"));
+    }
+
+    #[test]
+    fn compact_map_retains_targets_in_large_files_and_tracks_worktree_edits() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let mut big = String::new();
+        for i in 0..18 {
+            big.push_str(&format!(
+                "fn helper_for_large_configuration_bundle_and_expensive_arguments_{i:02}(x: i32) -> i32 {{ x }}\n"
+            ));
+        }
+        big.push_str("fn charge_target(x: i32) -> i32 { x }\n");
+        write(root, "src/billing.rs", &big);
+        write(root, "src/cart.rs", "fn cart_target(x: i32) -> i32 { x }\n");
+        let live = live_map(root).unwrap();
+        let compact = BriefMapBounds {
+            budget_tokens: 1_500,
+            max_chars: Some(1_600),
+            max_lines: Some(40),
+        };
+        // The target is beyond the default per-file cutoff, and the first
+        // twelve signatures alone exceed the compact symbol budget.
+        let goal = "Fix chargeTarget in src/billing.rs and cart_target in src/cart.rs";
+        let render =
+            |live: &LiveMap| render_brief_block(live, goal, &[], &[], None, &compact).unwrap();
+        let block = render(&live);
+        assert_eq!(block, render(&live));
+        assert!(block.len() <= 1_600 && block.lines().count() <= 40);
+        assert!(
+            block.contains("\nsrc/billing.rs:\n  charge_target(x: i32)->i32:19\n"),
+            "{block}"
+        );
+        assert!(
+            block.contains("\nsrc/cart.rs:\n  cart_target(x: i32)->i32:1\n"),
+            "{block}"
+        );
+        assert!(!block.contains(&root.display().to_string()));
+        write(
+            root,
+            "src/billing.rs",
+            "fn new_location(x: i32) -> i32 { x }\n",
+        );
+        let updated = render(&live_map(root).unwrap());
+        assert!(
+            updated.contains("\nsrc/billing.rs:\n  new_location(x: i32)->i32:1\n"),
+            "{updated}"
+        );
+        assert!(!updated.contains("charge_target("));
+    }
+
+    #[test]
+    fn compact_section_fits_whole_utf8_paths_and_locations_only() {
+        let dir = tempdir().unwrap();
+        write(
+            dir.path(),
+            "src/款.rs",
+            "fn ignored_first(x: i32) -> i32 { x }\nfn update(x: i32) -> i32 { x }\n",
+        );
+        let live = live_map(dir.path()).unwrap();
+        let index = SymbolIndex::new(&live);
+        let planner = ["update".into(), "ignored_first".into()];
+        let targets = compact_targets("Fix update", &planner, &index);
+        let path = live.root.join("src/款.rs");
+        let section = |bytes, lines| {
+            file_section(
+                &live,
+                &path,
+                &index,
+                Some(CompactFile {
+                    targets: &targets,
+                    bytes,
+                    lines,
+                }),
+            )
+        };
+        // Only the named planner identifier is relevant. Drop its argument
+        // list if necessary, never the file path or the line number.
+        let expected = "src/款.rs:\n  update:2\n";
+        assert_eq!(section(expected.len(), 2).as_deref(), Some(expected));
+        assert_eq!(section(expected.len() - 1, 2), None);
+        assert_eq!(section(500, 1), None);
+        assert!(section(500, 2)
+            .unwrap()
+            .starts_with("src/款.rs:\n  update("));
+        assert!(file_section(&live, &path, &index, None)
+            .unwrap()
+            .starts_with("src/款.rs:\n  ignored_first("));
     }
 
     /// The brief block: instruction first, then the list, then the ranked

@@ -14,6 +14,8 @@ const FALLBACK_KEY = 'permagent-voice-fallback-session-id';
 let cached: string | null = null;
 let inflight: Promise<string> | null = null;
 let cacheRevision = 0;
+// Only retain deletion ids for the duration of a pending home lookup.
+let removedDuringLookup: Set<string> | null = null;
 
 function readFallback(): string | null {
   try { return localStorage.getItem(FALLBACK_KEY); } catch { return null; }
@@ -46,7 +48,13 @@ export function resolveVoiceHomeSession(): Promise<string> {
   if (cached) return Promise.resolve(cached);
   if (!inflight) {
     const revision = cacheRevision;
+    const removed = new Set<string>();
+    removedDuringLookup = removed;
     const pending = resolveOnce(revision).then(id => {
+      if (removed.has(id)) {
+        if (readFallback() === id) writeFallback(null);
+        throw new Error('The voice conversation was deleted during setup.');
+      }
       // A resolver can finish after an explicit suite-wide session selection.
       // Return its original result to the caller (which may need origin evidence),
       // but never let it repopulate the shared cache or fallback storage.
@@ -54,7 +62,12 @@ export function resolveVoiceHomeSession(): Promise<string> {
       return id;
     });
     let tracked: Promise<string>;
-    tracked = pending.finally(() => { if (inflight === tracked) inflight = null; });
+    tracked = pending.finally(() => {
+      if (inflight === tracked) {
+        inflight = null;
+        removedDuringLookup = null;
+      }
+    });
     inflight = tracked;
   }
   return inflight;
@@ -65,6 +78,17 @@ export function resetVoiceHomeSession(): void {
   ++cacheRevision;
   cached = null;
   inflight = null;
+  removedDuringLookup = null;
+}
+
+/** A confirmed removal can arrive via both HTTP and the multi-device event stream.
+ * Clear a remembered offline fallback even when a different home is in use. */
+export function forgetVoiceSession(id: string): boolean {
+  removedDuringLookup?.add(id);
+  if (readFallback() === id) writeFallback(null);
+  if (cached !== id) return false;
+  resetVoiceHomeSession();
+  return true;
 }
 
 /** The suite-wide current chat session (voice follows it too). Same resolver:

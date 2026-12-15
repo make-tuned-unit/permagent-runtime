@@ -7,48 +7,54 @@ import { useForumReducedMotion } from './useForumReducedMotion';
 import { GardenAssetBoundary } from './GardenAssetBoundary';
 import { extendForumLoader } from './forumGltf';
 import { useForumRetryGeneration } from './forumAssetRetry';
+import { createAgentPose } from './agentPose';
 import { agentKitUrl, disposeHeroRobot, buildHeroRobot, heroProportions } from './heroRobot';
 
 type PortraitSize = 'desk' | 'dock' | 'profile';
 
-/** Budget triage 2026-11-30: each portrait owns a WebGL context and used to redraw
- * the 56 k-triangle robot every 100 ms for an idle head drift nobody asked for.
- * It now renders on demand only: when the portrait wakes or its state changes
- * (agent, reduced motion, visibility) and while the head is still easing to a
- * small yaw chosen on wake. In demand mode the R3F clock barely advances while
- * idle, so that yaw is effectively the same few degrees each time rather than a
- * live sample of the old sway. A static portrait costs no frames. */
-function PortraitRobot({ id, reducedMotion, active }: { id: string; reducedMotion: boolean; active: boolean }) {
+type PortraitProps = { id: string; reducedMotion: boolean; active: boolean; size: PortraitSize };
+
+/** A brief greeting on wake. Once the smile and head settle the portrait
+ * returns to demand rendering, without an ongoing animation loop. */
+function PortraitRobot({ id, reducedMotion, active, size }: PortraitProps) {
   const { scene } = useGLTF(agentKitUrl(), false, false, extendForumLoader);
   const invalidate = useThree(state => state.invalidate);
-  const clock = useThree(state => state.clock);
   const robot = useMemo(() => buildHeroRobot(scene, id), [scene, id]);
-  const target = useRef(0);
+  const pose = useMemo(createAgentPose, []);
+  const elapsed = useRef(0);
   useEffect(() => () => disposeHeroRobot(robot), [robot]);
   useEffect(() => {
     if (!active) return;
-    target.current = reducedMotion ? 0 : Math.sin((clock?.elapsedTime ?? performance.now() / 1000) * .3) * .12;
+    elapsed.current = 0;
+    robot.opticBinding?.greet?.(false, 0, true);
     invalidate();
-  }, [robot, reducedMotion, active, clock, invalidate]);
+  }, [robot, reducedMotion, active, invalidate]);
   useFrame((_, delta) => {
-    if (!robot.head) return;
-    const remaining = target.current - robot.head.rotation.y;
-    if (reducedMotion) robot.head.rotation.y = target.current;
-    else robot.head.rotation.y += remaining * (1 - Math.exp(-delta * 4));
-    if (Math.abs(target.current - robot.head.rotation.y) > 1e-3) invalidate();
-    else robot.head.rotation.y = target.current;
+    if (!active || !robot.head) return;
+    const dt = Math.min(.05, delta);
+    elapsed.current = reducedMotion ? .5 : Math.min(.5, elapsed.current + dt);
+    const lift = Math.sin(elapsed.current * 2 * Math.PI);
+    robot.head.rotation.z = .065 * lift;
+    robot.head.rotation.x = -.045 * lift;
+    robot.opticBinding?.greet?.(true, dt, reducedMotion);
+    robot.opticBinding?.updatePose(pose);
+    if (elapsed.current < .5) invalidate();
   });
-  return <group scale={heroProportions(id)} position={[0, -.92, 0]}>
+  // Center the visor regardless of the character's height. The dock is a
+  // close-up, while the profile leaves room for headwear and shoulders.
+  const scale = heroProportions(id);
+  const center = (robot.head?.position.y ?? 1.45) * scale[1];
+  return <group scale={scale} position={[0, (size === 'dock' ? 0 : .026) - center, 0]}>
     <primitive object={robot.object} dispose={null} />
   </group>;
 }
 
-function PortraitScene({ id, reducedMotion, active }: { id: string; reducedMotion: boolean; active: boolean }) {
+function PortraitScene(props: PortraitProps) {
   return <>
     <ambientLight intensity={1.35} />
     <directionalLight position={[-2.2, 3.2, 3.4]} intensity={2.4} color="#ffe2b8" />
     <directionalLight position={[2.4, 1.8, 2]} intensity={1.25} color="#b9d9ed" />
-    <PortraitRobot id={id} reducedMotion={reducedMotion} active={active} />
+    <PortraitRobot {...props} />
   </>;
 }
 
@@ -74,7 +80,7 @@ export function HeroAgentPortrait({ id, size, label }: { id: string; size: Portr
   const attemptKey = `${id}:${useForumRetryGeneration()}`;
   const [failedKey, setFailedKey] = useState<string | null>(null);
   const failed = failedKey === attemptKey;
-  const dimension = size === 'dock' ? 28 : size === 'profile' ? 112 : 220;
+  const dimension = size === 'dock' ? 42 : size === 'profile' ? 112 : 220;
   return <div
     className={`hero-agent-portrait hero-agent-portrait-${size}`}
     data-testid="live-agent-portrait"
@@ -82,17 +88,17 @@ export function HeroAgentPortrait({ id, size, label }: { id: string; size: Portr
     role={label ? 'img' : undefined}
     aria-hidden={label ? undefined : true}
   >
-    {(visited || active) && <GardenAssetBoundary key={attemptKey} onFailure={() => setFailedKey(attemptKey)} fallback={<div className="agent-portrait-fallback" style={{ width: dimension, height: size === 'dock' ? 28 : size === 'profile' ? 136 : 260, display: 'grid', placeContent: 'center', textAlign: 'center', fontSize: textSize.micro, color: 'var(--forum-muted)' }}><span aria-hidden="true">◇</span>{size !== 'dock' && <span>Portrait unavailable</span>}</div>}><Canvas
+    {(visited || active) && <GardenAssetBoundary key={attemptKey} onFailure={() => setFailedKey(attemptKey)} fallback={<div className="agent-portrait-fallback" style={{ width: dimension, height: size === 'dock' ? 42 : size === 'profile' ? 136 : 260, display: 'grid', placeContent: 'center', textAlign: 'center', fontSize: textSize.micro, color: 'var(--forum-muted)' }}><span aria-hidden="true">◇</span>{size !== 'dock' && <span>Portrait unavailable</span>}</div>}><Canvas
       frameloop={active ? 'demand' : 'never'}
       dpr={[1, 1.5]}
-      camera={{ position: [0, .88, 3.2], fov: 31, near: .1, far: 20 }}
+      camera={{ position: [0, .06, 3.2], fov: size === 'dock' ? 15 : 21, near: .1, far: 20 }}
       gl={{ alpha: true, antialias: true }}
-      style={{ width: dimension, height: size === 'dock' ? 28 : size === 'profile' ? 136 : 260, background: 'transparent' }}
+      style={{ width: dimension, height: size === 'dock' ? 42 : size === 'profile' ? 136 : 260, background: 'transparent' }}
     >
       {/* Keep a slow or stalled kit inside this Canvas: R3F rethrows an uncaught
           suspension to the DOM tree, and the nearest boundary there is the World
           route's, which would replace the whole World and its Retry. */}
-      <Suspense fallback={null}><PortraitScene id={id} reducedMotion={reducedMotion} active={active} /></Suspense>
+      <Suspense fallback={null}><PortraitScene size={size} id={id} reducedMotion={reducedMotion} active={active} /></Suspense>
     </Canvas></GardenAssetBoundary>}
   </div>;
 }

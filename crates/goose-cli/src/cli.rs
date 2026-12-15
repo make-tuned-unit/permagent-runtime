@@ -9,6 +9,7 @@ use permagent::recipe::Recipe;
 use permagent_mcp::mcp_server_runner::{serve, McpCommand};
 use permagent_mcp::{AutoVisualiserRouter, ComputerControllerServer, MemoryServer, TutorialServer};
 
+use crate::commands::code::{coding_input, CodeOptions};
 #[cfg(feature = "telemetry")]
 use crate::commands::configure::configure_telemetry_consent_dialog;
 use crate::commands::configure::handle_configure;
@@ -71,7 +72,15 @@ pub(crate) fn resolve_headless_drain_secs(configured: Option<u64>) -> u64 {
 }
 
 #[derive(Parser)]
-#[command(name = "permagent", author, version, display_name = "", about, long_about = None)]
+#[command(
+    name = "permagent",
+    display_name = "permagent",
+    author,
+    version,
+    about = "Plan, implement and verify software changes with your configured AI models",
+    after_help = "Connect a model with `permagent configure` and preview a coding session with `permagent code --dry-run`.",
+    long_about = None
+)]
 pub struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
@@ -943,6 +952,32 @@ enum ExportCommand {
 
 #[derive(Subcommand)]
 enum Command {
+    #[command(
+        about = "Start the coding harness in this project",
+        long_about = "Start an interactive coding session with tool approvals in a Git checkout. The first run registers the repository locally if needed. A quoted task starts the first turn. Connect a model with `permagent configure`. Use --auto only for an unattended run that may edit files and incur model charges.",
+        after_help = "Examples:\n  permagent code\n  permagent code \"Fix the failing tests\"\n  permagent code --dry-run --provider ollama --model qwen3 \"Explain the project\"\n  permagent code --auto \"Fix the failing tests\"\n\nUnattended runs exit with 3 when work awaits review."
+    )]
+    Code(CodeOptions),
+
+    /// Search for a small Python fix with local unittest checks and print a review-only diff
+    #[cfg(target_os = "macos")]
+    #[command(
+        after_help = "Examples:\n  permagent repair pagination.py test_pagination.py\n  permagent repair --local-model qwen2.5-coder:7b pagination.py test_pagination.py\n\nUses Apple Python and sandbox-exec. Supply trusted standalone unittest files. Runs offline by default. Only --local-model enables an Ollama fallback. Your files stay unchanged. Review any passing diff."
+    )]
+    Repair {
+        /// A standalone Python module
+        source: PathBuf,
+        /// Python files containing unittest.TestCase classes
+        #[arg(required = true, num_args = 1..)]
+        tests: Vec<PathBuf>,
+        /// Maximum number of candidate edits in the offline search
+        #[arg(long, default_value_t = 12, value_parser = clap::value_parser!(u8).range(1..=48))]
+        limit: u8,
+        /// Allow one fallback edit from a downloaded Ollama model (exact name:tag)
+        #[arg(long, value_name = "TAG", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        local_model: Option<String>,
+    },
+
     /// Astra review 2026-10-07: deterministic bridge; no agent or model is created.
     #[command(hide = true)]
     EnvAudit {
@@ -974,8 +1009,8 @@ enum Command {
         command: crate::commands::models::ModelsCommand,
     },
 
-    /// Recommend best-fit models per workflow role (objective, no vendor bias)
-    #[command(about = "Recommend best-fit models per workflow role (objective, no vendor bias)")]
+    /// Compare model costs and capabilities and assign models by role
+    #[command(about = "Compare model costs and capabilities and assign models by role")]
     Packs {
         #[command(subcommand)]
         command: crate::commands::packs::PacksCommand,
@@ -987,12 +1022,10 @@ enum Command {
         command: crate::commands::home_server::HomeServerCommand,
     },
 
-    /// Configure goose settings
-    #[command(about = "Configure Permagent settings")]
+    #[command(about = "Connect a model provider or change Permagent settings")]
     Configure {},
 
-    /// First-time setup wizard
-    #[command(about = "Run the Permagent setup wizard")]
+    #[command(about = "Set up Permagent with the background daemon")]
     Setup {
         /// Run in non-interactive mode (accepts defaults, requires --provider)
         #[arg(
@@ -1225,22 +1258,15 @@ enum Command {
     #[command(about = "Open Permagent Command Center in default browser")]
     Open {},
 
-    /// Update the Permagent CLI (not available yet: the desktop app installs and updates it)
     #[command(
-        about = "Update the Permagent CLI (not available yet; the desktop app installs and updates it)"
+        about = "Show upgrade instructions. For standalone upgrades, rerun the verified installer",
+        long_about = "For a standalone CLI upgrade, rerun the verified installer. For a desktop installation, update the Permagent app. This command only displays instructions."
     )]
     Update {
-        /// Update to canary version
-        #[arg(
-            short,
-            long,
-            help = "Update to canary version",
-            long_help = "Update to the latest canary version of the Permagent CLI, otherwise updates to the latest stable version."
-        )]
+        #[arg(short, long, hide = true)]
         canary: bool,
 
-        /// Enforce to re-configure goose during update
-        #[arg(short, long, help = "Enforce to re-configure Permagent during update")]
+        #[arg(short, long, hide = true)]
         reconfigure: bool,
     },
 
@@ -1472,6 +1498,9 @@ fn get_command_name(command: &Option<Command>) -> &'static str {
         Some(Command::Project {}) => "project",
         Some(Command::Projects) => "projects",
         Some(Command::Run { .. }) => "run",
+        Some(Command::Code(_)) => "code",
+        #[cfg(target_os = "macos")]
+        Some(Command::Repair { .. }) => "repair",
         Some(Command::Gateway { .. }) => "gateway",
         Some(Command::Integrations { .. }) => "integrations",
         Some(Command::Activity { .. }) => "activity",
@@ -1795,8 +1824,13 @@ fn parse_run_input(
     }
 }
 
+enum RunInput {
+    Standard(InputOptions),
+    Coding(Option<String>),
+}
+
 async fn handle_run_command(
-    input_opts: InputOptions,
+    input_opts: RunInput,
     identifier: Option<Identifier>,
     run_behavior: RunBehavior,
     session_opts: SessionOptions,
@@ -1809,7 +1843,10 @@ async fn handle_run_command(
         configure_telemetry_consent_dialog()?;
     }
 
-    let parsed = parse_run_input(&input_opts, output_opts.quiet)?;
+    let parsed = match input_opts {
+        RunInput::Standard(options) => parse_run_input(&options, output_opts.quiet)?,
+        RunInput::Coding(task) => Some(coding_input(task)?),
+    };
 
     let Some((input_config, recipe)) = parsed else {
         return Ok(());
@@ -2355,10 +2392,104 @@ async fn handle_default_session() -> Result<()> {
     session.interactive(None).await
 }
 
-pub async fn cli() -> anyhow::Result<()> {
-    register_builtin_extensions(permagent_mcp::BUILTIN_EXTENSIONS.clone());
-
+/// Called by main before creating a runtime, opening logs or touching user
+/// state. A preview exits here. Real runs pin mode for this process only.
+pub fn prepare_code() -> Result<Option<(Cli, GooseMode)>> {
     let cli = Cli::parse();
+    let Some(Command::Code(options)) = &cli.command else {
+        anyhow::bail!("Expected the code subcommand");
+    };
+    options.validate()?;
+    if options.dry_run {
+        println!("{}", options.preview()?);
+        return Ok(None);
+    }
+    let mode = options.mode();
+    Ok(Some((cli, mode)))
+}
+
+/// Run only the embedded scripts. A checkout-local module with the same name
+/// must never replace the repair supervisor or its sandbox policy.
+#[cfg(target_os = "macos")]
+pub fn run_repair(cli: &Cli) -> Result<i32> {
+    let Some(Command::Repair {
+        source,
+        tests,
+        limit,
+        local_model,
+    }) = &cli.command
+    else {
+        anyhow::bail!("Expected the repair subcommand");
+    };
+    let dir = tempfile::tempdir()?;
+    let script = dir.path().join("repair.py");
+    std::fs::write(
+        &script,
+        include_bytes!("../../../scripts/terminal/repair.py"),
+    )?;
+    std::fs::write(
+        dir.path().join("sandbox_python.py"),
+        include_bytes!("../../../scripts/terminal/sandbox_python.py"),
+    )?;
+    let mut python = std::process::Command::new("/usr/bin/python3");
+    python
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .arg("-IBS");
+    if let Some(tag) = local_model {
+        let local = dir.path().join("repair_local.py");
+        std::fs::write(
+            &local,
+            include_bytes!("../../../scripts/terminal/repair_local.py"),
+        )?;
+        std::fs::write(
+            dir.path().join("repair_line.py"),
+            include_bytes!("../../../scripts/terminal/repair_line.py"),
+        )?;
+        std::fs::write(
+            dir.path().join("propose.py"),
+            include_bytes!("../../../scripts/terminal/propose.py"),
+        )?;
+        python
+            .arg(local)
+            .arg("--binary")
+            .arg(std::env::current_exe()?)
+            .arg("--local-model")
+            .arg(tag);
+    } else {
+        python.arg(script);
+    }
+    let status = python
+        .arg("--limit")
+        .arg(limit.to_string())
+        .arg("--")
+        .arg(source)
+        .args(tests)
+        .stdin(std::process::Stdio::null())
+        .status()?;
+    Ok(status.code().unwrap_or(1))
+}
+
+pub async fn cli() -> anyhow::Result<()> {
+    run_cli(Cli::parse()).await
+}
+
+pub async fn run_cli(cli: Cli) -> anyhow::Result<()> {
+    #[cfg(target_os = "macos")]
+    if matches!(&cli.command, Some(Command::Repair { .. })) {
+        anyhow::ensure!(run_repair(&cli)? == 0, "No verified repair");
+        return Ok(());
+    }
+    if let Some(Command::Code(options)) = &cli.command {
+        // Fail closed even if a library caller bypassed binary startup.
+        options.validate()?;
+        if options.dry_run {
+            println!("{}", options.preview()?);
+            return Ok(());
+        }
+        options.prepare_workspace().await?;
+    }
+    register_builtin_extensions(permagent_mcp::BUILTIN_EXTENSIONS.clone());
 
     if let Err(e) = crate::project_tracker::update_project_tracker(None, None) {
         warn!("Warning: Failed to update project tracker: {}", e);
@@ -2372,6 +2503,8 @@ pub async fn cli() -> anyhow::Result<()> {
     );
 
     match cli.command {
+        #[cfg(target_os = "macos")]
+        Some(Command::Repair { .. }) => unreachable!("handled before session initialization"),
         Some(Command::EnvAudit {
             workspace,
             prompt_file,
@@ -2466,6 +2599,21 @@ pub async fn cli() -> anyhow::Result<()> {
             handle_projects_interactive()?;
             Ok(())
         }
+        Some(Command::Code(options)) => {
+            handle_run_command(
+                RunInput::Coding(options.task),
+                None,
+                RunBehavior {
+                    interactive: !options.auto,
+                    ..Default::default()
+                },
+                SessionOptions::default(),
+                ExtensionOptions::default(),
+                OutputOptions::default(),
+                options.model_opts,
+            )
+            .await
+        }
         Some(Command::Run {
             input_opts,
             identifier,
@@ -2476,7 +2624,7 @@ pub async fn cli() -> anyhow::Result<()> {
             model_opts,
         }) => {
             handle_run_command(
-                input_opts,
+                RunInput::Standard(input_opts),
                 identifier,
                 run_behavior,
                 session_opts,
@@ -2530,5 +2678,109 @@ pub async fn cli() -> anyhow::Result<()> {
             }
         }
         None => handle_default_session().await,
+    }
+}
+
+#[cfg(test)]
+mod code_tests {
+    use super::*;
+
+    fn code(args: &[&str]) -> Result<CodeOptions, clap::Error> {
+        let cli = Cli::try_parse_from(
+            ["permagent", "code"]
+                .into_iter()
+                .chain(args.iter().copied()),
+        )?;
+        let Some(Command::Code(options)) = cli.command else {
+            panic!("expected the native coding command");
+        };
+        Ok(options)
+    }
+
+    #[test]
+    fn interactive_by_default_and_never_auto_on_a_pipe() {
+        for options in [code(&[]).unwrap(), code(&["Fix tests"]).unwrap()] {
+            assert_eq!(options.mode(), GooseMode::Approve);
+            assert_eq!(options.mode().to_string(), "approve");
+            assert!(options.validate_for(true).is_ok());
+            assert!(options
+                .validate_for(false)
+                .unwrap_err()
+                .to_string()
+                .contains("--auto"));
+        }
+        let auto = code(&["--auto", "Fix tests"]).unwrap();
+        assert_eq!(auto.mode(), GooseMode::Auto);
+        assert!(auto.validate_for(false).is_ok());
+        assert!(code(&["--auto"]).is_err());
+        assert!(code(&["--auto", "   "]).is_err());
+    }
+
+    #[test]
+    fn preview_preserves_route_and_literal_task_even_when_it_looks_like_an_option() {
+        let task = "--auto; echo '$HOME' && \"review\"";
+        let options = code(&[
+            "--dry-run",
+            "--provider",
+            "local",
+            "--model",
+            "coder:7b",
+            "--",
+            task,
+        ])
+        .unwrap();
+        options.validate_for(false).unwrap();
+        let preview = options.preview().unwrap();
+        assert!(preview.contains("local/coder:7b"));
+        assert!(preview.contains("Interactive (approve)"));
+        assert!(preview.contains("permagent-coding"));
+        let words = shlex::split(&options.launch_command().unwrap()).unwrap();
+        let Some(Command::Code(launch)) = Cli::try_parse_from(words).unwrap().command else {
+            unreachable!()
+        };
+        assert_eq!(launch.task.as_deref(), Some(task));
+        assert!(!launch.auto && !launch.dry_run);
+        assert_eq!(launch.model_opts.provider, options.model_opts.provider);
+        assert_eq!(launch.model_opts.model, options.model_opts.model);
+        assert!(code(&["--provider", " "])
+            .unwrap()
+            .validate_for(true)
+            .is_err());
+    }
+
+    #[test]
+    fn preview_discloses_unattended_mode_and_missing_route_values() {
+        let options = code(&["check", "--auto", "--model", "custom", "--dry-run"]).unwrap();
+        let preview = options.preview().unwrap();
+        assert!(preview.contains("Unattended (--auto)"));
+        assert!(preview.contains("<configured provider>/custom"));
+        assert!(preview.contains("permagent code --auto --model custom check"));
+    }
+
+    #[test]
+    fn task_stays_user_input_and_embedded_recipe_keeps_the_harness_contract() {
+        let task = "literal: {{ a }}\nsettings: should not affect the recipe";
+        let (input, recipe) = coding_input(Some(task.into())).unwrap();
+        let recipe = recipe.unwrap();
+        assert!(crate::recipes::builtin_recipes::is_coding_harness_recipe(
+            &recipe
+        ));
+        assert_eq!(input.contents.as_deref(), Some(task));
+        assert_eq!(input.additional_system_prompt, recipe.instructions);
+        assert!(!recipe.instructions.unwrap().contains(task));
+        assert!(coding_input(None).unwrap().0.contents.is_none());
+    }
+
+    #[test]
+    fn help_and_version_identify_the_binary_and_show_approval_policy() {
+        assert_eq!(
+            Cli::command().render_version().trim(),
+            concat!("permagent ", env!("CARGO_PKG_VERSION"))
+        );
+        let help = Cli::command().render_help().to_string();
+        assert!(help.contains("permagent configure") && help.contains("permagent code --dry-run"));
+        let err = code(&["--help"]).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::DisplayHelp);
+        assert!(err.to_string().contains("--auto"));
     }
 }

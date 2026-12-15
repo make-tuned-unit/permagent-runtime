@@ -45,6 +45,7 @@ pub const OBSERVABLE_SURFACES: &[&str] = &[
     "analytics",
     "projects",
     "people",
+    "meetings",
     "goals",
     "cards",
     "spend",
@@ -109,6 +110,11 @@ pub const TAB_SURFACES: &[TabSurface] = &[
         tab: "Projects",
         surface: "projects",
         reads: "projects",
+    },
+    TabSurface {
+        tab: "Meetings",
+        surface: "meetings",
+        reads: "meetings",
     },
     TabSurface {
         tab: "People",
@@ -190,7 +196,7 @@ pub const SELF_KNOWLEDGE_FEATURE: crate::agents::self_knowledge::FeatureDescript
         display_name: "App awareness",
         category: crate::agents::self_knowledge::FeatureCategory::Surface,
         what_it_does: "Read Permagent's local aggregate state with observe_app for analytics, projects, \
-             people, goals, cards, spend, sessions, briefings, grow, finance, inbox, decision_inbox, \
+             people, meetings, goals, cards, spend, sessions, briefings, grow, finance, inbox, decision_inbox, \
              skills, automate, trace, brain, build, world, settings, or overview. This is not screenshot \
              vision or the Build browser. `inbox` is browser Downloads; `decision_inbox` awaits approval. \
              `grow` shows your project recommendations, predicted effects, and 7/14/28-day results; read \
@@ -199,7 +205,8 @@ pub const SELF_KNOWLEDGE_FEATURE: crate::agents::self_knowledge::FeatureDescript
              `research_ticker` reads quotes; the Orchestrator reads the tab, The Financier owns writes \
              and live quotes, and The Watcher flags overbought lots. `people` previews up to five entries \
              (names, roles, companies, last contact) plus quiet-contact, follow-up, and meeting summaries; never emails \
-             or phones. For exact saved fields, use read-only `search_people` then `get_person`; discover \
+             or phones. `meetings` counts saved meetings and write-ups. Use list_meetings and get_meeting \
+             for individual calls. For exact saved contact fields, use read-only `search_people` then `get_person`; discover \
              missing tools with `find_tools`. `brain` shows memory counts, recall health, and librarian \
              schedule/phase, never contents. `build` shows coding summaries and browser bookmarks/tabs. `world` \
              shows worker roster/availability. `settings` shows provider/extension status and key presence, \
@@ -212,7 +219,7 @@ pub const SELF_KNOWLEDGE_FEATURE: crate::agents::self_knowledge::FeatureDescript
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 struct ObserveAppParams {
-    /// Room of the app to observe: analytics, projects, people, goals, cards, spend,
+    /// Room of the app to observe: analytics, projects, people, meetings, goals, cards, spend,
     /// sessions, briefings, grow, finance (Finance tab ledger), inbox (Downloads intake),
     /// decision_inbox (approvals queue), skills, automate, trace, brain, build, world,
     /// settings, or overview.
@@ -569,7 +576,7 @@ impl AppPerceptionClient {
             )
             .with_instructions(
                 "Read the structured data behind the Permagent app. Use observe_app directly \
-                 when the user asks what is happening in analytics, projects, goals/cards, \
+                 when the user asks what is happening in analytics, projects, the meeting library, goals/cards, \
                  spend, sessions, growth actions you have recommended, the Finance tab, agent briefings, the \
                  Downloads inbox (files from the in-app browser), the Decision Inbox \
                  (approvals waiting on the user), skills, scheduled automations, execution \
@@ -913,6 +920,27 @@ impl AppPerceptionClient {
             }));
         }
         available("projects", json!({"projects": ranked(items, total)}))
+    }
+
+    /// Match the unfiltered Meetings library and its has_summary predicate.
+    /// The dedicated meeting tools own all titles, transcripts and attendees.
+    async fn observe_meetings(&self, pool: &Pool<Sqlite>) -> Value {
+        let counts: Result<(i64, i64), sqlx::Error> =
+            sqlx::query_as("SELECT COUNT(*), COUNT(NULLIF(summary_markdown, '')) FROM meetings")
+                .fetch_one(pool)
+                .await;
+        match counts {
+            Err(_) => unavailable("meetings", "could not read the meeting library"),
+            Ok((0, _)) => empty(
+                "meetings",
+                "no meetings saved yet",
+                json!({"saved": 0, "with_summary": 0}),
+            ),
+            Ok((saved, summaries)) => available(
+                "meetings",
+                json!({"saved": saved, "with_summary": summaries}),
+            ),
+        }
     }
 
     async fn observe_people(&self, pool: &Pool<Sqlite>) -> Value {
@@ -2208,6 +2236,7 @@ impl AppPerceptionClient {
             }
             "projects" => self.observe_projects(&pool).await,
             "people" => self.observe_people(&pool).await,
+            "meetings" => self.observe_meetings(&pool).await,
             "goals" => self.observe_board(&pool, args.scope.as_deref(), true).await,
             "cards" => {
                 self.observe_board(&pool, args.scope.as_deref(), false)
@@ -2248,7 +2277,7 @@ impl AppPerceptionClient {
         vec![Tool::new(
             "observe_app".to_string(),
             "Read aggregate state from the data behind the Permagent app. Call this directly \
-             when asked about analytics, projects, people, goals/cards, spend, sessions, growth \
+             when asked about analytics, projects, people, meetings, goals/cards, spend, sessions, growth \
              actions you recommended, the Finance tab, agent briefings, the Downloads inbox, the Decision \
              Inbox, skills, scheduled automations, execution trace, brain memory health, \
              build coding sessions or browser bookmarks, world workers, settings \
@@ -2262,13 +2291,14 @@ impl AppPerceptionClient {
              Plausible, Fathom or any other third-party tool, and before saying analytics \
              are unavailable. If a project returns no events, say the collector is not \
              installed for it rather than that the data does not exist.\n\n\
-             surface: analytics | projects | people | goals | cards | spend | sessions | briefings | \
+             surface: analytics | projects | people | meetings | goals | cards | spend | sessions | briefings | \
              grow | finance | inbox | decision_inbox | skills | automate | trace | brain | build | \
              world | settings | overview. `inbox` is the Downloads intake folder (files from \
              the in-app browser); `decision_inbox` is what is waiting on the user's approval. \
              `finance` is the Finance tab ledger (watchlist, notes, positions, household spend, \
              scanner status, RSI bar, tomorrow's pick or none — not live quotes and not an order). `overview` includes a \
              finance glance (counts only); live prices, tomorrow's pick, and writes go through The Financier. \
+             `meetings` counts saved meetings and write-ups. Use list_meetings and get_meeting for details. \
              `people` is a five-entry preview with quiet-contact/follow-up summaries, never emails or phones. \
              For exact saved roles or profile fields, use read-only `search_people` then `get_person`; \
              if missing, discover them with `find_tools`, then enable the exact names. \
@@ -2739,6 +2769,29 @@ mod tests {
         let value = client.observe_skills(&pool).await;
         assert_eq!(value["data"]["saved"]["returned"], LIST_LIMIT);
         assert_eq!(value["data"]["saved"]["truncated"], true);
+    }
+
+    #[tokio::test]
+    async fn meeting_counts_distinguish_missing_storage_from_empty_and_never_include_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = test_client(dir.path().to_path_buf());
+        let pool = memory_pool().await;
+        assert_eq!(
+            client.observe_meetings(&pool).await["status"],
+            "unavailable"
+        );
+        sqlx::query("CREATE TABLE meetings (summary_markdown TEXT)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(client.observe_meetings(&pool).await["status"], "empty");
+        sqlx::query("INSERT INTO meetings VALUES (NULL), (''), ('private text')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let result = client.observe_meetings(&pool).await;
+        assert_eq!(result["data"], json!({"saved": 3, "with_summary": 1}));
+        assert!(!result.to_string().contains("private text"));
     }
 
     #[tokio::test]

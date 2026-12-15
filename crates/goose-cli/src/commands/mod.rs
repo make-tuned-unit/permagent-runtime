@@ -1,5 +1,6 @@
 pub mod activity;
 pub mod agent;
+pub mod code;
 pub mod configure;
 pub mod daemon;
 pub mod doctor;

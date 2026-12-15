@@ -1,47 +1,26 @@
 import { expect, it } from 'vitest';
-import { Vector3 } from 'three';
-import { existsSync } from 'node:fs';
-import { resolve } from 'node:path';
-import {
-  HABITAT_DAY_PANORAMA_URLS,
-  HABITAT_HORIZON_CARDS,
-  HABITAT_SUN_DIR,
-  HABITAT_PANORAMA_ROTATION_Y,
-  HABITAT_PANORAMA_SUN_U,
-  HABITAT_VISTA_ASSETS,
-  horizonCardOutsideWalkBounds,
-} from './habitatVista';
+import { buildHeadlands, HABITAT_SUN_DIR } from './habitatVista';
+import { SEA_LEVEL } from './gardenSea';
 
-it('points day panorama loading at the Codex FAL drop paths with a smaller fallback', () => {
-  expect(HABITAT_VISTA_ASSETS.panoramaPrimary).toBe('world/vista/golden-hour-panorama-4096.jpg');
-  expect(HABITAT_VISTA_ASSETS.panoramaFallback).toBe('world/vista/golden-hour-panorama-2048.jpg');
-  expect(HABITAT_DAY_PANORAMA_URLS[0]).toContain('golden-hour-panorama-4096.jpg');
-  expect(HABITAT_DAY_PANORAMA_URLS[1]).toContain('golden-hour-panorama-2048.jpg');
-});
-
-it('keeps every horizon card outside walkable bounds and solid footprints', () => {
-  expect(HABITAT_HORIZON_CARDS.length).toBeGreaterThan(0);
-  for (const card of HABITAT_HORIZON_CARDS) {
-    expect(horizonCardOutsideWalkBounds(card), card.id).toBe(true);
-    expect(Math.hypot(card.position[0], card.position[2])).toBeGreaterThan(20);
-  }
-});
-
-it('uses a low warm sun bearing for golden-hour lighting alignment', () => {
+it('opens a channel through the headlands towards the low western sun', () => {
   expect(HABITAT_SUN_DIR.length()).toBeCloseTo(1, 6);
-  const azimuth = HABITAT_PANORAMA_SUN_U * Math.PI * 2;
-  const elevation = (0.5 - 0.470) * Math.PI; // measured source sun centre
-  const visibleSun = new Vector3(-Math.cos(azimuth) * Math.cos(elevation), Math.sin(elevation), Math.sin(azimuth) * Math.cos(elevation));
-  visibleSun.applyAxisAngle(new Vector3(0, 1, 0), HABITAT_PANORAMA_ROTATION_Y);
-  expect(visibleSun.dot(HABITAT_SUN_DIR)).toBeGreaterThan(0.99999);
-  expect(HABITAT_SUN_DIR.x).toBeLessThan(-0.8);
-});
-
-it('names every card texture under world/vista/cards/', () => {
-  for (const card of HABITAT_HORIZON_CARDS) {
-    const path = HABITAT_VISTA_ASSETS.cards[card.kind];
-    expect(path.startsWith('world/vista/cards/')).toBe(true);
-    expect(path.endsWith('.png')).toBe(true);
-    expect(existsSync(resolve(process.cwd(), 'public', path)), path).toBe(true);
+  expect(HABITAT_SUN_DIR.x).toBeLessThan(-.8);
+  const terrain = buildHeadlands();
+  const points = terrain.getAttribute('position');
+  const bands = new Set<number>();
+  let sunGap = 0;
+  for (let i = 0; i < points.count; i++) {
+    const x = points.getX(i), y = points.getY(i), z = points.getZ(i) + 16;
+    const radius = Math.hypot(x,z);
+    if (!(radius > 160 && radius < 530 && Number.isFinite(y))) throw new Error('Invalid coastal geometry');
+    if (y > SEA_LEVEL + 2) bands.add(radius < 250 ? 1 : radius < 380 ? 2 : 3);
+    if ((HABITAT_SUN_DIR.x * x + HABITAT_SUN_DIR.z * z) / radius > .995) {
+      expect(y / radius).toBeLessThan(.025);
+      sunGap++;
+    }
   }
+  expect(sunGap).toBeGreaterThan(0);
+  expect(bands.size).toBe(3);
+  expect(terrain.index!.count / 3).toBeLessThan(16000);
+  terrain.dispose();
 });

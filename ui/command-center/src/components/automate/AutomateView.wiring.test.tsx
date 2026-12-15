@@ -338,6 +338,75 @@ it('selects actual views without losing their collections or issuing writes', as
   expect(container.textContent).not.toContain('all resting');
 });
 
+it('requests the skills library only when it is first shown', async () => {
+  const loadSkills = vi.fn(async () => {});
+  const loadProposals = vi.fn(async () => {});
+  useCommandCenter.setState({ loadSkills, loadProposals });
+  await act(async () => { root.render(<AutomateView />); });
+  const choose = async (section: string) => act(async () => {
+    container.querySelector<HTMLButtonElement>(`[aria-controls="automate-view-${section}"]`)!.click();
+  });
+  const extensions = () => vi.mocked(apiFetch).mock.calls.filter(([url]) => url === '/config/extensions');
+  await choose('activity');
+  expect(extensions()).toHaveLength(0);
+  expect(loadSkills).not.toHaveBeenCalled();
+  expect(loadProposals).not.toHaveBeenCalled();
+  await choose('skills');
+  expect(container.textContent).toContain('No extensions enabled.');
+  await choose('activity');
+  await choose('skills');
+  expect(extensions()).toHaveLength(1);
+  expect(loadSkills).toHaveBeenCalledOnce();
+  expect(loadProposals).toHaveBeenCalledOnce();
+});
+
+it('filters the available history before limiting results and clears the filter when closed', async () => {
+  const sessions = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [
+    i === 0 ? 'spring-garden' : 'project-' + i,
+    [{ id: 'run-' + i, name: 'weekly', createdAt: new Date(1000 * i).toISOString(), messageCount: 1 }],
+  ]));
+  sourceResponses = { '/schedule/sessions_recent?limit=5': [{ sessions }] };
+  await act(async () => { root.render(<AutomateView />); });
+  const activity = container.querySelector<HTMLElement>('#automate-view-activity')!;
+  expect(activity.children).toHaveLength(0);
+  act(() => container.querySelector<HTMLButtonElement>('[aria-controls="automate-view-activity"]')!.click());
+  const rows = () => activity.querySelectorAll('button.pa-btn--row');
+  expect(rows()).toHaveLength(10);
+  expect(activity.textContent).not.toMatch(/garden/i);
+  const toggle = container.querySelector<HTMLButtonElement>('button[aria-controls="automate-filter"]')!;
+  act(() => toggle.click());
+  const input = container.querySelector<HTMLInputElement>('#automate-filter')!;
+  const enter = (value: string) => act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  enter('garden');
+  expect(rows()).toHaveLength(1);
+  expect(activity.textContent).toMatch(/garden/i);
+  expect(activity.textContent).not.toContain('✓');
+  enter('winter');
+  expect(activity.textContent).toContain('No recent runs match');
+  act(() => toggle.click());
+  expect(rows()).toHaveLength(10);
+});
+
+it('keeps failed runs reviewable without labelling them successful or announcing deleted schedules', async () => {
+  jobsFixture = [runningJob];
+  await act(async () => { root.render(<AutomateView />); });
+  jobsFixture = [{ ...runningJob, currently_running: false, last_status: 'error' }];
+  await act(async () => { scheduleEventHarness.callback?.(); });
+  expect(container.textContent).toContain('Downloads sweep · Run ended');
+  expect(container.textContent).toContain('Review result');
+  expect(container.textContent).not.toContain('completed.');
+  act(() => container.querySelector<HTMLButtonElement>('[aria-label="Dismiss this notice"]')!.click());
+  jobsFixture = [runningJob];
+  await act(async () => { scheduleEventHarness.callback?.(); });
+  jobsFixture = [];
+  await act(async () => { scheduleEventHarness.callback?.(); });
+  expect(container.textContent).not.toContain('Run ended');
+  expect(container.textContent).toContain('No scheduled tasks');
+});
+
 it('A2: shows the schedule in English, with the raw cron on hover/focus, nowhere printed inline', async () => {
   await act(async () => { root.render(<AutomateView />); });
   await settle();
@@ -486,4 +555,72 @@ it('one-time creation uses device-local datetime and does not carry a previously
   expect(payload.at).toBe(new Date('2030-10-08T09:30').toISOString());
   expect(payload).not.toHaveProperty('tz');
   expect(payload).not.toHaveProperty('cron');
+});
+
+it('offers editable examples, previews the rate and blocks an unsafe interval before posting', async () => {
+  await act(async () => { root.render(<AutomateView />); });
+  await settle();
+  act(() => [...container.querySelectorAll('button')].find(button => button.textContent?.includes('+ Create'))!.click());
+  const dialog = document.querySelector('[role="dialog"]')!;
+  const choose = (text: string) => act(() => [...dialog.querySelectorAll('button')].find(b => b.textContent === text)!.click());
+  choose('Interval');
+  choose('Morning priorities');
+  expect(dialog.querySelector('textarea')?.value).toContain('open commitments');
+  expect(dialog.querySelector('[aria-label="Start from an example"]')).toBeNull();
+  expect(dialog.textContent).toContain('24 runs per day');
+  const unit = dialog.querySelector('select')!;
+  act(() => {
+    unit.value = 'minutes';
+    unit.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  expect(dialog.textContent).toContain('between 15 minutes and 365 days');
+  await act(async () => { dialog.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
+  expect(vi.mocked(apiFetch).mock.calls.some(([url]) => url === '/schedule/create')).toBe(false);
+});
+
+it('consumes navigation only when visible, preserves an edited draft and never creates on navigation', async () => {
+  const { requestAutomateArea, useAppNavigationRequests } = await import('../../lib/appNavigationRequests');
+  expect(requestAutomateArea('run')).toBe(false);
+  expect(requestAutomateArea('create')).toBe(true);
+  await act(async () => { root.render(<WorkspaceVisible.Provider value={false}><AutomateView /></WorkspaceVisible.Provider>); });
+  expect(document.querySelector('[role=dialog]')).toBeNull();
+  expect(useAppNavigationRequests.getState().automateArea).toEqual({ area: 'create' });
+  await act(async () => { root.render(<WorkspaceVisible.Provider value><AutomateView /></WorkspaceVisible.Provider>); });
+  await settle();
+  expect(useAppNavigationRequests.getState().automateArea).toBeNull();
+  const dialog = document.querySelector('[role=dialog]')!;
+  act(() => [...dialog.querySelectorAll('button')].find(b => b.textContent === 'Project check-in')!.click());
+  act(() => { requestAutomateArea('create'); });
+  expect(dialog.querySelector('textarea')?.value).toContain('unresolved blockers');
+  expect(vi.mocked(apiFetch).mock.calls.some(([url]) => url === '/schedule/create')).toBe(false);
+});
+
+it('keeps the draft intact and explains how to resolve a duplicate schedule', async () => {
+  await act(async () => { root.render(<AutomateView />); });
+  await settle();
+  act(() => [...container.querySelectorAll('button')].find(button => button.textContent?.includes('+ Create'))!.click());
+  const dialog = document.querySelector('[role=dialog]')!;
+  act(() => [...dialog.querySelectorAll('button')].find(b => b.textContent === 'Meeting follow-ups')!.click());
+  const prompt = dialog.querySelector('textarea')!.value;
+  sourceResponses['/schedule/create'] = [Promise.reject(Object.assign(new Error('already exists'), { status: 409 }))];
+  await act(async () => { dialog.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
+  await settle();
+  expect(dialog.textContent).toContain('choose a different name');
+  expect(dialog.querySelector('textarea')!.value).toBe(prompt);
+  expect(dialog.isConnected).toBe(true);
+});
+
+it('opens a schedule from search when the job list arrives, without running it', async () => {
+  const { requestAutomateArea, useAppNavigationRequests } = await import('../../lib/appNavigationRequests');
+  expect(requestAutomateArea('create', okJob.id)).toBe(false);
+  expect(requestAutomateArea('automations', okJob.id)).toBe(true);
+  await act(async () => { root.render(<AutomateView />); });
+  await settle();
+  expect(useAppNavigationRequests.getState().automateArea).toBeNull();
+  expect(container.textContent).toContain('Recipe settings');
+  expect(container.querySelector('[data-testid="automation-next-runs"]')).toBeTruthy();
+  expect(vi.mocked(apiFetch).mock.calls.some(([url]) => url.endsWith('/run'))).toBe(false);
+  act(() => { requestAutomateArea('automations', 'deleted'); });
+  expect(container.textContent).toContain('no longer in your schedule');
+  expect(container.textContent).not.toContain('Recipe settings');
 });

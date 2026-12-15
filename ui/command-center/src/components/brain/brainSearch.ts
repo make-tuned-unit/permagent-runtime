@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { readWithDeadline } from '../../lib/readWithDeadline';
 import { api } from '../../lib/api';
 import { ageFromTimestamp } from './brainMemoryFocus';
 import type { GraphMemory } from './useBrainData';
@@ -84,9 +85,10 @@ export function useBrainSearch(query: string, enabled = true) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const seqRef = useRef(0);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    if (!enabled) { ++seqRef.current; return; }
+    if (!enabled) { ++seqRef.current; setLoading(false); return; }
     const q = query.trim();
     const seq = ++seqRef.current;
     if (!q) {
@@ -100,7 +102,8 @@ export function useBrainSearch(query: string, enabled = true) {
     setLoading(true);
     setError(null);
 
-    api.searchBrain({ q })
+    const controller = new AbortController();
+    readWithDeadline(signal => api.searchBrain({ q }, signal), 12_000, controller.signal)
       .then(res => {
         if (seq !== seqRef.current) return;
         if (!res || !Array.isArray(res.results) || res.query !== q) {
@@ -117,8 +120,11 @@ export function useBrainSearch(query: string, enabled = true) {
       .finally(() => {
         if (seq === seqRef.current) setLoading(false);
       });
-    return () => { if (seq === seqRef.current) seqRef.current += 1; };
-  }, [query, enabled]);
+    return () => {
+      if (seq === seqRef.current) seqRef.current += 1;
+      controller.abort();
+    };
+  }, [query, enabled, attempt]);
 
-  return { results, loading, error };
+  return { results, loading, error, retry: () => setAttempt(value => value + 1) };
 }

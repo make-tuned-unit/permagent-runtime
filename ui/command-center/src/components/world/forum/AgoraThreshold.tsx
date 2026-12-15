@@ -4,6 +4,7 @@ import {
   BufferGeometry, CanvasTexture, DoubleSide, Float32BufferAttribute,
   LinearFilter, MeshStandardMaterial, SRGBColorSpace, TorusGeometry,
 } from 'three';
+import { AuroraGate } from './GardenLight';
 import { DetailBuilder, finishDetails } from './habitatGeometry';
 import { GARDEN_GATE, MESH_GATE, gateYaw } from './meshPortal';
 
@@ -129,6 +130,7 @@ export function AgoraThreshold({compact, night, onEnter}: {
       <meshBasicMaterial colorWrite={false} depthWrite={false} side={DoubleSide}/></mesh>
   </group>;
   return <group name="Garden Agora entrance" onClick={activate} position={[GARDEN_GATE.x,0,GARDEN_GATE.z]}>
+    <AuroraGate night={night} />
     {gate && <primitive object={gate.group} dispose={null}/>}
     {label && <mesh position={[0,2.74,.20]}>
       <planeGeometry args={[2.55,.266]}/>
