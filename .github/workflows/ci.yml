@@ -114,6 +114,15 @@ jobs:
             "https://github.com/k2-fsa/sherpa-onnx/releases/download/v${SHERPA_ONNX_VERSION}/${SHERPA_ONNX_STEM}.tar.bz2" \
             | tar xj -C "${HOME}/sherpa-onnx-prebuilt"
           ls "${SHERPA_ONNX_LIB_DIR}"
+      # The first launch of Apple's Python shim can exceed the grader's
+      # five-second discovery timeout on a fresh runner. Warm up the trusted
+      # interpreter before running the unchanged sandbox and resource checks.
+      - name: Initialize Apple Python for the benchmark sandbox
+        if: runner.os == 'macOS'
+        timeout-minutes: 1
+        run: |
+          cd /
+          env -i /usr/bin/python3 -I -B -S -c 'import sysconfig; print(sysconfig.get_path("stdlib"))'
       - name: Verify offline benchmark evidence checks
         run: |
           python3 -B -m unittest \
