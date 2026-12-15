@@ -1476,7 +1476,7 @@ fn restore_indexed_spelling(description: &mut String, source: &str) {
         .char_indices()
         .nth(2000)
         .map_or(source.len(), |(i, _)| i);
-    let source = &source[..end];
+    let (source, _) = source.split_at(end);
     let source_words: Vec<_> = source.split_whitespace().collect();
     let words: Vec<_> = facts.split_whitespace().take(64).collect();
     let mut edits = Vec::new();
@@ -1492,9 +1492,13 @@ fn restore_indexed_spelling(description: &mut String, source: &str) {
             continue;
         }
         let mut candidates = source_words.iter().copied().filter(|name| {
+            // The repair rule only accepts ASCII names. Compare bytes so a
+            // multibyte candidate is never sliced at a non-character boundary.
+            let name = name.as_bytes();
+            let word = word.as_bytes();
             name.len() == word.len() + 1
-                && name.starts_with(&word[..1])
-                && name.as_bytes()[1..].iter().all(u8::is_ascii_lowercase)
+                && name[0] == word[0]
+                && name[1..].iter().all(u8::is_ascii_lowercase)
                 && (1..word.len()).any(|i| name[..i] == word[..i] && name[i + 1..] == word[i..])
         });
         let Some(name) = candidates.next() else {
@@ -4222,6 +4226,20 @@ CATEGORIES: team meeting, project planning, engineering"#;
         ).unwrap();
         restore_indexed_spelling(&mut result, source);
         assert_eq!(result, "The assistant stated that Inez received an estimate of $480 for the pump, and the pump had not been ordered. Related terms: Inez, estimate, pump, ordered. Categories: finance, business.");
+    }
+
+    #[test]
+    fn spelling_uses_the_prompt_character_limit_with_multibyte_text() {
+        let original =
+            "Iez received an estimate. Related terms: Inez, estimate. Categories: finance.";
+        let mut result = original.to_owned();
+        let inside = format!("{} Inez received an {}", "海".repeat(1975), "é".repeat(50));
+        restore_indexed_spelling(&mut result, &inside);
+        assert!(result.starts_with("Inez received an estimate."));
+        let mut result = original.to_owned();
+        let outside = format!("{} Inez received an estimate.", "海".repeat(2000));
+        restore_indexed_spelling(&mut result, &outside);
+        assert_eq!(result, original);
     }
 
     #[test]
