@@ -195,24 +195,22 @@ pub const SELF_KNOWLEDGE_FEATURE: crate::agents::self_knowledge::FeatureDescript
         id: "app_awareness",
         display_name: "App awareness",
         category: crate::agents::self_knowledge::FeatureCategory::Surface,
-        what_it_does: "Read Permagent's local aggregate state with observe_app for analytics, projects, \
+        what_it_does: "Use observe_app for local summaries of analytics, projects, \
              people, meetings, goals, cards, spend, sessions, briefings, grow, finance, inbox, decision_inbox, \
-             skills, automate, trace, brain, build, world, settings, or overview. This is not screenshot \
-             vision or the Build browser. `inbox` is browser Downloads; `decision_inbox` awaits approval. \
-             `grow` shows your project recommendations, predicted effects, and 7/14/28-day results; read \
-             it rather than claiming no memory. `finance` is the ledger (watchlist, research notes, \
-             positions, spending, scanner, RSI, tomorrow's pick or none), not live quotes or orders. \
-             `research_ticker` reads quotes; the Orchestrator reads the tab, The Financier owns writes \
-             and live quotes, and The Watcher flags overbought lots. `people` previews up to five entries \
-             (names, roles, companies, last contact) plus quiet-contact, follow-up, and meeting summaries; never emails \
-             or phones. `meetings` counts saved meetings and write-ups. Use list_meetings and get_meeting \
-             for individual calls. For exact saved contact fields, use read-only `search_people` then `get_person`; discover \
-             missing tools with `find_tools`. `brain` shows memory counts, recall health, and librarian \
-             schedule/phase, never contents. `build` shows coding summaries and browser bookmarks/tabs. `world` \
-             shows worker roster/availability. `settings` shows provider/extension status and key presence, \
-             never secrets",
-        why_it_matters: "Use observe_app for app questions; do not navigate, screenshot, or call browser tools. \
-             Its output is bounded summaries and ranked lists, not private raw rows.",
+             skills, automate, trace, brain, build, world, settings, or overview. `inbox` covers browser \
+             Downloads. `decision_inbox` lists pending approvals. Check `grow` for project recommendations, \
+             predictions and 7/14/28-day results. `finance` reads the ledger (watchlist, notes, positions, \
+             spending, scanner, RSI, tomorrow's pick if any). The Orchestrator reads it. The Financier \
+             handles writes and reads live quotes via `research_ticker`. The Watcher flags overbought lots. \
+             `people` previews five contacts at most (name, role, company, last contact), quiet contacts, \
+             follow-ups and meetings, never emails or phones. For saved fields use read-only `search_people` \
+             then `get_person`. `meetings` counts saved meetings and write-ups. For individual calls use \
+             list_meetings and get_meeting. Discover missing tools with `find_tools`. `brain` reports memory \
+             counts, recall health and librarian schedule/phase, never contents. `build` shows coding summaries \
+             and browser bookmarks/tabs. `world` shows worker availability. `settings` reports provider/extension \
+             status and key presence, never secrets",
+        why_it_matters: "For app questions use observe_app summaries and ranked lists. Never navigate, \
+             take screenshots or use browser tools to read app state.",
         state_source: crate::agents::self_knowledge::StateSource::Static,
         teaching: &[],
     };

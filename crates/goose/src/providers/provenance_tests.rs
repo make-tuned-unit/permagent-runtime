@@ -116,19 +116,13 @@ async fn exercise(engine: &str, streaming: bool, responses: bool, native: bool) 
         .expect(4)
         .mount(&server)
         .await;
-    if engine == "ollama" {
+    if engine == "ollama" && native {
         Mock::given(method("POST"))
             .and(path("/api/show"))
-            .respond_with(if native {
-                ResponseTemplate::new(200).set_body_json(json!({
-                    "model_info":{"general.architecture":"qwen2","qwen2.context_length":32768},
-                    "parameters":""
-                }))
-            } else {
-                ResponseTemplate::new(200).set_body_json(
-                    json!({"remote_model":"cloud-model","remote_host":"https://ollama.com"}),
-                )
-            })
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "model_info":{"general.architecture":"qwen2","qwen2.context_length":32768},
+                "parameters":""
+            })))
             .mount(&server)
             .await;
     }
@@ -136,6 +130,9 @@ async fn exercise(engine: &str, streaming: bool, responses: bool, native: bool) 
         "gpt-5.4-mini"
     } else if engine == "anthropic" {
         "claude-opus-4-6"
+    } else if engine == "ollama" && !native {
+        // The compatibility endpoint is for explicitly selected cloud models.
+        "requested-alias:cloud"
     } else {
         "requested-alias"
     })
