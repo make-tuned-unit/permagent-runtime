@@ -579,14 +579,17 @@ mod tests {
 
     /// The command must never fetch or install upstream goose.
     #[tokio::test]
-    async fn update_refuses_and_points_to_the_desktop_app() {
-        for (canary, reconfigure) in [(false, false), (true, true)] {
+    async fn update_refuses_and_explains_both_installation_paths() {
+        for (canary, reconfigure) in [(false, false), (false, true), (true, false), (true, true)] {
             let err = update(canary, reconfigure)
                 .await
                 .expect_err("update must refuse");
             let msg = err.to_string();
-            assert!(msg.contains("not available"), "{msg}");
-            assert!(msg.contains("desktop app"), "{msg}");
+            assert!(msg.contains("Self-update is disabled"), "{msg}");
+            assert!(msg.contains("verify the latest archive"), "{msg}");
+            assert!(msg.contains("./install.sh"), "{msg}");
+            assert!(msg.contains("update the Permagent app"), "{msg}");
+            assert!(msg.contains("No files were changed"), "{msg}");
         }
     }
 
