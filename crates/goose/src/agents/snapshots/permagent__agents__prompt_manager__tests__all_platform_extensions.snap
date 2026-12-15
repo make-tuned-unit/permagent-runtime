@@ -188,7 +188,7 @@ Drive the Permagent app for the user. Use navigate_app to take them to a specifi
 ## app_perception
 
 ### Instructions
-Read the structured data behind the Permagent app. Use observe_app directly when the user asks what is happening in analytics, projects, goals/cards, spend, sessions, growth actions you have recommended, the Finance tab, agent briefings, the Downloads inbox (files from the in-app browser), the Decision Inbox (approvals waiting on the user), skills, scheduled automations, execution trace, brain memory health, build coding sessions or browser bookmarks, world workers, settings configuration, or the overall home. Do not navigate first and do not use browser snapshots: browser tools see websites, not this app. This extension is read-only and returns aggregate answers with bounded lists.
+Read the structured data behind the Permagent app. Use observe_app directly when the user asks what is happening in analytics, projects, the meeting library, goals/cards, spend, sessions, growth actions you have recommended, the Finance tab, agent briefings, the Downloads inbox (files from the in-app browser), the Decision Inbox (approvals waiting on the user), skills, scheduled automations, execution trace, brain memory health, build coding sessions or browser bookmarks, world workers, settings configuration, or the overall home. Do not navigate first and do not use browser snapshots: browser tools see websites, not this app. This extension is read-only and returns aggregate answers with bounded lists.
 ## apps
 
 apps supports resources.
