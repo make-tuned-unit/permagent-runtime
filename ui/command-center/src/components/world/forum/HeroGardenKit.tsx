@@ -13,6 +13,7 @@ import { HABITAT_DECOR, stationFor } from './habitatLayout';
 import { instanceGardenDecor } from './staticGardenInstances';
 import { createFoliageLod } from './gardenInstanceLod';
 import { GardenAssetBoundary } from './GardenAssetBoundary';
+import { worldMark } from './worldMarks';
 import { GardenFerns } from './GardenFerns';
 import type { GardenDecorPlacement } from './gardenLayout';
 import { AgentCompass } from './AgentCompass';
@@ -64,6 +65,7 @@ function CraftedGardenAsset({url,placements}:{url:string;placements:readonly Gar
 }
 export function HeroGardenDecor({night=false}:{night?:boolean}){
   const {scene}=useGLTF(HERO_KIT_URL,false,false,extendForumLoader);
+  useEffect(()=>{worldMark('decor');},[]);
   return <>
     <GardenDecorInstances scene={scene} placements={otherPlacements}/>
     <GardenAssetBoundary onFailure={keepFallback} fallback={<GardenDecorInstances scene={scene} placements={fernPlacements}/>}>
@@ -77,12 +79,14 @@ export function HeroGardenDecor({night=false}:{night?:boolean}){
     })}
   </>;
 }
+let builtRobots=0;
 function HeroRobot({contacts,id,index,state,live,authError,selected,hovered,name,conversation,following,directing,onSelect,onHover}:{contacts:AgentContacts;id:string;index:number;state:keyof typeof STATE;live:boolean;authError:boolean;selected:boolean;hovered:boolean;name:string;conversation:boolean;following:string|null;directing:string|null;onSelect:(id:string)=>void;onHover:(id:string|null)=>void}){
   const {scene}=useGLTF(agentKitUrl(),false,false,extendForumLoader),root=useRef<Group>(null),station=stationFor(id);
   const compass=useMemo(createGroundMarker,[]);
   const owned=useMemo(()=>buildHeroRobot(scene,id),[scene,id]);
   const gait=useMemo(()=>gaitGeometryFor(id,owned.limbs),[owned,id]);
   const ctl=useHeroAgentController(id,index,{selected,hovered,following:following===id,directing:directing===id,hud:state,live,authError,conversation},gait,ROSTER.length);
+  useEffect(()=>{worldMark('agent-first');if(++builtRobots>=ROSTER.length)worldMark('agents');return()=>{builtRobots--;};},[owned]);
   useEffect(()=>()=>disposeHeroRobot(owned),[owned]);
   useEffect(()=>{syncAgentState({id,live,state,busy:isUserBusy(id,{following:following===id,directing:directing===id,conversation}),setEye:(l,s)=>setHeroEyeMaterial(owned,id,l,s)});
   },[owned,state,live,id,conversation,following,directing]);

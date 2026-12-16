@@ -1,4 +1,5 @@
 import { useForumStartupStage } from './useForumStartupStage';
+import { worldMark } from './worldMarks';
 import { ForumActivity, ForumCanvasActivity } from './ForumActivity';
 import { ForumLightingPreparation, clearForumLightingPreparation } from './ForumLightingPreparation';
 import { useForumLightingReadiness } from './useForumLightingReadiness';
@@ -353,7 +354,7 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
   }, [active]);
   const [stageState, setStageState] = useState<ForumStageState>('loading');
   const [stageAttempt, setStageAttempt] = useState(0);
-  const stageReady = useCallback(() => setStageState(state => state === 'failed' ? state : 'ready'), []);
+  const stageReady = useCallback(() => { worldMark('stage-ready'); setStageState(state => state === 'failed' ? state : 'ready'); }, []);
   const stageFailed = useCallback(() => setStageState('failed'), []);
   const retryStage = useCallback(() => {
     // Without this the remounted Canvas re-throws the cached failure (or waits on the stalled request) and Retry never recovers.
@@ -377,8 +378,9 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
   }, [assetHealth.pending > 0]);
   const sceneryNotice = assetNotice || (assetHealth.timedOut > 0 ? 'The World\u2019s scenery did not load. The walkable garden and agent controls remain available.' : scenerySlow && stageState === 'ready' ? 'Still loading the World\u2019s scenery\u2026' : '');
   const startupStage = useForumStartupStage(active, 4);
+  useEffect(() => { if (startupStage > 0) worldMark(`stage-${startupStage}`); }, [startupStage]);
   const [habitatReady, setHabitatReady] = useState(false);
-  const habitatPrepared = useCallback(() => setHabitatReady(true), []);
+  const habitatPrepared = useCallback(() => { worldMark('ground'); setHabitatReady(true); }, []);
   useEffect(() => {
     const store = useCommandCenter.getState();
     store.setWorldConversationActive(conversation && active);
