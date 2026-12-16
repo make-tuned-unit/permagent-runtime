@@ -312,6 +312,30 @@ const MAX_ZIP_ENTRY_BYTES: u64 = 1024 * 1024 * 1024;
 #[cfg(any(target_os = "windows", test))]
 const MAX_ZIP_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
+/// Reject entry names that are not plain relative paths, judged on the raw
+/// bytes before any library normalisation: empty names, NUL bytes, leading
+/// `/` or `\`, Windows drive prefixes, UNC paths, and `..` components with
+/// either separator.
+#[cfg(any(target_os = "windows", test))]
+fn validate_zip_entry_name(raw: &[u8]) -> Result<()> {
+    if raw.is_empty() {
+        bail!("empty name");
+    }
+    if raw.contains(&0) {
+        bail!("name contains a NUL byte");
+    }
+    if matches!(raw[0], b'/' | b'\\') {
+        bail!("absolute or UNC path");
+    }
+    if raw.len() >= 2 && raw[0].is_ascii_alphabetic() && raw[1] == b':' {
+        bail!("drive prefix");
+    }
+    if raw.split(|b| matches!(b, b'/' | b'\\')).any(|c| c == b"..") {
+        bail!("parent directory component");
+    }
+    Ok(())
+}
+
 /// Extract a .zip archive with path-traversal hardening (Windows).
 ///
 /// Iterates entries individually and uses `enclosed_name()` to reject any
@@ -332,18 +356,42 @@ fn extract_zip(data: &[u8], dest: &Path) -> Result<()> {
         );
     }
 
+    // First pass: judge every entry before anything is written, so a refused
+    // archive leaves nothing behind.
+    let mut seen = std::collections::HashSet::new();
+    for i in 0..archive.len() {
+        let entry = archive
+            .by_index(i)
+            .with_context(|| format!("Failed to read zip entry at index {i}"))?;
+        let name = String::from_utf8_lossy(entry.name_raw()).into_owned();
+        validate_zip_entry_name(entry.name_raw())
+            .with_context(|| format!("Unsafe zip entry name {name:?}"))?;
+        if entry.is_symlink() {
+            bail!("Zip entry is a symbolic link: {name}");
+        }
+        if entry.encrypted() {
+            bail!("Zip entry is encrypted: {name}");
+        }
+        if entry.enclosed_name().is_none() {
+            bail!("Zip entry has unsafe path: {name}");
+        }
+        if entry.size() > MAX_ZIP_ENTRY_BYTES {
+            bail!(
+                "Zip entry {name} declares {} bytes, over the {MAX_ZIP_ENTRY_BYTES} byte limit",
+                entry.size()
+            );
+        }
+        let normalized = name.replace('\\', "/");
+        if !seen.insert(normalized.trim_end_matches('/').to_string()) {
+            bail!("Zip archive has a duplicate entry: {name}");
+        }
+    }
+
     let mut total_bytes: u64 = 0;
     for i in 0..archive.len() {
         let mut entry = archive
             .by_index(i)
             .with_context(|| format!("Failed to read zip entry at index {i}"))?;
-
-        if entry.is_symlink() {
-            bail!(
-                "Zip entry is a symbolic link: {}",
-                String::from_utf8_lossy(entry.name_raw())
-            );
-        }
 
         let safe_path = match entry.enclosed_name() {
             Some(p) => p.to_owned(),
@@ -807,23 +855,72 @@ mod tests {
         assert!(!tmp.path().join("escaped.txt").exists());
     }
 
-    #[test]
-    fn test_extract_zip_rejects_absolute_path() {
+    fn assert_refused_and_nothing_written(names: &[&str]) {
         use std::io::Write;
         let tmp = tempdir().unwrap();
-        let outside = tmp.path().join("outside.txt");
         let dest = tmp.path().join("dest");
         fs::create_dir_all(&dest).unwrap();
         let data = zip_with(|w| {
             let options = zip::write::SimpleFileOptions::default();
-            w.start_file(outside.to_string_lossy().to_string(), options)
-                .unwrap();
-            w.write_all(b"pwned").unwrap();
+            // A harmless file first: a refused archive must not leave it behind.
+            w.start_file("ok.txt", options).unwrap();
+            w.write_all(b"fine").unwrap();
+            for name in names {
+                w.start_file(*name, options).unwrap();
+                w.write_all(b"pwned").unwrap();
+            }
         });
-        // zip 9 either rejects the entry or re-roots it under the destination;
-        // what must never happen is a write at the absolute path itself.
-        let _ = extract_zip(&data, &dest);
+        assert!(
+            extract_zip(&data, &dest).is_err(),
+            "{names:?} must be refused"
+        );
+        assert!(fs::read_dir(&dest).unwrap().next().is_none());
+        assert!(!tmp.path().join("outside.txt").exists());
+    }
+
+    #[test]
+    fn test_extract_zip_rejects_absolute_path() {
+        let tmp = tempdir().unwrap();
+        let outside = tmp.path().join("outside.txt");
+        assert_refused_and_nothing_written(&[&outside.to_string_lossy()]);
         assert!(!outside.exists());
+        assert_refused_and_nothing_written(&["/etc/outside.txt"]);
+    }
+
+    #[test]
+    fn test_extract_zip_rejects_hostile_names() {
+        assert_refused_and_nothing_written(&["a/../../outside.txt"]);
+        assert_refused_and_nothing_written(&["..\\outside.txt"]);
+        assert_refused_and_nothing_written(&["\\outside.txt"]);
+        assert_refused_and_nothing_written(&["a\\..\\..\\outside.txt"]);
+        assert_refused_and_nothing_written(&["C:\\outside.txt"]);
+        assert_refused_and_nothing_written(&["c:outside.txt"]);
+        assert_refused_and_nothing_written(&["\\\\server\\share\\outside.txt"]);
+        assert_refused_and_nothing_written(&["//server/share/outside.txt"]);
+        assert_refused_and_nothing_written(&["nul\0byte.txt"]);
+    }
+
+    #[test]
+    fn test_extract_zip_still_extracts_nested_paths() {
+        use std::io::Write;
+        let tmp = tempdir().unwrap();
+        let data = zip_with(|w| {
+            let options = zip::write::SimpleFileOptions::default();
+            w.add_directory("goose-package/lib/", options).unwrap();
+            w.start_file("goose-package/lib/a.dll", options).unwrap();
+            w.write_all(b"dll").unwrap();
+            w.start_file("goose-package/goose.exe", options).unwrap();
+            w.write_all(b"exe").unwrap();
+        });
+        extract_zip(&data, tmp.path()).unwrap();
+        assert_eq!(
+            fs::read(tmp.path().join("goose-package/lib/a.dll")).unwrap(),
+            b"dll"
+        );
+        assert_eq!(
+            fs::read(tmp.path().join("goose-package/goose.exe")).unwrap(),
+            b"exe"
+        );
     }
 
     #[test]
