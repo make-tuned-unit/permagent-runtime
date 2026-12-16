@@ -570,7 +570,7 @@ async fn create_streamable_http_client(
         .build()
         .map_err(|_| ExtensionError::ConfigError("could not construct http client".to_string()))?;
 
-    let transport = bounded_streamable_http_transport(http_client, uri.into());
+    let transport = bounded_streamable_http_transport(name, http_client, uri.into());
 
     let timeout_duration = Duration::from_secs(resolve_timeout(timeout));
 
@@ -597,7 +597,7 @@ async fn create_streamable_http_client(
                         ExtensionError::ConfigError("could not construct http client".to_string())
                     })?;
                 let transport =
-                    bounded_authorized_transport(auth_http_client, auth_manager, uri.into());
+                    bounded_authorized_transport(name, auth_http_client, auth_manager, uri.into());
                 Ok(Box::new(
                     McpClient::connect_with_sampling(
                         transport,
@@ -618,19 +618,30 @@ async fn create_streamable_http_client(
     }
 }
 
+/// Reconnect delays for the notification stream: 1 s, 2 s, 4 s ... capped at
+/// 60 s, with no attempt limit, so a server that is offline for a long time
+/// (a laptop asleep, a restart) gets its stream back. Unlike rmcp's stock
+/// `ExponentialBackoff`, the shift cannot overflow at a large attempt count.
+#[derive(Debug)]
+struct CappedBackoff;
+
+impl rmcp::transport::common::client_side_sse::SseRetryPolicy for CappedBackoff {
+    fn retry(&self, current_times: usize) -> Option<Duration> {
+        let seconds = 1u64 << current_times.min(6);
+        Some(Duration::from_secs(seconds.min(60)))
+    }
+}
+
 /// Transport settings for every Streamable HTTP extension.
 ///
-/// rmcp reconnects the notification stream immediately after a stream error and
-/// only backs off when a reconnect attempt itself fails. The stock policy has
-/// no attempt limit (and its delay overflows after 31 doublings). Cap it at 8
-/// consecutive failed attempts (1 s, 2 s, ... 128 s, about 4 minutes in all),
-/// after which the stream ends with an error. A server that broke the event
-/// limit is additionally refused by `BoundedHttpClient::get_stream`.
+/// rmcp reconnects the notification stream immediately after a stream error
+/// and only backs off when a reconnect attempt itself fails. A hostile server
+/// that keeps answering with oversized events cannot turn that into a loop of
+/// 32 MiB reads: `BoundedHttpClient::get_stream` refuses it locally once it
+/// has broken the event limit, which makes the reconnects fail and back off.
 fn bounded_transport_config(uri: Arc<str>) -> StreamableHttpClientTransportConfig {
-    let mut backoff = rmcp::transport::common::client_side_sse::ExponentialBackoff::default();
-    backoff.max_times = Some(8);
     let mut config = StreamableHttpClientTransportConfig::with_uri(uri);
-    config.retry_config = Arc::new(backoff);
+    config.retry_config = Arc::new(CappedBackoff);
     config
 }
 
@@ -638,11 +649,12 @@ fn bounded_transport_config(uri: Arc<str>) -> StreamableHttpClientTransportConfi
 /// rmcp 1.7 buffers response bodies and server-sent events without limit
 /// (RUSTSEC-2026-0462). Keep the construction in one place so a test can pin it.
 fn bounded_streamable_http_transport(
+    name: &str,
     http_client: reqwest::Client,
     uri: Arc<str>,
 ) -> StreamableHttpClientTransport<BoundedHttpClient> {
     StreamableHttpClientTransport::with_client(
-        BoundedHttpClient::new(http_client),
+        BoundedHttpClient::new(http_client).with_extension_name(name),
         bounded_transport_config(uri),
     )
 }
@@ -657,12 +669,16 @@ fn bounded_streamable_http_transport(
 /// only after the user has approved, has no body limit. This goes away with
 /// the rmcp 3.x migration.
 fn bounded_authorized_transport(
+    name: &str,
     http_client: reqwest::Client,
     auth_manager: rmcp::transport::AuthorizationManager,
     uri: Arc<str>,
 ) -> StreamableHttpClientTransport<AuthClient<BoundedHttpClient>> {
     StreamableHttpClientTransport::with_client(
-        AuthClient::new(BoundedHttpClient::new(http_client), auth_manager),
+        AuthClient::new(
+            BoundedHttpClient::new(http_client).with_extension_name(name),
+            auth_manager,
+        ),
         bounded_transport_config(uri),
     )
 }
@@ -4317,7 +4333,7 @@ mod tests {
         });
 
         let transport =
-            bounded_streamable_http_transport(reqwest::Client::new(), uri.as_str().into());
+            bounded_streamable_http_transport("test", reqwest::Client::new(), uri.as_str().into());
         let started = rmcp::model::ClientInfo::default().serve(transport);
         let result = tokio::time::timeout(Duration::from_secs(120), started)
             .await
@@ -4334,12 +4350,15 @@ mod tests {
     }
 
     #[test]
-    fn reconnects_of_the_event_stream_are_limited() {
+    fn reconnect_delays_grow_to_a_cap_and_never_give_up() {
         let config = bounded_transport_config("http://localhost/mcp".into());
-        assert!(config.retry_config.retry(0).is_some());
-        assert_eq!(config.retry_config.retry(7), Some(Duration::from_secs(128)));
-        assert!(config.retry_config.retry(8).is_none());
-        assert!(config.retry_config.retry(40).is_none());
+        let delay = |n: usize| config.retry_config.retry(n);
+        assert_eq!(delay(0), Some(Duration::from_secs(1)));
+        assert_eq!(delay(1), Some(Duration::from_secs(2)));
+        assert_eq!(delay(5), Some(Duration::from_secs(32)));
+        assert_eq!(delay(6), Some(Duration::from_secs(60)));
+        assert_eq!(delay(1_000), Some(Duration::from_secs(60)));
+        assert_eq!(delay(usize::MAX), Some(Duration::from_secs(60)));
     }
 
     /// Compile-time pin: the OAuth fallback transport wraps the bounded client.
@@ -4348,6 +4367,7 @@ mod tests {
         fn assert_bounded(_: &StreamableHttpClientTransport<AuthClient<BoundedHttpClient>>) {}
         let _ = assert_bounded;
         let _: fn(
+            &str,
             reqwest::Client,
             rmcp::transport::AuthorizationManager,
             Arc<str>,

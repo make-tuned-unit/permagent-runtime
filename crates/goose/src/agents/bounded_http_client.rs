@@ -96,7 +96,36 @@ pub struct BoundedHttpClient {
     /// then on `get_stream` refuses, so rmcp's reconnect loop (which retries
     /// at once after a stream error) cannot keep pulling 32 MiB from a
     /// hostile server.
-    tripped: Arc<AtomicBool>,
+    tripwire: Arc<Tripwire>,
+}
+
+/// Remembers that a server broke the event limit, and says so once.
+pub(crate) struct Tripwire {
+    tripped: AtomicBool,
+    extension: String,
+}
+
+impl Tripwire {
+    pub(crate) fn new(extension: &str) -> Self {
+        Self {
+            tripped: AtomicBool::new(false),
+            extension: extension.to_string(),
+        }
+    }
+
+    fn is_tripped(&self) -> bool {
+        self.tripped.load(Ordering::SeqCst)
+    }
+
+    fn trip(&self, limit: usize) {
+        if !self.tripped.swap(true, Ordering::SeqCst) {
+            tracing::warn!(
+                extension = %self.extension,
+                "MCP extension '{}' sent a server-sent event over {limit} bytes; its event streams are now refused for this session",
+                self.extension
+            );
+        }
+    }
 }
 
 impl BoundedHttpClient {
@@ -104,8 +133,15 @@ impl BoundedHttpClient {
         Self {
             inner,
             limits: Limits::default(),
-            tripped: Arc::new(AtomicBool::new(false)),
+            tripwire: Arc::new(Tripwire::new("unnamed")),
         }
+    }
+
+    /// Name the extension this client talks to, for the warning logged when
+    /// its server breaks the event limit.
+    pub fn with_extension_name(mut self, name: &str) -> Self {
+        self.tripwire = Arc::new(Tripwire::new(name));
+        self
     }
 
     #[cfg(test)]
@@ -113,10 +149,13 @@ impl BoundedHttpClient {
         Self {
             inner,
             limits,
-            tripped: Arc::new(AtomicBool::new(false)),
+            tripwire: Arc::new(Tripwire::new("test")),
         }
     }
 }
+
+/// Text of the error `bound_event_size` raises; matched to recognise it.
+const EVENT_LIMIT_MARKER: &str = "server-sent event exceeds";
 
 /// Where the byte counter is inside the current line.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -140,11 +179,11 @@ enum LineState {
 /// On a violation (or a transport error) the underlying stream is dropped at
 /// once, which closes the connection and frees its buffers even if the caller
 /// keeps holding this stream; the error is yielded, then the stream ends.
-/// `tripped` is set on a violation.
+/// The tripwire is set on a violation.
 pub(crate) fn bound_event_size<S, B, E>(
     stream: S,
     limit: usize,
-    tripped: Arc<AtomicBool>,
+    tripwire: Arc<Tripwire>,
 ) -> impl Stream<Item = Result<B, std::io::Error>>
 where
     S: Stream<Item = Result<B, E>>,
@@ -163,7 +202,7 @@ where
             line: LineState::Start,
         },
         move |mut state| {
-            let tripped = tripped.clone();
+            let tripwire = tripwire.clone();
             async move {
                 let inner = state.inner.as_mut()?;
                 let chunk = match inner.next().await? {
@@ -187,11 +226,11 @@ where
                     };
                     if state.in_event > limit {
                         state.inner = None;
-                        tripped.store(true, Ordering::SeqCst);
+                        tripwire.trip(limit);
                         return Some((
                             Err(std::io::Error::new(
                                 std::io::ErrorKind::InvalidData,
-                                format!("server-sent event exceeds the {limit} byte limit"),
+                                format!("{EVENT_LIMIT_MARKER} the {limit} byte limit"),
                             )),
                             state,
                         ));
@@ -317,7 +356,7 @@ impl StreamableHttpClient for BoundedHttpClient {
         auth_token: Option<String>,
         custom_headers: HashMap<HeaderName, HeaderValue>,
     ) -> Result<BoxStream<'static, Result<Sse, SseError>>, ClientError> {
-        if self.tripped.load(Ordering::SeqCst) {
+        if self.tripwire.is_tripped() {
             return Err(StreamableHttpError::UnexpectedServerResponse(Cow::from(
                 "event stream refused: this server already sent an oversized event",
             )));
@@ -355,7 +394,7 @@ impl StreamableHttpClient for BoundedHttpClient {
         let bounded = bound_event_size(
             response.bytes_stream(),
             self.limits.event,
-            self.tripped.clone(),
+            self.tripwire.clone(),
         );
         Ok(SseStream::from_byte_stream(bounded).boxed())
     }
@@ -393,6 +432,12 @@ impl StreamableHttpClient for BoundedHttpClient {
         if let Some(session_id) = session_id {
             request = request.header(HEADER_SESSION_ID, session_id.as_ref());
         }
+        // The id of the request this POST carries, to answer it if its reply
+        // stream breaks the event limit.
+        let request_id = match &message {
+            JsonRpcMessage::Request(request) => serde_json::to_value(&request.id).ok(),
+            _ => None,
+        };
         let response = request.json(&message).send().await?;
         let status = response.status();
 
@@ -467,9 +512,36 @@ impl StreamableHttpClient for BoundedHttpClient {
                 let bounded = bound_event_size(
                     response.bytes_stream(),
                     self.limits.event,
-                    self.tripped.clone(),
+                    self.tripwire.clone(),
                 );
-                let event_stream = SseStream::from_byte_stream(bounded).boxed();
+                // rmcp ends a reply stream that fails without answering the
+                // request, so the tool call would sit until its timeout. Turn
+                // the limit error into the JSON-RPC error response for this
+                // request instead, so the call fails at once.
+                let limit_message = format!(
+                    "the MCP server sent a server-sent event over the {} byte limit",
+                    self.limits.event
+                );
+                let event_stream = SseStream::from_byte_stream(bounded)
+                    .map(move |item| match (item, &request_id) {
+                        (Err(error), Some(id))
+                            if error.to_string().contains(EVENT_LIMIT_MARKER) =>
+                        {
+                            Ok(Sse {
+                                data: Some(
+                                    serde_json::json!({
+                                        "jsonrpc": "2.0",
+                                        "id": id,
+                                        "error": {"code": -32603, "message": limit_message},
+                                    })
+                                    .to_string(),
+                                ),
+                                ..Default::default()
+                            })
+                        }
+                        (item, _) => item,
+                    })
+                    .boxed();
                 Ok(StreamableHttpPostResponse::Sse(event_stream, session_id))
             }
             Some(ct) if ct.as_bytes().starts_with(JSON_MIME_TYPE.as_bytes()) => {
@@ -806,11 +878,16 @@ mod tests {
         })
         .await;
         let mut events = into_events(post_with(uri, small_events(256 * 1024)).await.unwrap());
-        let err = next_event(&mut events)
+        // The request is answered at once with a JSON-RPC error carrying its
+        // id, so the tool call fails instead of waiting for its timeout.
+        let first = next_event(&mut events)
             .await
-            .expect("an error, not a clean end")
-            .unwrap_err();
-        assert!(err.to_string().contains("byte limit"), "{err}");
+            .expect("an answer, not a clean end")
+            .expect("the limit error is turned into a JSON-RPC error event");
+        let data = first.data.expect("data");
+        assert!(data.contains("byte limit"), "{data}");
+        assert!(data.contains("\"id\":1"), "{data}");
+        assert!(data.contains("\"error\""), "{data}");
         // The stream is over (the parser may flush the one partial event it
         // already holds, bounded by the limit), and the connection is already
         // closed although `events` is still alive.
@@ -951,7 +1028,7 @@ mod tests {
             bound_event_size(
                 futures::stream::iter(items),
                 limit,
-                Arc::new(AtomicBool::new(false)),
+                Arc::new(Tripwire::new("test")),
             )
             .map(|r| r.map(|b| b.len()).map_err(|e| e.to_string()))
             .collect::<Vec<_>>(),
