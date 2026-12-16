@@ -544,7 +544,8 @@ pub fn dispatchable_workers_from_config(
                     let (ok, reason) = SELF_KNOWLEDGE_PROBE_CACHE.probe(key, &w.availability_check);
                     if ok {
                         if matches!(w.engine, WorkerEngineKind::ExternalCli { .. }) {
-                            let quota = crate::config::worker_quota::probe_worker_quota(key, 0);
+                            let quota =
+                                crate::config::worker_quota::probe_worker_quota_nonblocking(key, 0);
                             let tag = match quota.status {
                                 crate::config::worker_quota::QuotaStatus::OutOfUsage => {
                                     "OUT OF USAGE, do not route here — "

@@ -1260,6 +1260,7 @@ mod tests {
             observed_at: None,
             tokens_5h: None,
             tokens_5h_at_least: false,
+            using_credits: false,
             dispatches_24h: 0,
             status,
             source: "test".to_string(),
@@ -1356,6 +1357,13 @@ mod tests {
         let err =
             select_best_worker_with_capacity(&candidates, &req, &recent, &quotas).unwrap_err();
         assert!(err.contains("codex is out of usage until"), "{err}");
-        assert!(err.contains("Dec 21"), "{err}");
+        // Whatever the machine's zone, the message names the reset in local time.
+        let reset = chrono::DateTime::parse_from_rfc3339("2026-12-21T23:00:31+00:00")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        assert!(
+            err.contains(&crate::config::worker_quota::format_local_time(reset)),
+            "{err}"
+        );
     }
 }

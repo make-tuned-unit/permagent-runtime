@@ -1677,6 +1677,13 @@ impl ProjectManagerClient {
         // launch path, but running Claude Code in gate-enabled stream-json
         // mode via the supervised launcher. No goal card, no worktree.
         if supervised {
+            // The supervised session runs Claude Code directly, not through the
+            // dispatcher, so the owner's off switch has to be checked here too.
+            if let Some(key) = crate::config::worker_probe::disabled_worker_for_program(
+                supervised_cli::SUPERVISED_CLI_DEFAULT_BIN,
+            ) {
+                return Err(crate::config::worker_probe::worker_disabled_message(&key));
+            }
             let label = format!(
                 "{} · {} (supervised)",
                 project.slug,
@@ -1707,6 +1714,13 @@ impl ProjectManagerClient {
                     "; it is idle until it receives input"
                 }
             ))]);
+        }
+
+        // A terminal command that starts the CLI of a turned-off tool is refused.
+        if let Some(key) =
+            command.and_then(crate::config::worker_probe::disabled_worker_for_command)
+        {
+            return Err(crate::config::worker_probe::worker_disabled_message(&key));
         }
 
         let label = match command {

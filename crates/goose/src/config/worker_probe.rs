@@ -115,9 +115,132 @@ static DISABLED_WRITE_LOCK: Mutex<()> = Mutex::new(());
 /// dispatch, probe or prompt; cached probe results only say whether the binary
 /// is installed.
 pub fn disabled_worker_keys() -> Vec<String> {
-    crate::config::Config::global()
-        .get_param::<Vec<String>>(DISABLED_WORKERS_KEY)
-        .unwrap_or_default()
+    read_disabled_with(
+        crate::config::Config::global().get_param::<Vec<String>>(DISABLED_WORKERS_KEY),
+        &LAST_GOOD_DISABLED,
+    )
+}
+
+/// The list as of the last successful read. A config read that fails (a
+/// half-written file, a lock timeout) must not turn every tool back on, so an
+/// error keeps using this. A key that is simply absent is a good read: nobody
+/// is turned off.
+static LAST_GOOD_DISABLED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn read_disabled_with(
+    read: Result<Vec<String>, crate::config::ConfigError>,
+    last_good: &Mutex<Vec<String>>,
+) -> Vec<String> {
+    let mut last = last_good
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    match read {
+        Ok(list) => {
+            *last = list.clone();
+            list
+        }
+        Err(crate::config::ConfigError::NotFound(_)) => {
+            last.clear();
+            Vec::new()
+        }
+        Err(e) => {
+            tracing::warn!(
+                target: "permagentd::agent",
+                "Could not read the turned-off tools list ({e}); using the last known list"
+            );
+            last.clone()
+        }
+    }
+}
+
+/// Program name of a path or bare command, lower-cased.
+fn program_base(p: &str) -> String {
+    std::path::Path::new(p)
+        .file_name()
+        .and_then(|b| b.to_str())
+        .unwrap_or(p)
+        .to_ascii_lowercase()
+}
+
+/// Pure core of [`disabled_worker_for_program`]: `bins` maps a worker key to the
+/// program its engine runs.
+fn match_disabled_program(
+    disabled: &[String],
+    bins: &std::collections::HashMap<String, String>,
+    program: &str,
+) -> Option<String> {
+    let wanted = program_base(program);
+    for key in disabled {
+        let matches = match bins.get(key) {
+            Some(b) => program_base(b) == wanted,
+            // Worker no longer in the roster: fall back to the shipped program names.
+            None => match key.as_str() {
+                "claude_code" => wanted == "claude",
+                "codex" => wanted == "codex",
+                "cursor" => wanted == "cursor-agent",
+                _ => false,
+            },
+        };
+        if matches {
+            return Some(key.clone());
+        }
+    }
+    None
+}
+
+/// The programs a shell command line would start: every command in a `&&`,
+/// `||`, `;` or `|` chain, skipping leading `VAR=value` words and `env`,
+/// `exec`, `command`, `nohup`, `sudo` and `time`.
+fn programs_in_command(command: &str) -> Vec<String> {
+    command
+        .split(['&', '|', ';', '\n'])
+        .filter_map(|segment| {
+            segment
+                .split_whitespace()
+                .find(|w| {
+                    !w.contains('=')
+                        && !matches!(*w, "env" | "exec" | "command" | "nohup" | "sudo" | "time")
+                })
+                .map(|p| p.trim_matches(['"', '\'', '(', ')']).to_string())
+        })
+        .collect()
+}
+
+fn worker_bins() -> std::collections::HashMap<String, String> {
+    use crate::config::agent_identity::WorkerEngineKind;
+    crate::config::agent_identity::load_agent_config()
+        .workers
+        .into_iter()
+        .filter_map(|(k, w)| match w.engine {
+            WorkerEngineKind::ExternalCli { bin, .. } | WorkerEngineKind::SupervisedCli { bin } => {
+                Some((k, bin))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The turned-off worker whose CLI is `program` (a path or bare name), if any.
+/// Matches on the program the worker's engine runs, so a launch that bypasses
+/// the dispatcher (a supervised session, a terminal command) is still refused.
+pub fn disabled_worker_for_program(program: &str) -> Option<String> {
+    let disabled = disabled_worker_keys();
+    if disabled.is_empty() {
+        return None;
+    }
+    match_disabled_program(&disabled, &worker_bins(), program)
+}
+
+/// [`disabled_worker_for_program`] for every program a shell command line starts.
+pub fn disabled_worker_for_command(command: &str) -> Option<String> {
+    let disabled = disabled_worker_keys();
+    if disabled.is_empty() {
+        return None;
+    }
+    let bins = worker_bins();
+    programs_in_command(command)
+        .iter()
+        .find_map(|p| match_disabled_program(&disabled, &bins, p))
 }
 
 /// Is this worker turned off? The one check every dispatch and availability
@@ -397,15 +520,31 @@ fn probe_model_loaded_on_this_thread(model: &str) -> (bool, Option<String>) {
 /// process-wide; tests must use keys no other test dispatches to.
 #[cfg(test)]
 pub(crate) fn with_disabled_workers<R>(keys: &[&str], f: impl FnOnce() -> R) -> R {
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    let json = serde_json::to_string(keys).unwrap();
-    std::env::set_var("DISABLED_WORKERS", json);
-    let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
-    std::env::remove_var("DISABLED_WORKERS");
-    match out {
-        Ok(v) => v,
-        Err(e) => std::panic::resume_unwind(e),
+    let _guard = ENV_TEST_LOCK.blocking_lock();
+    let _env = DisabledEnv::set(keys);
+    f()
+}
+
+/// The one lock every test touching the `DISABLED_WORKERS` override takes.
+#[cfg(test)]
+pub(crate) static ENV_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Sets the override and removes it again on drop, including when a test panics.
+#[cfg(test)]
+struct DisabledEnv;
+
+#[cfg(test)]
+impl DisabledEnv {
+    fn set(keys: &[&str]) -> Self {
+        std::env::set_var("DISABLED_WORKERS", serde_json::to_string(keys).unwrap());
+        DisabledEnv
+    }
+}
+
+#[cfg(test)]
+impl Drop for DisabledEnv {
+    fn drop(&mut self) {
+        std::env::remove_var("DISABLED_WORKERS");
     }
 }
 
@@ -415,13 +554,10 @@ pub(crate) async fn with_disabled_workers_async<F, R>(keys: &[&str], f: F) -> R
 where
     F: std::future::Future<Output = R>,
 {
-    static ASYNC_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let _guard = ASYNC_ENV_LOCK.lock().await;
-    let json = serde_json::to_string(keys).unwrap();
-    std::env::set_var("DISABLED_WORKERS", json);
-    let out = f.await;
-    std::env::remove_var("DISABLED_WORKERS");
-    out
+    // The same lock as the sync helper.
+    let _guard = ENV_TEST_LOCK.lock().await;
+    let _env = DisabledEnv::set(keys);
+    f.await
 }
 
 #[cfg(test)]
@@ -447,6 +583,54 @@ mod tests {
         });
         // Back on: the very next call sees it, no TTL wait.
         assert!(cache.probe("zz_off_probe_worker", "always").0);
+    }
+
+    #[test]
+    fn a_failed_config_read_keeps_the_last_known_list() {
+        let last = Mutex::new(Vec::new());
+        let lock_err = || Err(crate::config::ConfigError::LockError("busy".to_string()));
+        assert_eq!(
+            read_disabled_with(Ok(vec!["zz_a".to_string()]), &last),
+            vec!["zz_a".to_string()]
+        );
+        assert_eq!(
+            read_disabled_with(lock_err(), &last),
+            vec!["zz_a".to_string()]
+        );
+        // A key that is simply absent is a good read: nobody is turned off.
+        let missing = Err(crate::config::ConfigError::NotFound(
+            "disabled_workers".into(),
+        ));
+        assert!(read_disabled_with(missing, &last).is_empty());
+        assert!(read_disabled_with(lock_err(), &last).is_empty());
+    }
+
+    #[test]
+    fn launches_of_a_turned_off_cli_are_matched_by_program() {
+        let mut bins = std::collections::HashMap::new();
+        bins.insert(
+            "claude_code".to_string(),
+            "/usr/local/bin/claude".to_string(),
+        );
+        bins.insert("second_codex".to_string(), "codex".to_string());
+        let off = vec!["claude_code".to_string(), "second_codex".to_string()];
+        let hit = |c: &str| {
+            programs_in_command(c)
+                .iter()
+                .find_map(|p| match_disabled_program(&off, &bins, p))
+        };
+        assert_eq!(
+            hit("claude --dangerously-skip-permissions"),
+            Some("claude_code".into())
+        );
+        assert_eq!(
+            hit("cd app && FOO=1 /opt/bin/claude -p hi"),
+            Some("claude_code".into())
+        );
+        assert_eq!(hit("echo hi | codex exec"), Some("second_codex".into()));
+        assert_eq!(hit("nohup env X=1 codex"), Some("second_codex".into()));
+        assert_eq!(hit("git status && cargo test"), None);
+        assert_eq!(hit("cursor-agent -p x"), None);
     }
 
     #[test]

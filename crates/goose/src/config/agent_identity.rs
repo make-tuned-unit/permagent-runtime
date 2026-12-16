@@ -1219,6 +1219,7 @@ pub fn default_roster() -> HashMap<String, WorkerPersona> {
 /// alternative is re-adding one the user deliberately dropped.
 ///
 /// In-memory only. Persisting belongs to the existing PUT/save path.
+#[cfg(test)]
 fn merge_missing_default_workers(workers: &mut HashMap<String, WorkerPersona>) {
     merge_missing_default_workers_except(workers, &[]);
 }

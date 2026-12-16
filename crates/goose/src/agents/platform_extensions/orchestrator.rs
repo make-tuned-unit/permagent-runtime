@@ -9586,6 +9586,15 @@ pub(crate) async fn select_worker_detailed(
     })
 }
 
+/// The two dispatch-time backstops (after selection, and again right before the
+/// engine is built) share this check.
+fn refuse_turned_off_worker(worker_key: &str) -> Result<(), String> {
+    if worker_probe::is_worker_disabled(worker_key) {
+        return Err(worker_probe::worker_disabled_message(worker_key));
+    }
+    Ok(())
+}
+
 async fn cost_routing_candidates(
     pool: &sqlx::Pool<sqlx::Sqlite>,
     probe_cache: &ProbeCache,
@@ -9601,7 +9610,7 @@ async fn cost_routing_candidates(
     } else {
         Default::default()
     };
-    config
+    let candidates: Vec<goal_state::WorkerCandidate> = config
         .workers
         .iter()
         .filter(|(_, persona)| dispatchable.iter().any(|p| std::ptr::eq(*p, *persona)))
@@ -9628,7 +9637,26 @@ async fn cost_routing_candidates(
                 .and_then(|count| usize::try_from(count).ok())
                 .unwrap_or_else(|| load.get(key).copied().unwrap_or(0)),
         })
-        .collect()
+        .collect();
+    // Selection skips a worker known to be out of usage whenever another is
+    // eligible; the audited pool must match, so apply the same rule from the
+    // quotas the selection recorded.
+    drop_out_of_usage_candidates(candidates, &snapshot["worker_quotas"])
+}
+
+/// The selector's out-of-usage rule over a candidate list: skip workers whose
+/// recorded quota status is `out_of_usage`, unless that would leave none.
+fn drop_out_of_usage_candidates(
+    candidates: Vec<goal_state::WorkerCandidate>,
+    worker_quotas: &serde_json::Value,
+) -> Vec<goal_state::WorkerCandidate> {
+    let out = |c: &goal_state::WorkerCandidate| {
+        worker_quotas[c.key.as_str()]["status"].as_str() == Some("out_of_usage")
+    };
+    if candidates.iter().all(out) {
+        return candidates;
+    }
+    candidates.into_iter().filter(|c| !out(c)).collect()
 }
 
 /// Audit the actual resolved model, after assessment/escalation, against the
@@ -10493,9 +10521,7 @@ async fn dispatch_goal_with_checkpoint_pin(
     let worker_key = selection.worker_key.clone();
     // Backstop: every selection path above already refuses a turned-off worker;
     // this keeps a future path from slipping one through before any attempt is claimed.
-    if worker_probe::is_worker_disabled(&worker_key) {
-        return Err(worker_probe::worker_disabled_message(&worker_key));
-    }
+    refuse_turned_off_worker(&worker_key)?;
     let mut capability_snapshot = selection.snapshot;
 
     // Resolve worker persona for the subagent
@@ -11901,6 +11927,9 @@ async fn dispatch_goal_with_checkpoint_pin(
     // but cannot begin a model turn until the dispatch start event binds that
     // session into the step journal below.
     let dispatch_start_signal = tokio_util::sync::CancellationToken::new();
+    // Re-check the off switch right before the engine is built: the backstop after
+    // selection is many awaits earlier, and the owner may have flipped it since.
+    refuse_turned_off_worker(&worker_key)?;
     let engine: Box<dyn goal_engine::GoalEngine> = match engine_kind {
         Some(agent_identity::WorkerEngineKind::ExternalCli { bin, args }) => {
             // External workers own their model flag in `agent.yaml`; the role
@@ -70676,9 +70705,14 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
                 "{err}"
             );
             // Ranked selection never picks it, though it is the cheapest tier.
-            if let Ok(sel) = select_worker_detailed(&pool, &probe_cache, &card, false).await {
-                assert_ne!(sel.worker_key, key);
-            }
+            let sel = select_worker_detailed(&pool, &probe_cache, &card, false)
+                .await
+                .expect("another worker (the in-process one) is always eligible");
+            assert_ne!(sel.worker_key, key);
+            // The dispatch-time backstops refuse it too.
+            let err = refuse_turned_off_worker(key).expect_err("backstop refuses");
+            assert!(err.contains("turned off"), "{err}");
+            assert!(refuse_turned_off_worker("zz_some_other_worker").is_ok());
         })
         .await;
 
