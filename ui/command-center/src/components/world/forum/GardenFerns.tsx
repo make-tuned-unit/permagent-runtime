@@ -88,7 +88,8 @@ export function GardenFerns({ placements, night = false }: { placements: readonl
   const active = useForumActivity(), reduced = useForumReducedMotion();
   useFrame((_, delta) => { if (active) owned.weather.advance(delta, reduced, night); });
   useEffect(() => () => {
-    owned.mesh.dispose();
+    // r3f overwrites `dispose` on a primitive with null, so release through the prototype.
+    InstancedMesh.prototype.dispose.call(owned.mesh);
     owned.geometry.dispose();
     owned.material.dispose();
   }, [owned]);
