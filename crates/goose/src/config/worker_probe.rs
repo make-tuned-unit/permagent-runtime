@@ -133,6 +133,12 @@ static LAST_READ_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::Atom
 /// never cached, so a toggle takes effect on the very next dispatch, probe or
 /// prompt; cached probe results only say whether the binary is installed.
 pub fn off_list() -> OffList {
+    // Test-only scoped override, per thread: no process-wide environment variable
+    // to leak into tests running in parallel.
+    #[cfg(test)]
+    if let Some(list) = TEST_OFF.with(|t| t.borrow().clone()) {
+        return OffList::Known(list);
+    }
     read_disabled_with(
         crate::config::Config::global().get_param::<Vec<String>>(DISABLED_WORKERS_KEY),
         &LAST_GOOD_DISABLED,
@@ -144,6 +150,18 @@ fn read_disabled_with(
     read: Result<Vec<String>, crate::config::ConfigError>,
     last_good: &Mutex<Option<Vec<String>>>,
     failed_before: &std::sync::atomic::AtomicBool,
+) -> OffList {
+    read_list_with_memory(read, last_good, failed_before, "turned-off tools list")
+}
+
+/// A list setting read with a memory of its last good value: an error keeps
+/// using that value, and with none known says so ([`OffList::Unreadable`]). The
+/// one rule for every list the owner's choices live in.
+pub(crate) fn read_list_with_memory(
+    read: Result<Vec<String>, crate::config::ConfigError>,
+    last_good: &Mutex<Option<Vec<String>>>,
+    failed_before: &std::sync::atomic::AtomicBool,
+    what: &str,
 ) -> OffList {
     use std::sync::atomic::Ordering;
     let mut last = last_good
@@ -165,7 +183,7 @@ fn read_disabled_with(
             if !failed_before.swap(true, Ordering::Relaxed) {
                 tracing::warn!(
                     target: "permagentd::agent",
-                    "Could not read the turned-off tools list ({e}); using the last known list"
+                    "Could not read the {what} ({e}); using the last known list"
                 );
             }
             match last.clone() {
@@ -242,6 +260,9 @@ fn program_family(program_base: &str) -> String {
         "cursor-agent" | "cursor-agent-acp" => "cursor".to_string(),
         "agy" | "antigravity" => "antigravity".to_string(),
         "gemini" | "gemini-cli" => "gemini".to_string(),
+        // The bare `cursor` program opens the editor, which is not the
+        // subscription's coding agent; it never matches a tool family.
+        "cursor" => "cursor-editor".to_string(),
         _ => b,
     }
 }
@@ -297,7 +318,35 @@ const WRAPPERS: &[&str] = &[
     "timeout",
     "nice",
     "xargs",
+    "setsid",
 ];
+
+/// The flags of a wrapper that take a value (the next word), so the value is
+/// not read as the program. Anything else starting with `-` is a lone flag.
+fn wrapper_value_flags(wrapper: &str) -> &'static [&'static str] {
+    match wrapper {
+        "env" => &["-u", "-C", "-S"],
+        "sudo" => &["-u", "-g", "-C", "-h", "-p", "-r", "-t"],
+        "nice" => &["-n"],
+        "timeout" => &["-s", "-k"],
+        "caffeinate" => &["-t", "-w"],
+        "xargs" => &["-n", "-I", "-L", "-P", "-s", "-E", "-d"],
+        "time" => &["-f", "-o"],
+        "npx" => &["-p", "--package"],
+        "exec" => &["-a"],
+        _ => &[],
+    }
+}
+
+/// `NAME=value` (a shell variable assignment), whatever the value holds.
+fn is_assignment(word: &str) -> bool {
+    word.split_once('=').is_some_and(|(name, _)| {
+        name.chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
+}
 
 /// Split a command line into simple commands at `&&`, `||`, `;`, `|`, `&` and
 /// newlines that are not inside quotes, each as unquoted words.
@@ -367,20 +416,26 @@ fn programs_in_command(command: &str) -> Vec<String> {
     fn go(command: &str, depth: u8, out: &mut Vec<String>) {
         for words in simple_commands(command) {
             let mut i = 0;
-            while let Some(w) = words.get(i) {
+            'cmd: while let Some(w) = words.get(i) {
                 let base = program_base(w);
-                if w.contains('=') && !w.starts_with('=') && !w.contains('/') {
+                if is_assignment(w) {
                     i += 1; // VAR=value
                     continue;
                 }
                 if WRAPPERS.contains(&base.as_str()) {
                     i += 1;
+                    // `command -v claude` only looks the program up.
+                    if base == "command" && words.get(i).is_some_and(|a| a == "-v" || a == "-V") {
+                        break 'cmd;
+                    }
                     // Skip the wrapper's own flags, and the duration `timeout` takes.
                     while let Some(a) = words.get(i) {
-                        let flag_with_arg =
-                            matches!(a.as_str(), "-t" | "-w" | "-n" | "-s" | "-k" | "-u");
-                        if a.starts_with('-') {
-                            i += if flag_with_arg { 2 } else { 1 };
+                        if a.len() > 1 && a.starts_with('-') {
+                            i += if wrapper_value_flags(&base).contains(&a.as_str()) {
+                                2
+                            } else {
+                                1
+                            };
                         } else if base == "timeout"
                             && a.chars().next().is_some_and(|c| c.is_ascii_digit())
                         {
@@ -403,7 +458,12 @@ fn programs_in_command(command: &str) -> Vec<String> {
                         go(&script, depth + 1, out);
                     }
                 }
-                out.push(w.clone());
+                // `cursor agent` starts the agent; a bare `cursor` is the editor.
+                if base == "cursor" && words.get(i + 1).is_some_and(|a| a == "agent") {
+                    out.push("cursor-agent".to_string());
+                } else {
+                    out.push(w.clone());
+                }
                 break;
             }
         }
@@ -427,14 +487,22 @@ fn worker_bins() -> std::collections::HashMap<String, String> {
         .collect()
 }
 
-/// Keys to hold back right now: the turned-off list, or every external CLI
-/// worker while the list is unreadable.
-fn held_back(bins: &std::collections::HashMap<String, String>) -> Vec<String> {
-    match off_list() {
+/// The keys to hold back right now, with the workers' programs: the turned-off
+/// list, or every external CLI worker while the list is unreadable. `None` when
+/// nothing is held back, decided before `agent.yaml` is loaded: the common case
+/// (nothing turned off) costs one cheap config read.
+fn held_back_now() -> Option<(std::collections::HashMap<String, String>, Vec<String>)> {
+    let list = off_list();
+    if matches!(&list, OffList::Known(keys) if keys.is_empty()) {
+        return None;
+    }
+    let bins = worker_bins();
+    let held = match list {
         OffList::Known(keys) => keys,
         // Every external coding tool, including ones that are providers only.
         OffList::Unreadable => bins.keys().cloned().chain(["gemini".to_string()]).collect(),
-    }
+    };
+    Some((bins, held))
 }
 
 /// The turned-off worker whose CLI is `program` (a path or bare name), if any.
@@ -443,21 +511,13 @@ fn held_back(bins: &std::collections::HashMap<String, String>) -> Vec<String> {
 /// bypasses the dispatcher (a supervised session, a provider process, a terminal
 /// command) is still refused.
 pub fn disabled_worker_for_program(program: &str) -> Option<String> {
-    let bins = worker_bins();
-    let held = held_back(&bins);
-    if held.is_empty() {
-        return None;
-    }
+    let (bins, held) = held_back_now()?;
     match_disabled_program(&held, &bins, program)
 }
 
 /// [`disabled_worker_for_program`] for every program a shell command line starts.
 pub fn disabled_worker_for_command(command: &str) -> Option<String> {
-    let bins = worker_bins();
-    let held = held_back(&bins);
-    if held.is_empty() {
-        return None;
-    }
+    let (bins, held) = held_back_now()?;
     programs_in_command(command)
         .iter()
         .find_map(|p| match_disabled_program(&held, &bins, p))
@@ -778,49 +838,47 @@ fn probe_model_loaded_on_this_thread(model: &str) -> (bool, Option<String>) {
     }
 }
 
-/// Test support: run `f` with the given worker keys turned off, via the
-/// `DISABLED_WORKERS` environment override that `Config::get_param` honours, so
-/// no test writes the real `config.yaml`. Serialized because the environment is
-/// process-wide; tests must use keys no other test dispatches to.
+/// The scoped override for tests: the turned-off list for THIS thread only.
+/// Nothing process-wide changes, so tests running in parallel never see it.
+/// (A test using it must stay on one thread: a plain `#[tokio::test]` does.)
+#[cfg(test)]
+thread_local! {
+    static TEST_OFF: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Sets the override and restores the previous one on drop, panics included.
+#[cfg(test)]
+struct TestOff(Option<Vec<String>>);
+
+#[cfg(test)]
+impl TestOff {
+    fn set(keys: &[&str]) -> Self {
+        let next = keys.iter().map(|k| k.to_string()).collect();
+        TestOff(TEST_OFF.with(|t| t.replace(Some(next))))
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestOff {
+    fn drop(&mut self) {
+        TEST_OFF.with(|t| *t.borrow_mut() = self.0.take());
+    }
+}
+
+/// Test support: run `f` with the given worker keys turned off on this thread.
 #[cfg(test)]
 pub(crate) fn with_disabled_workers<R>(keys: &[&str], f: impl FnOnce() -> R) -> R {
-    let _guard = ENV_TEST_LOCK.blocking_lock();
-    let _env = DisabledEnv::set(keys);
+    let _off = TestOff::set(keys);
     f()
 }
 
-/// The one lock every test touching the `DISABLED_WORKERS` override takes.
-#[cfg(test)]
-pub(crate) static ENV_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-/// Sets the override and removes it again on drop, including when a test panics.
-#[cfg(test)]
-struct DisabledEnv;
-
-#[cfg(test)]
-impl DisabledEnv {
-    fn set(keys: &[&str]) -> Self {
-        std::env::set_var("DISABLED_WORKERS", serde_json::to_string(keys).unwrap());
-        DisabledEnv
-    }
-}
-
-#[cfg(test)]
-impl Drop for DisabledEnv {
-    fn drop(&mut self) {
-        std::env::remove_var("DISABLED_WORKERS");
-    }
-}
-
-/// Async variant of [`with_disabled_workers`].
+/// Async variant of [`with_disabled_workers`], for a single-threaded test runtime.
 #[cfg(test)]
 pub(crate) async fn with_disabled_workers_async<F, R>(keys: &[&str], f: F) -> R
 where
     F: std::future::Future<Output = R>,
 {
-    // The same lock as the sync helper.
-    let _guard = ENV_TEST_LOCK.lock().await;
-    let _env = DisabledEnv::set(keys);
+    let _off = TestOff::set(keys);
     f.await
 }
 
@@ -951,6 +1009,91 @@ mod tests {
         );
         assert_eq!(family_hit(r#"rg "claude" ."#), None);
         assert_eq!(family_hit("cursor ."), None);
+        // Looking a tool up is not launching it.
+        assert_eq!(family_hit("command -v claude"), None);
+        assert_eq!(family_hit("which claude"), None);
+        assert_eq!(family_hit("command -v claude && echo yes"), None);
+        // Assignments are recognised whatever the value holds.
+        assert_eq!(
+            family_hit("PATH=/opt/bin:$PATH claude -p x"),
+            Some("claude_code".into())
+        );
+        assert_eq!(
+            family_hit("CFG=/etc/x/y.conf nohup claude"),
+            Some("claude_code".into())
+        );
+        assert_eq!(family_hit("setsid claude -p x"), Some("claude_code".into()));
+        // Each wrapper has its own value flags, so a lone flag is not a value.
+        assert_eq!(
+            family_hit("caffeinate -s claude -p x"),
+            Some("claude_code".into())
+        );
+        assert_eq!(
+            family_hit("caffeinate -t 600 claude"),
+            Some("claude_code".into())
+        );
+        assert_eq!(family_hit("env -u FOO claude"), Some("claude_code".into()));
+        assert_eq!(
+            family_hit("nice -n 5 timeout -k 5 30 claude"),
+            Some("claude_code".into())
+        );
+    }
+
+    /// The owner dropped the Cursor subscription: turning `cursor` off refuses the
+    /// agent, never the editor.
+    #[test]
+    fn turning_cursor_off_refuses_the_agent_and_not_the_editor() {
+        let bins = std::collections::HashMap::new();
+        let off = vec!["cursor".to_string()];
+        let hit = |c: &str| {
+            programs_in_command(c)
+                .iter()
+                .find_map(|p| match_disabled_program(&off, &bins, p))
+        };
+        assert_eq!(hit("cursor-agent -p hi"), Some("cursor".into()));
+        assert_eq!(hit("cursor agent -p hi"), Some("cursor".into()));
+        assert_eq!(
+            hit("cd app && /usr/local/bin/cursor-agent"),
+            Some("cursor".into())
+        );
+        assert_eq!(hit("cursor ."), None);
+        assert_eq!(hit("cursor ~/notes.md"), None);
+        assert_eq!(hit("code . && cursor --goto a.rs:3"), None);
+        with_disabled_workers(&["cursor"], || {
+            assert_eq!(disabled_worker_for_command("cursor ."), None);
+            assert_eq!(
+                disabled_worker_for_command("cursor-agent -p hi"),
+                Some("cursor".into())
+            );
+            assert_eq!(disabled_worker_for_program("cursor"), None);
+            assert_eq!(
+                disabled_worker_for_program("cursor-agent"),
+                Some("cursor".into())
+            );
+        });
+    }
+
+    #[test]
+    fn nothing_turned_off_means_nothing_held_back_and_no_environment_is_touched() {
+        with_disabled_workers(&[], || {
+            assert!(held_back_now().is_none());
+            assert_eq!(disabled_worker_for_program("claude"), None);
+            assert_eq!(disabled_worker_for_command("claude -p x"), None);
+            assert!(std::env::var("DISABLED_WORKERS").is_err());
+        });
+    }
+
+    #[test]
+    fn the_override_is_scoped_to_its_thread_and_restores_on_drop() {
+        with_disabled_workers(&["claude_code"], || {
+            assert_eq!(
+                disabled_worker_for_program("claude"),
+                Some("claude_code".into())
+            );
+            with_disabled_workers(&[], || assert!(held_back_now().is_none()));
+            assert!(held_back_now().is_some());
+        });
+        assert!(TEST_OFF.with(|t| t.borrow().is_none()));
     }
 
     #[test]

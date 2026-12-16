@@ -70799,27 +70799,6 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         std::env::remove_var("PERMAGENT_PATH_ROOT");
     }
 
-    /// Both dispatch-time backstops (after selection, and again right before the
-    /// engine is built) must stay wired: deleting either call fails this test.
-    #[test]
-    fn both_dispatch_backstops_stay_wired() {
-        let src = include_str!("orchestrator.rs");
-        let call = "refuse_turned_off_worker(&worker_key)?;";
-        for marker in [
-            "let mut capability_snapshot = selection.snapshot",
-            "let engine: Box<dyn goal_engine::GoalEngine> = match engine_kind",
-        ] {
-            let at = src
-                .find(marker)
-                .unwrap_or_else(|| panic!("marker moved: {marker}"));
-            let before = &src[at.saturating_sub(900)..at];
-            assert!(
-                before.contains(call),
-                "the turned-off check must run right before `{marker}`"
-            );
-        }
-    }
-
     /// The audited pool uses the selector's out-of-usage rule: workers whose
     /// recorded quota says out of usage are dropped, unless that would leave
     /// nobody.

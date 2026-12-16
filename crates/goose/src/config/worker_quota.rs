@@ -624,6 +624,9 @@ fn parse_claude_reset<Tz: TimeZone>(
         let naive = NaiveDate::from_ymd_opt(year, month, day)?.and_time(time);
         if let Some(t) = local_to_utc(&naive, tz) {
             if t > logged_at {
+                if t > logged_at + Duration::days(CLAUDE_RESET_MAX_DAYS) {
+                    return None;
+                }
                 return Some(t);
             }
         }
@@ -825,7 +828,7 @@ impl CodexSuccess {
 const CODEX_SUCCESSES_KEPT: usize = 16;
 
 fn keep_newest_successes(list: &mut Vec<CodexSuccess>) {
-    list.sort_by(|a, b| b.ts.cmp(&a.ts));
+    list.sort_by_key(|s| std::cmp::Reverse(s.ts));
     list.truncate(CODEX_SUCCESSES_KEPT);
 }
 
@@ -1016,9 +1019,11 @@ where
     let files = list_jsonl_files(sessions_dir, None);
     // Keep only the files in the current listing, so the cache cannot grow without
     // bound and never throws away the live ones.
+    // Only entries under the folder being read: another folder's entries are not
+    // this scan's to forget.
     if let Ok(mut cache) = CODEX_CACHE.lock() {
         let live: std::collections::HashSet<&PathBuf> = files.iter().map(|(_, p)| p).collect();
-        cache.retain(|p, _| live.contains(p));
+        cache.retain(|p, _| !p.starts_with(sessions_dir) || live.contains(p));
     }
     let mut best = CodexFileFacts::default();
     let (mut attempted, mut failed) = (0usize, 0usize);
@@ -1254,6 +1259,9 @@ const CLAUDE_LIMIT_BYTES_TOTAL: u64 = 192 * 1024 * 1024;
 /// A usage limit whose message names no reset time we can read is held this
 /// long after it was logged, then forgotten (the next success clears it sooner).
 const CLAUDE_UNPARSED_LIMIT_HOURS: i64 = 5;
+/// A reset more than this long after its limit was logged is not believed (a time
+/// zone mismatch could otherwise place "Dec 10" a year ahead): read as unparsed.
+const CLAUDE_RESET_MAX_DAYS: i64 = 8;
 /// A transient rate limit is a pause of seconds to minutes, not a plan limit.
 const CLAUDE_RATE_LIMIT_MINUTES: i64 = 10;
 /// At most this much appended data is parsed per refresh (the rest next time),
@@ -1298,7 +1306,10 @@ struct ClaudeFileState {
     /// Fingerprint of the `CLAUDE_ANCHOR_BYTES` before `offset`.
     anchor: Option<u64>,
     events: Vec<ClaudeEvent>,
+    /// The newest usage limit (a plan limit that lasts until its reset).
     newest_error: Option<ClaudeLimitError>,
+    /// The newest brief rate limit, kept apart so it can never hide a usage limit.
+    newest_brief: Option<ClaudeLimitError>,
     newest_success: Option<DateTime<Utc>>,
     lower_bound: bool,
     /// The cheap look-back for older limit errors has been done for this file.
@@ -1360,6 +1371,18 @@ fn limit_error_in(val: &serde_json::Value, ts: DateTime<Utc>) -> Option<ClaudeLi
     })
 }
 
+/// File a limit error in its own slot (the newest of each kind).
+fn note_limit_error(state: &mut ClaudeFileState, err: ClaudeLimitError) {
+    let slot = if err.usage_limit {
+        &mut state.newest_error
+    } else {
+        &mut state.newest_brief
+    };
+    if slot.as_ref().is_none_or(|e| err.ts >= e.ts) {
+        *slot = Some(err);
+    }
+}
+
 /// Tokens a line's usage block reports (0 when it has none or is empty).
 fn usage_tokens_in(val: &serde_json::Value) -> u64 {
     let Some(u) = val.pointer("/message/usage").or_else(|| val.get("usage")) else {
@@ -1395,9 +1418,7 @@ fn absorb_claude_line(
     let ts = line_timestamp(&val)?;
     if ts >= limit_floor {
         if let Some(err) = limit_error_in(&val, ts) {
-            if state.newest_error.as_ref().is_none_or(|e| ts >= e.ts) {
-                state.newest_error = Some(err);
-            }
+            note_limit_error(state, err);
             return Some(ts);
         }
     }
@@ -1481,10 +1502,11 @@ fn scan_claude_limits(
                             return false;
                         }
                         if let Some(err) = limit_error_in(&val, ts) {
-                            if state.newest_error.as_ref().is_none_or(|e| ts >= e.ts) {
-                                state.newest_error = Some(err);
-                            }
-                            return false;
+                            let usage = err.usage_limit;
+                            note_limit_error(state, err);
+                            // A usage limit ends the look-back; a brief one does not,
+                            // since a usage limit may sit behind it.
+                            return !usage;
                         }
                     }
                 }
@@ -1634,6 +1656,13 @@ fn claude_file_state(
     {
         state.newest_error = None;
     }
+    if state
+        .newest_brief
+        .as_ref()
+        .is_some_and(|e| e.ts < limit_floor)
+    {
+        state.newest_brief = None;
+    }
     if let Ok(mut cache) = CLAUDE_CACHE.lock() {
         cache.insert(path.to_path_buf(), state.clone());
     }
@@ -1708,12 +1737,13 @@ where
     // a live file's state.
     if let Ok(mut cache) = CLAUDE_CACHE.lock() {
         let live: std::collections::HashSet<&PathBuf> = files.iter().map(|(_, p)| p).collect();
-        cache.retain(|p, _| live.contains(p));
+        cache.retain(|p, _| !p.starts_with(projects_dir) || live.contains(p));
     }
 
     let mut by_id: HashMap<String, u64> = HashMap::new();
     let mut anonymous_tokens: u64 = 0;
     let mut newest_error: Option<ClaudeLimitError> = None;
+    let mut newest_brief: Option<ClaudeLimitError> = None;
     let mut newest_success: Option<DateTime<Utc>> = None;
     let mut lower_bound = false;
     let mut newest_event: Option<DateTime<Utc>> = None;
@@ -1742,6 +1772,11 @@ where
                 newest_error = Some(e);
             }
         }
+        if let Some(e) = state.newest_brief {
+            if newest_brief.as_ref().is_none_or(|n| e.ts > n.ts) {
+                newest_brief = Some(e);
+            }
+        }
         newest_success = newest_success.max(state.newest_success);
         for ev in state.events {
             if ev.ts > now + Duration::minutes(5) {
@@ -1765,10 +1800,14 @@ where
         .values()
         .fold(anonymous_tokens, |a, t| a.saturating_add(*t));
 
-    let in_force = newest_error
-        .as_ref()
-        .map(|e| (e.clone(), claude_limit_in_force(e, newest_success, now, tz)))
-        .filter(|(_, (active, _))| *active);
+    // The usage limit is judged first; a brief rate limit counts only when no
+    // usage limit is in force.
+    let judge = |e: &Option<ClaudeLimitError>| {
+        e.as_ref()
+            .map(|e| (e.clone(), claude_limit_in_force(e, newest_success, now, tz)))
+            .filter(|(_, (active, _))| *active)
+    };
+    let in_force = judge(&newest_error).or_else(|| judge(&newest_brief));
     let (limit, reset) = match in_force {
         Some((e, (_, reset))) => (Some(e), reset),
         None => (None, None),
@@ -3031,6 +3070,75 @@ mod tests {
         );
         let q = read_claude_quota_at(tmp.path(), 0, at("2026-12-16T13:00:00Z"), &halifax());
         assert!(!q.is_out_of_usage(), "{q:?}");
+    }
+
+    #[test]
+    fn a_later_brief_rate_limit_cannot_hide_a_standing_usage_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let now = at("2026-12-16T13:00:00Z");
+        let hit = now - Duration::days(1);
+        write_file(
+            &tmp.path().join("proj/a.jsonl"),
+            &[
+                claude_error_text(
+                    hit,
+                    "usage_limit_reached",
+                    "resets Dec 19 at 7pm (America/Halifax)",
+                ),
+                claude_error_text(now - Duration::minutes(2), "rate_limit_error", "Slow down"),
+            ],
+            now - Duration::minutes(2),
+        );
+        let q = read_claude_quota_at(tmp.path(), 0, now, &halifax());
+        assert_eq!(q.status, QuotaStatus::OutOfUsage, "{q:?}");
+        assert!(q.resets_at.is_some());
+    }
+
+    #[test]
+    fn a_reset_far_from_its_limit_is_read_as_unparsed() {
+        let logged = at("2026-12-16T14:00:00Z");
+        let p = |t: &str| parse_claude_reset(t, logged, &halifax());
+        assert!(p("resets Dec 19 at 7pm (America/Halifax)").is_some());
+        // Two weeks on, and "Dec 10" a year on: neither is believed.
+        assert!(p("resets Dec 30 at 7pm (America/Halifax)").is_none());
+        assert!(p("resets Dec 10 at 7pm (America/Halifax)").is_none());
+        // So a mismatched zone cannot hold "out of usage" for a year: it falls back
+        // to the short unparsed hold and clears.
+        let tmp = tempfile::tempdir().unwrap();
+        write_file(
+            &tmp.path().join("proj/a.jsonl"),
+            &[claude_error_text(
+                logged,
+                "usage_limit_reached",
+                "resets Dec 10 at 7pm (Pacific/Fiji)",
+            )],
+            logged,
+        );
+        let later = read_claude_quota_at(tmp.path(), 0, logged + Duration::hours(6), &halifax());
+        assert!(!later.is_out_of_usage(), "{later:?}");
+    }
+
+    #[test]
+    fn a_scan_of_one_folder_leaves_another_folders_cache_entries_alone() {
+        let a_dir = tempfile::tempdir().unwrap();
+        let b_dir = tempfile::tempdir().unwrap();
+        let now = at("2026-12-16T13:00:00Z");
+        let a = a_dir.path().join("proj/a.jsonl");
+        let b = b_dir.path().join("proj/b.jsonl");
+        write_file(
+            &a,
+            &[claude_assistant(now - Duration::minutes(10), "a", 1, 0)],
+            now - Duration::minutes(10),
+        );
+        write_file(
+            &b,
+            &[claude_assistant(now - Duration::minutes(10), "b", 1, 0)],
+            now - Duration::minutes(10),
+        );
+        read_claude_quota_at(a_dir.path(), 0, now, &halifax());
+        read_claude_quota_at(b_dir.path(), 0, now, &halifax());
+        let cache = CLAUDE_CACHE.lock().unwrap();
+        assert!(cache.contains_key(&a) && cache.contains_key(&b));
     }
 
     #[test]

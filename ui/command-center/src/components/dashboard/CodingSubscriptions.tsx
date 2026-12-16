@@ -121,6 +121,9 @@ export function CodingSubscriptionsView({
   if (workers.length === 0) return null;
 
   const anyOn = shownTools(workers).length > 0;
+  // The daemon could not read the turned-off setting: say that, rather than claim the
+  // owner turned every tool off, and keep the switches still until it can be read.
+  const settingsUnreadable = workers.some(w => w.settings_unreadable === true);
 
   const grid: CSSProperties = {
     display: 'grid',
@@ -169,7 +172,11 @@ export function CodingSubscriptionsView({
         </p>
       )}
 
-      {anyOn ? (
+      {settingsUnreadable ? (
+        <p role="status" data-testid="coding-subscriptions-unreadable" style={{ margin: 0, fontSize: textSize.body, color: colors.textMuted }}>
+          Couldn&apos;t read your tool settings. Permagent isn&apos;t starting coding tools until it can.
+        </p>
+      ) : anyOn ? (
         <ul aria-labelledby={titleId} style={grid}>
           {workers.map(w => (
             <Presence key={w.key} show={w.enabled !== false}>
@@ -194,7 +201,9 @@ export function CodingSubscriptionsView({
       >
         <div id={`${titleId}-manage`} style={{ display: 'flex', flexDirection: 'column', gap: space.xl, padding: space.xl, minWidth: 260 }}>
           <p style={{ margin: 0, fontSize: textSize.caption, color: colors.textMuted, lineHeight: 1.4 }}>
-            Permagent won&apos;t use tools you turn off.
+            {settingsUnreadable
+              ? "Couldn't read your tool settings, so the switches are unavailable until Permagent can."
+              : "Permagent won't use tools you turn off."}
           </p>
           <ul style={{ listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: space.lg }}>
             {workers.map(w => (
@@ -208,7 +217,7 @@ export function CodingSubscriptionsView({
                   on={w.enabled !== false}
                   label={`Use ${w.display_name}`}
                   onChange={next => onToggle?.(w.key, next)}
-                  disabled={!onToggle}
+                  disabled={!onToggle || settingsUnreadable}
                 />
               </li>
             ))}

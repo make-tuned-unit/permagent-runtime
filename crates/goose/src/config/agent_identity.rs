@@ -1231,9 +1231,20 @@ pub const REMOVED_DEFAULT_WORKERS_KEY: &str = "removed_default_workers";
 
 /// Shipped-default worker keys the owner has deleted.
 pub fn removed_default_workers() -> Vec<String> {
-    crate::config::Config::global()
-        .get_param::<Vec<String>>(REMOVED_DEFAULT_WORKERS_KEY)
-        .unwrap_or_default()
+    use crate::config::worker_probe::{read_list_with_memory, OffList};
+    // Read the way the turned-off list is read: a failed read keeps the last good
+    // list rather than reviving every deleted default for a moment.
+    static LAST_GOOD: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
+    static FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    match read_list_with_memory(
+        crate::config::Config::global().get_param::<Vec<String>>(REMOVED_DEFAULT_WORKERS_KEY),
+        &LAST_GOOD,
+        &FAILED,
+        "removed default workers list",
+    ) {
+        OffList::Known(list) => list,
+        OffList::Unreadable => Vec::new(),
+    }
 }
 
 /// Record (or clear) that the owner deleted a worker key. Only keys that ship in

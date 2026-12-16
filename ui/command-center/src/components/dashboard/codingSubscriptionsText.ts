@@ -43,6 +43,8 @@ export interface WorkerCapacityEntry {
   available: boolean;
   /** Turned on in Manage. Absent from an older daemon: treated as on. */
   enabled?: boolean;
+  /** The turned-off setting could not be read: nothing is known to be on or off, and nothing is started. */
+  settings_unreadable?: boolean;
   quota?: WorkerQuotaSnapshot | null;
 }
 

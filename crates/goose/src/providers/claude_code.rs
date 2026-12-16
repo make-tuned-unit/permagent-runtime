@@ -682,6 +682,8 @@ impl Provider for ClaudeCodeProvider {
         // flag with no NDJSON equivalent. The persistent process needs it at spawn,
         // but it's unavailable during model listing.
         // See: https://code.claude.com/docs/en/cli-reference#system-prompt-flags
+        crate::config::worker_probe::refuse_if_tool_turned_off(&self.command.to_string_lossy())
+            .map_err(ProviderError::ExecutionError)?;
         let mut cmd = self.build_stream_json_command();
         // permagent-dispatch: seam=claude_model_listing_probe_v1 class=excluded reason=deterministic_metadata authority=model_listing
         let mut child = cmd.spawn().map_err(|e| {
@@ -1523,6 +1525,16 @@ mod tests {
             Err(ProviderError::ExecutionError(msg)) => assert!(msg.contains("turned off"), "{msg}"),
             Err(other) => panic!("expected a refusal, got {other:?}"),
             Ok(_) => panic!("a turned-off tool must not start"),
+        }
+        // The model-listing probe starts `claude` too, and is refused the same way.
+        let listing =
+            crate::config::worker_probe::with_disabled_workers_async(&["claude_code"], async {
+                provider.fetch_supported_models().await
+            })
+            .await;
+        match listing {
+            Err(ProviderError::ExecutionError(msg)) => assert!(msg.contains("turned off"), "{msg}"),
+            other => panic!("expected a refusal, got {other:?}"),
         }
     }
 }

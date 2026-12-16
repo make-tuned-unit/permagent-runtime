@@ -213,6 +213,26 @@ describe('CodingSubscriptionsView', () => {
     expect([...container.querySelectorAll('button')].some(b => b.textContent === 'Manage')).toBe(true);
   });
 
+  it('says the settings could not be read, instead of claiming every tool is off, and locks the switches', () => {
+    const unreadable = (w: WorkerCapacityEntry): WorkerCapacityEntry => ({ ...w, enabled: false, settings_unreadable: true });
+    act(() => {
+      root.render(
+        <CodingSubscriptionsView workers={[unreadable(codexOut), unreadable(claude)]} nowMs={NOW} onToggle={async () => {}} />,
+      );
+    });
+    const note = container.querySelector('[data-testid="coding-subscriptions-unreadable"]');
+    expect(note?.textContent).toContain("Couldn't read your tool settings");
+    expect(container.textContent).not.toContain('Every coding tool is turned off');
+    expect(container.querySelector('[data-testid="coding-subscriptions-empty"]')).toBeNull();
+    const manage = [...container.querySelectorAll('button')].find(b => b.textContent === 'Manage')!;
+    act(() => { manage.click(); });
+    const dialog = document.querySelector('[data-popover]')!;
+    expect(dialog.textContent).toContain('switches are unavailable');
+    const switches = [...dialog.querySelectorAll('[role="switch"]')] as HTMLElement[];
+    expect(switches).toHaveLength(2);
+    for (const s of switches) expect(s.getAttribute('aria-disabled') === 'true' || (s as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it('renders nothing when no CLI tool is installed', () => {
     act(() => { root.render(<CodingSubscriptionsView workers={[]} />); });
     expect(container.innerHTML).toBe('');

@@ -2067,6 +2067,9 @@ impl ExternalCliEngine {
         task: GoalTask,
         slot: &mut Option<PreparedWork>,
     ) -> Result<PreparedWork, String> {
+        // The owner's off switch, at the one place every launch of this engine
+        // passes, so no selection path can start a turned-off tool.
+        crate::config::worker_probe::refuse_if_tool_turned_off(&self.bin)?;
         self.validate_adapter()?;
         let baseline = task.baseline_commit.clone().ok_or_else(|| {
             "External-CLI dispatch requires a git baseline commit, but the project root is not a \
@@ -5737,6 +5740,62 @@ mod tests {
             format!("Implement the thing{}", COMMIT_ONLY_BRIEF)
         );
         assert_eq!(resolved[2], "--dangerously-skip-permissions");
+    }
+
+    fn bare_task(working_dir: PathBuf) -> GoalTask {
+        GoalTask {
+            start_permit: None,
+            card_title: "Fix flaky test".to_string(),
+            instructions: "Goal: fix it".to_string(),
+            working_dir,
+            baseline_commit: None,
+            timeout: Duration::from_secs(5),
+            output_tx: None,
+            parent_session_id: None,
+            goal_id: None,
+            budget_task_id: None,
+            billing_class: Some(crate::config::agent_identity::WorkerBillingClass::Subscription),
+            provider: Some("anthropic".to_string()),
+            model: None,
+            cli_identity: Some("claude".to_string()),
+            project_id: None,
+            code_map: None,
+        }
+    }
+
+    /// The engine itself refuses a turned-off tool before it prepares anything
+    /// (no baseline, worktree or process is needed to see it), and starts
+    /// refusing as soon as the switch flips, whatever selection chose it.
+    #[tokio::test]
+    async fn the_external_engine_refuses_a_turned_off_tool_before_preparing_anything() {
+        let temp = tempfile::tempdir().unwrap();
+        let engine = ExternalCliEngine {
+            // A program path that would fail if anything tried to run it.
+            bin: "/nonexistent/bin/claude".to_string(),
+            args: vec![],
+            persona_override: None,
+            session_manager: Arc::new(SessionManager::new(temp.path().to_path_buf())),
+        };
+        let refused =
+            crate::config::worker_probe::with_disabled_workers_async(&["claude_code"], async {
+                engine
+                    .spawn(bare_task(temp.path().to_path_buf()))
+                    .await
+                    .err()
+            })
+            .await
+            .expect("a turned-off tool is refused");
+        assert!(refused.contains("turned off"), "{refused}");
+        // Switched back on, the same call gets as far as the missing baseline.
+        let on = crate::config::worker_probe::with_disabled_workers_async(&[], async {
+            engine
+                .spawn(bare_task(temp.path().to_path_buf()))
+                .await
+                .err()
+        })
+        .await
+        .expect("fails for another reason");
+        assert!(!on.contains("turned off"), "{on}");
     }
 
     #[tokio::test]

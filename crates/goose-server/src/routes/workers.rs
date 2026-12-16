@@ -32,6 +32,11 @@ struct WorkerResponse {
     /// `false` when the owner turned this tool off (Permagent will not give it
     /// work). Independent of `available`, which only says whether it is installed.
     enabled: bool,
+    /// The turned-off setting could not be read (and nothing is known), so no
+    /// external coding tool is being started. `enabled` is `false` for them, but
+    /// the owner has not turned anything off: the card says so and locks the switches.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    settings_unreadable: bool,
     /// Local-first usage/quota snapshot for external coding CLIs.
     #[serde(skip_serializing_if = "Option::is_none")]
     quota: Option<WorkerQuota>,
@@ -60,6 +65,7 @@ impl WorkerResponse {
             available,
             reason,
             enabled,
+            settings_unreadable: false,
             quota,
         }
     }
@@ -95,7 +101,10 @@ async fn list_workers(State(state): State<Arc<AppState>>) -> Json<HashMap<String
                 } else {
                     None
                 };
-                let resp = WorkerResponse::from_entry(&k, &w, available, reason, enabled, quota);
+                let mut resp =
+                    WorkerResponse::from_entry(&k, &w, available, reason, enabled, quota);
+                resp.settings_unreadable =
+                    off.is_unreadable() && w.engine.label() == "external_cli";
                 (k, resp)
             })
             .collect::<HashMap<_, _>>()
@@ -123,7 +132,8 @@ async fn get_worker(
     };
 
     let resp = tokio::task::spawn_blocking(move || {
-        let enabled = !worker_probe::is_worker_disabled(&key);
+        let off = worker_probe::off_snapshot();
+        let enabled = !off.is_disabled(&key);
         let (available, reason) = worker_probe::probe_worker(&worker.availability_check);
         let quota = if available && enabled && worker.engine.label() == "external_cli" {
             let count = dispatches_24h.get(&key).copied().unwrap_or(0);
@@ -131,7 +141,9 @@ async fn get_worker(
         } else {
             None
         };
-        WorkerResponse::from_entry(&key, &worker, available, reason, enabled, quota)
+        let mut resp = WorkerResponse::from_entry(&key, &worker, available, reason, enabled, quota);
+        resp.settings_unreadable = off.is_unreadable() && worker.engine.label() == "external_cli";
+        resp
     })
     .await
     .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
