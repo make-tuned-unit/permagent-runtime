@@ -1263,6 +1263,7 @@ mod tests {
             using_credits: false,
             dispatches_24h: 0,
             status,
+            read_state: crate::config::worker_quota::ReadState::Read,
             source: "test".to_string(),
             summary: "test".to_string(),
         }

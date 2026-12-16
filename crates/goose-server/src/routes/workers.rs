@@ -83,15 +83,15 @@ async fn list_workers(State(state): State<Arc<AppState>>) -> Json<HashMap<String
     // Probe off the async runtime — `model_loaded:` does a blocking HTTP call,
     // and quota readers scan bounded local CLI session logs.
     let map = tokio::task::spawn_blocking(move || {
-        let disabled = worker_probe::disabled_worker_keys();
+        let off = worker_probe::off_snapshot();
         workers
             .into_iter()
             .map(|(k, w)| {
-                let enabled = !disabled.contains(&k);
+                let enabled = !off.is_disabled(&k);
                 let (available, reason) = worker_probe::probe_worker(&w.availability_check);
                 let quota = if available && enabled && w.engine.label() == "external_cli" {
                     let count = dispatches_24h.get(&k).copied().unwrap_or(0);
-                    Some(worker_quota::probe_worker_quota(&k, count))
+                    Some(worker_quota::probe_worker_quota_nonblocking(&k, count))
                 } else {
                     None
                 };
@@ -127,7 +127,7 @@ async fn get_worker(
         let (available, reason) = worker_probe::probe_worker(&worker.availability_check);
         let quota = if available && enabled && worker.engine.label() == "external_cli" {
             let count = dispatches_24h.get(&key).copied().unwrap_or(0);
-            Some(worker_quota::probe_worker_quota(&key, count))
+            Some(worker_quota::probe_worker_quota_nonblocking(&key, count))
         } else {
             None
         };
@@ -385,7 +385,8 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
-        if let Some(k) = internal_key {
+        let k = internal_key.expect("the default roster has an in-process worker");
+        {
             let (status, _) = call(
                 &app,
                 Method::PUT,

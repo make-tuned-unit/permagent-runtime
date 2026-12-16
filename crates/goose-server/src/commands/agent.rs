@@ -65,6 +65,10 @@ pub async fn run(host: Option<String>, port: Option<u16>) -> Result<()> {
     // HTTP access log below raises their growth rate.
     crate::logging::spawn_launchd_log_rotation();
 
+    // Start both coding tools' first usage readings on background threads, so
+    // the Home card and the agent brief find them done. Never delays startup.
+    permagent::config::worker_quota::warm_quota_readings();
+
     // Tell in-process extensions (browser guard + bridge URLs) which port this
     // daemon is really bound to, so a non-default port (staging) is not
     // mistaken for the default one. Set before any agent is constructed.

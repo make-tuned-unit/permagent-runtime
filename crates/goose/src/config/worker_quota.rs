@@ -56,6 +56,25 @@ impl QuotaStatus {
     }
 }
 
+/// Whether the reading behind a quota was actually made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadState {
+    /// Read (the figures, or their honest absence, are what the logs say).
+    #[default]
+    Read,
+    /// The first reading has not finished yet.
+    Checking,
+    /// The logs exist but could not be read.
+    Unreadable,
+}
+
+impl ReadState {
+    fn is_read(&self) -> bool {
+        *self == ReadState::Read
+    }
+}
+
 /// One rate-limit window as the tool reported it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct QuotaWindow {
@@ -99,6 +118,10 @@ pub struct WorkerQuota {
     /// Number of Permagent goal dispatches to this worker in the last 24 hours.
     pub dispatches_24h: usize,
     pub status: QuotaStatus,
+    /// `Checking` until the first reading completes; `Unreadable` when the logs
+    /// could not be read. Never a quiet "no usage".
+    #[serde(default, skip_serializing_if = "ReadState::is_read")]
+    pub read_state: ReadState,
     /// Provenance of the reading (e.g. `codex_sessions`, `claude_sessions`, `permagent_dispatches`).
     pub source: String,
     /// Concise human- and agent-readable summary of current headroom.
@@ -146,6 +169,8 @@ impl WorkerQuota {
         self.dispatches_24h = n;
         if self.source == "permagent_dispatches" {
             self.summary = dispatch_only_summary(n);
+        } else if self.read_state != ReadState::Read {
+            // Nothing was read, so there is nothing to add a count to.
         } else if n > 0 {
             self.summary = format!("{} · {n} dispatches (24h)", self.summary);
         }
@@ -275,20 +300,35 @@ impl Tool {
                 .is_ok()
         {
             let tool: &'static Tool = Tool::of(self.adapter);
-            let spawned = std::thread::Builder::new()
+            // The guard clears `refreshing` however the thread ends, a panicking
+            // scan or a failed spawn included, so refreshing cannot stay stuck on.
+            let guard = RefreshGuard(&tool.refreshing);
+            let _ = std::thread::Builder::new()
                 .name("quota-refresh".into())
                 .spawn(move || {
-                    {
-                        let _guard = tool.scan.lock().unwrap_or_else(|p| p.into_inner());
-                        tool.scan_now();
-                    }
-                    tool.refreshing.store(false, Ordering::Release);
+                    let _guard = guard;
+                    let _scan = tool.scan.lock().unwrap_or_else(|p| p.into_inner());
+                    tool.scan_now();
                 });
-            if spawned.is_err() {
-                self.refreshing.store(false, Ordering::Release);
-            }
         }
         known.map(|(_, q)| q)
+    }
+}
+
+/// Clears the "refresh running" flag when dropped.
+struct RefreshGuard(&'static AtomicBool);
+
+impl Drop for RefreshGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+/// Start both tools' first readings on background threads, so the first Home
+/// card or agent turn finds them done. Returns at once: startup never waits.
+pub fn warm_quota_readings() {
+    for adapter in [Adapter::Codex, Adapter::Claude] {
+        let _ = Tool::of(adapter).current_without_waiting();
     }
 }
 
@@ -350,7 +390,8 @@ pub fn probe_worker_quota_nonblocking(worker_key: &str, dispatches_24h: usize) -
     match adapter_for_worker(worker_key) {
         Some(adapter) => match Tool::of(adapter).current_without_waiting() {
             Some(q) => retarget(q, worker_key, dispatches_24h),
-            None => read_dispatch_only_quota(worker_key, dispatches_24h),
+            // The first reading is still running: say so, never "idle".
+            None => checking_quota(worker_key, dispatches_24h),
         },
         None => read_dispatch_only_quota(worker_key, dispatches_24h),
     }
@@ -413,6 +454,24 @@ fn dispatch_only_summary(dispatches_24h: usize) -> String {
     }
 }
 
+/// The value shown before the first reading has finished.
+pub fn checking_quota(worker_key: &str, dispatches_24h: usize) -> WorkerQuota {
+    let mut q = read_dispatch_only_quota(worker_key, dispatches_24h);
+    q.read_state = ReadState::Checking;
+    q.source = "checking".to_string();
+    q.summary = "checking usage".to_string();
+    q
+}
+
+/// The value when a tool's logs exist but could not be read.
+pub fn unreadable_quota(worker_key: &str, source: &str) -> WorkerQuota {
+    let mut q = read_dispatch_only_quota(worker_key, 0);
+    q.read_state = ReadState::Unreadable;
+    q.source = source.to_string();
+    q.summary = "could not read its usage logs".to_string();
+    q
+}
+
 pub fn read_dispatch_only_quota(worker_key: &str, dispatches_24h: usize) -> WorkerQuota {
     WorkerQuota {
         worker_key: worker_key.to_string(),
@@ -424,6 +483,7 @@ pub fn read_dispatch_only_quota(worker_key: &str, dispatches_24h: usize) -> Work
         using_credits: false,
         dispatches_24h,
         status: QuotaStatus::Unknown,
+        read_state: ReadState::Read,
         source: "permagent_dispatches".to_string(),
         summary: dispatch_only_summary(dispatches_24h),
     }
@@ -636,47 +696,54 @@ const BACKWARD_CHUNK: u64 = 1024 * 1024;
 /// Offset just past the last `\n` at or before `len`: the end of the last
 /// complete line. A line being written right now has no newline yet and lies
 /// beyond it.
-fn complete_lines_end(path: &Path, len: u64) -> u64 {
-    let Ok(mut file) = File::open(path) else {
-        return 0;
-    };
+fn complete_lines_end(path: &Path, len: u64) -> Option<u64> {
+    let mut file = File::open(path).ok()?;
     let mut pos = len;
     while pos > 0 {
         let start = pos.saturating_sub(BACKWARD_CHUNK);
         let mut chunk = vec![0u8; (pos - start) as usize];
-        if file.seek(SeekFrom::Start(start)).is_err() || file.read_exact(&mut chunk).is_err() {
-            return 0;
-        }
+        file.seek(SeekFrom::Start(start)).ok()?;
+        file.read_exact(&mut chunk).ok()?;
         if let Some(i) = chunk.iter().rposition(|b| *b == b'\n') {
-            return start + i as u64 + 1;
+            return Some(start + i as u64 + 1);
         }
         pos = start;
     }
-    0
+    Some(0)
+}
+
+/// How a backward scan ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScanEnd {
+    /// The whole range was covered, or the visitor stopped on its own.
+    Done,
+    /// The byte budget cut the scan short.
+    Budget,
+    /// A read failed part-way (or the file could not be opened).
+    Failed,
 }
 
 /// Visit the complete lines in `[0, end)` of a file from the end towards the
 /// start, in chunks, until `visit` returns `false` or `max_bytes` has been
-/// read. Returns `true` when the whole range was covered or the visitor stopped
-/// on its own, `false` when the byte cap cut the scan short.
-fn for_each_line_backwards<F>(path: &Path, end: u64, max_bytes: u64, mut visit: F) -> bool
+/// read. Returns how it ended and how many bytes were read.
+fn for_each_line_backwards<F>(path: &Path, end: u64, max_bytes: u64, mut visit: F) -> (ScanEnd, u64)
 where
     F: FnMut(&str) -> bool,
 {
     let Ok(mut file) = File::open(path) else {
-        return true;
+        return (ScanEnd::Failed, 0);
     };
     let mut pos = end;
     let mut read_total = 0u64;
     let mut carry: Vec<u8> = Vec::new();
     while pos > 0 {
         if read_total >= max_bytes {
-            return false;
+            return (ScanEnd::Budget, read_total);
         }
         let start = pos.saturating_sub(BACKWARD_CHUNK);
         let mut chunk = vec![0u8; (pos - start) as usize];
         if file.seek(SeekFrom::Start(start)).is_err() || file.read_exact(&mut chunk).is_err() {
-            return true;
+            return (ScanEnd::Failed, read_total);
         }
         read_total += pos - start;
         chunk.extend_from_slice(&carry);
@@ -692,13 +759,13 @@ where
                 continue;
             }
             if !visit(&String::from_utf8_lossy(seg)) {
-                return true;
+                return (ScanEnd::Done, read_total);
             }
         }
         carry = first;
         pos = start;
     }
-    true
+    (ScanEnd::Done, read_total)
 }
 
 type FileKey = (u64, SystemTime);
@@ -727,13 +794,19 @@ struct CodexReading {
 
 #[derive(Debug, Clone)]
 struct CodexLimitEvent {
+    /// When the turn actually failed: the record's own `completed_at` when it is
+    /// earlier than the record's timestamp. A forked or resumed session replays
+    /// old events under a new record time; this keeps them old.
     ts: DateTime<Utc>,
     message: String,
 }
 
-/// A turn that finished without an error. `started_at` (when the record has it)
-/// is when the turn began: replayed or forked history carries old start times,
-/// and a turn that began before a limit cannot show the limit has lifted.
+/// A turn that finished without an error and carried a real model reply (a
+/// non-empty `last_agent_message`; in the logs inspected every clean turn had
+/// one). `started_at` is when the turn began: replayed or forked history carries
+/// old start times, and a turn that began before a limit cannot show the limit
+/// has lifted. A record with no `started_at` proves nothing about when it began,
+/// so it never counts as beginning after anything.
 #[derive(Debug, Clone, Copy)]
 struct CodexSuccess {
     ts: DateTime<Utc>,
@@ -742,8 +815,18 @@ struct CodexSuccess {
 
 impl CodexSuccess {
     fn began_after(&self, t: DateTime<Utc>) -> bool {
-        self.started_at.unwrap_or(self.ts) > t && self.ts > t
+        self.started_at.is_some_and(|s| s > t) && self.ts > t
     }
+}
+
+/// How many recent clean turns are kept per file and overall. More than one, so
+/// an older turn that straddled a block (began before it, ended after) cannot
+/// hide a newer one that began after it.
+const CODEX_SUCCESSES_KEPT: usize = 16;
+
+fn keep_newest_successes(list: &mut Vec<CodexSuccess>) {
+    list.sort_by(|a, b| b.ts.cmp(&a.ts));
+    list.truncate(CODEX_SUCCESSES_KEPT);
 }
 
 /// Whether the newest `rate_limits.credits` object says purchased credits can
@@ -758,7 +841,7 @@ struct CodexCredits {
 struct CodexFileFacts {
     reading: Option<CodexReading>,
     limit: Option<CodexLimitEvent>,
-    success: Option<CodexSuccess>,
+    successes: Vec<CodexSuccess>,
     credits: Option<CodexCredits>,
 }
 
@@ -801,11 +884,11 @@ fn credits_usable(credits: &serde_json::Value) -> bool {
     balance.is_none_or(|b| b > 0.0)
 }
 
-fn scan_codex_file(path: &Path) -> CodexFileFacts {
+/// `None` when the file could not be read: that is not "nothing in it", and is
+/// never cached as empty.
+fn scan_codex_file(path: &Path) -> Option<CodexFileFacts> {
     let mut facts = CodexFileFacts::default();
-    let Some(tail) = read_tail_utf8(path, CODEX_TAIL_BYTES) else {
-        return facts;
-    };
+    let tail = read_tail_utf8(path, CODEX_TAIL_BYTES)?;
     for line in tail.lines() {
         let has_rl = line.contains("rate_limits");
         let has_limit = line.contains("usage_limit_exceeded");
@@ -829,24 +912,37 @@ fn scan_codex_file(path: &Path) -> CodexFileFacts {
                 .and_then(|e| e.get("codex_error_info"))
                 .and_then(|v| v.as_str())
                 == Some("usage_limit_exceeded")
-            && facts.limit.as_ref().is_none_or(|l| ts >= l.ts)
         {
             let message = error
                 .and_then(|e| e.get("message"))
                 .and_then(|m| m.as_str())
                 .unwrap_or("")
                 .to_string();
-            facts.limit = Some(CodexLimitEvent { ts, message });
+            let happened = val
+                .pointer("/payload/completed_at")
+                .and_then(epoch_to_utc)
+                .filter(|c| *c <= ts)
+                .unwrap_or(ts);
+            if facts.limit.as_ref().is_none_or(|l| happened >= l.ts) {
+                facts.limit = Some(CodexLimitEvent {
+                    ts: happened,
+                    message,
+                });
+            }
         }
         if has_complete
             && val.pointer("/payload/type").and_then(|t| t.as_str()) == Some("task_complete")
             && error.is_none()
-            && facts.success.as_ref().is_none_or(|s| ts >= s.ts)
+            && val
+                .pointer("/payload/last_agent_message")
+                .and_then(|m| m.as_str())
+                .is_some_and(|m| !m.trim().is_empty())
         {
-            facts.success = Some(CodexSuccess {
+            facts.successes.push(CodexSuccess {
                 ts,
                 started_at: val.pointer("/payload/started_at").and_then(epoch_to_utc),
             });
+            keep_newest_successes(&mut facts.successes);
         }
         if has_rl {
             let rl = val
@@ -877,25 +973,22 @@ fn scan_codex_file(path: &Path) -> CodexFileFacts {
             }
         }
     }
-    facts
+    Some(facts)
 }
 
-fn codex_facts_cached(path: &Path, size: u64, mtime: SystemTime) -> CodexFileFacts {
+fn codex_facts_cached(path: &Path, size: u64, mtime: SystemTime) -> Option<CodexFileFacts> {
     if let Ok(cache) = CODEX_CACHE.lock() {
         if let Some((key, facts)) = cache.get(path) {
             if *key == (size, mtime) {
-                return facts.clone();
+                return Some(facts.clone());
             }
         }
     }
-    let facts = scan_codex_file(path);
+    let facts = scan_codex_file(path)?;
     if let Ok(mut cache) = CODEX_CACHE.lock() {
-        if cache.len() > 512 {
-            cache.clear();
-        }
         cache.insert(path.to_path_buf(), ((size, mtime), facts.clone()));
     }
-    facts
+    Some(facts)
 }
 
 /// Read Codex's own usage: the newest reading by record timestamp across the
@@ -915,15 +1008,27 @@ pub fn read_codex_quota_at<Tz: TimeZone>(
 where
     Tz::Offset: Display,
 {
+    if let Err(e) = std::fs::read_dir(sessions_dir) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            return unreadable_quota("codex", "codex_sessions");
+        }
+    }
     let files = list_jsonl_files(sessions_dir, None);
+    // Keep only the files in the current listing, so the cache cannot grow without
+    // bound and never throws away the live ones.
+    if let Ok(mut cache) = CODEX_CACHE.lock() {
+        let live: std::collections::HashSet<&PathBuf> = files.iter().map(|(_, p)| p).collect();
+        cache.retain(|p, _| live.contains(p));
+    }
     let mut best = CodexFileFacts::default();
+    let (mut attempted, mut failed) = (0usize, 0usize);
     for (mtime, path) in files.into_iter().take(CODEX_MAX_FILES) {
         // Record timestamps never exceed the file's mtime, so once files are older
         // than everything found so far nothing newer can be inside them.
         let newest_seen = [
             best.reading.as_ref().map(|r| r.ts),
             best.limit.as_ref().map(|l| l.ts),
-            best.success.map(|s| s.ts),
+            best.successes.first().map(|s| s.ts),
             best.credits.map(|c| c.ts),
         ]
         .into_iter()
@@ -935,8 +1040,16 @@ where
                 break;
             }
         }
-        let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-        let facts = codex_facts_cached(&path, size, mtime);
+        let Ok(meta) = std::fs::metadata(&path) else {
+            attempted += 1;
+            failed += 1;
+            continue;
+        };
+        attempted += 1;
+        let Some(facts) = codex_facts_cached(&path, meta.len(), mtime) else {
+            failed += 1;
+            continue;
+        };
         if let Some(r) = facts.reading {
             if best.reading.as_ref().is_none_or(|b| r.ts > b.ts) {
                 best.reading = Some(r);
@@ -947,16 +1060,16 @@ where
                 best.limit = Some(l);
             }
         }
-        if let Some(s) = facts.success {
-            if best.success.is_none_or(|b| s.ts > b.ts) {
-                best.success = Some(s);
-            }
-        }
+        best.successes.extend(facts.successes);
+        keep_newest_successes(&mut best.successes);
         if let Some(c) = facts.credits {
             if best.credits.is_none_or(|b| c.ts > b.ts) {
                 best.credits = Some(c);
             }
         }
+    }
+    if attempted > 0 && failed == attempted {
+        return unreadable_quota("codex", "codex_sessions");
     }
     codex_quota_from(best, dispatches_24h, now, tz)
 }
@@ -973,7 +1086,7 @@ where
     let CodexFileFacts {
         reading,
         limit,
-        success,
+        successes,
         credits,
     } = facts;
     let mut base = read_dispatch_only_quota("codex", 0);
@@ -986,7 +1099,8 @@ where
     let credits_after = |t: DateTime<Utc>, inclusive: bool| {
         credits.is_some_and(|c| c.usable && (c.ts > t || (inclusive && c.ts == t)))
     };
-    let success_after = |t: DateTime<Utc>| success.is_some_and(|s| s.began_after(t));
+    let success_after = |t: DateTime<Utc>| successes.iter().any(|s| s.began_after(t));
+    let newest_success_ts = successes.iter().map(|s| s.ts).max();
 
     // Out of usage: a limit event newer than the newest usable reading.
     if let Some(limit) = limit
@@ -1001,19 +1115,23 @@ where
             return base.with_dispatches(dispatches_24h);
         }
         if success_after(limit.ts) {
-            base.observed_at = success.map(|s| s.ts.to_rfc3339());
+            base.observed_at = newest_success_ts.map(|t| t.to_rfc3339());
             base.summary = "usage unknown; ran successfully after the last limit".to_string();
             return base.with_dispatches(dispatches_24h);
         }
-        let from_windows = reading.as_ref().and_then(|r| {
-            r.windows
-                .iter()
-                .filter(|w| w.resets_at.is_some_and(|t| t > limit.ts))
-                .max_by(|a, b| a.used.total_cmp(&b.used))
-                .and_then(|w| w.resets_at)
-        });
-        let resets = from_windows
-            .or_else(|| parse_try_again_at(&limit.message, tz))
+        // Codex's own "try again at" time is the truth about this block; a window
+        // from an earlier reading can be stale, so it is only the fallback.
+        let from_windows = || {
+            reading.as_ref().and_then(|r| {
+                r.windows
+                    .iter()
+                    .filter(|w| w.resets_at.is_some_and(|t| t > limit.ts))
+                    .max_by(|a, b| a.used.total_cmp(&b.used))
+                    .and_then(|w| w.resets_at)
+            })
+        };
+        let resets = parse_try_again_at(&limit.message, tz)
+            .or_else(from_windows)
             .unwrap_or(limit.ts + Duration::hours(OUT_OF_USAGE_FALLBACK_HOURS));
         base.observed_at = Some(limit.ts.to_rfc3339());
         if resets <= now {
@@ -1029,7 +1147,8 @@ where
     }
 
     let Some(reading) = reading else {
-        return read_dispatch_only_quota("codex", dispatches_24h);
+        base.summary = "no usage reading in Codex's logs yet".to_string();
+        return base.with_dispatches(dispatches_24h);
     };
     // A window whose reset time has passed no longer describes anything.
     let live: Vec<&RawWindow> = reading
@@ -1115,6 +1234,9 @@ where
 // ── Claude Code ──────────────────────────────────────────────────────────
 
 const CLAUDE_WINDOW_HOURS: i64 = 5;
+/// How far back a usage-limit error is looked for. A limit can reset days after
+/// it was hit, so it must outlive the 5-hour token window.
+const CLAUDE_LIMIT_LOOKBACK_DAYS: i64 = 7;
 /// Backward scan budget per file on its first read. Past this the figure is
 /// reported as "at least".
 const CLAUDE_MAX_BYTES_PER_FILE: u64 = 192 * 1024 * 1024;
@@ -1123,6 +1245,32 @@ const CLAUDE_MAX_BYTES_PER_FILE: u64 = 192 * 1024 * 1024;
 const CLAUDE_OLD_RUN_STOP: usize = 400;
 /// "Older" means older than the cutoff by this much, to tolerate small skews.
 const CLAUDE_ORDER_SLACK_MINUTES: i64 = 15;
+/// The look-back for limit errors older than the token window reads only the
+/// tail of each file, cheaply (a substring test before any parsing), within
+/// these budgets. A limit hit long before more than this much later output in
+/// the same file is not found; that is the documented cost of staying cheap.
+const CLAUDE_LIMIT_BYTES_PER_FILE: u64 = 8 * 1024 * 1024;
+const CLAUDE_LIMIT_BYTES_TOTAL: u64 = 192 * 1024 * 1024;
+/// A usage limit whose message names no reset time we can read is held this
+/// long after it was logged, then forgotten (the next success clears it sooner).
+const CLAUDE_UNPARSED_LIMIT_HOURS: i64 = 5;
+/// A transient rate limit is a pause of seconds to minutes, not a plan limit.
+const CLAUDE_RATE_LIMIT_MINUTES: i64 = 10;
+/// At most this much appended data is parsed per refresh (the rest next time),
+/// and no single line longer than `CLAUDE_MAX_LINE_BYTES` is held in memory.
+const CLAUDE_APPEND_CAP_BYTES: u64 = if cfg!(test) {
+    256 * 1024
+} else {
+    64 * 1024 * 1024
+};
+const CLAUDE_MAX_LINE_BYTES: u64 = if cfg!(test) {
+    64 * 1024
+} else {
+    32 * 1024 * 1024
+};
+/// Bytes before the parsed offset that fingerprint a file, to notice one that
+/// was rewritten in place (same inode, same or larger size, different content).
+const CLAUDE_ANCHOR_BYTES: u64 = 4096;
 
 #[derive(Debug, Clone)]
 struct ClaudeEvent {
@@ -1147,10 +1295,14 @@ struct ClaudeFileState {
     size: u64,
     offset: u64,
     ident: Option<u64>,
+    /// Fingerprint of the `CLAUDE_ANCHOR_BYTES` before `offset`.
+    anchor: Option<u64>,
     events: Vec<ClaudeEvent>,
     newest_error: Option<ClaudeLimitError>,
     newest_success: Option<DateTime<Utc>>,
     lower_bound: bool,
+    /// The cheap look-back for older limit errors has been done for this file.
+    limit_scanned: bool,
 }
 
 static CLAUDE_CACHE: Lazy<Mutex<HashMap<PathBuf, ClaudeFileState>>> =
@@ -1166,11 +1318,72 @@ fn file_ident(_meta: &std::fs::Metadata) -> Option<u64> {
     None
 }
 
+/// Hash of the bytes just before `offset`; `None` when the file cannot be read.
+fn anchor_before(path: &Path, offset: u64) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let mut file = File::open(path).ok()?;
+    let start = offset.saturating_sub(CLAUDE_ANCHOR_BYTES);
+    let mut buf = vec![0u8; (offset - start) as usize];
+    file.seek(SeekFrom::Start(start)).ok()?;
+    file.read_exact(&mut buf).ok()?;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    buf.hash(&mut h);
+    Some(h.finish())
+}
+
+/// A limit error in a parsed line, if it is one. Real lines:
+/// `{"error":"rate_limit","apiError":"usage_limit_reached","isApiErrorMessage":true}`.
+/// Match the structured fields, not message text ("Login reached its time limit"
+/// is an auth error).
+fn limit_error_in(val: &serde_json::Value, ts: DateTime<Utc>) -> Option<ClaudeLimitError> {
+    let field = |k: &str| {
+        val.get(k)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+    };
+    let error = field("error");
+    let api_error = field("apiError");
+    if !(error.contains("rate_limit")
+        || api_error.contains("usage_limit")
+        || api_error.contains("rate_limit"))
+    {
+        return None;
+    }
+    Some(ClaudeLimitError {
+        ts,
+        usage_limit: api_error.contains("usage_limit"),
+        text: val
+            .pointer("/message/content/0/text")
+            .and_then(|t| t.as_str())
+            .map(String::from),
+    })
+}
+
+/// Tokens a line's usage block reports (0 when it has none or is empty).
+fn usage_tokens_in(val: &serde_json::Value) -> u64 {
+    let Some(u) = val.pointer("/message/usage").or_else(|| val.get("usage")) else {
+        return 0;
+    };
+    let n = |k: &str| u.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
+    n("input_tokens")
+        .saturating_add(n("output_tokens"))
+        .saturating_add(n("cache_creation_input_tokens"))
+}
+
+fn line_timestamp(val: &serde_json::Value) -> Option<DateTime<Utc>> {
+    val.get("timestamp")
+        .and_then(|t| t.as_str())
+        .and_then(parse_rfc3339_utc)
+}
+
 /// What a single line is worth. Returns the line's timestamp (for the scan's
-/// ordering logic) when it has one.
+/// ordering logic) when it has one. Limit errors count back to `limit_floor`;
+/// tokens and successes only inside the 5-hour window (`cutoff`).
 fn absorb_claude_line(
     line: &str,
     cutoff: DateTime<Utc>,
+    limit_floor: DateTime<Utc>,
     state: &mut ClaudeFileState,
 ) -> Option<DateTime<Utc>> {
     #[cfg(test)]
@@ -1179,73 +1392,45 @@ fn absorb_claude_line(
         return None;
     }
     let val: serde_json::Value = serde_json::from_str(line).ok()?;
-    let ts = val
-        .get("timestamp")
-        .and_then(|t| t.as_str())
-        .and_then(parse_rfc3339_utc)?;
+    let ts = line_timestamp(&val)?;
+    if ts >= limit_floor {
+        if let Some(err) = limit_error_in(&val, ts) {
+            if state.newest_error.as_ref().is_none_or(|e| ts >= e.ts) {
+                state.newest_error = Some(err);
+            }
+            return Some(ts);
+        }
+    }
     if ts < cutoff {
         return Some(ts);
     }
-    let field = |k: &str| {
-        val.get(k)
+    let total = usage_tokens_in(&val);
+    if total > 0 {
+        if state.newest_success.is_none_or(|s| ts > s) {
+            state.newest_success = Some(ts);
+        }
+        let id = val
+            .pointer("/message/id")
             .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_ascii_lowercase()
-    };
-    // Real lines: {"error":"rate_limit","apiError":"usage_limit_reached","isApiErrorMessage":true}.
-    // Match the structured fields, not message text ("Login reached its time
-    // limit" is an auth error).
-    let error = field("error");
-    let api_error = field("apiError");
-    let is_limit_error = error.contains("rate_limit")
-        || api_error.contains("usage_limit")
-        || api_error.contains("rate_limit");
-    if is_limit_error {
-        if state.newest_error.as_ref().is_none_or(|e| ts >= e.ts) {
-            let text = val
-                .pointer("/message/content/0/text")
-                .and_then(|t| t.as_str())
-                .map(String::from);
-            state.newest_error = Some(ClaudeLimitError {
-                ts,
-                usage_limit: api_error.contains("usage_limit"),
-                text,
-            });
-        }
-        return Some(ts);
-    }
-    let usage = val.pointer("/message/usage").or_else(|| val.get("usage"));
-    if let Some(u) = usage {
-        let n = |k: &str| u.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
-        let total = n("input_tokens")
-            .saturating_add(n("output_tokens"))
-            .saturating_add(n("cache_creation_input_tokens"));
-        if total > 0 {
-            if state.newest_success.is_none_or(|s| ts > s) {
-                state.newest_success = Some(ts);
-            }
-            let id = val
-                .pointer("/message/id")
-                .and_then(|v| v.as_str())
-                .map(String::from);
-            state.events.push(ClaudeEvent {
-                ts,
-                id,
-                tokens: total,
-            });
-        }
+            .map(String::from);
+        state.events.push(ClaudeEvent {
+            ts,
+            id,
+            tokens: total,
+        });
     }
     Some(ts)
 }
 
-/// Read the whole 5-hour window of a file, once.
+/// Read the whole 5-hour window of a file, once. `None` when it cannot be opened.
 fn first_scan_claude(
     path: &Path,
     meta: &std::fs::Metadata,
     cutoff: DateTime<Utc>,
-) -> ClaudeFileState {
+    limit_floor: DateTime<Utc>,
+) -> Option<ClaudeFileState> {
     let size = meta.len();
-    let end = complete_lines_end(path, size);
+    let end = complete_lines_end(path, size)?;
     let mut state = ClaudeFileState {
         size,
         offset: end,
@@ -1254,8 +1439,8 @@ fn first_scan_claude(
     };
     let stop_before = cutoff - Duration::minutes(CLAUDE_ORDER_SLACK_MINUTES);
     let mut old_run = 0usize;
-    let complete = for_each_line_backwards(path, end, CLAUDE_MAX_BYTES_PER_FILE, |line| {
-        match absorb_claude_line(line, cutoff, &mut state) {
+    let (how, _) = for_each_line_backwards(path, end, CLAUDE_MAX_BYTES_PER_FILE, |line| {
+        match absorb_claude_line(line, cutoff, limit_floor, &mut state) {
             Some(ts) if ts < stop_before => {
                 old_run += 1;
                 old_run < CLAUDE_OLD_RUN_STOP
@@ -1267,71 +1452,235 @@ fn first_scan_claude(
             None => true,
         }
     });
-    state.lower_bound = !complete;
-    state
+    // A scan cut short by the byte budget or by a read error is a floor, not a total.
+    state.lower_bound = matches!(how, ScanEnd::Budget | ScanEnd::Failed);
+    state.anchor = anchor_before(path, state.offset);
+    Some(state)
 }
 
-/// Parse only what was appended since the last refresh.
-fn append_scan_claude(
+/// The cheap look-back for a limit error older than the token window: the tail
+/// of the file, a substring test per line, parsing only candidates. Stops at the
+/// newest limit error; on the way notes the newest reply after it. Returns the
+/// bytes read.
+fn scan_claude_limits(
     path: &Path,
-    meta: &std::fs::Metadata,
-    cutoff: DateTime<Utc>,
+    end: u64,
+    budget: u64,
+    limit_floor: DateTime<Utc>,
     state: &mut ClaudeFileState,
-) {
-    let size = meta.len();
-    if size > state.offset {
-        if let Ok(mut file) = File::open(path) {
-            let mut buf = vec![0u8; (size - state.offset) as usize];
-            if file.seek(SeekFrom::Start(state.offset)).is_ok() && file.read_exact(&mut buf).is_ok()
+) -> u64 {
+    let mut found_reply = state.newest_success.is_some();
+    let (_, read) =
+        for_each_line_backwards(path, end, budget.min(CLAUDE_LIMIT_BYTES_PER_FILE), |line| {
+            if line.contains("\"apiError\"")
+                && (line.contains("usage_limit") || line.contains("rate_limit"))
             {
-                if let Some(last_nl) = buf.iter().rposition(|b| *b == b'\n') {
-                    for seg in buf[..last_nl].split(|b| *b == b'\n') {
-                        if !seg.is_empty() {
-                            absorb_claude_line(&String::from_utf8_lossy(seg), cutoff, state);
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(line) {
+                    if let Some(ts) = line_timestamp(&val) {
+                        if ts < limit_floor {
+                            return false;
+                        }
+                        if let Some(err) = limit_error_in(&val, ts) {
+                            if state.newest_error.as_ref().is_none_or(|e| ts >= e.ts) {
+                                state.newest_error = Some(err);
+                            }
+                            return false;
                         }
                     }
-                    state.offset += last_nl as u64 + 1;
                 }
+            } else if !found_reply && line.contains("\"output_tokens\"") {
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(line) {
+                    if let (Some(ts), true) = (line_timestamp(&val), usage_tokens_in(&val) > 0) {
+                        if ts >= limit_floor {
+                            state.newest_success = state.newest_success.max(Some(ts));
+                            found_reply = true;
+                        }
+                    }
+                }
+            }
+            true
+        });
+    read
+}
+
+/// Parse only what was appended since the last refresh. `Err` when the file
+/// could not be read; the state is then left as it was (never cached as empty).
+fn append_scan_claude(
+    path: &Path,
+    size: u64,
+    cutoff: DateTime<Utc>,
+    limit_floor: DateTime<Utc>,
+    state: &mut ClaudeFileState,
+) -> Result<(), ()> {
+    use std::io::{BufRead, BufReader};
+    if size > state.offset {
+        let file = File::open(path).map_err(|_| ())?;
+        let mut reader = BufReader::with_capacity(1024 * 1024, file);
+        reader.seek(SeekFrom::Start(state.offset)).map_err(|_| ())?;
+        let allowed = (size - state.offset).min(CLAUDE_APPEND_CAP_BYTES);
+        let mut consumed = 0u64;
+        let mut buf: Vec<u8> = Vec::new();
+        while consumed < allowed {
+            buf.clear();
+            let n = (&mut reader)
+                .take(CLAUDE_MAX_LINE_BYTES)
+                .read_until(b'\n', &mut buf)
+                .map_err(|_| ())? as u64;
+            if n == 0 {
+                break;
+            }
+            if buf.last() == Some(&b'\n') {
+                absorb_claude_line(
+                    &String::from_utf8_lossy(&buf[..buf.len() - 1]),
+                    cutoff,
+                    limit_floor,
+                    state,
+                );
+                consumed += n;
+                state.offset += n;
+            } else if n >= CLAUDE_MAX_LINE_BYTES {
+                // A line longer than we will hold: skip it to its end.
+                let mut skipped = n;
+                let mut ended = false;
+                loop {
+                    buf.clear();
+                    let m = (&mut reader)
+                        .take(CLAUDE_MAX_LINE_BYTES)
+                        .read_until(b'\n', &mut buf)
+                        .map_err(|_| ())? as u64;
+                    skipped += m;
+                    if m == 0 {
+                        break;
+                    }
+                    if buf.last() == Some(&b'\n') {
+                        ended = true;
+                        break;
+                    }
+                }
+                if !ended {
+                    break; // still being written
+                }
+                consumed += skipped;
+                state.offset += skipped;
+            } else {
+                break; // a line still being written: wait for its newline
             }
         }
     }
     state.size = size;
+    state.anchor = anchor_before(path, state.offset);
+    Ok(())
 }
 
 /// This file's current contribution: cached, extended by appended lines, or
-/// rebuilt when the file shrank or was replaced.
+/// rebuilt when it shrank, was replaced (new inode) or was rewritten in place
+/// (the bytes before the parsed offset no longer match). `None` when the file
+/// could not be read; its previous cache entry is kept untouched.
 fn claude_file_state(
     path: &Path,
     meta: &std::fs::Metadata,
     cutoff: DateTime<Utc>,
-) -> ClaudeFileState {
+    limit_floor: DateTime<Utc>,
+    in_window: bool,
+    limit_budget: &mut u64,
+) -> Option<ClaudeFileState> {
     let cached = CLAUDE_CACHE.lock().ok().and_then(|mut c| c.remove(path));
     let size = meta.len();
-    let mut state = match cached {
-        Some(s) if size >= s.offset && s.ident == file_ident(meta) => {
-            let mut s = s;
-            append_scan_claude(path, meta, cutoff, &mut s);
-            s
+    let ident = file_ident(meta);
+    let reuse = cached.as_ref().is_some_and(|s| {
+        size >= s.offset && s.ident == ident && anchor_before(path, s.offset) == s.anchor
+    });
+    let mut state = if reuse {
+        let mut s = cached.clone().expect("checked");
+        if append_scan_claude(path, size, cutoff, limit_floor, &mut s).is_err() {
+            put_back(path, cached);
+            return None;
         }
-        _ => first_scan_claude(path, meta, cutoff),
+        s
+    } else if in_window {
+        match first_scan_claude(path, meta, cutoff, limit_floor) {
+            Some(s) => s,
+            None => {
+                put_back(path, cached);
+                return None;
+            }
+        }
+    } else {
+        // Outside the token window only a limit error matters.
+        let end = complete_lines_end(path, size);
+        let Some(end) = end else {
+            put_back(path, cached);
+            return None;
+        };
+        ClaudeFileState {
+            size,
+            offset: end,
+            ident,
+            anchor: anchor_before(path, end),
+            ..Default::default()
+        }
     };
-    // Drop what has aged out of the window, and a limit error that has too.
+    if !state.limit_scanned && state.newest_error.is_none() && *limit_budget > 0 {
+        let read = scan_claude_limits(path, state.offset, *limit_budget, limit_floor, &mut state);
+        *limit_budget = limit_budget.saturating_sub(read);
+        state.limit_scanned = true;
+    }
+    // Drop what has aged out of the window; a limit error is judged at use time.
     state.events.retain(|e| e.ts >= cutoff);
-    if state.newest_error.as_ref().is_some_and(|e| e.ts < cutoff) {
+    if state
+        .newest_error
+        .as_ref()
+        .is_some_and(|e| e.ts < limit_floor)
+    {
         state.newest_error = None;
     }
     if let Ok(mut cache) = CLAUDE_CACHE.lock() {
-        if cache.len() > 512 {
-            cache.clear();
-        }
         cache.insert(path.to_path_buf(), state.clone());
     }
-    state
+    Some(state)
+}
+
+fn put_back(path: &Path, cached: Option<ClaudeFileState>) {
+    if let (Some(s), Ok(mut cache)) = (cached, CLAUDE_CACHE.lock()) {
+        cache.insert(path.to_path_buf(), s);
+    }
+}
+
+/// Is a limit error still in force at `now`? It is cleared by a later reply, by
+/// its reset (read from its own message), and, when no reset can be read, after a
+/// short documented time.
+fn claude_limit_in_force<Tz: TimeZone>(
+    e: &ClaudeLimitError,
+    newest_success: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+    tz: &Tz,
+) -> (bool, Option<DateTime<Utc>>) {
+    if newest_success.is_some_and(|s| s > e.ts) {
+        return (false, None);
+    }
+    if !e.usage_limit {
+        return (
+            e.ts + Duration::minutes(CLAUDE_RATE_LIMIT_MINUTES) > now,
+            None,
+        );
+    }
+    let reset = e
+        .text
+        .as_deref()
+        .and_then(|t| parse_claude_reset(t, e.ts, tz));
+    match reset {
+        Some(r) => (r > now, Some(r)),
+        None => (
+            e.ts + Duration::hours(CLAUDE_UNPARSED_LIMIT_HOURS) > now,
+            None,
+        ),
+    }
 }
 
 /// Count Claude Code's tokens over the whole rolling 5 hours (each assistant
-/// message once, however many lines it was logged on) and note a recent usage
-/// limit. Claude Code does not log its limit, so there is no percentage.
+/// message once, however many lines it was logged on) and note a usage limit
+/// that is still in force. Claude Code does not log its limit, so there is no
+/// percentage.
 pub fn read_claude_quota_in(projects_dir: &Path, dispatches_24h: usize) -> WorkerQuota {
     read_claude_quota_at(projects_dir, dispatches_24h, Utc::now(), &Local)
 }
@@ -1346,11 +1695,20 @@ pub fn read_claude_quota_at<Tz: TimeZone>(
 where
     Tz::Offset: Display,
 {
+    if let Err(e) = std::fs::read_dir(projects_dir) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            return unreadable_quota("claude_code", "claude_sessions");
+        }
+    }
     let cutoff = now - Duration::hours(CLAUDE_WINDOW_HOURS);
+    let limit_floor = now - Duration::days(CLAUDE_LIMIT_LOOKBACK_DAYS);
     let cutoff_sys: SystemTime = cutoff.into();
-    let files = list_jsonl_files(projects_dir, Some(cutoff_sys));
-    if files.is_empty() {
-        return read_dispatch_only_quota("claude_code", dispatches_24h);
+    let files = list_jsonl_files(projects_dir, Some(limit_floor.into()));
+    // Keep only the files in the current listing: bounded, and never throws away
+    // a live file's state.
+    if let Ok(mut cache) = CLAUDE_CACHE.lock() {
+        let live: std::collections::HashSet<&PathBuf> = files.iter().map(|(_, p)| p).collect();
+        cache.retain(|p, _| live.contains(p));
     }
 
     let mut by_id: HashMap<String, u64> = HashMap::new();
@@ -1359,11 +1717,25 @@ where
     let mut newest_success: Option<DateTime<Utc>> = None;
     let mut lower_bound = false;
     let mut newest_event: Option<DateTime<Utc>> = None;
-    for (_, path) in files {
+    let mut limit_budget = CLAUDE_LIMIT_BYTES_TOTAL;
+    let (mut attempted, mut failed) = (0usize, 0usize);
+    for (mtime, path) in files {
+        attempted += 1;
         let Ok(meta) = std::fs::metadata(&path) else {
+            failed += 1;
             continue;
         };
-        let state = claude_file_state(&path, &meta, cutoff);
+        let Some(state) = claude_file_state(
+            &path,
+            &meta,
+            cutoff,
+            limit_floor,
+            mtime >= cutoff_sys,
+            &mut limit_budget,
+        ) else {
+            failed += 1;
+            continue;
+        };
         lower_bound |= state.lower_bound;
         if let Some(e) = state.newest_error {
             if newest_error.as_ref().is_none_or(|n| e.ts > n.ts) {
@@ -1386,24 +1758,21 @@ where
             }
         }
     }
+    if attempted > 0 && failed == attempted {
+        return unreadable_quota("claude_code", "claude_sessions");
+    }
     let tokens: u64 = by_id
         .values()
         .fold(anonymous_tokens, |a, t| a.saturating_add(*t));
-    let saw_usage = tokens > 0;
 
-    // A limit error only counts until Claude Code logs a later successful reply,
-    // and (when its text names a reset) until that reset.
-    let limit = newest_error.filter(|e| newest_success.is_none_or(|s| s < e.ts));
-    let reset = limit.as_ref().and_then(|e| {
-        e.text
-            .as_deref()
-            .and_then(|t| parse_claude_reset(t, e.ts, tz))
-    });
-    let limit = limit.filter(|_| reset.is_none_or(|r| r > now));
-
-    if !saw_usage && limit.is_none() {
-        return read_dispatch_only_quota("claude_code", dispatches_24h);
-    }
+    let in_force = newest_error
+        .as_ref()
+        .map(|e| (e.clone(), claude_limit_in_force(e, newest_success, now, tz)))
+        .filter(|(_, (active, _))| *active);
+    let (limit, reset) = match in_force {
+        Some((e, (_, reset))) => (Some(e), reset),
+        None => (None, None),
+    };
 
     let status = match &limit {
         Some(e) if e.usage_limit => QuotaStatus::OutOfUsage,
@@ -1418,12 +1787,14 @@ where
             (false, _) => parts.push(format!("hit a rate limit at {}", format_in(e.ts, tz))),
         }
     }
-    if saw_usage {
+    if tokens > 0 {
         parts.push(format!(
             "{}{} tokens in the last 5 hours",
             if lower_bound { "at least " } else { "" },
             format_compact_tokens(tokens)
         ));
+    } else {
+        parts.push("no use in the last 5 hours".to_string());
     }
     parts.push("limit not reported by Claude Code".to_string());
     WorkerQuota {
@@ -1439,11 +1810,13 @@ where
             .chain(limit.as_ref().map(|e| e.ts))
             .max()
             .map(|t| t.to_rfc3339()),
-        tokens_5h: saw_usage.then_some(tokens),
-        tokens_5h_at_least: saw_usage && lower_bound,
+        // Always a figure once read: zero means "no use", not "unknown".
+        tokens_5h: Some(tokens),
+        tokens_5h_at_least: tokens > 0 && lower_bound,
         using_credits: false,
         dispatches_24h: 0,
         status,
+        read_state: ReadState::Read,
         source: "claude_sessions".to_string(),
         summary: parts.join(" · "),
     }
@@ -1568,8 +1941,8 @@ mod tests {
         assert_eq!(q.status, QuotaStatus::OutOfUsage);
         assert!(q.is_out_of_usage());
         assert!(q.windows.is_empty());
-        // Taken from the window's resets_at, not the message text.
-        assert_eq!(q.resets_at_utc(), Some(at("2026-12-21T23:00:31Z")));
+        // Codex's own "try again at" time (7:00 PM Halifax), not the window's.
+        assert_eq!(q.resets_at_utc(), Some(at("2026-12-21T23:00:00Z")));
         assert!(
             q.summary
                 .contains("out of usage until Mon, Dec 21, 7:00 PM"),
@@ -1723,7 +2096,7 @@ mod tests {
         }
         write_file(&path, &lines, at("2026-12-16T12:00:00Z"));
         let mut seen = Vec::new();
-        let complete = for_each_line_backwards(
+        let (how, _) = for_each_line_backwards(
             &path,
             std::fs::metadata(&path).unwrap().len(),
             u64::MAX,
@@ -1733,7 +2106,7 @@ mod tests {
                 true
             },
         );
-        assert!(complete);
+        assert_eq!(how, ScanEnd::Done);
         let want: Vec<u64> = (0..40).rev().collect();
         assert_eq!(seen, want);
     }
@@ -1850,15 +2223,13 @@ mod tests {
         let q = read_claude_quota_at(tmp.path(), 0, now, &halifax());
         assert_eq!(q.status, QuotaStatus::Ok);
 
-        // And an error older than five hours is not even considered.
+        // A limit whose message names no reset is held only for a short, documented
+        // time: six hours later it is forgotten.
         let tmp2 = tempfile::tempdir().unwrap();
         write_file(
             &tmp2.path().join("proj/a.jsonl"),
-            &[
-                claude_limit_error(now - Duration::hours(6)),
-                claude_assistant(now - Duration::minutes(30), "m3", 5, 5),
-            ],
-            now - Duration::minutes(30),
+            &[claude_limit_error(now - Duration::hours(6))],
+            now - Duration::hours(6),
         );
         let q = read_claude_quota_at(tmp2.path(), 0, now, &halifax());
         assert_eq!(q.status, QuotaStatus::Ok);
@@ -1878,7 +2249,9 @@ mod tests {
             now - Duration::minutes(5),
         );
         let q = read_claude_quota_at(tmp.path(), 3, now, &halifax());
-        assert_eq!(q.status, QuotaStatus::Unknown);
+        assert!(!q.is_out_of_usage());
+        assert_eq!(q.status, QuotaStatus::Ok);
+        assert_eq!(q.tokens_5h, Some(0));
     }
 
     #[test]
@@ -1962,22 +2335,34 @@ mod tests {
 
     #[test]
     fn codex_replayed_or_interrupted_turns_do_not_lift_the_limit() {
-        let tmp = tempfile::tempdir().unwrap();
-        write_file(
-            &tmp.path().join("2026/12/16/a.jsonl"),
-            &[
+        // What a replay or an interrupted turn can leave in the log after the block:
+        // a clean turn from before it (replayed under a new record time), token
+        // usage from the aborted turn, the null-window premium record, and the
+        // abort marker itself. None of them is proof the limit has lifted.
+        let token_usage = "{\"timestamp\":\"2026-12-16T14:03:00.000Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"last_token_usage\":{\"total_tokens\":5400}}}}".to_string();
+        let aborted = "{\"timestamp\":\"2026-12-16T14:05:00.000Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"turn_aborted\",\"reason\":\"interrupted\"}}".to_string();
+        let base = |extra: Vec<String>| {
+            let mut lines = vec![
                 codex_reading("2026-12-16T09:44:42.099Z", 94.0, RESET_EPOCH),
                 codex_limit_hit("2026-12-16T12:12:07.004Z"),
+                codex_premium_null("2026-12-16T12:12:08.000Z"),
                 // A forked session replays an old successful turn: new record time,
                 // but the turn began before the limit.
                 codex_turn_ok("2026-12-16T14:00:00.000Z", epoch("2026-12-16T10:50:00Z")),
-                // An interrupted turn writes no task_complete at all.
-                "{\"timestamp\":\"2026-12-16T14:05:00.000Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"turn_aborted\",\"reason\":\"interrupted\"}}".to_string(),
-            ],
-            at("2026-12-16T14:05:01Z"),
-        );
-        let q = read_codex_quota_at(tmp.path(), 0, at("2026-12-16T15:00:00Z"), &halifax());
-        assert_eq!(q.status, QuotaStatus::OutOfUsage);
+                token_usage.clone(),
+                aborted.clone(),
+            ];
+            lines.extend(extra);
+            codex_state_with(lines, "2026-12-16T15:00:00Z")
+        };
+        assert_eq!(base(vec![]).status, QuotaStatus::OutOfUsage);
+        // The same file with one real turn that began after the block does lift it,
+        // so the assertion above is about those records and not about the fixture.
+        let lifted = base(vec![codex_turn_ok(
+            "2026-12-16T14:30:00.000Z",
+            epoch("2026-12-16T14:10:00Z"),
+        )]);
+        assert!(!lifted.is_out_of_usage(), "{lifted:?}");
     }
 
     #[test]
@@ -2269,6 +2654,8 @@ mod tests {
         assert_eq!(c.summary, "6% left (weekly) · 2 dispatches (24h)");
     }
 
+    // The review's minor 10 (the benchmark-only partner) is deliberately skipped:
+    // this benchmark is opt-in and ignored, and nothing else depends on it.
     /// Opt-in timing on a real log directory: set PERMAGENT_QUOTA_BENCH_CLAUDE to a
     /// projects dir and run with --ignored --nocapture. Prints numbers only.
     #[test]
@@ -2299,5 +2686,365 @@ mod tests {
             bytes,
             q.tokens_5h.is_some()
         );
+    }
+
+    // ── Round two: stricter Codex rules ──
+
+    /// A clean-or-not turn record with explicit start time and reply text.
+    fn codex_turn(ts: &str, started_epoch: Option<i64>, reply: Option<&str>) -> String {
+        let started = started_epoch.map_or(String::new(), |e| format!("\"started_at\":{e},"));
+        let msg = reply.map_or("null".to_string(), |m| format!("\"{m}\""));
+        format!(
+            "{{\"timestamp\":\"{ts}\",\"type\":\"event_msg\",\"payload\":{{\"type\":\"task_complete\",\"turn_id\":\"t\",{started}\"last_agent_message\":{msg},\"error\":null}}}}"
+        )
+    }
+
+    fn codex_state_with(lines: Vec<String>, now: &str) -> WorkerQuota {
+        let tmp = tempfile::tempdir().unwrap();
+        write_file(
+            &tmp.path().join("2026/12/16/a.jsonl"),
+            &lines,
+            at("2026-12-16T20:00:00Z"),
+        );
+        read_codex_quota_at(tmp.path(), 0, at(now), &halifax())
+    }
+
+    #[test]
+    fn an_older_straddling_turn_does_not_hide_a_newer_one_that_began_after_the_block() {
+        let q = codex_state_with(
+            vec![
+                codex_limit_hit("2026-12-16T12:00:00.000Z"),
+                // Began before the block, finished after it, and finished LAST.
+                codex_turn(
+                    "2026-12-16T12:30:00.000Z",
+                    Some(epoch("2026-12-16T11:50:00Z")),
+                    Some("done"),
+                ),
+                // Began after the block and finished earlier than the straddler.
+                codex_turn(
+                    "2026-12-16T12:20:00.000Z",
+                    Some(epoch("2026-12-16T12:10:00Z")),
+                    Some("done"),
+                ),
+            ],
+            "2026-12-16T13:00:00Z",
+        );
+        assert!(!q.is_out_of_usage(), "{q:?}");
+    }
+
+    #[test]
+    fn a_turn_with_no_start_time_or_no_reply_does_not_lift_the_block() {
+        let no_start = codex_state_with(
+            vec![
+                codex_limit_hit("2026-12-16T12:00:00.000Z"),
+                codex_turn("2026-12-16T12:30:00.000Z", None, Some("done")),
+            ],
+            "2026-12-16T13:00:00Z",
+        );
+        assert!(no_start.is_out_of_usage());
+        let no_reply = codex_state_with(
+            vec![
+                codex_limit_hit("2026-12-16T12:00:00.000Z"),
+                codex_turn(
+                    "2026-12-16T12:30:00.000Z",
+                    Some(epoch("2026-12-16T12:20:00Z")),
+                    None,
+                ),
+            ],
+            "2026-12-16T13:00:00Z",
+        );
+        assert!(no_reply.is_out_of_usage());
+        let empty_reply = codex_state_with(
+            vec![
+                codex_limit_hit("2026-12-16T12:00:00.000Z"),
+                codex_turn(
+                    "2026-12-16T12:30:00.000Z",
+                    Some(epoch("2026-12-16T12:20:00Z")),
+                    Some("  "),
+                ),
+            ],
+            "2026-12-16T13:00:00Z",
+        );
+        assert!(empty_reply.is_out_of_usage());
+    }
+
+    #[test]
+    fn a_limit_event_replayed_by_a_forked_session_does_not_block_again() {
+        // The record is stamped today, but the failed turn itself finished on Dec 10
+        // and its own message said to try again on Dec 11.
+        let replayed = format!(
+            "{{\"timestamp\":\"2026-12-16T12:00:00.000Z\",\"type\":\"event_msg\",\"payload\":{{\"type\":\"task_complete\",\"completed_at\":{},\"last_agent_message\":null,\"error\":{{\"message\":\"try again at Dec 11th, 2026 7:00 PM.\",\"codex_error_info\":\"usage_limit_exceeded\"}}}}}}",
+            epoch("2026-12-10T15:00:00Z")
+        );
+        let q = codex_state_with(vec![replayed], "2026-12-16T13:00:00Z");
+        assert!(!q.is_out_of_usage(), "{q:?}");
+    }
+
+    #[test]
+    fn codex_try_again_time_beats_a_stale_window() {
+        let q = codex_state_with(
+            vec![
+                // A window from before, resetting on Dec 25.
+                codex_reading(
+                    "2026-12-16T09:44:42.099Z",
+                    94.0,
+                    epoch("2026-12-25T23:00:00Z"),
+                ),
+                codex_limit_hit("2026-12-16T12:12:07.004Z"),
+            ],
+            "2026-12-16T13:00:00Z",
+        );
+        assert_eq!(q.resets_at_utc(), Some(at("2026-12-21T23:00:00Z")));
+    }
+
+    // ── Round two: reader robustness ──
+
+    #[test]
+    fn a_file_replaced_or_rewritten_in_place_is_read_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let now = at("2026-12-16T13:00:00Z");
+        let p = tmp.path().join("proj/a.jsonl");
+        let lines = |tag: &str, n: u64| -> Vec<String> {
+            (0..20)
+                .map(|i| {
+                    claude_assistant(now - Duration::minutes(60 - i), &format!("{tag}{i}"), n, 0)
+                })
+                .collect()
+        };
+        write_file(&p, &lines("a", 10), now - Duration::minutes(30));
+        assert_eq!(
+            read_claude_quota_at(tmp.path(), 0, now, &halifax()).tokens_5h,
+            Some(200)
+        );
+
+        // Rewritten in place: same inode, same length, different content.
+        {
+            let mut f = std::fs::OpenOptions::new().write(true).open(&p).unwrap();
+            for l in lines("b", 20) {
+                writeln!(f, "{l}").unwrap();
+            }
+            f.set_modified((now - Duration::minutes(20)).into())
+                .unwrap();
+        }
+        assert_eq!(
+            read_claude_quota_at(tmp.path(), 0, now, &halifax()).tokens_5h,
+            Some(400)
+        );
+
+        // Replaced by a new file (new inode) that is longer.
+        std::fs::remove_file(&p).unwrap();
+        let mut more = lines("c", 5);
+        more.extend(lines("d", 5));
+        write_file(&p, &more, now - Duration::minutes(10));
+        assert_eq!(
+            read_claude_quota_at(tmp.path(), 0, now, &halifax()).tokens_5h,
+            Some(200)
+        );
+    }
+
+    #[test]
+    fn the_append_buffer_is_capped_and_an_overlong_line_is_skipped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let now = at("2026-12-16T13:00:00Z");
+        let p = tmp.path().join("proj/a.jsonl");
+        write_file(
+            &p,
+            &[claude_assistant(now - Duration::minutes(50), "first", 1, 0)],
+            now - Duration::minutes(50),
+        );
+        assert_eq!(
+            read_claude_quota_at(tmp.path(), 0, now, &halifax()).tokens_5h,
+            Some(1)
+        );
+        // 2000 more lines (each ~300 bytes, far beyond the test cap of 256 KiB per refresh),
+        // with a line longer than the test line cap in the middle.
+        let mut more: Vec<String> = (0..1000)
+            .map(|i| claude_assistant(now - Duration::minutes(40), &format!("x{i}"), 1, 0))
+            .collect();
+        more.push(format!(
+            "{{\"timestamp\":\"{}\",\"pad\":\"{}\"}}",
+            now.to_rfc3339(),
+            "z".repeat(200 * 1024)
+        ));
+        more.extend(
+            (0..1000)
+                .map(|i| claude_assistant(now - Duration::minutes(30), &format!("y{i}"), 1, 0)),
+        );
+        append_lines(&p, &more, now - Duration::minutes(5));
+        let before = parsed();
+        let q = read_claude_quota_at(tmp.path(), 0, now, &halifax());
+        let first_pass = parsed() - before;
+        assert!(
+            first_pass < 2000,
+            "one refresh must not read everything: {first_pass}"
+        );
+        assert!(q.tokens_5h.unwrap() < 2001);
+        // Further refreshes finish the job; nothing is counted twice or lost.
+        let mut last = q;
+        for _ in 0..10 {
+            last = read_claude_quota_at(tmp.path(), 0, now, &halifax());
+        }
+        assert_eq!(last.tokens_5h, Some(2001));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_file_is_not_cached_as_empty_and_an_unreadable_dir_says_so() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let now = at("2026-12-16T13:00:00Z");
+        let good = tmp.path().join("proj/good.jsonl");
+        let bad = tmp.path().join("proj/bad.jsonl");
+        write_file(
+            &good,
+            &[claude_assistant(now - Duration::minutes(10), "g", 7, 0)],
+            now - Duration::minutes(10),
+        );
+        write_file(
+            &bad,
+            &[claude_assistant(now - Duration::minutes(10), "b", 50, 0)],
+            now - Duration::minutes(10),
+        );
+        std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // Skip where permissions are not enforced (running as root).
+        if File::open(&bad).is_ok() {
+            return;
+        }
+        let q = read_claude_quota_at(tmp.path(), 0, now, &halifax());
+        assert_eq!(q.tokens_5h, Some(7));
+        assert!(!CLAUDE_CACHE.lock().unwrap().contains_key(&bad));
+        // Once readable it is counted, not remembered as empty.
+        std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let q = read_claude_quota_at(tmp.path(), 0, now, &halifax());
+        assert_eq!(q.tokens_5h, Some(57));
+
+        // A directory that cannot be listed is "could not read", not "no use".
+        let locked = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(locked.path(), std::fs::Permissions::from_mode(0o000)).unwrap();
+        let q = read_claude_quota_at(locked.path(), 0, now, &halifax());
+        let c = read_codex_quota_at(locked.path(), 0, now, &halifax());
+        std::fs::set_permissions(locked.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(q.read_state, ReadState::Unreadable);
+        assert_eq!(c.read_state, ReadState::Unreadable);
+    }
+
+    #[test]
+    fn the_cache_keeps_the_live_files_and_forgets_the_rest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let now = at("2026-12-16T13:00:00Z");
+        let a = tmp.path().join("proj/a.jsonl");
+        let b = tmp.path().join("proj/b.jsonl");
+        write_file(
+            &a,
+            &[claude_assistant(now - Duration::minutes(10), "a", 1, 0)],
+            now - Duration::minutes(10),
+        );
+        write_file(
+            &b,
+            &[claude_assistant(now - Duration::minutes(10), "b", 1, 0)],
+            now - Duration::minutes(10),
+        );
+        read_claude_quota_at(tmp.path(), 0, now, &halifax());
+        assert!(CLAUDE_CACHE.lock().unwrap().contains_key(&a));
+        std::fs::remove_file(&b).unwrap();
+        read_claude_quota_at(tmp.path(), 0, now, &halifax());
+        let cache = CLAUDE_CACHE.lock().unwrap();
+        assert!(cache.contains_key(&a) && !cache.contains_key(&b));
+    }
+
+    #[test]
+    fn the_refresh_flag_is_cleared_even_when_a_scan_panics() {
+        let flag: &'static AtomicBool = Box::leak(Box::new(AtomicBool::new(true)));
+        let result = std::panic::catch_unwind(|| {
+            let _guard = RefreshGuard(flag);
+            panic!("scan blew up");
+        });
+        assert!(result.is_err());
+        assert!(!flag.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn before_the_first_reading_the_answer_is_checking_never_idle() {
+        let q = checking_quota("codex", 0);
+        assert_eq!(q.read_state, ReadState::Checking);
+        assert_eq!(q.status, QuotaStatus::Unknown);
+        let fresh = Tool::new(Adapter::Codex);
+        assert!(fresh.current_without_waiting().is_none());
+        // And a reading that finds nothing says so in its own words.
+        let tmp = tempfile::tempdir().unwrap();
+        let none = read_claude_quota_at(tmp.path(), 0, at("2026-12-16T13:00:00Z"), &halifax());
+        assert_eq!(none.read_state, ReadState::Read);
+        assert_eq!(none.tokens_5h, Some(0));
+        assert!(
+            none.summary.contains("no use in the last 5 hours"),
+            "{}",
+            none.summary
+        );
+    }
+
+    // ── Round two: Claude limits outlive the 5-hour window ──
+
+    #[test]
+    fn a_claude_usage_limit_stays_in_force_until_its_reset_even_days_later() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Hit on Dec 13 10:00 Halifax; the message says it resets on Dec 19 at 7pm.
+        let hit = at("2026-12-13T14:00:00Z");
+        let file = tmp.path().join("proj/old.jsonl");
+        write_file(
+            &file,
+            &[
+                claude_assistant(hit - Duration::minutes(5), "m1", 100, 0),
+                claude_error_text(
+                    hit,
+                    "usage_limit_reached",
+                    "You've hit your limit \u{b7} resets Dec 19 at 7pm (America/Halifax)",
+                ),
+            ],
+            hit,
+        );
+        // Three days on, the file is far outside the 5-hour window.
+        let now = at("2026-12-16T13:00:00Z");
+        let q = read_claude_quota_at(tmp.path(), 0, now, &halifax());
+        assert_eq!(q.status, QuotaStatus::OutOfUsage, "{q:?}");
+        assert_eq!(q.resets_at_utc(), Some(at("2026-12-19T23:00:00Z")));
+        // After the reset it is gone.
+        let q = read_claude_quota_at(tmp.path(), 0, at("2026-12-19T23:30:00Z"), &halifax());
+        assert!(!q.is_out_of_usage());
+    }
+
+    #[test]
+    fn a_later_reply_clears_an_old_claude_limit_even_outside_the_window() {
+        let tmp = tempfile::tempdir().unwrap();
+        let hit = at("2026-12-13T14:00:00Z");
+        write_file(
+            &tmp.path().join("proj/old.jsonl"),
+            &[
+                claude_error_text(
+                    hit,
+                    "usage_limit_reached",
+                    "resets Dec 19 at 7pm (America/Halifax)",
+                ),
+                // Claude Code answered again two days before now: the limit was lifted.
+                claude_assistant(at("2026-12-14T15:00:00Z"), "later", 100, 100),
+            ],
+            at("2026-12-14T15:00:00Z"),
+        );
+        let q = read_claude_quota_at(tmp.path(), 0, at("2026-12-16T13:00:00Z"), &halifax());
+        assert!(!q.is_out_of_usage(), "{q:?}");
+    }
+
+    #[test]
+    fn a_brief_claude_rate_limit_is_short_lived_and_never_a_usage_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let t = at("2026-12-16T12:55:00Z");
+        write_file(
+            &tmp.path().join("proj/a.jsonl"),
+            &[claude_error_text(t, "rate_limit_error", "Slow down")],
+            t,
+        );
+        let soon = read_claude_quota_at(tmp.path(), 0, t + Duration::minutes(2), &halifax());
+        assert_eq!(soon.status, QuotaStatus::RateLimited);
+        let later = read_claude_quota_at(tmp.path(), 0, t + Duration::minutes(30), &halifax());
+        assert_eq!(later.status, QuotaStatus::Ok);
     }
 }
