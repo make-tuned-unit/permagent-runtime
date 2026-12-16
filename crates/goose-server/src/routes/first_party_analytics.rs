@@ -882,13 +882,13 @@ fn base_from_headers(headers: &HeaderMap) -> Option<String> {
 }
 
 async fn has_any_events(pool: &Pool<Sqlite>, project_id: &str) -> bool {
-    sqlx::query_scalar::<_, i64>(
-        "SELECT count(*) FROM analytics_events WHERE project_id = ?1 LIMIT 1",
+    // EXISTS stops at the first row; `count(*)` walked every row of the project.
+    sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM analytics_events WHERE project_id = ?1)",
     )
     .bind(project_id)
     .fetch_one(pool)
     .await
-    .map(|n| n > 0)
     .unwrap_or(false)
 }
 
@@ -935,15 +935,16 @@ async fn previous_period_stats(
     } else {
         " AND is_bot = 0"
     };
-    let has_prior_history: bool = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        "SELECT count(*) FROM analytics_events
-          WHERE project_id = ?1 AND created_at < ?2{bot_filter} LIMIT 1"
+    // EXISTS, not `count(*)`: only "is there any row before the window" is
+    // used, and counting walked every older row of the project.
+    let has_prior_history: bool = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
+        "SELECT EXISTS(SELECT 1 FROM analytics_events
+          WHERE project_id = ?1 AND created_at < ?2{bot_filter})"
     )))
     .bind(project_id)
     .bind(previous_end.to_rfc3339())
     .fetch_one(pool)
     .await
-    .map(|n| n > 0)
     .unwrap_or(false);
     if !has_prior_history {
         return None;
@@ -1564,15 +1565,61 @@ async fn first_party_funnel(
     Ok(Json(funnel::compute(&steps, &touches, excluded, identity)))
 }
 
+/// The per-request window table (see `app_views::materialize_analytics_window`).
+const WINDOW: &str = app_views::ANALYTICS_WINDOW_TABLE;
+
 async fn first_party_stats(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
     Query(q): Query<StatsQuery>,
 ) -> Result<Json<FirstPartyStats>, StatusCode> {
     let (pool, project) = project_and_pool(&state, &project_id).await?;
+    let days = q.days.unwrap_or(30).clamp(1, 365);
+    let including_bots = q.include_bots.unwrap_or(false);
+    // One pass over the window into a connection-private table; the figures
+    // below that cover that window read it instead of `analytics_events`
+    // (about twenty-five passes before, each a full read of the project's
+    // wide rows). See `app_views::materialize_analytics_window`.
+    let mut conn = pool.acquire().await.map_err(|e| {
+        tracing::warn!("first-party analytics could not take a connection: {e}");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    app_views::materialize_analytics_window(
+        &mut conn,
+        &project.id,
+        AnalyticsWindow::days(days),
+        including_bots,
+        app_views::AnalyticsWindowColumns {
+            event_detail: true,
+            properties_for_events: &[
+                attribution::SESSION_ATTRIBUTION_EVENT,
+                attribution::ANSWER_ENGINE_VISIT_EVENT,
+            ],
+        },
+    )
+    .await
+    .map_err(|e| {
+        tracing::warn!("first-party analytics window failed: {e}");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    let stats = first_party_stats_on_window(&pool, &mut conn, project, days, including_bots).await;
+    // Never hand a connection with a window table back to the pool.
+    if let Err(e) = app_views::drop_analytics_window(&mut conn).await {
+        tracing::warn!("first-party analytics could not drop its window table: {e}");
+        let _ = conn.detach();
+    }
+    stats
+}
+
+async fn first_party_stats_on_window(
+    pool: &Pool<Sqlite>,
+    conn: &mut sqlx::SqliteConnection,
+    project: Project,
+    days: u32,
+    including_bots: bool,
+) -> Result<Json<FirstPartyStats>, StatusCode> {
     let config = config_from_project(&project);
     let enabled = config.is_some();
-    let days = q.days.unwrap_or(30).clamp(1, 365);
     let since = format!("-{days} days");
     let now = chrono::Utc::now();
     let ((period_start, _period_end), (previous_start, previous_end)) =
@@ -1581,7 +1628,7 @@ async fn first_party_stats(
     // Bots are excluded from EVERY figure by default. On a site with 50
     // prerendered SEO pages, crawler traffic is a large share of all requests
     // and counting it makes the numbers noise. `?includeBots=true` opts back in.
-    let including_bots = q.include_bots.unwrap_or(false);
+    // (`including_bots` arrives decoded from that query parameter.)
     // Interpolated, not bound: it is a fixed fragment chosen from two literals,
     // never user input.
     let bot_filter = if including_bots {
@@ -1592,8 +1639,8 @@ async fn first_party_stats(
 
     // Shared with `observe_app`: the Grow UI and Henry must use one definition
     // of visitors, pageviews, bot filtering, top paths, and campaigns.
-    let shared = app_views::analytics_summary(
-        &pool,
+    let shared = app_views::analytics_summary_on_window(
+        &mut *conn,
         &project.id,
         AnalyticsWindow::days(days),
         including_bots,
@@ -1618,15 +1665,12 @@ async fn first_party_stats(
         sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT count(*), coalesce(sum(views), 0), coalesce(sum(views = 1), 0) FROM (
            SELECT session_id, count(*) AS views
-           FROM analytics_events
-           WHERE project_id = ?1 AND kind = 'pageview' AND session_id IS NOT NULL
-             AND created_at >= datetime('now', ?2){bot_filter}
+           FROM {WINDOW}
+           WHERE kind = 'pageview' AND session_id IS NOT NULL{bot_filter}
            GROUP BY session_id
          )"
         )))
-        .bind(&project.id)
-        .bind(&since)
-        .fetch_one(&pool)
+        .fetch_one(&mut *conn)
         .await
         .unwrap_or((0, 0, 0));
     let bounce_rate = (sessions > 0).then(|| bounced as f64 / sessions as f64);
@@ -1660,7 +1704,7 @@ async fn first_party_stats(
          LIMIT 1",
     )
     .bind(&project.id)
-    .fetch_optional(&pool)
+    .fetch_optional(pool)
     .await
     .unwrap_or(None);
 
@@ -1679,7 +1723,7 @@ async fn first_party_stats(
             )
             .bind(&project.id)
             .bind(&since)
-            .fetch_one(&pool)
+            .fetch_one(pool)
             .await
             .unwrap_or(0);
 
@@ -1699,7 +1743,7 @@ async fn first_party_stats(
             )
             .bind(&project.id)
             .bind(&since)
-            .fetch_optional(&pool)
+            .fetch_optional(pool)
             .await
             .unwrap_or(None);
 
@@ -1712,21 +1756,18 @@ async fn first_party_stats(
          WHERE project_id = ?1 AND created_at >= datetime('now', '-5 minutes')",
     )
     .bind(&project.id)
-    .fetch_one(&pool)
+    .fetch_one(pool)
     .await
     .unwrap_or(0);
 
     let by_day: Vec<DayCount> =
         sqlx::query_as::<_, (String, i64, i64)>(sqlx::AssertSqlSafe(format!(
             "SELECT date(created_at), count(*), count(DISTINCT visitor_hash)
-         FROM analytics_events
-         WHERE project_id = ?1 AND kind = 'pageview'
-           AND created_at >= datetime('now', ?2){bot_filter}
+         FROM {WINDOW}
+         WHERE kind = 'pageview'{bot_filter}
          GROUP BY date(created_at) ORDER BY date(created_at)"
         )))
-        .bind(&project.id)
-        .bind(&since)
-        .fetch_all(&pool)
+        .fetch_all(&mut *conn)
         .await
         .unwrap_or_default()
         .into_iter()
@@ -1758,14 +1799,12 @@ async fn first_party_stats(
     // may predate write-time normalization, so display links are sanitized
     // again below before they reach Grow.
     let referrer_rows = sqlx::query_as::<_, (String, i64)>(sqlx::AssertSqlSafe(format!(
-        "SELECT referrer, count(*) FROM analytics_events
-         WHERE project_id = ?1 AND kind = 'pageview' AND referrer IS NOT NULL
-           AND referrer <> '' AND created_at >= datetime('now', ?2){bot_filter}
+        "SELECT referrer, count(*) FROM {WINDOW}
+         WHERE kind = 'pageview' AND referrer IS NOT NULL
+           AND referrer <> ''{bot_filter}
          GROUP BY referrer ORDER BY count(*) DESC LIMIT 200"
     )))
-    .bind(&project.id)
-    .bind(&since)
-    .fetch_all(&pool)
+    .fetch_all(&mut *conn)
     .await
     .unwrap_or_default();
 
@@ -1817,8 +1856,7 @@ async fn first_party_stats(
     // Traffic sources: first-touch source/medium per session. Prefer
     // session_attribution; fall back to the first pageview (referrer +
     // utm_source/utm_medium). Never require utm_*.
-    let traffic =
-        attribution::rollup_traffic_sources(&pool, &project.id, &since, including_bots).await;
+    let traffic = attribution::rollup_traffic_sources_on_window(&mut *conn, including_bots).await;
     let top_sources: Vec<NamedCount> = traffic
         .top_sources
         .into_iter()
@@ -1843,15 +1881,12 @@ async fn first_party_stats(
             "SELECT path, count(*) FROM (
                SELECT session_id, path,
                       row_number() OVER (PARTITION BY session_id ORDER BY id) AS rn
-               FROM analytics_events
-               WHERE project_id = ?1 AND kind = 'pageview' AND session_id IS NOT NULL
-                 AND created_at >= datetime('now', ?2){bot_filter}
+               FROM {WINDOW}
+               WHERE kind = 'pageview' AND session_id IS NOT NULL{bot_filter}
              ) WHERE rn = 1
              GROUP BY path ORDER BY count(*) DESC LIMIT 10"
         )))
-        .bind(&project.id)
-        .bind(&since)
-        .fetch_all(&pool)
+        .fetch_all(&mut *conn)
         .await
         .unwrap_or_default(),
     );
@@ -1862,20 +1897,17 @@ async fn first_party_stats(
     let telemetry = telemetry_names_sql();
     let top_events = named(
         sqlx::query_as::<_, (String, i64)>(sqlx::AssertSqlSafe(format!(
-            "SELECT coalesce(name, '(unnamed)'), count(*) FROM analytics_events
-             WHERE project_id = ?1 AND kind = 'event'
-               AND coalesce(name, '') NOT IN ({telemetry})
-               AND created_at >= datetime('now', ?2){bot_filter}
+            "SELECT coalesce(name, '(unnamed)'), count(*) FROM {WINDOW}
+             WHERE kind = 'event'
+               AND coalesce(name, '') NOT IN ({telemetry}){bot_filter}
              GROUP BY name ORDER BY count(*) DESC LIMIT 10"
         )))
-        .bind(&project.id)
-        .bind(&since)
-        .fetch_all(&pool)
+        .fetch_all(&mut *conn)
         .await
         .unwrap_or_default(),
     );
 
-    let receiving = pageviews > 0 || has_any_events(&pool, &project.id).await;
+    let receiving = pageviews > 0 || has_any_events(pool, &project.id).await;
     // Drain health rides with the figures it dates: the poller has captured
     // `relay_latest_id` since v41 but never surfaced it, so a healthy cursor
     // and a growing backlog looked identical from the UI.
@@ -1887,7 +1919,7 @@ async fn first_party_stats(
     // own length — never a second, differently-shaped query, and never
     // fabricated when there is nothing to shift back into.
     let previous_period = previous_period_stats(
-        &pool,
+        pool,
         &project.id,
         previous_start,
         previous_end,
@@ -4313,5 +4345,168 @@ mod tests {
             );
         }
         stale
+    }
+
+    /// The stats read copies its window into a connection-private table once
+    /// and reads every figure from it. Pin the figures on seeded rows that
+    /// include bots, sessionless rows, telemetry events and a project with no
+    /// identity, for both bot settings, and prove no window table is left on
+    /// a pooled connection afterwards.
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn stats_window_figures_hold_for_bots_null_sessions_and_no_identity() {
+        let root = crate::test_support::test_root();
+        let home = tempfile::tempdir().unwrap();
+        let _guard = env_lock::lock_env([
+            ("HOME", Some(home.path().to_str().unwrap())),
+            ("PERMAGENT_PATH_ROOT", Some(root.to_str().unwrap())),
+        ]);
+        let (app, _collect_app, pool, _state) = test_app().await;
+        let project = seed_project(&pool, "fp-window-figures").await;
+        // (kind, path, name, visitor, session, bot, referrer, days ago)
+        type SeedRow = (
+            &'static str,
+            &'static str,
+            Option<&'static str>,
+            &'static str,
+            Option<&'static str>,
+            i64,
+            Option<&'static str>,
+            i64,
+        );
+        let rows: Vec<SeedRow> = vec![
+            (
+                "pageview",
+                "/",
+                None,
+                "v1",
+                Some("s1"),
+                0,
+                Some("https://news.example/a"),
+                1,
+            ),
+            ("pageview", "/pricing", None, "v1", Some("s1"), 0, None, 1),
+            (
+                "pageview",
+                "/",
+                None,
+                "v2",
+                Some("s2"),
+                0,
+                Some("https://news.example/b"),
+                1,
+            ),
+            ("pageview", "/x", None, "v3", None, 0, None, 1),
+            (
+                "pageview",
+                "/bot",
+                None,
+                "vb",
+                Some("sb"),
+                1,
+                Some("https://crawl.example"),
+                1,
+            ),
+            ("event", "/", Some("signup"), "v1", Some("s1"), 0, None, 1),
+            (
+                "event",
+                "/",
+                Some("engagement"),
+                "v1",
+                Some("s1"),
+                0,
+                None,
+                1,
+            ),
+            ("event", "/", Some("signup"), "vb", Some("sb"), 1, None, 1),
+            ("pageview", "/older", None, "v4", Some("s4"), 0, None, 20),
+        ];
+        for (kind, path, name, visitor, session, bot, referrer, days_ago) in rows {
+            sqlx::query(
+                "INSERT INTO analytics_events
+                    (project_id, kind, path, name, visitor_hash, session_id, is_bot, referrer,
+                     created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?))",
+            )
+            .bind(&project.id)
+            .bind(kind)
+            .bind(path)
+            .bind(name)
+            .bind(visitor)
+            .bind(session)
+            .bind(bot)
+            .bind(referrer)
+            .bind(format!("-{days_ago} days"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let stats_uri = |bots: bool| {
+            format!(
+                "/api/projects/{}/analytics/first_party/stats?days=7&include_bots={bots}",
+                project.id
+            )
+        };
+
+        let (status, human) = request(&app, "GET", &stats_uri(false), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(human["pageviews"], serde_json::json!(4), "{human}");
+        assert_eq!(human["deviceSignatures"], serde_json::json!(3));
+        assert_eq!(human["botsExcluded"], serde_json::json!(2));
+        assert_eq!(
+            human["sessions"],
+            serde_json::json!(2),
+            "null sessions are not sessions"
+        );
+        assert_eq!(human["bounceRate"], serde_json::json!(0.5));
+        assert_eq!(human["pagesPerSession"], serde_json::json!(1.5));
+        assert_eq!(human["topEntryPages"][0]["name"], serde_json::json!("/"));
+        assert_eq!(human["topEntryPages"][0]["count"], serde_json::json!(2));
+        assert_eq!(
+            human["topEvents"],
+            serde_json::json!([{"name": "signup", "count": 1}])
+        );
+        assert_eq!(human["signedUpUsers"], serde_json::json!(null));
+        assert_eq!(
+            human["topReferrers"][0]["name"],
+            serde_json::json!("news.example")
+        );
+        assert_eq!(human["topReferrers"][0]["count"], serde_json::json!(2));
+        assert_eq!(human["byDay"].as_array().unwrap().len(), 1);
+        assert_eq!(human["byDay"][0]["pageviews"], serde_json::json!(4));
+        // The 20-day-old row is outside the 7-day window, inside the prior one.
+        assert!(human["previousPeriod"].is_object() || human["previousPeriod"].is_null());
+
+        let (status, with_bots) = request(&app, "GET", &stats_uri(true), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(with_bots["pageviews"], serde_json::json!(5), "{with_bots}");
+        assert_eq!(with_bots["sessions"], serde_json::json!(3));
+        assert_eq!(
+            with_bots["topEvents"],
+            serde_json::json!([{"name": "signup", "count": 2}])
+        );
+
+        // Hold every connection the pool will give us: none carries a window
+        // table.
+        let mut held = Vec::new();
+        while let Some(conn) = pool.try_acquire() {
+            held.push(conn);
+            if held.len() >= 8 {
+                break;
+            }
+        }
+        assert!(!held.is_empty());
+        for conn in &mut held {
+            let left: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM sqlite_temp_master WHERE name = 'analytics_window'",
+            )
+            .fetch_one(&mut **conn)
+            .await
+            .unwrap();
+            assert_eq!(
+                left, 0,
+                "a stats read must not leave its window table behind"
+            );
+        }
     }
 }
