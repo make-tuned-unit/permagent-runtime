@@ -7,14 +7,23 @@
 //! ends and take the whole host down. rmcp 3.x fixes this upstream, but
 //! `pctx_*` and `sacp` still pin rmcp 1.x, so the dependency cannot be removed
 //! yet. Until the migration lands, every Streamable HTTP extension we start
-//! goes through this client, which mirrors rmcp 1.7's reqwest client and
-//! enforces the same limits rmcp 3.9 uses: 16 MiB for a successful JSON body
-//! and 64 KiB for an error body, counted while streaming and after
-//! decompression. SSE streams are unaffected (each event is capped by rmcp).
+//! goes through this client, which mirrors rmcp 1.7's reqwest client and adds
+//! limits of its own:
+//!
+//! * a successful JSON body is capped at 32 MiB, counted while streaming and
+//!   after decompression;
+//! * an error body is read up to 64 KiB and then cut short, keeping its HTTP
+//!   status (a 401 still starts the sign-in fallback);
+//! * event-stream replies (POST and GET) are capped at 32 MiB per event. rmcp
+//!   1.7 and `sse-stream` 0.2.1 have NO per-event limit: they grow their line
+//!   and data buffers until memory runs out. The cap is therefore enforced
+//!   here, on the raw bytes, before they reach the parser. The count restarts
+//!   at every blank line, so a long-lived stream of normal events keeps
+//!   working however much it carries in total.
 //!
 //! `AuthClient<BoundedHttpClient>` wraps this for OAuth, so the 401 fallback
-//! path is bounded too. The Unix-socket transport is not covered (see
-//! `extension_manager.rs`).
+//! path is bounded too. The Unix-socket transport and rmcp's own OAuth
+//! discovery requests are not covered (see `extension_manager.rs`).
 
 use std::{borrow::Cow, collections::HashMap, sync::Arc};
 
@@ -22,7 +31,7 @@ use axum::http::{
     header::{ACCEPT, CONTENT_TYPE, WWW_AUTHENTICATE},
     HeaderName, HeaderValue, StatusCode,
 };
-use futures::{stream::BoxStream, StreamExt};
+use futures::{stream::BoxStream, Stream, StreamExt};
 use rmcp::model::{ClientJsonRpcMessage, JsonRpcMessage, ServerJsonRpcMessage};
 use rmcp::transport::common::http_header::{
     EVENT_STREAM_MIME_TYPE, HEADER_LAST_EVENT_ID, HEADER_MCP_PROTOCOL_VERSION, HEADER_SESSION_ID,
@@ -34,10 +43,31 @@ use rmcp::transport::streamable_http_client::{
 };
 use sse_stream::{Sse, SseStream};
 
-/// Largest successful (2xx) JSON-RPC response body we will buffer.
-pub const MAX_JSON_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
-/// Largest error response body we will buffer for diagnostics.
+/// Largest successful (2xx) JSON-RPC response body we will buffer. Generous
+/// because tool results can carry base64 images.
+pub const MAX_JSON_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
+/// Largest single server-sent event we will let the parser buffer.
+pub const MAX_EVENT_BYTES: usize = 32 * 1024 * 1024;
+/// Largest part of an error response body we will keep for diagnostics.
 pub const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
+
+/// The three response limits, so tests can use small ones.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Limits {
+    pub json: usize,
+    pub event: usize,
+    pub error: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            json: MAX_JSON_RESPONSE_BYTES,
+            event: MAX_EVENT_BYTES,
+            error: MAX_ERROR_BODY_BYTES,
+        }
+    }
+}
 
 /// Headers a caller-supplied header map may not override.
 const RESERVED_HEADERS: &[&str] = &[
@@ -53,12 +83,116 @@ type ClientError = StreamableHttpError<reqwest::Error>;
 #[derive(Clone)]
 pub struct BoundedHttpClient {
     inner: reqwest::Client,
+    limits: Limits,
 }
 
 impl BoundedHttpClient {
     pub fn new(inner: reqwest::Client) -> Self {
-        Self { inner }
+        Self {
+            inner,
+            limits: Limits::default(),
+        }
     }
+
+    #[cfg(test)]
+    pub(crate) fn with_limits(inner: reqwest::Client, limits: Limits) -> Self {
+        Self { inner, limits }
+    }
+}
+
+/// Where the byte counter is inside the current line.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LineState {
+    /// Nothing seen on this line yet.
+    Start,
+    /// Only a carriage return so far (`\r\n` is a blank line).
+    Cr,
+    /// Any other content.
+    Content,
+}
+
+/// Fail a byte stream once one server-sent event grows past `limit` bytes.
+///
+/// `sse-stream` 0.2.1 splits lines on `\n` only (a trailing `\r` is dropped)
+/// and ends an event at a blank line; this counter follows exactly the same
+/// rules, so a boundary it sees is a boundary the parser sees. Boundaries can
+/// be split across chunks. The count restarts at each boundary, so only one
+/// event at a time is bounded, never the whole stream. After the error the
+/// stream ends.
+pub(crate) fn bound_event_size<S, B, E>(
+    stream: S,
+    limit: usize,
+) -> impl Stream<Item = Result<B, std::io::Error>>
+where
+    S: Stream<Item = Result<B, E>>,
+    B: AsRef<[u8]>,
+    E: std::error::Error + Send + Sync + 'static,
+{
+    struct State {
+        in_event: usize,
+        line: LineState,
+        failed: bool,
+    }
+    stream.scan(
+        State {
+            in_event: 0,
+            line: LineState::Start,
+            failed: false,
+        },
+        move |state, item| {
+            if state.failed {
+                return std::future::ready(None);
+            }
+            let chunk = match item {
+                Ok(chunk) => chunk,
+                Err(e) => {
+                    state.failed = true;
+                    return std::future::ready(Some(Err(std::io::Error::other(e))));
+                }
+            };
+            for &byte in chunk.as_ref() {
+                state.in_event += 1;
+                state.line = match (byte, state.line) {
+                    (b'\n', LineState::Start | LineState::Cr) => {
+                        // Blank line: the event is complete.
+                        state.in_event = 0;
+                        LineState::Start
+                    }
+                    (b'\n', LineState::Content) => LineState::Start,
+                    (b'\r', LineState::Start) => LineState::Cr,
+                    _ => LineState::Content,
+                };
+                if state.in_event > limit {
+                    state.failed = true;
+                    return std::future::ready(Some(Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!("server-sent event exceeds the {limit} byte limit"),
+                    ))));
+                }
+            }
+            std::future::ready(Some(Ok(chunk)))
+        },
+    )
+}
+
+/// Read up to `limit` bytes of a body and stop. Never fails: a transport error
+/// ends the read with what has arrived. The flag says whether bytes were cut.
+async fn read_truncated(response: reqwest::Response, limit: usize) -> (Vec<u8>, bool) {
+    let mut body = Vec::new();
+    let mut stream = response.bytes_stream();
+    while let Some(Ok(chunk)) = stream.next().await {
+        let room = limit - body.len();
+        if chunk.len() > room {
+            body.extend_from_slice(&chunk[..room]);
+            return (body, true);
+        }
+        body.extend_from_slice(&chunk);
+        if body.len() == limit {
+            // Exactly full: more bytes may follow.
+            return (body, stream.next().await.is_some());
+        }
+    }
+    (body, false)
 }
 
 fn apply_custom_headers(
@@ -155,11 +289,38 @@ impl StreamableHttpClient for BoundedHttpClient {
         auth_token: Option<String>,
         custom_headers: HashMap<HeaderName, HeaderValue>,
     ) -> Result<BoxStream<'static, Result<Sse, SseError>>, ClientError> {
-        // SSE streams are not buffered and rmcp caps each event, so the stock
-        // implementation is already bounded.
-        self.inner
-            .get_stream(uri, session_id, last_event_id, auth_token, custom_headers)
-            .await
+        // Same request as rmcp 1.7's client; only the event stream differs.
+        let mut request = self
+            .inner
+            .get(uri.as_ref())
+            .header(ACCEPT, [EVENT_STREAM_MIME_TYPE, JSON_MIME_TYPE].join(", "))
+            .header(HEADER_SESSION_ID, session_id.as_ref());
+        if let Some(last_event_id) = last_event_id {
+            request = request.header(HEADER_LAST_EVENT_ID, last_event_id);
+        }
+        if let Some(auth_header) = auth_token {
+            request = request.bearer_auth(auth_header);
+        }
+        request = apply_custom_headers(request, custom_headers)?;
+        let response = request.send().await?;
+        if response.status() == StatusCode::METHOD_NOT_ALLOWED {
+            return Err(StreamableHttpError::ServerDoesNotSupportSse);
+        }
+        let response = response.error_for_status()?;
+        match response.headers().get(CONTENT_TYPE) {
+            Some(ct) => {
+                if !ct.as_bytes().starts_with(EVENT_STREAM_MIME_TYPE.as_bytes())
+                    && !ct.as_bytes().starts_with(JSON_MIME_TYPE.as_bytes())
+                {
+                    return Err(StreamableHttpError::UnexpectedContentType(Some(
+                        String::from_utf8_lossy(ct.as_bytes()).to_string(),
+                    )));
+                }
+            }
+            None => return Err(StreamableHttpError::UnexpectedContentType(None)),
+        }
+        let bounded = bound_event_size(response.bytes_stream(), self.limits.event);
+        Ok(SseStream::from_byte_stream(bounded).boxed())
     }
 
     async fn delete_session(
@@ -244,34 +405,34 @@ impl StreamableHttpClient for BoundedHttpClient {
             .map(str::to_string);
 
         // Non-success bodies may carry a JSON-RPC error that should surface as
-        // an McpError, but they are read through the small error cap.
+        // an McpError. Only the first `limit.error` bytes are kept; the status
+        // survives however large the body is.
         if !status.is_success() {
-            let body = match read_bounded(response, MAX_ERROR_BODY_BYTES).await {
-                Ok(body) => body,
-                Err(BoundedReadError::TooLarge { limit }) => return Err(too_large(limit)),
-                Err(BoundedReadError::Transport(_)) => b"<failed to read response body>".to_vec(),
-            };
-            if content_type
-                .as_deref()
-                .is_some_and(|ct| ct.as_bytes().starts_with(JSON_MIME_TYPE.as_bytes()))
+            let (body, truncated) = read_truncated(response, self.limits.error).await;
+            if !truncated
+                && content_type
+                    .as_deref()
+                    .is_some_and(|ct| ct.as_bytes().starts_with(JSON_MIME_TYPE.as_bytes()))
             {
                 if let Some(message) = parse_json_rpc_error(&body) {
                     return Ok(StreamableHttpPostResponse::Json(message, session_id));
                 }
                 tracing::warn!("HTTP {status}: could not parse JSON body as a JSON-RPC error");
             }
+            let suffix = if truncated { " (truncated)" } else { "" };
             return Err(StreamableHttpError::UnexpectedServerResponse(Cow::Owned(
-                format!("HTTP {status}: {}", String::from_utf8_lossy(&body)),
+                format!("HTTP {status}: {}{suffix}", String::from_utf8_lossy(&body)),
             )));
         }
 
         match content_type.as_deref() {
             Some(ct) if ct.as_bytes().starts_with(EVENT_STREAM_MIME_TYPE.as_bytes()) => {
-                let event_stream = SseStream::from_byte_stream(response.bytes_stream()).boxed();
+                let bounded = bound_event_size(response.bytes_stream(), self.limits.event);
+                let event_stream = SseStream::from_byte_stream(bounded).boxed();
                 Ok(StreamableHttpPostResponse::Sse(event_stream, session_id))
             }
             Some(ct) if ct.as_bytes().starts_with(JSON_MIME_TYPE.as_bytes()) => {
-                let body = match read_bounded(response, MAX_JSON_RESPONSE_BYTES).await {
+                let body = match read_bounded(response, self.limits.json).await {
                     Ok(body) => body,
                     Err(BoundedReadError::TooLarge { limit }) => return Err(too_large(limit)),
                     Err(BoundedReadError::Transport(e)) => return Err(e.into()),
@@ -332,7 +493,14 @@ mod tests {
     }
 
     async fn post(uri: String) -> Result<StreamableHttpPostResponse, ClientError> {
-        let client = BoundedHttpClient::new(reqwest::Client::new());
+        post_with(uri, Limits::default()).await
+    }
+
+    async fn post_with(
+        uri: String,
+        limits: Limits,
+    ) -> Result<StreamableHttpPostResponse, ClientError> {
+        let client = BoundedHttpClient::with_limits(reqwest::Client::new(), limits);
         tokio::time::timeout(
             Duration::from_secs(60),
             client.post_message(uri.into(), ping(), None, None, HashMap::new()),
@@ -397,7 +565,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn oversized_error_body_is_rejected() {
+    async fn oversized_error_body_is_cut_short_but_keeps_its_status() {
         let uri = serve_once(|mut stream| async move {
             let body = vec![b'x'; MAX_ERROR_BODY_BYTES * 2];
             let head = format!(
@@ -408,8 +576,44 @@ mod tests {
             let _ = stream.write_all(&body).await;
         })
         .await;
-        let err = post(uri).await.unwrap_err();
-        assert!(err.to_string().contains("byte limit"), "{err}");
+        let message = post(uri).await.unwrap_err().to_string();
+        assert!(message.contains("HTTP 500"), "{message}");
+        assert!(message.contains("(truncated)"), "{message}");
+        assert!(message.len() < MAX_ERROR_BODY_BYTES + 200, "{}", message.len());
+    }
+
+    #[tokio::test]
+    async fn oversized_unauthorized_body_still_starts_sign_in() {
+        let uri = serve_once(|mut stream| async move {
+            let body = vec![b'x'; MAX_ERROR_BODY_BYTES * 4];
+            let head = format!(
+                "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer realm=\"mcp\"\r\nContent-Length: {}\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(head.as_bytes()).await;
+            let _ = stream.write_all(&body).await;
+        })
+        .await;
+        assert!(matches!(
+            post(uri).await.unwrap_err(),
+            StreamableHttpError::AuthRequired(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn oversized_unauthorized_body_without_challenge_keeps_its_status() {
+        let uri = serve_once(|mut stream| async move {
+            let body = vec![b'x'; MAX_ERROR_BODY_BYTES * 4];
+            let head = format!(
+                "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(head.as_bytes()).await;
+            let _ = stream.write_all(&body).await;
+        })
+        .await;
+        let message = post(uri).await.unwrap_err().to_string();
+        assert!(message.contains("HTTP 401"), "{message}");
     }
 
     #[tokio::test]
@@ -487,5 +691,231 @@ mod tests {
             Some("read:data".to_string())
         );
         assert_eq!(extract_scope_from_header("Bearer"), None);
+    }
+
+    const SSE_HEAD: &[u8] =
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n";
+
+    fn small_events(event: usize) -> Limits {
+        Limits {
+            event,
+            ..Limits::default()
+        }
+    }
+
+    /// Write `chunk` as HTTP chunks until the client hangs up; report how
+    /// many bytes went out.
+    async fn write_forever(
+        stream: &mut tokio::net::TcpStream,
+        chunk: &[u8],
+        rounds: usize,
+    ) -> usize {
+        let header = format!("{:x}\r\n", chunk.len());
+        let mut sent = 0;
+        for _ in 0..rounds {
+            let ok = stream.write_all(header.as_bytes()).await.is_ok()
+                && stream.write_all(chunk).await.is_ok()
+                && stream.write_all(b"\r\n").await.is_ok();
+            if !ok {
+                break;
+            }
+            sent += chunk.len();
+        }
+        sent
+    }
+
+    async fn first_stream_item(
+        response: StreamableHttpPostResponse,
+    ) -> Option<Result<Sse, SseError>> {
+        match response {
+            StreamableHttpPostResponse::Sse(mut events, _) => {
+                tokio::time::timeout(Duration::from_secs(60), events.next())
+                    .await
+                    .expect("the event stream must not hang on an endless event")
+            }
+            other => panic!("expected an event stream, got {other:?}"),
+        }
+    }
+
+    async fn assert_endless_event_is_cut(chunk: &'static [u8]) {
+        let (sent_tx, sent_rx) = tokio::sync::oneshot::channel::<usize>();
+        let uri = serve_once(move |mut stream| async move {
+            stream.write_all(SSE_HEAD).await.unwrap();
+            let sent = write_forever(&mut stream, chunk, 100_000).await;
+            let _ = sent_tx.send(sent);
+        })
+        .await;
+        let response = post_with(uri, small_events(256 * 1024)).await.unwrap();
+        let first = first_stream_item(response).await;
+        let err = first.expect("an error, not a clean end").unwrap_err();
+        assert!(err.to_string().contains("byte limit"), "{err}");
+        let sent = tokio::time::timeout(Duration::from_secs(60), sent_rx)
+            .await
+            .expect("server must see the client hang up")
+            .unwrap();
+        assert!(
+            sent < 100_000 * chunk.len(),
+            "client kept reading an endless event ({sent} bytes)"
+        );
+    }
+
+    #[tokio::test]
+    async fn endless_data_line_in_a_post_reply_is_cut_off() {
+        assert_endless_event_is_cut(&[b'a'; 16 * 1024]).await;
+    }
+
+    #[tokio::test]
+    async fn endless_data_lines_without_a_blank_line_are_cut_off() {
+        // Many short lines, never a blank one: one event that never ends.
+        const LINES: &[u8] = &{
+            let mut buf = [b'x'; 16 * 1024];
+            let mut i = 0;
+            while i + 16 <= buf.len() {
+                let line = b"data: abcdefghi\n";
+                let mut j = 0;
+                while j < 16 {
+                    buf[i + j] = line[j];
+                    j += 1;
+                }
+                i += 16;
+            }
+            buf
+        };
+        assert_endless_event_is_cut(LINES).await;
+    }
+
+    #[tokio::test]
+    async fn long_healthy_event_stream_is_not_cut_off() {
+        // 3000 events of about 40 bytes: far more than the 1 KiB event limit
+        // in total, but no single event is large.
+        const EVENTS: usize = 3000;
+        let uri = serve_once(|mut stream| async move {
+            stream.write_all(SSE_HEAD).await.unwrap();
+            for i in 0..EVENTS {
+                let eol = if i % 2 == 0 { "\n\n" } else { "\r\n\r\n" };
+                let event = format!("id: {i}\ndata: {{\"n\":{i}}}{eol}");
+                let _ = stream
+                    .write_all(format!("{:x}\r\n{event}\r\n", event.len()).as_bytes())
+                    .await;
+            }
+            let _ = stream.write_all(b"0\r\n\r\n").await;
+        })
+        .await;
+        let response = post_with(uri, small_events(1024)).await.unwrap();
+        let StreamableHttpPostResponse::Sse(mut events, _) = response else {
+            panic!("expected an event stream");
+        };
+        let mut seen = 0;
+        while let Some(event) = tokio::time::timeout(Duration::from_secs(60), events.next())
+            .await
+            .unwrap()
+        {
+            event.expect("a healthy stream must not fail");
+            seen += 1;
+        }
+        assert_eq!(seen, EVENTS);
+    }
+
+    #[tokio::test]
+    async fn endless_event_on_the_get_stream_is_cut_off() {
+        let (sent_tx, sent_rx) = tokio::sync::oneshot::channel::<usize>();
+        let uri = serve_once(|mut stream| async move {
+            stream.write_all(SSE_HEAD).await.unwrap();
+            let sent = write_forever(&mut stream, &[b'a'; 16 * 1024], 100_000).await;
+            let _ = sent_tx.send(sent);
+        })
+        .await;
+        let client = BoundedHttpClient::with_limits(reqwest::Client::new(), small_events(64 * 1024));
+        let mut events = client
+            .get_stream(uri.into(), "session".into(), None, None, HashMap::new())
+            .await
+            .unwrap();
+        let err = tokio::time::timeout(Duration::from_secs(60), events.next())
+            .await
+            .expect("must not hang")
+            .expect("an error, not a clean end")
+            .unwrap_err();
+        assert!(err.to_string().contains("byte limit"), "{err}");
+        let sent = sent_rx.await.unwrap();
+        assert!(sent < 100_000 * 16 * 1024, "{sent}");
+    }
+
+    #[tokio::test]
+    async fn get_stream_reports_servers_without_sse() {
+        let uri = serve_once(|mut stream| async move {
+            let _ = stream
+                .write_all(b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n")
+                .await;
+        })
+        .await;
+        let client = BoundedHttpClient::new(reqwest::Client::new());
+        let result = client
+            .get_stream(uri.into(), "session".into(), None, None, HashMap::new())
+            .await;
+        assert!(matches!(
+            result.err(),
+            Some(StreamableHttpError::ServerDoesNotSupportSse)
+        ));
+    }
+
+    fn feed(limit: usize, chunks: &[&[u8]]) -> Vec<Result<usize, String>> {
+        let items: Vec<Result<Vec<u8>, std::io::Error>> =
+            chunks.iter().map(|c| Ok(c.to_vec())).collect();
+        futures::executor::block_on(
+            bound_event_size(futures::stream::iter(items), limit)
+                .map(|r| r.map(|b| b.len()).map_err(|e| e.to_string()))
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    #[test]
+    fn event_counter_restarts_at_every_kind_of_blank_line() {
+        // Each event is 8 bytes ("data: a\n") plus its blank line.
+        for eol in ["\n", "\r\n"] {
+            let event = format!("data: a{eol}{eol}");
+            let stream: Vec<u8> = event.as_bytes().repeat(1000);
+            let out = feed(20, &[&stream]);
+            assert!(out.iter().all(Result::is_ok), "{eol:?}: {out:?}");
+        }
+    }
+
+    #[test]
+    fn event_counter_sees_boundaries_split_across_chunks() {
+        let out = feed(
+            20,
+            &[
+                b"data: a\r", b"\n\r", b"\ndata: b\n", b"\n", b"data: c\r\n\r", b"\n",
+                b"data: d\n\r\n",
+            ],
+        );
+        assert!(out.iter().all(Result::is_ok), "{out:?}");
+    }
+
+    #[test]
+    fn event_counter_does_not_treat_a_bare_cr_as_a_boundary() {
+        // sse-stream splits on LF only, so these CRs do not end the event
+        // and the buffered data keeps growing.
+        let flood = b"data: a\r\r".repeat(100);
+        let out = feed(64, &[&flood]);
+        assert!(out.last().unwrap().is_err(), "{out:?}");
+        // CR CR LF is not a blank line either.
+        let flood = b"data: a\n\r\r\n".repeat(100);
+        let out = feed(64, &[&flood]);
+        assert!(out.last().unwrap().is_err(), "{out:?}");
+    }
+
+    #[test]
+    fn event_counter_stops_the_stream_after_the_error() {
+        let out = feed(8, &[b"data: way too long\n", b"data: x\n\n"]);
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert!(out[0].as_ref().unwrap_err().contains("byte limit"));
+    }
+
+    #[test]
+    fn event_counter_accepts_an_event_of_exactly_the_limit() {
+        let out = feed(9, &[b"data: a\n\n"]);
+        assert!(out.iter().all(Result::is_ok), "{out:?}");
+        let out = feed(7, &[b"data: a\n\n"]);
+        assert!(out.iter().any(Result::is_err), "{out:?}");
     }
 }
