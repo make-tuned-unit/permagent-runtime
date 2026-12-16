@@ -392,6 +392,19 @@ mod tests {
         let prompt = provider.build_prompt("You are helpful.", &messages);
         assert_eq!(prompt, "Follow up question");
     }
+
+    #[test]
+    fn a_turned_off_gemini_is_not_started() {
+        let provider = make_provider();
+        let refused = crate::config::worker_probe::with_disabled_workers(&["gemini"], || {
+            provider.spawn_command("", &[], "gemini-2.5-pro")
+        });
+        match refused {
+            Err(ProviderError::ExecutionError(msg)) => assert!(msg.contains("turned off"), "{msg}"),
+            Err(other) => panic!("expected a refusal, got {other:?}"),
+            Ok(_) => panic!("a turned-off tool must not start"),
+        }
+    }
 }
 
 /// `inventory_configured` through the real `Config::global()` path, in a
@@ -473,18 +486,5 @@ mod inventory_presence_tests {
             !ran.exists(),
             "the presence check must not execute the command"
         );
-    }
-
-    #[test]
-    fn a_turned_off_gemini_is_not_started() {
-        let provider = make_provider();
-        let refused = crate::config::worker_probe::with_disabled_workers(&["gemini"], || {
-            provider.spawn_command("", &[], "gemini-2.5-pro")
-        });
-        match refused {
-            Err(ProviderError::ExecutionError(msg)) => assert!(msg.contains("turned off"), "{msg}"),
-            Err(other) => panic!("expected a refusal, got {other:?}"),
-            Ok(_) => panic!("a turned-off tool must not start"),
-        }
     }
 }
