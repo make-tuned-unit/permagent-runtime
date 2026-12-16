@@ -237,3 +237,37 @@ describe('Calendar on Home, focused', () => {
     expect(q('calendar-month')).not.toBeNull();
   });
 });
+
+describe('Calendar on Home when the background service has not read Calendar', () => {
+  const fromDaemon = (data: unknown) => {
+    // The browser, or a desktop app without Calendar access: the daemon is the only source.
+    delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+    apiFetch.mockReset().mockResolvedValue(data);
+  };
+
+  it.each([
+    ['The background service cannot read Calendar, so voice and the browser cannot see Apple Calendar events. Connect Calendar on the Home card shows them there only', 'Calendar not checked', 'The background service cannot read Calendar.'],
+    ['Calendar has not answered the background service; it may be waiting for access', 'Calendar not checked', 'Calendar has not answered the background service.'],
+    ['Reading Calendar...', 'Checking today’s events…', 'Reading your calendar…'],
+  ])('never calls the day empty: %s', async (note, summary, reason) => {
+    fromDaemon({ cells: [], note });
+    await renderOnHome('overview');
+    expect(q('calendar-today-summary')!.textContent).toBe(summary);
+    expect(q('calendar-partial')!.textContent).toBe(reason);
+    expect(host.textContent).not.toMatch(/No more events|Nothing (else|left|coming)/);
+    expect(q('calendar-compact-header')!.getAttribute('aria-label')).toContain(summary);
+  });
+
+  it('does not pair "not checked" with "nothing else" in the full calendar', async () => {
+    fromDaemon({ cells: [], note: 'Calendar could not be read' });
+    await renderOnHome('focused', 'day');
+    expect(q('calendar-next-up')!.textContent).toBe('Calendar not checked');
+    expect(host.textContent).not.toMatch(/No more events|No events|Nothing (else|left|coming)/);
+  });
+
+  it('still reports an empty day after a real read', async () => {
+    fromDaemon({ cells: [], note: 'No events today' });
+    await renderOnHome('overview');
+    expect(q('calendar-today-summary')!.textContent).toBe('No more events reported today');
+  });
+});

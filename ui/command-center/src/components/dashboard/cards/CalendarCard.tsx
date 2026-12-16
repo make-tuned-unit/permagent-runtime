@@ -39,7 +39,7 @@ import {
   localeFirstDay, nextUp, nextUpText, periodTitle, rangeFor, shiftAnchor, sortEvents, startOfDay,
   upcomingEvents, wash, type CalEvent, type CalendarView,
 } from './calendar/calendarModel';
-import { useCalendarEvents, type CalendarSource } from './calendar/useCalendarEvents';
+import { isCalendarReading, notCheckedReason, useCalendarEvents, type CalendarSource } from './calendar/useCalendarEvents';
 import {
   DayView, EventListRow, MonthView, WeekView, type PickEvent,
 } from './calendar/CalendarViews';
@@ -281,7 +281,7 @@ export function CalendarCard({ nowMs: pinnedNow, sizeMode = 'auto', initialView 
       {compact && <SectionTitle title="Calendar" />}
       {compact && home && (
         <CompactDateHeader nowMs={nowMs} events={ahead.events} loading={ahead.loading && ahead.events.length === 0}
-          source={ahead.source} failed={readFailed} onOpenView={nextView => openCompactView(nextView)} />
+          source={ahead.source} failed={readFailed} notChecked={ahead.notChecked} onOpenView={nextView => openCompactView(nextView)} />
       )}
       <div data-testid={compact ? 'calendar-content-scroll' : undefined} style={compact ? {
         minHeight: 0, flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: space.lg,
@@ -332,11 +332,13 @@ export function CalendarCard({ nowMs: pinnedNow, sizeMode = 'auto', initialView 
       )}
 
       {showNextUp && <NextUpStrip stacked={compact} next={next} loading={ahead.loading && ahead.events.length === 0}
-        empty={ahead.source === 'eventkit'} todayOnly={ahead.source === 'daemon'} failed={aheadFailed} onPick={pick} />}
+        empty={ahead.source === 'eventkit'} todayOnly={ahead.source === 'daemon'} notChecked={ahead.notChecked} failed={aheadFailed} onPick={pick} />}
 
       {(compact ? ahead : main).source === 'daemon' && (
         <div data-testid="calendar-partial" role="status">
-          <EmptyNote>Only today's events are available. Other dates have not been checked.</EmptyNote>
+          <EmptyNote>{shown.notChecked
+            ? (isCalendarReading(shown.notChecked) ? 'Reading your calendar…' : `${notCheckedReason(shown.notChecked)}.`)
+            : "Only today's events are available. Other dates have not been checked."}</EmptyNote>
         </div>
       )}
 
@@ -401,8 +403,8 @@ export function CalendarCard({ nowMs: pinnedNow, sizeMode = 'auto', initialView 
 }
 
 /** Home's compact agenda: a left-aligned date summary and view launch actions. */
-function CompactDateHeader({ nowMs, events, loading, source, failed, onOpenView }: {
-  nowMs: number; events: readonly CalEvent[]; loading: boolean; source: CalendarSource; failed: boolean;
+function CompactDateHeader({ nowMs, events, loading, source, failed, notChecked, onOpenView }: {
+  nowMs: number; events: readonly CalEvent[]; loading: boolean; source: CalendarSource; failed: boolean; notChecked: string | null;
   onOpenView: (view: CalendarView) => void;
 }) {
   const { colors } = useTheme();
@@ -413,6 +415,7 @@ function CompactDateHeader({ nowMs, events, loading, source, failed, onOpenView 
     : failed ? 'Calendar unavailable'
     : source === 'none' ? 'Calendar not connected'
     : left > 0 ? `${left} event${left === 1 ? '' : 's'} left today`
+    : notChecked ? (isCalendarReading(notChecked) ? 'Checking today’s events…' : 'Calendar not checked')
     : source === 'daemon' ? 'No more events reported today'
     : 'Nothing left today';
   return (
@@ -453,8 +456,8 @@ function CompactDateHeader({ nowMs, events, loading, source, failed, onOpenView 
 }
 
 /** "Next: Standup · in 42 min · Work", re-evaluated by the card's own clock. */
-function NextUpStrip({ next, loading, empty, todayOnly, failed, onPick, stacked }: {
-  stacked: boolean; next: ReturnType<typeof nextUp>; loading: boolean; empty: boolean; todayOnly: boolean; failed: boolean; onPick: PickEvent;
+function NextUpStrip({ next, loading, empty, todayOnly, notChecked, failed, onPick, stacked }: {
+  stacked: boolean; next: ReturnType<typeof nextUp>; loading: boolean; empty: boolean; todayOnly: boolean; notChecked: string | null; failed: boolean; onPick: PickEvent;
 }) {
   const { colors } = useTheme();
   const base: CSSProperties = {
@@ -466,7 +469,7 @@ function NextUpStrip({ next, loading, empty, todayOnly, failed, onPick, stacked 
     return (
       <div data-testid="calendar-next-up" data-state={loading ? 'loading' : 'none'}
         style={{ ...base, background: colors.fillSubtle, color: colors.textDim }}>
-        {loading ? 'Checking your calendar…' : failed ? 'Upcoming events could not be read' : todayOnly ? 'Nothing else reported today; later dates are unavailable' : empty ? 'Nothing coming up in the next 7 days' : 'Next up appears once a calendar is connected'}
+        {loading ? 'Checking your calendar…' : failed ? 'Upcoming events could not be read' : notChecked ? (isCalendarReading(notChecked) ? 'Checking your calendar…' : 'Calendar not checked') : todayOnly ? 'Nothing else reported today; later dates are unavailable' : empty ? 'Nothing coming up in the next 7 days' : 'Next up appears once a calendar is connected'}
       </div>
     );
   }

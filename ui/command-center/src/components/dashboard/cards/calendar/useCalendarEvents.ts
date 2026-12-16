@@ -28,6 +28,13 @@ import {
 export type CalendarSource = 'eventkit' | 'daemon' | 'none';
 
 export const REFRESH_MS = 5 * 60_000;
+/** While the daemon is still reading Calendar, look again this soon. */
+export const READING_RETRY_MS = 15_000;
+
+/** The daemon's note says its first read is still running (it gives up after 30 s). */
+export const isCalendarReading = (note: string) => /^Reading Calendar/i.test(note);
+/** The fact at the start of a daemon note, without the advice that follows it: the card shows its own access panel. */
+export const notCheckedReason = (note: string) => note.split(/[;.]|, so /)[0].trim() || 'Calendar could not be read';
 
 interface CacheEntry { at: number; events: CalEvent[]; source: CalendarSource; notChecked?: string | null }
 const cache = new Map<string, CacheEntry>();
@@ -179,6 +186,13 @@ export function useCalendarEvents(
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [load]);
+
+  // A read in progress answers soon: do not leave "checking" up for five minutes.
+  useEffect(() => {
+    if (!state.notChecked || !isCalendarReading(state.notChecked)) return;
+    const timer = setTimeout(() => { void load(); }, READING_RETRY_MS);
+    return () => clearTimeout(timer);
+  }, [state, load]);
 
   // Events of a different window must never be drawn into this one.
   const current = range && state.key === keyOf(preferred, { startMs, endMs });
