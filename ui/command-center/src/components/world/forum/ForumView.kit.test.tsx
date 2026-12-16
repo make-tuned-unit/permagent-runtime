@@ -143,10 +143,15 @@ it('reveals once, and only after ground, structures, planting, lighting, decor a
   expect(cover()).toBeNull();
 });
 
-it('an incomplete scene is shown anyway after the deadline, with the loading box gone from the centre', async () => {
+it('an incomplete scene is shown after the deadline and says the agents are still arriving, with a Retry', async () => {
+  manifests.agents = () => new Promise(() => {}); // never answers
   await boot();
+  expect(host.textContent).not.toContain('Still loading the agents');
   await act(async () => { await vi.advanceTimersByTimeAsync(61_000); });
   expect(cover()?.getAttribute('data-revealed') ?? 'gone').not.toBe('false');
+  expect(host.textContent).toContain('Still loading the agents');
+  expect([...host.querySelectorAll('button')].some(b => b.textContent === 'Retry World')).toBe(true);
+  expect(all(ForumAgents)).toHaveLength(0);
 });
 
 it('the cover follows Reduce Motion', async () => {

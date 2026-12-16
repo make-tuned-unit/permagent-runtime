@@ -320,7 +320,7 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
   const [plantingReady, setPlantingReady] = useState(false);
   const architecturePrepared = useCallback(() => { setArchitectureReady(true); }, []);
   const plantingPrepared = useCallback(() => { setPlantingReady(true); }, []);
-  const kitNotice = agents.phase === 'failed' ? 'The agents could not load. Their controls remain available.'
+  const kitNoticeBase = agents.phase === 'failed' ? 'The agents could not load. Their controls remain available.'
     : decor.phase === 'failed' ? 'Some garden detail could not load. The walkable garden and agent controls remain available.' : '';
   const places = compact ? HABITAT_PLACES : DISTRICTS;
   // The agent wears the name its user gave it, everywhere. `useOrchestratorName`
@@ -379,6 +379,8 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
     const timer = window.setTimeout(() => setScenerySlow(true), WORLD_READY_BUDGET_MS);
     return () => window.clearTimeout(timer);
   }, [assetHealth.pending > 0]);
+  // A scene shown by the deadline while the agents are still arriving says so, with a Retry, rather than looking finished.
+  const kitNotice = kitNoticeBase || (compact && revealed && agents.phase === 'loading' ? 'Still loading the agents. Their controls remain available.' : '');
   const sceneryNotice = kitNotice || (assetHealth.timedOut > 0 && !(decor.phase === 'built' && agents.phase === 'built') ? 'The World\u2019s scenery did not load. The walkable garden and agent controls remain available.' : scenerySlow && stageState === 'ready' ? 'Still loading the World\u2019s scenery\u2026' : '');
   const startupStage = useForumStartupStage(active, 4);
   useEffect(() => { if (startupStage > 0) worldMark(`stage-${startupStage}`); }, [startupStage]);

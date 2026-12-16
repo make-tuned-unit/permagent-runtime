@@ -75,9 +75,12 @@ export function useKitPart(
 
 /** Reads one kit manifest. A network error or non-200 is `unavailable` (retryable); a readable
  * manifest with a version this build does not accept is `incompatible` (permanent). */
+export const KIT_MANIFEST_TIMEOUT_MS = 15_000;
 export async function checkKitManifest(url: string, accepts: (version: string | undefined) => boolean, load: typeof fetch = fetch): Promise<KitManifestResult> {
+  // AbortSignal.timeout keeps the timer inside the browser, so it neither holds the page's own timers nor needs clearing.
+  const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(KIT_MANIFEST_TIMEOUT_MS) : undefined;
   try {
-    const response = await load(url);
+    const response = await load(url, signal ? { signal } : undefined);
     if (!response.ok) return 'unavailable';
     const manifest = await response.json() as { version?: string } | null;
     return accepts(manifest?.version) ? 'ok' : 'incompatible';
