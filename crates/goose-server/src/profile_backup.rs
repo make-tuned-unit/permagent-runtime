@@ -134,8 +134,11 @@ pub fn create(root: &Path, output: &Path) -> Result<()> {
 /// profile is checked before it is published:
 ///
 /// * a `-wal` whose page size disagrees with its database is refused;
-/// * a symlinked `-wal`, `-shm` or database, or a symlinked folder, is
-///   refused, because the check could not read what SQLite would later open;
+/// * a symlinked `-wal`, `-shm` or database is refused, because the check
+///   could not read what SQLite would later open. Symlinked folders are left
+///   alone: Permagent's own profile has them (pnpm caches under
+///   `worker-env/cache`), and `tar` already refuses to unpack an entry
+///   through a link that leaves the stage (`validate_inside_dst`);
 /// * a `-wal` with no database cannot be paired with anything. Rather than
 ///   failing the whole restore it is removed (with its `-shm`), so it can
 ///   never attach to a database created at that path later.
@@ -148,9 +151,8 @@ fn check_restored_sqlite_files(dir: &Path) -> Result<()> {
         let path = entry.path();
         let kind = entry.file_type()?;
         if kind.is_symlink() {
-            // A link to a folder could hide a database and its log from this
-            // walk; a link standing in for one of the SQLite files defeats
-            // the header comparison.
+            // A link standing in for one of the SQLite files defeats the
+            // header comparison.
             let name = entry.file_name().to_string_lossy().into_owned();
             let is_sqlite_sidecar = name.ends_with("-wal") || name.ends_with("-shm");
             let has_wal = {
@@ -158,10 +160,9 @@ fn check_restored_sqlite_files(dir: &Path) -> Result<()> {
                 wal.push("-wal");
                 fs::symlink_metadata(path.with_file_name(wal)).is_ok()
             };
-            let is_folder = fs::metadata(&path).map(|m| m.is_dir()).unwrap_or(false);
             ensure!(
-                !(is_sqlite_sidecar || has_wal || is_folder),
-                "profile archive contains a symbolic link where a database, its write-ahead log or a folder is expected: {}",
+                !(is_sqlite_sidecar || has_wal),
+                "profile archive contains a symbolic link where a database or its write-ahead log is expected: {}",
                 path.display()
             );
             continue;
@@ -180,9 +181,14 @@ fn check_restored_sqlite_files(dir: &Path) -> Result<()> {
             continue;
         }
         let database = path.with_file_name(db_name);
-        // `symlink_metadata`: a link was already refused above, so anything
-        // that is not a plain file here is simply not a database.
+        // `symlink_metadata`, and checked here as well as in the symlink
+        // branch above: the directory listing may reach the log before the
+        // link, and a link must never be mistaken for a missing database.
         let database_len = match fs::symlink_metadata(&database) {
+            Ok(meta) if meta.file_type().is_symlink() => anyhow::bail!(
+                "profile archive contains a symbolic link where a database or its write-ahead log is expected: {}",
+                database.display()
+            ),
             Ok(meta) if meta.is_file() => Some(meta.len()),
             _ => None,
         };
@@ -213,7 +219,8 @@ fn check_restored_sqlite_files(dir: &Path) -> Result<()> {
         let wal_page_size =
             u32::from_be_bytes([wal_header[8], wal_header[9], wal_header[10], wal_header[11]]);
         if database_len == 0 {
-            // An empty database takes its page size from the log.
+            // SQLite deletes the log of an empty database when it opens it, so
+            // there is nothing left to disagree with.
             continue;
         }
         let mut db_header = [0u8; 100];
@@ -458,16 +465,88 @@ mod tests {
     }
 
     #[test]
-    fn restore_refuses_a_symlinked_folder() -> Result<()> {
+    fn restore_keeps_pnpm_style_relative_folder_links() -> Result<()> {
         let work = tempfile::tempdir()?;
         let root = profile_with_wal(work.path(), 4096, 4096)?;
-        let outside = work.path().join("outside");
-        fs::create_dir(&outside)?;
-        std::os::unix::fs::symlink(&outside, root.join("linked"))?;
+        let modules = root.join("worker-env/cache/node_modules");
+        fs::create_dir_all(modules.join(".pnpm/pkg@1.0.0/node_modules/pkg"))?;
+        fs::write(
+            modules.join(".pnpm/pkg@1.0.0/node_modules/pkg/index.js"),
+            "module.exports = 1\n",
+        )?;
+        std::os::unix::fs::symlink(".pnpm/pkg@1.0.0/node_modules/pkg", modules.join("pkg"))?;
         let output = work.path().join("backup");
         create(&root, &output)?;
         fs::rename(&root, work.path().join("saved"))?;
-        assert!(restore(&output, &root).is_err());
+        restore(&output, &root)?;
+        let link = root.join("worker-env/cache/node_modules/pkg");
+        assert!(link.is_symlink());
+        assert_eq!(
+            fs::read_to_string(link.join("index.js"))?,
+            "module.exports = 1\n"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn restore_refuses_an_entry_written_through_a_link_that_leaves_the_stage() -> Result<()> {
+        let work = tempfile::tempdir()?;
+        let root = work.path().join("profile");
+        let outside = work.path().join("outside");
+        fs::create_dir(&outside)?;
+
+        // A hand-made backup: `escape` is a link to a folder outside the
+        // profile, followed by a file that would be written through it.
+        let tar_path = work.path().join("profile.tar");
+        {
+            let mut builder = tar::Builder::new(File::create(&tar_path)?);
+            let mut link = tar::Header::new_gnu();
+            link.set_entry_type(tar::EntryType::Symlink);
+            link.set_size(0);
+            link.set_mode(0o755);
+            builder.append_link(&mut link, "escape", &outside)?;
+            let body = b"owned";
+            let mut file = tar::Header::new_gnu();
+            file.set_size(body.len() as u64);
+            file.set_mode(0o644);
+            builder.append_data(&mut file, "escape/evil.txt", &body[..])?;
+            builder.finish()?;
+        }
+        let manifest = Manifest {
+            version: 1,
+            profile: new_path(&root)?,
+            sha256: HashReader::open(&tar_path)?.finish()?,
+        };
+        let backup = work.path().join("backup");
+        fs::create_dir(&backup)?;
+        fs::rename(&tar_path, backup.join("profile.tar"))?;
+        serde_json::to_writer(File::create(backup.join("manifest.json"))?, &manifest)?;
+
+        assert!(restore(&backup, &root).is_err());
+        assert!(
+            !outside.join("evil.txt").exists(),
+            "nothing may escape the stage"
+        );
+        assert!(!root.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn a_symlinked_database_is_refused_even_when_the_log_is_listed_first() -> Result<()> {
+        // Call the check directly on a stage whose log and database link both
+        // exist; whichever the listing reaches first, the link is refused.
+        for _ in 0..3 {
+            let work = tempfile::tempdir()?;
+            fs::write(work.path().join("real.db"), [0u8; 4096])?;
+            std::os::unix::fs::symlink(work.path().join("real.db"), work.path().join("a.db"))?;
+            fs::write(work.path().join("a.db-wal"), wal_header(4096))?;
+            let error = check_restored_sqlite_files(work.path()).unwrap_err();
+            assert!(error.to_string().contains("symbolic link"), "{error:#}");
+            assert!(
+                work.path().join("a.db-wal").exists(),
+                "a link must not make the log look orphaned"
+            );
+        }
         Ok(())
     }
 
