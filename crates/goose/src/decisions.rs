@@ -1733,6 +1733,22 @@ pub async fn expire_stale_staged_answers(pool: &Pool<Sqlite>) -> Result<u64, Str
     let cutoff = (chrono::Utc::now() - chrono::Duration::seconds(STAGED_ANSWER_TTL_SECS))
         .format("%Y-%m-%dT%H:%M:%S%.3fZ")
         .to_string();
+    // Read before writing: the inbox GET calls this every time, and an
+    // autocommitted UPDATE that matches nothing still takes the write lock.
+    let any_expired: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM decisions \
+         WHERE staged_answer_json IS NOT NULL \
+           AND (json_extract(staged_answer_json, '$.staged_at') IS NULL \
+                OR json_extract(staged_answer_json, '$.staged_at') <= ?) \
+         LIMIT 1",
+    )
+    .bind(&cutoff)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    if any_expired.is_none() {
+        return Ok(0);
+    }
     let result = sqlx::query(
         "UPDATE decisions SET staged_answer_json = NULL \
          WHERE staged_answer_json IS NOT NULL \

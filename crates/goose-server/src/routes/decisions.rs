@@ -183,16 +183,10 @@ async fn list_decisions_handler(
     Query(query): Query<InboxQuery>,
 ) -> Result<Json<InboxResponse>, (StatusCode, String)> {
     let pool = pool_of(&state).await?;
-    // Curation (L3): refresh `rank` for open rows before listing — the query
-    // below orders by `rank DESC NULLS LAST`. Failure-tolerant: a rerank
-    // error never blocks the inbox.
-    if let Err(e) = permagent::decision_inbox::curation::rerank_open_decisions(&pool).await {
-        tracing::warn!("Decision rerank failed (non-fatal): {}", e);
-    }
     // D29 TTL sweep: a spoken verdict older than 30 minutes stops being
     // offerable. The read path already refuses to surface one, so this is the
     // hygiene half — it keeps a stale "yes" from sitting in the row at all.
-    // Failure-tolerant, exactly like the rerank above.
+    // Failure-tolerant; it reads first and writes only when something expired.
     match decisions::expire_stale_staged_answers(&pool).await {
         Ok(n) if n > 0 => tracing::info!("expired {n} stale staged verdict(s)"),
         Ok(_) => {}
@@ -201,6 +195,19 @@ async fn list_decisions_handler(
     let mut items = decisions::list_open_decisions(&pool)
         .await
         .map_err(internal)?;
+    // Curation (L3): the listing orders by the persisted `rank`. The pass
+    // computes scores in memory and writes (one transaction) only when that
+    // order is stale or a row is unranked, so a plain GET performs no write.
+    // Failure-tolerant: a rerank error never blocks the inbox.
+    match permagent::decision_inbox::curation::rerank_listed_decisions(&pool, &items).await {
+        Ok(0) => {}
+        Ok(_) => {
+            items = decisions::list_open_decisions(&pool)
+                .await
+                .map_err(internal)?;
+        }
+        Err(e) => tracing::warn!("Decision rerank failed (non-fatal): {}", e),
+    }
     if !query.wants_all() {
         items.truncate(DEFAULT_INBOX_LIMIT);
     }
