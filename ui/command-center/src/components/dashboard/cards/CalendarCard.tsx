@@ -381,7 +381,7 @@ export function CalendarCard({ nowMs: pinnedNow, sizeMode = 'auto', initialView 
           {view === 'day' && (
             <DayView anchorMs={anchor} nowMs={nowMs} events={main.events} onPickEvent={pick}
               onPickDay={pickDay} wide={width >= DAY_WIDE_FROM_PX}
-              emptyLabel={main.loading ? 'Checking events…' : readFailed ? 'Events unavailable' : main.source === 'none' ? 'Connect a calendar to see events' : main.source === 'daemon' ? (startOfDay(anchor) !== startOfDay(nowMs) ? 'This date has not been checked' : 'No events reported today') : undefined} />
+              emptyLabel={main.loading ? 'Checking events…' : readFailed ? 'Events unavailable' : main.source === 'none' ? 'Connect a calendar to see events' : main.source === 'daemon' ? (startOfDay(anchor) !== startOfDay(nowMs) ? 'This date has not been checked' : main.notChecked ? `Calendar not checked: ${main.notChecked}` : 'No events reported today') : undefined} />
           )}
           {view === 'month' && main.source === 'eventkit' && main.events.length === 0 && !main.loading && !(readFailed) && (
             <div style={{ marginTop: space.md }}><EmptyNote>No events {emptyWord}</EmptyNote></div>
