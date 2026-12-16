@@ -127,6 +127,64 @@ pub fn create(root: &Path, output: &Path) -> Result<()> {
     publish(stage, &destination)
 }
 
+/// SQLite older than 3.54 can hand back uninitialised page-cache memory when a
+/// database is opened next to a write-ahead log whose page size differs from
+/// the database's (RUSTSEC-2026-0459, CVE-2026-119375). Libsqlite3-sys cannot
+/// be upgraded yet (Spectral still pins rusqlite 0.37), so a restored profile
+/// is refused if any `-wal` file disagrees with its database.
+fn reject_mismatched_wal_page_sizes(dir: &Path) -> Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            reject_mismatched_wal_page_sizes(&path)?;
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let Some(db_name) = name.strip_suffix("-wal") else {
+            continue;
+        };
+        if !kind.is_file() {
+            continue;
+        }
+        let database = path.with_file_name(db_name);
+        let mut wal_header = [0u8; 32];
+        if File::open(&path)?.read_exact(&mut wal_header).is_err() {
+            // Shorter than a WAL header: SQLite ignores it.
+            continue;
+        }
+        let magic = u32::from_be_bytes([wal_header[0], wal_header[1], wal_header[2], wal_header[3]]);
+        if magic != 0x377f_0682 && magic != 0x377f_0683 {
+            continue;
+        }
+        let wal_page_size =
+            u32::from_be_bytes([wal_header[8], wal_header[9], wal_header[10], wal_header[11]]);
+        let mut db_header = [0u8; 100];
+        let db_page_size = match File::open(&database) {
+            Ok(mut file) if file.read_exact(&mut db_header).is_ok() => {
+                match u16::from_be_bytes([db_header[16], db_header[17]]) {
+                    1 => 65_536,
+                    n => u32::from(n),
+                }
+            }
+            // A WAL with no readable database to pair with is never valid.
+            _ => anyhow::bail!(
+                "profile archive has a write-ahead log without a database: {}",
+                path.display()
+            ),
+        };
+        ensure!(
+            wal_page_size == db_page_size,
+            "profile archive has a write-ahead log whose page size ({wal_page_size}) differs from its database ({db_page_size}): {}",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
 pub fn restore(backup: &Path, root: &Path) -> Result<()> {
     let destination =
         new_path(root).context("move the existing stopped profile aside before restoring")?;
@@ -158,6 +216,7 @@ pub fn restore(backup: &Path, root: &Path) -> Result<()> {
         stage.path().join("spectral/permagent.db").is_file(),
         "profile archive is missing its session database"
     );
+    reject_mismatched_wal_page_sizes(stage.path())?;
     publish(stage, &destination)
 }
 
@@ -216,6 +275,52 @@ mod tests {
             .to_string()
             .contains("checksum mismatch"));
         ensure!(!root.exists());
+        Ok(())
+    }
+
+    fn wal_header(page_size: u32) -> Vec<u8> {
+        let mut header = Vec::new();
+        header.extend_from_slice(&0x377f_0682u32.to_be_bytes());
+        header.extend_from_slice(&3_007_000u32.to_be_bytes());
+        header.extend_from_slice(&page_size.to_be_bytes());
+        header.extend_from_slice(&[0u8; 20]);
+        header
+    }
+
+    #[test]
+    fn restore_refuses_a_wal_whose_page_size_differs_from_its_database() -> Result<()> {
+        let work = tempfile::tempdir()?;
+        let database = work.path().join("sessions.db");
+        let conn = rusqlite::Connection::open(&database)?;
+        conn.pragma_update(None, "page_size", 4096)?;
+        conn.execute_batch("CREATE TABLE fixture(value TEXT)")?;
+        drop(conn);
+        let wal = work.path().join("sessions.db-wal");
+
+        // Matching page size: accepted.
+        fs::write(&wal, wal_header(4096))?;
+        reject_mismatched_wal_page_sizes(work.path())?;
+
+        // Mismatched page size: refused, in a nested directory too.
+        fs::write(&wal, wal_header(8192))?;
+        let error = reject_mismatched_wal_page_sizes(work.path()).unwrap_err();
+        assert!(error.to_string().contains("page size"), "{error:#}");
+        let nested = work.path().join("nested");
+        fs::create_dir(&nested)?;
+        fs::rename(&database, nested.join("sessions.db"))?;
+        fs::rename(&wal, nested.join("sessions.db-wal"))?;
+        assert!(reject_mismatched_wal_page_sizes(work.path()).is_err());
+
+        // An empty WAL is ignored by SQLite and stays acceptable.
+        fs::write(nested.join("sessions.db-wal"), [])?;
+        reject_mismatched_wal_page_sizes(work.path())?;
+
+        // A real WAL written by SQLite for this database round-trips.
+        let conn = rusqlite::Connection::open(nested.join("sessions.db"))?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.execute("INSERT INTO fixture VALUES ('x')", [])?;
+        reject_mismatched_wal_page_sizes(work.path())?;
+        drop(conn);
         Ok(())
     }
 }
