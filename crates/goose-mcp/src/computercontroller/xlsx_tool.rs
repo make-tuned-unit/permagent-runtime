@@ -33,11 +33,13 @@ pub struct XlsxTool {
 
 impl XlsxTool {
     pub fn new<P: AsRef<Path>>(path: P) -> Result<Self> {
-        // umya-spreadsheet inflates every entry without a limit; check first.
-        super::ooxml_guard::check_ooxml_file(path.as_ref())
+        // umya-spreadsheet inflates every entry without a limit. Read the
+        // file once, check those bytes, and parse the same bytes.
+        let bytes = super::ooxml_guard::read_checked(path.as_ref())
             .map_err(|e| anyhow::anyhow!("Refusing to read Excel file: {e}"))?;
         let workbook =
-            umya_spreadsheet::reader::xlsx::read(path).context("Failed to read Excel file")?;
+            umya_spreadsheet::reader::xlsx::read_reader(std::io::Cursor::new(bytes), true)
+                .context("Failed to read Excel file")?;
         Ok(Self { workbook })
     }
 

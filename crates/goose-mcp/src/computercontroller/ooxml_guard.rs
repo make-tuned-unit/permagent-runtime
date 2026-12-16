@@ -19,6 +19,9 @@ use std::path::Path;
 pub(crate) struct Limits {
     pub max_entries: usize,
     pub max_entry_bytes: u64,
+    /// Smaller cap for XML parts (`.xml`, `.rels`), which the parsers load
+    /// whole into a DOM; `reader/docx.rs` uses the same 64 MiB.
+    pub max_xml_bytes: u64,
     pub max_total_bytes: u64,
 }
 
@@ -28,15 +31,46 @@ impl Default for Limits {
         Self {
             max_entries: 20_000,
             max_entry_bytes: 256 * 1024 * 1024,
+            max_xml_bytes: 64 * 1024 * 1024,
             max_total_bytes: 1024 * 1024 * 1024,
         }
     }
 }
 
-/// Check the archive at `path` with the default limits.
-pub(crate) fn check_ooxml_file(path: &Path) -> Result<(), String> {
+fn is_xml_part(name_raw: &[u8]) -> bool {
+    name_raw.ends_with(b".xml") || name_raw.ends_with(b".rels")
+}
+
+fn entry_limit(name_raw: &[u8], limits: &Limits) -> u64 {
+    if is_xml_part(name_raw) {
+        limits.max_xml_bytes.min(limits.max_entry_bytes)
+    } else {
+        limits.max_entry_bytes
+    }
+}
+
+/// Read the file once and check those bytes. The caller hands the same bytes
+/// to the parser, so what was checked is exactly what gets parsed (nothing
+/// can swap the file in between).
+pub(crate) fn read_checked(path: &Path) -> Result<Vec<u8>, String> {
+    read_checked_with(path, Limits::default())
+}
+
+fn read_checked_with(path: &Path, limits: Limits) -> Result<Vec<u8>, String> {
     let file = File::open(path).map_err(|e| format!("could not open file: {e}"))?;
-    check_ooxml(file, Limits::default())
+    let mut bytes = Vec::new();
+    // The archive itself cannot be bigger than what it may inflate to.
+    file.take(limits.max_total_bytes + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("could not read file: {e}"))?;
+    if bytes.len() as u64 > limits.max_total_bytes {
+        return Err(format!(
+            "file is larger than {} bytes",
+            limits.max_total_bytes
+        ));
+    }
+    check_ooxml(io::Cursor::new(&bytes[..]), limits)?;
+    Ok(bytes)
 }
 
 pub(crate) fn check_ooxml<R: Read + Seek>(reader: R, limits: Limits) -> Result<(), String> {
@@ -66,11 +100,11 @@ pub(crate) fn check_ooxml<R: Read + Seek>(reader: R, limits: Limits) -> Result<(
         if entry.encrypted() {
             return Err(format!("refusing encrypted archive entry {index}"));
         }
-        if entry.size() > limits.max_entry_bytes {
+        let cap = entry_limit(entry.name_raw(), &limits);
+        if entry.size() > cap {
             return Err(format!(
-                "archive entry {index} declares {} bytes (limit {})",
-                entry.size(),
-                limits.max_entry_bytes
+                "archive entry {index} declares {} bytes (limit {cap})",
+                entry.size()
             ));
         }
         declared_total = declared_total.saturating_add(entry.size());
@@ -91,13 +125,11 @@ pub(crate) fn check_ooxml<R: Read + Seek>(reader: R, limits: Limits) -> Result<(
         if entry.is_dir() {
             continue;
         }
-        let copied = io::copy(&mut entry.take(limits.max_entry_bytes + 1), &mut io::sink())
+        let cap = entry_limit(entry.name_raw(), &limits);
+        let copied = io::copy(&mut entry.take(cap + 1), &mut io::sink())
             .map_err(|e| format!("corrupt archive entry {index}: {e}"))?;
-        if copied > limits.max_entry_bytes {
-            return Err(format!(
-                "archive entry {index} inflates past {} bytes",
-                limits.max_entry_bytes
-            ));
+        if copied > cap {
+            return Err(format!("archive entry {index} inflates past {cap} bytes"));
         }
         actual_total = actual_total.saturating_add(copied);
         if actual_total > limits.max_total_bytes {
@@ -159,6 +191,7 @@ mod tests {
         Limits {
             max_entries: 4,
             max_entry_bytes: 1024,
+            max_xml_bytes: 512,
             max_total_bytes: 2048,
         }
     }
@@ -251,6 +284,39 @@ mod tests {
     }
 
     #[test]
+    fn xml_parts_have_a_smaller_cap_than_other_parts() {
+        // 800 bytes: over the 512 byte XML cap, under the 1024 byte cap.
+        let xml = build(
+            &[("word/document.xml", vec![b'a'; 800])],
+            CompressionMethod::Deflated,
+        );
+        let err = check(&xml, small()).unwrap_err();
+        assert!(
+            err.contains("inflates") || err.contains("declares"),
+            "{err}"
+        );
+        let media = build(
+            &[("word/media/image1.png", vec![b'a'; 800])],
+            CompressionMethod::Deflated,
+        );
+        check(&media, small()).unwrap();
+    }
+
+    #[test]
+    fn read_checked_returns_the_bytes_it_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        let bytes = build(&[("a.xml", b"<a/>".to_vec())], CompressionMethod::Stored);
+        let path = dir.path().join("ok.docx");
+        std::fs::write(&path, &bytes).unwrap();
+        assert_eq!(read_checked(&path).unwrap(), bytes);
+        let big = dir.path().join("big.bin");
+        std::fs::write(&big, vec![0u8; 4096]).unwrap();
+        assert!(read_checked_with(&big, small())
+            .unwrap_err()
+            .contains("larger than"));
+    }
+
+    #[test]
     fn duplicate_entry_names_are_refused() {
         let bytes = build(
             &[("a.xml", b"first".to_vec()), ("b.xml", b"second".to_vec())],
@@ -278,6 +344,6 @@ mod tests {
 
     #[test]
     fn a_missing_file_is_an_error_not_a_panic() {
-        assert!(check_ooxml_file(Path::new("/nonexistent/definitely-not-here.docx")).is_err());
+        assert!(read_checked(Path::new("/nonexistent/definitely-not-here.docx")).is_err());
     }
 }
