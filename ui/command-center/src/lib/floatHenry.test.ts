@@ -292,8 +292,8 @@ describe('the widget shows the same Henry as World', () => {
   it('uses the hero kit builder and URL that World uses, and no legacy Henry', () => {
     const widget = read('../FloatWidgetApp.tsx');
     const world = read('../components/world/forum/HeroGardenKit.tsx');
-    // World: agentKitUrl() + buildHeroRobot(scene, id)
-    expect(world).toMatch(/useGLTF\(agentKitUrl\(\)/);
+    // World: the same agentKitUrl (with its retry number) + buildHeroRobot(scene, id)
+    expect(world).toMatch(/useGLTF\(agentKitUrl\(attempt\)/);
     expect(world).toMatch(/buildHeroRobot\(scene,id\)/);
     // Widget: the very same exports.
     expect(widget).toMatch(/useGLTF\(agentKitUrl\(\)/);
