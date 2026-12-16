@@ -74138,6 +74138,14 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             );
             tokio::spawn(async move {
                 token.cancelled().await;
+                // The real completion tracker holds this mark from before it
+                // stamps the receipt terminal until the card has moved. Without
+                // it there is a window in which the receipt reads terminal
+                // while the card is still in progress, and a poll landing in it
+                // parks the goal as stalled (`next_drain_action`), so nothing
+                // is re-dispatched. Three awaited writes on a slow runner make
+                // that window wide.
+                let _completion = CompletionInFlight::begin(&card_id);
                 record_last_attempt_end(&pool, &card_id, &session, "worker_failed").await;
                 r1_stamp_attempts(
                     &pool,
