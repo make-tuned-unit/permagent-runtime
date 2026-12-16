@@ -9,6 +9,7 @@ import { observatoryPadPerimeter, observatoryWingHullGeometry, terraceHullGeomet
 import { CraftedLibrary } from './CraftedLibrary';
 import { CraftedDesks } from './CraftedDesks';
 import { GardenAssetBoundary } from './GardenAssetBoundary';
+import { worldMark } from './worldMarks';
 import { DetailBuilder, finishDetails, material as makeMaterial } from './habitatGeometry';
 import { COMMONS_SURFACE_Y, HABITAT_BEDS, HABITAT_STATIONS, habitatElevation, habitatHeight, type Point3 } from './habitatLayout';
 import { WATER_COURT } from './habitatWaterFlow';
@@ -30,7 +31,7 @@ function SurfaceMaps({built}:{built:Architecture | null}){
 
 export function HabitatArchitecture({onReady}:{onReady?:()=>void}){
   const built=useForumBuild('buildHabitatArchitecture',()=>buildHabitatArchitecture(),[],disposeBuilt);
-  useEffect(()=>{if(built)onReady?.();},[built,onReady]);
+  useEffect(()=>{if(built){worldMark('architecture');onReady?.();}},[built,onReady]);
   return <>
     <GardenAssetBoundary onFailure={()=>{}}>
       <Suspense fallback={null}><SurfaceMaps built={built}/></Suspense>

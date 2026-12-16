@@ -23,10 +23,11 @@ export function invalidateShadows() { active.forEach(tracker => tracker.mark());
  */
 export function installShadowGovernor(gl: WebGLRenderer, scene: Scene, camera: Camera, now: () => number = () => performance.now()): () => void {
   const tracker = new ShadowDirtyTracker(), render = gl.render, previousAuto = gl.shadowMap.autoUpdate;
-  let governed = gl.shadowMap, stray = 0;
+  let governed = gl.shadowMap, stray = 0, released = false;
   const adopt = () => { if (gl.shadowMap !== governed) { governed = gl.shadowMap; tracker.mark(); } governed.autoUpdate = false; };
   adopt(); active.add(tracker);
-  gl.render = function (target: Parameters<typeof render>[0], viewpoint: Parameters<typeof render>[1]) {
+  const wrapper = function (target: Parameters<typeof render>[0], viewpoint: Parameters<typeof render>[1]) {
+    if (released) return render.call(gl, target, viewpoint);
     adopt();
     if (target === scene) {
       if (viewpoint === camera) stray = 0;
@@ -35,12 +36,17 @@ export function installShadowGovernor(gl: WebGLRenderer, scene: Scene, camera: C
     }
     return render.call(gl, target, viewpoint);
   } as typeof render;
+  gl.render = wrapper;
   const canvas = gl.domElement, restored = () => { adopt(); };
   canvas.addEventListener('webglcontextrestored', restored);
   return () => {
     canvas.removeEventListener('webglcontextrestored', restored);
     active.delete(tracker);
-    gl.render = render; gl.shadowMap.autoUpdate = previousAuto; gl.shadowMap.needsUpdate = true;
+    // Another wrapper (the program gate) may sit on top of this one: only unwrap when this is still the outermost,
+    // otherwise leave it in the chain as a pass-through.
+    released = true;
+    if (gl.render === wrapper) gl.render = render;
+    gl.shadowMap.autoUpdate = previousAuto; gl.shadowMap.needsUpdate = true;
   };
 }
 

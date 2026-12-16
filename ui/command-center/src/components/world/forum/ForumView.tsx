@@ -1,9 +1,14 @@
 import { useForumStartupStage } from './useForumStartupStage';
+import { worldMark } from './worldMarks';
 import { ForumActivity, ForumCanvasActivity } from './ForumActivity';
 import { ForumLightingPreparation, clearForumLightingPreparation } from './ForumLightingPreparation';
 import { useForumLightingReadiness } from './useForumLightingReadiness';
-import { ForumStageBoundary, ForumStageReady, ForumStageStatus, WORLD_READY_BUDGET_MS, type ForumStageState } from './ForumStageStatus';
-import { clearUnsettledForumAssets, useForumAssetHealth } from './forumAssetRetry';
+import { ForumStageBoundary, ForumStageReady, ForumRevealReady, ForumStageStatus, WORLD_READY_BUDGET_MS, WORLD_REVEAL_DEADLINE_MS, type ForumStageState } from './ForumStageStatus';
+import { ForumProgramGate } from './ForumProgramGate';
+import { ForumLoadingCover } from './ForumLoadingCover';
+import { useKitPart, checkKitManifest } from './useKitPart';
+import { useForumReducedMotion } from './useForumReducedMotion';
+import { clearForumAsset, clearUnsettledForumAssets, useForumAssetHealth } from './forumAssetRetry';
 import { useAppNavigationRequests, consumeNavigationRequest } from '../../../lib/appNavigationRequests';
 import { HabitatScene, HabitatLighting, HabitatNavigation } from './HabitatScene';
 import { OrchestratorConversation } from './OrchestratorConversation';
@@ -75,7 +80,11 @@ import { setWorldInstanceVisible } from '../../../lib/floatHenryState';
 import {
   acceptsAgentsKitManifestVersion,
   acceptsHeroKitManifestVersion,
+  agentKitUrl,
+  setAgentKitAttempt,
+  withKitAttempt,
   agentsKitManifestUrl,
+  HERO_KIT_URL,
   getWorldAgents,
   heroKitManifestUrl,
 } from './heroRobot';
@@ -296,30 +305,30 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
   const [directing,setDirecting]=useState<string|null>(null);
   const [follow,setFollow]=useState<string|null>(null);
   const [conversation,setConversation]=useState(false);
-  const [kitReady, setKitReady] = useState(false);
-  const [assetNotice,setAssetNotice]=useState('');
-  const kitFailure=useCallback(()=>{setKitReady(false);setAssetNotice('Detailed assets could not load. The walkable garden and agent controls remain available.');},[]);
-  // Retry World re-reads the kit manifest too: a failed read otherwise leaves the garden without its agents for the session.
-  const [kitAttempt,setKitAttempt]=useState(0);
-  useEffect(()=>{
-    let cancelled=false;
-    const mode=getWorldAgents();
-    setKitReady(false);
-    const loadManifest = (url: string) => fetch(url).then(r => r.ok ? r.json() : null).catch(() => null);
-    if (mode === 'v4') {
-      Promise.all([
-        loadManifest(heroKitManifestUrl()),
-        loadManifest(agentsKitManifestUrl()),
-      ]).then(([heroManifest, agentsManifest]) => {
-        if (cancelled) return;
-        if (acceptsHeroKitManifestVersion(heroManifest?.version) && acceptsAgentsKitManifestVersion(agentsManifest?.version)) setKitReady(true);
-      });
-    } else {
-      loadManifest(heroKitManifestUrl())
-        .then(manifest => { if (!cancelled && acceptsHeroKitManifestVersion(manifest?.version)) setKitReady(true); });
-    }
-    return()=>{cancelled=true;};
-  },[kitAttempt]);
+  // The garden decor and the agents load, fail and retry independently: a failed decor asset never
+  // takes the agents away and the reverse. Neither falls back to the old characters.
+  const worldAgents = useMemo(() => getWorldAgents(), []);
+  // The URL each kit last asked for, so a retry cancels exactly that request.
+  const decorUrl = useRef(HERO_KIT_URL);
+  const decor = useKitPart(
+    useCallback(() => checkKitManifest(heroKitManifestUrl(), acceptsHeroKitManifestVersion), []),
+    { enabled: compact, onRetry: useCallback(() => clearForumAsset(decorUrl.current), []) },
+  );
+  const agents = useKitPart(
+    useCallback(() => worldAgents === 'v4'
+      ? checkKitManifest(agentsKitManifestUrl(), acceptsAgentsKitManifestVersion)
+      : checkKitManifest(heroKitManifestUrl(), acceptsHeroKitManifestVersion), [worldAgents]),
+    { enabled: compact, onRetry: useCallback(() => clearForumAsset(agentKitUrl()), []) },
+  );
+  decorUrl.current = withKitAttempt(HERO_KIT_URL, decor.urlAttempt);
+  // Portraits and the Agora read the agent kit URL from here, so they share the garden's copy (idempotent).
+  setAgentKitAttempt(agents.urlAttempt);
+  const [architectureReady, setArchitectureReady] = useState(false);
+  const [plantingReady, setPlantingReady] = useState(false);
+  const architecturePrepared = useCallback(() => { setArchitectureReady(true); }, []);
+  const plantingPrepared = useCallback(() => { setPlantingReady(true); }, []);
+  const kitNoticeBase = agents.phase === 'failed' ? 'The agents could not load. Their controls remain available.'
+    : decor.phase === 'failed' ? 'Some garden detail could not load. The walkable garden and agent controls remain available.' : '';
   const places = compact ? HABITAT_PLACES : DISTRICTS;
   // The agent wears the name its user gave it, everywhere. `useOrchestratorName`
   // reads that from the daemon; the store's `agentName` is the same name kept
@@ -353,14 +362,30 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
   }, [active]);
   const [stageState, setStageState] = useState<ForumStageState>('loading');
   const [stageAttempt, setStageAttempt] = useState(0);
-  const stageReady = useCallback(() => setStageState(state => state === 'failed' ? state : 'ready'), []);
+  const [revealed, setRevealed] = useState(false);
+  const skippedFrames = useRef(0);
+  // Ground, structures and planting belong to one layout: switching layout (or leaving the campus) starts them over.
+  useEffect(() => { setHabitatReady(false); setArchitectureReady(false); setPlantingReady(false); }, [compact]);
+  const [revealFrames, setRevealFrames] = useState(false);
+  const stageReady = useCallback(() => { worldMark('stage-ready'); setStageState(state => state === 'failed' ? state : 'ready'); }, []);
   const stageFailed = useCallback(() => setStageState('failed'), []);
   const retryStage = useCallback(() => {
     // Without this the remounted Canvas re-throws the cached failure (or waits on the stalled request) and Retry never recovers.
     clearUnsettledForumAssets();
-    setAssetNotice(''); setKitAttempt(n => n + 1);
-    setStageState('loading'); setHabitatReady(false); setStageAttempt(n => n + 1);
-  }, []);
+    decor.retry(); agents.retry();
+    clearForumLightingPreparation(requestedAppearance); light.retry();
+    setStageState('loading'); setHabitatReady(false); setArchitectureReady(false); setPlantingReady(false); setRevealed(false); setRevealFrames(false); setStageAttempt(n => n + 1);
+  }, [decor.retry, agents.retry, light.retry, requestedAppearance]);
+  // When the browser restores a lost context everything drawn into GPU targets (the baked environment, texture uploads)
+  // is gone, so the World is rebuilt from the start behind the cover instead of being declared usable. Context losses
+  // that keep coming (a few within half a minute) stop the rebuilding and leave the notice with Retry.
+  const restoreTimes = useRef<number[]>([]);
+  const stageRestored = useCallback(() => {
+    const now = Date.now();
+    restoreTimes.current = [...restoreTimes.current.filter(t => now - t < 30_000), now];
+    if (restoreTimes.current.length > 2) return;
+    retryStage();
+  }, [retryStage]);
   useEffect(() => {
     if (!onPanel || !pageVisible || stageState !== 'loading') return;
     const timer = window.setTimeout(() => setStageState('slow'), WORLD_READY_BUDGET_MS);
@@ -375,10 +400,43 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
     const timer = window.setTimeout(() => setScenerySlow(true), WORLD_READY_BUDGET_MS);
     return () => window.clearTimeout(timer);
   }, [assetHealth.pending > 0]);
-  const sceneryNotice = assetNotice || (assetHealth.timedOut > 0 ? 'The World\u2019s scenery did not load. The walkable garden and agent controls remain available.' : scenerySlow && stageState === 'ready' ? 'Still loading the World\u2019s scenery\u2026' : '');
+  // A scene shown by the deadline while the agents are still arriving says so, with a Retry, rather than looking finished.
+  const lightingFinal = light.error && !light.slow;
+  const lightingPending = light.pending || (light.error && !!light.slow);
+  const lightingNotice = lightingFinal && !light.applied ? `Could not apply ${requestedAppearance} lighting.` : '';
+  const kitNotice = kitNoticeBase || lightingNotice || (compact && revealed && agents.phase === 'loading' ? 'Still loading the agents. Their controls remain available.' : '');
+  const sceneryNotice = kitNotice || (assetHealth.timedOut > 0 ? 'The World\u2019s scenery did not load. The walkable garden and agent controls remain available.' : scenerySlow && stageState === 'ready' ? 'Still loading the World\u2019s scenery\u2026' : '');
   const startupStage = useForumStartupStage(active, 4);
+  useEffect(() => { if (startupStage > 0) worldMark(`stage-${startupStage}`); }, [startupStage]);
   const [habitatReady, setHabitatReady] = useState(false);
-  const habitatPrepared = useCallback(() => setHabitatReady(true), []);
+  const habitatPrepared = useCallback(() => { worldMark('ground'); setHabitatReady(true); }, []);
+  // The scene is revealed once, when the ground, the structures, the planting, the lighting and the
+  // agents all exist (or have finally failed, which the notice reports) and a frame showing them has
+  // been drawn. Until then the cover hides the canvas, so nothing is ever seen half built.
+  const kitSettled = decor.phase !== 'loading' && agents.phase !== 'loading';
+  const sceneComplete = stageState === 'ready' && ((light.skyReady && light.environmentReady) || lightingFinal) && (!compact || (habitatReady && architectureReady && plantingReady && kitSettled));
+  useEffect(() => { if (sceneComplete && revealFrames) { worldMark('revealed', { skipped: skippedFrames.current }); setRevealed(true); } }, [sceneComplete, revealFrames]);
+  // A scene that is still incomplete after this long is shown as it is, with the notice and Retry, rather than kept behind the cover forever.
+  useEffect(() => {
+    if (!onPanel || !pageVisible || revealed) return;
+    const timer = window.setTimeout(() => setRevealed(true), WORLD_REVEAL_DEADLINE_MS);
+    return () => window.clearTimeout(timer);
+  }, [onPanel, pageVisible, revealed, stageAttempt]);
+  const [coverSlow, setCoverSlow] = useState(false);
+  useEffect(() => {
+    if (!onPanel || !pageVisible || revealed) { setCoverSlow(false); return; }
+    const timer = window.setTimeout(() => setCoverSlow(true), WORLD_READY_BUDGET_MS * 2);
+    return () => window.clearTimeout(timer);
+  }, [onPanel, pageVisible, revealed, stageAttempt]);
+  const reducedMotion = useForumReducedMotion();
+  // Whatever the canvas hosts (place tags, labels) stays out of the tab order while the cover hides it.
+  useEffect(() => {
+    const host = worldRef.current?.querySelector('.forum-canvas');
+    if (!host) return;
+    if (revealed) host.removeAttribute('inert'); else host.setAttribute('inert', '');
+  });
+  // What the status box says while the cover is up.
+  const coverState: ForumStageState = revealed ? stageState : stageState === 'failed' ? 'failed' : stageState === 'slow' || coverSlow ? 'slow' : 'loading';
   useEffect(() => {
     const store = useCommandCenter.getState();
     store.setWorldConversationActive(conversation && active);
@@ -732,7 +790,9 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
             to the route Suspense, which hides this whole view (HUD, stage status, Retry). */}
         <Suspense fallback={null}>
         {startupStage >= 2 && onPanel && pageVisible && <ForumLightingPreparation key={`${requestedAppearance}:${compact}:${light.attempt}`} appearance={requestedAppearance} compact={compact} attempt={light.attempt} onPrepared={light.prepared} onFailure={light.failed} />}
-        <ForumStageReady active={active && startupStage >= 4 && (!compact || habitatReady)} onReady={stageReady} onFailure={stageFailed} />
+        <ForumProgramGate active={!revealed} />
+        <ForumRevealReady active={sceneComplete} onReady={info => { skippedFrames.current = info?.skipped ?? 0; setRevealFrames(true); }} />
+        <ForumStageReady onRestored={stageRestored} active={active && startupStage >= 4 && (!compact || habitatReady)} onReady={stageReady} onFailure={stageFailed} />
         {startupStage >= 2 && (agoraOpen ? <MeshAgora walking={walking} room={agoraRoom} meeting={table.meeting} wide={wide} /> : compact ? <HabitatLighting appearance={appearance} skyAttempt={light.attempt} /> : <ForumLighting appearance={appearance} />)}
         {/* The forum is hidden rather than unmounted while the Agora is open:
             an invisible group costs no draw calls, and keeping it mounted means
@@ -742,13 +802,13 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
           {!agoraOpen && <ForumPeerPresence room={agoraRoom} compact={compact} />}
           {!agoraOpen && <AgoraThreshold compact={compact} night={appearance==='night'} onEnter={enterMesh}/>}
           {compact && <GardenEscarpment night={appearance==='night'}/>}
-          {compact ? <><HabitatScene night={appearance==='night'} onReady={habitatPrepared} directing={picking ? selected : null} onDirected={(_,ok)=>{if(ok)setDirecting(null);}} />{startupStage >= 3 && kitReady && <GardenAssetBoundary onFailure={kitFailure}><Suspense fallback={null}><HeroGardenDecor night={appearance==='night'} /></Suspense></GardenAssetBoundary>}</> : <VaultBoundary fallback={<Fallback />}><Suspense fallback={<Fallback />}><ForumAsset /></Suspense></VaultBoundary>}
+          {compact ? <><HabitatScene night={appearance==='night'} onReady={habitatPrepared} onArchitecture={architecturePrepared} onPlanting={plantingPrepared} directing={picking ? selected : null} onDirected={(_,ok)=>{if(ok)setDirecting(null);}} />{startupStage >= 3 && decor.mount && <GardenAssetBoundary key={decor.attempt} onFailure={decor.reportFailure}><Suspense fallback={null}><HeroGardenDecor night={appearance==='night'} onBuilt={decor.reportBuilt} attempt={decor.urlAttempt} /></Suspense></GardenAssetBoundary>}</> : <VaultBoundary fallback={<Fallback />}><Suspense fallback={<Fallback />}><ForumAsset /></Suspense></VaultBoundary>}
           <ForumEnvironment appearance={appearance} active={onPanel && pageVisible} attempt={light.attempt} request={requestedAppearance} onApplied={light.didApply} onFailure={light.failed} />
           {compact && !agoraOpen && !conversation && !clearView && <AgentTrail id={selected} />}
           {compact && <HabitatOrrery conversation={conversation} onOverview={showOverview} />}
           {!compact && <ForumWater />}
           {!compact && <Suspense fallback={null}><ForumShips /></Suspense>}
-          {startupStage >= 3 && <Suspense fallback={null}>{compact && kitReady ? <GardenAssetBoundary onFailure={kitFailure}><HeroGardenAgents conversation={conversation} following={follow} directing={picking ? selected : null} socialActive={onPanel && pageVisible} selected={clearView ? '' : selected} hovered={clearView ? null : hovered} orchestratorName={configuredName||'Your orchestrator'} onHover={setHovered} onSelect={selectAndFocusAgent} /></GardenAssetBoundary> : <ForumAgents compact={compact} hoveredAgent={hovered} onHoverAgent={setHovered} onSelectAgent={id => selectAndFocusAgent(id, { markUnsaved: true })} />}</Suspense>}
+          {startupStage >= 3 && <Suspense fallback={null}>{compact ? agents.mount && <GardenAssetBoundary key={agents.attempt} onFailure={agents.reportFailure}><HeroGardenAgents conversation={conversation} following={follow} directing={picking ? selected : null} socialActive={onPanel && pageVisible} selected={clearView ? '' : selected} hovered={clearView ? null : hovered} orchestratorName={configuredName||'Your orchestrator'} onHover={setHovered} onSelect={selectAndFocusAgent} onBuilt={agents.reportBuilt} attempt={agents.urlAttempt} /></GardenAssetBoundary> : <ForumAgents compact={compact} hoveredAgent={hovered} onHoverAgent={setHovered} onSelectAgent={id => selectAndFocusAgent(id, { markUnsaved: true })} />}</Suspense>}
         </group>}
         {active && flying
           ? <Suspense fallback={null}><ForumFlight
@@ -768,7 +828,9 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
         </Suspense>
         <PerfSampler />
       </Canvas>}</ForumStageBoundary>
-      <ForumStageStatus state={stageState} onRetry={retryStage} />
+      <p className="forum-sr-only" role="status">{revealed && stageState === 'ready' && !(compact && agents.phase === 'loading') ? 'World ready.' : ''}</p>
+      <ForumLoadingCover key={stageAttempt} revealed={revealed} reducedMotion={reducedMotion} />
+      <ForumStageStatus state={coverState} onRetry={retryStage} />
       {/* The left edge is ONE column, not five boxes each pinned to the corner
           with its own hand-tuned offset. The place rail was added to that
           corner after the cards were, open by default and on top of them, and
@@ -782,7 +844,7 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
       {/* First in the lane and never dismissible: an unpaired or refused tab
           otherwise reads as a quiet world (see ForumAuthNotice). */}
       <ForumAuthNotice compact={compact} />
-      {sceneryNotice && stageState !== 'failed' && <div className="habitat-asset-alert" role="status">{sceneryNotice}{(assetNotice || assetHealth.timedOut > 0) && <> <Button size="legacy" colors={colors} flashSuccess={false} onClick={retryStage}>Retry World</Button></>}</div>}
+      {sceneryNotice && stageState !== 'failed' && <div className="habitat-asset-alert" role="status">{sceneryNotice}{(kitNotice || assetHealth.timedOut > 0) && <> <Button size="legacy" colors={colors} flashSuccess={false} onClick={retryStage}>Retry World</Button></>}</div>}
       {!agoraOpen && !cards.isDismissed('brand') && (
         <header className="forum-brand">
           <DismissCard label="the world title" onDismiss={() => cards.dismiss('brand')} />
@@ -882,8 +944,8 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
       {compact && !agoraOpen && !conversation && <Button size="regular" className="world-water-garden" colors={colors}
         variant={waterGarden && !walking ? 'ghostOn' : 'bare'} flashSuccess={false}
         aria-pressed={waterGarden && !walking} onClick={() => framePreset('water')}>Water garden</Button>}
-      <WorldAppearance lighting={lighting} onLighting={setLighting} compact={compact} pending={light.pending} failed={Boolean(light.error)}
-        status={light.error ? `Could not apply ${requestedAppearance} lighting. Previous lighting retained.` : light.pending ? `Preparing ${requestedAppearance} lighting…${light.applied ? ` ${light.applied === 'day' ? 'Day' : 'Night'} is still applied.` : ''}` : `${light.applied === 'day' ? 'Day' : 'Night'} lighting applied.`}
+      <WorldAppearance lighting={lighting} onLighting={setLighting} compact={compact} pending={lightingPending} failed={lightingFinal}
+        status={lightingFinal ? `Could not apply ${requestedAppearance} lighting. Previous lighting retained.` : lightingPending ? `Preparing ${requestedAppearance} lighting…${light.applied ? ` ${light.applied === 'day' ? 'Day' : 'Night'} is still applied.` : ''}` : `${light.applied === 'day' ? 'Day' : 'Night'} lighting applied.`}
         onRetry={() => { clearForumLightingPreparation(requestedAppearance); light.retry(); }}
         onLayout={()=>{if(agoraOpen)exitAgoraToForum();setWalking(false);setFlying(false);setAgoraOpen(false);setWalkFrom(null);setWalkStartOverride(null);setDistrictId('commons');setFollow(null);setFocusAgent(null);setPreset(null);setCompact(v=>!v);}} />
       {!compact && !agoraOpen && <div className="forum-fly"><Button size="legacy" colors={colors} variant={flying?'ghostOn':'ghost'} flashSuccess={false} style={SCENE_BUTTON} onClick={()=>{

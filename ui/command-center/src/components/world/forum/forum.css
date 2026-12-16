@@ -639,7 +639,9 @@
      content, and would push the bottom cards out of the frame. The floor is
      the handle's arrow and padding, so the way back to the places stays on
      screen however little height is left (see the handle rules below). */
-  flex: 1 1 auto;
+  /* Basis 0, not auto: the rail's own content height must not claim room the cards below need (a notice above
+     the rail otherwise pushed the Collaborators card off the bottom). It still grows into whatever is left. */
+  flex: 1 1 0;
   min-height: 38px;
   display: flex;
   align-items: flex-start;

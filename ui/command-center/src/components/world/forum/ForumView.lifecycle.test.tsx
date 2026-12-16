@@ -24,6 +24,7 @@ vi.mock('@react-three/fiber', async () => {
       });
       return <Context.Provider value={state}><div ref={host} data-canvas={className ?? 'portrait'}>{className === 'forum-canvas' ? pick(children) : children}</div></Context.Provider>;
     },
+    useLoader: Object.assign(() => null, { clear() {} }),
     useThree: (selector?: (value: any) => any) => { const value = React.useContext(Context); return selector ? selector(value) : value; },
     useFrame: (callback: (...args: any[]) => void) => { const value = React.useContext(Context); React.useEffect(() => { const set = gpu.frames.get(value.gl.domElement); const frame = () => callback({ ...value, clock: { elapsedTime: 0 } }, 1 / 60); set?.add(frame); return () => { set?.delete(frame); }; }, [value, callback]); },
   };
@@ -113,10 +114,11 @@ it('defers every canvas until first visibility and cancels idle timers for reduc
   const idleBefore = gpu.invalidations;
   act(() => vi.advanceTimersByTime(1000));
   expect(gpu.invalidations).toBe(idleBefore);
-  expect(vi.getTimerCount()).toBe(0);
+  // Exactly the loading cover's two timers (slow notice, reveal deadline): the mocked Canvas never completes the scene.
+  expect(vi.getTimerCount()).toBe(2);
 });
 
-it('keeps context-loss recovery visible until an explicit retry', () => {
+it('shows context-loss recovery until the context is restored or Retry is pressed, then rebuilds the canvas', () => {
   show(true);
   const canvas = host.querySelector('[data-canvas="forum-canvas"] canvas')!;
   const lost = new Event('webglcontextlost', { cancelable: true });
@@ -124,6 +126,16 @@ it('keeps context-loss recovery visible until an explicit retry', () => {
   expect(lost.defaultPrevented).toBe(true);
   tick();
   expect(host.textContent).toContain('World could not start.');
+  const created = gpu.created;
   click('Retry World'); tick();
   expect(host.textContent).not.toContain('World could not start.');
+  expect(gpu.created).toBeGreaterThan(created); // a fresh canvas, not the lost one
+  const second = host.querySelector('[data-canvas="forum-canvas"] canvas')!;
+  act(() => second.dispatchEvent(new Event('webglcontextlost', { cancelable: true })));
+  tick();
+  expect(host.textContent).toContain('World could not start.');
+  const rebuilt = gpu.created;
+  act(() => second.dispatchEvent(new Event('webglcontextrestored'))); tick();
+  expect(host.textContent).not.toContain('World could not start.');
+  expect(gpu.created).toBeGreaterThan(rebuilt); // restoring rebuilds rather than trusting the old scene
 });

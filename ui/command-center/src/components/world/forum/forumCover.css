@@ -1,0 +1,22 @@
+/* Sits over the canvas and under every HUD lane. Opaque while the scene builds. */
+.forum-cover {
+  position: absolute;
+  inset: 0;
+  z-index: var(--forum-z-cover, 1);
+  pointer-events: auto;
+  background:
+    radial-gradient(ellipse at 50% 42%, color-mix(in srgb, var(--forum-accent, #5ab) 10%, transparent), transparent 62%),
+    var(--forum-bg);
+  opacity: 1;
+  transition: opacity 250ms var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+}
+.forum-cover[data-revealed='true'] { opacity: 0; pointer-events: none; }
+.forum-cover[data-reduced='true'] { transition-duration: 150ms; }
+/* Day: a pale sky, so the reveal does not flash from dark to bright. */
+.forum-shell[data-appearance='day'] .forum-cover {
+  background: linear-gradient(to bottom, #b9d4e6 0%, #dfe6dc 62%, #e6dcc4 100%);
+}
+/* The loading/slow/failed box sits above the cover, centred, and lets clicks through except on its button. */
+.forum-stage-status { z-index: var(--forum-z-status, 6); }
+/* Announced to screen readers when the cover lifts; not drawn. */
+.forum-sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
