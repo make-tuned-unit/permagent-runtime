@@ -373,4 +373,36 @@ describe('GrowAnalytics - first-party stats request discipline', () => {
     expect(signals[0].aborted).toBe(true);
     expect(signals[1].aborted).toBe(false);
   });
+
+  it('polls while enabled-but-not-receiving without stacking requests, and a user action forces a reload', async () => {
+    vi.useFakeTimers();
+    try {
+      const signals: AbortSignal[] = [];
+      apiFetch.mockImplementation((url: string, options?: RequestInit) => {
+        if (url.includes('/analytics/first_party/stats')) {
+          if (options?.signal) signals.push(options.signal);
+          return new Promise(() => {}); // never answers
+        }
+        if (url.endsWith('/analytics/first_party')) {
+          return Promise.resolve({ enabled: true, snippet: '', agentPrompt: '' });
+        }
+        if (url.includes('/analytics/connection')) return Promise.resolve({ connected: false });
+        return Promise.resolve({});
+      });
+      await act(async () => {
+        root.render(<GrowAnalytics project={project} posts={[]} colors={colors} />);
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      // Three 10 s polls fired, none started a second request.
+      expect(statsCalls()).toHaveLength(1);
+      // A click on Retry/Refresh (force) replaces the request in flight.
+      const refresh = Array.from(container.querySelectorAll('button')).find((b) => /refresh/i.test(b.textContent ?? ''));
+      expect(refresh, 'Refresh button').toBeTruthy();
+      await act(async () => { refresh!.click(); });
+      expect(statsCalls().length).toBeGreaterThan(1);
+      expect(signals[0].aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

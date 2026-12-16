@@ -41,7 +41,10 @@ export function FirstPartyAnalyticsPanel({
   /** State of the stats request. Loading and failed must never read as
    *  "no data": only a successful answer can say that. */
   statsState?: LoadState;
-  onRefresh: () => void;
+  /** Reload the stats. Anything the owner does forces a reload; only the
+   *  background poll passes `{ poll: true }`, which may be skipped while a
+   *  request is already running. */
+  onRefresh: (opts?: { poll?: boolean }) => void;
   deltaBadge?: ReactNode;
 }) {
   const [setup, setSetup] = useState<(FirstPartySetup & SnippetOptionsView) | null>(null);
@@ -76,7 +79,7 @@ export function FirstPartyAnalyticsPanel({
   // needs no manual refresh. 10s is plenty; stops once live.
   useEffect(() => {
     if (!setup?.enabled || stats?.receiving) return;
-    const interval = setInterval(onRefresh, 10_000);
+    const interval = setInterval(() => onRefresh({ poll: true }), 10_000);
     return () => clearInterval(interval);
   }, [setup?.enabled, stats?.receiving, onRefresh]);
 

@@ -153,8 +153,9 @@ export function GrowAnalytics({
   // One request at a time. The panel polls every 10 s until the collector is
   // receiving, and on a big project one stats read takes minutes: without this
   // guard every poll started another request on top of the unfinished one, and
-  // the server was left computing dozens of identical aggregates. `force`
-  // (the Retry button) replaces the request in flight instead of skipping.
+  // the server was left computing dozens of identical aggregates. Only the
+  // poll skips; `force` (Refresh, Retry, Enable, Set drain, Rotate secret)
+  // replaces the request in flight so fresh data always appears.
   const loadFpStats = useCallback((id: string, force = false) => {
     if (fpAbort.current && !force) return;
     fpAbort.current?.abort();
@@ -327,7 +328,7 @@ export function GrowAnalytics({
       projectId={project.id}
       stats={fpStats}
       statsState={fpState}
-      onRefresh={() => loadFpStats(project.id)}
+      onRefresh={(opts) => loadFpStats(project.id, !opts?.poll)}
     />
   );
 
