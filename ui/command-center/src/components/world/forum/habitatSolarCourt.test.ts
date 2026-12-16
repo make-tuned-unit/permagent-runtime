@@ -82,7 +82,8 @@ describe('Solar court', () => {
       owned.forEach(m => m.dispose());
       maps.forEach(m => m.dispose());
     }
-  });
+  // Coverage instrumentation makes this whole-build check about ten times slower.
+  }, 60_000);
 
   it('keeps the new overhead objects clear of the walking surface and agent sight lines', () => {
     const finishes = {
