@@ -838,9 +838,9 @@ fn probe_model_loaded_on_this_thread(model: &str) -> (bool, Option<String>) {
     }
 }
 
-/// The scoped override for tests: the turned-off list for THIS thread only.
-/// Nothing process-wide changes, so tests running in parallel never see it.
-/// (A test using it must stay on one thread: a plain `#[tokio::test]` does.)
+// The scoped override for tests: the turned-off list for THIS thread only.
+// Nothing process-wide changes, so tests running in parallel never see it.
+// (A test using it must stay on one thread: a plain `#[tokio::test]` does.)
 #[cfg(test)]
 thread_local! {
     static TEST_OFF: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
