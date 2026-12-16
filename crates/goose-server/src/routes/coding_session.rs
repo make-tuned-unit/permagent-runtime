@@ -79,15 +79,29 @@ async fn harness_run_view(
     state: &AppState,
     run: HarnessRunSnapshot,
 ) -> Result<HarnessRunView, String> {
-    // Read the live config at the same boundary as budget authorization. A
+    harness_run_view_with(
+        state,
+        run,
+        permagent::cost_router::budget::load_budget_config(),
+    )
+    .await
+}
+
+/// [`harness_run_view`] with the budget ceilings already read. A list of runs
+/// reads the live config once, not once per run: `load_budget_config` is six
+/// uncached config reads (each re-reads and re-parses the YAML file on the
+/// async worker), so the 64-run history page paid for 384 of them.
+async fn harness_run_view_with(
+    state: &AppState,
+    run: HarnessRunSnapshot,
+    budget_config: permagent::cost_router::budget::BudgetConfig,
+) -> Result<HarnessRunView, String> {
+    // The config is read at the same boundary as budget authorization. A
     // projection query error is intentionally propagated: returning a valid
     // looking run with omitted/zero budget would be a false-zero contract.
     let budget = state
         .session_manager()
-        .budget_projection(
-            &run.session_id,
-            permagent::cost_router::budget::load_budget_config(),
-        )
+        .budget_projection(&run.session_id, budget_config)
         .await
         .map_err(|error| error.to_string())?;
     let budget = usable_budget_projection(budget)?;
@@ -203,9 +217,10 @@ async fn active_harness_runs(
         .map_err(durable_read_unavailable)?;
     run_registry::hydrate_harness_runs(persisted);
     let runs = run_registry::list_active_harness_runs();
+    let budget_config = permagent::cost_router::budget::load_budget_config();
     let mut views = Vec::with_capacity(runs.len());
     for run in runs {
-        let view = harness_run_view(&state, run).await.map_err(|error| {
+        let view = harness_run_view_with(&state, run, budget_config).await.map_err(|error| {
             tracing::error!(target: "permagentd::harness", %error, "failed to project active harness run");
             StatusCode::SERVICE_UNAVAILABLE
         })?;
@@ -225,9 +240,10 @@ async fn harness_run_history(
         .list_harness_run_snapshots(true, 64)
         .await
         .map_err(durable_read_unavailable)?;
+    let budget_config = permagent::cost_router::budget::load_budget_config();
     let mut views = Vec::with_capacity(runs.len());
     for run in runs {
-        let view = harness_run_view(&state, run).await.map_err(|error| {
+        let view = harness_run_view_with(&state, run, budget_config).await.map_err(|error| {
             tracing::error!(target: "permagentd::harness", %error, "failed to project historical harness run");
             StatusCode::SERVICE_UNAVAILABLE
         })?;

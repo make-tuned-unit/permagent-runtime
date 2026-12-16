@@ -60,24 +60,6 @@ pub async fn rollup_traffic_sources(
     .await
     .unwrap_or_default();
 
-    let mut by_session: HashMap<String, TrafficAttribution> = HashMap::new();
-    for (session_id, properties, _) in &attr_rows {
-        let Some(sid) = session_id.as_deref().filter(|s| !s.is_empty()) else {
-            continue;
-        };
-        if by_session.contains_key(sid) {
-            continue;
-        }
-        let attr = match properties
-            .as_deref()
-            .and_then(|p| serde_json::from_str::<serde_json::Value>(p).ok())
-        {
-            Some(props) => attribute_from_session_props(&props),
-            None => attribute_from_referrer(None),
-        };
-        by_session.insert(sid.to_string(), attr);
-    }
-
     // 2) First pageview (referrer + utm) per session — fill gaps only.
     let pv_rows = sqlx::query_as::<
         _,
@@ -99,6 +81,96 @@ pub async fn rollup_traffic_sources(
     .fetch_all(pool)
     .await
     .unwrap_or_default();
+
+    // Explicit answer_engine_visit events — first-class AEO even without a
+    // matching session_attribution medium.
+    let aeo_event_rows =
+        sqlx::query_as::<_, (Option<String>, Option<String>)>(sqlx::AssertSqlSafe(format!(
+            "SELECT session_id, properties FROM analytics_events
+         WHERE project_id = ?1 AND kind = 'event' AND name = '{ANSWER_ENGINE_VISIT_EVENT}'
+           AND created_at >= datetime('now', ?2){bot_filter}"
+        )))
+        .bind(project_id)
+        .bind(since)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
+
+    rollup_from_rows(attr_rows, pv_rows, aeo_event_rows)
+}
+
+/// [`rollup_traffic_sources`] over a window already materialized on `conn`
+/// (see `app_views::materialize_analytics_window`; it must carry the event
+/// detail columns and `properties` for [`SESSION_ATTRIBUTION_EVENT`] and
+/// [`ANSWER_ENGINE_VISIT_EVENT`]). Same three row sets and the same fold, read
+/// from the small window table instead of three more passes over
+/// `analytics_events`.
+pub async fn rollup_traffic_sources_on_window(
+    conn: &mut sqlx::SqliteConnection,
+    include_bots: bool,
+) -> TrafficSourceRollup {
+    let bot_filter = if include_bots { "" } else { " AND is_bot = 0" };
+    let table = permagent::app_views::ANALYTICS_WINDOW_TABLE;
+    let attr_rows = sqlx::query_as::<_, AttributionEventRow>(sqlx::AssertSqlSafe(format!(
+        "SELECT session_id, properties, id FROM {table}
+         WHERE kind = 'event' AND name = '{SESSION_ATTRIBUTION_EVENT}'{bot_filter}
+         ORDER BY id ASC"
+    )))
+    .fetch_all(&mut *conn)
+    .await
+    .unwrap_or_default();
+    let pv_rows = sqlx::query_as::<_, PageviewRow>(sqlx::AssertSqlSafe(format!(
+        "SELECT session_id, referrer, utm_source, utm_medium, id FROM {table}
+         WHERE kind = 'pageview'{bot_filter}
+         ORDER BY id ASC"
+    )))
+    .fetch_all(&mut *conn)
+    .await
+    .unwrap_or_default();
+    let aeo_event_rows = sqlx::query_as::<_, AnswerEngineRow>(sqlx::AssertSqlSafe(format!(
+        "SELECT session_id, properties FROM {table}
+             WHERE kind = 'event' AND name = '{ANSWER_ENGINE_VISIT_EVENT}'{bot_filter}
+             ORDER BY id ASC"
+    )))
+    .fetch_all(&mut *conn)
+    .await
+    .unwrap_or_default();
+    rollup_from_rows(attr_rows, pv_rows, aeo_event_rows)
+}
+
+type AttributionEventRow = (Option<String>, Option<String>, i64);
+type PageviewRow = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    i64,
+);
+type AnswerEngineRow = (Option<String>, Option<String>);
+
+/// The fold both read paths share, so they cannot rank sources differently.
+fn rollup_from_rows(
+    attr_rows: Vec<AttributionEventRow>,
+    pv_rows: Vec<PageviewRow>,
+    aeo_event_rows: Vec<AnswerEngineRow>,
+) -> TrafficSourceRollup {
+    let mut by_session: HashMap<String, TrafficAttribution> = HashMap::new();
+    for (session_id, properties, _) in &attr_rows {
+        let Some(sid) = session_id.as_deref().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        if by_session.contains_key(sid) {
+            continue;
+        }
+        let attr = match properties
+            .as_deref()
+            .and_then(|p| serde_json::from_str::<serde_json::Value>(p).ok())
+        {
+            Some(props) => attribute_from_session_props(&props),
+            None => attribute_from_referrer(None),
+        };
+        by_session.insert(sid.to_string(), attr);
+    }
 
     let mut session_counted: HashMap<String, bool> = HashMap::new();
     let mut counts: HashMap<String, i64> = HashMap::new();
@@ -157,20 +229,6 @@ pub async fn rollup_traffic_sources(
             aeo_keys.insert(format!("s:{sid}"));
         }
     }
-
-    // Explicit answer_engine_visit events — first-class AEO even without a
-    // matching session_attribution medium.
-    let aeo_event_rows =
-        sqlx::query_as::<_, (Option<String>, Option<String>)>(sqlx::AssertSqlSafe(format!(
-            "SELECT session_id, properties FROM analytics_events
-         WHERE project_id = ?1 AND kind = 'event' AND name = '{ANSWER_ENGINE_VISIT_EVENT}'
-           AND created_at >= datetime('now', ?2){bot_filter}"
-        )))
-        .bind(project_id)
-        .bind(since)
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default();
 
     for (i, (session_id, properties)) in aeo_event_rows.iter().enumerate() {
         if let Some(sid) = session_id.as_deref().filter(|s| !s.is_empty()) {

@@ -755,6 +755,29 @@ pub async fn list_cards(
     Ok(rows.iter().map(row_to_card).collect())
 }
 
+/// Several cards by id in one query (missing ids are simply absent). Replaces
+/// a `get_card` per id where a caller holds a list of ids.
+pub async fn get_cards_by_ids(pool: &Pool<Sqlite>, ids: &[String]) -> Result<Vec<Card>, String> {
+    let mut cards = Vec::with_capacity(ids.len());
+    // Stay far below SQLite's bound-variable limit.
+    for chunk in ids.chunks(400) {
+        let placeholders = vec!["?"; chunk.len()].join(", ");
+        // `placeholders` is N literal "?" markers; every id is a bound value.
+        let sql = format!(
+            "SELECT id, project_id, card_type, title, description, column_id, position,
+                    created_by, assigned_to, metadata_json, created_at, updated_at, archived_at
+             FROM cards WHERE id IN ({placeholders})"
+        );
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+        for id in chunk {
+            query = query.bind(id);
+        }
+        let rows = query.fetch_all(pool).await.map_err(|e| e.to_string())?;
+        cards.extend(rows.iter().map(row_to_card));
+    }
+    Ok(cards)
+}
+
 pub async fn get_card(pool: &Pool<Sqlite>, card_id: &str) -> Result<Option<Card>, String> {
     get_card_with_executor(pool, card_id).await
 }

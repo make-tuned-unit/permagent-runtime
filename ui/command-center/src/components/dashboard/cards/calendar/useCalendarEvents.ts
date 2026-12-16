@@ -29,7 +29,7 @@ export type CalendarSource = 'eventkit' | 'daemon' | 'none';
 
 export const REFRESH_MS = 5 * 60_000;
 
-interface CacheEntry { at: number; events: CalEvent[]; source: CalendarSource }
+interface CacheEntry { at: number; events: CalEvent[]; source: CalendarSource; notChecked?: string | null }
 const cache = new Map<string, CacheEntry>();
 
 /** Tests start from an empty cache. */
@@ -54,13 +54,31 @@ export async function fetchShellRange(range: DateRange): Promise<CalEvent[]> {
   return (Array.isArray(list) ? list : []).map(fromShellEvent);
 }
 
-export async function fetchDaemonRange(range: DateRange, nowMs: number): Promise<CalEvent[]> {
+/**
+ * The daemon answers "no cells plus a note" both for a day it checked and found
+ * empty ("No events today ...") and for a calendar it could not read yet
+ * ("Reading Calendar...", access denied, timed out). Only the first is an empty
+ * day; the second is returned as `notChecked` with the reason.
+ */
+export async function fetchDaemonRangeChecked(
+  range: DateRange,
+  nowMs: number,
+): Promise<{ events: CalEvent[]; notChecked: string | null }> {
   const today = startOfDay(nowMs);
   // The route has no date parameter: outside today there is nothing to ask.
-  if (today >= range.endMs || addDays(today, 1) <= range.startMs) return [];
+  if (today >= range.endMs || addDays(today, 1) <= range.startMs) return { events: [], notChecked: null };
   const data = await apiFetch<CardData>('/api/dashboard/calendar');
-  return fromDaemonCells(data?.cells ?? [], nowMs)
+  const events = fromDaemonCells(data?.cells ?? [], nowMs)
     .filter(e => e.startMs < range.endMs && e.endMs > range.startMs);
+  const note = data?.note ?? null;
+  const notChecked = events.length === 0 && (data?.cells ?? []).length === 0 && note && !/^No events today/i.test(note)
+    ? note
+    : null;
+  return { events, notChecked };
+}
+
+export async function fetchDaemonRange(range: DateRange, nowMs: number): Promise<CalEvent[]> {
+  return (await fetchDaemonRangeChecked(range, nowMs)).events;
 }
 
 export interface CalendarEvents {
@@ -68,6 +86,9 @@ export interface CalendarEvents {
   source: CalendarSource;
   /** True while a fetch is in flight (cached events may already be showing). */
   loading: boolean;
+  /** The daemon had no read of Apple Calendar for today (reading, denied, timed
+   *  out): the reason. `null` when the day was genuinely checked. */
+  notChecked: string | null;
   /** The last fetch failed and nothing cached covers the range. */
   failed: boolean;
   refresh: () => void;
@@ -88,10 +109,10 @@ export function useCalendarEvents(
 
   const startMs = range?.startMs ?? 0;
   const endMs = range?.endMs ?? 0;
-  const [state, setState] = useState<{ key: string; events: CalEvent[]; source: CalendarSource; failed: boolean }>(
+  const [state, setState] = useState<{ key: string; events: CalEvent[]; source: CalendarSource; failed: boolean; notChecked: string | null }>(
     () => {
       const hit = range ? cache.get(keyOf(preferred, range)) : undefined;
-      return { key: range ? keyOf(preferred, range) : '', events: hit?.events ?? [], source: hit?.source ?? 'none', failed: false };
+      return { key: range ? keyOf(preferred, range) : '', events: hit?.events ?? [], source: hit?.source ?? 'none', failed: false, notChecked: hit?.notChecked ?? null };
     },
   );
   const [loading, setLoading] = useState(false);
@@ -106,6 +127,7 @@ export function useCalendarEvents(
     setLoading(true);
     let source: CalendarSource = preferred;
     let events: CalEvent[] | null = null;
+    let notChecked: string | null = null;
     if (preferred === 'eventkit') {
       try {
         events = await fetchShellRange(r);
@@ -118,7 +140,9 @@ export function useCalendarEvents(
     }
     if (events === null) {
       try {
-        events = await fetchDaemonRange(r, nowRef.current);
+        const checked = await fetchDaemonRangeChecked(r, nowRef.current);
+        events = checked.events;
+        notChecked = checked.notChecked;
         source = 'daemon';
       } catch {
         events = null;
@@ -128,11 +152,11 @@ export function useCalendarEvents(
     setLoading(false);
     if (events === null) {
       const kept = cache.get(keyOf(preferred, r));
-      setState({ key: keyOf(preferred, r), events: kept?.events ?? [], source: kept?.source ?? 'none', failed: !kept });
+      setState({ key: keyOf(preferred, r), events: kept?.events ?? [], source: kept?.source ?? 'none', failed: !kept, notChecked: kept?.notChecked ?? null });
       return;
     }
-    cache.set(keyOf(preferred, r), { at: Date.now(), events, source });
-    setState({ key: keyOf(preferred, r), events, source, failed: false });
+    cache.set(keyOf(preferred, r), { at: Date.now(), events, source, notChecked });
+    setState({ key: keyOf(preferred, r), events, source, failed: false, notChecked });
   // `range` is represented by its two numbers.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [startMs, endMs, preferred, checking, range === null]);
@@ -142,7 +166,7 @@ export function useCalendarEvents(
     if (!range) return;
     const hit = cache.get(keyOf(preferred, { startMs, endMs }));
     setState(prev => (hit
-      ? { key: keyOf(preferred, { startMs, endMs }), events: hit.events, source: hit.source, failed: false }
+      ? { key: keyOf(preferred, { startMs, endMs }), events: hit.events, source: hit.source, failed: false, notChecked: hit.notChecked ?? null }
       : prev));
     void load();
     const timer = setInterval(() => { void load(); }, REFRESH_MS);
@@ -163,6 +187,7 @@ export function useCalendarEvents(
     events,
     source: current ? state.source : 'none',
     loading: loading || checking,
+    notChecked: current ? state.notChecked : null,
     failed: !!range && !checking && !loading && !!current && state.failed,
     refresh: () => { void load(); },
   };

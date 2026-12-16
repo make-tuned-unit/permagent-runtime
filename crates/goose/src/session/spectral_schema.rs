@@ -4963,6 +4963,31 @@ pub async fn apply_analytics_events_schema(pool: &Pool<Sqlite>) -> Result<()> {
     Ok(())
 }
 
+/// "Has this site ever attached a `user_id` to an event?" is asked on every
+/// stats read. Without this index it scans every non-bot event of the project
+/// and parses its JSON (about 11 s over 1.3M rows, when the answer is no). The
+/// partial index holds only rows that carry an id, so it is empty for a site
+/// that sends none, and the stats query names it with INDEXED BY because the
+/// planner, without ANALYZE statistics, otherwise keeps the scan. The
+/// expression text must match the query's exactly.
+///
+/// Building it on a table of millions of rows takes seconds (about 12 s of
+/// wall time on a busy machine for 1.8M rows), so it is NOT part of
+/// [`apply_analytics_events_schema`] and a failure is not fatal: the daemon
+/// builds it in the background once it is serving, and until it exists the
+/// stats query falls back to the plain scan.
+pub async fn ensure_analytics_identity_index(pool: &Pool<Sqlite>) -> Result<()> {
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_analytics_events_identity
+         ON analytics_events(project_id, name, json_extract(properties, '$.user_id'))
+         WHERE kind = 'event' AND is_bot = 0
+           AND json_extract(properties, '$.user_id') IS NOT NULL",
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 /// Apply the durable growth action + outcome schema (v42, ratified in
 /// docs/proposals/grow-action-outcome-loop.md). Shared by `migrate_v41_to_v42`
 /// (existing DBs) and `init_spectral_db` (fresh installs) so a brand-new

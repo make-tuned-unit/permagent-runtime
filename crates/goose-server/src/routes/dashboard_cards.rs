@@ -747,12 +747,61 @@ fn parse_calendar_output(out: &str) -> Vec<CardCell> {
     cells
 }
 
-/// Longest the Calendar app read may take. Total card time stays under 5 s.
-const CALENDAR_READ_TIMEOUT: Duration = Duration::from_millis(3500);
+/// Longest a background Calendar read may take. Nothing waits on it: the card
+/// answers from the last good result while this runs.
+const CALENDAR_BACKGROUND_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long the route waits for a first read that is already running.
+const CALENDAR_FIRST_READ_WAIT: Duration = Duration::from_secs(3);
+/// A background read is started at most this often.
+const CALENDAR_REFRESH_EVERY: Duration = Duration::from_secs(60);
+/// Cells older than this carry their read time on the card.
+const CALENDAR_AGE_SHOWN_AFTER_MIN: i64 = 5;
 
-async fn apple_calendar_cells() -> Result<Vec<CardCell>, &'static str> {
+// Which path supplies events where: in the desktop app, once macOS has granted
+// the app Calendar access through its Connect Calendar button (EventKit, see
+// `useShellCalendar` / `calendarAccess.ts`), the card reads events from the
+// shell and this route only adds People meetings. This route's own osascript
+// read is for everything else (a browser tab, or the desktop app before
+// access is granted). That permission is separate: macOS attributes Apple
+// events from the daemon to the daemon, which has no Info.plist to prompt
+// for, so the notes below send the owner to the button that does work.
+// Connect Calendar on the Home card grants the desktop app EventKit access and
+// shows events on that card. It does not give this background service (voice,
+// the browser) access to Apple Calendar: that is the separate permission the
+// notes below describe.
+const CALENDAR_DENIED_NOTE: &str = "The background service cannot read Calendar, so voice and the browser cannot see Apple Calendar events. Connect Calendar on the Home card shows them there only; to allow it here, turn Permagent on under System Settings > Privacy & Security > Automation";
+const CALENDAR_SLOW_NOTE: &str = "Calendar has not answered the background service; it may be waiting for access or still loading. Connect Calendar on the Home card shows events there only";
+const CALENDAR_READING_NOTE: &str = "Reading Calendar...";
+const CALENDAR_UNREAD_NOTE: &str = "Today's calendar has not been read yet";
+const CALENDAR_FAILED_NOTE: &str = "Calendar could not be read";
+
+/// What one read of Calendar came to.
+#[derive(Debug, Clone, PartialEq)]
+enum CalendarRead {
+    Events(Vec<CardCell>),
+    /// macOS refused the Apple event (error -1743) or access was denied.
+    Denied,
+    /// Nobody answered within the wait: a permission prompt, or Calendar loading.
+    TimedOut,
+    Failed,
+}
+
+/// Classify a finished osascript run.
+fn classify_calendar_run(success: bool, stdout: &str, stderr: &str) -> CalendarRead {
+    if success {
+        return CalendarRead::Events(parse_calendar_output(stdout));
+    }
+    let err = stderr.to_ascii_lowercase();
+    if err.contains("-1743") || err.contains("not authorized") || err.contains("not allowed") {
+        CalendarRead::Denied
+    } else {
+        CalendarRead::Failed
+    }
+}
+
+async fn read_calendar_once(wait: Duration) -> CalendarRead {
     if !cfg!(target_os = "macos") {
-        return Ok(Vec::new());
+        return CalendarRead::Events(Vec::new());
     }
     let fut = tokio::process::Command::new("osascript")
         .arg("-e")
@@ -761,33 +810,232 @@ async fn apple_calendar_cells() -> Result<Vec<CardCell>, &'static str> {
         // Calendar); dropping the future must kill it.
         .kill_on_drop(true)
         .output();
-    // Fail fast: a voice turn waits on this, and a read that takes longer than
-    // a few seconds is Calendar waiting on a permission prompt or still loading.
-    let output = match tokio::time::timeout(CALENDAR_READ_TIMEOUT, fut).await {
-        Ok(Ok(o)) if o.status.success() => String::from_utf8_lossy(&o.stdout).to_string(),
-        Ok(Ok(_)) => return Err("Grant Calendar access to see events"),
-        Ok(Err(_)) => return Err("Calendar could not be started"),
-        Err(_) => return Err(
-            "Calendar did not answer in time; it may be waiting for permission or still loading",
+    match tokio::time::timeout(wait, fut).await {
+        Ok(Ok(o)) => classify_calendar_run(
+            o.status.success(),
+            &String::from_utf8_lossy(&o.stdout),
+            &String::from_utf8_lossy(&o.stderr),
         ),
-    };
-    Ok(parse_calendar_output(&output))
+        Ok(Err(_)) => CalendarRead::Failed,
+        Err(_) => CalendarRead::TimedOut,
+    }
+}
+
+/// Events from one successful read. The cells are time-of-day only, so they
+/// belong to the local day they were read on and are never served on another.
+struct GoodRead {
+    day: chrono::NaiveDate,
+    at: DateTime<Local>,
+    cells: Vec<CardCell>,
+}
+
+/// The last Calendar results, shared by every request. The route never waits
+/// on Calendar: it reads this, and at most one background read runs at a time.
+struct CalendarState {
+    last_good: Option<GoodRead>,
+    last_status: Option<CalendarRead>,
+    in_flight: bool,
+    last_started: Option<std::time::Instant>,
+    /// When the read in flight began: the day and time its events belong to.
+    started: Option<DateTime<Local>>,
+}
+
+struct CalendarReader {
+    state: std::sync::Mutex<CalendarState>,
+    finished: tokio::sync::Notify,
+}
+
+/// What the route knows about today's Calendar.
+#[derive(Debug, PartialEq)]
+struct CalendarSnapshot {
+    cells: Vec<CardCell>,
+    note: Option<String>,
+    /// A successful read for today exists (so an empty list is a real empty day).
+    checked_today: bool,
+    /// A first read could still answer: one is running and nothing is known yet.
+    worth_waiting: bool,
+}
+
+impl CalendarReader {
+    const fn new() -> Self {
+        Self {
+            state: std::sync::Mutex::new(CalendarState {
+                last_good: None,
+                last_status: None,
+                in_flight: false,
+                last_started: None,
+                started: None,
+            }),
+            finished: tokio::sync::Notify::const_new(),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, CalendarState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Claim the single read slot, at most once per refresh interval and never
+    /// while another read is running.
+    fn try_begin(&self, now: DateTime<Local>) -> bool {
+        let mut st = self.lock();
+        if st.in_flight {
+            return false;
+        }
+        if st
+            .last_started
+            .is_some_and(|t| t.elapsed() < CALENDAR_REFRESH_EVERY)
+        {
+            return false;
+        }
+        st.in_flight = true;
+        st.last_started = Some(std::time::Instant::now());
+        st.started = Some(now);
+        true
+    }
+
+    fn finish(&self, read: CalendarRead, now: DateTime<Local>) {
+        {
+            let mut st = self.lock();
+            st.in_flight = false;
+            // The events belong to the day and time the read STARTED: a read
+            // that begins before midnight and ends after it describes the
+            // earlier day.
+            let started = st.started.take().unwrap_or(now);
+            match &read {
+                CalendarRead::Events(cells) => {
+                    st.last_good = Some(GoodRead {
+                        day: started.date_naive(),
+                        at: started,
+                        cells: cells.clone(),
+                    });
+                }
+                // Access was taken away: yesterday's events must not outlive it.
+                CalendarRead::Denied => st.last_good = None,
+                CalendarRead::TimedOut | CalendarRead::Failed => {}
+            }
+            st.last_status = Some(read);
+        }
+        self.finished.notify_waiters();
+    }
+
+    /// What the card may say now. Cells from another local day are never
+    /// returned; "No events today" is said only after a successful read for
+    /// today, with its age once it is older than a few minutes.
+    fn snapshot(&self, now: DateTime<Local>) -> CalendarSnapshot {
+        let st = self.lock();
+        let good = st.last_good.as_ref().filter(|g| g.day == now.date_naive());
+        let cells = good.map(|g| g.cells.clone()).unwrap_or_default();
+        let age = good
+            .filter(|g| (now - g.at).num_minutes() >= CALENDAR_AGE_SHOWN_AFTER_MIN)
+            .map(|g| fmt_clock(g.at.hour(), g.at.minute()));
+        let failing = match &st.last_status {
+            Some(CalendarRead::Denied) => Some(CALENDAR_DENIED_NOTE),
+            Some(CalendarRead::TimedOut) => Some(CALENDAR_SLOW_NOTE),
+            Some(CalendarRead::Failed) => Some(CALENDAR_FAILED_NOTE),
+            _ => None,
+        };
+        let checked_today = good.is_some();
+        let note = match (failing, checked_today) {
+            (Some(n), true) => Some(match &age {
+                Some(a) => format!("{n}. Calendar as of {a}"),
+                None => n.to_string(),
+            }),
+            (Some(n), false) => Some(n.to_string()),
+            (None, true) if cells.is_empty() => Some(match &age {
+                Some(a) => format!("No events today (as of {a})"),
+                None => "No events today".to_string(),
+            }),
+            (None, true) => age.map(|a| format!("Calendar as of {a}")),
+            (None, false) if st.in_flight => Some(CALENDAR_READING_NOTE.to_string()),
+            (None, false) => Some(CALENDAR_UNREAD_NOTE.to_string()),
+        };
+        let worth_waiting = !checked_today && st.in_flight && failing.is_none();
+        CalendarSnapshot {
+            cells,
+            note,
+            checked_today,
+            worth_waiting,
+        }
+    }
+
+    /// Wait up to `max` for a read that is running while nothing is known for
+    /// today (voice asks in the first seconds of the day or of the app).
+    async fn snapshot_waiting(&self, max: Duration) -> CalendarSnapshot {
+        let deadline = tokio::time::Instant::now() + max;
+        loop {
+            let notified = self.finished.notified();
+            tokio::pin!(notified);
+            // Register interest before looking, so a finish in between is seen.
+            notified.as_mut().enable();
+            let snap = self.snapshot(Local::now());
+            if !snap.worth_waiting || tokio::time::Instant::now() >= deadline {
+                return snap;
+            }
+            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                return self.snapshot(Local::now());
+            }
+        }
+    }
+}
+
+static CALENDAR_READER: CalendarReader = CalendarReader::new();
+
+/// Releases the read slot if the read task dies without finishing.
+struct ReadSlot<'a> {
+    reader: &'a CalendarReader,
+    finished: bool,
+}
+
+impl ReadSlot<'_> {
+    fn finish(mut self, read: CalendarRead) {
+        self.finished = true;
+        self.reader.finish(read, Local::now());
+    }
+}
+
+impl Drop for ReadSlot<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.reader.finish(CalendarRead::Failed, Local::now());
+        }
+    }
+}
+
+/// Start the single background read if one is due. Returns at once.
+fn spawn_calendar_refresh(state: Arc<AppState>) {
+    if !CALENDAR_READER.try_begin(Local::now()) {
+        return;
+    }
+    tokio::spawn(async move {
+        let slot = ReadSlot {
+            reader: &CALENDAR_READER,
+            finished: false,
+        };
+        // Import People meetings here too, off the request path.
+        if let Ok(pool) = state.session_manager().pool_clone().await {
+            let (start, end) = person_meetings::local_today_utc_range();
+            let _ = tokio::time::timeout(
+                Duration::from_secs(5),
+                person_meetings::import_matching_events(&pool, start, end),
+            )
+            .await;
+        }
+        slot.finish(read_calendar_once(CALENDAR_BACKGROUND_TIMEOUT).await);
+    });
 }
 
 async fn get_calendar(State(state): State<Arc<AppState>>) -> Json<CardData> {
-    if let Ok(pool) = state.session_manager().pool_clone().await {
-        let (start, end) = person_meetings::local_today_utc_range();
-        let _ = tokio::time::timeout(
-            Duration::from_millis(1000),
-            person_meetings::import_matching_events(&pool, start, end),
-        )
+    spawn_calendar_refresh(state.clone());
+    // Voice and the card answer at once from what is known. Only when nothing
+    // is known for today and the first read is running does the route wait,
+    // for at most three seconds.
+    let CalendarSnapshot {
+        cells: mut cells,
+        note: apple_note,
+        ..
+    } = CALENDAR_READER
+        .snapshot_waiting(CALENDAR_FIRST_READ_WAIT)
         .await;
-    }
-
-    let (mut cells, apple_note) = match apple_calendar_cells().await {
-        Ok(c) => (c, None),
-        Err(note) => (Vec::new(), Some(note.to_string())),
-    };
 
     if let Ok(pool) = state.session_manager().pool_clone().await {
         let (start, end) = person_meetings::local_today_utc_range();
@@ -830,10 +1078,14 @@ async fn get_calendar(State(state): State<Arc<AppState>>) -> Json<CardData> {
     }
 
     if cells.is_empty() {
+        // `apple_note` is "No events today" only after a successful read for
+        // today; otherwise it says why the calendar was not checked.
         return Json(CardData::note(
-            apple_note.unwrap_or_else(|| "No events today".into()),
+            apple_note.unwrap_or_else(|| CALENDAR_UNREAD_NOTE.into()),
         ));
     }
+    // People meetings may fill the list: "No events today" no longer applies.
+    let apple_note = apple_note.filter(|n| !n.starts_with("No events today"));
     Json(CardData {
         cells,
         note: apple_note,
@@ -2083,6 +2335,190 @@ mod tests {
         assert_eq!(fmt_clock(12, 30), "12:30 PM");
         assert_eq!(fmt_clock(14, 0), "2:00 PM");
         assert_eq!(fmt_clock(23, 59), "11:59 PM");
+    }
+
+    #[test]
+    fn calendar_runs_are_classified_for_the_card() {
+        assert_eq!(
+            classify_calendar_run(true, "Standup|9|5\n", ""),
+            CalendarRead::Events(parse_calendar_output("Standup|9|5\n"))
+        );
+        assert_eq!(
+            classify_calendar_run(
+                false,
+                "",
+                "execution error: Not authorized to send Apple events to Calendar. (-1743)"
+            ),
+            CalendarRead::Denied
+        );
+        assert_eq!(
+            classify_calendar_run(false, "", "syntax error"),
+            CalendarRead::Failed
+        );
+    }
+
+    fn at(day: u32, hour: u32, min: u32) -> DateTime<Local> {
+        use chrono::TimeZone;
+        Local.with_ymd_and_hms(2026, 12, day, hour, min, 0).unwrap()
+    }
+
+    fn standup() -> CalendarRead {
+        CalendarRead::Events(parse_calendar_output("Standup|9|5\n"))
+    }
+
+    fn note(reader: &CalendarReader, now: DateTime<Local>) -> Option<String> {
+        reader.snapshot(now).note
+    }
+
+    #[test]
+    fn the_first_read_of_the_day_never_claims_an_empty_day() {
+        let reader = CalendarReader::new();
+        // Nothing read, nothing running.
+        let snap = reader.snapshot(at(16, 9, 0));
+        assert_eq!(snap.note.as_deref(), Some(CALENDAR_UNREAD_NOTE));
+        assert!(!snap.checked_today && !snap.worth_waiting);
+        // A read is running: say so, and it is worth waiting for.
+        assert!(reader.try_begin(at(16, 9, 0)));
+        let snap = reader.snapshot(at(16, 9, 0));
+        assert_eq!(snap.note.as_deref(), Some(CALENDAR_READING_NOTE));
+        assert!(snap.worth_waiting);
+        // One attempt at a time, and none inside the refresh interval.
+        assert!(!reader.try_begin(at(16, 9, 0)));
+        // A successful read with nothing today IS an empty day.
+        reader.finish(CalendarRead::Events(Vec::new()), at(16, 9, 0));
+        let snap = reader.snapshot(at(16, 9, 1));
+        assert!(snap.checked_today);
+        assert_eq!(snap.note.as_deref(), Some("No events today"));
+        // Kept, with its age, once it is older.
+        assert_eq!(
+            note(&reader, at(16, 9, 30)).as_deref(),
+            Some("No events today (as of 9:00 AM)")
+        );
+    }
+
+    #[test]
+    fn yesterdays_events_are_never_served_today() {
+        let reader = CalendarReader::new();
+        assert!(reader.try_begin(at(16, 23, 0)));
+        reader.finish(standup(), at(16, 23, 0));
+        assert_eq!(reader.snapshot(at(16, 23, 30)).cells.len(), 1);
+        // Past midnight the time-only cells would read as today's, and an
+        // empty day must not be claimed either.
+        let snap = reader.snapshot(at(17, 0, 5));
+        assert!(snap.cells.is_empty(), "cells from another local day");
+        assert!(!snap.checked_today);
+        assert_eq!(snap.note.as_deref(), Some(CALENDAR_UNREAD_NOTE));
+    }
+
+    #[test]
+    fn a_read_belongs_to_the_day_it_started_on() {
+        let reader = CalendarReader::new();
+        assert!(reader.try_begin(at(16, 23, 59)));
+        // It finishes after midnight but describes the 16th.
+        reader.finish(standup(), at(17, 0, 1));
+        assert!(reader.snapshot(at(17, 0, 2)).cells.is_empty());
+        assert_eq!(reader.snapshot(at(16, 23, 59)).cells.len(), 1);
+    }
+
+    #[test]
+    fn revoked_access_clears_the_cached_events() {
+        let reader = CalendarReader::new();
+        assert!(reader.try_begin(at(16, 9, 0)));
+        reader.finish(standup(), at(16, 9, 0));
+        reader.finish(CalendarRead::Denied, at(16, 9, 2));
+        let snap = reader.snapshot(at(16, 9, 3));
+        assert!(snap.cells.is_empty());
+        assert!(!snap.checked_today);
+        assert_eq!(snap.note.as_deref(), Some(CALENDAR_DENIED_NOTE));
+    }
+
+    #[test]
+    fn a_permanent_timeout_or_failure_keeps_todays_events_with_their_age() {
+        for (failure, said) in [
+            (CalendarRead::TimedOut, CALENDAR_SLOW_NOTE),
+            (CalendarRead::Failed, CALENDAR_FAILED_NOTE),
+        ] {
+            let reader = CalendarReader::new();
+            assert!(reader.try_begin(at(16, 9, 0)));
+            reader.finish(standup(), at(16, 9, 0));
+            reader.finish(failure, at(16, 9, 30));
+            let snap = reader.snapshot(at(16, 9, 31));
+            assert_eq!(snap.cells.len(), 1, "today's last good result stays");
+            assert_eq!(snap.note, Some(format!("{said}. Calendar as of 9:00 AM")));
+        }
+        // With nothing read today, the failure is the whole story.
+        let reader = CalendarReader::new();
+        assert!(reader.try_begin(at(16, 9, 0)));
+        reader.finish(CalendarRead::TimedOut, at(16, 9, 0));
+        let snap = reader.snapshot(at(16, 9, 1));
+        assert_eq!(snap.note.as_deref(), Some(CALENDAR_SLOW_NOTE));
+        assert!(!snap.checked_today && !snap.worth_waiting);
+    }
+
+    #[test]
+    fn notes_do_not_promise_that_connect_calendar_reaches_voice_or_the_browser() {
+        for n in [CALENDAR_DENIED_NOTE, CALENDAR_SLOW_NOTE] {
+            assert!(n.contains("Home card"), "{n}");
+            assert!(n.contains("there only"), "{n}");
+        }
+        assert!(CALENDAR_DENIED_NOTE.contains("Privacy & Security"));
+    }
+
+    #[test]
+    fn fresh_events_carry_no_age_and_old_ones_do() {
+        let reader = CalendarReader::new();
+        assert!(reader.try_begin(at(16, 9, 0)));
+        reader.finish(standup(), at(16, 9, 0));
+        assert_eq!(note(&reader, at(16, 9, 2)), None);
+        assert_eq!(
+            note(&reader, at(16, 9, 20)).as_deref(),
+            Some("Calendar as of 9:00 AM")
+        );
+    }
+
+    #[test]
+    fn a_read_task_that_dies_releases_the_slot() {
+        let reader = CalendarReader::new();
+        assert!(reader.try_begin(at(16, 9, 0)));
+        {
+            let _slot = ReadSlot {
+                reader: &reader,
+                finished: false,
+            };
+            // dropped without finishing (a panic or an aborted task)
+        }
+        assert!(!reader.lock().in_flight, "slot released");
+        assert_eq!(
+            note(&reader, at(16, 9, 0)).as_deref(),
+            Some(CALENDAR_FAILED_NOTE)
+        );
+    }
+
+    #[tokio::test]
+    async fn the_route_waits_for_a_first_read_but_only_briefly() {
+        let reader = std::sync::Arc::new(CalendarReader::new());
+        assert!(reader.try_begin(Local::now()));
+        let finisher = {
+            let reader = reader.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(80)).await;
+                reader.finish(CalendarRead::Events(Vec::new()), Local::now());
+            })
+        };
+        let snap = reader.snapshot_waiting(Duration::from_secs(3)).await;
+        assert!(
+            snap.checked_today,
+            "it waited for the read it had just started"
+        );
+        assert_eq!(snap.note.as_deref(), Some("No events today"));
+        finisher.await.unwrap();
+
+        // A read that does not finish in time is reported as still reading.
+        let slow = CalendarReader::new();
+        assert!(slow.try_begin(Local::now()));
+        let snap = slow.snapshot_waiting(Duration::from_millis(60)).await;
+        assert!(!snap.checked_today);
+        assert_eq!(snap.note.as_deref(), Some(CALENDAR_READING_NOTE));
     }
 
     #[test]
