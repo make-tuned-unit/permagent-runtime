@@ -143,7 +143,8 @@ it('travels to Water garden, keeps the orbit on return and restores the framing 
   const press = () => host.querySelector('.world-water-garden')?.getAttribute('aria-pressed');
   expect(press()).toBe('true');
   frames(.425);
-  expectVector(scene.camera.position, [.625, 1.6, 1.05]);
+  // Halfway between the new arrival eye and the fixed water-garden bank.
+  expectVector(scene.camera.position, [.955, 1.6, 1.19]);
   frames(.425);
   expectVector(scene.camera.position, [1.25, 1.6, -3.9]);
   expectVector(scene.controls.target, [5.45, .67, -7.15]);

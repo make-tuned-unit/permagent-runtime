@@ -1,4 +1,4 @@
-import { BoxGeometry, BufferGeometry, CatmullRomCurve3, CylinderGeometry, Euler, Group, InstancedMesh, Matrix4, Mesh, MeshStandardMaterial, Quaternion, SphereGeometry, TorusGeometry, TubeGeometry, Vector3, type Material } from 'three';
+import { BoxGeometry, BufferGeometry, CatmullRomCurve3, CylinderGeometry, Euler, Group, InstancedMesh, LineCurve3, Matrix4, Mesh, MeshStandardMaterial, Quaternion, SphereGeometry, TorusGeometry, TubeGeometry, Vector3, type Material } from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { Point3 } from './habitatLayout';
 /** Merge authored static details by material, keeping the scene inexpensive to draw. */
@@ -17,7 +17,16 @@ export class DetailBuilder {
   sphere(at:Point3,size:Point3,m:Material,segments:[number,number]=[16,10]){this.add(new SphereGeometry(1,segments[0],segments[1]),at,size,m);}
   cylinder(at:Point3,r:number,h:number,m:Material,top=r,rotate:Point3=[0,0,0]){this.add(new CylinderGeometry(top,r,h,24),at,[1,1,1],m,rotate);}
   ring(at:Point3,r:number,t:number,m:Material,rotate:Point3=[Math.PI/2,0,0]){this.add(new TorusGeometry(r,t,6,40),at,[1,1,1],m,rotate);}
-  tube(points:Point3[],r:number,m:Material,tubularSegments=Math.max(12,points.length*3)){this.add(new TubeGeometry(new CatmullRomCurve3(points.map(p=>new Vector3(...p))),tubularSegments,r,6,false),[0,0,0],[1,1,1],m);}
+  tube(points:Point3[],r:number,m:Material,tubularSegments?:number){
+    // A straight coping or rail only needs its end rings. Keep the six-sided
+    // profile, including on the hundreds of short pieces around the terrace.
+    const straight=points.length===2;
+    const path=straight
+      ? new LineCurve3(new Vector3(...points[0]),new Vector3(...points[1]))
+      : new CatmullRomCurve3(points.map(p=>new Vector3(...p)));
+    const segments=tubularSegments??(straight?1:Math.max(12,points.length*3));
+    this.add(new TubeGeometry(path,segments,r,6,false),[0,0,0],[1,1,1],m);
+  }
   private byCell(parts:BufferGeometry[]){
     const cell=this.cell!;
     return parts.map(p=>{

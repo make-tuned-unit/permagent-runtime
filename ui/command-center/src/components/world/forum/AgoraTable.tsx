@@ -4,6 +4,7 @@ import { Html, useGLTF } from '@react-three/drei';
 import { Group, InstancedMesh, Mesh, Object3D, MathUtils, PointLight, Vector3 } from 'three';
 import { getReduceMotion } from '../../../styles/tokens';
 import { createAgentPose } from './agentPose';
+import { stepFace } from './agentFace';
 import { targetAgentGaze } from './agentGaze';
 import { extendForumLoader } from './forumGltf';
 import { agentKitUrl, applyPoseToPivots, buildHeroRobot, disposeHeroRobot, heroProportions } from './heroRobot';
@@ -13,10 +14,10 @@ import { createAgoraLetter, placeAgoraLetter } from './agoraLetter';
 import type { AgoraMeeting, TableCue } from './agoraMeeting';
 import { baseStep, createGaitSample, gaitFor, measureGaitGeometry } from './agentStride';
 import {
-  advanceTableMotion, animateDelegate, createTableMotion, illuminateTable, placeDelegate, type TableMotion,
+  advanceTableMotion, animateDelegate, createTableMotion, delegateFace, illuminateTable, placeDelegate, type TableMotion,
 } from './agoraMotion';
 
-function Delegate({ id, side, together, cue, turn }: { id: string; side: number; together: boolean; cue: TableCue | null; turn: TableMotion }) {
+function Delegate({ id, side, together, turn }: { id: string; side: number; together: boolean; turn: TableMotion }) {
   const { scene } = useGLTF(agentKitUrl(), false, false, extendForumLoader);
   const robot = useMemo(() => buildHeroRobot(scene, id), [scene,id]);
   const pose = useMemo(createAgentPose, []);
@@ -28,7 +29,6 @@ function Delegate({ id, side, together, cue, turn }: { id: string; side: number;
   useEffect(() => () => disposeHeroRobot(robot), [robot]);
   useFrame(({ camera }, delta) => {
     const dt = Math.min(delta,.05), reduced = turn.reduced;
-    const sending = cue?.direction === (side > 0 ? 'sent' : 'received');
     animateDelegate(pose,id,side,turn,geometry,gait);
     if (body.current) {
       body.current.rotation.y = pose.root.yaw;
@@ -48,7 +48,7 @@ function Delegate({ id, side, together, cue, turn }: { id: string; side: number;
         gaze.shift = gaze.yaw = gaze.pitch = 0;
       }
     }
-    robot.opticBinding?.greet?.(together && (reduced || !cue || turn.elapsed > (sending ? .25 : 1.35)),dt,reduced);
+    stepFace(pose.face, delegateFace(side, together, turn), dt, reduced);
     applyPoseToPivots(robot,pose);
   });
   return <group ref={body} scale={proportions}>
@@ -73,7 +73,7 @@ function Seat({ meeting, local, turn }: { meeting: AgoraMeeting; local: boolean;
   </group>;
   return <group ref={station} position={[side*seat,.06,.08]}>
     {guest ? fallback : <GardenAssetBoundary key={person.avatar} onFailure={() => {}} fallback={fallback}>
-      <Suspense fallback={fallback}><Delegate id={person.avatar} side={side} together={!!meeting.visitor} cue={meeting.cue} turn={turn}/></Suspense>
+      <Suspense fallback={fallback}><Delegate id={person.avatar} side={side} together={!!meeting.visitor} turn={turn}/></Suspense>
     </GardenAssetBoundary>}
     <Html position={[0,guest ? 1.72 : 2.33,0]} center zIndexRange={[6,1]} style={{pointerEvents:'none'}}>
       <span className="agora-seat" data-turn={sending} data-side={local ? 'local' : 'remote'}>

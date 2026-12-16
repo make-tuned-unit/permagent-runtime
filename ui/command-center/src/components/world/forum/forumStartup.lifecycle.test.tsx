@@ -33,3 +33,29 @@ it('cancels hidden GPU scheduling and resumes only owned tasks',()=>{
     expect(vi.getTimerCount()).toBe(0);act(()=>vi.advanceTimersByTime(100));expect(work).toHaveBeenCalledTimes(1);
   }finally{releaseForumStartup(owner);vi.useRealTimers();}
 });
+
+it('advances once per timer when rendering stalls and cancels both wakeups', () => {
+  vi.useFakeTimers();
+  const frame = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(() => 43);
+  const cancel = vi.spyOn(window, 'cancelAnimationFrame');
+  const work = vi.fn(() => false);
+  const owner = {};
+  const stop = scheduleForumStartup('slow renderer', work, owner);
+  try {
+    vi.advanceTimersByTime(49);
+    expect(work).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(work).toHaveBeenCalledOnce();
+    expect(cancel).toHaveBeenCalledWith(43);
+    setForumStartupActivity(owner, false);
+    vi.advanceTimersByTime(400);
+    expect(work).toHaveBeenCalledOnce();
+    setForumStartupActivity(owner, true);
+    vi.advanceTimersByTime(100);
+    expect(work).toHaveBeenCalledTimes(3);
+    stop();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    stop(); frame.mockRestore(); cancel.mockRestore(); vi.useRealTimers();
+  }
+});

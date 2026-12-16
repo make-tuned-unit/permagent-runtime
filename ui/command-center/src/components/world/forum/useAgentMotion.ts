@@ -18,7 +18,8 @@ import { createAgentMotion, createSignals, requestReseed, stepAgentMotion, type 
 import type { AgentPose } from './agentPose';
 import { targetAgentGaze } from './agentGaze';
 import type { GaitGeometry, LocoState } from './agentStride';
-import { createAnalyserEnergy, createMouthState, sampleMouth, stepMouth } from './agentSpeech';
+import { createSpeechDriver } from './agentSpeech';
+import { MOUTH_SHAPES } from './mouthVisemes';
 
 export interface MotionProps {
   selected: boolean; hovered: boolean; following: boolean;
@@ -63,7 +64,8 @@ export interface AgentMotionDriver {
 
 /** Non-React core of the driver, so tests and the in-page benchmark can run it. */
 export function createAgentMotionDriver(id: string, index: number, props: { current: MotionProps }, rosterSize?: number): AgentMotionDriver {
-  const motion = createAgentMotion(), signals = createSignals(), mouthState = createMouthState(), energyOf = createAnalyserEnergy();
+  const motion = createAgentMotion(), signals = createSignals();
+  const speech = id === 'henry' ? createSpeechDriver() : null;
   const ctx: AmbientContext = { enabled: true, working: false, continuous: false, cameraDistance: 0, glanceEligible: false };
   return {
     reseed: () => requestReseed(motion),
@@ -75,12 +77,8 @@ export function createAgentMotionDriver(id: string, index: number, props: { curr
       // table conversation's, so they are gated on it.
       const engine = id === 'henry' ? useCommandCenter.getState().voiceEngine : null, cued = p.conversation ? engine : null;
       const heardVoice: VoiceSignal = engine ? VOICE[engine.state] ?? 'idle' : 'idle', nowMs = performance.now();
-      const voice: VoiceSignal = cued ? heardVoice : 'idle', speaking = heardVoice === 'playing', accenting = voice === 'playing';
-      // Mouth: shape from the server's word timings, PCM loudness only scales it.
-      const heard = speaking ? sampleMouth(nowMs) : null;
-      let energy = heard?.energy ?? 0, shape = heard?.shape ?? null;
-      if (speaking && !heard?.active) { energy = energyOf(engine?.getAnalyser() ?? null); shape = null; }
-      stepMouth(mouthState, f.dt, nowMs, { speaking: speaking && (!!heard?.active || energy > 0), shape, energy });
+      const voice: VoiceSignal = cued ? heardVoice : 'idle', accenting = voice === 'playing';
+      const mouthState = speech?.(f.dt, nowMs, engine) ?? MOUTH_SHAPES.closed;
       s.mouth.w = mouthState.w; s.mouth.h = mouthState.h;
       // Real signals.
       s.t = f.t; s.reduced = reduced; s.attention = p.selected ? 'selected' : p.hovered ? 'hover' : 'none'; s.voice = voice;

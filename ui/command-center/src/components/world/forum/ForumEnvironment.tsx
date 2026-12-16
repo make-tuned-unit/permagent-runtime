@@ -47,12 +47,17 @@ export function ForumEnvironment({ appearance, active = true, attempt = 0, reque
     let cancelWork = () => {};
     let ownedBaked: THREE.CubeTexture | null = null;
     let generator: THREE.PMREMGenerator | null = null;
-    let expired = false;
+    let expired = false, queued = false;
     const releasePending = () => { ownedBaked?.dispose(); generator?.dispose(); ownedBaked = null; generator = null; };
     const timer = window.setTimeout(() => { expired = true; cancelWork(); releasePending(); onFailure(appearance); }, 5000);
     const current = () => !cancelled && !expired;
     const prepare = (baked: THREE.CubeTexture | null) => {
-      if (!current()) { baked?.dispose(); return; }
+      if (queued || !current()) { baked?.dispose(); return; }
+      queued = true;
+      // The load has settled. Queue time behind other progressive builders
+      // is not a network failure. GPU errors still report through the catch
+      // below, and cleanup cancels the owned slices on hide or retry.
+      window.clearTimeout(timer);
       ownedBaked = baked;
       let phase = 0;
       cancelWork = scheduleForumStartup('ForumEnvironment PMREM', () => {

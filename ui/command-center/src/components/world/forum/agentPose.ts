@@ -1,3 +1,5 @@
+import { createFacePose, type FacePose } from './agentFace';
+
 /**
  * The pose contract between the motion layer and a rig (design 2.1, section 3).
  *
@@ -34,6 +36,7 @@ export interface AgentPose {
   eyesY: number;
   /** Sideways shift of the eyes mesh in metres (a glance; the eyes do not cast shadows). */
   eyesX: number;
+  face: FacePose;
   mouth: { w: number; h: number };
   seated: boolean;
   /** 0..1, Reduce Motion relocation dither (instanced rig). */
@@ -55,6 +58,7 @@ export function createAgentPose(): AgentPose {
     legs: [{ x: 0, lift: 1 }, { x: 0, lift: 1 }],
     eyesY: 1,
     eyesX: 0,
+    face: createFacePose(),
     mouth: { w: 0, h: 0 },
     seated: false,
     fade: 1,

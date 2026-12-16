@@ -16,6 +16,7 @@ import { GardenAssetBoundary } from './GardenAssetBoundary';
 import { GardenFerns } from './GardenFerns';
 import type { GardenDecorPlacement } from './gardenLayout';
 import { AgentCompass } from './AgentCompass';
+import { createAgentContacts, contactFragment, contactVertex, type AgentContacts } from './agentContacts';
 import { createGroundMarker } from './groundMarker';
 import { HabitatNameplate } from './HabitatNameplate';
 import { beginWorldFrame, endWorld, gaitGeometryFor, isUserBusy, syncAgentState, useHeroAgentController } from './heroAgentController';
@@ -24,7 +25,6 @@ import { tickWorldSocial } from './worldSocialTick';
 import { resetHabitatSocial, scheduleHabitatSocialPreparation, setHabitatSocialActive } from './habitatSocial';
 import { latchedWorldRig } from './heroRigInstanced';
 import { HeroRigInstanced } from './HeroRigInstancedMount';
-import { getReduceMotion } from '../../../styles/tokens';
 import { HERO_KIT_URL, agentKitUrl, applyPoseToPivots, buildHeroRobot, disposeHeroRobot, getWorldAgents, heroProportions, setHeroEyeMaterial } from './heroRobot';
 
 // Retain the bounded foreground flower population and all authored foliage.
@@ -77,7 +77,7 @@ export function HeroGardenDecor({night=false}:{night?:boolean}){
     })}
   </>;
 }
-function HeroRobot({id,index,state,live,authError,selected,hovered,name,conversation,following,directing,onSelect,onHover}:{id:string;index:number;state:keyof typeof STATE;live:boolean;authError:boolean;selected:boolean;hovered:boolean;name:string;conversation:boolean;following:string|null;directing:string|null;onSelect:(id:string)=>void;onHover:(id:string|null)=>void}){
+function HeroRobot({contacts,id,index,state,live,authError,selected,hovered,name,conversation,following,directing,onSelect,onHover}:{contacts:AgentContacts;id:string;index:number;state:keyof typeof STATE;live:boolean;authError:boolean;selected:boolean;hovered:boolean;name:string;conversation:boolean;following:string|null;directing:string|null;onSelect:(id:string)=>void;onHover:(id:string|null)=>void}){
   const {scene}=useGLTF(agentKitUrl(),false,false,extendForumLoader),root=useRef<Group>(null),station=stationFor(id);
   const compass=useMemo(createGroundMarker,[]);
   const owned=useMemo(()=>buildHeroRobot(scene,id),[scene,id]);
@@ -89,9 +89,9 @@ function HeroRobot({id,index,state,live,authError,selected,hovered,name,conversa
   useFrame(({clock,camera},dt)=>{
     // Simulation advance, work return, seat, motion layer: one controller shared with the instanced rig. This rig only applies the pose.
     const out=ctl.frame(dt,clock.elapsedTime,camera.position);
-    owned.opticBinding?.greet?.(selected || hovered || (conversation && id === 'henry'), dt, getReduceMotion());
     applyPoseToPivots(owned,out);
     const host=root.current;if(host){host.position.set(ctl.host.x,ctl.host.y,ctl.host.z);host.rotation.y=ctl.host.yaw;}
+    contacts.align(index, ctl.host.x, ctl.host.y, ctl.host.z, ctl.host.yaw);
     if(selected)compass.align(ctl.host.x,ctl.host.z,ctl.host.yaw);
   });
   const proportions=heroProportions(id);
@@ -103,6 +103,8 @@ function HeroRobot({id,index,state,live,authError,selected,hovered,name,conversa
 }
 export function HeroGardenAgents({onSelect,onHover,selected='',hovered='',orchestratorName='Your orchestrator',conversation=false,following=null,directing=null,socialActive=true}:{onSelect:(id:string)=>void;onHover:(id:string|null)=>void;selected?:string;hovered?:string|null;orchestratorName?:string;conversation?:boolean;following?:string|null;directing?:string|null;socialActive?:boolean}){
   const states=useAgentRuntimeStates(),authError=useCommandCenter(s=>s.daemonAuthError);
+  const contacts = useMemo(() => createAgentContacts(ROSTER.length), []);
+  useEffect(() => () => contacts.geometry.dispose(), [contacts]);
   const bodies=useMemo(()=>{const geometry=new CylinderGeometry(.33,.33,1.85,16),material=new MeshStandardMaterial();return {geometry,material,meshes:ROSTER.map(a=>{const body=new Mesh(geometry,material);body.name=`${a.id} moving body`;return body;})};},[]);
   useEffect(()=>{
     resetHabitatSocial();
@@ -131,6 +133,10 @@ export function HeroGardenAgents({onSelect,onHover,selected='',hovered='',orches
       console.info('worldRig=instanced ignored while worldAgents=v4; using pivot rig');
     }
   } else if(latchedWorldRig()==='instanced') return <HeroRigInstanced states={states} authError={!!authError} selected={selected} hovered={hovered} orchestratorName={orchestratorName} conversation={conversation} following={following} directing={directing} onSelect={onSelect} onHover={onHover}/>;
-  return <group><AgentStateSources/>{ROSTER.map((a,i)=>{const state=states.find(s=>s.id===a.id);return <HeroRobot key={a.id} id={a.id} index={i} conversation={conversation} following={following} directing={directing} name={a.isHenry?orchestratorName:a.name} selected={selected===a.id} hovered={hovered===a.id} state={state?.hudState??'idle'} live={!authError&&state?.source==='daemon'} authError={!!authError} onSelect={onSelect} onHover={onHover}/>;})}</group>;
+  return <group><AgentStateSources/>
+    <mesh name="Garden foot contact" geometry={contacts.geometry} raycast={() => {}} frustumCulled={false} renderOrder={-1}>
+      <shaderMaterial vertexShader={contactVertex} fragmentShader={contactFragment} transparent depthWrite={false}/>
+    </mesh>
+    {ROSTER.map((a,i)=>{const state=states.find(s=>s.id===a.id);return <HeroRobot contacts={contacts} key={a.id} id={a.id} index={i} conversation={conversation} following={following} directing={directing} name={a.isHenry?orchestratorName:a.name} selected={selected===a.id} hovered={hovered===a.id} state={state?.hudState??'idle'} live={!authError&&state?.source==='daemon'} authError={!!authError} onSelect={onSelect} onHover={onHover}/>;})}</group>;
 }
 export const getHeroPosition=getForumMotion;
