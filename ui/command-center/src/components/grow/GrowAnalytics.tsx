@@ -148,25 +148,48 @@ export function GrowAnalytics({
   const [fpStats, setFpStats] = useState<FirstPartyStats | null>(null);
   const [fpState, setFpState] = useState<LoadState>('loading');
   const fpRequestGeneration = useRef(0);
-  const loadFpStats = useCallback((id: string) => {
+  const fpAbort = useRef<AbortController | null>(null);
+  const fpHasStats = useRef(false);
+  // One request at a time. The panel polls every 10 s until the collector is
+  // receiving, and on a big project one stats read takes minutes: without this
+  // guard every poll started another request on top of the unfinished one, and
+  // the server was left computing dozens of identical aggregates. `force`
+  // (the Retry button) replaces the request in flight instead of skipping.
+  const loadFpStats = useCallback((id: string, force = false) => {
+    if (fpAbort.current && !force) return;
+    fpAbort.current?.abort();
+    const controller = new AbortController();
+    fpAbort.current = controller;
     const generation = ++fpRequestGeneration.current;
-    setFpState('loading');
-    apiFetch<FirstPartyStats>(`/api/projects/${encodeURIComponent(id)}/analytics/first_party/stats`)
+    // Keep showing the last good figures while refreshing; only a first load
+    // shows the loading state.
+    if (!fpHasStats.current) setFpState('loading');
+    apiFetch<FirstPartyStats>(`/api/projects/${encodeURIComponent(id)}/analytics/first_party/stats`, { signal: controller.signal })
       .then((s) => {
         if (generation !== fpRequestGeneration.current) return;
+        fpAbort.current = null;
+        fpHasStats.current = true;
         setFpStats(s);
         setFpState('ready');
       })
       .catch(() => {
         if (generation !== fpRequestGeneration.current) return;
-        setFpStats(null);
+        fpAbort.current = null;
+        // A failed refresh keeps the last good figures on screen.
+        if (!fpHasStats.current) setFpStats(null);
         setFpState('error');
       });
   }, []);
   useEffect(() => {
     setFpStats(null);
-    loadFpStats(project.id);
-    return () => { ++fpRequestGeneration.current; };
+    fpHasStats.current = false;
+    fpAbort.current = null;
+    loadFpStats(project.id, true);
+    return () => {
+      ++fpRequestGeneration.current;
+      fpAbort.current?.abort();
+      fpAbort.current = null;
+    };
   }, [project.id, loadFpStats]);
 
   const connected = conn?.connected ?? false;
@@ -317,7 +340,7 @@ export function GrowAnalytics({
         Analytics for <strong style={{ color: colors.text }}>{project.name}</strong>.{' '}
         {sourceDescription}{' '}
         Missing measures stay unknown. Recommendations live in <strong style={{ color: colors.text }}>Actions</strong>.
-        {(connState === 'error' || fpState === 'error') && <Button colors={colors} variant="bare" size="small" onClick={() => { loadConnection(project.id); loadFpStats(project.id); }}>Retry analytics</Button>}
+        {(connState === 'error' || fpState === 'error') && <Button colors={colors} variant="bare" size="small" onClick={() => { loadConnection(project.id); loadFpStats(project.id, true); }}>Retry analytics</Button>}
       </div>
 
       {/* When live, the chart leads. Until then the source setup stays below

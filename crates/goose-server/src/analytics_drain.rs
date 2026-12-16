@@ -583,11 +583,14 @@ async fn prune_old_events(pool: &Pool<Sqlite>) {
         .execute(pool)
         .await
     {
-        Ok(r) if r.rows_affected() > 0 => tracing::info!(
-            target: "analytics_drain",
-            pruned = r.rows_affected(),
-            "pruned analytics events older than {RETENTION_DAYS} days"
-        ),
+        Ok(r) if r.rows_affected() > 0 => {
+            crate::routes::first_party_analytics::invalidate_all_stats_caches();
+            tracing::info!(
+                target: "analytics_drain",
+                pruned = r.rows_affected(),
+                "pruned analytics events older than {RETENTION_DAYS} days"
+            )
+        }
         Ok(_) => {}
         Err(e) => tracing::warn!(target: "analytics_drain", "analytics prune failed: {e}"),
     }

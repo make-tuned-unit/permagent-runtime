@@ -116,6 +116,9 @@ export interface VerifyResponse {
 }
 
 export interface FirstPartyStats {
+  /** RFC 3339 time the daemon computed these figures; a repeat view inside
+   *  its cache window returns the earlier computation. */
+  computedAt?: string;
   enabled: boolean;
   receiving: boolean;
   periodDays: number;

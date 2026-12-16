@@ -321,3 +321,56 @@ it('leads with measures and discloses installation and coverage without losing t
   expect(container.textContent).toContain('not conversion rates');
   expect(apiFetch.mock.calls.every(([, options]) => !options?.method || options.method === 'GET')).toBe(true);
 });
+
+describe('GrowAnalytics - first-party stats request discipline', () => {
+  const statsCalls = () => apiFetch.mock.calls.filter(([url]) => String(url).includes('/analytics/first_party/stats'));
+
+  it('makes one stats request per mount and aborts it on unmount', async () => {
+    let signal: AbortSignal | undefined;
+    apiFetch.mockImplementation((url: string, options?: RequestInit) => {
+      if (url.includes('/analytics/first_party/stats')) {
+        signal = options?.signal ?? undefined;
+        return new Promise(() => {}); // a slow aggregate that never answers
+      }
+      if (url.includes('/analytics/connection')) return Promise.resolve({ connected: false });
+      return Promise.resolve({});
+    });
+    await act(async () => {
+      root.render(<GrowAnalytics project={project} posts={[]} colors={colors} />);
+    });
+    await flush();
+    // A re-render with the same project (the parent passes fresh `posts`
+    // arrays) must not start another request.
+    await act(async () => {
+      root.render(<GrowAnalytics project={project} posts={[]} colors={colors} />);
+    });
+    await flush();
+    expect(statsCalls()).toHaveLength(1);
+    expect(signal, 'request carries an abort signal').toBeTruthy();
+    expect(signal!.aborted).toBe(false);
+    act(() => root.unmount());
+    expect(signal!.aborted).toBe(true);
+    root = createRoot(container);
+  });
+
+  it('aborts the superseded request when the project changes', async () => {
+    const signals: AbortSignal[] = [];
+    apiFetch.mockImplementation((url: string, options?: RequestInit) => {
+      if (url.includes('/analytics/first_party/stats')) {
+        if (options?.signal) signals.push(options.signal);
+        return new Promise(() => {});
+      }
+      if (url.includes('/analytics/connection')) return Promise.resolve({ connected: false });
+      return Promise.resolve({});
+    });
+    await act(async () => {
+      root.render(<GrowAnalytics project={project} posts={[]} colors={colors} />);
+    });
+    await act(async () => {
+      root.render(<GrowAnalytics project={{ ...project, id: 'p2' }} posts={[]} colors={colors} />);
+    });
+    expect(signals).toHaveLength(2);
+    expect(signals[0].aborted).toBe(true);
+    expect(signals[1].aborted).toBe(false);
+  });
+});

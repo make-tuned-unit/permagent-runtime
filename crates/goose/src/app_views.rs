@@ -197,11 +197,16 @@ async fn analytics_summary_direct(
     // Bot split reports the full measured traffic even when the headline view
     // excludes bots. This is the same "bots excluded" truth signal the Grow UI
     // shows, not a hidden filter.
-    let bot_sql = "SELECT coalesce(sum(is_bot = 0), 0), coalesce(sum(is_bot = 1), 0)
+    let bot_sql = format!(
+        "SELECT coalesce(sum(is_bot = 0), 0), coalesce(sum(is_bot = 1), 0)
            FROM analytics_events
-          WHERE project_id = ?1
-            AND (?2 IS NULL OR created_at >= datetime('now', ?2))";
-    let (human_events, bot_events) = sqlx::query_as::<_, (i64, i64)>(bot_sql)
+          WHERE project_id = ?1{}",
+        match window {
+            AnalyticsWindow::Days(_) => " AND created_at >= datetime('now', ?2)",
+            AnalyticsWindow::AllTime => " AND ?2 IS NULL",
+        }
+    );
+    let (human_events, bot_events) = sqlx::query_as::<_, (i64, i64)>(sqlx::AssertSqlSafe(bot_sql))
         .bind(project_id)
         .bind(&since)
         .fetch_one(pool)
@@ -339,7 +344,10 @@ pub struct AnalyticsWindowColumns<'a> {
 ///
 /// When `including_bots` is false only human rows are copied, exactly the rows
 /// every aggregate would have kept with its `is_bot = 0` filter. The table is
-/// private to the connection; drop it with [`drop_analytics_window`].
+/// private to the connection. Call this inside a transaction you roll back
+/// (never commit): the rollback, or a dropped future, removes the table, so a
+/// pooled connection cannot keep one. [`drop_analytics_window`] is for callers
+/// that hold a bare connection.
 pub async fn materialize_analytics_window(
     conn: &mut sqlx::SqliteConnection,
     project_id: &str,
@@ -373,11 +381,17 @@ pub async fn materialize_analytics_window(
     };
     // `select` and `marks` are built from fixed column names and `?N`
     // placeholders; the project, window and event names are bound values.
+    // A plain `created_at >= …` (not `?2 IS NULL OR created_at >= …`): the OR
+    // hides the range from the planner, which then reads every row of the
+    // project through (project_id, is_bot) and filters by date afterwards.
+    let since = match window {
+        AnalyticsWindow::Days(_) => " AND created_at >= datetime('now', ?2)",
+        AnalyticsWindow::AllTime => " AND ?2 IS NULL",
+    };
     let sql = format!(
         "CREATE TEMP TABLE {ANALYTICS_WINDOW_TABLE} AS
          SELECT {select} FROM analytics_events
-          WHERE project_id = ?1
-            AND (?2 IS NULL OR created_at >= datetime('now', ?2)){bots}"
+          WHERE project_id = ?1{since}{bots}"
     );
     let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(project_id)
@@ -414,9 +428,12 @@ pub async fn analytics_summary(
     if window == AnalyticsWindow::AllTime {
         return analytics_summary_direct(pool, project_id, window, including_bots, limit).await;
     }
-    let mut conn = pool.acquire().await?;
+    // The window table lives inside a transaction that is never committed, so
+    // rolling back (or dropping this future) removes it; no pooled connection
+    // can carry one.
+    let mut tx = pool.begin().await?;
     materialize_analytics_window(
-        &mut conn,
+        &mut tx,
         project_id,
         window,
         including_bots,
@@ -424,12 +441,9 @@ pub async fn analytics_summary(
     )
     .await?;
     let summary =
-        analytics_summary_on_window(&mut conn, project_id, window, including_bots, limit).await;
-    // Never hand a connection with a window table back to the pool.
-    let dropped = drop_analytics_window(&mut conn).await;
-    let summary = summary?;
-    dropped?;
-    Ok(summary)
+        analytics_summary_on_window(&mut tx, project_id, window, including_bots, limit).await;
+    tx.rollback().await?;
+    summary
 }
 
 /// [`ranked_analytics_counts`] over the materialized window: the ranked rows
@@ -514,11 +528,16 @@ pub async fn analytics_summary_on_window(
     // Bot split reports the full measured traffic even when the headline view
     // excludes bots, so it reads the real table (a covering index answers it)
     // rather than the window copy, which holds only human rows in that case.
-    let bot_sql = "SELECT coalesce(sum(is_bot = 0), 0), coalesce(sum(is_bot = 1), 0)
+    let bot_sql = format!(
+        "SELECT coalesce(sum(is_bot = 0), 0), coalesce(sum(is_bot = 1), 0)
            FROM analytics_events
-          WHERE project_id = ?1
-            AND (?2 IS NULL OR created_at >= datetime('now', ?2))";
-    let (human_events, bot_events) = sqlx::query_as::<_, (i64, i64)>(bot_sql)
+          WHERE project_id = ?1{}",
+        match window {
+            AnalyticsWindow::Days(_) => " AND created_at >= datetime('now', ?2)",
+            AnalyticsWindow::AllTime => " AND ?2 IS NULL",
+        }
+    );
+    let (human_events, bot_events) = sqlx::query_as::<_, (i64, i64)>(sqlx::AssertSqlSafe(bot_sql))
         .bind(project_id)
         .bind(&since)
         .fetch_one(&mut *conn)
@@ -927,6 +946,19 @@ mod tests {
         assert_eq!(summary.top_utm_campaigns.items[0].name, "launch");
     }
 
+    /// (project, kind, path, visitor, bot, referrer, utm source/medium/campaign,
+    /// days ago).
+    type FixtureRow = (
+        &'static str,
+        &'static str,
+        &'static str,
+        Option<&'static str>,
+        i64,
+        Option<&'static str>,
+        [&'static str; 3],
+        i64,
+    );
+
     /// The windowed read (one TEMP table, merged ranked totals) must give the
     /// same summary as the straight per-figure queries, bots and nulls and
     /// ties and the row cap included, for every window and bot setting.
@@ -958,16 +990,7 @@ mod tests {
         // campaign, days ago). Includes a null visitor, empty strings, a
         // campaign-less source, exact count ties, a second project, and rows
         // outside the 7 and 30 day windows.
-        let rows: Vec<(
-            &str,
-            &str,
-            &str,
-            Option<&str>,
-            i64,
-            Option<&str>,
-            [&str; 3],
-            i64,
-        )> = vec![
+        let rows: Vec<FixtureRow> = vec![
             (
                 "p1",
                 "pageview",

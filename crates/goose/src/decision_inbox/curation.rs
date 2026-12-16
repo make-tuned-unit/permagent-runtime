@@ -202,7 +202,7 @@ pub async fn rerank_listed_decisions(
     let mut edges_by_project: HashMap<String, Vec<(String, String)>> = HashMap::new();
 
     // (id, created_at as stored, persisted rank, computed score)
-    let mut rows: Vec<(String, String, Option<f64>, f64)> = Vec::with_capacity(open.len());
+    let mut rows: Vec<RankRow> = Vec::with_capacity(open.len());
     for item in open {
         let d = &item.decision;
 
@@ -264,16 +264,19 @@ pub async fn rerank_listed_decisions(
     Ok(updated)
 }
 
+/// (id, created_at as stored, persisted rank, computed score).
+type RankRow = (String, String, Option<f64>, f64);
+
 /// True when listing by the persisted ranks would not give the order the
 /// computed scores would. Both orders use the inbox's tie-break (older
 /// `created_at` first, then id) and an unranked row sorts last, so a pass that
 /// finds them equal leaves exactly the order a rewrite would produce.
-fn persisted_order_is_stale(rows: &[(String, String, Option<f64>, f64)]) -> bool {
+fn persisted_order_is_stale(rows: &[RankRow]) -> bool {
     if rows.iter().any(|(_, _, persisted, _)| persisted.is_none()) {
         return true;
     }
-    let by = |key: &dyn Fn(&(String, String, Option<f64>, f64)) -> f64| {
-        let mut order: Vec<&(String, String, Option<f64>, f64)> = rows.iter().collect();
+    let by = |key: &dyn Fn(&RankRow) -> f64| {
+        let mut order: Vec<&RankRow> = rows.iter().collect();
         order.sort_by(|a, b| {
             key(b)
                 .partial_cmp(&key(a))
