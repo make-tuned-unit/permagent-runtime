@@ -820,7 +820,9 @@ mod tests {
                 .unwrap();
             w.write_all(b"pwned").unwrap();
         });
-        assert!(extract_zip(&data, &dest).is_err());
+        // zip 9 either rejects the entry or re-roots it under the destination;
+        // what must never happen is a write at the absolute path itself.
+        let _ = extract_zip(&data, &dest);
         assert!(!outside.exists());
     }
 
