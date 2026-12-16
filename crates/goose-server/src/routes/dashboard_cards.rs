@@ -384,6 +384,10 @@ pub fn routes(state: Arc<AppState>) -> Router {
         .route("/api/dashboard/card-types", get(get_card_types))
         .route("/api/dashboard/system-stats", get(get_system_stats))
         .route("/api/dashboard/calendar", get(get_calendar))
+        .route(
+            "/api/dashboard/calendar/connect",
+            axum::routing::post(connect_calendar),
+        )
         .route("/api/dashboard/weather", get(get_weather))
         .route("/api/dashboard/weather/location", put(put_weather_location))
         .route("/api/dashboard/henry-status", get(get_henry_status))
@@ -747,12 +751,48 @@ fn parse_calendar_output(out: &str) -> Vec<CardCell> {
     cells
 }
 
-/// Longest the Calendar app read may take. Total card time stays under 5 s.
-const CALENDAR_READ_TIMEOUT: Duration = Duration::from_millis(3500);
+/// Longest a background Calendar read may take. Nothing waits on it: the card
+/// answers from the last good result while this runs.
+const CALENDAR_BACKGROUND_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long "Connect Calendar" waits, so a macOS permission prompt has time to
+/// be seen and answered.
+const CALENDAR_CONNECT_TIMEOUT: Duration = Duration::from_secs(120);
+/// A background read is started at most this often.
+const CALENDAR_REFRESH_EVERY: Duration = Duration::from_secs(60);
 
-async fn apple_calendar_cells() -> Result<Vec<CardCell>, &'static str> {
+const CALENDAR_DENIED_NOTE: &str = "Calendar access is off. Turn it on in System Settings > Privacy & Security > Automation (or Calendars), then choose Connect Calendar";
+const CALENDAR_SLOW_NOTE: &str =
+    "Calendar has not answered yet; it may be waiting for you to allow access. Choose Connect Calendar to give it time";
+const CALENDAR_READING_NOTE: &str = "Reading Calendar...";
+const CALENDAR_FAILED_NOTE: &str = "Calendar could not be read";
+
+/// What one read of Calendar came to.
+#[derive(Debug, Clone, PartialEq)]
+enum CalendarRead {
+    Events(Vec<CardCell>),
+    /// macOS refused the Apple event (error -1743) or access was denied.
+    Denied,
+    /// Nobody answered within the wait: a permission prompt, or Calendar loading.
+    TimedOut,
+    Failed,
+}
+
+/// Classify a finished osascript run.
+fn classify_calendar_run(success: bool, stdout: &str, stderr: &str) -> CalendarRead {
+    if success {
+        return CalendarRead::Events(parse_calendar_output(stdout));
+    }
+    let err = stderr.to_ascii_lowercase();
+    if err.contains("-1743") || err.contains("not authorized") || err.contains("not allowed") {
+        CalendarRead::Denied
+    } else {
+        CalendarRead::Failed
+    }
+}
+
+async fn read_calendar_once(wait: Duration) -> CalendarRead {
     if !cfg!(target_os = "macos") {
-        return Ok(Vec::new());
+        return CalendarRead::Events(Vec::new());
     }
     let fut = tokio::process::Command::new("osascript")
         .arg("-e")
@@ -761,33 +801,138 @@ async fn apple_calendar_cells() -> Result<Vec<CardCell>, &'static str> {
         // Calendar); dropping the future must kill it.
         .kill_on_drop(true)
         .output();
-    // Fail fast: a voice turn waits on this, and a read that takes longer than
-    // a few seconds is Calendar waiting on a permission prompt or still loading.
-    let output = match tokio::time::timeout(CALENDAR_READ_TIMEOUT, fut).await {
-        Ok(Ok(o)) if o.status.success() => String::from_utf8_lossy(&o.stdout).to_string(),
-        Ok(Ok(_)) => return Err("Grant Calendar access to see events"),
-        Ok(Err(_)) => return Err("Calendar could not be started"),
-        Err(_) => return Err(
-            "Calendar did not answer in time; it may be waiting for permission or still loading",
+    match tokio::time::timeout(wait, fut).await {
+        Ok(Ok(o)) => classify_calendar_run(
+            o.status.success(),
+            &String::from_utf8_lossy(&o.stdout),
+            &String::from_utf8_lossy(&o.stderr),
         ),
-    };
-    Ok(parse_calendar_output(&output))
+        Ok(Err(_)) => CalendarRead::Failed,
+        Err(_) => CalendarRead::TimedOut,
+    }
+}
+
+/// The last Calendar results, shared by every request. The route never waits
+/// on Calendar: it reads this, and at most one background read runs at a time.
+#[derive(Default)]
+struct CalendarState {
+    last_good: Option<Vec<CardCell>>,
+    last_status: Option<CalendarRead>,
+    in_flight: bool,
+    last_started: Option<std::time::Instant>,
+}
+
+struct CalendarReader {
+    state: std::sync::Mutex<CalendarState>,
+}
+
+impl CalendarReader {
+    const fn new() -> Self {
+        Self {
+            state: std::sync::Mutex::new(CalendarState {
+                last_good: None,
+                last_status: None,
+                in_flight: false,
+                last_started: None,
+            }),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, CalendarState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Claim the single read slot. `force` (Connect Calendar) skips the
+    /// refresh interval but never overlaps a read already running.
+    fn try_begin(&self, force: bool) -> bool {
+        let mut st = self.lock();
+        if st.in_flight {
+            return false;
+        }
+        let fresh = st
+            .last_started
+            .is_some_and(|t| t.elapsed() < CALENDAR_REFRESH_EVERY);
+        if fresh && !force {
+            return false;
+        }
+        st.in_flight = true;
+        st.last_started = Some(std::time::Instant::now());
+        true
+    }
+
+    fn finish(&self, read: CalendarRead) {
+        let mut st = self.lock();
+        st.in_flight = false;
+        if let CalendarRead::Events(cells) = &read {
+            st.last_good = Some(cells.clone());
+        }
+        st.last_status = Some(read);
+    }
+
+    /// Cells and a note for the card, immediately.
+    fn snapshot(&self) -> (Vec<CardCell>, Option<String>) {
+        let st = self.lock();
+        let cells = st.last_good.clone().unwrap_or_default();
+        let note = match &st.last_status {
+            Some(CalendarRead::Denied) => Some(CALENDAR_DENIED_NOTE),
+            Some(CalendarRead::TimedOut) => Some(CALENDAR_SLOW_NOTE),
+            Some(CalendarRead::Failed) => Some(CALENDAR_FAILED_NOTE),
+            Some(CalendarRead::Events(_)) => None,
+            None if st.in_flight => Some(CALENDAR_READING_NOTE),
+            None => None,
+        };
+        (cells, note.map(str::to_string))
+    }
+}
+
+static CALENDAR_READER: CalendarReader = CalendarReader::new();
+
+/// Start the single background read if one is due. Returns at once.
+fn spawn_calendar_refresh(state: Arc<AppState>) {
+    if !CALENDAR_READER.try_begin(false) {
+        return;
+    }
+    tokio::spawn(async move {
+        // Import People meetings here too, off the request path.
+        if let Ok(pool) = state.session_manager().pool_clone().await {
+            let (start, end) = person_meetings::local_today_utc_range();
+            let _ = tokio::time::timeout(
+                Duration::from_secs(5),
+                person_meetings::import_matching_events(&pool, start, end),
+            )
+            .await;
+        }
+        CALENDAR_READER.finish(read_calendar_once(CALENDAR_BACKGROUND_TIMEOUT).await);
+    });
+}
+
+/// `POST /api/dashboard/calendar/connect`: one read with a long wait, so a
+/// permission prompt can be answered. Shares the single read slot: if a
+/// background read is running, this reports that rather than starting another.
+async fn connect_calendar() -> Json<CardData> {
+    if !CALENDAR_READER.try_begin(true) {
+        return Json(CardData::note(
+            "Calendar is already being read. Try again in a moment",
+        ));
+    }
+    let read = read_calendar_once(CALENDAR_CONNECT_TIMEOUT).await;
+    CALENDAR_READER.finish(read);
+    let (cells, note) = CALENDAR_READER.snapshot();
+    if cells.is_empty() {
+        return Json(CardData::note(
+            note.unwrap_or_else(|| "No events today".into()),
+        ));
+    }
+    Json(CardData {
+        cells,
+        note,
+        configured: None,
+    })
 }
 
 async fn get_calendar(State(state): State<Arc<AppState>>) -> Json<CardData> {
-    if let Ok(pool) = state.session_manager().pool_clone().await {
-        let (start, end) = person_meetings::local_today_utc_range();
-        let _ = tokio::time::timeout(
-            Duration::from_millis(1000),
-            person_meetings::import_matching_events(&pool, start, end),
-        )
-        .await;
-    }
-
-    let (mut cells, apple_note) = match apple_calendar_cells().await {
-        Ok(c) => (c, None),
-        Err(note) => (Vec::new(), Some(note.to_string())),
-    };
+    spawn_calendar_refresh(state.clone());
+    let (mut cells, apple_note) = CALENDAR_READER.snapshot();
 
     if let Ok(pool) = state.session_manager().pool_clone().await {
         let (start, end) = person_meetings::local_today_utc_range();
@@ -2083,6 +2228,63 @@ mod tests {
         assert_eq!(fmt_clock(12, 30), "12:30 PM");
         assert_eq!(fmt_clock(14, 0), "2:00 PM");
         assert_eq!(fmt_clock(23, 59), "11:59 PM");
+    }
+
+    #[test]
+    fn calendar_runs_are_classified_for_the_card() {
+        assert_eq!(
+            classify_calendar_run(true, "Standup|9|5\n", ""),
+            CalendarRead::Events(parse_calendar_output("Standup|9|5\n"))
+        );
+        assert_eq!(
+            classify_calendar_run(
+                false,
+                "",
+                "execution error: Not authorized to send Apple events to Calendar. (-1743)"
+            ),
+            CalendarRead::Denied
+        );
+        assert_eq!(
+            classify_calendar_run(false, "", "syntax error"),
+            CalendarRead::Failed
+        );
+    }
+
+    #[test]
+    fn calendar_reads_one_at_a_time_and_the_answer_is_immediate() {
+        let reader = CalendarReader::new();
+        // Nothing read yet: an honest "not yet", no wait.
+        assert_eq!(reader.snapshot(), (Vec::new(), None));
+        assert!(reader.try_begin(false));
+        assert_eq!(reader.snapshot().1.as_deref(), Some(CALENDAR_READING_NOTE));
+        // One attempt at a time, even for a forced Connect.
+        assert!(!reader.try_begin(false));
+        assert!(!reader.try_begin(true));
+        reader.finish(CalendarRead::Denied);
+        let (cells, note) = reader.snapshot();
+        assert!(cells.is_empty());
+        let note = note.unwrap();
+        assert!(note.contains("System Settings"), "{note}");
+        // Inside the refresh interval a background read is not started, but a
+        // Connect (force) is allowed.
+        assert!(!reader.try_begin(false));
+        assert!(reader.try_begin(true));
+        reader.finish(CalendarRead::Events(parse_calendar_output("Standup|9|5\n")));
+        let (cells, note) = reader.snapshot();
+        assert_eq!(cells.len(), 1);
+        assert_eq!(note, None);
+    }
+
+    #[test]
+    fn a_failed_read_keeps_the_last_good_events_and_says_why() {
+        let reader = CalendarReader::new();
+        assert!(reader.try_begin(false));
+        reader.finish(CalendarRead::Events(parse_calendar_output("Standup|9|5\n")));
+        assert!(reader.try_begin(true));
+        reader.finish(CalendarRead::TimedOut);
+        let (cells, note) = reader.snapshot();
+        assert_eq!(cells.len(), 1, "the last good result stays on screen");
+        assert_eq!(note.as_deref(), Some(CALENDAR_SLOW_NOTE));
     }
 
     #[test]

@@ -50,6 +50,9 @@ const SUPERSEDED: Record<string, ReadonlySet<string>> = {
     // The EventKit access line on the card (CalendarAccessPanel) says what is
     // actually true and offers the control that fixes it.
     'Grant Calendar access to see events',
+    // The reworded refusal note (the daemon now says where to turn access on);
+    // the card's own access line says the same with a working button.
+    'Calendar access is off. Turn it on in System Settings > Privacy & Security > Automation (or Calendars), then choose Connect Calendar',
   ]),
 };
 
