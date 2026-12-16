@@ -28,6 +28,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 schemars = { workspace = true }
 indoc = { workspace = true }
+zip = { workspace = true }
 reqwest = { workspace = true, features = ["json", "system-proxy"], default-features = false }
 chrono = { workspace = true }
 etcetera = { workspace = true }

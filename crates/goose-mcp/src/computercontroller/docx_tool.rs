@@ -104,6 +104,9 @@ fn invalid_params(message: impl Into<String>) -> ErrorData {
 }
 
 fn read_docx_file(path: &str) -> Result<Docx, ErrorData> {
+    // docx-rs inflates every entry without a limit; check the archive first.
+    super::ooxml_guard::check_ooxml_file(std::path::Path::new(path))
+        .map_err(|e| docx_error(format!("Refusing to read DOCX file: {}", e)))?;
     let file =
         fs::read(path).map_err(|e| docx_error(format!("Failed to read DOCX file: {}", e)))?;
     read_docx(&file).map_err(|e| docx_error(format!("Failed to parse DOCX file: {}", e)))
@@ -471,6 +474,17 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::path::PathBuf;
+
+    #[tokio::test]
+    async fn an_archive_claiming_a_huge_entry_is_refused_before_parsing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bomb.docx");
+        std::fs::write(&path, super::super::ooxml_guard::archive_claiming_four_gib()).unwrap();
+        let err = docx_tool(path.to_str().unwrap(), "extract_text", None, None)
+            .await
+            .unwrap_err();
+        assert!(err.message.contains("Refusing to read DOCX"), "{}", err.message);
+    }
 
     #[tokio::test]
     async fn test_docx_text_extraction() {

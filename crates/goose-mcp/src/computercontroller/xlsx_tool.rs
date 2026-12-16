@@ -33,6 +33,9 @@ pub struct XlsxTool {
 
 impl XlsxTool {
     pub fn new<P: AsRef<Path>>(path: P) -> Result<Self> {
+        // umya-spreadsheet inflates every entry without a limit; check first.
+        super::ooxml_guard::check_ooxml_file(path.as_ref())
+            .map_err(|e| anyhow::anyhow!("Refusing to read Excel file: {e}"))?;
         let workbook =
             umya_spreadsheet::reader::xlsx::read(path).context("Failed to read Excel file")?;
         Ok(Self { workbook })
@@ -266,6 +269,15 @@ mod tests {
             .join("tests")
             .join("data")
             .join("FinancialSample.xlsx")
+    }
+
+    #[test]
+    fn an_archive_claiming_a_huge_entry_is_refused_before_parsing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bomb.xlsx");
+        std::fs::write(&path, super::super::ooxml_guard::archive_claiming_four_gib()).unwrap();
+        let err = XlsxTool::new(&path).err().expect("must be refused");
+        assert!(err.to_string().contains("Refusing to read Excel"), "{err}");
     }
 
     #[test]
