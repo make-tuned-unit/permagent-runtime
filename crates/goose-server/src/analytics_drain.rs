@@ -203,6 +203,16 @@ struct DrainResponse {
 /// through [`drain_now`] instead, on the user's click.
 pub fn spawn(state: Arc<AppState>) {
     tokio::spawn(async move {
+        // Built here, off the startup path, and at low priority: see
+        // `ensure_analytics_identity_index`. A failure only leaves the stats
+        // query on its slower fallback.
+        if let Ok(pool) = state.session_manager().pool_clone().await {
+            if let Err(e) =
+                permagent::session::spectral_schema::ensure_analytics_identity_index(&pool).await
+            {
+                tracing::warn!(target: "analytics_drain", "identity index not built: {e}");
+            }
+        }
         tokio::time::sleep(BOOT_DELAY).await;
         loop {
             if let Err(e) = run_once(&state).await {

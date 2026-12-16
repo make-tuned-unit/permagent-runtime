@@ -1592,12 +1592,9 @@ async fn first_party_stats(
     // million-row window, and on a busy daemon the UI's own retries used to
     // stack dozens of them (see `SingleFlight`).
     STATS_FLIGHT
-        .get_or_compute(
-            key,
-            stats_cache_ttl(),
-            StatusCode::INTERNAL_SERVER_ERROR,
-            move || compute_first_party_stats(pool, project, days, including_bots),
-        )
+        .get_or_compute(key, stats_cache_ttl(), move || {
+            compute_first_party_stats(pool, project, days, including_bots)
+        })
         .await
         .map(Json)
 }
@@ -1615,18 +1612,26 @@ fn stats_cache_ttl() -> std::time::Duration {
     }
 }
 
-/// Most distinct stats computations running at once. Each copies a window of
-/// the events table into a temp table, so they are bounded rather than left to
-/// pile up.
-const MAX_CONCURRENT_STATS: usize = 2;
+/// Longest one stats computation may run before the callers waiting on it get
+/// an error (and a later request starts afresh).
+const STATS_COMPUTE_LIMIT: std::time::Duration = std::time::Duration::from_secs(180);
 
 type StatsKey = (String, u32, bool);
 
-static STATS_FLIGHT: std::sync::LazyLock<SingleFlight<StatsKey, FirstPartyStats>> =
-    std::sync::LazyLock::new(|| SingleFlight::new(MAX_CONCURRENT_STATS));
+/// Bounded with the other readers of the events table (`observe_app`, the
+/// growth diagnosis) through one shared semaphore.
+static STATS_FLIGHT: std::sync::LazyLock<SingleFlight<StatsKey, FirstPartyStats, StatusCode>> =
+    std::sync::LazyLock::new(|| {
+        SingleFlight::new(
+            app_views::analytics_read_permits().clone(),
+            STATS_COMPUTE_LIMIT,
+            StatusCode::INTERNAL_SERVER_ERROR,
+        )
+    });
 
-/// Drop every cached stats result for a project (its configuration changed, so
-/// `enabled`, `receiving`, the drain fields and the site host may all differ).
+/// Drop every cached stats result for a project (its configuration or site
+/// changed, so `enabled`, `receiving`, the drain fields and the site host may
+/// all differ).
 pub fn invalidate_stats_cache(project_id: &str) {
     STATS_FLIGHT.invalidate(|key| key.0 == project_id);
 }
@@ -1638,98 +1643,142 @@ pub fn invalidate_all_stats_caches() {
 
 /// Single-flight computation with a short result cache, keyed by `K`.
 ///
-/// * Concurrent callers for one key share one computation: late arrivals wait
-///   for the one in progress and take its result.
+/// * Concurrent callers for one key share one computation and its outcome,
+///   an error included: waiters do not each recompute in turn. An error is
+///   never kept, so a caller arriving afterwards computes afresh.
 /// * The computation runs in its own task, so a caller that goes away (client
-///   disconnect) neither cancels it for the others nor starts another.
-/// * Only successes are cached; an error goes to the callers waiting on that
-///   run and the next call computes afresh.
-/// * `invalidate` drops cached values, and a computation that began before an
-///   invalidation does not store its (older) result.
-/// * At most `max_concurrent` computations run at once across all keys.
-struct SingleFlight<K, V> {
-    slots: std::sync::Mutex<std::collections::HashMap<K, Arc<FlightSlot<V>>>>,
+///   disconnect) neither cancels it for the others nor starts another. A panic
+///   or the time limit turns into `on_failure` for the waiters.
+/// * Only successes are cached, and a computation that began before an
+///   `invalidate` does not store its (older) result. The epoch check, the
+///   store and `invalidate` share one lock per key.
+/// * Computations across all keys hold one permit from `permits`.
+struct SingleFlight<K, V, E> {
+    slots: std::sync::Mutex<std::collections::HashMap<K, Arc<std::sync::Mutex<Slot<V, E>>>>>,
     permits: Arc<tokio::sync::Semaphore>,
+    limit: std::time::Duration,
+    on_failure: E,
 }
 
-struct FlightSlot<V> {
-    /// Held for the duration of a computation.
-    flight: tokio::sync::Mutex<()>,
-    cached: std::sync::Mutex<Option<(std::time::Instant, V)>>,
-    epoch: std::sync::atomic::AtomicU64,
+type Outcome<V, E> = Option<Result<V, E>>;
+
+struct Slot<V, E> {
+    cached: Option<(std::time::Instant, V)>,
+    running: Option<tokio::sync::watch::Receiver<Outcome<V, E>>>,
+    epoch: u64,
 }
 
-impl<K: std::hash::Hash + Eq + Clone, V: Clone + Send + 'static> SingleFlight<K, V> {
-    fn new(max_concurrent: usize) -> Self {
+/// Slots kept before idle ones (nothing running, cache expired) are pruned.
+const SLOT_PRUNE_ABOVE: usize = 64;
+
+impl<K, V, E> SingleFlight<K, V, E>
+where
+    K: std::hash::Hash + Eq + Clone + Send + 'static,
+    V: Clone + Send + Sync + 'static,
+    E: Clone + Send + Sync + 'static,
+{
+    fn new(
+        permits: Arc<tokio::sync::Semaphore>,
+        limit: std::time::Duration,
+        on_failure: E,
+    ) -> Self {
         Self {
             slots: std::sync::Mutex::new(std::collections::HashMap::new()),
-            permits: Arc::new(tokio::sync::Semaphore::new(max_concurrent)),
+            permits,
+            limit,
+            on_failure,
         }
     }
 
-    async fn get_or_compute<E, F, Fut>(
+    async fn get_or_compute<F, Fut>(
         &self,
         key: K,
         ttl: std::time::Duration,
-        on_panic: E,
         compute: F,
     ) -> Result<V, E>
     where
-        E: Send + 'static,
         F: FnOnce() -> Fut + Send + 'static,
         Fut: std::future::Future<Output = Result<V, E>> + Send + 'static,
     {
         let slot = {
             let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+            if slots.len() > SLOT_PRUNE_ABOVE {
+                slots.retain(|_, slot| {
+                    let st = slot.lock().unwrap_or_else(|e| e.into_inner());
+                    st.running.is_some()
+                        || st.cached.as_ref().is_some_and(|(at, _)| at.elapsed() < ttl)
+                });
+            }
             slots
                 .entry(key)
                 .or_insert_with(|| {
-                    Arc::new(FlightSlot {
-                        flight: tokio::sync::Mutex::new(()),
-                        cached: std::sync::Mutex::new(None),
-                        epoch: std::sync::atomic::AtomicU64::new(0),
-                    })
+                    Arc::new(std::sync::Mutex::new(Slot {
+                        cached: None,
+                        running: None,
+                        epoch: 0,
+                    }))
                 })
                 .clone()
         };
-        let permits = self.permits.clone();
-        let arrived = std::time::Instant::now();
-        let task = tokio::spawn(async move {
-            let _flight = slot.flight.lock().await;
-            // A value computed after this caller arrived answers it, whatever
-            // the TTL: it is the result of the run this caller waited on.
-            let fresh = slot
-                .cached
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .as_ref()
-                .filter(|(at, _)| *at >= arrived || at.elapsed() < ttl)
-                .map(|(_, v)| v.clone());
-            if let Some(v) = fresh {
-                return Ok(v);
-            }
-            let _permit = permits.acquire().await;
-            let epoch = slot.epoch.load(std::sync::atomic::Ordering::SeqCst);
-            let result = compute().await;
-            if let Ok(v) = &result {
-                if slot.epoch.load(std::sync::atomic::Ordering::SeqCst) == epoch {
-                    *slot.cached.lock().unwrap_or_else(|e| e.into_inner()) =
-                        Some((std::time::Instant::now(), v.clone()));
+
+        let mut rx = {
+            let mut st = slot.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((at, v)) = &st.cached {
+                if at.elapsed() < ttl {
+                    return Ok(v.clone());
                 }
             }
-            result
-        });
-        match task.await {
-            Ok(result) => result,
-            Err(_) => Err(on_panic),
+            if let Some(rx) = &st.running {
+                rx.clone()
+            } else {
+                let (tx, rx) = tokio::sync::watch::channel(None);
+                st.running = Some(rx.clone());
+                let epoch = st.epoch;
+                let (permits, limit, on_failure) =
+                    (self.permits.clone(), self.limit, self.on_failure.clone());
+                let slot = slot.clone();
+                tokio::spawn(async move {
+                    let outcome = match permits.acquire_owned().await {
+                        Err(_) => Err(on_failure.clone()),
+                        Ok(_permit) => {
+                            let work = tokio::spawn(compute());
+                            let abort = work.abort_handle();
+                            match tokio::time::timeout(limit, work).await {
+                                Ok(Ok(result)) => result,
+                                Ok(Err(_)) => Err(on_failure.clone()),
+                                Err(_) => {
+                                    abort.abort();
+                                    Err(on_failure.clone())
+                                }
+                            }
+                        }
+                    };
+                    {
+                        let mut st = slot.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Ok(v) = &outcome {
+                            if st.epoch == epoch {
+                                st.cached = Some((std::time::Instant::now(), v.clone()));
+                            }
+                        }
+                        st.running = None;
+                    }
+                    let _ = tx.send(Some(outcome));
+                });
+                rx
+            }
+        };
+        match rx.wait_for(|o| o.is_some()).await {
+            Ok(o) => o.clone().unwrap_or_else(|| Err(self.on_failure.clone())),
+            Err(_) => Err(self.on_failure.clone()),
         }
     }
 
     fn invalidate(&self, matches: impl Fn(&K) -> bool) {
         let slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
         for (_, slot) in slots.iter().filter(|(k, _)| matches(k)) {
-            slot.epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            *slot.cached.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            let mut st = slot.lock().unwrap_or_else(|e| e.into_inner());
+            st.epoch += 1;
+            st.cached = None;
         }
     }
 }
@@ -1776,6 +1825,15 @@ async fn compute_first_party_stats(
     }
     stats
 }
+
+const IDENTITY_EVER: &str = "SELECT coalesce(name, '(unnamed)') AS event_name,
+            count(DISTINCT json_extract(properties, '$.user_id')) AS users
+     FROM analytics_events {INDEX}
+     WHERE project_id = ?1 AND kind = 'event' AND is_bot = 0
+       AND json_extract(properties, '$.user_id') IS NOT NULL
+     GROUP BY event_name
+     ORDER BY users DESC, event_name ASC
+     LIMIT 1";
 
 async fn first_party_stats_on_window(
     conn: &mut sqlx::SqliteConnection,
@@ -1861,14 +1919,6 @@ async fn first_party_stats_on_window(
     // Read through the partial index when it exists (see
     // `idx_analytics_events_identity`); the plain form is the same query for a
     // database that has not had the index created yet.
-    const IDENTITY_EVER: &str = "SELECT coalesce(name, '(unnamed)') AS event_name,
-                count(DISTINCT json_extract(properties, '$.user_id')) AS users
-         FROM analytics_events {INDEX}
-         WHERE project_id = ?1 AND kind = 'event' AND is_bot = 0
-           AND json_extract(properties, '$.user_id') IS NOT NULL
-         GROUP BY event_name
-         ORDER BY users DESC, event_name ASC
-         LIMIT 1";
     let identity_ever: Option<(String, i64)> = {
         let indexed = sqlx::query_as(sqlx::AssertSqlSafe(
             IDENTITY_EVER.replace("{INDEX}", "INDEXED BY idx_analytics_events_identity"),
@@ -4653,8 +4703,12 @@ mod tests {
         assert_eq!(human["topReferrers"][0]["count"], serde_json::json!(2));
         assert_eq!(human["byDay"].as_array().unwrap().len(), 1);
         assert_eq!(human["byDay"][0]["pageviews"], serde_json::json!(4));
-        // The 20-day-old row is outside the 7-day window, inside the prior one.
-        assert!(human["previousPeriod"].is_object() || human["previousPeriod"].is_null());
+        // The only older row is 20 days old: before the prior 7..14-day
+        // window. History exists, so the prior period is a real zero, not null.
+        assert_eq!(
+            human["previousPeriod"],
+            serde_json::json!({ "pageviews": 0, "deviceSignatures": 0 })
+        );
 
         let (status, with_bots) = request(&app, "GET", &stats_uri(true), None).await;
         assert_eq!(status, StatusCode::OK);
@@ -4694,6 +4748,14 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
+    fn flight(permits: usize) -> SingleFlight<&'static str, u32, &'static str> {
+        SingleFlight::new(
+            Arc::new(tokio::sync::Semaphore::new(permits)),
+            Duration::from_secs(30),
+            "failed",
+        )
+    }
+
     fn counted(
         runs: &Arc<AtomicUsize>,
         millis: u64,
@@ -4714,14 +4776,14 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_identical_requests_run_one_computation() {
-        let flight = Arc::new(SingleFlight::<&'static str, u32>::new(2));
+        let flight = Arc::new(flight(2));
         let runs = Arc::new(AtomicUsize::new(0));
         let mut callers = Vec::new();
         for _ in 0..8 {
             let (flight, runs) = (flight.clone(), runs.clone());
             callers.push(tokio::spawn(async move {
                 flight
-                    .get_or_compute("k", Duration::ZERO, "panic", counted(&runs, 100, 7))
+                    .get_or_compute("k", Duration::ZERO, counted(&runs, 100, 7))
                     .await
             }));
         }
@@ -4733,13 +4795,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_dropped_caller_neither_cancels_nor_repeats_the_computation() {
-        let flight = Arc::new(SingleFlight::<&'static str, u32>::new(2));
+        let flight = Arc::new(flight(2));
         let runs = Arc::new(AtomicUsize::new(0));
         let first = {
             let (flight, runs) = (flight.clone(), runs.clone());
             tokio::spawn(async move {
                 flight
-                    .get_or_compute("k", Duration::ZERO, "panic", counted(&runs, 200, 9))
+                    .get_or_compute("k", Duration::ZERO, counted(&runs, 200, 9))
                     .await
             })
         };
@@ -4748,7 +4810,7 @@ mod tests {
             let (flight, runs) = (flight.clone(), runs.clone());
             tokio::spawn(async move {
                 flight
-                    .get_or_compute("k", Duration::ZERO, "panic", counted(&runs, 200, 9))
+                    .get_or_compute("k", Duration::ZERO, counted(&runs, 200, 9))
                     .await
             })
         };
@@ -4765,45 +4827,40 @@ mod tests {
 
     #[tokio::test]
     async fn an_error_is_not_cached_and_does_not_poison_the_next_call() {
-        let flight = SingleFlight::<&'static str, u32>::new(2);
+        let flight = flight(2);
         let failed = flight
-            .get_or_compute("k", Duration::from_secs(60), "panic", || async {
+            .get_or_compute("k", Duration::from_secs(60), || async {
                 Err::<u32, _>("boom")
             })
             .await;
         assert_eq!(failed, Err("boom"));
         let runs = Arc::new(AtomicUsize::new(0));
         let ok = flight
-            .get_or_compute("k", Duration::from_secs(60), "panic", counted(&runs, 1, 3))
+            .get_or_compute("k", Duration::from_secs(60), counted(&runs, 1, 3))
             .await;
         assert_eq!(ok, Ok(3));
         // A success is served again inside the TTL, then dropped on invalidate.
         let again = flight
-            .get_or_compute("k", Duration::from_secs(60), "panic", counted(&runs, 1, 4))
+            .get_or_compute("k", Duration::from_secs(60), counted(&runs, 1, 4))
             .await;
         assert_eq!(again, Ok(3));
         assert_eq!(runs.load(Ordering::SeqCst), 1);
         flight.invalidate(|k| *k == "k");
         let fresh = flight
-            .get_or_compute("k", Duration::from_secs(60), "panic", counted(&runs, 1, 5))
+            .get_or_compute("k", Duration::from_secs(60), counted(&runs, 1, 5))
             .await;
         assert_eq!(fresh, Ok(5));
     }
 
     #[tokio::test]
     async fn a_result_computed_across_an_invalidation_is_not_stored() {
-        let flight = Arc::new(SingleFlight::<&'static str, u32>::new(2));
+        let flight = Arc::new(flight(2));
         let runs = Arc::new(AtomicUsize::new(0));
         let slow = {
             let (flight, runs) = (flight.clone(), runs.clone());
             tokio::spawn(async move {
                 flight
-                    .get_or_compute(
-                        "k",
-                        Duration::from_secs(60),
-                        "panic",
-                        counted(&runs, 150, 1),
-                    )
+                    .get_or_compute("k", Duration::from_secs(60), counted(&runs, 150, 1))
                     .await
             })
         };
@@ -4811,14 +4868,18 @@ mod tests {
         flight.invalidate(|_| true);
         assert_eq!(slow.await.unwrap(), Ok(1));
         let next = flight
-            .get_or_compute("k", Duration::from_secs(60), "panic", counted(&runs, 1, 2))
+            .get_or_compute("k", Duration::from_secs(60), counted(&runs, 1, 2))
             .await;
         assert_eq!(next, Ok(2), "the pre-invalidation result was not kept");
     }
 
     #[tokio::test]
     async fn distinct_computations_are_bounded() {
-        let flight = Arc::new(SingleFlight::<u32, u32>::new(2));
+        let flight = Arc::new(SingleFlight::<u32, u32, &'static str>::new(
+            Arc::new(tokio::sync::Semaphore::new(2)),
+            Duration::from_secs(30),
+            "failed",
+        ));
         let live = Arc::new(AtomicUsize::new(0));
         let peak = Arc::new(AtomicUsize::new(0));
         let mut callers = Vec::new();
@@ -4826,7 +4887,7 @@ mod tests {
             let (flight, live, peak) = (flight.clone(), live.clone(), peak.clone());
             callers.push(tokio::spawn(async move {
                 flight
-                    .get_or_compute(key, Duration::ZERO, "panic", move || async move {
+                    .get_or_compute(key, Duration::ZERO, move || async move {
                         let now = live.fetch_add(1, Ordering::SeqCst) + 1;
                         peak.fetch_max(now, Ordering::SeqCst);
                         tokio::time::sleep(Duration::from_millis(40)).await;
@@ -4844,5 +4905,114 @@ mod tests {
             "peak {}",
             peak.load(Ordering::SeqCst)
         );
+    }
+
+    #[tokio::test]
+    async fn waiters_share_the_leaders_error_and_later_callers_start_afresh() {
+        let flight = Arc::new(flight(2));
+        let runs = Arc::new(AtomicUsize::new(0));
+        let mut callers = Vec::new();
+        for _ in 0..5 {
+            let (flight, runs) = (flight.clone(), runs.clone());
+            callers.push(tokio::spawn(async move {
+                flight
+                    .get_or_compute("k", Duration::from_secs(60), move || async move {
+                        runs.fetch_add(1, Ordering::SeqCst);
+                        tokio::time::sleep(Duration::from_millis(80)).await;
+                        Err::<u32, _>("boom")
+                    })
+                    .await
+            }));
+        }
+        for caller in callers {
+            assert_eq!(caller.await.unwrap(), Err("boom"));
+        }
+        assert_eq!(
+            runs.load(Ordering::SeqCst),
+            1,
+            "one failure, not one per waiter"
+        );
+        let later = flight
+            .get_or_compute("k", Duration::from_secs(60), counted(&runs, 1, 8))
+            .await;
+        assert_eq!(later, Ok(8), "the error was not served to a later caller");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_computation_that_never_finishes_times_out_for_its_waiters() {
+        let flight = SingleFlight::<&'static str, u32, &'static str>::new(
+            Arc::new(tokio::sync::Semaphore::new(1)),
+            Duration::from_secs(5),
+            "timed out",
+        );
+        let result = flight
+            .get_or_compute("k", Duration::ZERO, || async {
+                std::future::pending::<Result<u32, &'static str>>().await
+            })
+            .await;
+        assert_eq!(result, Err("timed out"));
+        // The slot is free again: the next call computes.
+        let next = flight
+            .get_or_compute("k", Duration::ZERO, || async { Ok(4) })
+            .await;
+        assert_eq!(next, Ok(4));
+    }
+
+    #[tokio::test]
+    async fn idle_slots_are_pruned() {
+        let flight = flight(2);
+        for n in 0..(SLOT_PRUNE_ABOVE + 20) {
+            let key: &'static str = Box::leak(format!("k{n}").into_boxed_str());
+            let _ = flight
+                .get_or_compute(key, Duration::ZERO, || async { Ok(1) })
+                .await;
+        }
+        let slots = flight.slots.lock().unwrap().len();
+        assert!(slots <= SLOT_PRUNE_ABOVE + 1, "{slots} slots kept");
+    }
+
+    #[tokio::test]
+    async fn the_indexed_identity_query_is_accepted_and_agrees_with_the_plain_one() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect(":memory:")
+            .await
+            .unwrap();
+        permagent::session::spectral_schema::apply_analytics_events_schema(&pool)
+            .await
+            .unwrap();
+        // Before the background build the named index does not exist: the
+        // INDEXED BY form must fail (so the handler falls back) ...
+        let indexed_sql =
+            IDENTITY_EVER.replace("{INDEX}", "INDEXED BY idx_analytics_events_identity");
+        let plain_sql = IDENTITY_EVER.replace("{INDEX}", "");
+        let run = |sql: String| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_as::<_, (String, i64)>(sqlx::AssertSqlSafe(sql))
+                    .bind("p1")
+                    .fetch_optional(&pool)
+                    .await
+            }
+        };
+        assert!(run(indexed_sql.clone()).await.is_err());
+        permagent::session::spectral_schema::ensure_analytics_identity_index(&pool)
+            .await
+            .unwrap();
+        for (n, user) in [("signup", "u1"), ("signup", "u2"), ("login", "u1")] {
+            sqlx::query(
+                "INSERT INTO analytics_events (project_id, kind, path, name, is_bot, properties)
+                 VALUES ('p1', 'event', '/', ?1, 0, json_object('user_id', ?2))",
+            )
+            .bind(n)
+            .bind(user)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        // ... and once built it is accepted and gives the plain query's answer.
+        let with_index = run(indexed_sql).await.unwrap();
+        assert_eq!(with_index, run(plain_sql).await.unwrap());
+        assert_eq!(with_index, Some(("signup".to_string(), 2)));
     }
 }

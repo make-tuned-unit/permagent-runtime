@@ -428,6 +428,8 @@ pub async fn analytics_summary(
     if window == AnalyticsWindow::AllTime {
         return analytics_summary_direct(pool, project_id, window, including_bots, limit).await;
     }
+    // Bounded together with the stats endpoint; see `analytics_read_permits`.
+    let _permit = analytics_read_permits().acquire().await?;
     // The window table lives inside a transaction that is never committed, so
     // rolling back (or dropping this future) removes it; no pooled connection
     // can carry one.
@@ -495,6 +497,36 @@ async fn ranked_window_counts(
     })
 }
 
+/// The human/bot split over the real table for a window. `is_bot IN (0, 1)`
+/// names both values the column holds, which lets the planner take two index
+/// range seeks on `(project_id, is_bot, created_at)` instead of walking the
+/// whole project and testing the date; without it the grouped scan was about
+/// seven times slower on 1.4M rows. It changes no figure: a row is counted
+/// only when `is_bot` is 0 or 1 either way.
+fn bot_split_window_sql(window: AnalyticsWindow) -> String {
+    format!(
+        "SELECT coalesce(sum(is_bot = 0), 0), coalesce(sum(is_bot = 1), 0)
+           FROM analytics_events
+          WHERE project_id = ?1 AND is_bot IN (0, 1){}",
+        match window {
+            AnalyticsWindow::Days(_) => " AND created_at >= datetime('now', ?2)",
+            AnalyticsWindow::AllTime => " AND ?2 IS NULL",
+        }
+    )
+}
+
+/// How many analytics reads of the events table may run at once, across the
+/// stats endpoint, Henry's `observe_app` and the growth diagnosis. Each copies
+/// a window of the table into a temp table.
+const ANALYTICS_READS_AT_ONCE: usize = 2;
+
+pub fn analytics_read_permits() -> &'static std::sync::Arc<tokio::sync::Semaphore> {
+    static PERMITS: std::sync::OnceLock<std::sync::Arc<tokio::sync::Semaphore>> =
+        std::sync::OnceLock::new();
+    PERMITS
+        .get_or_init(|| std::sync::Arc::new(tokio::sync::Semaphore::new(ANALYTICS_READS_AT_ONCE)))
+}
+
 /// The aggregation behind [`analytics_summary`], over a window already
 /// materialized on `conn` with the same `window` and `including_bots`.
 pub async fn analytics_summary_on_window(
@@ -528,15 +560,7 @@ pub async fn analytics_summary_on_window(
     // Bot split reports the full measured traffic even when the headline view
     // excludes bots, so it reads the real table (a covering index answers it)
     // rather than the window copy, which holds only human rows in that case.
-    let bot_sql = format!(
-        "SELECT coalesce(sum(is_bot = 0), 0), coalesce(sum(is_bot = 1), 0)
-           FROM analytics_events
-          WHERE project_id = ?1{}",
-        match window {
-            AnalyticsWindow::Days(_) => " AND created_at >= datetime('now', ?2)",
-            AnalyticsWindow::AllTime => " AND ?2 IS NULL",
-        }
-    );
+    let bot_sql = bot_split_window_sql(window);
     let (human_events, bot_events) = sqlx::query_as::<_, (i64, i64)>(sqlx::AssertSqlSafe(bot_sql))
         .bind(project_id)
         .bind(&since)
@@ -962,6 +986,52 @@ mod tests {
     /// The windowed read (one TEMP table, merged ranked totals) must give the
     /// same summary as the straight per-figure queries, bots and nulls and
     /// ties and the row cap included, for every window and bot setting.
+    #[tokio::test]
+    async fn the_windowed_bot_split_seeks_the_date_range_in_the_index() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect(":memory:")
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE analytics_events (
+                id TEXT, project_id TEXT NOT NULL, kind TEXT, path TEXT, name TEXT,
+                visitor_hash TEXT, session_id TEXT, referrer TEXT, properties TEXT,
+                utm_source TEXT, utm_medium TEXT, utm_campaign TEXT,
+                is_bot INTEGER NOT NULL, created_at TEXT NOT NULL)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE INDEX idx_analytics_events_project_bot_time
+             ON analytics_events(project_id, is_bot, created_at)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let sql = format!(
+            "EXPLAIN QUERY PLAN {}",
+            bot_split_window_sql(AnalyticsWindow::days(30))
+        );
+        let query = sqlx::query_as::<_, (i64, i64, i64, String)>(sqlx::AssertSqlSafe(sql))
+            .bind("p1")
+            .bind("-30 days");
+        let plan: Vec<(i64, i64, i64, String)> =
+            futures::TryStreamExt::try_collect(query.fetch(&pool))
+                .await
+                .unwrap();
+        let text = plan
+            .iter()
+            .map(|r| r.3.as_str())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(
+            text.contains("created_at>?"),
+            "the date bound must be an index range, not a filter after a project scan: {text}"
+        );
+    }
+
     #[tokio::test]
     async fn windowed_summary_matches_the_direct_queries() {
         let pool = SqlitePoolOptions::new()

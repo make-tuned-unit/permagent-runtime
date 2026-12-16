@@ -442,6 +442,9 @@ async fn update_project_handler(
         .await
         .map_err(|e| (StatusCode::BAD_REQUEST, e))?
         .ok_or((StatusCode::NOT_FOUND, "Project not found".to_string()))?;
+    // The cached first-party stats carry the site host and the project's
+    // analytics configuration.
+    crate::routes::first_party_analytics::invalidate_stats_cache(&updated.id);
     // #629: `projects::update_project` emits `project_changed(updated)`.
     Ok(Json(ProjectResponse::from(updated)))
 }
