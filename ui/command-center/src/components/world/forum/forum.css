@@ -1017,19 +1017,18 @@
 
 .forum-shell .note-line { margin:8px 0; font-size:var(--pa-text-micro, 11px); line-height:1.5; color:var(--forum-muted); }
 
-/* The Solar Forum. Let the sky run behind the masthead. Light falls off at
-   the edges of the lens, leaving the agents and the gate at full exposure. */
+/* The lens falloff is part of the scene grade. Shade just the title
+   area here so the lettering survives a bright sky on silver and dark UI. */
 .forum-shell[data-habitat=true] .forum-world::after {
   content:"";
   position:absolute;
   inset:0;
   pointer-events:none;
   z-index:var(--forum-z-lens, 1);
-  background:linear-gradient(to bottom,rgba(8,16,29,.52),transparent 18%),
-    radial-gradient(ellipse at 52% 46%,transparent 50%,rgba(7,18,34,.23) 100%);
+  background:radial-gradient(ellipse 440px 160px at top left,rgba(4,17,26,.72),transparent);
 }
 .forum-shell[data-habitat=true] .forum-world[data-unobstructed]::after {
-  background:radial-gradient(ellipse at center,transparent 54%,rgba(7,18,34,.16));
+  background:none;
 }
 .forum-shell[data-habitat=true] .forum-brand {
   padding:0;
@@ -1039,15 +1038,20 @@
   gap:10px;
   text-shadow:0 2px 8px #071323, 0 1px 3px #071323;
 }
+@container forum-stage (min-width:980px) {
+  .forum-shell[data-habitat=true] .forum-brand::before { content:""; }
+}
 .forum-shell[data-habitat=true] .forum-brand::before {
-  width:44px;
-  height:44px;
+  width:38px;
+  height:38px;
   flex-shrink:0;
   align-self:center;
   background:#ffe1a3;
   mask:url('./solarCompass.svg') center / contain no-repeat;
 }
 .forum-shell[data-habitat=true] .forum-brand .eyebrow {
+  letter-spacing:.1em;
+  text-transform:uppercase;
   font-family:var(--forum-body);
   font-weight:600;
   color:#ffe6b6;
@@ -1118,6 +1122,25 @@
   border-radius:var(--pa-radius-lg, 12px);
 }
 .habitat-view-tools .forum-appearance-panel { top:calc(100% + 12px); }
+/* Status must not change the height of the toolbar above the solar crest. */
+.habitat-view-tools .forum-appearance-control > p:not(.sr-only) {
+  position:absolute;
+  inset:auto 0 auto auto;
+  top:calc(100% + 8px);
+  width:max-content;
+  max-width:min(220px, 80cqw);
+  padding:6px 10px;
+  border-radius:var(--pa-radius-md, 8px);
+  background:var(--forum-panel);
+  box-shadow:var(--forum-shadow);
+  pointer-events:none;
+}
+.habitat-view-tools .forum-appearance-control:has([role=dialog]:not([hidden])) > p:not(.sr-only) {
+  position:static;
+  width:auto;
+  box-shadow:none;
+}
+
 .habitat-view-tools > .pa-btn::before,
 .habitat-view-tools > div > .pa-btn::before {
   content:"";

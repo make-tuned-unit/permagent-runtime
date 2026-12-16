@@ -1,53 +1,67 @@
 import { ForumBuildScope } from './ForumBuildScope';
 import { useForumBuild } from './useForumBuild';
-import { useEffect } from 'react';
+import { Suspense, useEffect, useLayoutEffect } from 'react';
 import { useForumTexture as useTexture } from './useForumTexture';
-import { DoubleSide, Mesh, MeshStandardMaterial, LatheGeometry, RingGeometry, SphereGeometry, Vector2, type Texture } from 'three';
+import { BoxGeometry, DoubleSide, Mesh, MeshStandardMaterial, LatheGeometry, RingGeometry, SphereGeometry, Vector2, type Texture } from 'three';
 import { OBSERVATORY_BENCHES, OBSERVATORY_BRIDGE, OBSERVATORY_PAD, OBSERVATORY_PLINTH, OBSERVATORY_WING_HEIGHT, onObservatoryBridgeOpening, observatoryGuardSegments } from './habitatObservatoryWing';
 import { buildObservatoryTelescope } from './habitatObservatoryTelescope';
 import { observatoryPadPerimeter, observatoryWingHullGeometry, terraceHullGeometry, terracePerimeter, terraceSurfaceGeometry } from './habitatTerrace';
 import { CraftedLibrary } from './CraftedLibrary';
 import { CraftedDesks } from './CraftedDesks';
+import { GardenAssetBoundary } from './GardenAssetBoundary';
 import { DetailBuilder, finishDetails, material as makeMaterial } from './habitatGeometry';
 import { COMMONS_SURFACE_Y, HABITAT_BEDS, HABITAT_STATIONS, habitatElevation, habitatHeight, type Point3 } from './habitatLayout';
 import { WATER_COURT } from './habitatWaterFlow';
+import { buildArborLamps, buildSolarCrest, fitCourtPaving } from './habitatSolarCourt';
 
-export function HabitatArchitecture({onReady}:{onReady?:()=>void}){
+type Architecture = ReturnType<typeof buildHabitatArchitecture> extends Generator<void,infer T> ? T : never;
+
+// Decode and upload the nine PBR maps alongside the time-sliced geometry
+// build. A slow texture should never leave the bridge or the arch missing.
+function SurfaceMaps({built}:{built:Architecture | null}){
   const maps=useTexture([
     ...['diff','nor_dx','rough'].map(k=>`white_sandstone_blocks_02_${k}_2k.jpg`),
     ...['diffuse','nor_gl','rough'].map(k=>`monastery_stone_floor_${k}_2k.webp`),
     ...['diffuse','nor_gl','rough'].map(k=>`wood_floor_${k}_2k.webp`),
   ].map(file=>`${import.meta.env.BASE_URL}world/garden-materials/${file}`),index=>index%3===0?'surface-color':'surface-data');
-  const built=useForumBuild('buildHabitatArchitecture',()=>buildHabitatArchitecture(maps),[maps],disposeBuilt);
-  useEffect(()=>{if(built)onReady?.();},[built,onReady]);
-  if(!built)return null;
-
-  return <><primitive object={built.group} dispose={null}/><CraftedLibrary/><CraftedDesks/></>;
+  useLayoutEffect(()=>{built?.applyMaps(maps);},[built,maps]);
+  return null;
 }
 
-function disposeBuilt(built: ReturnType<typeof buildHabitatArchitecture> extends Generator<void,infer T> ? T : never) {
+export function HabitatArchitecture({onReady}:{onReady?:()=>void}){
+  const built=useForumBuild('buildHabitatArchitecture',()=>buildHabitatArchitecture(),[],disposeBuilt);
+  useEffect(()=>{if(built)onReady?.();},[built,onReady]);
+  return <>
+    <GardenAssetBoundary onFailure={()=>{}}>
+      <Suspense fallback={null}><SurfaceMaps built={built}/></Suspense>
+    </GardenAssetBoundary>
+    {built && <><primitive object={built.group} dispose={null}/><CraftedLibrary/><CraftedDesks/></>}
+  </>;
+}
+
+function disposeBuilt(built: Architecture) {
     const materials=new Set(built.materials);
     built.telescope.traverse(o=>{if(o instanceof Mesh)for(const m of Array.isArray(o.material)?o.material:[o.material])materials.add(m as MeshStandardMaterial);});
     finishDetails(built.group);materials.forEach(m=>m.dispose());
 
 }
 
-export function* buildHabitatArchitecture(maps: Texture[]) {
+export function* buildHabitatArchitecture() {
   const scope=new ForumBuildScope();let completed=false;
   const material=(...args:Parameters<typeof makeMaterial>)=>scope.own(makeMaterial(...args));
   try {
     yield; const stone=material('#d4c29a',.91),paving=material('#c2b394',.87),edge=material('#bba987'),wood=material('#68462e',.73),bronze=material('#9f7950',.35,.72),dark=material('#243b3c',.52),soil=material('#3c4130'),cloth=material('#dbd0aa',.93),glass=material('#477e79',.3,.25),glow=material('#ffe5ac'),domeGlass=material('#8ebabc',.26,.18);
     yield; domeGlass.transparent=true;yield; domeGlass.opacity=.16;yield; domeGlass.depthWrite=false;yield; domeGlass.side=DoubleSide;
     yield; glow.emissive.set('#ffc56d');yield; glow.emissiveIntensity=1.3;yield; cloth.side=DoubleSide;
-    // Texture resources are borrowed from the prepared loader cache.
-    yield; const ownMaps=maps;
-    yield; for(const [surface,start,scale,strength,normalY] of [[stone,0,.26,.35,-1],[paving,3,1/1.8,.55,1],[wood,6,1/1.7,.32,1]] as const){yield;
-      surface.map=ownMaps[start];surface.normalMap=ownMaps[start+1];surface.roughnessMap=ownMaps[start+2];surface.normalScale=new Vector2(strength,strength*normalY);
+    const surfaces = [[stone,0,.26,.35,-1],[paving,3,1/1.8,.55,1],[wood,6,1/1.7,.32,1]] as const;
+    for(const [surface,start,scale,strength,normalY] of surfaces){yield;
+      surface.normalScale=new Vector2(strength,strength*normalY);
       // Continuous world mapping preserves the photographed metre scale across
       // merged walls, bridge planks and the connected sloping paving surface.
       surface.onBeforeCompile=shader=>{
         shader.vertexShader=shader.vertexShader.replace('#include <uv_vertex>', `
           #include <uv_vertex>
+          #ifdef USE_MAP
           vec3 surfacePosition=(modelMatrix*vec4(position,1.)).xyz;
           vec3 surfaceNormal=abs(normalize(mat3(modelMatrix)*normal));
           vec2 surfaceUv=surfaceNormal.y>max(surfaceNormal.x,surfaceNormal.z)?surfacePosition.xz:
@@ -55,21 +69,23 @@ export function* buildHabitatArchitecture(maps: Texture[]) {
           vMapUv=surfaceUv*${scale.toFixed(6)};
           vNormalMapUv=vMapUv;
           vRoughnessMapUv=vMapUv;
+          #endif
         `);
       };
       surface.customProgramCacheKey=()=>`habitat-surface-v2-${start}-${scale}`;
     }
-    yield; const projectPaving=paving.onBeforeCompile;
-    yield; paving.onBeforeCompile=(shader,renderer)=>{
-      projectPaving(shader,renderer);
-      shader.fragmentShader=shader.fragmentShader.replace('#include <color_fragment>', `
-        #include <color_fragment>
-        float stoneLuminance=dot(diffuseColor.rgb,vec3(.2126,.7152,.0722));
-        diffuseColor.rgb=mix(diffuseColor.rgb,stoneLuminance*vec3(1.08,1.035,.95),.66)*1.65;
-      `);
+    yield; fitCourtPaving(paving);
+    // The shared loader owns all textures. Only change the program variant
+    // once, after all three surfaces have a complete triplet.
+    const applyMaps = (maps: Texture[]) => {
+      if (maps.length !== 9 || maps.some(map => !map)) return;
+      for (const [surface, start] of surfaces) {
+        if (surface.map === maps[start] && surface.normalMap === maps[start+1] && surface.roughnessMap === maps[start+2]) continue;
+        surface.map=maps[start];surface.normalMap=maps[start+1];surface.roughnessMap=maps[start+2];
+        surface.needsUpdate=true;
+      }
+      paving.color.set('#ffffff');wood.color.set('#c2a98d');
     };
-    yield; paving.customProgramCacheKey=()=> 'habitat-pale-paving-v3';
-    yield; paving.color.set('#ffffff');yield; wood.color.set('#c2a98d');
     yield; const b=scope.own(new DetailBuilder());
     yield; b.add(terraceSurfaceGeometry(true),[0,-.001,0],[1,1,1],paving);
     yield; b.add(terraceHullGeometry(),[0,0,0],[1,1,1],stone);
@@ -94,7 +110,23 @@ export function* buildHabitatArchitecture(maps: Texture[]) {
       if(length>.04)b.tube([[x,y-.045,z],[nx,ny-.045,nz]],.04,edge);
     }
     // Bronze edge rail, planted on the safe side of the connected floor.
-    yield; for(const x of [-15.7,15.7]){yield; for(let z=-24;z<13;z+=1.6){yield; const y=habitatHeight(z);b.cylinder([x,y+.48,z],.035,.96,bronze);b.box([x,y+.96,z+.8],[.07,.07,1.6],bronze,[z<-8&&z>-14?Math.atan(3.4/6):0,0,0]);}}
+    // Break the side rails at both grade changes, using the actual endpoint
+    // heights. A tilted bar at the height of its first post left open gaps.
+    for (const x of [-15.7,15.7]) {
+      for (const [start,end] of [[-24,-14],[-14,-8],[-8,12]]) {
+        yield;
+        for (const h of [.42,.96]) {
+          b.tube([[x,habitatHeight(start)+h,start],[x,habitatHeight(end)+h,end]], h>.5 ? .035 : .014, bronze);
+        }
+        const count=Math.ceil((end-start)/1.6);
+        for (let i=0;i<count;i++) {
+          yield;
+          const z=start+(end-start)*i/count;
+          b.cylinder([x,habitatHeight(z)+.48,z],.035,.96,bronze);
+        }
+      }
+      b.cylinder([x,habitatHeight(12)+.48,12],.035,.96,bronze);
+    }
     yield; for(const [x0,x1,z] of [[-12,OBSERVATORY_BRIDGE.x0,-27.6],[OBSERVATORY_BRIDGE.x1,12,-27.6],[-12,12,15.6]]){yield;
       const y=habitatHeight(z),n=Math.ceil((x1-x0)/1.5);
       b.box([(x0+x1)/2,y+.96,z],[x1-x0,.07,.07],bronze);
@@ -102,16 +134,13 @@ export function* buildHabitatArchitecture(maps: Texture[]) {
     }
     // Arrival arbor: curved side ribs, fine timber slats and hanging lanterns.
     yield; for(const z of [1,6.6]){yield;
-      b.tube([[-7.5,0,z],[-7.5,2.8,z],[-6.7,3.6,z],[-3.5,3.9,z],[-.5,3.45,z]],.10,bronze);
-
+      b.tube([[-7.5,0,z],[-7.5,2.8,z],[-6.7,3.59,z],[-3.8,3.81,z],[-1,3.57,z]],.10,bronze);
+      // Turned ferrules close the cantilever directly below the last timber.
+      b.cylinder([-.98,3.57,z],.125,.18,bronze,.12,[0,0,-1.655]);
+      b.sphere([-.90,3.562,z],[.078,.101,.101],glass,[12,8]);
     }
     yield; for(let x=-7;x<-.7;x+=.6){yield; b.box([x,3.6+(1-Math.abs(x+4)/4)*.25,3.8],[.10,.10,5.7],wood);}
-    yield; for(const x of [-6.8,-4.6,-2.4]){yield;
-      b.cylinder([x,3.1,1.3],.009,.92,bronze);
-      for(const y of [2.38,2.70]){yield; b.cylinder([x,y,1.3],.15,.038,bronze);b.ring([x,y,1.3],.137,.014,bronze);}
-      for(let i=0;i<6;i++){yield; const a=i*Math.PI/3;b.cylinder([x+Math.cos(a)*.128,2.54,1.3+Math.sin(a)*.128],.008,.30,bronze);}
-      b.sphere([x,2.54,1.3],[.061,.116,.061],glow);b.cylinder([x,2.40,1.3],.082,.028,dark);
-    }
+    yield* buildArborLamps(b, {bronze, glass, glow});
     // One reachable garden arch frames the upper terraces.
     yield; for(const z of [-11.5,-12.5]){yield;
       const points=Array.from({length:25},(_,i)=>{const a=i/24*Math.PI;return [12.5*Math.cos(a),.8+11*Math.sin(a),z] as Point3;});
@@ -127,7 +156,12 @@ export function* buildHabitatArchitecture(maps: Texture[]) {
       b.box([x,y,-12],[length*1.01,.17,1.65],stone,[0,0,tangent]);
       b.box([x+Math.cos(a)*.11,y+Math.sin(a)*.11,-12],[length*.83,.04,1.22],dark,[0,0,tangent]);
       b.box([x,y,-12],[.022,.20,1.72],bronze,[0,0,tangent]);
+      // Recessed enamel dial with a longer gilt index every fourth division.
+      const major=i%4===0;
+      b.box([x,y,-11.275],[length*.986,.21,.064],major ? dark : glass,[0,0,tangent]);
+      b.box([x,y,-11.235],[major ? .105 : .035, major ? .38 : .22,.048],bronze,[0,0,tangent]);
     }
+    yield* buildSolarCrest(b, {bronze, glass, glow, dark});
     // Archive pavilion: open front, layered cornice, warm book-lined interior.
     yield; b.box([-10,5,-23],[8,3.2,.35],stone);
     yield; b.box([-10,7.1,-19.4],[8.6,.25,7.9],stone);yield; b.box([-10,7.28,-19.4],[8.8,.12,8.1],edge);
@@ -211,11 +245,56 @@ export function* buildHabitatArchitecture(maps: Texture[]) {
       b.ring([x,7.2,-22],.19,.025,bronze);b.sphere([x,7.18+h,-22],[.035,.06,.035],glow);
     }
     // A traversable timber bridge, with low ramps at both landings.
-    yield; for(let x=1.125;x<7;x+=.25){yield; const slope=x<2?Math.atan(.45):x>6?-Math.atan(.45):0;b.box([x,habitatElevation(x,-2.2)-.035,-2.2],[.238/Math.cos(slope),.065,2],wood,[0,0,slope]);}
-    yield; for(const z of [-3.23,-1.17]){yield;
-      const points:Point3[]=[];
-      for(let x=1.8;x<=6.2;x+=.55){yield; const y=habitatElevation(x,-2.2);b.cylinder([x,y+.43,z],.025,.86,bronze);points.push([x,y+.86,z]);}
-      b.tube(points,.038,bronze);
+    // Abutments have a level foot and a sloping top bedded beneath the boards.
+    // Use the same X stations and elevation function as collision and gait.
+    for (const [start,end] of [[1.16,2],[6,6.84]]) {
+      yield;
+      const pier = new BoxGeometry(1,1,2.14);
+      const vertices = pier.getAttribute('position');
+      for (let i=0;i<vertices.count;i++) {
+        const x = vertices.getX(i)<0 ? start : end;
+        vertices.setX(i,x);
+        vertices.setY(i,vertices.getY(i)<0 ? -.03 : habitatElevation(x,-2.2)-.068);
+      }
+      pier.computeVertexNormals();
+      b.add(pier,[0,0,-2.2],[1,1,1],stone);
+    }
+    for(let x=1.125;x<7;x+=.25){
+      yield;
+      const rise=habitatElevation(x+.125,-2.2)-habitatElevation(x-.125,-2.2);
+      const slope=Math.atan2(rise,.25);
+      b.box([x,habitatElevation(x,-2.2)-.035,-2.2],[.24/Math.cos(slope),.065,2],wood,[0,0,slope]);
+      if (rise!==0) {
+        const nose=x-Math.sign(rise)*.094;
+        b.box([nose,habitatElevation(nose,-2.2)-.004,-2.2],[.025,.014,1.93],bronze,[0,0,slope]);
+      }
+    }
+    for(const z of [-3.23,-1.17]){
+      // Continuous fascia and brass nosing follow both ramps. The newels are
+      // supported by the side beams, outside the full two-metre walk surface.
+      for (const [start,end] of [[1,2],[2,6],[6,7]]) {
+        yield;
+        const a=habitatElevation(start,-2.2), c=habitatElevation(end,-2.2);
+        const angle=Math.atan2(c-a,end-start), length=Math.hypot(end-start,c-a);
+        b.box([(start+end)/2,(a+c)/2-.103,z],[length,.18,.115],dark,[0,0,angle]);
+        b.tube([[start,a-.026,z],[end,c-.026,z]],.022,bronze);
+      }
+      for (const h of [.38,.86]) {
+        b.tube([[2,.45+h,z],[6,.45+h,z]], h>.5 ? .038 : .017, bronze);
+      }
+      for (let i=0;i<=8;i++) {
+        yield;
+        const x=2+i*.5, y=habitatElevation(x,-2.2);
+        if (i===0 || i===8) {
+          b.cylinder([x,y+.44,z],.078,.94,bronze,.055);
+          b.cylinder([x,y+.06,z],.098,.17,glass,.082);
+          b.cylinder([x,y+.916,z],.085,.063,dark);
+          b.sphere([x,y+.97,z],[.057,.078,.057],glow,[12,8]);
+        } else {
+          b.cylinder([x,y+.415,z],.024,.89,bronze);
+          b.box([x,y+.39,z],[.096,.096,.062],glass,[0,0,Math.PI/4]);
+        }
+      }
     }
     // Task benches are individual, with physical tools suited to their roles.
     yield; for(const s of HABITAT_STATIONS){yield;
@@ -297,7 +376,7 @@ export function* buildHabitatArchitecture(maps: Texture[]) {
       replaced.add(o.material as MeshStandardMaterial);o.material=stone;
     }});yield; replaced.forEach(m=>m.dispose());
     yield; group.add(telescope);
-    completed=true; return {group,materials:[stone,paving,edge,wood,bronze,dark,wetBed,soil,cloth,glass,glow,domeGlass],maps:ownMaps,telescope};
+    completed=true; return {group,materials:[stone,paving,edge,wood,bronze,dark,wetBed,soil,cloth,glass,glow,domeGlass],applyMaps,telescope};
 
   } finally {if(!completed)scope.dispose();}
 }

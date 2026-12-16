@@ -43,6 +43,7 @@
 
 import { Bloom, BrightnessContrast, EffectComposer, FXAA, HueSaturation, ToneMapping } from '@react-three/postprocessing';
 import { ToneMappingMode } from 'postprocessing';
+import { GardenGrade } from './GardenGrade';
 
 /**
  * The grade that gives AgX its colour back.
@@ -211,12 +212,14 @@ const BRIGHTNESS = -0.035;
 export function ForumPostProcessing({ appearance = 'day', gentle = false }: { appearance?: 'day' | 'night'; gentle?: boolean }) {
   return (
     <EffectComposer multisampling={0}>
-      <Bloom mipmapBlur intensity={gentle ? .12 : appearance === 'day' ? 0.3 : 0.55} radius={0.6} levels={5} luminanceThreshold={0.72} luminanceSmoothing={0.3} />
+      <Bloom mipmapBlur intensity={gentle ? (appearance === 'day' ? .18 : .30) : appearance === 'day' ? 0.3 : 0.55} radius={0.6} levels={5} luminanceThreshold={gentle ? .92 : .72} luminanceSmoothing={0.3} />
       {/* AgX here, not on the Canvas: the Canvas's toneMapping is skipped while
           this composer is mounted, which is what clipped the gas giant white. */}
       <ToneMapping mode={ToneMappingMode.AGX} />
-      <HueSaturation saturation={gentle ? .12 : SATURATION[appearance]} />
-      <BrightnessContrast brightness={gentle ? -.02 : BRIGHTNESS} contrast={gentle ? .055 : CONTRAST} />
+      {gentle ? <GardenGrade night={appearance === 'night'} /> : <>
+        <HueSaturation saturation={SATURATION[appearance]} />
+        <BrightnessContrast brightness={BRIGHTNESS} contrast={CONTRAST} />
+      </>}
       {/* Edge smoothing without a multisampled target on Metal. */}
       <FXAA />
     </EffectComposer>

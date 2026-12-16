@@ -2,6 +2,7 @@ import { Color, MathUtils, type PointLight } from 'three';
 import { lamp, water, notePosition, poseAtTable, seat } from './agoraTableModel';
 import { baseStep, liftFade, sampleGait, type GaitGeometry, type GaitSample } from './agentStride';
 import type { AgentPose } from './agentPose';
+import type { FaceCue } from './agentFace';
 import type { AgoraMeeting } from './agoraMeeting';
 
 const WALK = .76;
@@ -53,6 +54,21 @@ export function approachPhase(m: TableMotion) {
 }
 
 const FACING = .64;
+
+/** Stay on the same clock as the approach, handoff and acknowledgement.
+ * A note changes where a delegate looks, never their speech track. */
+export function delegateFace(side: number, together: boolean, m: TableMotion): FaceCue {
+  if (!together) return 'neutral';
+  if (!m.reduced) {
+    if (m.direction && m.elapsed >= 0 && m.elapsed < 2.46) {
+      if (m.direction === side) return m.elapsed < 1.14 ? 'intent' : 'attentive';
+      return m.elapsed < 1.91 ? 'curious' : 'greeting';
+    }
+    if (side < 0 && m.arrival < .63) return 'intent';
+    if (m.arrival < (side > 0 ? .65 : 1.09)) return 'greeting';
+  }
+  return m.work > .5 ? 'focused' : 'attentive';
+}
 
 export function placeDelegate(p: { x: number; y: number; z: number }, side: number, m: TableMotion, step: number) {
   const distance = side < 0 ? (2 - approachPhase(m)) * step : 0;

@@ -28,6 +28,7 @@ import { ACTIVE_BEATS, BEAT_AMPLITUDE, BEAT_MS, ERROR_POSE, type BeatKind } from
 import { createGaitSample, createTurnState, liftFade, sampleGait, stepTurn, wrapAngle, type GaitGeometry, type GaitSample, type TurnState } from './agentStride';
 import { createSpring, springParams, stepSpring, MAX_DT, type Spring } from './agentSprings';
 import { createAgentPose, type AgentPose } from './agentPose';
+import { stepFace, type FaceCue } from './agentFace';
 import type { AgentCue } from './agentCue';
 import { ACCENT, LOCOMOTION as K } from './agentMotionTokens';
 import type { AccentSample } from './agentAccents';
@@ -101,6 +102,25 @@ export function deriveAttention(s: MotionSignals): MotionAttention {
   if (s.voice === 'recording') return 'listen';
   if (s.voice === 'processing') return 'think';
   return s.attention;
+}
+
+function facialCue(m: AgentMotion, s: MotionSignals): FaceCue {
+  if (s.live && !s.authError && s.hudError) return 'concerned';
+  if (m.attention === 'listen') return 'listening';
+  if (m.attention === 'think') return 'thinking';
+  if (m.attention === 'speak') return !s.reduced && s.accent.pitch > ACCENT.pitch * .2 ? 'emphasis' : 'speaking';
+  if (s.live && !s.authError && s.atDeskWorking && !s.moving) {
+    return s.gesture === 'read' || s.gesture === 'scan' ? 'studying' : 'focused';
+  }
+  // The existing beat is finite and never replays on a visibility return.
+  // A held selection, an open conversation or a work release is no reason to grin.
+  for (const beat of m.beats) {
+    if (beat.kind === 'ack' || beat.kind === 'doneNod') return 'greeting';
+  }
+  if (s.moving || s.anticipating) return 'intent';
+  if (m.attention === 'hover' || s.engagedStanding) return 'curious';
+  if (m.attention === 'selected' || s.seated) return 'attentive';
+  return 'neutral';
 }
 
 /** startS may lie in the future (a delayed beat, e.g. settle after plant). */
@@ -318,6 +338,7 @@ export function stepAgentMotion(m: AgentMotion, s: MotionSignals, rawDt: number)
   rg.yaw = yawReal; rg.armX[0] = a0; rg.armX[1] = a1;
 
   const pose = m.pose, ambientNow = s.ambient.active && !s.reduced;
+  if (stepFace(pose.face, facialCue(m, s), dt, snap)) restHard = false;
   pose.root.x = s.sim.x + tr.offX; pose.root.z = s.sim.z + tr.offZ; pose.root.yaw = tr.yaw;
   pose.root.dip = m.dip.x + m.gDip.x; pose.root.y = s.sim.y - pose.root.dip; pose.root.lean = m.lean.x; pose.root.roll = 0;
   pose.head.yaw = m.headYaw.x; pose.head.pitch = m.headPitch.x; pose.head.roll = m.headRoll.x;

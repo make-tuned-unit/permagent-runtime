@@ -47,3 +47,24 @@ it('waits for the first frame, yields before capture, and cancels hidden prepara
     expect(probe.disposed).toBe(1);
   }finally{act(()=>root.unmount());vi.useRealTimers();}
 });
+
+it('does not time out settled assets while the renderer is busy', async () => {
+  vi.useFakeTimers();
+  const root = createRoot(document.createElement('div'));
+  const failed = vi.fn(), applied = vi.fn();
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+  const delayed = vi.spyOn(window, 'requestAnimationFrame')
+    .mockImplementation(cb => window.setTimeout(() => cb(performance.now()), 3000));
+  try {
+    await act(async () => root.render(<ForumEnvironment appearance="day" onFailure={failed} onApplied={applied} />));
+    await act(async () => probe.frame());
+    act(() => vi.advanceTimersByTime(6100));
+    expect(failed).not.toHaveBeenCalled();
+    expect(applied).not.toHaveBeenCalled();
+    act(() => probe.frame());
+    expect(applied).toHaveBeenCalledWith('day');
+  } finally {
+    act(() => root.unmount());
+    hidden.mockRestore(); delayed.mockRestore(); vi.useRealTimers();
+  }
+});

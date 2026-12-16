@@ -6,6 +6,8 @@ import { AGENT_LOOK_IDS } from '../shared/agentLook';
 import { assembleAgentV4 } from './agentV4';
 import { applyPoseToPivots, assembleHeroRobot, buildHeroRobot, disposeHeroRobot, getWorldOpticMode, setHeroEyeMaterial } from './heroRobot';
 import { createAgentPose } from './agentPose';
+import { stepFace, type FaceCue } from './agentFace';
+import { MOUTH_SHAPES, type MouthShape } from './mouthVisemes';
 
 async function loadFixture(path: URL): Promise<Object3D> {
   const bytes = readFileSync(path);
@@ -137,13 +139,12 @@ describe('assembleAgentV4', () => {
           pose.eyesY = blink;
           pose.eyesX = .012;
           pose.mouth = { w: .054, h: .04 };
-          binding.greet!(true, .016, false);
+          stepFace(pose.face, 'greeting', .016, false);
           binding.updatePose(pose);
           expect(attr.array.some((n,i) => n !== neutral[i])).toBe(true);
           expect(attr.array.every(Number.isFinite)).toBe(true);
           expect(face.geometry.boundingSphere!.radius).toBeLessThan(.25);
         }
-        binding.greet!(false, .016, true);
         binding.updatePose(createAgentPose());
         expect(attr.array.every((n,i) => n === neutral[i])).toBe(true);
       } finally {
@@ -168,6 +169,50 @@ describe('assembleAgentV4', () => {
     } finally {
       disposeHeroRobot(henry);
       disposeHeroRobot(strix);
+    }
+  });
+
+  it.each(AGENT_LOOK_IDS)('%s rests flat, raises and lowers the corners, and articulates through every expression', id => {
+    const robot = assembleAgentV4(v4Kit, id);
+    try {
+      const pose = createAgentPose();
+      const face = robot.head!.getObjectByName('AgentExpression') as Mesh;
+      const attr = face.geometry.getAttribute('position');
+      // Last two patches are the outline and its aperture. Read actual
+      // vertices so the test also catches a renderer that ignores the pose.
+      const patch = 21 * 5, outline = attr.count - patch * 2, inside = attr.count - patch;
+      const sample = (cue: FaceCue, shape: MouthShape) => {
+        stepFace(pose.face, cue, 0, true);
+        pose.mouth = MOUTH_SHAPES[shape];
+        applyPoseToPivots(robot, pose);
+        const left = attr.getY(outline);
+        const right = attr.getY(inside - 1);
+        return {
+          rise: (left + right) / 2 - attr.getY(outline + 52),
+          opening: attr.getY(inside + 54) - attr.getY(inside + 50),
+          width: attr.getX(inside - 1) - attr.getX(outline),
+        };
+      };
+      expect(sample('neutral', 'closed').rise).toBeCloseTo(0, 6);
+      expect(sample('greeting', 'closed').rise).toBeGreaterThan(.015);
+      expect(sample('concerned', 'closed').rise).toBeLessThan(-.012);
+      for (const cue of ['neutral', 'greeting', 'attentive', 'curious', 'listening', 'thinking', 'speaking',
+        'emphasis', 'focused', 'studying', 'concerned', 'intent'] as const) {
+        expect(sample(cue, 'closed').opening).toBe(0);
+        const small = sample(cue, 'small'), round = sample(cue, 'round'), wide = sample(cue, 'wide');
+        expect(small.opening).toBeGreaterThan(.007);
+        expect(round.width).toBeLessThan(small.width);
+        expect(round.opening).toBeGreaterThan(small.opening);
+        expect(wide.opening).toBeGreaterThan(round.opening);
+        expect(wide.width).toBeGreaterThan(round.width * 1.8);
+      }
+      pose.face.brow = NaN;
+      pose.eyesY = NaN;
+      pose.mouth = { w: Infinity, h: NaN };
+      applyPoseToPivots(robot, pose);
+      expect(attr.array.every(Number.isFinite)).toBe(true);
+    } finally {
+      disposeHeroRobot(robot);
     }
   });
 

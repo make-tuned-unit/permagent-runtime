@@ -117,15 +117,29 @@ export function stepMouth(
 /** Adaptive normalisation for the analyser fallback (audio with no timing metadata). */
 export function createAnalyserEnergy() {
   let peak = 0.05;
-  const buf = new Float32Array(256);
+  let data = new Float32Array(256);
   return (analyser: AnalyserNode | null): number => {
     if (!analyser) return 0;
-    const data = buf.length >= analyser.fftSize ? buf.subarray(0, analyser.fftSize) : new Float32Array(analyser.fftSize);
+    if (data.length !== analyser.fftSize) data = new Float32Array(analyser.fftSize);
     analyser.getFloatTimeDomainData(data);
     let sum = 0;
     for (let i = 0; i < data.length; i++) sum += data[i] * data[i];
     const rms = Math.sqrt(sum / Math.max(1, data.length));
     peak = Math.max(rms, peak * 0.995, 0.03);
     return Math.min(1, rms / peak);
+  };
+}
+
+/** One local interpolator per surface, both on the same playback clock.
+ * Only the orchestrator receives an engine. Never sample microphone audio. */
+export function createSpeechDriver() {
+  const mouth = createMouthState(), energyOf = createAnalyserEnergy();
+  return (dt: number, nowMs: number, engine: { state: string; getAnalyser(): AnalyserNode | null } | null) => {
+    const playing = engine?.state === 'playing';
+    const heard = playing ? sampleMouth(nowMs) : null;
+    const energy = heard?.active ? heard.energy : playing ? energyOf(engine.getAnalyser()) : 0;
+    return stepMouth(mouth, dt, nowMs, {
+      speaking: playing && (!!heard?.active || energy > 0), energy, shape: heard?.shape ?? null,
+    });
   };
 }

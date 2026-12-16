@@ -16,33 +16,43 @@ export function measureForumStartup<T>(step: string, run: () => T): T {
   const start = performance.now();
   try { return run(); } finally { observer?.({ step, start, ms: performance.now() - start }); }
 }
+// Slow WebGL frames must not starve the CPU builders that make those
+// frames useful. A visible tab can advance one slice after 50 ms even if
+// the GPU is still busy. A hidden tab resumes on its next real frame.
+function cancelScheduled() {
+  if (frame !== undefined) cancelAnimationFrame(frame);
+  if (timer !== undefined) clearTimeout(timer);
+  frame = undefined; timer = undefined;
+}
+function runSlice() {
+  cancelScheduled();
+  const index = queue.findIndex(runnable);
+  const task = index < 0 ? undefined : queue.splice(index, 1)[0];
+  try {
+    if (task) {
+      const done = measureForumStartup(task.name, task.run);
+      if (!done && !task.cancelled) queue.push(task);
+    }
+  } finally { schedule(); }
+}
 function schedule() {
   if (frame !== undefined || timer !== undefined || !queue.some(runnable)) return;
   frame = requestAnimationFrame(() => {
     frame = undefined;
-    timer = setTimeout(() => {
-      timer = undefined;
-      const index = queue.findIndex(runnable);
-      const task = index < 0 ? undefined : queue.splice(index, 1)[0];
-      try {
-        if (task) {
-          const done = measureForumStartup(task.name, task.run);
-          if (!done && !task.cancelled) queue.push(task);
-        }
-      } finally { schedule(); }
-    }, 0);
+    clearTimeout(timer);
+    timer = setTimeout(runSlice, 0);
   });
+  timer = setTimeout(() => {
+    timer = undefined;
+    if (typeof document !== 'undefined' && !document.hidden) runSlice();
+  }, 50);
 }
 export function scheduleForumStartup(name: string, run: () => boolean, owner?: object) {
   const task: Task = { name, run, owner, cancelled: false }; queue.push(task); schedule();
   return () => {
     task.cancelled = true;
     const index = queue.indexOf(task); if (index >= 0) queue.splice(index, 1);
-    if (!queue.some(runnable)) {
-      if (frame !== undefined) cancelAnimationFrame(frame);
-      if (timer !== undefined) clearTimeout(timer);
-      frame = undefined; timer = undefined;
-    }
+    if (!queue.some(runnable)) cancelScheduled();
   };
 }
 export function advanceForumBuild<T>(steps: Generator<void, T>, complete: (value: T) => void) {
@@ -67,11 +77,7 @@ export function loadForumModule<T>(name: string, load: () => Promise<T>): Promis
  * Give those tasks the Canvas' explicit activity instead of inferring size. */
 export function setForumStartupActivity(owner: object, active: boolean) {
   activity.set(owner, active);
-  if (!queue.some(runnable)) {
-    if (frame !== undefined) cancelAnimationFrame(frame);
-    if (timer !== undefined) clearTimeout(timer);
-    frame = undefined; timer = undefined;
-  }
+  if (!queue.some(runnable)) cancelScheduled();
   schedule();
 }
 export function releaseForumStartup(owner: object) {

@@ -3,7 +3,7 @@ import { PointLight, Vector3 } from 'three';
 import { createAgentPose } from './agentPose';
 import { baseStep, createGaitSample, gaitFor, measureGaitGeometry } from './agentStride';
 import type { AgoraMeeting } from './agoraMeeting';
-import { advanceTableMotion, animateDelegate, createTableMotion, illuminateTable, placeDelegate } from './agoraMotion';
+import { advanceTableMotion, animateDelegate, createTableMotion, delegateFace, illuminateTable, placeDelegate } from './agoraMotion';
 import { lamp, notePosition, seat, water } from './agoraTableModel';
 
 const visitor = { type: 'verified', avatar: 'reader', name: 'Reader' } as const;
@@ -12,6 +12,25 @@ const geometry = measureGaitGeometry([undefined, undefined,
   { position: { x: -.125, y: .68 } }, { position: { x: .125, y: .68 } },
 ], [1, 1, 1], gaitFor('reader'))!;
 const step = baseStep(geometry.style);
+
+it('welcomes a visitor briefly, follows the note, then returns to the dial', () => {
+  const m = createTableMotion();
+  advanceTableMotion(m, pair, .2, false);
+  expect(delegateFace(1, true, m)).toBe('greeting');
+  expect(delegateFace(-1, true, m)).toBe('intent');
+  advanceTableMotion(m, pair, 2, false);
+  expect(delegateFace(1, true, m)).toBe('attentive');
+  const exchange = { ...pair, working: true, cue: { id: 'letter', direction: 'sent' } } as const;
+  advanceTableMotion(m, exchange, .4, false);
+  expect(delegateFace(-1, true, m)).toBe('curious');
+  advanceTableMotion(m, exchange, 1.7, false);
+  expect(delegateFace(-1, true, m)).toBe('greeting');
+  advanceTableMotion(m, exchange, .5, false);
+  expect(delegateFace(-1, true, m)).toBe('focused');
+  advanceTableMotion(m, pair, .1, true);
+  expect(delegateFace(-1, true, m)).toBe('attentive');
+  expect(delegateFace(1, false, m)).toBe('neutral');
+});
 
 it.each(['preview','verified'] as const)('plants the %s partner’s feet on the brass station with two garden strides', type => {
   const m = createTableMotion(), p = new Vector3(), pose = createAgentPose(), gait = createGaitSample();

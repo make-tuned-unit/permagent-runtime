@@ -3,32 +3,43 @@ import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { useGLTF } from '@react-three/drei';
 import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { textSize } from '../../../styles/tokens';
+import { useCommandCenter } from '../../../lib/store';
+import { useAgentRuntimeStates } from '../shared/agentStatus';
 import { useForumReducedMotion } from './useForumReducedMotion';
 import { GardenAssetBoundary } from './GardenAssetBoundary';
 import { extendForumLoader } from './forumGltf';
 import { useForumRetryGeneration } from './forumAssetRetry';
 import { createAgentPose } from './agentPose';
+import { stepFace } from './agentFace';
+import { BEAT_MS } from './agentMotionTokens';
+import { createSpeechDriver } from './agentSpeech';
+import { MOUTH_SHAPES } from './mouthVisemes';
 import { agentKitUrl, disposeHeroRobot, buildHeroRobot, heroProportions } from './heroRobot';
 
 type PortraitSize = 'desk' | 'dock' | 'profile';
 
 type PortraitProps = { id: string; reducedMotion: boolean; active: boolean; size: PortraitSize };
 
-/** A brief greeting on wake. Once the smile and head settle the portrait
- * returns to demand rendering, without an ongoing animation loop. */
+/** A brief greeting on wake. Only real playback keeps a settled portrait
+ * rendering, and only for the orchestrator. */
 function PortraitRobot({ id, reducedMotion, active, size }: PortraitProps) {
   const { scene } = useGLTF(agentKitUrl(), false, false, extendForumLoader);
   const invalidate = useThree(state => state.invalidate);
   const robot = useMemo(() => buildHeroRobot(scene, id), [scene, id]);
-  const pose = useMemo(createAgentPose, []);
+  const pose = useMemo(createAgentPose, [id]);
+  const engine = useCommandCenter(s => id === 'henry' ? s.voiceEngine : null);
+  const speech = useMemo(() => id === 'henry' ? createSpeechDriver() : null, [id, active]);
+  const state = useAgentRuntimeStates().find(agent => agent.id === id);
+  const authError = useCommandCenter(s => s.daemonAuthError);
+  const hud = !authError && state?.source === 'daemon' ? state.hudState : 'idle';
   const elapsed = useRef(0);
   useEffect(() => () => disposeHeroRobot(robot), [robot]);
   useEffect(() => {
     if (!active) return;
     elapsed.current = 0;
-    robot.opticBinding?.greet?.(false, 0, true);
     invalidate();
   }, [robot, reducedMotion, active, invalidate]);
+  useEffect(() => { if (active) invalidate(); }, [hud, engine?.state, active, invalidate]);
   useFrame((_, delta) => {
     if (!active || !robot.head) return;
     const dt = Math.min(.05, delta);
@@ -36,9 +47,18 @@ function PortraitRobot({ id, reducedMotion, active, size }: PortraitProps) {
     const lift = Math.sin(elapsed.current * 2 * Math.PI);
     robot.head.rotation.z = .065 * lift;
     robot.head.rotation.x = -.045 * lift;
-    robot.opticBinding?.greet?.(true, dt, reducedMotion);
+    const mouth = speech?.(dt, performance.now(), engine) ?? MOUTH_SHAPES.closed;
+    pose.mouth.w = mouth.w;
+    pose.mouth.h = mouth.h;
+    const cue = hud === 'error' ? 'concerned'
+      : engine?.state === 'playing' ? 'speaking'
+      : engine?.state === 'recording' ? 'listening'
+      : engine?.state === 'processing' ? 'thinking'
+      : hud === 'working' ? 'focused'
+      : !reducedMotion && elapsed.current * 1000 < BEAT_MS.ack ? 'greeting' : 'neutral';
+    const blending = stepFace(pose.face, cue, dt, reducedMotion);
     robot.opticBinding?.updatePose(pose);
-    if (elapsed.current < .5) invalidate();
+    if (elapsed.current < .5 || blending || engine?.state === 'playing' || mouth.h > MOUTH_SHAPES.closed.h + .0005) invalidate();
   });
   // Center the visor regardless of the character's height. The dock is a
   // close-up, while the profile leaves room for headwear and shoulders.

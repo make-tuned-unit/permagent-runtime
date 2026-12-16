@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { beginPlayback, clearPlayback } from '../../../lib/voicePlaybackClock';
-import { createMouthState, sampleMouth, stepMouth, shapeFromEnergy } from './agentSpeech';
+import { createMouthState, createSpeechDriver, sampleMouth, stepMouth, shapeFromEnergy } from './agentSpeech';
 import { buildMouthTrack, MIN_SHAPE_HOLD_MS, MOUTH_SHAPES, shapeAt, wordShapes, type MouthShape } from './mouthVisemes';
 import { fixtureSegment, proportionalTimings } from './speechFixture';
 import { avatarCue, NO_CUE } from './agentCue';
@@ -47,6 +47,26 @@ describe('mouth shapes from letters', () => {
 
 describe('mouth driver on real speech timing (V-32 / V-33)', () => {
   beforeEach(() => clearPlayback());
+
+  it('keeps the desk and scene on one clock and stops reading the analyser when playback ends', () => {
+    const scene = createSpeechDriver(), portrait = createSpeechDriver();
+    const buffers = new Set<Float32Array>();
+    const analyser = { fftSize: 512, getFloatTimeDomainData(data: Float32Array) { buffers.add(data); data.fill(.1); } };
+    const engine = { state: 'playing', getAnalyser: () => analyser as AnalyserNode };
+    beginPlayback(fixtureSegment(0));
+    for (let t = 0; t < 500; t += FRAME) {
+      expect(scene(FRAME / 1000, t, engine)).toEqual(portrait(FRAME / 1000, t, engine));
+    }
+    expect(buffers.size).toBe(0);
+    clearPlayback();
+    for (let t = 500; t < 900; t += FRAME) scene(FRAME / 1000, t, engine);
+    expect(buffers.size).toBe(1);
+    buffers.clear();
+    engine.state = 'recording';
+    for (let t = 900; t < 1300; t += FRAME) scene(FRAME / 1000, t, engine);
+    expect(buffers.size).toBe(0);
+    expect(scene(.01, 1300, engine).h).toBeCloseTo(MOUTH_SHAPES.closed.h, 4);
+  });
 
   it('visits several distinct shapes and stays below full opening most of the time', () => {
     const { frames } = runSpeech();

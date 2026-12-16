@@ -58,7 +58,7 @@ function GardenHaze({ day }: { day: boolean }) {
     const p = camera.position;
     if (fog.current) fog.current.density = gardenFogDensity(day, Math.hypot(p.x, p.y, p.z + 12));
   });
-  return <fogExp2 ref={fog} attach="fog" args={[day ? '#ffdfa8' : '#203861', 0]} />;
+  return <fogExp2 ref={fog} attach="fog" args={[day ? '#f1d3b1' : '#223c62', 0]} />;
 }
 
 export function HabitatLighting({appearance,skyAttempt=0}:{appearance:'day'|'night';skyAttempt?:number}){
@@ -72,11 +72,11 @@ export function HabitatLighting({appearance,skyAttempt=0}:{appearance:'day'|'nig
   <ShadowGovernor/>
   <color attach="background" args={[day?'#2A1E14':'#010208']}/>
   <GardenHaze day={day} />
-  <hemisphereLight args={[day?'#ffe3bf':'#96bcff', day?'#549094':'#353565', day?1.23:.76]}/>
+  <hemisphereLight args={[day?'#deeeff':'#9ebaff', day?'#9d8070':'#383569', day?1.17:.84]}/>
   <primitive object={sunTarget}/>
-  <directionalLight target={sunTarget} position={day?sunPosition.toArray():[-20,32,-10]} color={day?'#ffbf73':'#90bcff'} intensity={day?4.15:1.53}
+  <directionalLight target={sunTarget} position={day?sunPosition.toArray():[-20,32,-10]} color={day?'#ffce94':'#90bcff'} intensity={day?4.15:1.53}
     castShadow shadow-mapSize={[2048,2048]} shadow-camera-left={-38} shadow-camera-right={38} shadow-camera-top={42} shadow-camera-bottom={-42} shadow-normalBias={day?.028:.025}/>
-  <directionalLight position={[8,10,18]} color={day?'#89ddea':'#b3cdff'} intensity={day?.72:.46}/>
+  <directionalLight position={[8,10,18]} color={day?'#addaf7':'#b3cdff'} intensity={day?.72:.46}/>
   <pointLight position={[4,7,-43]} color={day?'#A8C8D8':'#c3dce9'} intensity={day?5:11} distance={21} decay={2}/>
   <pointLight position={[-3,2.7,3]} color="#ffb35c" intensity={day?7:24} distance={10} decay={2}/>
   <pointLight position={[-.9,1.55,-5.15]} color="#51efe8" intensity={day?5:13} distance={5} decay={2}/>

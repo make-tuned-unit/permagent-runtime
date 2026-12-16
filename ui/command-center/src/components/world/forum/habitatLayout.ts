@@ -20,7 +20,7 @@ export type Point3 = [number, number, number];
 /** Human-scale arrival: clear of every station/body and solid, with the host,
  * table, and water route sharing the eye-level frame. Default World entry when
  * this mounted session has no camera state; Overview is an explicit action. */
-export const HABITAT_ARRIVAL = {position: [0, 1.60, 6.0] as Point3, target: [-1.1, 1.30, -1.5] as Point3, fov: 72};
+export const HABITAT_ARRIVAL = {position: [.66, 1.6, 6.28] as Point3, target: [-1, 1.35, -1.4] as Point3, fov: 72};
 // In a tall phone viewport the bridge and cascade would sit beyond the
 // right edge. Step left to keep Henry, the gate and the water together.
 const PHONE_ARRIVAL = {position: [-1.1, 1.60, 6.35] as Point3, target: [.6, 1.40, -2.5] as Point3, fov: 72};
