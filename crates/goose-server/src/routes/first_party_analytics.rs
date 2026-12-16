@@ -1767,9 +1767,10 @@ where
                 rx
             }
         };
-        match rx.wait_for(|o| o.is_some()).await {
-            Ok(o) => o.clone().unwrap_or_else(|| Err(self.on_failure.clone())),
-            Err(_) => Err(self.on_failure.clone()),
+        let outcome = rx.wait_for(|o| o.is_some()).await.map(|o| o.clone());
+        match outcome {
+            Ok(Some(result)) => result,
+            _ => Err(self.on_failure.clone()),
         }
     }
 
@@ -4938,11 +4939,11 @@ mod tests {
         assert_eq!(later, Ok(8), "the error was not served to a later caller");
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn a_computation_that_never_finishes_times_out_for_its_waiters() {
         let flight = SingleFlight::<&'static str, u32, &'static str>::new(
             Arc::new(tokio::sync::Semaphore::new(1)),
-            Duration::from_secs(5),
+            Duration::from_millis(150),
             "timed out",
         );
         let result = flight

@@ -384,10 +384,6 @@ pub fn routes(state: Arc<AppState>) -> Router {
         .route("/api/dashboard/card-types", get(get_card_types))
         .route("/api/dashboard/system-stats", get(get_system_stats))
         .route("/api/dashboard/calendar", get(get_calendar))
-        .route(
-            "/api/dashboard/calendar/connect",
-            axum::routing::post(connect_calendar),
-        )
         .route("/api/dashboard/weather", get(get_weather))
         .route("/api/dashboard/weather/location", put(put_weather_location))
         .route("/api/dashboard/henry-status", get(get_henry_status))
