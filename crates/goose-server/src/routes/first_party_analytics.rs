@@ -5213,10 +5213,9 @@ mod tests {
         let runs = Arc::new(AtomicUsize::new(0));
         let mut callers = Vec::new();
         for _ in 0..6 {
-            let (flight, live, peak, runs) =
-                (flight.clone(), live.clone(), peak.clone(), runs.clone());
+            let (f, live, peak, runs) = (flight.clone(), live.clone(), peak.clone(), runs.clone());
             callers.push(tokio::spawn(async move {
-                let result = flight
+                let result = f
                     .get_or_compute("k", Duration::ZERO, move || async move {
                         runs.fetch_add(1, Ordering::SeqCst);
                         let now = live.fetch_add(1, Ordering::SeqCst) + 1;
