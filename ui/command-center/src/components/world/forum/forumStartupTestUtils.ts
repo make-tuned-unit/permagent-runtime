@@ -20,3 +20,17 @@ export function sceneChildren(props: { children?: unknown }): any[] {
   visit(props.children);
   return out;
 }
+
+/** Every element of `type` anywhere in a mocked Canvas' (unrendered) element tree, including Suspense fallbacks. */
+export function findInScene(props: { children?: unknown }, type: unknown): any[] {
+  const out: any[] = [];
+  const visit = (node: any) => {
+    if (Array.isArray(node)) { node.forEach(visit); return; }
+    if (!node || typeof node !== 'object') return;
+    if (node.type === type) out.push(node);
+    if (node.props?.children) visit(node.props.children);
+    if (node.props?.fallback) visit(node.props.fallback);
+  };
+  visit(props.children);
+  return out;
+}

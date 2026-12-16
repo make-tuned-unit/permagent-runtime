@@ -17,4 +17,6 @@
   background: linear-gradient(to bottom, #b9d4e6 0%, #dfe6dc 62%, #e6dcc4 100%);
 }
 /* The loading/slow/failed box sits above the cover, centred, and lets clicks through except on its button. */
-.forum-stage-status { z-index: var(--forum-z-status, 2); }
+.forum-stage-status { z-index: var(--forum-z-status, 6); }
+/* Announced to screen readers when the cover lifts; not drawn. */
+.forum-sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }

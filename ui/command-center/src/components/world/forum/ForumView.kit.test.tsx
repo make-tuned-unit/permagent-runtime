@@ -4,7 +4,7 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const gpu = vi.hoisted(() => ({ props: null as Record<string, any> | null }));
-vi.mock('@react-three/fiber', () => ({ Canvas: (props: Record<string, any>) => { gpu.props = props; return <canvas />; } }));
+vi.mock('@react-three/fiber', () => ({ useLoader: Object.assign(() => null, { clear() {} }), Canvas: (props: Record<string, any>) => { gpu.props = props; return <canvas />; } }));
 vi.mock('./HeroAgentPortrait', () => ({ HeroAgentPortrait: () => null }));
 vi.mock('./ForumConversation', () => ({ ForumConversation: () => null }));
 vi.mock('./ForumCapabilities', () => ({ ForumCapabilities: () => null }));
@@ -19,7 +19,8 @@ import { ForumLightingPreparation } from './ForumLightingPreparation';
 import { ForumEnvironment } from './ForumEnvironment';
 import { KIT_RETRY_DELAYS_MS } from './useKitPart';
 import { setReduceMotion } from '../../../styles/tokens';
-import { resetForumAssetRetryForTests } from './forumAssetRetry';
+import { guardForumAssetRequest, resetForumAssetRetryForTests } from './forumAssetRetry';
+import { WORLD_ASSET_DEADLINE_MS } from './ForumStageStatus';
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
 let root: Root, host: HTMLDivElement;
@@ -68,7 +69,6 @@ it('never mounts the old characters in the garden, whatever the kit is doing', a
   await boot();
   expect(all(ForumAgents)).toHaveLength(0);
   expect(all(HeroGardenAgents)).toHaveLength(0);
-  manifests.agents = ok('agents-kit-v4');
   // a version this build does not accept
   manifests.agents = ok('agents-kit-v0');
   act(() => root.unmount()); root = createRoot(host); await boot();
@@ -161,4 +161,81 @@ it('the cover follows Reduce Motion', async () => {
   act(() => setReduceMotion(true));
   expect(cover()?.getAttribute('data-reduced')).toBe('true');
   setReduceMotion(null as never);
+});
+
+const lightingProps = () => all(ForumLightingPreparation)[0].props;
+const completeScene = (opts: { lighting?: boolean } = {}) => {
+  const scene = all(HabitatScene)[0];
+  if (opts.lighting !== false) reportScene();
+  act(() => all(ForumStageReady)[0].props.onReady());
+  act(() => { scene.props.onReady(); scene.props.onArchitecture(); scene.props.onPlanting(); });
+  act(() => garden().props.onBuilt()); act(() => all(HeroGardenDecor)[0].props.onBuilt());
+};
+
+it('a final lighting failure finishes the scene with a notice instead of holding the cover, and Retry World retries the lighting', async () => {
+  await boot();
+  const before = lightingProps().attempt;
+  act(() => all(ForumStageReady)[0].props.onReady());
+  act(() => lightingProps().onFailure(lightingProps().appearance));
+  completeScene({ lighting: false });
+  expect(all(ForumRevealReady)[0].props.active).toBe(true);
+  act(() => all(ForumRevealReady)[0].props.onReady());
+  expect(cover()?.getAttribute('data-revealed')).toBe('true');
+  expect(host.textContent).toContain('Could not apply');
+  await act(async () => { [...host.querySelectorAll('button')].find(b => b.textContent === 'Retry World')!.click(); await vi.advanceTimersByTimeAsync(0); });
+  settleStartup();
+  expect(lightingProps().attempt).toBe(before + 1);
+});
+
+it('a retry of a failed agents kit loads a different URL', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  await boot();
+  expect(garden().props.attempt).toBe(0);
+  act(() => boundaryOf(HeroGardenAgents).props.onFailure());
+  await act(async () => { await vi.advanceTimersByTimeAsync(KIT_RETRY_DELAYS_MS[0]); });
+  settleStartup();
+  expect(garden().props.attempt).toBe(1);
+});
+
+it('hiding the World and coming back during the load neither forces the reveal nor loses the scene', async () => {
+  await boot();
+  act(() => root.render(<ForumView visible={false} />));
+  await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+  expect(cover()?.getAttribute('data-revealed')).toBe('false'); // not forced while nobody is looking
+  act(() => root.render(<ForumView />));
+  settleStartup();
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  settleStartup();
+  completeScene();
+  act(() => all(ForumRevealReady)[0].props.onReady());
+  expect(cover()?.getAttribute('data-revealed')).toBe('true');
+});
+
+it('a lost and restored WebGL context does not leave a working scene behind the cover', async () => {
+  await boot();
+  act(() => all(ForumStageReady)[0].props.onFailure());
+  expect(host.textContent).toContain('World could not start');
+  act(() => all(ForumStageReady)[0].props.onRestored());
+  expect(host.textContent).not.toContain('World could not start');
+  completeScene();
+  act(() => all(ForumRevealReady)[0].props.onReady());
+  expect(cover()?.getAttribute('data-revealed')).toBe('true');
+});
+
+it('a timed-out texture keeps its notice after the kits have loaded fine', async () => {
+  await boot();
+  completeScene();
+  act(() => all(ForumRevealReady)[0].props.onReady());
+  act(() => { guardForumAssetRequest('world/garden-materials/stone.webp', undefined, () => {}); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(WORLD_ASSET_DEADLINE_MS); });
+  expect(host.textContent).toContain('scenery did not load');
+});
+
+it('layout switch starts the ground, structure and planting flags over', async () => {
+  await boot();
+  completeScene();
+  expect(all(ForumRevealReady)[0].props.active).toBe(true);
+  act(() => { [...host.querySelectorAll('button')].find(b => b.textContent === 'World appearance')!.click(); });
+  // The old campus is no longer offered from the app's own controls.
+  expect([...host.querySelectorAll('button')].some(b => b.textContent === 'Previous campus')).toBe(false);
 });

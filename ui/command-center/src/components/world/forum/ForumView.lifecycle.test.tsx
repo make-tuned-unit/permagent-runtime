@@ -24,6 +24,7 @@ vi.mock('@react-three/fiber', async () => {
       });
       return <Context.Provider value={state}><div ref={host} data-canvas={className ?? 'portrait'}>{className === 'forum-canvas' ? pick(children) : children}</div></Context.Provider>;
     },
+    useLoader: Object.assign(() => null, { clear() {} }),
     useThree: (selector?: (value: any) => any) => { const value = React.useContext(Context); return selector ? selector(value) : value; },
     useFrame: (callback: (...args: any[]) => void) => { const value = React.useContext(Context); React.useEffect(() => { const set = gpu.frames.get(value.gl.domElement); const frame = () => callback({ ...value, clock: { elapsedTime: 0 } }, 1 / 60); set?.add(frame); return () => { set?.delete(frame); }; }, [value, callback]); },
   };
@@ -86,8 +87,7 @@ it('counts canvases contexts listeners and timers over ten leave-return and hide
   const idleBefore = gpu.invalidations;
   act(() => vi.advanceTimersByTime(1000));
   expect(gpu.invalidations).toBe(idleBefore);
-  // Only the loading cover's own deadline timers remain: the mocked Canvas never applies lighting, so the cover is still up.
-  expect(vi.getTimerCount()).toBeLessThanOrEqual(2);
+  expect(vi.getTimerCount()).toBe(0);
 });
 it('releases flying and walking keys on workspace leave and page hide', () => {
   window.history.replaceState({}, '', '/?campus=1');
@@ -114,8 +114,8 @@ it('defers every canvas until first visibility and cancels idle timers for reduc
   const idleBefore = gpu.invalidations;
   act(() => vi.advanceTimersByTime(1000));
   expect(gpu.invalidations).toBe(idleBefore);
-  // Only the loading cover's own deadline timers remain: the mocked Canvas never applies lighting, so the cover is still up.
-  expect(vi.getTimerCount()).toBeLessThanOrEqual(2);
+  // Exactly the loading cover's two timers (slow notice, reveal deadline): the mocked Canvas never completes the scene.
+  expect(vi.getTimerCount()).toBe(2);
 });
 
 it('keeps context-loss recovery visible until an explicit retry', () => {

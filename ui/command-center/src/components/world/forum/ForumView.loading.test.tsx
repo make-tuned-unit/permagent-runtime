@@ -4,7 +4,7 @@ import React, { act, Suspense } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const gpu = vi.hoisted(() => ({ fail: false, props: null as Record<string, any> | null }));
-vi.mock('@react-three/fiber', () => ({ Canvas: (props: Record<string, any>) => { gpu.props = props; if (gpu.fail) throw new Error('WebGL unavailable'); return <canvas />; } }));
+vi.mock('@react-three/fiber', () => ({ useLoader: Object.assign(() => null, { clear() {} }), Canvas: (props: Record<string, any>) => { gpu.props = props; if (gpu.fail) throw new Error('WebGL unavailable'); return <canvas />; } }));
 vi.mock('./HeroAgentPortrait', () => ({ HeroAgentPortrait: () => null }));
 vi.mock('./ForumConversation', () => ({ ForumConversation: () => null }));
 vi.mock('./ForumCapabilities', () => ({ ForumCapabilities: () => null }));

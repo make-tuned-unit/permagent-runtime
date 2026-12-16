@@ -1,6 +1,7 @@
 import { Component, useEffect, useRef, type ReactNode } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import './forumCover.css';
+import { programGateOf } from './ForumProgramGate';
 import { Button } from '../../common/Button';
 import { radius, space, textSize } from '../../../styles/tokens';
 import { useTheme } from '../../../styles/useTheme';
@@ -23,8 +24,8 @@ export class ForumStageBoundary extends Component<{
 }
 
 /** A committed Canvas is not readiness: wait for its first active frame. */
-export function ForumStageReady({ active, onReady, onFailure }: {
-  active: boolean; onReady: () => void; onFailure: () => void;
+export function ForumStageReady({ active, onReady, onFailure, onRestored }: {
+  active: boolean; onReady: () => void; onFailure: () => void; onRestored?: () => void;
 }) {
   const reported = useRef(false);
   const canvas = useThree(state => state.gl.domElement);
@@ -35,9 +36,11 @@ export function ForumStageReady({ active, onReady, onFailure }: {
   });
   useEffect(() => {
     const lost = (event: Event) => { event.preventDefault(); reported.current = true; onFailure(); };
+    const restored = () => { onRestored?.(); };
     canvas.addEventListener('webglcontextlost', lost);
-    return () => canvas.removeEventListener('webglcontextlost', lost);
-  }, [canvas, onFailure]);
+    canvas.addEventListener('webglcontextrestored', restored);
+    return () => { canvas.removeEventListener('webglcontextlost', lost); canvas.removeEventListener('webglcontextrestored', restored); };
+  }, [canvas, onFailure, onRestored]);
   return null;
 }
 
@@ -48,9 +51,11 @@ export function ForumRevealReady({ active, frames = 3, onReady }: { active: bool
   const last = useRef(-1);
   const gl = useThree(state => state.gl);
   useFrame(() => {
-    // Count only frames that were really drawn (a held-back frame does not advance the renderer's counter).
-    const drawn = gl.info?.render?.frame;
-    const advanced = typeof drawn !== 'number' || drawn !== last.current; last.current = drawn as number;
+    // Count only draws of the main scene that reached the renderer: a held-back frame, and the post passes
+    // that still run while it is held, do not count. (A renderer without the gate counts every frame.)
+    const gate = programGateOf(gl);
+    const drawn = gate ? gate.mainDraws : -1;
+    const advanced = !gate || drawn !== last.current; last.current = drawn;
     if (!active) { seen.current = 0; return; }
     if (advanced && ++seen.current === frames) onReady();
   });
@@ -62,7 +67,7 @@ export function ForumStageStatus({ state, onRetry }: { state: ForumStageState; o
   if (state === 'ready') return null;
   const recovery = state === 'slow' || state === 'failed';
   return <div style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', pointerEvents: 'none' }} className="forum-stage-status">
-    <div role={state === 'failed' ? 'alert' : 'status'} aria-live="polite" style={{
+    <div role={state === 'failed' ? 'alert' : 'status'} style={{
       padding: space.lg, margin: space.lg, borderRadius: radius.md,
       background: colors.surface, color: colors.text, fontSize: textSize.body,
     }}>
