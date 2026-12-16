@@ -40,7 +40,7 @@ impl XlsxTool {
 
     pub fn list_worksheets(&self) -> Result<Vec<WorksheetInfo>> {
         let mut worksheets = Vec::new();
-        for (index, worksheet) in self.workbook.get_sheet_collection().iter().enumerate() {
+        for (index, worksheet) in self.workbook.sheet_collection().iter().enumerate() {
             let (column_count, row_count) = self.get_worksheet_dimensions(worksheet)?;
             worksheets.push(WorksheetInfo {
                 name: worksheet.name().to_string(),
@@ -54,13 +54,13 @@ impl XlsxTool {
 
     pub fn get_worksheet_by_name(&self, name: &str) -> Result<&Worksheet> {
         self.workbook
-            .get_sheet_by_name(name)
+            .sheet_by_name(name)
             .context("Worksheet not found")
     }
 
     pub fn get_worksheet_by_index(&self, index: usize) -> Result<&Worksheet> {
         self.workbook
-            .get_sheet_collection()
+            .sheet_collection()
             .get(index)
             .context("Worksheet index out of bounds")
     }
@@ -142,12 +142,10 @@ impl XlsxTool {
     ) -> Result<()> {
         let worksheet = self
             .workbook
-            .get_sheet_by_name_mut(worksheet_name)
+            .sheet_by_name_mut(worksheet_name)
             .context("Worksheet not found")?;
 
-        worksheet
-            .get_cell_mut((col, row))
-            .set_value(value.to_string());
+        worksheet.cell_mut((col, row)).set_value(value.to_string());
         Ok(())
     }
 
