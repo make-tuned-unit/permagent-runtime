@@ -18,11 +18,11 @@
 
 use std::{borrow::Cow, collections::HashMap, sync::Arc};
 
-use futures::{stream::BoxStream, StreamExt};
 use axum::http::{
     header::{ACCEPT, CONTENT_TYPE, WWW_AUTHENTICATE},
     HeaderName, HeaderValue, StatusCode,
 };
+use futures::{stream::BoxStream, StreamExt};
 use rmcp::model::{ClientJsonRpcMessage, JsonRpcMessage, ServerJsonRpcMessage};
 use rmcp::transport::common::http_header::{
     EVENT_STREAM_MIME_TYPE, HEADER_LAST_EVENT_ID, HEADER_MCP_PROTOCOL_VERSION, HEADER_SESSION_ID,
