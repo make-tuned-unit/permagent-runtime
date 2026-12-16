@@ -1960,8 +1960,10 @@ impl AppPerceptionClient {
             workers
                 .into_iter()
                 .map(|(key, worker)| {
-                    let (available, reason) =
-                        crate::config::worker_probe::probe_worker(&worker.availability_check);
+                    let (available, reason) = crate::config::worker_probe::probe_worker_for(
+                        &key,
+                        &worker.availability_check,
+                    );
                     (key, worker, available, reason)
                 })
                 .collect::<Vec<_>>()

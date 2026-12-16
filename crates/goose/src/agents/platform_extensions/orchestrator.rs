@@ -9032,6 +9032,7 @@ pub(crate) async fn select_requested_worker(
             .workers
             .iter()
             .filter(|(_, persona)| persona.engine.is_dispatchable())
+            .filter(|(k, _)| !worker_probe::is_worker_disabled(k))
             .filter(|(_, persona)| {
                 worker_engine_allowed_for_ranked_dispatch(
                     &persona.engine,
@@ -9051,6 +9052,15 @@ pub(crate) async fn select_requested_worker(
             runnable()
         )
     })?;
+
+    // Turned off by the owner: refuse, and say where to turn it back on.
+    if worker_probe::is_worker_disabled(requested) {
+        return Err(format!(
+            "{} Dispatchable workers: {}.",
+            worker_probe::worker_disabled_message(requested),
+            runnable()
+        ));
+    }
 
     if !worker_engine_allowed_for_ranked_dispatch(&persona.engine, restrict_to_internal_engine) {
         return Err(format!(
@@ -9278,6 +9288,12 @@ fn probed_worker_available(
     key: &str,
     persona: &agent_identity::WorkerPersona,
 ) -> bool {
+    // A turned-off worker is never available to dispatch. Read live from config,
+    // ahead of the cache, so a toggle cannot be outlived by a cached "available".
+    // Every ranked, fallback, retry and security-pick path asks this one function.
+    if worker_probe::is_worker_disabled(key) {
+        return false;
+    }
     match probe_cache.get(key) {
         Some(cached) => cached.available,
         None => {
@@ -10475,6 +10491,11 @@ async fn dispatch_goal_with_checkpoint_pin(
         }
     };
     let worker_key = selection.worker_key.clone();
+    // Backstop: every selection path above already refuses a turned-off worker;
+    // this keeps a future path from slipping one through before any attempt is claimed.
+    if worker_probe::is_worker_disabled(&worker_key) {
+        return Err(worker_probe::worker_disabled_message(&worker_key));
+    }
     let mut capability_snapshot = selection.snapshot;
 
     // Resolve worker persona for the subagent
@@ -14181,7 +14202,9 @@ impl OrchestratorClient {
         let directory = crate::cost_router::cached_capability_directory().await;
 
         for (key, persona) in &config.workers {
+            let disabled = worker_probe::is_worker_disabled(key);
             let (probed_available, probe_reason) = match self.probe_cache.get(key) {
+                _ if disabled => (false, Some(worker_probe::worker_disabled_message(key))),
                 Some(cached) if !refresh => (cached.available, cached.reason),
                 _ => {
                     let (ok, reason) =
@@ -14270,11 +14293,19 @@ impl OrchestratorClient {
             .get(worker_key)
             .ok_or_else(|| format!("Worker '{}' not found in agent.yaml", worker_key))?;
 
-        // Always re-probe, ignoring cache
-        let (probed_available, probe_reason) =
-            worker_probe::probe_worker_async(&persona.availability_check).await;
-        self.probe_cache
-            .set(worker_key, probed_available, probe_reason.clone());
+        // Always re-probe, ignoring cache. A turned-off worker is reported as such
+        // (and not cached, so turning it back on shows immediately).
+        let disabled = worker_probe::is_worker_disabled(worker_key);
+        let (probed_available, probe_reason) = if disabled {
+            (
+                false,
+                Some(worker_probe::worker_disabled_message(worker_key)),
+            )
+        } else {
+            let probed = worker_probe::probe_worker_async(&persona.availability_check).await;
+            self.probe_cache.set(worker_key, probed.0, probed.1.clone());
+            probed
+        };
         let dispatch_error = persona.engine.dispatchability_error();
         let available = probed_available && dispatch_error.is_none();
         let reason = dispatch_error.map(str::to_string).or(probe_reason);
@@ -70575,6 +70606,84 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             );
         }
 
+        std::env::remove_var("PERMAGENT_PATH_ROOT");
+    }
+
+    /// A worker the owner turned off is never given work: not by explicit
+    /// request, not by ranked selection (even when it would rank first), not by
+    /// the shared availability check the fallback, retry and security-pick
+    /// paths use, and a cached "available" cannot outlive the toggle.
+    #[tokio::test]
+    async fn turned_off_worker_is_refused_on_every_selection_path() {
+        let _guard = env_lock::lock_env([("PERMAGENT_PATH_ROOT", None::<&str>)]);
+        let path_root = tempfile::tempdir().unwrap();
+        std::env::set_var("PERMAGENT_PATH_ROOT", path_root.path());
+
+        let key = "zz_turned_off_cli";
+        let mut workers = std::collections::HashMap::new();
+        workers.insert(
+            key.to_string(),
+            agent_identity::WorkerPersona {
+                first_name: "ZZ Off".to_string(),
+                engine: agent_identity::WorkerEngineKind::ExternalCli {
+                    bin: "echo".to_string(),
+                    args: vec!["{prompt}".to_string()],
+                },
+                availability_check: "always".to_string(),
+                cost_tier: "local_free".to_string(),
+                tool_kinds: vec!["code_edit".to_string(), "shell".to_string()],
+                ..Default::default()
+            },
+        );
+        let fixture_config = agent_identity::AgentConfig {
+            primary: Default::default(),
+            workers,
+        };
+        let yaml_path = agent_identity::agent_yaml_path();
+        std::fs::create_dir_all(yaml_path.parent().unwrap()).unwrap();
+        std::fs::write(&yaml_path, serde_yaml::to_string(&fixture_config).unwrap()).unwrap();
+
+        let tmp = tempfile::tempdir().unwrap();
+        let sm = Arc::new(crate::session::SessionManager::new(
+            tmp.path().to_path_buf(),
+        ));
+        let pool = sm.pool_clone().await.unwrap();
+        let card = setup_goal_in_state(&pool, "ready", 0).await;
+        let probe_cache = ProbeCache::new();
+        let config = agent_identity::load_agent_config();
+        let persona = config.workers.get(key).expect("fixture worker loaded");
+
+        // While on, the worker is available and an explicit request works; the
+        // answer is now in the cache.
+        assert!(probed_worker_available(&probe_cache, key, persona));
+        select_requested_worker(&pool, &probe_cache, &card, key, false)
+            .await
+            .expect("explicit request works while the worker is on");
+
+        worker_probe::with_disabled_workers_async(&[key], async {
+            // Shared availability check (ranked candidates, fallback, retry,
+            // security pick), despite the cached "available" from above.
+            assert!(!probed_worker_available(&probe_cache, key, persona));
+            assert!(!dispatchable_personas(&config, false, Some(&probe_cache))
+                .iter()
+                .any(|p| p.first_name == "ZZ Off"));
+            // Explicit request: a clear refusal that says where to turn it back on.
+            let err = select_requested_worker(&pool, &probe_cache, &card, key, false)
+                .await
+                .expect_err("explicit request for a turned-off worker is refused");
+            assert!(
+                err.contains("turned off") && err.contains("Manage"),
+                "{err}"
+            );
+            // Ranked selection never picks it, though it is the cheapest tier.
+            if let Ok(sel) = select_worker_detailed(&pool, &probe_cache, &card, false).await {
+                assert_ne!(sel.worker_key, key);
+            }
+        })
+        .await;
+
+        // Turned back on: the very next call sees it (no cache TTL wait).
+        assert!(probed_worker_available(&probe_cache, key, persona));
         std::env::remove_var("PERMAGENT_PATH_ROOT");
     }
 

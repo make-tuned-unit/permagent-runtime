@@ -288,6 +288,30 @@ pub fn select_best_worker_with_capacity(
         );
     }
 
+    // A worker known to be out of usage is skipped whenever another eligible
+    // worker exists, even in a more expensive tier: "subscription before paid"
+    // only orders workers that can actually run the work. If every eligible
+    // worker is out, say so and name the soonest reset rather than dispatching
+    // into a guaranteed failure (an explicit request still tries it).
+    let usable_count = eligible
+        .iter()
+        .filter(|w| !quotas.get(&w.key).is_some_and(|q| q.is_out_of_usage()))
+        .count();
+    if usable_count == 0 {
+        let mut named: Vec<String> = Vec::new();
+        for w in &eligible {
+            if let Some(q) = quotas.get(&w.key) {
+                named.push(format!("{} is {}", w.key, q.out_of_usage_sentence()));
+            }
+        }
+        return Err(format!(
+            "No worker can take this goal right now: {}. The goal stays Ready and can be \
+             dispatched after the reset, or to a named worker explicitly.",
+            named.join("; ")
+        ));
+    }
+    eligible.retain(|w| !quotas.get(&w.key).is_some_and(|q| q.is_out_of_usage()));
+
     // Sort by: cost_tier rank, quota penalty (Ok/Unknown < NearLimit < RateLimited),
     // active_sessions, 5h headroom bucket (when both known), 24h recent dispatches, then key.
     eligible.sort_by(|a, b| {
@@ -1212,76 +1236,126 @@ mod tests {
         );
     }
 
-    #[test]
-    fn select_best_worker_with_capacity_avoids_rate_limited_and_near_limit_clis() {
-        use crate::config::worker_quota::{QuotaStatus, WorkerQuota};
+    fn test_quota(
+        key: &str,
+        status: crate::config::worker_quota::QuotaStatus,
+        used: Option<f64>,
+        resets_at: Option<&str>,
+    ) -> crate::config::worker_quota::WorkerQuota {
+        use crate::config::worker_quota::{QuotaWindow, WorkerQuota};
+        WorkerQuota {
+            worker_key: key.to_string(),
+            windows: used
+                .map(|u| {
+                    vec![QuotaWindow {
+                        label: "weekly".to_string(),
+                        window_minutes: Some(10080),
+                        used_percent: u,
+                        left_percent: 100.0 - u,
+                        resets_at: None,
+                    }]
+                })
+                .unwrap_or_default(),
+            resets_at: resets_at.map(String::from),
+            observed_at: None,
+            tokens_5h: None,
+            tokens_5h_at_least: false,
+            dispatches_24h: 0,
+            status,
+            source: "test".to_string(),
+            summary: "test".to_string(),
+        }
+    }
 
-        let mk = |key: &str| WorkerCandidate {
+    fn sub_candidate(key: &str, tier: &str) -> WorkerCandidate {
+        WorkerCandidate {
             key: key.to_string(),
             available: true,
             tool_kinds: vec!["code_edit".to_string(), "shell".to_string()],
-            cost_tier: "subscription".to_string(),
+            cost_tier: tier.to_string(),
             active_sessions: 0,
-        };
-        let candidates = vec![mk("antigravity"), mk("claude_code"), mk("codex")];
+        }
+    }
+
+    #[test]
+    fn select_best_worker_with_capacity_avoids_rate_limited_and_near_limit_clis() {
+        use crate::config::worker_quota::QuotaStatus;
+        let candidates = vec![
+            sub_candidate("antigravity", "subscription"),
+            sub_candidate("claude_code", "subscription"),
+            sub_candidate("codex", "subscription"),
+        ];
         let req = vec!["code_edit".to_string()];
         let recent = std::collections::HashMap::new();
-
         let mut quotas = std::collections::HashMap::new();
         quotas.insert(
             "antigravity".to_string(),
-            WorkerQuota {
-                worker_key: "antigravity".to_string(),
-                window_5h_pct: Some(99.0),
-                remaining_5h_pct: Some(1.0),
-                window_7d_pct: None,
-                remaining_7d_pct: None,
-                resets_at: None,
-                tokens_5h: None,
-                dispatches_24h: 0,
-                status: QuotaStatus::RateLimited,
-                source: "test".to_string(),
-                summary: "1% left (5h)".to_string(),
-            },
+            test_quota("antigravity", QuotaStatus::RateLimited, Some(99.0), None),
         );
         quotas.insert(
             "claude_code".to_string(),
-            WorkerQuota {
-                worker_key: "claude_code".to_string(),
-                window_5h_pct: Some(85.0),
-                remaining_5h_pct: Some(15.0),
-                window_7d_pct: None,
-                remaining_7d_pct: None,
-                resets_at: None,
-                tokens_5h: None,
-                dispatches_24h: 0,
-                status: QuotaStatus::NearLimit,
-                source: "test".to_string(),
-                summary: "15% left (5h)".to_string(),
-            },
+            test_quota("claude_code", QuotaStatus::NearLimit, Some(85.0), None),
         );
         quotas.insert(
             "codex".to_string(),
-            WorkerQuota {
-                worker_key: "codex".to_string(),
-                window_5h_pct: Some(18.0),
-                remaining_5h_pct: Some(82.0),
-                window_7d_pct: None,
-                remaining_7d_pct: None,
-                resets_at: None,
-                tokens_5h: None,
-                dispatches_24h: 2,
-                status: QuotaStatus::Ok,
-                source: "test".to_string(),
-                summary: "82% left (5h)".to_string(),
-            },
+            test_quota("codex", QuotaStatus::Ok, Some(18.0), None),
         );
-
-        // Even though codex has more 24h dispatches, it is Ok while antigravity
-        // is RateLimited and claude_code is NearLimit -> codex wins.
         assert_eq!(
             select_best_worker_with_capacity(&candidates, &req, &recent, &quotas).unwrap(),
             "codex"
         );
+    }
+
+    #[test]
+    fn out_of_usage_worker_is_skipped_even_when_only_a_dearer_tier_is_left() {
+        use crate::config::worker_quota::QuotaStatus;
+        let candidates = vec![
+            sub_candidate("codex", "subscription"),
+            sub_candidate("kimi", "cheap_api"),
+        ];
+        let req = vec!["code_edit".to_string()];
+        let recent = std::collections::HashMap::new();
+        let mut quotas = std::collections::HashMap::new();
+        quotas.insert(
+            "codex".to_string(),
+            test_quota(
+                "codex",
+                QuotaStatus::OutOfUsage,
+                None,
+                Some("2026-12-21T23:00:31+00:00"),
+            ),
+        );
+        assert_eq!(
+            select_best_worker_with_capacity(&candidates, &req, &recent, &quotas).unwrap(),
+            "kimi"
+        );
+        // Without the out-of-usage reading the subscription tier still wins.
+        let none = std::collections::HashMap::new();
+        assert_eq!(
+            select_best_worker_with_capacity(&candidates, &req, &recent, &none).unwrap(),
+            "codex"
+        );
+    }
+
+    #[test]
+    fn only_eligible_worker_out_of_usage_is_a_clear_error_naming_the_reset() {
+        use crate::config::worker_quota::QuotaStatus;
+        let candidates = vec![sub_candidate("codex", "subscription")];
+        let req = vec!["code_edit".to_string()];
+        let recent = std::collections::HashMap::new();
+        let mut quotas = std::collections::HashMap::new();
+        quotas.insert(
+            "codex".to_string(),
+            test_quota(
+                "codex",
+                QuotaStatus::OutOfUsage,
+                None,
+                Some("2026-12-21T23:00:31+00:00"),
+            ),
+        );
+        let err =
+            select_best_worker_with_capacity(&candidates, &req, &recent, &quotas).unwrap_err();
+        assert!(err.contains("codex is out of usage until"), "{err}");
+        assert!(err.contains("Dec 21"), "{err}");
     }
 }

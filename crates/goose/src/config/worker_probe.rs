@@ -79,6 +79,10 @@ impl ProbeCache {
     /// second blocking HTTP timeout for every configured local worker on every
     /// turn.
     pub fn probe(&self, worker_key: &str, check: &str) -> (bool, Option<String>) {
+        // Live, ahead of the cache: a toggle must not wait out the cache TTL.
+        if is_worker_disabled(worker_key) {
+            return (false, Some(worker_disabled_message(worker_key)));
+        }
         self.probe_with(worker_key, check, probe_worker)
     }
 
@@ -94,6 +98,74 @@ impl ProbeCache {
         self.set(&cache_key, available, reason.clone());
         (available, reason)
     }
+}
+
+// ── Turned-off workers ───────────────────────────────────────────────────
+
+/// `config.yaml` key holding the worker keys the owner has turned off. A
+/// separate list (not a `WorkerPersona` field) so an old PUT body of a persona
+/// can never silently turn a worker back on, and so shipped-default merging
+/// cannot revive one.
+pub const DISABLED_WORKERS_KEY: &str = "disabled_workers";
+
+static DISABLED_WRITE_LOCK: Mutex<()> = Mutex::new(());
+
+/// Worker keys currently turned off, read live from config on every call. It is
+/// deliberately never cached, so a toggle takes effect on the very next
+/// dispatch, probe or prompt; cached probe results only say whether the binary
+/// is installed.
+pub fn disabled_worker_keys() -> Vec<String> {
+    crate::config::Config::global()
+        .get_param::<Vec<String>>(DISABLED_WORKERS_KEY)
+        .unwrap_or_default()
+}
+
+/// Is this worker turned off? The one check every dispatch and availability
+/// path shares.
+pub fn is_worker_disabled(worker_key: &str) -> bool {
+    disabled_worker_keys().iter().any(|k| k == worker_key)
+}
+
+/// What to tell someone who asks for a turned-off worker.
+pub fn worker_disabled_message(worker_key: &str) -> String {
+    format!(
+        "Worker '{worker_key}' is turned off, so Permagent will not give it work. \
+         Turn it back on from Manage in the Coding subscriptions card on the Home screen."
+    )
+}
+
+/// Pure list update: add or remove `key`, keeping the list sorted and unique.
+pub fn apply_enabled(mut list: Vec<String>, worker_key: &str, enabled: bool) -> Vec<String> {
+    list.retain(|k| k != worker_key);
+    if !enabled {
+        list.push(worker_key.to_string());
+    }
+    list.sort();
+    list.dedup();
+    list
+}
+
+/// Turn a worker on or off, persisting to `config.yaml`. The read-modify-write
+/// is serialized so two quick toggles cannot lose one another. Returns the new
+/// list of turned-off keys.
+pub fn set_worker_enabled(worker_key: &str, enabled: bool) -> Result<Vec<String>, String> {
+    let _guard = DISABLED_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let next = apply_enabled(disabled_worker_keys(), worker_key, enabled);
+    crate::config::Config::global()
+        .set_param(DISABLED_WORKERS_KEY, &next)
+        .map_err(|e| format!("could not save the setting: {e}"))?;
+    Ok(next)
+}
+
+/// [`probe_worker`] for a named worker: a turned-off worker is unavailable with
+/// a reason saying so, checked before (and independent of) anything cached.
+pub fn probe_worker_for(worker_key: &str, check: &str) -> (bool, Option<String>) {
+    if is_worker_disabled(worker_key) {
+        return (false, Some(worker_disabled_message(worker_key)));
+    }
+    probe_worker(check)
 }
 
 /// Probe whether a worker is available based on its `availability_check` string.
@@ -319,9 +391,74 @@ fn probe_model_loaded_on_this_thread(model: &str) -> (bool, Option<String>) {
     }
 }
 
+/// Test support: run `f` with the given worker keys turned off, via the
+/// `DISABLED_WORKERS` environment override that `Config::get_param` honours, so
+/// no test writes the real `config.yaml`. Serialized because the environment is
+/// process-wide; tests must use keys no other test dispatches to.
+#[cfg(test)]
+pub(crate) fn with_disabled_workers<R>(keys: &[&str], f: impl FnOnce() -> R) -> R {
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let json = serde_json::to_string(keys).unwrap();
+    std::env::set_var("DISABLED_WORKERS", json);
+    let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+    std::env::remove_var("DISABLED_WORKERS");
+    match out {
+        Ok(v) => v,
+        Err(e) => std::panic::resume_unwind(e),
+    }
+}
+
+/// Async variant of [`with_disabled_workers`].
+#[cfg(test)]
+pub(crate) async fn with_disabled_workers_async<F, R>(keys: &[&str], f: F) -> R
+where
+    F: std::future::Future<Output = R>,
+{
+    static ASYNC_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _guard = ASYNC_ENV_LOCK.lock().await;
+    let json = serde_json::to_string(keys).unwrap();
+    std::env::set_var("DISABLED_WORKERS", json);
+    let out = f.await;
+    std::env::remove_var("DISABLED_WORKERS");
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turned_off_worker_is_unavailable_with_a_reason_and_beats_the_cache() {
+        let cache = ProbeCache::new();
+        // Warm the cache with "available" while the worker is on.
+        let (ok, _) = cache.probe("zz_off_probe_worker", "always");
+        assert!(ok);
+        with_disabled_workers(&["zz_off_probe_worker"], || {
+            let (ok, reason) = cache.probe("zz_off_probe_worker", "always");
+            assert!(!ok);
+            let reason = reason.unwrap();
+            assert!(
+                reason.contains("turned off") && reason.contains("Manage"),
+                "{reason}"
+            );
+            assert!(!probe_worker_for("zz_off_probe_worker", "always").0);
+            assert!(probe_worker_for("zz_other_worker", "always").0);
+        });
+        // Back on: the very next call sees it, no TTL wait.
+        assert!(cache.probe("zz_off_probe_worker", "always").0);
+    }
+
+    #[test]
+    fn apply_enabled_keeps_a_sorted_unique_list() {
+        let l = apply_enabled(vec![], "cursor", false);
+        let l = apply_enabled(l, "codex", false);
+        let l = apply_enabled(l, "cursor", false);
+        assert_eq!(l, vec!["codex".to_string(), "cursor".to_string()]);
+        let l = apply_enabled(l, "codex", true);
+        assert_eq!(l, vec!["cursor".to_string()]);
+        assert!(apply_enabled(l, "cursor", true).is_empty());
+    }
 
     #[test]
     fn always_is_available() {

@@ -7,7 +7,7 @@ use axum::{
 use permagent::config::agent_identity::{self, WorkerPersona};
 use permagent::config::worker_probe;
 use permagent::config::worker_quota::{self, WorkerQuota};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -29,6 +29,9 @@ struct WorkerResponse {
     available: bool,
     /// Why unavailable; `None` when available.
     reason: Option<String>,
+    /// `false` when the owner turned this tool off (Permagent will not give it
+    /// work). Independent of `available`, which only says whether it is installed.
+    enabled: bool,
     /// Local-first usage/quota snapshot for external coding CLIs.
     #[serde(skip_serializing_if = "Option::is_none")]
     quota: Option<WorkerQuota>,
@@ -40,6 +43,7 @@ impl WorkerResponse {
         w: &WorkerPersona,
         available: bool,
         reason: Option<String>,
+        enabled: bool,
         quota: Option<WorkerQuota>,
     ) -> Self {
         Self {
@@ -55,6 +59,7 @@ impl WorkerResponse {
             cost_tier: w.cost_tier.clone(),
             available,
             reason,
+            enabled,
             quota,
         }
     }
@@ -78,17 +83,19 @@ async fn list_workers(State(state): State<Arc<AppState>>) -> Json<HashMap<String
     // Probe off the async runtime — `model_loaded:` does a blocking HTTP call,
     // and quota readers scan bounded local CLI session logs.
     let map = tokio::task::spawn_blocking(move || {
+        let disabled = worker_probe::disabled_worker_keys();
         workers
             .into_iter()
             .map(|(k, w)| {
+                let enabled = !disabled.contains(&k);
                 let (available, reason) = worker_probe::probe_worker(&w.availability_check);
-                let quota = if available && w.engine.label() == "external_cli" {
+                let quota = if available && enabled && w.engine.label() == "external_cli" {
                     let count = dispatches_24h.get(&k).copied().unwrap_or(0);
                     Some(worker_quota::probe_worker_quota(&k, count))
                 } else {
                     None
                 };
-                let resp = WorkerResponse::from_entry(&k, &w, available, reason, quota);
+                let resp = WorkerResponse::from_entry(&k, &w, available, reason, enabled, quota);
                 (k, resp)
             })
             .collect::<HashMap<_, _>>()
@@ -116,14 +123,15 @@ async fn get_worker(
     };
 
     let resp = tokio::task::spawn_blocking(move || {
+        let enabled = !worker_probe::is_worker_disabled(&key);
         let (available, reason) = worker_probe::probe_worker(&worker.availability_check);
-        let quota = if available && worker.engine.label() == "external_cli" {
+        let quota = if available && enabled && worker.engine.label() == "external_cli" {
             let count = dispatches_24h.get(&key).copied().unwrap_or(0);
             Some(worker_quota::probe_worker_quota(&key, count))
         } else {
             None
         };
-        WorkerResponse::from_entry(&key, &worker, available, reason, quota)
+        WorkerResponse::from_entry(&key, &worker, available, reason, enabled, quota)
     })
     .await
     .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -141,7 +149,8 @@ async fn put_worker(
         tokio::task::spawn_blocking(move || worker_probe::probe_worker(&check))
             .await
             .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
-    let response = WorkerResponse::from_entry(&key, &worker, available, reason, None);
+    let enabled = !worker_probe::is_worker_disabled(&key);
+    let response = WorkerResponse::from_entry(&key, &worker, available, reason, enabled, None);
 
     // Update in-memory config
     {
@@ -158,6 +167,8 @@ async fn put_worker(
         agent_identity::save_agent_config(&disk_config)
             .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
     }
+    // Saving a worker under a key the owner deleted earlier brings it back.
+    let _ = agent_identity::set_default_worker_removed(&key, false);
 
     tracing::info!(
         target: "permagentd::agent",
@@ -187,15 +198,66 @@ async fn delete_worker(
     };
     agent_identity::save_agent_config(&disk_config)
         .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    // Without this, the additive default-roster merge re-adds a shipped worker on the next load.
+    agent_identity::set_default_worker_removed(&key, true)
+        .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
 
     tracing::info!(target: "permagentd::agent", "Worker '{}' removed", key);
     Ok(axum::http::StatusCode::OK)
+}
+
+#[derive(Deserialize)]
+struct SetEnabledBody {
+    enabled: bool,
+}
+
+/// Turn an external CLI tool on or off. Persisted as a list of turned-off keys in
+/// `config.yaml`; takes effect on the next dispatch. Work already running is not
+/// touched. 404 for an unknown key, 400 for a worker that is not an external CLI.
+async fn put_worker_enabled(
+    State(state): State<Arc<AppState>>,
+    Path(key): Path<String>,
+    Json(body): Json<SetEnabledBody>,
+) -> Result<Json<WorkerResponse>, axum::http::StatusCode> {
+    let worker = {
+        let ac = state.agent_config.read().await;
+        ac.workers.get(&key).cloned()
+    }
+    .ok_or(axum::http::StatusCode::NOT_FOUND)?;
+    if worker.engine.label() != "external_cli" {
+        return Err(axum::http::StatusCode::BAD_REQUEST);
+    }
+    let toggle_key = key.clone();
+    tokio::task::spawn_blocking(move || {
+        worker_probe::set_worker_enabled(&toggle_key, body.enabled)
+    })
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?
+    .map_err(|e| {
+        tracing::warn!(target: "permagentd::agent", "Could not save worker '{}' setting: {}", key, e);
+        axum::http::StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    tracing::info!(
+        target: "permagentd::agent",
+        "Worker '{}' turned {}",
+        key,
+        if body.enabled { "on" } else { "off" }
+    );
+    let enabled = body.enabled;
+    let resp = tokio::task::spawn_blocking(move || {
+        let (available, reason) = worker_probe::probe_worker(&worker.availability_check);
+        WorkerResponse::from_entry(&key, &worker, available, reason, enabled, None)
+    })
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(resp))
 }
 
 pub fn routes(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/api/agent/workers", get(list_workers))
         .route("/api/agent/workers/{key}", get(get_worker))
+        .route("/api/agent/workers/{key}/enabled", put(put_worker_enabled))
         .route("/api/agent/workers/{key}", put(put_worker))
         .route("/api/agent/workers/{key}", delete(delete_worker))
         .with_state(state)

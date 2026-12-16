@@ -540,11 +540,15 @@ pub fn dispatchable_workers_from_config(
             let status = match &w.engine {
                 WorkerEngineKind::Pending => "engine pending".to_string(),
                 _ => {
+                    // `probe` checks the turned-off list live, ahead of its cache.
                     let (ok, reason) = SELF_KNOWLEDGE_PROBE_CACHE.probe(key, &w.availability_check);
                     if ok {
                         if matches!(w.engine, WorkerEngineKind::ExternalCli { .. }) {
                             let quota = crate::config::worker_quota::probe_worker_quota(key, 0);
                             let tag = match quota.status {
+                                crate::config::worker_quota::QuotaStatus::OutOfUsage => {
+                                    "OUT OF USAGE, do not route here — "
+                                }
                                 crate::config::worker_quota::QuotaStatus::RateLimited => {
                                     "rate limited — "
                                 }
