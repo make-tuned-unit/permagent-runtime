@@ -24,6 +24,8 @@ export interface WorkerQuotaSnapshot {
   observed_at?: string | null;
   tokens_5h?: number | null;
   tokens_5h_at_least?: boolean;
+  /** The plan allowance is used up and purchased credits are carrying the work. */
+  using_credits?: boolean;
   dispatches_24h: number;
   status: QuotaStatus;
   source: string;
@@ -121,9 +123,12 @@ function periodPhrase(w: QuotaWindow): string {
   return `in this ${w.label} window`;
 }
 
+/** `dispatches_24h` counts a rolling 24 hours, so that is what the line says. */
 function tasksLine(n: number): string {
-  if (n === 0) return 'No tasks from Permagent today';
-  return n === 1 ? '1 task from Permagent today' : `${n} tasks from Permagent today`;
+  if (n === 0) return 'No tasks from Permagent in the last 24 hours';
+  return n === 1
+    ? '1 task from Permagent in the last 24 hours'
+    : `${n} tasks from Permagent in the last 24 hours`;
 }
 
 /** The binding window: the one with the least left. */
@@ -152,7 +157,7 @@ export function describeTool(
     spoken: [name, line, detail].filter(Boolean).join('. '),
   });
 
-  if (!q) return done(tasksLine(0), null, 'neutral', null);
+  if (!q) return done(tasksLine(0), `${name} doesn't report its usage`, 'neutral', null);
 
   if (q.status === 'out_of_usage') {
     const back = q.resets_at ? whenLabel(q.resets_at, nowMs, timeZone, true) : null;
@@ -161,6 +166,10 @@ export function describeTool(
 
   const windows = q.windows ?? [];
   const w = bindingWindow(windows);
+  if (q.using_credits) {
+    const plan = w?.resets_at ? whenLabel(w.resets_at, nowMs, timeZone) : null;
+    return done('Using credits', plan ? `Plan allowance resets ${plan}` : 'Plan allowance is used up', 'neutral', null);
+  }
   if (w) {
     const left = Math.max(0, Math.min(100, Math.round(w.left_percent)));
     const low = left <= LOW_LEFT_PERCENT;
@@ -192,7 +201,7 @@ export function describeTool(
     return done('Usage unknown', since ? `No newer reading since ${since}` : null, 'neutral', null);
   }
 
-  return done(tasksLine(dispatches), null, 'neutral', null);
+  return done(tasksLine(dispatches), `${name} doesn't report its usage`, 'neutral', null);
 }
 
 /** Tools shown on the card: installed external CLIs that are turned on. */

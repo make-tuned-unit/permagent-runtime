@@ -14,7 +14,7 @@
  * 6 (opacity and transform only). Skipped: 3-5, 7-10 (nothing here shakes,
  * slides between views, drags or expands).
  */
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { radius, space, tabularNums, textSize } from '../../styles/tokens';
 import type { ThemeColors } from '../../styles/tokens';
@@ -156,7 +156,8 @@ export function CodingSubscriptionsView({
         </Button>
       </div>
 
-      {error && (
+      {/* While Manage is open the switch itself says what failed; one message, not two. */}
+      {error && !open && (
         <p role="alert" data-testid="coding-subscriptions-error" style={{ margin: 0, fontSize: textSize.caption, color: colors.danger }}>
           {error}
         </p>
@@ -221,35 +222,49 @@ export async function saveToolEnabled(key: string, enabled: boolean): Promise<vo
   });
 }
 
-export function CodingSubscriptions({ save = saveToolEnabled }: { save?: typeof saveToolEnabled }) {
+export function CodingSubscriptions({
+  save = saveToolEnabled,
+  pollMs = POLL_MS,
+}: {
+  save?: typeof saveToolEnabled;
+  pollMs?: number;
+}) {
   const [workers, setWorkers] = useState<WorkerCapacityEntry[]>([]);
   const [error, setError] = useState<string | null>(null);
   /** Toggles asked for and not yet settled. A poll that lands mid-save must not undo them. */
   const pending = useRef<Map<string, boolean>>(new Map());
+  /** A logical clock: a response is applied only if it was requested after the last settled toggle. */
+  const clock = useRef(0);
+  const settledAt = useRef(0);
+  const live = useRef(true);
+  const names = useRef<Record<string, string>>({});
+  for (const w of workers) names.current[w.key] = w.display_name;
+  const nameOf = (key: string) => names.current[key] ?? key;
 
-  const applyPending = useCallback(
-    (list: WorkerCapacityEntry[]) =>
-      list.map(w => (pending.current.has(w.key) ? { ...w, enabled: pending.current.get(w.key) } : w)),
-    [],
-  );
+  const load = useCallback(async () => {
+    const startedAt = ++clock.current;
+    try {
+      const res = await apiFetch<Record<string, WorkerCapacityEntry>>('/api/agent/workers');
+      if (!live.current || startedAt < settledAt.current) return;
+      setWorkers(
+        selectExternalCliWorkers(res).map(w =>
+          pending.current.has(w.key) ? { ...w, enabled: pending.current.get(w.key) } : w,
+        ),
+      );
+    } catch {
+      // Optional card: stay hidden if the daemon is unreachable.
+    }
+  }, []);
 
   useEffect(() => {
-    let live = true;
-    const load = async () => {
-      try {
-        const res = await apiFetch<Record<string, WorkerCapacityEntry>>('/api/agent/workers');
-        if (live) setWorkers(applyPending(selectExternalCliWorkers(res)));
-      } catch {
-        // Optional card: stay hidden if the daemon is unreachable.
-      }
-    };
+    live.current = true;
     void load();
-    const id = setInterval(load, POLL_MS);
+    const id = setInterval(() => void load(), pollMs);
     return () => {
-      live = false;
+      live.current = false;
       clearInterval(id);
     };
-  }, [applyPending]);
+  }, [load, pollMs]);
 
   const onToggle = useCallback(
     async (key: string, enabled: boolean) => {
@@ -259,17 +274,19 @@ export function CodingSubscriptions({ save = saveToolEnabled }: { save?: typeof 
       try {
         await save(key, enabled);
         pending.current.delete(key);
+        settledAt.current = ++clock.current;
+        // The server's own answer, so a tool turned back on shows its real status at once.
+        void load();
       } catch (e) {
         pending.current.delete(key);
+        settledAt.current = ++clock.current;
         setWorkers(list => list.map(w => (w.key === key ? { ...w, enabled: !enabled } : w)));
-        const name = workers.find(w => w.key === key)?.display_name ?? key;
-        setError(`Couldn't ${enabled ? 'turn on' : 'turn off'} ${name}. ${e instanceof Error ? e.message : ''}`.trim());
+        setError(`Couldn't ${enabled ? 'turn on' : 'turn off'} ${nameOf(key)}. ${e instanceof Error ? e.message : ''}`.trim());
         throw e;
       }
     },
-    [save, workers],
+    [save, load],
   );
 
-  const sorted = useMemo(() => workers, [workers]);
-  return <CodingSubscriptionsView workers={sorted} onToggle={onToggle} error={error} />;
+  return <CodingSubscriptionsView workers={workers} onToggle={onToggle} error={error} />;
 }

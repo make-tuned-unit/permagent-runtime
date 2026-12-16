@@ -84,10 +84,10 @@ describe('describeTool', () => {
 
   it('says there are no tasks for a tool with no usage data, neutral', () => {
     const t = describeTool(idle, NOW, ZONE);
-    expect(t.line).toBe('No tasks from Permagent today');
+    expect(t.line).toBe('No tasks from Permagent in the last 24 hours');
     expect(t.tone).toBe('neutral');
     const busy = { ...idle, quota: { ...idle.quota!, dispatches_24h: 3 } };
-    expect(describeTool(busy, NOW, ZONE).line).toBe('3 tasks from Permagent today');
+    expect(describeTool(busy, NOW, ZONE).line).toBe('3 tasks from Permagent in the last 24 hours');
   });
 
   it('calls a stale Codex state unknown, never a figure', () => {
@@ -142,6 +142,14 @@ afterEach(() => {
 
 const tool = (key: string) => container.querySelector(`[data-testid="coding-tool-${key}"]`);
 
+describe('credits', () => {
+  it('says Using credits when the plan allowance is spent but credits carry the work', () => {
+    const t = describeTool({ ...codexOut, quota: { ...codexOut.quota!, status: 'ok', using_credits: true } }, NOW, ZONE);
+    expect(t.line).toBe('Using credits');
+    expect(t.tone).not.toBe('danger');
+  });
+});
+
 describe('CodingSubscriptionsView', () => {
   it('renders the title, one status line per tool, and leaves a turned-off tool out', () => {
     act(() => {
@@ -152,7 +160,7 @@ describe('CodingSubscriptionsView', () => {
     expect(tool('codex')?.textContent).toContain('Out of usage');
     expect(tool('codex')?.textContent).toContain('Back Mon, Dec 21 at 7 PM');
     expect(tool('claude_code')?.textContent).toContain('1.4M tokens in the last 5 hours');
-    expect(tool('antigravity')?.textContent).toContain('No tasks from Permagent today');
+    expect(tool('antigravity')?.textContent).toContain('No tasks from Permagent in the last 24 hours');
     expect(tool('cursor')).toBeNull();
     // Words carry status without colour.
     expect(tool('codex')?.getAttribute('aria-label')).toContain('Out of usage');
@@ -193,11 +201,17 @@ describe('CodingSubscriptions toggling', () => {
   });
 
   async function mountWith(save: (key: string, enabled: boolean) => Promise<void>) {
+    // The "server": it remembers what was saved, as the real daemon does.
+    let cursorEnabled = true;
     vi.doMock('../../lib/api', () => ({
-      apiFetch: vi.fn(async () => ({ codex: codexOut, cursor: { ...cursorOff, enabled: true }, antigravity: idle })),
+      apiFetch: vi.fn(async () => ({ codex: codexOut, cursor: { ...cursorOff, enabled: cursorEnabled }, antigravity: idle })),
     }));
     const mod = await import('./CodingSubscriptions');
-    await act(async () => { root.render(<mod.CodingSubscriptions save={save} />); });
+    const remembering = async (key: string, enabled: boolean) => {
+      await save(key, enabled);
+      if (key === 'cursor') cursorEnabled = enabled;
+    };
+    await act(async () => { root.render(<mod.CodingSubscriptions save={remembering} />); });
     await act(async () => { await Promise.resolve(); });
   }
   const openManage = () => {
@@ -226,8 +240,45 @@ describe('CodingSubscriptions toggling', () => {
     await act(async () => { sw('Use Cursor').click(); });
     await act(async () => { await Promise.resolve(); });
     expect(tool('cursor')).not.toBeNull(); // rolled back
-    const alert = container.querySelector('[data-testid="coding-subscriptions-error"]');
-    expect(alert?.textContent).toContain("Couldn't turn off Cursor");
+    // One message, not two: the switch says it while Manage is open and the card stays quiet.
+    expect(container.querySelector('[data-testid="coding-subscriptions-error"]')).toBeNull();
+    expect(document.querySelector('[data-popover]')?.textContent).toContain("Couldn't save");
     expect(sw('Use Cursor').getAttribute('aria-checked')).toBe('true');
+    // Closing Manage lets the card carry it, once.
+    const manage = [...container.querySelectorAll('button')].find(b => b.textContent === 'Manage')!;
+    act(() => { manage.click(); });
+    expect(container.querySelector('[data-testid="coding-subscriptions-error"]')?.textContent).toContain("Couldn't turn off Cursor");
+  });
+
+  it('ignores a poll that was requested before a toggle settled, and refetches after the save', async () => {
+    const stale = { codex: codexOut, cursor: { ...cursorOff, enabled: true }, antigravity: idle };
+    const fresh = { codex: codexOut, cursor: { ...cursorOff, enabled: false }, antigravity: idle };
+    let release!: () => void;
+    const slow = new Promise<typeof stale>(res => { release = () => res(stale); });
+    let calls = 0;
+    vi.doMock('../../lib/api', () => ({
+      apiFetch: vi.fn(async () => {
+        calls += 1;
+        if (calls === 1) return stale; // first load
+        if (calls === 2) return slow; // a poll still in flight when the toggle settles
+        return fresh; // the refetch after the save
+      }),
+    }));
+    const mod = await import('./CodingSubscriptions');
+    vi.useFakeTimers();
+    try {
+      await act(async () => { root.render(<mod.CodingSubscriptions save={async () => {}} pollMs={1000} />); });
+      await act(async () => { await Promise.resolve(); });
+      await act(async () => { vi.advanceTimersByTime(1000); });
+      openManage();
+      await act(async () => { sw('Use Cursor').click(); });
+      await act(async () => { await Promise.resolve(); });
+      // The slow poll lands now with the old answer: it must not bring Cursor back.
+      await act(async () => { release(); await Promise.resolve(); });
+      expect(tool('cursor')).toBeNull();
+      expect(calls).toBe(3); // the refetch after the successful save happened
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
