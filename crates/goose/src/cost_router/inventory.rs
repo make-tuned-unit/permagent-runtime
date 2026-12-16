@@ -1136,6 +1136,17 @@ impl InventorySnapshot {
         cand: &ModelCandidate,
         c: &EligibilityConstraints,
     ) -> Vec<Exclusion> {
+        self.exclusions_for_with(cand, c, &crate::config::worker_probe::off_snapshot())
+    }
+
+    /// [`Self::exclusions_for`] against an off list read once for a whole
+    /// considered set.
+    fn exclusions_for_with(
+        &self,
+        cand: &ModelCandidate,
+        c: &EligibilityConstraints,
+        off: &crate::config::worker_probe::OffSnapshot,
+    ) -> Vec<Exclusion> {
         let mut out = Vec::new();
         let mut add = |reason: ExclusionReason, detail: String| {
             out.push(Exclusion {
@@ -1145,6 +1156,17 @@ impl InventorySnapshot {
             });
         };
 
+        // The owner turned this coding tool off (a CLI-backed provider): it is not
+        // in the router's usable inventory, for a pin or an automatic pick alike.
+        if crate::config::worker_probe::provider_turned_off(&cand.provider_id, off) {
+            add(
+                ExclusionReason::Unavailable,
+                format!(
+                    "{} is turned off (Manage in the Coding subscriptions card turns it back on)",
+                    cand.provider_id
+                ),
+            );
+        }
         if cand.authenticated == Some(false) {
             add(
                 ExclusionReason::AuthMissing,
@@ -1250,8 +1272,9 @@ impl InventorySnapshot {
     pub fn eligible_for(&self, c: &EligibilityConstraints) -> EligibilityResult {
         let mut eligible = Vec::new();
         let mut exclusions = Vec::new();
+        let off = crate::config::worker_probe::off_snapshot();
         for cand in &self.candidates {
-            let ex = self.exclusions_for(cand, c);
+            let ex = self.exclusions_for_with(cand, c, &off);
             if ex.is_empty() {
                 eligible.push(cand.candidate_id.clone());
             } else {
@@ -4699,5 +4722,64 @@ mod tests {
                 .unwrap()
                 .configured
         );
+    }
+
+    /// The owner turned a coding tool off: the router's inventory no longer offers
+    /// its CLI-backed providers, for an automatic pick or a pin alike, and a role
+    /// pinned to it fails with a message that says why (or takes its declared
+    /// fallback), never switching silently.
+    #[test]
+    fn a_turned_off_coding_tool_leaves_the_router_inventory() {
+        let mut inputs = fixture_inputs();
+        let mut cli = contract(
+            BillingClass::Subscription,
+            AdapterLocality::Remote,
+            AdapterAuth::Session,
+            None,
+        );
+        cli.is_cli = true;
+        inputs.adapters.push(adapter(
+            "codex-acp",
+            ProviderType::Builtin,
+            cli,
+            true,
+            &["current"],
+        ));
+        let snapshot = build(inputs);
+        let cand = snapshot
+            .find("codex-acp", "current")
+            .expect("candidate present");
+        let constraints = EligibilityConstraints {
+            automatic: false,
+            paid: PaidAuthorization::AllowAll,
+            ..Default::default()
+        };
+        let turned_off = |ex: &[Exclusion]| ex.iter().any(|e| e.detail.contains("turned off"));
+
+        // On: nothing about it is turned off.
+        crate::config::worker_probe::with_disabled_workers(&[], || {
+            assert!(!turned_off(&snapshot.exclusions_for(cand, &constraints)));
+        });
+        // Off: excluded from the eligible set, with the reason recorded.
+        crate::config::worker_probe::with_disabled_workers(&["codex"], || {
+            let ex = snapshot.exclusions_for(cand, &constraints);
+            assert!(turned_off(&ex), "{ex:?}");
+            let result = snapshot.eligible_for(&constraints);
+            assert!(!result.eligible.contains(&cand.candidate_id));
+            assert!(result.considered.contains(&cand.candidate_id));
+            // A role pinned to it fails loudly, naming the reason.
+            let pins = RolePins {
+                operator_pin: Some(RoleModel {
+                    provider: "codex-acp".into(),
+                    model: "current".into(),
+                }),
+                ..Default::default()
+            };
+            let err = resolve_role_candidate(&snapshot, &constraints, &pins).unwrap_err();
+            assert!(err.to_string().contains("turned off"), "{err}");
+            // Other tools are unaffected.
+            let other = snapshot.find("anthropic", "claude-sonnet-5").unwrap();
+            assert!(!turned_off(&snapshot.exclusions_for(other, &constraints)));
+        });
     }
 }

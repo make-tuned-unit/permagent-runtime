@@ -9027,11 +9027,13 @@ pub(crate) async fn select_requested_worker(
     restrict_to_internal_engine: bool,
 ) -> Result<WorkerSelection, String> {
     let config = agent_identity::load_agent_config();
+    let off = worker_probe::off_snapshot();
     let runnable = || {
         let mut keys: Vec<&str> = config
             .workers
             .iter()
             .filter(|(_, persona)| persona.engine.is_dispatchable())
+            .filter(|(k, _)| !off.is_disabled(k))
             .filter(|(_, persona)| {
                 worker_engine_allowed_for_ranked_dispatch(
                     &persona.engine,
@@ -9051,6 +9053,19 @@ pub(crate) async fn select_requested_worker(
             runnable()
         )
     })?;
+
+    // Turned off by the owner: refuse, and say where to turn it back on.
+    if off.is_disabled(requested) {
+        return Err(format!(
+            "{} Dispatchable workers: {}.",
+            worker_probe::worker_disabled_message(requested),
+            runnable()
+        ));
+    }
+
+    if let Some(program) = worker_probe::worker_cli_program(persona) {
+        worker_probe::refuse_if_tool_turned_off(program)?;
+    }
 
     if !worker_engine_allowed_for_ranked_dispatch(&persona.engine, restrict_to_internal_engine) {
         return Err(format!(
@@ -9278,6 +9293,30 @@ fn probed_worker_available(
     key: &str,
     persona: &agent_identity::WorkerPersona,
 ) -> bool {
+    probed_worker_available_with(&worker_probe::off_snapshot(), probe_cache, key, persona)
+}
+
+/// [`probed_worker_available`] against an off list read once for a whole
+/// selection, so ranking N workers reads config once rather than N times.
+fn probed_worker_available_with(
+    off: &worker_probe::OffSnapshot,
+    probe_cache: &ProbeCache,
+    key: &str,
+    persona: &agent_identity::WorkerPersona,
+) -> bool {
+    // A turned-off worker is never available to dispatch. Read live from config,
+    // ahead of the cache, so a toggle cannot be outlived by a cached "available".
+    // Every ranked, fallback, retry and security-pick path asks this one function.
+    if off.is_disabled(key) {
+        return false;
+    }
+    // A worker that runs the CLI of a turned-off tool under another key (a second
+    // Codex, a supervised session) is held back too.
+    if worker_probe::worker_cli_program(persona)
+        .is_some_and(|program| worker_probe::provider_turned_off(program, off))
+    {
+        return false;
+    }
     match probe_cache.get(key) {
         Some(cached) => cached.available,
         None => {
@@ -9296,6 +9335,7 @@ fn dispatchable_personas<'a>(
     restrict_to_internal_engine: bool,
     probe_cache: Option<&ProbeCache>,
 ) -> Vec<&'a agent_identity::WorkerPersona> {
+    let off = worker_probe::off_snapshot();
     config
         .workers
         .iter()
@@ -9304,7 +9344,7 @@ fn dispatchable_personas<'a>(
             worker_engine_allowed_for_ranked_dispatch(&persona.engine, restrict_to_internal_engine)
         })
         .filter(|(key, persona)| match probe_cache {
-            Some(cache) => probed_worker_available(cache, key, persona),
+            Some(cache) => probed_worker_available_with(&off, cache, key, persona),
             None => true,
         })
         .map(|(_, persona)| persona)
@@ -9486,6 +9526,7 @@ pub(crate) async fn select_worker_detailed(
     // final tie-break exactly as before.
     let load = cards::active_worker_load(pool).await.unwrap_or_default();
 
+    let off = worker_probe::off_snapshot();
     let candidates: Vec<goal_state::WorkerCandidate> = config
         .workers
         .iter()
@@ -9499,7 +9540,7 @@ pub(crate) async fn select_worker_detailed(
             worker_engine_allowed_for_ranked_dispatch(&persona.engine, restrict_to_internal_engine)
         })
         .map(|(key, persona)| {
-            let probed_available = probed_worker_available(probe_cache, key, persona);
+            let probed_available = probed_worker_available_with(&off, probe_cache, key, persona);
             // Adapter-level requirements (MCP, steering, sandbox, model
             // override, etc.) are validated separately from ordinary
             // `tool_kinds`, so a CLI cannot win routing while lacking the
@@ -9570,6 +9611,24 @@ pub(crate) async fn select_worker_detailed(
     })
 }
 
+/// The two dispatch-time backstops (after selection, and again right before the
+/// engine is built) share this check.
+fn refuse_turned_off_worker(worker_key: &str) -> Result<(), String> {
+    if worker_probe::is_worker_disabled(worker_key) {
+        return Err(worker_probe::worker_disabled_message(worker_key));
+    }
+    // Also by program: a worker (supervised or not) whose CLI is a turned-off tool.
+    let config = agent_identity::load_agent_config();
+    if let Some(program) = config
+        .workers
+        .get(worker_key)
+        .and_then(worker_probe::worker_cli_program)
+    {
+        worker_probe::refuse_if_tool_turned_off(program)?;
+    }
+    Ok(())
+}
+
 async fn cost_routing_candidates(
     pool: &sqlx::Pool<sqlx::Sqlite>,
     probe_cache: &ProbeCache,
@@ -9585,7 +9644,7 @@ async fn cost_routing_candidates(
     } else {
         Default::default()
     };
-    config
+    let candidates: Vec<goal_state::WorkerCandidate> = config
         .workers
         .iter()
         .filter(|(_, persona)| dispatchable.iter().any(|p| std::ptr::eq(*p, *persona)))
@@ -9612,7 +9671,26 @@ async fn cost_routing_candidates(
                 .and_then(|count| usize::try_from(count).ok())
                 .unwrap_or_else(|| load.get(key).copied().unwrap_or(0)),
         })
-        .collect()
+        .collect();
+    // Selection skips a worker known to be out of usage whenever another is
+    // eligible; the audited pool must match, so apply the same rule from the
+    // quotas the selection recorded.
+    drop_out_of_usage_candidates(candidates, &snapshot["worker_quotas"])
+}
+
+/// The selector's out-of-usage rule over a candidate list: skip workers whose
+/// recorded quota status is `out_of_usage`, unless that would leave none.
+fn drop_out_of_usage_candidates(
+    candidates: Vec<goal_state::WorkerCandidate>,
+    worker_quotas: &serde_json::Value,
+) -> Vec<goal_state::WorkerCandidate> {
+    let out = |c: &goal_state::WorkerCandidate| {
+        worker_quotas[c.key.as_str()]["status"].as_str() == Some("out_of_usage")
+    };
+    if candidates.iter().all(out) {
+        return candidates;
+    }
+    candidates.into_iter().filter(|c| !out(c)).collect()
 }
 
 /// Audit the actual resolved model, after assessment/escalation, against the
@@ -10475,6 +10553,9 @@ async fn dispatch_goal_with_checkpoint_pin(
         }
     };
     let worker_key = selection.worker_key.clone();
+    // Backstop: every selection path above already refuses a turned-off worker;
+    // this keeps a future path from slipping one through before any attempt is claimed.
+    refuse_turned_off_worker(&worker_key)?;
     let mut capability_snapshot = selection.snapshot;
 
     // Resolve worker persona for the subagent
@@ -11880,6 +11961,9 @@ async fn dispatch_goal_with_checkpoint_pin(
     // but cannot begin a model turn until the dispatch start event binds that
     // session into the step journal below.
     let dispatch_start_signal = tokio_util::sync::CancellationToken::new();
+    // Re-check the off switch right before the engine is built: the backstop after
+    // selection is many awaits earlier, and the owner may have flipped it since.
+    refuse_turned_off_worker(&worker_key)?;
     let engine: Box<dyn goal_engine::GoalEngine> = match engine_kind {
         Some(agent_identity::WorkerEngineKind::ExternalCli { bin, args }) => {
             // External workers own their model flag in `agent.yaml`; the role
@@ -14172,6 +14256,7 @@ impl OrchestratorClient {
         }
 
         let config = agent_identity::load_agent_config();
+        let off = worker_probe::off_snapshot();
         let mut workers = Vec::new();
 
         // G4/G6 (`CODING_HARNESS_ROLE_GRADUATION_DAG.md`): a role's
@@ -14181,7 +14266,9 @@ impl OrchestratorClient {
         let directory = crate::cost_router::cached_capability_directory().await;
 
         for (key, persona) in &config.workers {
+            let disabled = off.is_disabled(key);
             let (probed_available, probe_reason) = match self.probe_cache.get(key) {
+                _ if disabled => (false, Some(worker_probe::worker_disabled_message(key))),
                 Some(cached) if !refresh => (cached.available, cached.reason),
                 _ => {
                     let (ok, reason) =
@@ -14270,11 +14357,19 @@ impl OrchestratorClient {
             .get(worker_key)
             .ok_or_else(|| format!("Worker '{}' not found in agent.yaml", worker_key))?;
 
-        // Always re-probe, ignoring cache
-        let (probed_available, probe_reason) =
-            worker_probe::probe_worker_async(&persona.availability_check).await;
-        self.probe_cache
-            .set(worker_key, probed_available, probe_reason.clone());
+        // Always re-probe, ignoring cache. A turned-off worker is reported as such
+        // (and not cached, so turning it back on shows immediately).
+        let disabled = worker_probe::is_worker_disabled(worker_key);
+        let (probed_available, probe_reason) = if disabled {
+            (
+                false,
+                Some(worker_probe::worker_disabled_message(worker_key)),
+            )
+        } else {
+            let probed = worker_probe::probe_worker_async(&persona.availability_check).await;
+            self.probe_cache.set(worker_key, probed.0, probed.1.clone());
+            probed
+        };
         let dispatch_error = persona.engine.dispatchability_error();
         let available = probed_available && dispatch_error.is_none();
         let reason = dispatch_error.map(str::to_string).or(probe_reason);
@@ -70576,6 +70671,180 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         }
 
         std::env::remove_var("PERMAGENT_PATH_ROOT");
+    }
+
+    /// A worker the owner turned off is never given work: not by explicit
+    /// request, not by ranked selection (even when it would rank first), not by
+    /// the shared availability check the fallback, retry and security-pick
+    /// paths use, and a cached "available" cannot outlive the toggle.
+    #[tokio::test]
+    async fn turned_off_worker_is_refused_on_every_selection_path() {
+        let _guard = env_lock::lock_env([("PERMAGENT_PATH_ROOT", None::<&str>)]);
+        let path_root = tempfile::tempdir().unwrap();
+        std::env::set_var("PERMAGENT_PATH_ROOT", path_root.path());
+
+        let key = "zz_turned_off_cli";
+        let mut workers = std::collections::HashMap::new();
+        workers.insert(
+            key.to_string(),
+            agent_identity::WorkerPersona {
+                first_name: "ZZ Off".to_string(),
+                engine: agent_identity::WorkerEngineKind::ExternalCli {
+                    bin: "echo".to_string(),
+                    args: vec!["{prompt}".to_string()],
+                },
+                availability_check: "always".to_string(),
+                cost_tier: "local_free".to_string(),
+                tool_kinds: vec!["code_edit".to_string(), "shell".to_string()],
+                ..Default::default()
+            },
+        );
+        // A second worker under another key that runs the CLI of a tool
+        // ("claude") the owner can turn off under its own key ("claude_code").
+        let second = "zz_second_claude";
+        workers.insert(
+            second.to_string(),
+            agent_identity::WorkerPersona {
+                first_name: "ZZ Second".to_string(),
+                engine: agent_identity::WorkerEngineKind::ExternalCli {
+                    bin: "claude".to_string(),
+                    args: vec!["-p".to_string(), "{prompt}".to_string()],
+                },
+                availability_check: "always".to_string(),
+                cost_tier: "local_free".to_string(),
+                tool_kinds: vec!["code_edit".to_string(), "shell".to_string()],
+                ..Default::default()
+            },
+        );
+        let fixture_config = agent_identity::AgentConfig {
+            primary: Default::default(),
+            workers,
+        };
+        let yaml_path = agent_identity::agent_yaml_path();
+        std::fs::create_dir_all(yaml_path.parent().unwrap()).unwrap();
+        std::fs::write(&yaml_path, serde_yaml::to_string(&fixture_config).unwrap()).unwrap();
+
+        let tmp = tempfile::tempdir().unwrap();
+        let sm = Arc::new(crate::session::SessionManager::new(
+            tmp.path().to_path_buf(),
+        ));
+        let pool = sm.pool_clone().await.unwrap();
+        let card = setup_goal_in_state(&pool, "ready", 0).await;
+        let probe_cache = ProbeCache::new();
+        let config = agent_identity::load_agent_config();
+        let persona = config.workers.get(key).expect("fixture worker loaded");
+        let second_persona = config.workers.get(second).expect("second worker loaded");
+
+        // While on, the worker is available and an explicit request works; the
+        // answer is now in the cache.
+        assert!(probed_worker_available(&probe_cache, key, persona));
+        select_requested_worker(&pool, &probe_cache, &card, key, false)
+            .await
+            .expect("explicit request works while the worker is on");
+
+        worker_probe::with_disabled_workers_async(&[key], async {
+            // Shared availability check (ranked candidates, fallback, retry,
+            // security pick), despite the cached "available" from above.
+            assert!(!probed_worker_available(&probe_cache, key, persona));
+            assert!(!dispatchable_personas(&config, false, Some(&probe_cache))
+                .iter()
+                .any(|p| p.first_name == "ZZ Off"));
+            // Explicit request: a clear refusal that says where to turn it back on.
+            let err = select_requested_worker(&pool, &probe_cache, &card, key, false)
+                .await
+                .expect_err("explicit request for a turned-off worker is refused");
+            assert!(
+                err.contains("turned off") && err.contains("Manage"),
+                "{err}"
+            );
+            // Ranked selection never picks it, though it is the cheapest tier.
+            let sel = select_worker_detailed(&pool, &probe_cache, &card, false)
+                .await
+                .expect("another worker (the in-process one) is always eligible");
+            assert_ne!(sel.worker_key, key);
+            // The dispatch-time backstops refuse it too.
+            let err = refuse_turned_off_worker(key).expect_err("backstop refuses");
+            assert!(err.contains("turned off"), "{err}");
+            assert!(refuse_turned_off_worker("zz_some_other_worker").is_ok());
+        })
+        .await;
+
+        // A worker that runs a turned-off tool's CLI under another key is refused too:
+        // not available, not selectable by request, and stopped at both backstops.
+        assert!(probed_worker_available(
+            &probe_cache,
+            second,
+            second_persona
+        ));
+        worker_probe::with_disabled_workers_async(&["claude_code"], async {
+            assert!(!probed_worker_available(
+                &probe_cache,
+                second,
+                second_persona
+            ));
+            let err = select_requested_worker(&pool, &probe_cache, &card, second, false)
+                .await
+                .expect_err("a second worker on a turned-off tool's CLI is refused");
+            assert!(err.contains("turned off"), "{err}");
+            assert!(refuse_turned_off_worker(second)
+                .expect_err("backstop refuses by program")
+                .contains("turned off"));
+            // The unrelated worker is untouched.
+            assert!(refuse_turned_off_worker(key).is_ok());
+        })
+        .await;
+
+        // Turned back on: the very next call sees it (no cache TTL wait).
+        assert!(probed_worker_available(&probe_cache, key, persona));
+        std::env::remove_var("PERMAGENT_PATH_ROOT");
+    }
+
+    /// The audited pool uses the selector's out-of-usage rule: workers whose
+    /// recorded quota says out of usage are dropped, unless that would leave
+    /// nobody.
+    #[test]
+    fn out_of_usage_workers_are_dropped_from_the_audited_pool_unless_all_are_out() {
+        let cand = |k: &str| goal_state::WorkerCandidate {
+            key: k.to_string(),
+            available: true,
+            tool_kinds: vec![],
+            cost_tier: "subscription".to_string(),
+            active_sessions: 0,
+        };
+        let keys = |v: Vec<goal_state::WorkerCandidate>| -> Vec<String> {
+            v.into_iter().map(|c| c.key).collect()
+        };
+        let quotas = serde_json::json!({
+            "codex": {"status": "out_of_usage"},
+            "claude_code": {"status": "ok"},
+        });
+        assert_eq!(
+            keys(drop_out_of_usage_candidates(
+                vec![cand("codex"), cand("claude_code"), cand("cursor")],
+                &quotas
+            )),
+            vec!["claude_code", "cursor"]
+        );
+        // Everyone out: keep them all, so the selector can name the reset.
+        let all_out = serde_json::json!({
+            "codex": {"status": "out_of_usage"},
+            "claude_code": {"status": "out_of_usage"},
+        });
+        assert_eq!(
+            keys(drop_out_of_usage_candidates(
+                vec![cand("codex"), cand("claude_code")],
+                &all_out
+            )),
+            vec!["codex", "claude_code"]
+        );
+        // No quotas recorded: nothing is dropped.
+        assert_eq!(
+            keys(drop_out_of_usage_candidates(
+                vec![cand("codex")],
+                &serde_json::Value::Null
+            )),
+            vec!["codex"]
+        );
     }
 
     /// T2: no policy (the daemon's own `install_dispatch_hook` shape) leaves

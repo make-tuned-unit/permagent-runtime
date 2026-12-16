@@ -183,6 +183,10 @@ impl CursorAgentProvider {
         messages: &[Message],
         _tools: &[Tool],
     ) -> Result<Vec<String>, ProviderError> {
+        // The owner's off switch reaches here too: a provider built before the tool
+        // was turned off must not start its process.
+        crate::config::worker_probe::refuse_if_tool_turned_off(&self.command.to_string_lossy())
+            .map_err(ProviderError::ExecutionError)?;
         let prompt = self.messages_to_cursor_agent_format(system, messages);
 
         if std::env::var("GOOSE_CURSOR_AGENT_DEBUG").is_ok() {
@@ -473,5 +477,28 @@ mod inventory_presence_tests {
             !ran.exists(),
             "the presence check must not execute the command"
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_turned_off_cursor_agent_is_not_started() {
+        let provider = CursorAgentProvider {
+            command: PathBuf::from("cursor-agent"),
+            model: ModelConfig::new("composer-2").unwrap(),
+            name: CURSOR_AGENT_PROVIDER_NAME.to_string(),
+        };
+        let refused =
+            crate::config::worker_probe::with_disabled_workers_async(&["cursor"], async {
+                provider.execute_command("", &[], &[]).await
+            })
+            .await;
+        match refused {
+            Err(ProviderError::ExecutionError(msg)) => assert!(msg.contains("turned off"), "{msg}"),
+            other => panic!("expected a refusal, got {other:?}"),
+        }
     }
 }

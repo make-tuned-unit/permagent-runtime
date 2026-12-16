@@ -352,6 +352,8 @@ impl SupervisedCliEngine {
         task: GoalTask,
         slot: &mut Option<super::goal_engine::PreparedWork>,
     ) -> Result<super::goal_engine::PreparedWork, String> {
+        // The owner's off switch, before anything else is looked at.
+        crate::config::worker_probe::refuse_if_tool_turned_off(&self.bin)?;
         let baseline = task.baseline_commit.clone().ok_or_else(|| {
             "Supervised-CLI dispatch requires a git baseline commit, but the project root is not \
              a git repository"
@@ -811,6 +813,22 @@ mod tests {
             project_id: None,
             code_map: None,
         }
+    }
+
+    #[tokio::test]
+    async fn the_supervised_engine_refuses_a_turned_off_tool_before_anything_else() {
+        let tmp = tempfile::tempdir().unwrap();
+        let err =
+            crate::config::worker_probe::with_disabled_workers_async(&["claude_code"], async {
+                engine()
+                    .spawn(task(tmp.path().to_path_buf(), None, Duration::from_secs(5)))
+                    .await
+                    .err()
+            })
+            .await
+            .expect("a turned-off tool is refused");
+        // Refused for being turned off, not for the missing baseline behind it.
+        assert!(err.contains("turned off"), "{err}");
     }
 
     #[tokio::test]

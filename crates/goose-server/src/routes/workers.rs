@@ -7,7 +7,7 @@ use axum::{
 use permagent::config::agent_identity::{self, WorkerPersona};
 use permagent::config::worker_probe;
 use permagent::config::worker_quota::{self, WorkerQuota};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -29,6 +29,14 @@ struct WorkerResponse {
     available: bool,
     /// Why unavailable; `None` when available.
     reason: Option<String>,
+    /// `false` when the owner turned this tool off (Permagent will not give it
+    /// work). Independent of `available`, which only says whether it is installed.
+    enabled: bool,
+    /// The turned-off setting could not be read (and nothing is known), so no
+    /// external coding tool is being started. `enabled` is `false` for them, but
+    /// the owner has not turned anything off: the card says so and locks the switches.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    settings_unreadable: bool,
     /// Local-first usage/quota snapshot for external coding CLIs.
     #[serde(skip_serializing_if = "Option::is_none")]
     quota: Option<WorkerQuota>,
@@ -40,6 +48,7 @@ impl WorkerResponse {
         w: &WorkerPersona,
         available: bool,
         reason: Option<String>,
+        enabled: bool,
         quota: Option<WorkerQuota>,
     ) -> Self {
         Self {
@@ -55,6 +64,8 @@ impl WorkerResponse {
             cost_tier: w.cost_tier.clone(),
             available,
             reason,
+            enabled,
+            settings_unreadable: false,
             quota,
         }
     }
@@ -78,17 +89,22 @@ async fn list_workers(State(state): State<Arc<AppState>>) -> Json<HashMap<String
     // Probe off the async runtime — `model_loaded:` does a blocking HTTP call,
     // and quota readers scan bounded local CLI session logs.
     let map = tokio::task::spawn_blocking(move || {
+        let off = worker_probe::off_snapshot();
         workers
             .into_iter()
             .map(|(k, w)| {
+                let enabled = !off.is_disabled(&k);
                 let (available, reason) = worker_probe::probe_worker(&w.availability_check);
-                let quota = if available && w.engine.label() == "external_cli" {
+                let quota = if available && enabled && w.engine.label() == "external_cli" {
                     let count = dispatches_24h.get(&k).copied().unwrap_or(0);
-                    Some(worker_quota::probe_worker_quota(&k, count))
+                    Some(worker_quota::probe_worker_quota_nonblocking(&k, count))
                 } else {
                     None
                 };
-                let resp = WorkerResponse::from_entry(&k, &w, available, reason, quota);
+                let mut resp =
+                    WorkerResponse::from_entry(&k, &w, available, reason, enabled, quota);
+                resp.settings_unreadable =
+                    off.is_unreadable() && w.engine.label() == "external_cli";
                 (k, resp)
             })
             .collect::<HashMap<_, _>>()
@@ -116,14 +132,18 @@ async fn get_worker(
     };
 
     let resp = tokio::task::spawn_blocking(move || {
+        let off = worker_probe::off_snapshot();
+        let enabled = !off.is_disabled(&key);
         let (available, reason) = worker_probe::probe_worker(&worker.availability_check);
-        let quota = if available && worker.engine.label() == "external_cli" {
+        let quota = if available && enabled && worker.engine.label() == "external_cli" {
             let count = dispatches_24h.get(&key).copied().unwrap_or(0);
-            Some(worker_quota::probe_worker_quota(&key, count))
+            Some(worker_quota::probe_worker_quota_nonblocking(&key, count))
         } else {
             None
         };
-        WorkerResponse::from_entry(&key, &worker, available, reason, quota)
+        let mut resp = WorkerResponse::from_entry(&key, &worker, available, reason, enabled, quota);
+        resp.settings_unreadable = off.is_unreadable() && worker.engine.label() == "external_cli";
+        resp
     })
     .await
     .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -141,7 +161,8 @@ async fn put_worker(
         tokio::task::spawn_blocking(move || worker_probe::probe_worker(&check))
             .await
             .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
-    let response = WorkerResponse::from_entry(&key, &worker, available, reason, None);
+    let enabled = !worker_probe::is_worker_disabled(&key);
+    let response = WorkerResponse::from_entry(&key, &worker, available, reason, enabled, None);
 
     // Update in-memory config
     {
@@ -158,6 +179,8 @@ async fn put_worker(
         agent_identity::save_agent_config(&disk_config)
             .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
     }
+    // Saving a worker under a key the owner deleted earlier brings it back.
+    let _ = agent_identity::set_default_worker_removed(&key, false);
 
     tracing::info!(
         target: "permagentd::agent",
@@ -174,9 +197,15 @@ async fn delete_worker(
     Path(key): Path<String>,
 ) -> Result<axum::http::StatusCode, axum::http::StatusCode> {
     let mut ac = state.agent_config.write().await;
-    if ac.workers.remove(&key).is_none() {
+    if !ac.workers.contains_key(&key) {
         return Err(axum::http::StatusCode::NOT_FOUND);
     }
+    // Record the deletion FIRST. If the second write then fails, the worker
+    // stays deleted from the owner's point of view (the merge will not re-add a
+    // shipped default); the other order could bring it back.
+    agent_identity::set_default_worker_removed(&key, true)
+        .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    let removed = ac.workers.remove(&key);
 
     let disk_config = agent_identity::AgentConfig {
         primary: {
@@ -185,18 +214,237 @@ async fn delete_worker(
         },
         workers: ac.workers.clone(),
     };
-    agent_identity::save_agent_config(&disk_config)
-        .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    if agent_identity::save_agent_config(&disk_config).is_err() {
+        // Nothing was removed on disk: put it back in memory and forget the record.
+        if let Some(worker) = removed {
+            ac.workers.insert(key.clone(), worker);
+        }
+        let _ = agent_identity::set_default_worker_removed(&key, false);
+        return Err(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+    }
 
     tracing::info!(target: "permagentd::agent", "Worker '{}' removed", key);
     Ok(axum::http::StatusCode::OK)
+}
+
+#[derive(Deserialize)]
+struct SetEnabledBody {
+    enabled: bool,
+}
+
+/// Turn an external CLI tool on or off. Persisted as a list of turned-off keys in
+/// `config.yaml`; takes effect on the next dispatch. Work already running is not
+/// touched. 404 for an unknown key, 400 for a worker that is not an external CLI.
+async fn put_worker_enabled(
+    State(state): State<Arc<AppState>>,
+    Path(key): Path<String>,
+    Json(body): Json<SetEnabledBody>,
+) -> Result<Json<WorkerResponse>, axum::http::StatusCode> {
+    let worker = {
+        let ac = state.agent_config.read().await;
+        ac.workers.get(&key).cloned()
+    }
+    .ok_or(axum::http::StatusCode::NOT_FOUND)?;
+    if worker.engine.label() != "external_cli" {
+        return Err(axum::http::StatusCode::BAD_REQUEST);
+    }
+    let toggle_key = key.clone();
+    tokio::task::spawn_blocking(move || {
+        worker_probe::set_worker_enabled(&toggle_key, body.enabled)
+    })
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?
+    .map_err(|e| {
+        tracing::warn!(target: "permagentd::agent", "Could not save worker '{}' setting: {}", key, e);
+        axum::http::StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    tracing::info!(
+        target: "permagentd::agent",
+        "Worker '{}' turned {}",
+        key,
+        if body.enabled { "on" } else { "off" }
+    );
+    let enabled = body.enabled;
+    let resp = tokio::task::spawn_blocking(move || {
+        let (available, reason) = worker_probe::probe_worker(&worker.availability_check);
+        WorkerResponse::from_entry(&key, &worker, available, reason, enabled, None)
+    })
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(resp))
 }
 
 pub fn routes(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/api/agent/workers", get(list_workers))
         .route("/api/agent/workers/{key}", get(get_worker))
+        .route("/api/agent/workers/{key}/enabled", put(put_worker_enabled))
         .route("/api/agent/workers/{key}", put(put_worker))
         .route("/api/agent/workers/{key}", delete(delete_worker))
         .with_state(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::{Method, Request, StatusCode};
+    use serial_test::serial;
+    use tower::ServiceExt;
+
+    async fn call(
+        app: &Router,
+        method: Method,
+        uri: &str,
+        body: Option<serde_json::Value>,
+    ) -> (StatusCode, serde_json::Value) {
+        let mut req = Request::builder().method(method).uri(uri);
+        let body = match body {
+            Some(b) => {
+                req = req.header("content-type", "application/json");
+                Body::from(b.to_string())
+            }
+            None => Body::empty(),
+        };
+        let resp = app.clone().oneshot(req.body(body).unwrap()).await.unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let json = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+        (status, json)
+    }
+
+    async fn state_with_external(key: &str) -> Arc<AppState> {
+        crate::test_support::test_root();
+        let state = AppState::new(true).await.unwrap();
+        let mut worker = WorkerPersona {
+            first_name: "Route Test".to_string(),
+            availability_check: "always".to_string(),
+            ..Default::default()
+        };
+        worker.engine = agent_identity::WorkerEngineKind::ExternalCli {
+            bin: "zz-route-test-cli".to_string(),
+            args: vec!["{prompt}".to_string()],
+        };
+        state
+            .agent_config
+            .write()
+            .await
+            .workers
+            .insert(key.to_string(), worker);
+        state
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn enabled_route_turns_a_tool_off_and_on_and_it_persists() {
+        let key = "zz_route_cli";
+        let state = state_with_external(key).await;
+        let app = routes(state.clone());
+        let uri = format!("/api/agent/workers/{key}/enabled");
+
+        let (status, body) = call(
+            &app,
+            Method::PUT,
+            &uri,
+            Some(serde_json::json!({"enabled": false})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["enabled"], false);
+        // Persisted in config.yaml (read back through the global config, not memory).
+        assert!(worker_probe::disabled_worker_keys().contains(&key.to_string()));
+        assert!(worker_probe::is_worker_disabled(key));
+
+        let (_, list) = call(&app, Method::GET, "/api/agent/workers", None).await;
+        assert_eq!(list[key]["enabled"], false);
+        assert!(
+            list[key]["quota"].is_null(),
+            "no quota scan for a tool that is off"
+        );
+
+        let (status, body) = call(
+            &app,
+            Method::PUT,
+            &uri,
+            Some(serde_json::json!({"enabled": true})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["enabled"], true);
+        assert!(!worker_probe::is_worker_disabled(key));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn enabled_route_is_404_for_unknown_and_400_for_non_cli_workers() {
+        let state = state_with_external("zz_route_cli2").await;
+        let internal_key = {
+            let ac = state.agent_config.read().await;
+            ac.workers
+                .iter()
+                .find(|(_, w)| w.engine.label() != "external_cli")
+                .map(|(k, _)| k.clone())
+        };
+        let app = routes(state);
+        let on = serde_json::json!({"enabled": false});
+        let (status, _) = call(
+            &app,
+            Method::PUT,
+            "/api/agent/workers/zz_no_such_worker/enabled",
+            Some(on.clone()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let k = internal_key.expect("the default roster has an in-process worker");
+        {
+            let (status, _) = call(
+                &app,
+                Method::PUT,
+                &format!("/api/agent/workers/{k}/enabled"),
+                Some(on),
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert!(!worker_probe::is_worker_disabled(&k));
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn deleted_default_worker_stays_deleted_on_the_next_load() {
+        crate::test_support::test_root();
+        let state = AppState::new(true).await.unwrap();
+        let key = "cursor";
+        // The shipped default is in the roster to begin with.
+        assert!(agent_identity::load_agent_config()
+            .workers
+            .contains_key(key));
+        state.agent_config.write().await.workers.insert(
+            key.to_string(),
+            agent_identity::default_roster()[key].clone(),
+        );
+        let app = routes(state.clone());
+        let uri = format!("/api/agent/workers/{key}");
+
+        let (status, _) = call(&app, Method::DELETE, &uri, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            !agent_identity::load_agent_config()
+                .workers
+                .contains_key(key),
+            "the shipped default must not be merged back after the owner deleted it"
+        );
+        let (status, _) = call(&app, Method::DELETE, &uri, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // Saving it again brings it back.
+        let persona = serde_json::to_value(&agent_identity::default_roster()[key]).unwrap();
+        let (status, _) = call(&app, Method::PUT, &uri, Some(persona)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(agent_identity::load_agent_config()
+            .workers
+            .contains_key(key));
+    }
 }
