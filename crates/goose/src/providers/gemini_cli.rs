@@ -131,6 +131,9 @@ impl GeminiCliProvider {
         ),
         ProviderError,
     > {
+        // The owner's off switch reaches here too.
+        crate::config::worker_probe::refuse_if_tool_turned_off(&self.command.to_string_lossy())
+            .map_err(ProviderError::ExecutionError)?;
         let prompt = self.build_prompt(system, messages);
 
         tracing::debug!(command = ?self.command, "Executing Gemini CLI command");
@@ -470,5 +473,18 @@ mod inventory_presence_tests {
             !ran.exists(),
             "the presence check must not execute the command"
         );
+    }
+
+    #[test]
+    fn a_turned_off_gemini_is_not_started() {
+        let provider = make_provider();
+        let refused = crate::config::worker_probe::with_disabled_workers(&["gemini"], || {
+            provider.spawn_command("", &[], "gemini-2.5-pro")
+        });
+        match refused {
+            Err(ProviderError::ExecutionError(msg)) => assert!(msg.contains("turned off"), "{msg}"),
+            Err(other) => panic!("expected a refusal, got {other:?}"),
+            Ok(_) => panic!("a turned-off tool must not start"),
+        }
     }
 }

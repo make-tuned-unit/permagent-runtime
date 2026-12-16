@@ -1656,6 +1656,12 @@ impl ProjectManagerClient {
             );
         }
 
+        // The owner's off switch, before anything is opened: a supervised session
+        // runs Claude Code directly, and a terminal command may start any CLI.
+        if let Some(refusal) = turned_off_launch_refusal(supervised, command) {
+            return Err(refusal);
+        }
+
         let (project, _pool) = self.resolve_project(id_or_slug).await?;
 
         let root_path = project
@@ -1677,13 +1683,6 @@ impl ProjectManagerClient {
         // launch path, but running Claude Code in gate-enabled stream-json
         // mode via the supervised launcher. No goal card, no worktree.
         if supervised {
-            // The supervised session runs Claude Code directly, not through the
-            // dispatcher, so the owner's off switch has to be checked here too.
-            if let Some(key) = crate::config::worker_probe::disabled_worker_for_program(
-                supervised_cli::SUPERVISED_CLI_DEFAULT_BIN,
-            ) {
-                return Err(crate::config::worker_probe::worker_disabled_message(&key));
-            }
             let label = format!(
                 "{} · {} (supervised)",
                 project.slug,
@@ -1714,13 +1713,6 @@ impl ProjectManagerClient {
                     "; it is idle until it receives input"
                 }
             ))]);
-        }
-
-        // A terminal command that starts the CLI of a turned-off tool is refused.
-        if let Some(key) =
-            command.and_then(crate::config::worker_probe::disabled_worker_for_command)
-        {
-            return Err(crate::config::worker_probe::worker_disabled_message(&key));
         }
 
         let label = match command {
@@ -3624,6 +3616,19 @@ impl ProjectManagerClient {
     }
 }
 
+/// Why a launch must be refused because it would start a turned-off coding tool
+/// (or because the off list cannot be read): a supervised session starts Claude
+/// Code; a terminal command is checked program by program.
+fn turned_off_launch_refusal(supervised: bool, command: Option<&str>) -> Option<String> {
+    use crate::config::worker_probe as probe;
+    if supervised {
+        return probe::refuse_if_tool_turned_off(supervised_cli::SUPERVISED_CLI_DEFAULT_BIN).err();
+    }
+    command
+        .and_then(probe::disabled_worker_for_command)
+        .map(|key| probe::worker_disabled_message(&key))
+}
+
 #[async_trait]
 impl McpClientTrait for ProjectManagerClient {
     async fn list_tools(
@@ -4874,6 +4879,71 @@ mod tests {
 
     fn json_args(v: serde_json::Value) -> JsonObject {
         v.as_object().unwrap().clone()
+    }
+
+    /// The owner's off switch reaches the terminal launcher: a supervised session
+    /// (Claude Code) and a command that starts a turned-off tool's CLI are
+    /// refused before anything is opened; ordinary commands that merely mention
+    /// the tool are not. Goes through the real `handle_launch`, so deleting the
+    /// call in it fails this test.
+    #[tokio::test]
+    async fn launching_a_turned_off_tool_is_refused_and_other_launches_are_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = test_project_manager_client(dir.path().to_path_buf());
+        crate::config::worker_probe::with_disabled_workers_async(
+            &["claude_code", "codex"],
+            async {
+                let supervised = client
+                    .handle_launch(Some(json_args(
+                        serde_json::json!({"id_or_slug": "nope", "supervised": true}),
+                    )))
+                    .await
+                    .unwrap_err();
+                assert!(
+                    supervised.contains("turned off") && supervised.contains("claude_code"),
+                    "{supervised}"
+                );
+                for command in [
+                    "claude -p 'fix it'",
+                    "cd app && npx @openai/codex exec hi",
+                    "bash -lc 'timeout 60 claude --version'",
+                ] {
+                    let err = client
+                        .handle_launch(Some(json_args(
+                            serde_json::json!({"id_or_slug": "nope", "command": command}),
+                        )))
+                        .await
+                        .unwrap_err();
+                    assert!(err.contains("turned off"), "{command}: {err}");
+                }
+                // Normal work that only names the tools gets past the off switch (and
+                // then fails on the unknown project, which is not a refusal).
+                for command in [
+                    r#"rg "claude|codex" crates"#,
+                    "git commit -m 'drop codex shim'",
+                ] {
+                    let err = client
+                        .handle_launch(Some(json_args(
+                            serde_json::json!({"id_or_slug": "nope", "command": command}),
+                        )))
+                        .await
+                        .unwrap_err();
+                    assert!(!err.contains("turned off"), "{command}: {err}");
+                }
+            },
+        )
+        .await;
+        // With nothing turned off, a supervised launch is not refused by the switch.
+        crate::config::worker_probe::with_disabled_workers_async(&[], async {
+            let err = client
+                .handle_launch(Some(json_args(
+                    serde_json::json!({"id_or_slug": "nope", "supervised": true}),
+                )))
+                .await
+                .unwrap_err();
+            assert!(!err.contains("turned off"), "{err}");
+        })
+        .await;
     }
 
     /// #4 (the agent-blindness fix): `project_documents` had no agent-side

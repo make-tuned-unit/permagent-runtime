@@ -110,46 +110,148 @@ pub const DISABLED_WORKERS_KEY: &str = "disabled_workers";
 
 static DISABLED_WRITE_LOCK: Mutex<()> = Mutex::new(());
 
-/// Worker keys currently turned off, read live from config on every call. It is
-/// deliberately never cached, so a toggle takes effect on the very next
-/// dispatch, probe or prompt; cached probe results only say whether the binary
-/// is installed.
-pub fn disabled_worker_keys() -> Vec<String> {
-    read_disabled_with(
-        crate::config::Config::global().get_param::<Vec<String>>(DISABLED_WORKERS_KEY),
-        &LAST_GOOD_DISABLED,
-    )
+/// What is known about the turned-off list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OffList {
+    /// The list as last read (possibly the last good one, if a later read failed).
+    Known(Vec<String>),
+    /// The very first read failed and nothing is known. External coding tools
+    /// are not started until the list can be read: starting one the owner may
+    /// have turned off is worse than waiting.
+    Unreadable,
 }
 
 /// The list as of the last successful read. A config read that fails (a
 /// half-written file, a lock timeout) must not turn every tool back on, so an
 /// error keeps using this. A key that is simply absent is a good read: nobody
 /// is turned off.
-static LAST_GOOD_DISABLED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static LAST_GOOD_DISABLED: Mutex<Option<Vec<String>>> = Mutex::new(None);
+/// The previous read failed (so a repeat failure is not logged again).
+static LAST_READ_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The turned-off list, read live from config on every call. It is deliberately
+/// never cached, so a toggle takes effect on the very next dispatch, probe or
+/// prompt; cached probe results only say whether the binary is installed.
+pub fn off_list() -> OffList {
+    read_disabled_with(
+        crate::config::Config::global().get_param::<Vec<String>>(DISABLED_WORKERS_KEY),
+        &LAST_GOOD_DISABLED,
+        &LAST_READ_FAILED,
+    )
+}
 
 fn read_disabled_with(
     read: Result<Vec<String>, crate::config::ConfigError>,
-    last_good: &Mutex<Vec<String>>,
-) -> Vec<String> {
+    last_good: &Mutex<Option<Vec<String>>>,
+    failed_before: &std::sync::atomic::AtomicBool,
+) -> OffList {
+    use std::sync::atomic::Ordering;
     let mut last = last_good
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     match read {
         Ok(list) => {
-            *last = list.clone();
-            list
+            failed_before.store(false, Ordering::Relaxed);
+            *last = Some(list.clone());
+            OffList::Known(list)
         }
         Err(crate::config::ConfigError::NotFound(_)) => {
-            last.clear();
-            Vec::new()
+            failed_before.store(false, Ordering::Relaxed);
+            *last = Some(Vec::new());
+            OffList::Known(Vec::new())
         }
         Err(e) => {
-            tracing::warn!(
-                target: "permagentd::agent",
-                "Could not read the turned-off tools list ({e}); using the last known list"
-            );
-            last.clone()
+            // One warning per run of failures, not one per worker per dispatch.
+            if !failed_before.swap(true, Ordering::Relaxed) {
+                tracing::warn!(
+                    target: "permagentd::agent",
+                    "Could not read the turned-off tools list ({e}); using the last known list"
+                );
+            }
+            match last.clone() {
+                Some(list) => OffList::Known(list),
+                None => OffList::Unreadable,
+            }
         }
+    }
+}
+
+/// Strict read for read-then-save: fails on any error except "not set yet", so a
+/// toggle can never be saved over a list that could not be read.
+pub fn read_list_strict(key: &str) -> Result<Vec<String>, String> {
+    match crate::config::Config::global().get_param::<Vec<String>>(key) {
+        Ok(list) => Ok(list),
+        Err(crate::config::ConfigError::NotFound(_)) => Ok(Vec::new()),
+        Err(e) => Err(format!("could not read the current setting: {e}")),
+    }
+}
+
+/// One read of the off list for a whole selection, so a ranking over many
+/// workers reads config once rather than once per worker.
+#[derive(Debug, Clone)]
+pub struct OffSnapshot {
+    list: OffList,
+    /// Worker keys that run an external CLI; only filled while the list is
+    /// unreadable, when all of them are held back.
+    external: std::collections::HashSet<String>,
+}
+
+impl OffSnapshot {
+    pub fn is_disabled(&self, worker_key: &str) -> bool {
+        match &self.list {
+            OffList::Known(keys) => keys.iter().any(|k| k == worker_key),
+            OffList::Unreadable => self.external.contains(worker_key),
+        }
+    }
+
+    pub fn is_unreadable(&self) -> bool {
+        self.list == OffList::Unreadable
+    }
+}
+
+/// Read the off list once.
+pub fn off_snapshot() -> OffSnapshot {
+    snapshot_of(off_list())
+}
+
+fn snapshot_of(list: OffList) -> OffSnapshot {
+    let external = if list == OffList::Unreadable {
+        worker_bins().into_keys().collect()
+    } else {
+        Default::default()
+    };
+    OffSnapshot { list, external }
+}
+
+/// Worker keys currently turned off (empty while the list is unreadable; use
+/// [`is_worker_disabled`] or [`off_snapshot`] to decide whether to start something).
+pub fn disabled_worker_keys() -> Vec<String> {
+    match off_list() {
+        OffList::Known(keys) => keys,
+        OffList::Unreadable => Vec::new(),
+    }
+}
+
+/// Tool family of a program name or CLI-adapter name, so `claude`,
+/// `claude-code` and `claude-agent-acp` are one tool.
+fn program_family(program_base: &str) -> String {
+    let b = program_base.replace('_', "-");
+    match b.as_str() {
+        "claude" | "claude-code" | "claude-acp" | "claude-agent-acp" => "claude".to_string(),
+        "codex" | "codex-acp" => "codex".to_string(),
+        "cursor-agent" | "cursor-agent-acp" => "cursor".to_string(),
+        "agy" | "antigravity" => "antigravity".to_string(),
+        "gemini" | "gemini-cli" => "gemini".to_string(),
+        _ => b,
+    }
+}
+
+/// Tool family of a worker key (`cursor` is the Cursor agent here, unlike the
+/// bare `cursor` program, which is the editor).
+fn key_family(worker_key: &str) -> String {
+    match worker_key.replace('_', "-").as_str() {
+        "cursor" => "cursor".to_string(),
+        other => program_family(other),
     }
 }
 
@@ -169,41 +271,146 @@ fn match_disabled_program(
     bins: &std::collections::HashMap<String, String>,
     program: &str,
 ) -> Option<String> {
-    let wanted = program_base(program);
-    for key in disabled {
-        let matches = match bins.get(key) {
-            Some(b) => program_base(b) == wanted,
-            // Worker no longer in the roster: fall back to the shipped program names.
-            None => match key.as_str() {
-                "claude_code" => wanted == "claude",
-                "codex" => wanted == "codex",
-                "cursor" => wanted == "cursor-agent",
-                _ => false,
-            },
-        };
-        if matches {
-            return Some(key.clone());
-        }
-    }
-    None
+    let wanted = program_family(&program_base(program));
+    disabled
+        .iter()
+        .find(|key| {
+            let by_bin = bins
+                .get(*key)
+                .is_some_and(|b| program_family(&program_base(b)) == wanted);
+            by_bin || key_family(key) == wanted
+        })
+        .cloned()
 }
 
-/// The programs a shell command line would start: every command in a `&&`,
-/// `||`, `;` or `|` chain, skipping leading `VAR=value` words and `env`,
-/// `exec`, `command`, `nohup`, `sudo` and `time`.
+const WRAPPERS: &[&str] = &[
+    "env",
+    "exec",
+    "command",
+    "nohup",
+    "sudo",
+    "time",
+    "npx",
+    "bunx",
+    "pnpx",
+    "caffeinate",
+    "timeout",
+    "nice",
+    "xargs",
+];
+
+/// Split a command line into simple commands at `&&`, `||`, `;`, `|`, `&` and
+/// newlines that are not inside quotes, each as unquoted words.
+fn simple_commands(command: &str) -> Vec<Vec<String>> {
+    let mut out: Vec<Vec<String>> = Vec::new();
+    let mut words: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut in_word = false;
+    let mut quote: Option<char> = None;
+    let mut chars = command.chars().peekable();
+    let end_word = |cur: &mut String, in_word: &mut bool, words: &mut Vec<String>| {
+        if *in_word {
+            words.push(std::mem::take(cur));
+            *in_word = false;
+        }
+    };
+    while let Some(c) = chars.next() {
+        match quote {
+            Some(q) => {
+                if c == q {
+                    quote = None;
+                } else if c == '\\' && q == '"' {
+                    if let Some(n) = chars.next() {
+                        cur.push(n);
+                    }
+                } else {
+                    cur.push(c);
+                }
+            }
+            None => match c {
+                '\'' | '"' => {
+                    quote = Some(c);
+                    in_word = true;
+                }
+                '\\' => {
+                    in_word = true;
+                    if let Some(n) = chars.next() {
+                        cur.push(n);
+                    }
+                }
+                c if c.is_whitespace() && c != '\n' => end_word(&mut cur, &mut in_word, &mut words),
+                '&' | '|' | ';' | '\n' | '(' | ')' => {
+                    end_word(&mut cur, &mut in_word, &mut words);
+                    if !words.is_empty() {
+                        out.push(std::mem::take(&mut words));
+                    }
+                }
+                c => {
+                    in_word = true;
+                    cur.push(c);
+                }
+            },
+        }
+    }
+    end_word(&mut cur, &mut in_word, &mut words);
+    if !words.is_empty() {
+        out.push(words);
+    }
+    out
+}
+
+/// The programs a shell command line would start: quote-aware, looking through
+/// `VAR=x`, `env`, `nohup`, `npx`, `timeout 5`, `caffeinate -i` and the like,
+/// and into `bash -c '...'` strings. Small on purpose: dispatch is the real
+/// guarantee; this only stops the obvious terminal launch.
 fn programs_in_command(command: &str) -> Vec<String> {
-    command
-        .split(['&', '|', ';', '\n'])
-        .filter_map(|segment| {
-            segment
-                .split_whitespace()
-                .find(|w| {
-                    !w.contains('=')
-                        && !matches!(*w, "env" | "exec" | "command" | "nohup" | "sudo" | "time")
-                })
-                .map(|p| p.trim_matches(['"', '\'', '(', ')']).to_string())
-        })
-        .collect()
+    fn go(command: &str, depth: u8, out: &mut Vec<String>) {
+        for words in simple_commands(command) {
+            let mut i = 0;
+            while let Some(w) = words.get(i) {
+                let base = program_base(w);
+                if w.contains('=') && !w.starts_with('=') && !w.contains('/') {
+                    i += 1; // VAR=value
+                    continue;
+                }
+                if WRAPPERS.contains(&base.as_str()) {
+                    i += 1;
+                    // Skip the wrapper's own flags, and the duration `timeout` takes.
+                    while let Some(a) = words.get(i) {
+                        let flag_with_arg =
+                            matches!(a.as_str(), "-t" | "-w" | "-n" | "-s" | "-k" | "-u");
+                        if a.starts_with('-') {
+                            i += if flag_with_arg { 2 } else { 1 };
+                        } else if base == "timeout"
+                            && a.chars().next().is_some_and(|c| c.is_ascii_digit())
+                        {
+                            i += 1;
+                            break;
+                        } else {
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                if matches!(base.as_str(), "bash" | "sh" | "zsh" | "dash") && depth < 3 {
+                    let script = words[i + 1..]
+                        .windows(2)
+                        .find(|p| {
+                            p[0].starts_with('-') && !p[0].starts_with("--") && p[0].contains('c')
+                        })
+                        .map(|p| p[1].clone());
+                    if let Some(script) = script {
+                        go(&script, depth + 1, out);
+                    }
+                }
+                out.push(w.clone());
+                break;
+            }
+        }
+    }
+    let mut out = Vec::new();
+    go(command, 0, &mut out);
+    out
 }
 
 fn worker_bins() -> std::collections::HashMap<String, String> {
@@ -220,37 +427,93 @@ fn worker_bins() -> std::collections::HashMap<String, String> {
         .collect()
 }
 
+/// Keys to hold back right now: the turned-off list, or every external CLI
+/// worker while the list is unreadable.
+fn held_back(bins: &std::collections::HashMap<String, String>) -> Vec<String> {
+    match off_list() {
+        OffList::Known(keys) => keys,
+        // Every external coding tool, including ones that are providers only.
+        OffList::Unreadable => bins.keys().cloned().chain(["gemini".to_string()]).collect(),
+    }
+}
+
 /// The turned-off worker whose CLI is `program` (a path or bare name), if any.
-/// Matches on the program the worker's engine runs, so a launch that bypasses
-/// the dispatcher (a supervised session, a terminal command) is still refused.
+/// Matches the tool, not just the worker's configured path, so `claude`,
+/// `claude-code` and the ACP adapters of the same tool all count. A launch that
+/// bypasses the dispatcher (a supervised session, a provider process, a terminal
+/// command) is still refused.
 pub fn disabled_worker_for_program(program: &str) -> Option<String> {
-    let disabled = disabled_worker_keys();
-    if disabled.is_empty() {
+    let bins = worker_bins();
+    let held = held_back(&bins);
+    if held.is_empty() {
         return None;
     }
-    match_disabled_program(&disabled, &worker_bins(), program)
+    match_disabled_program(&held, &bins, program)
 }
 
 /// [`disabled_worker_for_program`] for every program a shell command line starts.
 pub fn disabled_worker_for_command(command: &str) -> Option<String> {
-    let disabled = disabled_worker_keys();
-    if disabled.is_empty() {
+    let bins = worker_bins();
+    let held = held_back(&bins);
+    if held.is_empty() {
         return None;
     }
-    let bins = worker_bins();
     programs_in_command(command)
         .iter()
-        .find_map(|p| match_disabled_program(&disabled, &bins, p))
+        .find_map(|p| match_disabled_program(&held, &bins, p))
+}
+
+/// Where a process for an external coding tool is about to be started (a model
+/// provider, a supervised session): `Err` with the usual message when that tool
+/// is turned off, or when settings could not be read. Checked at the spawn, so a
+/// provider built before the switch was flipped is refused too.
+pub fn refuse_if_tool_turned_off(program: &str) -> Result<(), String> {
+    match disabled_worker_for_program(program) {
+        Some(key) => Err(worker_disabled_message(&key)),
+        None => Ok(()),
+    }
+}
+
+/// [`refuse_if_tool_turned_off`] for a provider id (`codex-acp`, `claude-code`,
+/// `cursor-agent`, `gemini-cli`), as used by the router inventory and role seats.
+pub fn provider_turned_off(provider_id: &str, off: &OffSnapshot) -> bool {
+    let wanted = program_family(&program_base(provider_id));
+    match &off.list {
+        OffList::Known(keys) => keys.iter().any(|k| key_family(k) == wanted),
+        // Provider ids are not worker keys; while unreadable, hold back the known tools.
+        OffList::Unreadable => matches!(
+            wanted.as_str(),
+            "claude" | "codex" | "cursor" | "antigravity" | "gemini"
+        ),
+    }
+}
+
+/// The program a CLI worker's engine runs, if it runs one.
+pub fn worker_cli_program(persona: &crate::config::agent_identity::WorkerPersona) -> Option<&str> {
+    use crate::config::agent_identity::WorkerEngineKind;
+    match &persona.engine {
+        WorkerEngineKind::ExternalCli { bin, .. } | WorkerEngineKind::SupervisedCli { bin } => {
+            Some(bin.as_str())
+        }
+        _ => None,
+    }
 }
 
 /// Is this worker turned off? The one check every dispatch and availability
 /// path shares.
 pub fn is_worker_disabled(worker_key: &str) -> bool {
-    disabled_worker_keys().iter().any(|k| k == worker_key)
+    off_snapshot().is_disabled(worker_key)
 }
 
-/// What to tell someone who asks for a turned-off worker.
+/// What to tell someone who asks for a turned-off worker (or for any external
+/// coding tool while the setting cannot be read).
 pub fn worker_disabled_message(worker_key: &str) -> String {
+    if off_list() == OffList::Unreadable {
+        return format!(
+            "Permagent could not read the turned-off tools setting, so it is not starting \
+             external coding tools such as '{worker_key}' until it can. Check the config file."
+        );
+    }
     format!(
         "Worker '{worker_key}' is turned off, so Permagent will not give it work. \
          Turn it back on from Manage in the Coding subscriptions card on the Home screen."
@@ -275,7 +538,8 @@ pub fn set_worker_enabled(worker_key: &str, enabled: bool) -> Result<Vec<String>
     let _guard = DISABLED_WRITE_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let next = apply_enabled(disabled_worker_keys(), worker_key, enabled);
+    // Strict read: never save over a list that could not be read.
+    let next = apply_enabled(read_list_strict(DISABLED_WORKERS_KEY)?, worker_key, enabled);
     crate::config::Config::global()
         .set_param(DISABLED_WORKERS_KEY, &next)
         .map_err(|e| format!("could not save the setting: {e}"))?;
@@ -586,23 +850,107 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_config_read_keeps_the_last_known_list() {
-        let last = Mutex::new(Vec::new());
+    fn a_failed_config_read_keeps_the_last_known_list_and_unknown_blocks_tools() {
+        use std::sync::atomic::AtomicBool;
+        let last = Mutex::new(None);
+        let failed = AtomicBool::new(false);
         let lock_err = || Err(crate::config::ConfigError::LockError("busy".to_string()));
+        // Nothing known and the first read fails: unreadable, not "nobody is off".
         assert_eq!(
-            read_disabled_with(Ok(vec!["zz_a".to_string()]), &last),
-            vec!["zz_a".to_string()]
+            read_disabled_with(lock_err(), &last, &failed),
+            OffList::Unreadable
         );
         assert_eq!(
-            read_disabled_with(lock_err(), &last),
-            vec!["zz_a".to_string()]
+            read_disabled_with(Ok(vec!["zz_a".to_string()]), &last, &failed),
+            OffList::Known(vec!["zz_a".to_string()])
+        );
+        // A later failure keeps the last good list.
+        assert_eq!(
+            read_disabled_with(lock_err(), &last, &failed),
+            OffList::Known(vec!["zz_a".to_string()])
         );
         // A key that is simply absent is a good read: nobody is turned off.
         let missing = Err(crate::config::ConfigError::NotFound(
             "disabled_workers".into(),
         ));
-        assert!(read_disabled_with(missing, &last).is_empty());
-        assert!(read_disabled_with(lock_err(), &last).is_empty());
+        assert_eq!(
+            read_disabled_with(missing, &last, &failed),
+            OffList::Known(vec![])
+        );
+        assert_eq!(
+            read_disabled_with(lock_err(), &last, &failed),
+            OffList::Known(vec![])
+        );
+    }
+
+    #[test]
+    fn an_unreadable_list_holds_back_external_tools_only() {
+        let snap = OffSnapshot {
+            list: OffList::Unreadable,
+            external: ["codex".to_string()].into_iter().collect(),
+        };
+        assert!(snap.is_unreadable());
+        assert!(snap.is_disabled("codex"));
+        assert!(!snap.is_disabled("in_process_worker"));
+        assert!(provider_turned_off("codex-acp", &snap));
+        assert!(!provider_turned_off("ollama", &snap));
+    }
+
+    #[test]
+    fn provider_ids_map_to_their_tool() {
+        let off = OffSnapshot {
+            list: OffList::Known(vec!["claude_code".into(), "cursor".into()]),
+            external: Default::default(),
+        };
+        for p in ["claude-code", "claude-acp", "claude-agent-acp"] {
+            assert!(provider_turned_off(p, &off), "{p}");
+        }
+        assert!(provider_turned_off("cursor-agent", &off));
+        for p in ["codex", "codex-acp", "gemini-cli", "ollama", "anthropic"] {
+            assert!(!provider_turned_off(p, &off), "{p}");
+        }
+    }
+
+    #[test]
+    fn the_command_matcher_ignores_quoted_text_and_sees_through_wrappers() {
+        let hits = |c: &str| programs_in_command(c);
+        // Searching for or committing about a tool is normal work.
+        assert_eq!(hits(r#"rg "claude|codex" crates"#), vec!["rg"]);
+        assert_eq!(
+            hits(r#"git commit -m "fix claude && codex handling""#),
+            vec!["git"]
+        );
+        assert_eq!(hits("echo 'a; codex'"), vec!["echo"]);
+        // Real launches, through wrappers and shells.
+        assert_eq!(
+            hits("npx @anthropic-ai/claude-code"),
+            vec!["@anthropic-ai/claude-code"]
+        );
+        assert_eq!(hits("timeout 30 codex exec hi"), vec!["codex"]);
+        assert_eq!(hits("caffeinate -i claude -p x"), vec!["claude"]);
+        assert_eq!(hits("FOO=1 nohup env BAR=2 codex"), vec!["codex"]);
+        assert_eq!(
+            hits(r#"bash -lc "cd app && claude -p 'hi'""#),
+            vec!["cd", "claude", "bash"]
+        );
+        assert_eq!(hits("sh -c 'echo x | codex'"), vec!["echo", "codex", "sh"]);
+        let bins = std::collections::HashMap::new();
+        let off = vec!["claude_code".to_string()];
+        let family_hit = |c: &str| {
+            programs_in_command(c)
+                .iter()
+                .find_map(|p| match_disabled_program(&off, &bins, p))
+        };
+        assert_eq!(
+            family_hit("npx @anthropic-ai/claude-code"),
+            Some("claude_code".into())
+        );
+        assert_eq!(
+            family_hit("bash -c 'claude -p hi'"),
+            Some("claude_code".into())
+        );
+        assert_eq!(family_hit(r#"rg "claude" ."#), None);
+        assert_eq!(family_hit("cursor ."), None);
     }
 
     #[test]

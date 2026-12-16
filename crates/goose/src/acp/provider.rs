@@ -141,6 +141,9 @@ struct AcpSession {
 
 pub struct AcpProvider {
     name: String,
+    /// The adapter program, re-checked against the off switch on every prompt
+    /// (the process outlives the moment it was started).
+    command: PathBuf,
     model: ModelConfig,
     cost_tier: CostTier,
     goose_mode: Arc<Mutex<GooseMode>>,
@@ -226,6 +229,7 @@ impl AcpProvider {
         let (tx, rx) = mpsc::channel(32);
         let (init_tx, init_rx) = oneshot::channel();
         let cost_tier = config.cost_tier;
+        let command = config.command.clone();
         let mode_mapping = config.mode_mapping.clone();
         let goose_mode_shared = Arc::new(Mutex::new(goose_mode));
         let pending_tool_updates: Arc<Mutex<HashMap<String, AccumulatedToolCall>>> =
@@ -274,6 +278,7 @@ impl AcpProvider {
 
         Ok(Self {
             name,
+            command,
             model: resolved_model,
             cost_tier,
             goose_mode: goose_mode_shared,
@@ -422,6 +427,8 @@ impl Provider for AcpProvider {
         messages: &[Message],
         _tools: &[Tool],
     ) -> Result<MessageStream, ProviderError> {
+        crate::config::worker_probe::refuse_if_tool_turned_off(&self.command.to_string_lossy())
+            .map_err(ProviderError::ExecutionError)?;
         let session_id = self.acp_session_id();
 
         let prompt_blocks = messages_to_prompt(messages);
@@ -870,6 +877,9 @@ impl AcpClientLoop {
 }
 
 async fn spawn_acp_process(config: &AcpProviderConfig) -> Result<Child> {
+    // The owner's off switch: an ACP adapter of a turned-off tool is not started.
+    crate::config::worker_probe::refuse_if_tool_turned_off(&config.command.to_string_lossy())
+        .map_err(|msg| anyhow::anyhow!(msg))?;
     let mut cmd = Command::new(&config.command);
     cmd.args(&config.args)
         .stdin(Stdio::piped())
@@ -1749,5 +1759,33 @@ mod tests {
                 "goose.acp.kind serialized wrong for kind={kind:?}"
             );
         }
+    }
+
+    /// An ACP adapter of a turned-off tool (`codex-acp`, `claude-agent-acp`) is
+    /// never spawned, whichever provider asks.
+    #[tokio::test]
+    async fn a_turned_off_acp_adapter_is_not_spawned() {
+        let cfg = |command: &str| AcpProviderConfig {
+            command: PathBuf::from(command),
+            args: vec![],
+            env: vec![],
+            env_remove: vec![],
+            work_dir: PathBuf::from("."),
+            mcp_servers: vec![],
+            session_mode_id: None,
+            mode_mapping: HashMap::new(),
+            notification_callback: None,
+            cost_tier: CostTier::Subscription,
+        };
+        crate::config::worker_probe::with_disabled_workers_async(
+            &["codex", "claude_code"],
+            async {
+                for adapter in ["/usr/local/bin/codex-acp", "claude-agent-acp"] {
+                    let err = spawn_acp_process(&cfg(adapter)).await.unwrap_err();
+                    assert!(err.to_string().contains("turned off"), "{adapter}: {err}");
+                }
+            },
+        )
+        .await;
     }
 }

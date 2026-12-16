@@ -365,6 +365,10 @@ impl ClaudeCodeProvider {
     }
 
     async fn spawn_process(&self, filtered_system: &str) -> Result<CliProcess, ProviderError> {
+        // The owner's off switch reaches here too: a provider built before the tool
+        // was turned off must not start its process.
+        crate::config::worker_probe::refuse_if_tool_turned_off(&self.command.to_string_lossy())
+            .map_err(ProviderError::ExecutionError)?;
         let mut cmd = self.build_stream_json_command();
 
         if let Some(f) = &self.mcp_config_file {
@@ -1587,5 +1591,20 @@ mod inventory_presence_tests {
             !ran.exists(),
             "the presence check must not execute the command"
         );
+    }
+
+    #[tokio::test]
+    async fn a_turned_off_claude_code_is_not_started() {
+        let provider = make_provider();
+        let refused =
+            crate::config::worker_probe::with_disabled_workers_async(&["claude_code"], async {
+                provider.spawn_process("").await
+            })
+            .await;
+        match refused {
+            Err(ProviderError::ExecutionError(msg)) => assert!(msg.contains("turned off"), "{msg}"),
+            Err(other) => panic!("expected a refusal, got {other:?}"),
+            Ok(_) => panic!("a turned-off tool must not start"),
+        }
     }
 }

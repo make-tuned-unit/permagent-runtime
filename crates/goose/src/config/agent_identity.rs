@@ -1241,7 +1241,8 @@ pub fn removed_default_workers() -> Vec<String> {
 pub fn set_default_worker_removed(worker_key: &str, removed: bool) -> Result<(), String> {
     static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = WRITE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    let mut list = removed_default_workers();
+    // Strict read: a list that cannot be read must not be saved over.
+    let mut list = crate::config::worker_probe::read_list_strict(REMOVED_DEFAULT_WORKERS_KEY)?;
     let before = list.clone();
     list.retain(|k| k != worker_key);
     if removed && default_roster().contains_key(worker_key) {
