@@ -7536,6 +7536,7 @@ dependencies = [
  "shellexpand",
  "spectral",
  "sqlx",
+ "sse-stream",
  "strum 0.27.2",
  "symphonia",
  "sys-info",

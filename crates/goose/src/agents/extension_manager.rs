@@ -27,6 +27,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
 use tracing::{error, warn};
 
+use super::bounded_http_client::BoundedHttpClient;
 use super::container::Container;
 use super::extension::{
     ExtensionConfig, ExtensionError, ExtensionInfo, ExtensionResult, PlatformExtensionContext,
@@ -570,7 +571,7 @@ async fn create_streamable_http_client(
         .map_err(|_| ExtensionError::ConfigError("could not construct http client".to_string()))?;
 
     let transport = StreamableHttpClientTransport::with_client(
-        http_client,
+        BoundedHttpClient::new(http_client),
         StreamableHttpClientTransportConfig::with_uri(uri),
     );
 
@@ -598,7 +599,8 @@ async fn create_streamable_http_client(
                     .map_err(|_| {
                         ExtensionError::ConfigError("could not construct http client".to_string())
                     })?;
-                let auth_client = AuthClient::new(auth_http_client, auth_manager);
+                let auth_client =
+                    AuthClient::new(BoundedHttpClient::new(auth_http_client), auth_manager);
                 let transport = StreamableHttpClientTransport::with_client(
                     auth_client,
                     StreamableHttpClientTransportConfig::with_uri(uri),
