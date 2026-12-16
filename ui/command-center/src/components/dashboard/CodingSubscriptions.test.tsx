@@ -146,7 +146,46 @@ describe('credits', () => {
   it('says Using credits when the plan allowance is spent but credits carry the work', () => {
     const t = describeTool({ ...codexOut, quota: { ...codexOut.quota!, status: 'ok', using_credits: true } }, NOW, ZONE);
     expect(t.line).toBe('Using credits');
-    expect(t.tone).not.toBe('danger');
+    expect(t.tone).toBe('neutral');
+    expect(t.meterLeft).toBeNull();
+  });
+});
+
+describe('what is said when there is no figure', () => {
+  const base = { worker_key: 'claude_code', dispatches_24h: 0, status: 'unknown' as const, source: 'claude_sessions', summary: '' };
+  const entry = (quota: WorkerCapacityEntry['quota']): WorkerCapacityEntry => ({ ...claude, quota });
+
+  it('tells checking, could-not-read and no-use apart, and never says idle', () => {
+    expect(describeTool(entry({ ...base, read_state: 'checking' }), NOW, ZONE).line).toBe('Checking usage…');
+    // A tool just turned back on has no snapshot yet: checking, not "no tasks".
+    expect(describeTool(entry(null), NOW, ZONE).line).toBe('Checking usage…');
+    const unreadable = describeTool(entry({ ...base, read_state: 'unreadable' }), NOW, ZONE);
+    expect(unreadable.line).toBe("Couldn't read usage");
+    expect(unreadable.detail).toContain("couldn't read Claude Code's usage logs");
+    const none = describeTool(entry({ ...base, status: 'ok', tokens_5h: 0 }), NOW, ZONE);
+    expect(none.line).toBe('No use in the last 5 hours');
+    expect(none.detail).toBe("Claude Code doesn't report its limit");
+    for (const t of [none, unreadable]) expect(t.line).not.toMatch(/idle|No tasks/);
+  });
+
+  it('only tools that really do not report usage say so', () => {
+    expect(describeTool(idle, NOW, ZONE).detail).toBe("Antigravity doesn't report its usage");
+    expect(describeTool(claude, NOW, ZONE).detail).not.toContain("doesn't report its usage");
+    expect(describeTool(codexLow, NOW, ZONE).detail).not.toContain("doesn't report its usage");
+  });
+
+  it('calls a brief Claude rate limit a pause, not a usage limit', () => {
+    const t = describeTool(entry({ ...base, status: 'rate_limited', tokens_5h: 120_000 }), NOW, ZONE);
+    expect(t.line).toBe('Briefly rate limited');
+    expect(t.line).not.toMatch(/usage limit/i);
+  });
+
+  it('names tomorrow by calendar day, also on a 25-hour day', () => {
+    // Halifax clocks go back on Nov 1 2026: that day has 25 hours.
+    const now = Date.parse('2026-11-01T03:30:00Z'); // 12:30 AM on Nov 1 (ADT)
+    const nextDay = '2026-11-02T04:30:00Z'; // 12:30 AM on Nov 2 (AST), 25 hours later
+    expect(whenLabel(nextDay, now, ZONE)).toBe('tomorrow at 12:30 AM');
+    expect(whenLabel('2026-11-01T20:00:00Z', now, ZONE)).toBe('today at 4 PM');
   });
 });
 
@@ -244,10 +283,19 @@ describe('CodingSubscriptions toggling', () => {
     expect(container.querySelector('[data-testid="coding-subscriptions-error"]')).toBeNull();
     expect(document.querySelector('[data-popover]')?.textContent).toContain("Couldn't save");
     expect(sw('Use Cursor').getAttribute('aria-checked')).toBe('true');
+    // The failure is announced and tied to the switch it is about.
+    const described = sw('Use Cursor').getAttribute('aria-describedby');
+    expect(described).toBeTruthy();
+    const message = document.getElementById(described!);
+    expect(message?.getAttribute('role')).toBe('alert');
+    expect(message?.textContent).toContain("Couldn't save");
     // Closing Manage lets the card carry it, once.
     const manage = [...container.querySelectorAll('button')].find(b => b.textContent === 'Manage')!;
     act(() => { manage.click(); });
     expect(container.querySelector('[data-testid="coding-subscriptions-error"]')?.textContent).toContain("Couldn't turn off Cursor");
+    // Opening Manage again means the owner has moved on: the old card message goes.
+    act(() => { manage.click(); });
+    expect(container.querySelector('[data-testid="coding-subscriptions-error"]')).toBeNull();
   });
 
   it('ignores a poll that was requested before a toggle settled, and refetches after the save', async () => {

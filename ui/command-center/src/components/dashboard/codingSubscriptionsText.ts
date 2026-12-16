@@ -26,6 +26,8 @@ export interface WorkerQuotaSnapshot {
   tokens_5h_at_least?: boolean;
   /** The plan allowance is used up and purchased credits are carrying the work. */
   using_credits?: boolean;
+  /** 'checking' until the first reading finishes; 'unreadable' when the logs could not be read. */
+  read_state?: 'read' | 'checking' | 'unreadable';
   dispatches_24h: number;
   status: QuotaStatus;
   source: string;
@@ -77,6 +79,13 @@ function dayKey(ms: number, timeZone: string | undefined): string {
   return `${p.year}-${p.month}-${p.day}`;
 }
 
+/** The next calendar day's key. Not "now + 24 hours": a day with a clock change is 23 or 25 hours long. */
+function nextDayKey(ms: number, timeZone: string | undefined): string {
+  const p = parts(ms, timeZone, { year: 'numeric', month: 'numeric', day: 'numeric' });
+  const next = new Date(Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day) + 1));
+  return `${next.getUTCFullYear()}-${next.getUTCMonth() + 1}-${next.getUTCDate()}`;
+}
+
 /** "7 PM", "9:44 AM": the minutes appear only when there are some. */
 export function clockLabel(ms: number, timeZone?: string): string {
   const p = parts(ms, timeZone, { hour: 'numeric', minute: '2-digit', hour12: true });
@@ -95,7 +104,7 @@ export function whenLabel(iso: string, nowMs: number, timeZone?: string, long = 
   const clock = clockLabel(ms, timeZone);
   const today = dayKey(nowMs, timeZone);
   if (dayKey(ms, timeZone) === today) return `today at ${clock}`;
-  if (dayKey(nowMs + DAY_MS, timeZone) === dayKey(ms, timeZone)) return `tomorrow at ${clock}`;
+  if (nextDayKey(nowMs, timeZone) === dayKey(ms, timeZone)) return `tomorrow at ${clock}`;
   const d = parts(ms, timeZone, { weekday: 'short', month: 'short', day: 'numeric' });
   if (!long && ms > nowMs && ms - nowMs < 6 * DAY_MS) return `${d.weekday} at ${clock}`;
   return `${d.weekday}, ${d.month} ${d.day} at ${clock}`;
@@ -157,7 +166,13 @@ export function describeTool(
     spoken: [name, line, detail].filter(Boolean).join('. '),
   });
 
-  if (!q) return done(tasksLine(0), `${name} doesn't report its usage`, 'neutral', null);
+  // No snapshot at all for a tool that is on: it was just turned back on (or the
+  // first poll has not answered), so the honest word is "checking", never "idle".
+  if (!q) return done('Checking usage…', null, 'neutral', null);
+  if (q.read_state === 'checking') return done('Checking usage…', null, 'neutral', null);
+  if (q.read_state === 'unreadable') {
+    return done("Couldn't read usage", `Permagent couldn't read ${name}'s usage logs`, 'neutral', null);
+  }
 
   if (q.status === 'out_of_usage') {
     const back = q.resets_at ? whenLabel(q.resets_at, nowMs, timeZone, true) : null;
@@ -187,18 +202,18 @@ export function describeTool(
 
   if (typeof q.tokens_5h === 'number') {
     const tokens = `${q.tokens_5h_at_least ? 'At least ' : ''}${formatTokens(q.tokens_5h)} tokens in the last 5 hours`;
-    if (q.status === 'rate_limited') {
-      return done('Hit a usage limit recently', tokens, 'low', null);
-    }
+    // A brief rate limit is a pause, not the plan running out.
+    if (q.status === 'rate_limited') return done('Briefly rate limited', tokens, 'low', null);
+    if (q.tokens_5h === 0) return done('No use in the last 5 hours', `${name} doesn't report its limit`, 'neutral', null);
     return done(tokens, `${name} doesn't report its limit`, 'neutral', null);
   }
 
-  if (q.status === 'rate_limited') return done('Hit a usage limit recently', null, 'low', null);
+  if (q.status === 'rate_limited') return done('Briefly rate limited', null, 'low', null);
 
   // A log-backed tool with nothing current to show (the last reading has reset).
   if (q.source !== 'permagent_dispatches') {
     const since = q.observed_at ? asOfLabel(q.observed_at, nowMs, timeZone) : null;
-    return done('Usage unknown', since ? `No newer reading since ${since}` : null, 'neutral', null);
+    return done('Usage unknown', since ? `No newer reading since ${since}` : `No reading from ${name} yet`, 'neutral', null);
   }
 
   return done(tasksLine(dispatches), `${name} doesn't report its usage`, 'neutral', null);

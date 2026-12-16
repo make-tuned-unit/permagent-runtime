@@ -101,6 +101,8 @@ export interface CodingSubscriptionsViewProps {
   onToggle?: (key: string, enabled: boolean) => Promise<void | boolean>;
   /** A visible save failure, owned by the container. */
   error?: string | null;
+  /** Manage was opened: the owner is acting again, so an old card-level error is done with. */
+  onManageOpened?: () => void;
 }
 
 export function CodingSubscriptionsView({
@@ -109,6 +111,7 @@ export function CodingSubscriptionsView({
   timeZone,
   onToggle,
   error,
+  onManageOpened,
 }: CodingSubscriptionsViewProps) {
   const { colors } = useTheme();
   const [open, setOpen] = useState(false);
@@ -150,7 +153,10 @@ export function CodingSubscriptionsView({
           aria-haspopup="dialog"
           aria-expanded={open}
           aria-controls={open ? `${titleId}-manage` : undefined}
-          onClick={() => setOpen(o => !o)}
+          onClick={() => {
+            if (!open) onManageOpened?.();
+            setOpen(o => !o);
+          }}
         >
           Manage
         </Button>
@@ -288,5 +294,5 @@ export function CodingSubscriptions({
     [save, load],
   );
 
-  return <CodingSubscriptionsView workers={workers} onToggle={onToggle} error={error} />;
+  return <CodingSubscriptionsView workers={workers} onToggle={onToggle} error={error} onManageOpened={() => setError(null)} />;
 }
