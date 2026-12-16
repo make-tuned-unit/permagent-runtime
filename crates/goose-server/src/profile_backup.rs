@@ -156,7 +156,8 @@ fn reject_mismatched_wal_page_sizes(dir: &Path) -> Result<()> {
             // Shorter than a WAL header: SQLite ignores it.
             continue;
         }
-        let magic = u32::from_be_bytes([wal_header[0], wal_header[1], wal_header[2], wal_header[3]]);
+        let magic =
+            u32::from_be_bytes([wal_header[0], wal_header[1], wal_header[2], wal_header[3]]);
         if magic != 0x377f_0682 && magic != 0x377f_0683 {
             continue;
         }

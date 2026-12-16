@@ -231,7 +231,8 @@ mod tests {
             zip.write_all(b"x").unwrap();
             zip.add_symlink("word/link", "/etc/passwd", opts).unwrap();
             zip.start_file("word/document.xml", opts).unwrap();
-            zip.write_all(b"<w:p><w:r><w:t>ok</w:t></w:r></w:p>").unwrap();
+            zip.write_all(b"<w:p><w:r><w:t>ok</w:t></w:r></w:p>")
+                .unwrap();
             zip.finish().unwrap();
         }
         assert_eq!(extract_docx_text(&buf).unwrap().trim(), "ok");

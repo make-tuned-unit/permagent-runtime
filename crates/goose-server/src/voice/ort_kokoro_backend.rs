@@ -625,7 +625,10 @@ impl VoiceStyles {
             // Read .npy: skip header, read f32 data. The cap is enforced on
             // the bytes actually decompressed, not the size the archive claims.
             if entry.size() > MAX_NPZ_ENTRY_BYTES {
-                anyhow::bail!("voices NPZ entry '{name}' is too large ({} bytes)", entry.size());
+                anyhow::bail!(
+                    "voices NPZ entry '{name}' is too large ({} bytes)",
+                    entry.size()
+                );
             }
             let buf = read_to_end_capped(&mut entry, MAX_NPZ_ENTRY_BYTES)
                 .with_context(|| format!("voices NPZ entry '{name}'"))?;
@@ -1030,7 +1033,9 @@ mod tests {
     fn load_npz_rejects_an_entry_over_the_size_cap() {
         let big = vec![0u8; (MAX_NPZ_ENTRY_BYTES + 1) as usize];
         let file = write_npz(&[("bomb.npy", big)]);
-        let err = VoiceStyles::load_npz(file.path()).err().expect("must reject");
+        let err = VoiceStyles::load_npz(file.path())
+            .err()
+            .expect("must reject");
         assert!(err.to_string().contains("too large"), "{err:#}");
     }
 

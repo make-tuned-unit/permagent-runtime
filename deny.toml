@@ -11,21 +11,9 @@ unsound = "none"
 # (transitive) dependency. Remove the entry as soon as the blocking upgrade
 # lands. Do NOT park RCE/info-leak advisories here.
 ignore = [
-    # rsa 0.9.x: Marvin Attack timing sidechannel. jsonwebtoken's optional
-    # RustCrypto backend selects this version. The fix is in rsa >= 0.10.
-    # Remove the exception with the jsonwebtoken migration.
-    "RUSTSEC-2023-0071",
     # lopdf < 0.42: stack-overflow SIGABRT on a ~21KB crafted PDF (deeply
     # nested arrays). Direct dep of `permagent` (document/PDF ingestion).
     # Fix requires the lopdf 0.41 -> 0.42 semver-incompatible bump + API
     # migration. TODO: bump lopdf to 0.42 and drop this entry.
     "RUSTSEC-2026-0187",
-    # quick-xml < 0.41: quadratic run time on duplicate start-tag attributes.
-    # The remaining affected version is 0.37.5 from umya-spreadsheet 2.x.
-    # Remove this exception when the spreadsheet reader uses quick-xml >= 0.41.
-    "RUSTSEC-2026-0194",
-    # quick-xml < 0.41: unbounded namespace-declaration allocation in
-    # NsReader (memory-exhaustion DoS). Same blocked upgrade path as
-    # RUSTSEC-2026-0194 above; same TODO.
-    "RUSTSEC-2026-0195",
 ]

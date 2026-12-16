@@ -413,4 +413,78 @@ mod tests {
 
         Ok(())
     }
+
+    /// Editing one cell and saving must not disturb anything else in the
+    /// workbook: formulas, number formats, dates, merged ranges, other sheets.
+    #[test]
+    fn test_update_and_save_round_trips_the_rest_of_the_workbook() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let original = dir.path().join("original.xlsx");
+        let edited = dir.path().join("edited.xlsx");
+
+        let mut book = umya_spreadsheet::new_file();
+        {
+            let sheet = book.sheet_by_name_mut("Sheet1").unwrap();
+            sheet.cell_mut("A1").set_value("label");
+            sheet.cell_mut("B1").set_value_number(41.5);
+            sheet.cell_mut("C1").set_value_number(2);
+            sheet.cell_mut("D1").set_formula("B1*C1");
+            sheet
+                .cell_mut("B1")
+                .style_mut()
+                .number_format_mut()
+                .set_format_code("0.00");
+            sheet.cell_mut("A2").set_value_number(45000);
+            sheet
+                .cell_mut("A2")
+                .style_mut()
+                .number_format_mut()
+                .set_format_code("yyyy-mm-dd");
+            sheet.cell_mut("A3").set_value("merged");
+            sheet.add_merge_cells("A3:C3");
+        }
+        {
+            let second = book.new_sheet("Second").unwrap();
+            second.cell_mut("A1").set_value("other sheet");
+        }
+        umya_spreadsheet::writer::xlsx::write(&book, &original)?;
+
+        let mut tool = XlsxTool::new(&original)?;
+        tool.update_cell("Sheet1", 1, 1, "changed")?;
+        tool.save(&edited)?;
+
+        let after = umya_spreadsheet::reader::xlsx::read(&edited)?;
+        let sheet = after.sheet_by_name("Sheet1").unwrap();
+        assert_eq!(sheet.cell("A1").unwrap().value(), "changed");
+        assert_eq!(sheet.cell("B1").unwrap().value(), "41.5");
+        assert_eq!(
+            sheet
+                .cell("B1")
+                .unwrap()
+                .style()
+                .number_format()
+                .unwrap()
+                .format_code(),
+            "0.00"
+        );
+        assert_eq!(sheet.cell("D1").unwrap().formula(), "B1*C1");
+        assert_eq!(sheet.cell("A2").unwrap().value(), "45000");
+        assert_eq!(
+            sheet
+                .cell("A2")
+                .unwrap()
+                .style()
+                .number_format()
+                .unwrap()
+                .format_code(),
+            "yyyy-mm-dd"
+        );
+        let merged: Vec<String> = sheet.merge_cells().iter().map(|r| r.range()).collect();
+        assert_eq!(merged, vec!["A3:C3".to_string()]);
+        assert_eq!(sheet.cell("A3").unwrap().value(), "merged");
+        let second = after.sheet_by_name("Second").unwrap();
+        assert_eq!(second.cell("A1").unwrap().value(), "other sheet");
+        assert_eq!(after.sheet_collection().len(), 2);
+        Ok(())
+    }
 }

@@ -369,7 +369,10 @@ fn extract_zip(data: &[u8], dest: &Path) -> Result<()> {
             // size is detected instead of silently truncated.
             let copied = std::io::copy(&mut (&mut entry).take(limit + 1), &mut out)?;
             if copied > limit {
-                bail!("Zip entry {} exceeds the extraction size limit", entry.name());
+                bail!(
+                    "Zip entry {} exceeds the extraction size limit",
+                    entry.name()
+                );
             }
             total_bytes += copied;
         }
