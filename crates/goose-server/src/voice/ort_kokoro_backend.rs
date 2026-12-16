@@ -20,6 +20,22 @@ const MAX_PHONEME_LENGTH: usize = 510;
 /// us decompress.
 const MAX_NPZ_ENTRIES: usize = 1024;
 const MAX_NPZ_ENTRY_BYTES: u64 = 16 * 1024 * 1024;
+/// All entries together: the real file is about 27 MiB.
+const MAX_NPZ_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Limits for [`VoiceStyles::load_npz_with_limits`]; tests use small ones.
+#[derive(Clone, Copy)]
+struct NpzLimits {
+    entries: usize,
+    entry_bytes: u64,
+    total_bytes: u64,
+}
+
+const NPZ_LIMITS: NpzLimits = NpzLimits {
+    entries: MAX_NPZ_ENTRIES,
+    entry_bytes: MAX_NPZ_ENTRY_BYTES,
+    total_bytes: MAX_NPZ_TOTAL_BYTES,
+};
 
 /// Read at most `limit` bytes. One byte past the limit is requested so a
 /// stream that outgrows its declared size is rejected, not truncated.
@@ -609,15 +625,20 @@ impl VoiceStyles {
     }
 
     fn load_npz(path: &Path) -> anyhow::Result<Self> {
+        Self::load_npz_with_limits(path, NPZ_LIMITS)
+    }
+
+    fn load_npz_with_limits(path: &Path, limits: NpzLimits) -> anyhow::Result<Self> {
         // NPZ is a zip of .npy files. Each .npy has a header + raw data.
         let file = std::fs::File::open(path)?;
         let mut archive = zip::ZipArchive::new(file).context("Failed to open voices NPZ")?;
 
-        if archive.len() > MAX_NPZ_ENTRIES {
+        if archive.len() > limits.entries {
             anyhow::bail!("voices NPZ has too many entries ({})", archive.len());
         }
 
         let mut styles = HashMap::new();
+        let mut total_read: u64 = 0;
         for i in 0..archive.len() {
             let mut entry = archive.by_index(i)?;
             let name = String::from_utf8_lossy(entry.name_raw())
@@ -626,14 +647,19 @@ impl VoiceStyles {
 
             // Read .npy: skip header, read f32 data. The cap is enforced on
             // the bytes actually decompressed, not the size the archive claims.
-            if entry.size() > MAX_NPZ_ENTRY_BYTES {
+            if entry.size() > limits.entry_bytes {
                 anyhow::bail!(
                     "voices NPZ entry '{name}' is too large ({} bytes)",
                     entry.size()
                 );
             }
-            let buf = read_to_end_capped(&mut entry, MAX_NPZ_ENTRY_BYTES)
-                .with_context(|| format!("voices NPZ entry '{name}'"))?;
+            // What is left of the total budget also bounds this read.
+            let budget = limits.total_bytes.saturating_sub(total_read);
+            let buf = read_to_end_capped(&mut entry, limits.entry_bytes.min(budget))
+                .with_context(|| {
+                    format!("voices NPZ entry '{name}' (entry limit {}, total limit {})", limits.entry_bytes, limits.total_bytes)
+                })?;
+            total_read += buf.len() as u64;
 
             // Parse minimal .npy header: magic \x93NUMPY + version + header_len
             if buf.len() < 10 || &buf[0..6] != b"\x93NUMPY" {
@@ -1049,12 +1075,99 @@ mod tests {
         assert_eq!(read_to_end_capped(&mut exact, 10).unwrap().len(), 10);
     }
 
+    fn small_limits() -> NpzLimits {
+        NpzLimits {
+            entries: 4,
+            entry_bytes: 1024,
+            total_bytes: 1500,
+        }
+    }
+
     #[test]
     fn load_npz_does_not_follow_hostile_entry_names() {
-        // Entry names are only used as map keys, never as filesystem paths.
-        let file = write_npz(&[("../../escape.npy", npy(&[1.0]))]);
-        let styles = VoiceStyles::load_npz(file.path()).unwrap();
+        // Entry names are only used as map keys, never as filesystem paths:
+        // nothing may appear next to, above or below the archive.
+        let base = tempfile::tempdir().unwrap();
+        let nested = base.path().join("a/b");
+        std::fs::create_dir_all(&nested).unwrap();
+        let archive = nested.join("voices.bin");
+        {
+            use std::io::Write;
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
+            let opts = zip::write::SimpleFileOptions::default();
+            for name in ["../../escape.npy", "/abs/escape.npy", "..\\..\\win.npy"] {
+                zip.start_file(name, opts).unwrap();
+                zip.write_all(&npy(&[1.0])).unwrap();
+            }
+            zip.finish().unwrap();
+        }
+        fn files(dir: &Path, out: &mut Vec<PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    files(&path, out);
+                } else {
+                    out.push(path);
+                }
+            }
+        }
+        let styles = VoiceStyles::load_npz(&archive).unwrap();
         assert!(styles.styles.contains_key("../../escape"));
+        let mut found = Vec::new();
+        files(base.path(), &mut found);
+        assert_eq!(found, vec![archive], "loading must not write any file");
+        assert!(!Path::new("/abs/escape.npy").exists());
+    }
+
+    #[test]
+    fn load_npz_counts_what_is_really_decompressed_not_what_is_declared() {
+        // An honest 1 MiB entry whose central directory claims 10 bytes.
+        let file = write_npz(&[("liar.npy", vec![0u8; 1 << 20])]);
+        let mut bytes = std::fs::read(file.path()).unwrap();
+        let at = bytes
+            .windows(4)
+            .position(|w| w == b"PK\x01\x02")
+            .expect("central directory");
+        bytes[at + 24..at + 28].copy_from_slice(&10u32.to_le_bytes());
+        std::fs::write(file.path(), bytes).unwrap();
+        let err = VoiceStyles::load_npz_with_limits(file.path(), small_limits())
+            .err()
+            .expect("must reject");
+        assert!(format!("{err:#}").contains("exceeds"), "{err:#}");
+    }
+
+    #[test]
+    fn load_npz_bounds_the_total_not_just_each_entry() {
+        let entries: Vec<(String, Vec<u8>)> = (0..3)
+            .map(|i| (format!("v{i}.npy"), vec![0u8; 700]))
+            .collect();
+        let refs: Vec<(&str, Vec<u8>)> = entries
+            .iter()
+            .map(|(n, d)| (n.as_str(), d.clone()))
+            .collect();
+        let file = write_npz(&refs);
+        let err = VoiceStyles::load_npz_with_limits(file.path(), small_limits())
+            .err()
+            .expect("must reject");
+        assert!(format!("{err:#}").contains("exceeds"), "{err:#}");
+        // Two such entries fit.
+        let file = write_npz(&refs[..2]);
+        VoiceStyles::load_npz_with_limits(file.path(), small_limits()).unwrap();
+    }
+
+    #[test]
+    fn load_npz_bounds_the_number_of_entries() {
+        let entries: Vec<(String, Vec<u8>)> =
+            (0..5).map(|i| (format!("v{i}.npy"), vec![0u8; 8])).collect();
+        let refs: Vec<(&str, Vec<u8>)> = entries
+            .iter()
+            .map(|(n, d)| (n.as_str(), d.clone()))
+            .collect();
+        let file = write_npz(&refs);
+        let err = VoiceStyles::load_npz_with_limits(file.path(), small_limits())
+            .err()
+            .expect("must reject");
+        assert!(err.to_string().contains("too many entries"), "{err:#}");
     }
 
     // ── Real-dictionary pronunciation tests ──
