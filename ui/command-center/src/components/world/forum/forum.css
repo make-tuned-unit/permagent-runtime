@@ -1050,8 +1050,6 @@
   mask:url('./solarCompass.svg') center / contain no-repeat;
 }
 .forum-shell[data-habitat=true] .forum-brand .eyebrow {
-  letter-spacing:.1em;
-  text-transform:uppercase;
   font-family:var(--forum-body);
   font-weight:600;
   color:#ffe6b6;
