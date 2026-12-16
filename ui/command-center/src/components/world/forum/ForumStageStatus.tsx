@@ -46,7 +46,7 @@ export function ForumStageReady({ active, onReady, onFailure, onRestored }: {
 
 /** Counts rendered frames once the scene is complete, so the reveal happens on a frame that already
  * shows everything (a committed scene is not yet a painted one). */
-export function ForumRevealReady({ active, frames = 3, onReady }: { active: boolean; frames?: number; onReady: () => void }) {
+export function ForumRevealReady({ active, frames = 3, onReady }: { active: boolean; frames?: number; onReady: (info: { skipped: number }) => void }) {
   const seen = useRef(0);
   const last = useRef(-1);
   const gl = useThree(state => state.gl);
@@ -57,7 +57,7 @@ export function ForumRevealReady({ active, frames = 3, onReady }: { active: bool
     const drawn = gate ? gate.mainDraws : -1;
     const advanced = !gate || drawn !== last.current; last.current = drawn;
     if (!active) { seen.current = 0; return; }
-    if (advanced && ++seen.current === frames) onReady();
+    if (advanced && ++seen.current === frames) onReady({ skipped: gate?.skipped ?? 0 });
   });
   return null;
 }

@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { PerspectiveCamera, Scene } from 'three';
 import { PROGRAM_GATE_MAX_MS, installProgramGate, programGateOf, programsReady, supportsParallelCompile } from './ForumProgramGate';
-import { installShadowGovernor } from './ShadowGovernorEffect';
+import { installShadowGovernor, invalidateShadows } from './ShadowGovernorEffect';
 
 it('holds a frame while any program is still compiling and releases it when all are ready', () => {
   const programs = [{ isReady: () => true }, { isReady: () => false }];
@@ -104,6 +104,25 @@ describe('the program gate wrapper', () => {
     scene.updateMatrixWorld();
     gl.render(scene, camera);
     expect(gl.shadowMap.autoUpdate).toBe(false); // still governed (a frozen-shadow bug would have restored it, or never refreshed)
+    remove();
+  });
+
+  it('the app order keeps shadows refreshing through reveal, day to night and entering and leaving the Agora', () => {
+    // Stage 1 installs the gate, stage 2 the governor (outermost). A real invalidation must reach the shadow map every time.
+    const scene = new Scene(), camera = new PerspectiveCamera();
+    const { gl } = fakeRenderer([{ isReady: () => true }]);
+    const gate = installProgramGate(gl, () => 0); gate.scene = scene; gate.getCamera = () => camera; gate.active = true; gate.activatedAt = 0;
+    let remove = installShadowGovernor(gl, scene, camera);
+    const refreshes = () => { gl.shadowMap.needsUpdate = false; invalidateShadows(); gl.render(scene, camera); return gl.shadowMap.needsUpdate; };
+    gl.render(scene, camera);
+    gate.active = false; // the reveal
+    expect(refreshes()).toBe(true);
+    expect(refreshes()).toBe(true); // and keeps refreshing (day to night does not reinstall anything)
+    remove(); // the Agora is entered: the garden lighting unmounts
+    expect(gl.shadowMap.autoUpdate).toBe(true);
+    remove = installShadowGovernor(gl, scene, camera); // and left again
+    expect(refreshes()).toBe(true);
+    expect(gate.mainDraws).toBeGreaterThan(0);
     remove();
   });
 });

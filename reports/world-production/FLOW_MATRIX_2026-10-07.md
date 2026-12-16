@@ -215,3 +215,5 @@ The refreshed native r2 package verifies 614 assets. Original/paraphrase A/parap
 - Home gallery Try Relationships → Keep current and Add card → Close/Done left layout unchanged; Calendar Month focus/collapse rechecked. [Browser screenshots and details](CUA_BROWSER_2026-10-07.md).
 
 All unchecked multi-part rows remain open where requirements exceed these observations. Native flows, duplex capture, permission states, source/graph resolution and deeper branches remain explicit gaps.
+
+> Note 2026-12-16: the "Previous campus" button was removed from World appearance (the old campus is now reachable only by the development URL `?campus=1`). Lines above that mention it describe the 2026-10-07 state.

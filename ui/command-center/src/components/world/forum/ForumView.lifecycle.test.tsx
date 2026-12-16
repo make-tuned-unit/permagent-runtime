@@ -118,7 +118,7 @@ it('defers every canvas until first visibility and cancels idle timers for reduc
   expect(vi.getTimerCount()).toBe(2);
 });
 
-it('keeps context-loss recovery visible until an explicit retry', () => {
+it('shows context-loss recovery until the context is restored or Retry is pressed, then rebuilds the canvas', () => {
   show(true);
   const canvas = host.querySelector('[data-canvas="forum-canvas"] canvas')!;
   const lost = new Event('webglcontextlost', { cancelable: true });
@@ -126,6 +126,16 @@ it('keeps context-loss recovery visible until an explicit retry', () => {
   expect(lost.defaultPrevented).toBe(true);
   tick();
   expect(host.textContent).toContain('World could not start.');
+  const created = gpu.created;
   click('Retry World'); tick();
   expect(host.textContent).not.toContain('World could not start.');
+  expect(gpu.created).toBeGreaterThan(created); // a fresh canvas, not the lost one
+  const second = host.querySelector('[data-canvas="forum-canvas"] canvas')!;
+  act(() => second.dispatchEvent(new Event('webglcontextlost', { cancelable: true })));
+  tick();
+  expect(host.textContent).toContain('World could not start.');
+  const rebuilt = gpu.created;
+  act(() => second.dispatchEvent(new Event('webglcontextrestored'))); tick();
+  expect(host.textContent).not.toContain('World could not start.');
+  expect(gpu.created).toBeGreaterThan(rebuilt); // restoring rebuilds rather than trusting the old scene
 });

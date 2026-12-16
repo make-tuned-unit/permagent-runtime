@@ -169,7 +169,7 @@ const completeScene = (opts: { lighting?: boolean } = {}) => {
   if (opts.lighting !== false) reportScene();
   act(() => all(ForumStageReady)[0].props.onReady());
   act(() => { scene.props.onReady(); scene.props.onArchitecture(); scene.props.onPlanting(); });
-  act(() => garden().props.onBuilt()); act(() => all(HeroGardenDecor)[0].props.onBuilt());
+  act(() => garden()?.props.onBuilt()); act(() => all(HeroGardenDecor)[0]?.props.onBuilt());
 };
 
 it('a final lighting failure finishes the scene with a notice instead of holding the cover, and Retry World retries the lighting', async () => {
@@ -211,15 +211,97 @@ it('hiding the World and coming back during the load neither forces the reveal n
   expect(cover()?.getAttribute('data-revealed')).toBe('true');
 });
 
-it('a lost and restored WebGL context does not leave a working scene behind the cover', async () => {
+it('a restored WebGL context rebuilds the World behind the cover instead of trusting the old scene', async () => {
   await boot();
-  act(() => all(ForumStageReady)[0].props.onFailure());
-  expect(host.textContent).toContain('World could not start');
-  act(() => all(ForumStageReady)[0].props.onRestored());
-  expect(host.textContent).not.toContain('World could not start');
   completeScene();
   act(() => all(ForumRevealReady)[0].props.onReady());
   expect(cover()?.getAttribute('data-revealed')).toBe('true');
+  const before = all(ForumLightingPreparation)[0].props.attempt;
+  act(() => all(ForumStageReady)[0].props.onFailure()); // context lost
+  expect(host.textContent).toContain('World could not start');
+  act(() => all(ForumStageReady)[0].props.onRestored()); // context restored
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  settleStartup(); settleStartup();
+  expect(host.textContent).not.toContain('World could not start');
+  expect(cover()?.getAttribute('data-revealed')).toBe('false'); // covered again while the World is rebuilt
+  expect(all(ForumLightingPreparation)[0].props.attempt).toBe(before + 1); // lighting is prepared (and the environment baked) again
+  completeScene();
+  act(() => all(ForumRevealReady)[0].props.onReady());
+  expect(cover()?.getAttribute('data-revealed')).toBe('true');
+});
+
+it('repeated context losses stop rebuilding and leave the notice with Retry', async () => {
+  await boot();
+  for (let i = 0; i < 4; i++) {
+    act(() => all(ForumStageReady)[0].props.onFailure());
+    act(() => all(ForumStageReady)[0].props.onRestored());
+    settleStartup();
+  }
+  expect(host.textContent).toContain('World could not start');
+  expect([...host.querySelectorAll('button')].some(b => b.textContent === 'Retry World')).toBe(true);
+});
+
+it('keeps the canvas inert while the cover is up and releases it at the reveal', async () => {
+  await boot();
+  const canvasHost = () => host.querySelector('.forum-canvas');
+  // the mocked Canvas renders no .forum-canvas element, so give the effect one to act on
+  const fake = document.createElement('div'); fake.className = 'forum-canvas'; host.querySelector('.forum-world')!.append(fake);
+  act(() => { root.render(<ForumView />); });
+  expect(canvasHost()?.hasAttribute('inert')).toBe(true);
+  completeScene();
+  act(() => all(ForumRevealReady)[0].props.onReady());
+  expect(canvasHost()?.hasAttribute('inert')).toBe(false);
+});
+
+it('a manual Retry World with healthy kits keeps the same kit URLs, and a failed kit gets a new one', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  await boot();
+  // Both kits have loaded, but something else (here: the lighting) is slow, so the cover offers Retry World.
+  act(() => garden().props.onBuilt()); act(() => all(HeroGardenDecor)[0].props.onBuilt());
+  const { agentKitUrl } = await import('./heroRobot');
+  const urls = () => [agentKitUrl(), all(HeroGardenDecor)[0].props.attempt, garden().props.attempt];
+  const before = urls();
+  const retryButton = () => [...host.querySelectorAll('button')].find(b => b.textContent === 'Retry World');
+  for (let i = 0; i < 2; i++) {
+    await act(async () => { await vi.advanceTimersByTimeAsync(11_000); });
+    expect(retryButton()).toBeTruthy();
+    await act(async () => { retryButton()!.click(); await vi.advanceTimersByTimeAsync(0); });
+    settleStartup(); await act(async () => { await vi.advanceTimersByTimeAsync(0); }); settleStartup();
+    act(() => garden().props.onBuilt()); act(() => all(HeroGardenDecor)[0].props.onBuilt());
+  }
+  expect(urls()).toEqual(before);
+  expect(before.slice(1)).toEqual([0, 0]);
+  // a kit that failed does get a different URL
+  act(() => boundaryOf(HeroGardenAgents).props.onFailure());
+  await act(async () => { await vi.advanceTimersByTimeAsync(KIT_RETRY_DELAYS_MS[0]); });
+  settleStartup();
+  expect(garden().props.attempt).toBe(1);
+  expect(agentKitUrl()).toContain('retry=1');
+});
+
+it('a night sky that is merely slow keeps the cover up instead of announcing a failure, and applies when it arrives', async () => {
+  localStorage.setItem('permagent.forum.lighting', 'night');
+  await boot();
+  const prep = () => all(ForumLightingPreparation)[0].props;
+  act(() => prep().onFailure('night', 'slow')); // the 5 s patience ran out, the texture is still loading
+  completeScene({ lighting: false });
+  act(() => all(ForumRevealReady)[0].props.onReady());
+  expect(cover()?.getAttribute('data-revealed')).toBe('false');
+  expect(host.textContent).not.toContain('Could not apply');
+  act(() => prep().onPrepared('night'));
+  act(() => all(ForumEnvironment)[0].props.onApplied('night'));
+  settleStartup();
+  act(() => all(ForumRevealReady)[0].props.onReady());
+  expect(cover()?.getAttribute('data-revealed')).toBe('true');
+});
+
+it('"World ready." is not announced while the agents are still loading', async () => {
+  manifests.agents = () => new Promise(() => {});
+  await boot();
+  completeScene();
+  act(() => all(ForumRevealReady)[0].props.onReady());
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  expect(host.querySelector('.forum-sr-only')?.textContent).toBe('');
 });
 
 it('a timed-out texture keeps its notice after the kits have loaded fine', async () => {
@@ -231,11 +313,22 @@ it('a timed-out texture keeps its notice after the kits have loaded fine', async
   expect(host.textContent).toContain('scenery did not load');
 });
 
-it('layout switch starts the ground, structure and planting flags over', async () => {
+it('leaving the campus starts the ground, structure and planting flags over', async () => {
+  window.history.replaceState({}, '', '/?campus=1');
   await boot();
-  completeScene();
-  expect(all(ForumRevealReady)[0].props.active).toBe(true);
   act(() => { [...host.querySelectorAll('button')].find(b => b.textContent === 'World appearance')!.click(); });
-  // The old campus is no longer offered from the app's own controls.
   expect([...host.querySelectorAll('button')].some(b => b.textContent === 'Previous campus')).toBe(false);
+  act(() => { [...host.querySelectorAll('button')].find(b => b.textContent === 'Compact garden')!.click(); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  settleStartup();
+  reportScene();
+  act(() => garden()?.props.onBuilt?.());
+  // Nothing of the new layout has reported yet: the scene is not complete.
+  expect(all(ForumRevealReady)[0].props.active).toBe(false);
+  const scene = all(HabitatScene)[0];
+  act(() => { scene.props.onReady(); scene.props.onArchitecture(); });
+  expect(all(ForumRevealReady)[0].props.active).toBe(false); // planting still missing
+  act(() => scene.props.onPlanting());
+  act(() => garden().props.onBuilt()); act(() => all(HeroGardenDecor)[0].props.onBuilt());
+  expect(all(ForumRevealReady)[0].props.active).toBe(true);
 });

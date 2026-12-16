@@ -25,7 +25,11 @@ export function getWorldAgents(): WorldAgents {
 }
 /** A retry asks for a different URL, so it can never join (or reuse the cached failure of) the request that hung. */
 export const withKitAttempt = (url: string, attempt: number) => (attempt > 0 ? `${url}${url.includes('?') ? '&' : '?'}retry=${attempt}` : url);
-export const agentKitUrl = (attempt = 0) => withKitAttempt(getWorldAgents() === 'v4' ? AGENT_V4_KIT_URL : HERO_KIT_URL, attempt);
+/** The URL of the agent kit the garden currently uses. It changes only after that kit failed or hung, and
+ * the portraits and the Agora follow it, so every surface shares the one kit copy that actually loaded. */
+let agentKitAttempt = 0;
+export const setAgentKitAttempt = (attempt: number) => { agentKitAttempt = attempt; };
+export const agentKitUrl = (attempt = agentKitAttempt) => withKitAttempt(getWorldAgents() === 'v4' ? AGENT_V4_KIT_URL : HERO_KIT_URL, attempt);
 export const heroKitManifestUrl = () => HERO_MANIFEST_URL;
 export const agentsKitManifestUrl = () => AGENTS_V4_MANIFEST_URL;
 export function acceptsHeroKitManifestVersion(version: string | undefined) {

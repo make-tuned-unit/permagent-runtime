@@ -26,6 +26,12 @@ export function useKitPart(
   const [built, setBuilt] = useState(false);
   const [exhausted, setExhausted] = useState(false);
   const [retrying, setRetrying] = useState(false);
+  // The asset URL changes only when a retry follows a kit that never finished building (failed or hung). A kit
+  // that built fine keeps its URL, so a manual Retry World never fetches or caches it a second time.
+  const [urlAttempt, setUrlAttempt] = useState(0);
+  const builtRef = useRef(false);
+  const requestedRef = useRef(false);
+  const bumpUrl = () => { if (requestedRef.current && !builtRef.current) setUrlAttempt(n => n + 1); requestedRef.current = false; };
   const failures = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout>>();
   const checkRef = useRef(check); checkRef.current = check;
@@ -39,6 +45,7 @@ export function useKitPart(
     timer.current = setTimeout(() => {
       timer.current = undefined;
       onRetryRef.current?.();
+      bumpUrl();
       setManifestOk(false); setBuilt(false); setAttempt(n => n + 1);
     }, delay);
   }, [delays]);
@@ -48,7 +55,7 @@ export function useKitPart(
     let cancelled = false;
     checkRef.current().then(result => {
       if (cancelled) return;
-      if (result === 'ok') { setManifestOk(true); setRetrying(false); }
+      if (result === 'ok') { requestedRef.current = true; setManifestOk(true); setRetrying(false); }
       else if (result === 'incompatible') { setRetrying(false); setExhausted(true); }
       else scheduleRetry();
     });
@@ -58,19 +65,20 @@ export function useKitPart(
   useEffect(() => () => { if (timer.current !== undefined) clearTimeout(timer.current); timer.current = undefined; }, []);
 
   /** Wire to the part's error boundary. */
-  const reportFailure = useCallback(() => { setBuilt(false); setManifestOk(false); scheduleRetry(); }, [scheduleRetry]);
+  const reportFailure = useCallback(() => { builtRef.current = false; setBuilt(false); setManifestOk(false); scheduleRetry(); }, [scheduleRetry]);
   /** Wire to the part's "its objects exist" signal. */
-  const reportBuilt = useCallback(() => setBuilt(true), []);
+  const reportBuilt = useCallback(() => { builtRef.current = true; setBuilt(true); }, []);
   /** The user's Retry: start over with a full set of automatic retries. */
   const retry = useCallback(() => {
     if (timer.current !== undefined) { clearTimeout(timer.current); timer.current = undefined; }
     failures.current = 0;
     onRetryRef.current?.();
+    bumpUrl();
     setExhausted(false); setRetrying(false); setManifestOk(false); setBuilt(false); setAttempt(n => n + 1);
   }, []);
 
   const phase: KitPartPhase = exhausted ? 'failed' : built ? 'built' : 'loading';
-  return { phase, attempt, mount: enabled && manifestOk && !exhausted, retrying, reportFailure, reportBuilt, retry };
+  return { phase, attempt, urlAttempt, mount: enabled && manifestOk && !exhausted, retrying, reportFailure, reportBuilt, retry };
 }
 
 /** Reads one kit manifest. A network error or non-200 is `unavailable` (retryable); a readable
