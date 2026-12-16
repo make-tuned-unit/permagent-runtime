@@ -130,15 +130,44 @@ pub fn create(root: &Path, output: &Path) -> Result<()> {
 /// SQLite older than 3.54 can hand back uninitialised page-cache memory when a
 /// database is opened next to a write-ahead log whose page size differs from
 /// the database's (RUSTSEC-2026-0459, CVE-2026-119375). Libsqlite3-sys cannot
-/// be upgraded yet (Spectral still pins rusqlite 0.37), so a restored profile
-/// is refused if any `-wal` file disagrees with its database.
-fn reject_mismatched_wal_page_sizes(dir: &Path) -> Result<()> {
+/// be upgraded yet (Spectral still pins rusqlite 0.37), so every restored
+/// profile is checked before it is published:
+///
+/// * a `-wal` whose page size disagrees with its database is refused;
+/// * a symlinked `-wal`, `-shm` or database, or a symlinked folder, is
+///   refused, because the check could not read what SQLite would later open;
+/// * a `-wal` with no database cannot be paired with anything. Rather than
+///   failing the whole restore it is removed (with its `-shm`), so it can
+///   never attach to a database created at that path later.
+///
+/// Nothing is followed through a link; entries are classified from the
+/// directory listing itself.
+fn check_restored_sqlite_files(dir: &Path) -> Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
         let kind = entry.file_type()?;
+        if kind.is_symlink() {
+            // A link to a folder could hide a database and its log from this
+            // walk; a link standing in for one of the SQLite files defeats
+            // the header comparison.
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let is_sqlite_sidecar = name.ends_with("-wal") || name.ends_with("-shm");
+            let has_wal = {
+                let mut wal = entry.file_name();
+                wal.push("-wal");
+                fs::symlink_metadata(path.with_file_name(wal)).is_ok()
+            };
+            let is_folder = fs::metadata(&path).map(|m| m.is_dir()).unwrap_or(false);
+            ensure!(
+                !(is_sqlite_sidecar || has_wal || is_folder),
+                "profile archive contains a symbolic link where a database, its write-ahead log or a folder is expected: {}",
+                path.display()
+            );
+            continue;
+        }
         if kind.is_dir() {
-            reject_mismatched_wal_page_sizes(&path)?;
+            check_restored_sqlite_files(&path)?;
             continue;
         }
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
@@ -151,6 +180,26 @@ fn reject_mismatched_wal_page_sizes(dir: &Path) -> Result<()> {
             continue;
         }
         let database = path.with_file_name(db_name);
+        // `symlink_metadata`: a link was already refused above, so anything
+        // that is not a plain file here is simply not a database.
+        let database_len = match fs::symlink_metadata(&database) {
+            Ok(meta) if meta.is_file() => Some(meta.len()),
+            _ => None,
+        };
+        let Some(database_len) = database_len else {
+            tracing::warn!(
+                "removing the write-ahead log {} from the restored profile: it has no database",
+                path.display()
+            );
+            fs::remove_file(&path)?;
+            let shm = path.with_file_name(format!("{db_name}-shm"));
+            match fs::remove_file(&shm) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+            continue;
+        };
         let mut wal_header = [0u8; 32];
         if File::open(&path)?.read_exact(&mut wal_header).is_err() {
             // Shorter than a WAL header: SQLite ignores it.
@@ -163,20 +212,17 @@ fn reject_mismatched_wal_page_sizes(dir: &Path) -> Result<()> {
         }
         let wal_page_size =
             u32::from_be_bytes([wal_header[8], wal_header[9], wal_header[10], wal_header[11]]);
+        if database_len == 0 {
+            // An empty database takes its page size from the log.
+            continue;
+        }
         let mut db_header = [0u8; 100];
-        let db_page_size = match File::open(&database).and_then(|mut f| {
-            f.read_exact(&mut db_header)?;
-            Ok(())
-        }) {
-            Ok(()) => match u16::from_be_bytes([db_header[16], db_header[17]]) {
-                1 => 65_536,
-                n => u32::from(n),
-            },
-            // A WAL with no readable database to pair with is never valid.
-            Err(_) => anyhow::bail!(
-                "profile archive has a write-ahead log without a database: {}",
-                path.display()
-            ),
+        File::open(&database)
+            .and_then(|mut f| f.read_exact(&mut db_header))
+            .with_context(|| format!("read the database header of {}", database.display()))?;
+        let db_page_size = match u16::from_be_bytes([db_header[16], db_header[17]]) {
+            1 => 65_536,
+            n => u32::from(n),
         };
         ensure!(
             wal_page_size == db_page_size,
@@ -218,7 +264,7 @@ pub fn restore(backup: &Path, root: &Path) -> Result<()> {
         stage.path().join("spectral/permagent.db").is_file(),
         "profile archive is missing its session database"
     );
-    reject_mismatched_wal_page_sizes(stage.path())?;
+    check_restored_sqlite_files(stage.path())?;
     publish(stage, &destination)
 }
 
@@ -301,28 +347,160 @@ mod tests {
 
         // Matching page size: accepted.
         fs::write(&wal, wal_header(4096))?;
-        reject_mismatched_wal_page_sizes(work.path())?;
+        check_restored_sqlite_files(work.path())?;
 
         // Mismatched page size: refused, in a nested directory too.
         fs::write(&wal, wal_header(8192))?;
-        let error = reject_mismatched_wal_page_sizes(work.path()).unwrap_err();
+        let error = check_restored_sqlite_files(work.path()).unwrap_err();
         assert!(error.to_string().contains("page size"), "{error:#}");
         let nested = work.path().join("nested");
         fs::create_dir(&nested)?;
         fs::rename(&database, nested.join("sessions.db"))?;
         fs::rename(&wal, nested.join("sessions.db-wal"))?;
-        assert!(reject_mismatched_wal_page_sizes(work.path()).is_err());
+        assert!(check_restored_sqlite_files(work.path()).is_err());
 
         // An empty WAL is ignored by SQLite and stays acceptable.
         fs::write(nested.join("sessions.db-wal"), [])?;
-        reject_mismatched_wal_page_sizes(work.path())?;
+        check_restored_sqlite_files(work.path())?;
 
         // A real WAL written by SQLite for this database round-trips.
         let conn = rusqlite::Connection::open(nested.join("sessions.db"))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.execute("INSERT INTO fixture VALUES ('x')", [])?;
-        reject_mismatched_wal_page_sizes(work.path())?;
+        check_restored_sqlite_files(work.path())?;
         drop(conn);
+        Ok(())
+    }
+
+    /// A profile with one database of the given page size and a hand-made WAL.
+    fn profile_with_wal(work: &Path, db_page: u32, wal_page: u32) -> Result<PathBuf> {
+        let root = work.join("profile");
+        fs::create_dir_all(root.join("spectral"))?;
+        let database = root.join("spectral/permagent.db");
+        let conn = rusqlite::Connection::open(&database)?;
+        conn.pragma_update(None, "page_size", db_page)?;
+        conn.execute_batch("CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES ('kept')")?;
+        drop(conn);
+        fs::write(root.join("spectral/permagent.db-wal"), wal_header(wal_page))?;
+        Ok(root)
+    }
+
+    #[test]
+    fn restore_refuses_a_mismatched_wal_end_to_end() -> Result<()> {
+        let work = tempfile::tempdir()?;
+        let root = profile_with_wal(work.path(), 4096, 8192)?;
+        let output = work.path().join("backup");
+        create(&root, &output)?;
+        fs::rename(&root, work.path().join("saved"))?;
+        let error = restore(&output, &root).unwrap_err();
+        assert!(error.to_string().contains("page size"), "{error:#}");
+        assert!(!root.exists(), "a refused restore must publish nothing");
+        Ok(())
+    }
+
+    #[test]
+    fn restore_accepts_a_matching_wal_end_to_end() -> Result<()> {
+        let work = tempfile::tempdir()?;
+        let root = profile_with_wal(work.path(), 4096, 4096)?;
+        let output = work.path().join("backup");
+        create(&root, &output)?;
+        fs::rename(&root, work.path().join("saved"))?;
+        restore(&output, &root)?;
+        assert!(root.join("spectral/permagent.db-wal").is_file());
+        Ok(())
+    }
+
+    #[test]
+    fn restore_refuses_a_symlinked_wal() -> Result<()> {
+        let work = tempfile::tempdir()?;
+        let root = profile_with_wal(work.path(), 4096, 4096)?;
+        // The real log lives elsewhere and disagrees with the database.
+        let elsewhere = work.path().join("elsewhere-wal");
+        fs::write(&elsewhere, wal_header(8192))?;
+        let wal = root.join("spectral/permagent.db-wal");
+        fs::remove_file(&wal)?;
+        std::os::unix::fs::symlink(&elsewhere, &wal)?;
+        let output = work.path().join("backup");
+        create(&root, &output)?;
+        fs::rename(&root, work.path().join("saved"))?;
+        let error = restore(&output, &root).unwrap_err();
+        assert!(error.to_string().contains("symbolic link"), "{error:#}");
+        assert!(!root.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn restore_refuses_a_symlinked_database_and_a_symlinked_shm() -> Result<()> {
+        for victim in ["permagent.db", "permagent.db-shm"] {
+            let work = tempfile::tempdir()?;
+            let root = profile_with_wal(work.path(), 4096, 4096)?;
+            let link = root.join("spectral").join(victim);
+            let target = work.path().join("elsewhere");
+            if victim == "permagent.db" {
+                fs::rename(&link, &target)?;
+            } else {
+                fs::write(&target, [0u8; 32])?;
+            }
+            std::os::unix::fs::symlink(&target, &link)?;
+            let output = work.path().join("backup");
+            create(&root, &output)?;
+            fs::rename(&root, work.path().join("saved"))?;
+            let error = restore(&output, &root).unwrap_err();
+            assert!(
+                error.to_string().contains("symbolic link"),
+                "{victim}: {error:#}"
+            );
+            assert!(!root.exists());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn restore_refuses_a_symlinked_folder() -> Result<()> {
+        let work = tempfile::tempdir()?;
+        let root = profile_with_wal(work.path(), 4096, 4096)?;
+        let outside = work.path().join("outside");
+        fs::create_dir(&outside)?;
+        std::os::unix::fs::symlink(&outside, root.join("linked"))?;
+        let output = work.path().join("backup");
+        create(&root, &output)?;
+        fs::rename(&root, work.path().join("saved"))?;
+        assert!(restore(&output, &root).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn restore_keeps_harmless_symlinks() -> Result<()> {
+        let work = tempfile::tempdir()?;
+        let root = profile_with_wal(work.path(), 4096, 4096)?;
+        fs::write(root.join("notes.txt"), "hello")?;
+        std::os::unix::fs::symlink("notes.txt", root.join("latest"))?;
+        let output = work.path().join("backup");
+        create(&root, &output)?;
+        fs::rename(&root, work.path().join("saved"))?;
+        restore(&output, &root)?;
+        assert!(root.join("latest").is_symlink());
+        Ok(())
+    }
+
+    #[test]
+    fn an_orphan_wal_is_dropped_with_its_shm_and_the_rest_is_restored() -> Result<()> {
+        let work = tempfile::tempdir()?;
+        let root = profile_with_wal(work.path(), 4096, 4096)?;
+        fs::write(root.join("cache.db-wal"), wal_header(8192))?;
+        fs::write(root.join("cache.db-shm"), [0u8; 32])?;
+        let output = work.path().join("backup");
+        create(&root, &output)?;
+        fs::rename(&root, work.path().join("saved"))?;
+        restore(&output, &root)?;
+        assert!(!root.join("cache.db-wal").exists());
+        assert!(!root.join("cache.db-shm").exists());
+        // The paired log and the data survived.
+        assert!(root.join("spectral/permagent.db-wal").is_file());
+        // A database created at that path later cannot pick the old log up.
+        let conn = rusqlite::Connection::open(root.join("cache.db"))?;
+        conn.pragma_update(None, "page_size", 4096)?;
+        conn.execute_batch("CREATE TABLE t(v)")?;
         Ok(())
     }
 }
