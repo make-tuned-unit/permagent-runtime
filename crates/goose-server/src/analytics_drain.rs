@@ -201,18 +201,48 @@ struct DrainResponse {
 /// live here are gone, because any of them running faster than daily defeats
 /// the point (see [`POLL_INTERVAL`]). Everything more urgent than a day arrives
 /// through [`drain_now`] instead, on the user's click.
-pub fn spawn(state: Arc<AppState>) {
+/// Build the partial index the stats query's identity check reads, once the
+/// daemon has been serving for [`BOOT_DELAY`] (so it is off the startup path),
+/// and try again every ten minutes, up to five times, if it fails. The build
+/// holds the database write lock for as long as it takes (about 12 s of wall
+/// time for 1.8M rows on a busy machine) and its duration is logged. Until it
+/// exists the stats query uses the slower plain scan.
+fn spawn_identity_index_build(state: Arc<AppState>) {
     tokio::spawn(async move {
-        // Built here, off the startup path, and at low priority: see
-        // `ensure_analytics_identity_index`. A failure only leaves the stats
-        // query on its slower fallback.
-        if let Ok(pool) = state.session_manager().pool_clone().await {
-            if let Err(e) =
-                permagent::session::spectral_schema::ensure_analytics_identity_index(&pool).await
-            {
-                tracing::warn!(target: "analytics_drain", "identity index not built: {e}");
+        tokio::time::sleep(BOOT_DELAY).await;
+        for attempt in 1..=5u32 {
+            let started = std::time::Instant::now();
+            let built = match state.session_manager().pool_clone().await {
+                Ok(pool) => {
+                    permagent::session::spectral_schema::ensure_analytics_identity_index(&pool)
+                        .await
+                        .map_err(|e| e.to_string())
+                }
+                Err(e) => Err(e.to_string()),
+            };
+            match built {
+                Ok(()) => {
+                    tracing::info!(
+                        target: "analytics_drain",
+                        "identity index ready after {} ms (attempt {attempt})",
+                        started.elapsed().as_millis()
+                    );
+                    return;
+                }
+                Err(e) => tracing::warn!(
+                    target: "analytics_drain",
+                    "identity index not built (attempt {attempt}, {} ms): {e}",
+                    started.elapsed().as_millis()
+                ),
             }
+            tokio::time::sleep(Duration::from_secs(600)).await;
         }
+    });
+}
+
+pub fn spawn(state: Arc<AppState>) {
+    spawn_identity_index_build(state.clone());
+    tokio::spawn(async move {
         tokio::time::sleep(BOOT_DELAY).await;
         loop {
             if let Err(e) = run_once(&state).await {

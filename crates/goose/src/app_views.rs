@@ -428,24 +428,36 @@ pub async fn analytics_summary(
     if window == AnalyticsWindow::AllTime {
         return analytics_summary_direct(pool, project_id, window, including_bots, limit).await;
     }
-    // Bounded together with the stats endpoint; see `analytics_read_permits`.
-    let _permit = analytics_read_permits().acquire().await?;
-    // The window table lives inside a transaction that is never committed, so
-    // rolling back (or dropping this future) removes it; no pooled connection
-    // can carry one.
-    let mut tx = pool.begin().await?;
-    materialize_analytics_window(
-        &mut tx,
-        project_id,
-        window,
-        including_bots,
-        AnalyticsWindowColumns::default(),
-    )
-    .await?;
-    let summary =
-        analytics_summary_on_window(&mut tx, project_id, window, including_bots, limit).await;
-    tx.rollback().await?;
-    summary
+    // Bounded together with the stats endpoint (see `analytics_read_permits`)
+    // and by the same time limit, which starts before the wait for a permit.
+    // On timeout the future is dropped: the transaction rolls back, and the
+    // permit is released only when the borrowed connection work has unwound.
+    let work = async {
+        let _permit = analytics_read_permits().acquire().await?;
+        // The window table lives inside a transaction that is never committed,
+        // so rolling back (or dropping this future) removes it; no pooled
+        // connection can carry one.
+        let mut tx = pool.begin().await?;
+        materialize_analytics_window(
+            &mut tx,
+            project_id,
+            window,
+            including_bots,
+            AnalyticsWindowColumns::default(),
+        )
+        .await?;
+        let summary =
+            analytics_summary_on_window(&mut tx, project_id, window, including_bots, limit).await;
+        tx.rollback().await?;
+        summary
+    };
+    match tokio::time::timeout(ANALYTICS_READ_LIMIT, work).await {
+        Ok(result) => result,
+        Err(_) => Err(anyhow::anyhow!(
+            "analytics read took longer than {} s",
+            ANALYTICS_READ_LIMIT.as_secs()
+        )),
+    }
 }
 
 /// [`ranked_analytics_counts`] over the materialized window: the ranked rows
@@ -519,6 +531,9 @@ fn bot_split_window_sql(window: AnalyticsWindow) -> String {
 /// stats endpoint, Henry's `observe_app` and the growth diagnosis. Each copies
 /// a window of the table into a temp table.
 const ANALYTICS_READS_AT_ONCE: usize = 2;
+
+/// Longest one analytics read may take, the wait for a permit included.
+pub const ANALYTICS_READ_LIMIT: std::time::Duration = std::time::Duration::from_secs(180);
 
 pub fn analytics_read_permits() -> &'static std::sync::Arc<tokio::sync::Semaphore> {
     static PERMITS: std::sync::OnceLock<std::sync::Arc<tokio::sync::Semaphore>> =
@@ -1003,13 +1018,14 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        sqlx::query(
+        for index in [
+            "CREATE INDEX idx_analytics_events_project_time
+             ON analytics_events(project_id, created_at)",
             "CREATE INDEX idx_analytics_events_project_bot_time
              ON analytics_events(project_id, is_bot, created_at)",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        ] {
+            sqlx::query(index).execute(&pool).await.unwrap();
+        }
         let sql = format!(
             "EXPLAIN QUERY PLAN {}",
             bot_split_window_sql(AnalyticsWindow::days(30))
@@ -1027,7 +1043,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join(" | ");
         assert!(
-            text.contains("created_at>?"),
+            text.contains("idx_analytics_events_project_bot_time") && text.contains("created_at>?"),
             "the date bound must be an index range, not a filter after a project scan: {text}"
         );
     }

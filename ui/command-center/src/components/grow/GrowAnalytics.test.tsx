@@ -405,4 +405,34 @@ describe('GrowAnalytics - first-party stats request discipline', () => {
       vi.useRealTimers();
     }
   });
+
+  it('keeps the figures and says "refreshing" while a refresh runs over them', async () => {
+    let stats = 0;
+    let resolveSecond: ((v: unknown) => void) | undefined;
+    const live = { receiving: true, enabled: true, pageviews: 987, deviceSignatures: 100, sessions: 150, byDay: [], period: { days: 30 }, topPages: [], topSources: [], topReferrers: [], topCampaigns: [], topEntryPages: [], topEvents: [], eventsLast5m: 0, computedAt: '2026-12-16T13:05:00Z' };
+    apiFetch.mockImplementation((url: string) => {
+      if (url.includes('/analytics/first_party/stats')) {
+        stats += 1;
+        return stats === 1 ? Promise.resolve(live) : new Promise((r) => { resolveSecond = r; });
+      }
+      if (url.endsWith('/analytics/first_party')) return Promise.resolve({ enabled: true, snippet: '', agentPrompt: '' });
+      if (url.includes('/analytics/first_party/step_options')) return Promise.resolve({ events: [], paths: [], periodDays: 30, includingBots: false });
+      if (url.includes('/analytics/connection')) return Promise.resolve({ connected: false });
+      return Promise.resolve({});
+    });
+    await act(async () => {
+      root.render(<GrowAnalytics project={project} posts={[]} colors={colors} />);
+    });
+    await flush();
+    expect(container.textContent).toContain('live');
+    expect(container.textContent).not.toContain('refreshing');
+    const refresh = Array.from(container.querySelectorAll('button')).find((b) => /refresh/i.test(b.textContent ?? ''));
+    expect(refresh, 'Refresh button').toBeTruthy();
+    await act(async () => { refresh!.click(); });
+    expect(container.textContent).toContain('refreshing');
+    expect(container.textContent).toContain('live');
+    await act(async () => { resolveSecond!(live); });
+    await flush();
+    expect(container.textContent).not.toContain('refreshing');
+  });
 });

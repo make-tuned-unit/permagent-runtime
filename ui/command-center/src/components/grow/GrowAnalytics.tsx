@@ -150,6 +150,8 @@ export function GrowAnalytics({
   const fpRequestGeneration = useRef(0);
   const fpAbort = useRef<AbortController | null>(null);
   const fpHasStats = useRef(false);
+  // A refresh over figures already on screen: they stay, and the panel says so.
+  const [fpRefreshing, setFpRefreshing] = useState(false);
   // One request at a time. The panel polls every 10 s until the collector is
   // receiving, and on a big project one stats read takes minutes: without this
   // guard every poll started another request on top of the unfinished one, and
@@ -165,11 +167,13 @@ export function GrowAnalytics({
     // Keep showing the last good figures while refreshing; only a first load
     // shows the loading state.
     if (!fpHasStats.current) setFpState('loading');
+    else setFpRefreshing(true);
     apiFetch<FirstPartyStats>(`/api/projects/${encodeURIComponent(id)}/analytics/first_party/stats`, { signal: controller.signal })
       .then((s) => {
         if (generation !== fpRequestGeneration.current) return;
         fpAbort.current = null;
         fpHasStats.current = true;
+        setFpRefreshing(false);
         setFpStats(s);
         setFpState('ready');
       })
@@ -178,12 +182,14 @@ export function GrowAnalytics({
         fpAbort.current = null;
         // A failed refresh keeps the last good figures on screen.
         if (!fpHasStats.current) setFpStats(null);
+        setFpRefreshing(false);
         setFpState('error');
       });
   }, []);
   useEffect(() => {
     setFpStats(null);
     fpHasStats.current = false;
+    setFpRefreshing(false);
     fpAbort.current = null;
     loadFpStats(project.id, true);
     return () => {
@@ -327,7 +333,7 @@ export function GrowAnalytics({
       colors={colors}
       projectId={project.id}
       stats={fpStats}
-      statsState={fpState}
+      statsState={fpRefreshing ? 'loading' : fpState}
       onRefresh={(opts) => loadFpStats(project.id, !opts?.poll)}
     />
   );

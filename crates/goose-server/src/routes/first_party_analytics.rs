@@ -1614,7 +1614,7 @@ fn stats_cache_ttl() -> std::time::Duration {
 
 /// Longest one stats computation may run before the callers waiting on it get
 /// an error (and a later request starts afresh).
-const STATS_COMPUTE_LIMIT: std::time::Duration = std::time::Duration::from_secs(180);
+const STATS_COMPUTE_LIMIT: std::time::Duration = app_views::ANALYTICS_READ_LIMIT;
 
 type StatsKey = (String, u32, bool);
 
@@ -1663,10 +1663,21 @@ struct SingleFlight<K, V, E> {
 type Outcome<V, E> = Option<Result<V, E>>;
 type SharedSlot<V, E> = Arc<std::sync::Mutex<Slot<V, E>>>;
 
-struct Slot<V, E> {
-    cached: Option<(std::time::Instant, V)>,
-    running: Option<tokio::sync::watch::Receiver<Outcome<V, E>>>,
+/// A computation in progress. Callers join it only while it belongs to the
+/// slot's current epoch: after an `invalidate` (new events were pulled, the
+/// project changed) it may be reading older data.
+struct Running<V, E> {
+    run: u64,
     epoch: u64,
+    rx: tokio::sync::watch::Receiver<Outcome<V, E>>,
+}
+
+struct Slot<V, E> {
+    /// When the cached value was READ (the run's start), and the value.
+    cached: Option<(std::time::Instant, V)>,
+    running: Option<Running<V, E>>,
+    epoch: u64,
+    next_run: u64,
 }
 
 /// Slots kept before idle ones (nothing running, cache expired) are pruned.
@@ -1717,6 +1728,7 @@ where
                         cached: None,
                         running: None,
                         epoch: 0,
+                        next_run: 0,
                     }))
                 })
                 .clone()
@@ -1729,43 +1741,37 @@ where
                     return Ok(v.clone());
                 }
             }
-            if let Some(rx) = &st.running {
-                rx.clone()
-            } else {
-                let (tx, rx) = tokio::sync::watch::channel(None);
-                st.running = Some(rx.clone());
-                let epoch = st.epoch;
-                let (permits, limit, on_failure) =
-                    (self.permits.clone(), self.limit, self.on_failure.clone());
-                let slot = slot.clone();
-                tokio::spawn(async move {
-                    let outcome = match permits.acquire_owned().await {
-                        Err(_) => Err(on_failure.clone()),
-                        Ok(_permit) => {
-                            let work = tokio::spawn(compute());
-                            let abort = work.abort_handle();
-                            match tokio::time::timeout(limit, work).await {
-                                Ok(Ok(result)) => result,
-                                Ok(Err(_)) => Err(on_failure.clone()),
-                                Err(_) => {
-                                    abort.abort();
-                                    Err(on_failure.clone())
-                                }
-                            }
-                        }
-                    };
-                    {
-                        let mut st = slot.lock().unwrap_or_else(|e| e.into_inner());
-                        if let Ok(v) = &outcome {
-                            if st.epoch == epoch {
-                                st.cached = Some((std::time::Instant::now(), v.clone()));
-                            }
-                        }
-                        st.running = None;
-                    }
-                    let _ = tx.send(Some(outcome));
-                });
-                rx
+            match &st.running {
+                Some(r) if r.epoch == st.epoch => r.rx.clone(),
+                _ => {
+                    let (tx, rx) = tokio::sync::watch::channel(None);
+                    let run = st.next_run;
+                    st.next_run += 1;
+                    let epoch = st.epoch;
+                    st.running = Some(Running {
+                        run,
+                        epoch,
+                        rx: rx.clone(),
+                    });
+                    let (permits, limit, on_failure) =
+                        (self.permits.clone(), self.limit, self.on_failure.clone());
+                    let slot = slot.clone();
+                    tokio::spawn(async move {
+                        let deadline = tokio::time::Instant::now() + limit;
+                        let outcome = Self::run_once(
+                            &slot,
+                            run,
+                            epoch,
+                            permits,
+                            deadline,
+                            &on_failure,
+                            compute,
+                        )
+                        .await;
+                        let _ = tx.send(Some(outcome));
+                    });
+                    rx
+                }
             }
         };
         let outcome = rx.wait_for(|o| o.is_some()).await.map(|o| o.clone());
@@ -1775,12 +1781,97 @@ where
         }
     }
 
+    /// One run: wait for a permit, compute, store, clear `running`. The limit
+    /// covers the wait for the permit as well as the work, and the permit is
+    /// kept until the work has actually ended, even after a timeout.
+    async fn run_once<F, Fut>(
+        slot: &SharedSlot<V, E>,
+        run: u64,
+        epoch: u64,
+        permits: Arc<tokio::sync::Semaphore>,
+        deadline: tokio::time::Instant,
+        on_failure: &E,
+        compute: F,
+    ) -> Result<V, E>
+    where
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<V, E>> + Send + 'static,
+    {
+        let finish = |outcome: &Result<V, E>, read_at: Option<std::time::Instant>| {
+            let mut st = slot.lock().unwrap_or_else(|e| e.into_inner());
+            if let (Ok(v), Some(at)) = (outcome, read_at) {
+                if st.epoch == epoch {
+                    st.cached = Some((at, v.clone()));
+                }
+            }
+            // Only the run that is still current clears the marker; a newer
+            // run (started after an invalidate) keeps its own.
+            if st.running.as_ref().is_some_and(|r| r.run == run) {
+                st.running = None;
+            }
+        };
+        let permit = match tokio::time::timeout_at(deadline, permits.acquire_owned()).await {
+            Ok(Ok(permit)) => permit,
+            _ => {
+                let outcome = Err(on_failure.clone());
+                finish(&outcome, None);
+                return outcome;
+            }
+        };
+        // Superseded while queued: the newer run answers for this one, so
+        // repeated invalidations never pile up work behind the permits.
+        let newer = {
+            let st = slot.lock().unwrap_or_else(|e| e.into_inner());
+            if st.epoch != epoch {
+                st.running
+                    .as_ref()
+                    .filter(|r| r.run != run)
+                    .map(|r| r.rx.clone())
+            } else {
+                None
+            }
+        };
+        if let Some(mut newer) = newer {
+            drop(permit);
+            let outcome =
+                match tokio::time::timeout_at(deadline, newer.wait_for(|o| o.is_some())).await {
+                    Ok(Ok(o)) => o.clone().unwrap_or_else(|| Err(on_failure.clone())),
+                    _ => Err(on_failure.clone()),
+                };
+            finish(&outcome, None);
+            return outcome;
+        }
+        let read_at = std::time::Instant::now();
+        let work = tokio::spawn(compute());
+        let abort = work.abort_handle();
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let joined = work.await;
+            // The permit is released only now: after a timeout the work is
+            // aborted, and a new run may not overlap its database statement.
+            drop(permit);
+            let _ = done_tx.send(joined);
+        });
+        let outcome = match tokio::time::timeout_at(deadline, done_rx).await {
+            Ok(Ok(Ok(result))) => result,
+            Ok(_) => Err(on_failure.clone()),
+            Err(_) => {
+                abort.abort();
+                Err(on_failure.clone())
+            }
+        };
+        finish(&outcome, Some(read_at));
+        outcome
+    }
+
     fn invalidate(&self, matches: impl Fn(&K) -> bool) {
         let slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
         for (_, slot) in slots.iter().filter(|(k, _)| matches(k)) {
             let mut st = slot.lock().unwrap_or_else(|e| e.into_inner());
             st.epoch += 1;
             st.cached = None;
+            // A run in progress began before this change: callers from now on
+            // start their own (see `Running`).
         }
     }
 }
@@ -1797,6 +1888,8 @@ async fn compute_first_party_stats(
     // it, so rolling back (explicitly below, or by dropping the future if the
     // client disconnects) removes the table and no pooled connection can
     // carry one. It also gives every figure one consistent read snapshot.
+    let read_at = chrono::Utc::now().to_rfc3339();
+    let mut times = StageTimes::new();
     let mut tx = pool.begin().await.map_err(|e| {
         tracing::warn!("first-party analytics could not open a read transaction: {e}");
         StatusCode::INTERNAL_SERVER_ERROR
@@ -1819,13 +1912,57 @@ async fn compute_first_party_stats(
         tracing::warn!("first-party analytics window failed: {e}");
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
-    let stats = first_party_stats_on_window(&mut tx, project, days, including_bots)
+    times.mark("window_copy");
+    let stats = first_party_stats_on_window(&mut tx, project, days, including_bots, &mut times)
         .await
-        .map(|Json(stats)| stats);
+        .map(|Json(mut stats)| {
+            // When the data was read, not when the work ended.
+            stats.computed_at = read_at;
+            stats
+        });
     if let Err(e) = tx.rollback().await {
         tracing::warn!("first-party analytics could not end its read transaction: {e}");
     }
+    times.log_if_slow(days);
     stats
+}
+
+/// Wall time of each stage of one stats computation, in milliseconds, logged
+/// (numbers and the window length only) when the computation is slow.
+struct StageTimes {
+    last: std::time::Instant,
+    marks: Vec<(&'static str, u128)>,
+}
+
+impl StageTimes {
+    fn new() -> Self {
+        Self {
+            last: std::time::Instant::now(),
+            marks: Vec::new(),
+        }
+    }
+
+    /// Close the stage that ran since the previous mark.
+    fn mark(&mut self, stage: &'static str) {
+        self.marks.push((stage, self.last.elapsed().as_millis()));
+        self.last = std::time::Instant::now();
+    }
+
+    fn log_if_slow(&self, days: u32) {
+        let total: u128 = self.marks.iter().map(|(_, ms)| ms).sum();
+        if total > 2000 {
+            let stages = self
+                .marks
+                .iter()
+                .map(|(name, ms)| format!("{name}={ms}ms"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            tracing::info!(
+                target: "first_party_stats",
+                "slow stats computation: days={days} total={total}ms {stages}"
+            );
+        }
+    }
 }
 
 const IDENTITY_EVER: &str = "SELECT coalesce(name, '(unnamed)') AS event_name,
@@ -1842,6 +1979,7 @@ async fn first_party_stats_on_window(
     project: Project,
     days: u32,
     including_bots: bool,
+    times: &mut StageTimes,
 ) -> Result<Json<FirstPartyStats>, StatusCode> {
     let config = config_from_project(&project);
     let enabled = config.is_some();
@@ -1879,6 +2017,7 @@ async fn first_party_stats_on_window(
     let bots_excluded = shared.bot_events;
     let pageviews = shared.pageviews;
     let device_signatures = shared.unique_visitors;
+    times.mark("aggregates");
 
     // ── Sessions (v40) ──
     // visitor_hash rotates daily, so none of this is computable without a
@@ -1901,6 +2040,7 @@ async fn first_party_stats_on_window(
     let bounce_rate = (sessions > 0).then(|| bounced as f64 / sessions as f64);
     let pages_per_session = (sessions > 0).then(|| session_pageviews as f64 / sessions as f64);
 
+    times.mark("sessions");
     // ── Signed-up users (identity, not devices) ──
     // The one truthful people-count this pipeline can produce: distinct
     // `user_id` values the SITE attaches to its own events. `visitor_hash`,
@@ -1981,6 +2121,7 @@ async fn first_party_stats_on_window(
         }
     };
 
+    times.mark("identity");
     let events_last_5m: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM analytics_events
          WHERE project_id = ?1 AND created_at >= datetime('now', '-5 minutes')",
@@ -2086,6 +2227,7 @@ async fn first_party_stats_on_window(
     // Traffic sources: first-touch source/medium per session. Prefer
     // session_attribution; fall back to the first pageview (referrer +
     // utm_source/utm_medium). Never require utm_*.
+    times.mark("lists");
     let traffic = attribution::rollup_traffic_sources_on_window(&mut *conn, including_bots).await;
     let top_sources: Vec<NamedCount> = traffic
         .top_sources
@@ -2137,6 +2279,7 @@ async fn first_party_stats_on_window(
         .unwrap_or_default(),
     );
 
+    times.mark("attribution_and_tops");
     let receiving = pageviews > 0 || has_any_events(&mut *conn, &project.id).await;
     // Drain health rides with the figures it dates: the poller has captured
     // `relay_latest_id` since v41 but never surfaced it, so a healthy cursor
@@ -2148,6 +2291,7 @@ async fn first_party_stats_on_window(
     // the same `analytics_events` table with the window shifted back by its
     // own length — never a second, differently-shaped query, and never
     // fabricated when there is nothing to shift back into.
+    times.mark("receiving");
     let previous_period = previous_period_stats(
         &mut *conn,
         &project.id,
@@ -2156,6 +2300,7 @@ async fn first_party_stats_on_window(
         including_bots,
     )
     .await;
+    times.mark("previous_period");
     let period = PeriodMeta {
         start: period_start.to_rfc3339(),
         end: now.to_rfc3339(),
@@ -5016,5 +5161,125 @@ mod tests {
         let with_index = run(indexed_sql).await.unwrap();
         assert_eq!(with_index, run(plain_sql).await.unwrap());
         assert_eq!(with_index, Some(("signup".to_string(), 2)));
+    }
+
+    #[tokio::test]
+    async fn a_call_after_an_invalidate_does_not_join_the_older_run() {
+        let flight = Arc::new(flight(2));
+        let old = {
+            let flight = flight.clone();
+            tokio::spawn(async move {
+                flight
+                    .get_or_compute("k", Duration::from_secs(60), || async {
+                        tokio::time::sleep(Duration::from_millis(400)).await;
+                        Ok(1)
+                    })
+                    .await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        // New events arrived: anything started before this is out of date.
+        flight.invalidate(|_| true);
+        let started = std::time::Instant::now();
+        let fresh = flight
+            .get_or_compute("k", Duration::from_secs(60), || async { Ok(2) })
+            .await;
+        assert_eq!(
+            fresh,
+            Ok(2),
+            "the forced reload computes against the new data"
+        );
+        assert!(
+            started.elapsed() < Duration::from_millis(300),
+            "it did not wait for the first run"
+        );
+        assert_eq!(
+            old.await.unwrap(),
+            Ok(1),
+            "the first caller still gets its own answer"
+        );
+        // The older run finishing later neither cached over nor cleared the new one.
+        let again = flight
+            .get_or_compute("k", Duration::from_secs(60), || async { Ok(3) })
+            .await;
+        assert_eq!(again, Ok(2));
+    }
+
+    #[tokio::test]
+    async fn repeated_invalidations_do_not_stack_runs_beyond_the_permits() {
+        let flight = Arc::new(flight(1));
+        let live = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let runs = Arc::new(AtomicUsize::new(0));
+        let mut callers = Vec::new();
+        for _ in 0..6 {
+            let (flight, live, peak, runs) =
+                (flight.clone(), live.clone(), peak.clone(), runs.clone());
+            callers.push(tokio::spawn(async move {
+                let result = flight
+                    .get_or_compute("k", Duration::ZERO, move || async move {
+                        runs.fetch_add(1, Ordering::SeqCst);
+                        let now = live.fetch_add(1, Ordering::SeqCst) + 1;
+                        peak.fetch_max(now, Ordering::SeqCst);
+                        tokio::time::sleep(Duration::from_millis(80)).await;
+                        live.fetch_sub(1, Ordering::SeqCst);
+                        Ok::<u32, &'static str>(7)
+                    })
+                    .await;
+                result
+            }));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            flight.invalidate(|_| true);
+        }
+        for caller in callers {
+            assert_eq!(caller.await.unwrap(), Ok(7));
+        }
+        assert_eq!(peak.load(Ordering::SeqCst), 1, "one permit, one at a time");
+        assert!(
+            runs.load(Ordering::SeqCst) <= 2,
+            "superseded queued runs forward to the newest instead of computing: {}",
+            runs.load(Ordering::SeqCst)
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_permit_is_kept_until_timed_out_work_has_stopped() {
+        let permits = Arc::new(tokio::sync::Semaphore::new(1));
+        let quick = SingleFlight::<&'static str, u32, &'static str>::new(
+            permits.clone(),
+            Duration::from_millis(100),
+            "timed out",
+        );
+        let patient = SingleFlight::<&'static str, u32, &'static str>::new(
+            permits,
+            Duration::from_secs(5),
+            "timed out",
+        );
+        let live = Arc::new(AtomicUsize::new(0));
+        let overlapped = Arc::new(AtomicUsize::new(0));
+        let probe = |live: Arc<AtomicUsize>, overlapped: Arc<AtomicUsize>| async move {
+            if live.fetch_add(1, Ordering::SeqCst) > 0 {
+                overlapped.fetch_add(1, Ordering::SeqCst);
+            }
+            // Work that cannot be interrupted: it keeps running past the limit.
+            std::thread::sleep(Duration::from_millis(300));
+            live.fetch_sub(1, Ordering::SeqCst);
+            Ok::<u32, &'static str>(1)
+        };
+        let (l1, o1) = (live.clone(), overlapped.clone());
+        let first = quick
+            .get_or_compute("a", Duration::ZERO, move || probe(l1, o1))
+            .await;
+        assert_eq!(first, Err("timed out"));
+        let (l2, o2) = (live.clone(), overlapped.clone());
+        let second = patient
+            .get_or_compute("b", Duration::ZERO, move || probe(l2, o2))
+            .await;
+        assert_eq!(second, Ok(1));
+        assert_eq!(
+            overlapped.load(Ordering::SeqCst),
+            0,
+            "the new run waited for the timed-out one to stop"
+        );
     }
 }
