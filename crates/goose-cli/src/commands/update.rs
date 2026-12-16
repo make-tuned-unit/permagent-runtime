@@ -312,6 +312,38 @@ const MAX_ZIP_ENTRY_BYTES: u64 = 1024 * 1024 * 1024;
 #[cfg(any(target_os = "windows", test))]
 const MAX_ZIP_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
+/// The three zip limits as one value, so tests can use small ones.
+#[cfg(any(target_os = "windows", test))]
+#[derive(Clone, Copy)]
+struct ZipLimits {
+    entries: usize,
+    entry_bytes: u64,
+    total_bytes: u64,
+}
+
+#[cfg(any(target_os = "windows", test))]
+const ZIP_LIMITS: ZipLimits = ZipLimits {
+    entries: MAX_ZIP_ENTRIES,
+    entry_bytes: MAX_ZIP_ENTRY_BYTES,
+    total_bytes: MAX_ZIP_TOTAL_BYTES,
+};
+
+/// Copy at most `limit` bytes. One extra byte is requested so a stream that
+/// outgrows its declared size is rejected instead of silently truncated.
+#[cfg(any(target_os = "windows", test))]
+fn copy_capped(
+    reader: &mut impl std::io::Read,
+    writer: &mut impl std::io::Write,
+    limit: u64,
+) -> Result<u64> {
+    use std::io::Read;
+    let copied = std::io::copy(&mut reader.take(limit.saturating_add(1)), writer)?;
+    if copied > limit {
+        bail!("exceeds the {limit} byte extraction limit");
+    }
+    Ok(copied)
+}
+
 /// Reject entry names that are not plain relative paths, judged on the raw
 /// bytes before any library normalisation: empty names, NUL bytes, leading
 /// `/` or `\`, Windows drive prefixes, UNC paths, and `..` components with
@@ -345,14 +377,20 @@ fn validate_zip_entry_name(raw: &[u8]) -> Result<()> {
 /// the archive declares. This never calls `ZipArchive::extract`.
 #[cfg(any(target_os = "windows", test))]
 fn extract_zip(data: &[u8], dest: &Path) -> Result<()> {
-    use std::io::{Cursor, Read};
+    extract_zip_with_limits(data, dest, ZIP_LIMITS)
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn extract_zip_with_limits(data: &[u8], dest: &Path, limits: ZipLimits) -> Result<()> {
+    use std::io::Cursor;
     let cursor = Cursor::new(data);
     let mut archive = zip::ZipArchive::new(cursor).context("Failed to open zip archive")?;
 
-    if archive.len() > MAX_ZIP_ENTRIES {
+    if archive.len() > limits.entries {
         bail!(
-            "Zip archive has too many entries ({} > {MAX_ZIP_ENTRIES})",
-            archive.len()
+            "Zip archive has too many entries ({} > {})",
+            archive.len(),
+            limits.entries
         );
     }
 
@@ -360,8 +398,10 @@ fn extract_zip(data: &[u8], dest: &Path) -> Result<()> {
     // archive leaves nothing behind.
     let mut seen = std::collections::HashSet::new();
     for i in 0..archive.len() {
+        // `by_index_raw` does not try to decrypt, so an encrypted entry reaches
+        // the explicit refusal below instead of failing as a missing password.
         let entry = archive
-            .by_index(i)
+            .by_index_raw(i)
             .with_context(|| format!("Failed to read zip entry at index {i}"))?;
         let name = String::from_utf8_lossy(entry.name_raw()).into_owned();
         validate_zip_entry_name(entry.name_raw())
@@ -375,10 +415,11 @@ fn extract_zip(data: &[u8], dest: &Path) -> Result<()> {
         if entry.enclosed_name().is_none() {
             bail!("Zip entry has unsafe path: {name}");
         }
-        if entry.size() > MAX_ZIP_ENTRY_BYTES {
+        if entry.size() > limits.entry_bytes {
             bail!(
-                "Zip entry {name} declares {} bytes, over the {MAX_ZIP_ENTRY_BYTES} byte limit",
-                entry.size()
+                "Zip entry {name} declares {} bytes, over the {} byte limit",
+                entry.size(),
+                limits.entry_bytes
             );
         }
         let normalized = name.replace('\\', "/");
@@ -406,28 +447,20 @@ fn extract_zip(data: &[u8], dest: &Path) -> Result<()> {
         if entry.is_dir() {
             fs::create_dir_all(&target)?;
         } else {
-            if entry.size() > MAX_ZIP_ENTRY_BYTES {
-                bail!(
-                    "Zip entry {} declares {} bytes, over the {MAX_ZIP_ENTRY_BYTES} byte limit",
-                    String::from_utf8_lossy(entry.name_raw()),
-                    entry.size()
-                );
-            }
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent)?;
             }
-            let remaining = MAX_ZIP_TOTAL_BYTES.saturating_sub(total_bytes);
-            let limit = MAX_ZIP_ENTRY_BYTES.min(remaining);
+            let remaining = limits.total_bytes.saturating_sub(total_bytes);
+            let limit = limits.entry_bytes.min(remaining);
             let mut out = fs::File::create(&target)?;
-            // Read one byte past the limit so an entry that lies about its
-            // size is detected instead of silently truncated.
-            let copied = std::io::copy(&mut (&mut entry).take(limit + 1), &mut out)?;
-            if copied > limit {
-                bail!(
-                    "Zip entry {} exceeds the extraction size limit",
-                    String::from_utf8_lossy(entry.name_raw())
-                );
-            }
+            let copied = copy_capped(&mut entry, &mut out, limit).with_context(|| {
+                format!(
+                    "Zip entry {} (entry limit {}, total limit {})",
+                    String::from_utf8_lossy(entry.name_raw()),
+                    limits.entry_bytes,
+                    limits.total_bytes
+                )
+            })?;
             total_bytes += copied;
         }
     }
@@ -989,6 +1022,114 @@ mod tests {
         });
         let err = extract_zip(&data, &dest).unwrap_err();
         assert!(err.to_string().contains("too many entries"), "{err:#}");
+        assert!(fs::read_dir(&dest).unwrap().next().is_none());
+    }
+
+    fn small_zip_limits() -> ZipLimits {
+        ZipLimits {
+            entries: 8,
+            entry_bytes: 1024,
+            total_bytes: 1500,
+        }
+    }
+
+    fn stored_zip(entries: &[(&str, Vec<u8>)]) -> Vec<u8> {
+        use std::io::Write;
+        zip_with(|w| {
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            for (name, data) in entries {
+                w.start_file(*name, options).unwrap();
+                w.write_all(data).unwrap();
+            }
+        })
+    }
+
+    #[test]
+    fn test_copy_capped_rejects_a_stream_one_byte_over() {
+        let mut sink = Vec::new();
+        let mut over = std::io::Cursor::new(vec![7u8; 11]);
+        assert!(copy_capped(&mut over, &mut sink, 10).is_err());
+        let mut sink = Vec::new();
+        let mut exact = std::io::Cursor::new(vec![7u8; 10]);
+        assert_eq!(copy_capped(&mut exact, &mut sink, 10).unwrap(), 10);
+        assert_eq!(sink.len(), 10);
+        // The limit is enforced while copying: never more than limit + 1.
+        let mut sink = Vec::new();
+        let mut endless = std::io::repeat(1);
+        assert!(copy_capped(&mut endless, &mut sink, 4096).is_err());
+        assert_eq!(sink.len(), 4097);
+    }
+
+    #[test]
+    fn test_extract_zip_measures_what_is_really_written() {
+        use std::io::Write;
+        let tmp = tempdir().unwrap();
+        let dest = tmp.path().join("dest");
+        fs::create_dir_all(&dest).unwrap();
+        // An honest 1 MiB entry that claims to be 10 bytes.
+        let data = zip_with(|w| {
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            w.start_file("liar.bin", options).unwrap();
+            w.write_all(&vec![0u8; 1 << 20]).unwrap();
+        });
+        let patched = patch_declared_size(&data, 10);
+        let err = extract_zip_with_limits(&patched, &dest, small_zip_limits()).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("exceeds the"),
+            "refused for the wrong reason: {err:#}"
+        );
+    }
+
+    #[test]
+    fn test_extract_zip_bounds_the_total() {
+        let tmp = tempdir().unwrap();
+        let dest = tmp.path().join("dest");
+        fs::create_dir_all(&dest).unwrap();
+        let data = stored_zip(&[
+            ("a", vec![1u8; 800]),
+            ("b", vec![2u8; 800]),
+        ]);
+        let err = extract_zip_with_limits(&data, &dest, small_zip_limits()).unwrap_err();
+        assert!(format!("{err:#}").contains("exceeds the"), "{err:#}");
+    }
+
+    #[test]
+    fn test_extract_zip_refuses_duplicate_entry_names() {
+        let tmp = tempdir().unwrap();
+        let dest = tmp.path().join("dest");
+        fs::create_dir_all(&dest).unwrap();
+        let data = stored_zip(&[("a.txt", b"first".to_vec()), ("b.txt", b"second".to_vec())]);
+        // Rename the second entry in both headers; ZipWriter itself would not
+        // let us write two entries with one name.
+        let mut patched = data.clone();
+        let mut renamed = 0;
+        for at in 0..patched.len() - 5 {
+            if &patched[at..at + 5] == b"b.txt" {
+                patched[at..at + 5].copy_from_slice(b"a.txt");
+                renamed += 1;
+            }
+        }
+        assert_eq!(renamed, 2, "local and central header");
+        let err = extract_zip(&patched, &dest).unwrap_err();
+        assert!(err.to_string().contains("duplicate"), "{err:#}");
+        assert!(fs::read_dir(&dest).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn test_extract_zip_refuses_encrypted_entries() {
+        let tmp = tempdir().unwrap();
+        let dest = tmp.path().join("dest");
+        fs::create_dir_all(&dest).unwrap();
+        let mut data = stored_zip(&[("secret.txt", b"hello".to_vec())]);
+        // General-purpose flag bit 0 (encrypted) in both headers.
+        let local = data.windows(4).position(|w| w == b"PK\x03\x04").unwrap();
+        data[local + 6] |= 1;
+        let central = data.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
+        data[central + 8] |= 1;
+        let err = extract_zip(&data, &dest).unwrap_err();
+        assert!(err.to_string().contains("is encrypted"), "{err:#}");
         assert!(fs::read_dir(&dest).unwrap().next().is_none());
     }
 
