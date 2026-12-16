@@ -570,10 +570,7 @@ async fn create_streamable_http_client(
         .build()
         .map_err(|_| ExtensionError::ConfigError("could not construct http client".to_string()))?;
 
-    let transport = StreamableHttpClientTransport::with_client(
-        BoundedHttpClient::new(http_client),
-        StreamableHttpClientTransportConfig::with_uri(uri),
-    );
+    let transport = bounded_streamable_http_transport(http_client, uri);
 
     let timeout_duration = Duration::from_secs(resolve_timeout(timeout));
 
@@ -599,12 +596,7 @@ async fn create_streamable_http_client(
                     .map_err(|_| {
                         ExtensionError::ConfigError("could not construct http client".to_string())
                     })?;
-                let auth_client =
-                    AuthClient::new(BoundedHttpClient::new(auth_http_client), auth_manager);
-                let transport = StreamableHttpClientTransport::with_client(
-                    auth_client,
-                    StreamableHttpClientTransportConfig::with_uri(uri),
-                );
+                let transport = bounded_authorized_transport(auth_http_client, auth_manager, uri);
                 Ok(Box::new(
                     McpClient::connect_with_sampling(
                         transport,
@@ -625,6 +617,44 @@ async fn create_streamable_http_client(
     }
 }
 
+/// Every Streamable HTTP extension goes through `BoundedHttpClient`, because
+/// rmcp 1.7 buffers response bodies and server-sent events without limit
+/// (RUSTSEC-2026-0462). Keep the construction in one place so a test can pin it.
+fn bounded_streamable_http_transport(
+    http_client: reqwest::Client,
+    uri: impl Into<Arc<str>>,
+) -> StreamableHttpClientTransport<BoundedHttpClient> {
+    StreamableHttpClientTransport::with_client(
+        BoundedHttpClient::new(http_client),
+        StreamableHttpClientTransportConfig::with_uri(uri),
+    )
+}
+
+/// The OAuth-authorised variant of [`bounded_streamable_http_transport`].
+/// The return type names `BoundedHttpClient`, so the bound cannot be dropped
+/// without this signature (and its caller) changing.
+///
+/// Not covered by the bound: rmcp's own OAuth discovery, registration and
+/// token requests build their clients inside rmcp. Discovery and registration
+/// run with rmcp's 30 s total request timeout; the token exchange, which runs
+/// only after the user has approved, has no body limit. This goes away with
+/// the rmcp 3.x migration.
+fn bounded_authorized_transport(
+    http_client: reqwest::Client,
+    auth_manager: rmcp::transport::AuthorizationManager,
+    uri: impl Into<Arc<str>>,
+) -> StreamableHttpClientTransport<AuthClient<BoundedHttpClient>> {
+    StreamableHttpClientTransport::with_client(
+        AuthClient::new(BoundedHttpClient::new(http_client), auth_manager),
+        StreamableHttpClientTransportConfig::with_uri(uri),
+    )
+}
+
+/// Unix-socket transport: still uses rmcp's `UnixSocketHttpClient`, whose
+/// response bodies and event streams are NOT bounded (RUSTSEC-2026-0462 stays
+/// reachable here). Wrapping it means re-implementing its private hyper
+/// plumbing (~250 lines), so it is left for the rmcp 3.x migration. The peer
+/// is a local socket the user configured, not a remote server.
 #[cfg(unix)]
 #[allow(clippy::too_many_arguments)]
 async fn create_unix_socket_http_client(
@@ -4230,5 +4260,74 @@ mod tests {
             version_before,
             "no registered extension owns the tool, so nothing should invalidate the cache for a retry"
         );
+    }
+
+    /// The transport built for every Streamable HTTP extension must not buffer
+    /// an endless `initialize` reply. Pointing the stock rmcp client at the
+    /// same server would read all of it (256 MiB here) before giving up.
+    #[tokio::test]
+    async fn streamable_http_transport_cuts_off_an_endless_initialize_reply() {
+        use rmcp::ServiceExt;
+        use tokio::io::AsyncWriteExt;
+
+        const CHUNK: usize = 64 * 1024;
+        const ROUNDS: usize = 4096; // 256 MiB if nobody hangs up
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let uri = format!("http://{}/mcp", listener.local_addr().unwrap());
+        let (sent_tx, sent_rx) = tokio::sync::oneshot::channel::<usize>();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 8192];
+            let _ = tokio::io::AsyncReadExt::read(&mut stream, &mut buf).await;
+            let _ = stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n",
+                )
+                .await;
+            let chunk = vec![b' '; CHUNK];
+            let header = format!("{:x}\r\n", CHUNK);
+            let mut sent = 0;
+            for _ in 0..ROUNDS {
+                let ok = stream.write_all(header.as_bytes()).await.is_ok()
+                    && stream.write_all(&chunk).await.is_ok()
+                    && stream.write_all(b"\r\n").await.is_ok();
+                if !ok {
+                    break;
+                }
+                sent += CHUNK;
+            }
+            let _ = sent_tx.send(sent);
+        });
+
+        let transport = bounded_streamable_http_transport(reqwest::Client::new(), uri.as_str());
+        let started = rmcp::model::ClientInfo::default().serve(transport);
+        let result = tokio::time::timeout(Duration::from_secs(120), started)
+            .await
+            .expect("initialize must not hang on an endless reply");
+        assert!(result.is_err(), "an endless reply must fail the handshake");
+        let sent = tokio::time::timeout(Duration::from_secs(120), sent_rx)
+            .await
+            .expect("server must see the client hang up")
+            .unwrap();
+        assert!(
+            sent < ROUNDS * CHUNK / 2,
+            "client read {sent} bytes of an endless body"
+        );
+    }
+
+    /// Compile-time pin: the OAuth fallback transport wraps the bounded client.
+    #[test]
+    fn authorized_transport_wraps_the_bounded_client() {
+        fn assert_bounded(
+            _: &StreamableHttpClientTransport<AuthClient<BoundedHttpClient>>,
+        ) {
+        }
+        let _ = assert_bounded;
+        let _: fn(
+            reqwest::Client,
+            rmcp::transport::AuthorizationManager,
+            &str,
+        ) -> StreamableHttpClientTransport<AuthClient<BoundedHttpClient>> =
+            bounded_authorized_transport::<&str>;
     }
 }
