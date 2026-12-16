@@ -25,7 +25,15 @@
 //! path is bounded too. The Unix-socket transport and rmcp's own OAuth
 //! discovery requests are not covered (see `extension_manager.rs`).
 
-use std::{borrow::Cow, collections::HashMap, sync::Arc};
+use std::{
+    borrow::Cow,
+    collections::HashMap,
+    pin::Pin,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+};
 
 use axum::http::{
     header::{ACCEPT, CONTENT_TYPE, WWW_AUTHENTICATE},
@@ -84,6 +92,11 @@ type ClientError = StreamableHttpError<reqwest::Error>;
 pub struct BoundedHttpClient {
     inner: reqwest::Client,
     limits: Limits,
+    /// Set once any event stream from this server broke the event limit. From
+    /// then on `get_stream` refuses, so rmcp's reconnect loop (which retries
+    /// at once after a stream error) cannot keep pulling 32 MiB from a
+    /// hostile server.
+    tripped: Arc<AtomicBool>,
 }
 
 impl BoundedHttpClient {
@@ -91,12 +104,17 @@ impl BoundedHttpClient {
         Self {
             inner,
             limits: Limits::default(),
+            tripped: Arc::new(AtomicBool::new(false)),
         }
     }
 
     #[cfg(test)]
     pub(crate) fn with_limits(inner: reqwest::Client, limits: Limits) -> Self {
-        Self { inner, limits }
+        Self {
+            inner,
+            limits,
+            tripped: Arc::new(AtomicBool::new(false)),
+        }
     }
 }
 
@@ -117,60 +135,70 @@ enum LineState {
 /// and ends an event at a blank line; this counter follows exactly the same
 /// rules, so a boundary it sees is a boundary the parser sees. Boundaries can
 /// be split across chunks. The count restarts at each boundary, so only one
-/// event at a time is bounded, never the whole stream. After the error the
-/// stream ends.
+/// event at a time is bounded, never the whole stream.
+///
+/// On a violation (or a transport error) the underlying stream is dropped at
+/// once, which closes the connection and frees its buffers even if the caller
+/// keeps holding this stream; the error is yielded, then the stream ends.
+/// `tripped` is set on a violation.
 pub(crate) fn bound_event_size<S, B, E>(
     stream: S,
     limit: usize,
+    tripped: Arc<AtomicBool>,
 ) -> impl Stream<Item = Result<B, std::io::Error>>
 where
     S: Stream<Item = Result<B, E>>,
     B: AsRef<[u8]>,
     E: std::error::Error + Send + Sync + 'static,
 {
-    struct State {
+    struct State<S> {
+        inner: Option<Pin<Box<S>>>,
         in_event: usize,
         line: LineState,
-        failed: bool,
     }
-    stream.scan(
+    futures::stream::unfold(
         State {
+            inner: Some(Box::pin(stream)),
             in_event: 0,
             line: LineState::Start,
-            failed: false,
         },
-        move |state, item| {
-            if state.failed {
-                return std::future::ready(None);
-            }
-            let chunk = match item {
-                Ok(chunk) => chunk,
-                Err(e) => {
-                    state.failed = true;
-                    return std::future::ready(Some(Err(std::io::Error::other(e))));
-                }
-            };
-            for &byte in chunk.as_ref() {
-                state.in_event += 1;
-                state.line = match (byte, state.line) {
-                    (b'\n', LineState::Start | LineState::Cr) => {
-                        // Blank line: the event is complete.
-                        state.in_event = 0;
-                        LineState::Start
+        move |mut state| {
+            let tripped = tripped.clone();
+            async move {
+                let inner = state.inner.as_mut()?;
+                let chunk = match inner.next().await? {
+                    Ok(chunk) => chunk,
+                    Err(e) => {
+                        state.inner = None;
+                        return Some((Err(std::io::Error::other(e)), state));
                     }
-                    (b'\n', LineState::Content) => LineState::Start,
-                    (b'\r', LineState::Start) => LineState::Cr,
-                    _ => LineState::Content,
                 };
-                if state.in_event > limit {
-                    state.failed = true;
-                    return std::future::ready(Some(Err(std::io::Error::new(
-                        std::io::ErrorKind::InvalidData,
-                        format!("server-sent event exceeds the {limit} byte limit"),
-                    ))));
+                for &byte in chunk.as_ref() {
+                    state.in_event += 1;
+                    state.line = match (byte, state.line) {
+                        (b'\n', LineState::Start | LineState::Cr) => {
+                            // Blank line: the event is complete.
+                            state.in_event = 0;
+                            LineState::Start
+                        }
+                        (b'\n', LineState::Content) => LineState::Start,
+                        (b'\r', LineState::Start) => LineState::Cr,
+                        _ => LineState::Content,
+                    };
+                    if state.in_event > limit {
+                        state.inner = None;
+                        tripped.store(true, Ordering::SeqCst);
+                        return Some((
+                            Err(std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                format!("server-sent event exceeds the {limit} byte limit"),
+                            )),
+                            state,
+                        ));
+                    }
                 }
+                Some((Ok(chunk), state))
             }
-            std::future::ready(Some(Ok(chunk)))
         },
     )
 }
@@ -289,6 +317,11 @@ impl StreamableHttpClient for BoundedHttpClient {
         auth_token: Option<String>,
         custom_headers: HashMap<HeaderName, HeaderValue>,
     ) -> Result<BoxStream<'static, Result<Sse, SseError>>, ClientError> {
+        if self.tripped.load(Ordering::SeqCst) {
+            return Err(StreamableHttpError::UnexpectedServerResponse(Cow::from(
+                "event stream refused: this server already sent an oversized event",
+            )));
+        }
         // Same request as rmcp 1.7's client; only the event stream differs.
         let mut request = self
             .inner
@@ -319,7 +352,11 @@ impl StreamableHttpClient for BoundedHttpClient {
             }
             None => return Err(StreamableHttpError::UnexpectedContentType(None)),
         }
-        let bounded = bound_event_size(response.bytes_stream(), self.limits.event);
+        let bounded = bound_event_size(
+            response.bytes_stream(),
+            self.limits.event,
+            self.tripped.clone(),
+        );
         Ok(SseStream::from_byte_stream(bounded).boxed())
     }
 
@@ -427,7 +464,11 @@ impl StreamableHttpClient for BoundedHttpClient {
 
         match content_type.as_deref() {
             Some(ct) if ct.as_bytes().starts_with(EVENT_STREAM_MIME_TYPE.as_bytes()) => {
-                let bounded = bound_event_size(response.bytes_stream(), self.limits.event);
+                let bounded = bound_event_size(
+                    response.bytes_stream(),
+                    self.limits.event,
+                    self.tripped.clone(),
+                );
                 let event_stream = SseStream::from_byte_stream(bounded).boxed();
                 Ok(StreamableHttpPostResponse::Sse(event_stream, session_id))
             }
@@ -579,7 +620,11 @@ mod tests {
         let message = post(uri).await.unwrap_err().to_string();
         assert!(message.contains("HTTP 500"), "{message}");
         assert!(message.contains("(truncated)"), "{message}");
-        assert!(message.len() < MAX_ERROR_BODY_BYTES + 200, "{}", message.len());
+        assert!(
+            message.len() < MAX_ERROR_BODY_BYTES + 200,
+            "{}",
+            message.len()
+        );
     }
 
     #[tokio::test]
@@ -724,17 +769,32 @@ mod tests {
         sent
     }
 
-    async fn first_stream_item(
-        response: StreamableHttpPostResponse,
-    ) -> Option<Result<Sse, SseError>> {
+    type Events = BoxStream<'static, Result<Sse, SseError>>;
+
+    fn into_events(response: StreamableHttpPostResponse) -> Events {
         match response {
-            StreamableHttpPostResponse::Sse(mut events, _) => {
-                tokio::time::timeout(Duration::from_secs(60), events.next())
-                    .await
-                    .expect("the event stream must not hang on an endless event")
-            }
+            StreamableHttpPostResponse::Sse(events, _) => events,
             other => panic!("expected an event stream, got {other:?}"),
         }
+    }
+
+    async fn next_event(events: &mut Events) -> Option<Result<Sse, SseError>> {
+        tokio::time::timeout(Duration::from_secs(60), events.next())
+            .await
+            .expect("the event stream must not hang")
+    }
+
+    /// The server must see the client hang up WHILE the caller still holds the
+    /// event stream: the guard has to drop the response itself.
+    async fn assert_hung_up(sent_rx: tokio::sync::oneshot::Receiver<usize>, chunk_len: usize) {
+        let sent = tokio::time::timeout(Duration::from_secs(60), sent_rx)
+            .await
+            .expect("server must see the client hang up while the stream is still held")
+            .unwrap();
+        assert!(
+            sent < 100_000 * chunk_len,
+            "client kept reading an endless event ({sent} bytes)"
+        );
     }
 
     async fn assert_endless_event_is_cut(chunk: &'static [u8]) {
@@ -745,18 +805,17 @@ mod tests {
             let _ = sent_tx.send(sent);
         })
         .await;
-        let response = post_with(uri, small_events(256 * 1024)).await.unwrap();
-        let first = first_stream_item(response).await;
-        let err = first.expect("an error, not a clean end").unwrap_err();
-        assert!(err.to_string().contains("byte limit"), "{err}");
-        let sent = tokio::time::timeout(Duration::from_secs(60), sent_rx)
+        let mut events = into_events(post_with(uri, small_events(256 * 1024)).await.unwrap());
+        let err = next_event(&mut events)
             .await
-            .expect("server must see the client hang up")
-            .unwrap();
-        assert!(
-            sent < 100_000 * chunk.len(),
-            "client kept reading an endless event ({sent} bytes)"
-        );
+            .expect("an error, not a clean end")
+            .unwrap_err();
+        assert!(err.to_string().contains("byte limit"), "{err}");
+        // The stream is over, and the connection is already closed although
+        // `events` is still alive.
+        assert!(next_event(&mut events).await.is_none());
+        assert_hung_up(sent_rx, chunk.len()).await;
+        drop(events);
     }
 
     #[tokio::test]
@@ -825,19 +884,41 @@ mod tests {
             let _ = sent_tx.send(sent);
         })
         .await;
-        let client = BoundedHttpClient::with_limits(reqwest::Client::new(), small_events(64 * 1024));
-        let mut events = client
-            .get_stream(uri.into(), "session".into(), None, None, HashMap::new())
+        let client =
+            BoundedHttpClient::with_limits(reqwest::Client::new(), small_events(64 * 1024));
+        let mut events = tokio::time::timeout(
+            Duration::from_secs(60),
+            client.get_stream(uri.into(), "session".into(), None, None, HashMap::new()),
+        )
+        .await
+        .expect("get_stream must not hang")
+        .unwrap();
+        let err = next_event(&mut events)
             .await
-            .unwrap();
-        let err = tokio::time::timeout(Duration::from_secs(60), events.next())
-            .await
-            .expect("must not hang")
             .expect("an error, not a clean end")
             .unwrap_err();
         assert!(err.to_string().contains("byte limit"), "{err}");
-        let sent = sent_rx.await.unwrap();
-        assert!(sent < 100_000 * 16 * 1024, "{sent}");
+        assert!(next_event(&mut events).await.is_none());
+        assert_hung_up(sent_rx, 16 * 1024).await;
+
+        // A server that broke the limit gets no second event stream, so
+        // rmcp's immediate reconnect cannot loop on 64 KiB reads. No server
+        // is listening any more: the refusal must come from the client.
+        let again = tokio::time::timeout(
+            Duration::from_secs(60),
+            client.get_stream(
+                "http://127.0.0.1:9/mcp".into(),
+                "session".into(),
+                None,
+                None,
+                HashMap::new(),
+            ),
+        )
+        .await
+        .expect("must not hang");
+        let message = again.err().expect("must refuse").to_string();
+        assert!(message.contains("oversized event"), "{message}");
+        drop(events);
     }
 
     #[tokio::test]
@@ -862,9 +943,13 @@ mod tests {
         let items: Vec<Result<Vec<u8>, std::io::Error>> =
             chunks.iter().map(|c| Ok(c.to_vec())).collect();
         futures::executor::block_on(
-            bound_event_size(futures::stream::iter(items), limit)
-                .map(|r| r.map(|b| b.len()).map_err(|e| e.to_string()))
-                .collect::<Vec<_>>(),
+            bound_event_size(
+                futures::stream::iter(items),
+                limit,
+                Arc::new(AtomicBool::new(false)),
+            )
+            .map(|r| r.map(|b| b.len()).map_err(|e| e.to_string()))
+            .collect::<Vec<_>>(),
         )
     }
 
@@ -884,7 +969,12 @@ mod tests {
         let out = feed(
             20,
             &[
-                b"data: a\r", b"\n\r", b"\ndata: b\n", b"\n", b"data: c\r\n\r", b"\n",
+                b"data: a\r",
+                b"\n\r",
+                b"\ndata: b\n",
+                b"\n",
+                b"data: c\r\n\r",
+                b"\n",
                 b"data: d\n\r\n",
             ],
         );
