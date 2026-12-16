@@ -118,7 +118,7 @@ rustix = { version = "1", features = ["fs"] }
 bzip2 = "0.6"
 ort = { version = "2.0.0-rc.12", features = ["download-binaries"] }
 misaki-rs = { version = "0.3", default-features = false }
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { workspace = true }
 strsim = "0.11"
 sqlx = { version = "0.9", default-features = false, features = [
     "sqlite",

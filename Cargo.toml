@@ -71,7 +71,7 @@ webbrowser = "1.2"
 which = "8.0.0"
 winapi = { version = "0.3", features = ["wincred"] }
 wiremock = "0.6"
-zip = { version = "^8.6", default-features = false, features = ["deflate"] }
+zip = { version = "^9.0.5", default-features = false, features = ["deflate"] }
 serial_test = "3.5.0"
 sha2 = "0.11"
 shell-words = "1.1.1"
