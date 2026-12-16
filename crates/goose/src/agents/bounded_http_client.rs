@@ -811,9 +811,14 @@ mod tests {
             .expect("an error, not a clean end")
             .unwrap_err();
         assert!(err.to_string().contains("byte limit"), "{err}");
-        // The stream is over, and the connection is already closed although
-        // `events` is still alive.
-        assert!(next_event(&mut events).await.is_none());
+        // The stream is over (the parser may flush the one partial event it
+        // already holds, bounded by the limit), and the connection is already
+        // closed although `events` is still alive.
+        let mut flushed = 0;
+        while next_event(&mut events).await.is_some() {
+            flushed += 1;
+            assert!(flushed <= 1, "stream kept yielding after the error");
+        }
         assert_hung_up(sent_rx, chunk.len()).await;
         drop(events);
     }
