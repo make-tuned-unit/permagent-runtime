@@ -164,15 +164,16 @@ fn reject_mismatched_wal_page_sizes(dir: &Path) -> Result<()> {
         let wal_page_size =
             u32::from_be_bytes([wal_header[8], wal_header[9], wal_header[10], wal_header[11]]);
         let mut db_header = [0u8; 100];
-        let db_page_size = match File::open(&database) {
-            Ok(mut file) if file.read_exact(&mut db_header).is_ok() => {
-                match u16::from_be_bytes([db_header[16], db_header[17]]) {
-                    1 => 65_536,
-                    n => u32::from(n),
-                }
-            }
+        let db_page_size = match File::open(&database).and_then(|mut f| {
+            f.read_exact(&mut db_header)?;
+            Ok(())
+        }) {
+            Ok(()) => match u16::from_be_bytes([db_header[16], db_header[17]]) {
+                1 => 65_536,
+                n => u32::from(n),
+            },
             // A WAL with no readable database to pair with is never valid.
-            _ => anyhow::bail!(
+            Err(_) => anyhow::bail!(
                 "profile archive has a write-ahead log without a database: {}",
                 path.display()
             ),
