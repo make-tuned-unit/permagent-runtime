@@ -326,6 +326,7 @@ export function GrowAnalytics({
       colors={colors}
       projectId={project.id}
       stats={fpStats}
+      statsState={fpState}
       onRefresh={() => loadFpStats(project.id)}
     />
   );
