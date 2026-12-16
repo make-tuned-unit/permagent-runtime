@@ -19,7 +19,7 @@
 use std::{borrow::Cow, collections::HashMap, sync::Arc};
 
 use futures::{stream::BoxStream, StreamExt};
-use http::{
+use axum::http::{
     header::{ACCEPT, CONTENT_TYPE, WWW_AUTHENTICATE},
     HeaderName, HeaderValue, StatusCode,
 };
