@@ -225,8 +225,18 @@ it('a restored WebGL context rebuilds the World behind the cover instead of trus
   expect(host.textContent).not.toContain('World could not start');
   expect(cover()?.getAttribute('data-revealed')).toBe('false'); // covered again while the World is rebuilt
   expect(all(ForumLightingPreparation)[0].props.attempt).toBe(before + 1); // lighting is prepared (and the environment baked) again
+  completeScene({ lighting: false });
+  expect(all(ForumRevealReady)[0].props.active).toBe(false); // the old applied lighting does not count: the new bake is awaited
   completeScene();
+  expect(all(ForumRevealReady)[0].props.active).toBe(true);
   act(() => all(ForumRevealReady)[0].props.onReady());
+  expect(cover()?.getAttribute('data-revealed')).toBe('true');
+  // a day and night switch after the reveal never brings the cover back
+  act(() => { [...host.querySelectorAll('button')].find(b => b.textContent === 'World appearance')!.click(); });
+  const select = host.querySelector('select[aria-label="World lighting"]') as HTMLSelectElement;
+  const other = select.value === 'night' ? 'day' : 'night';
+  act(() => { Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(select, other); select.dispatchEvent(new Event('change', { bubbles: true })); });
+  settleStartup();
   expect(cover()?.getAttribute('data-revealed')).toBe('true');
 });
 

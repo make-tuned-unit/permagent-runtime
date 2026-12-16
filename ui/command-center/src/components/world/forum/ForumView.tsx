@@ -402,6 +402,7 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
   }, [assetHealth.pending > 0]);
   // A scene shown by the deadline while the agents are still arriving says so, with a Retry, rather than looking finished.
   const lightingFinal = light.error && !light.slow;
+  const lightingPending = light.pending || (light.error && !!light.slow);
   const lightingNotice = lightingFinal && !light.applied ? `Could not apply ${requestedAppearance} lighting.` : '';
   const kitNotice = kitNoticeBase || lightingNotice || (compact && revealed && agents.phase === 'loading' ? 'Still loading the agents. Their controls remain available.' : '');
   const sceneryNotice = kitNotice || (assetHealth.timedOut > 0 ? 'The World\u2019s scenery did not load. The walkable garden and agent controls remain available.' : scenerySlow && stageState === 'ready' ? 'Still loading the World\u2019s scenery\u2026' : '');
@@ -413,7 +414,7 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
   // agents all exist (or have finally failed, which the notice reports) and a frame showing them has
   // been drawn. Until then the cover hides the canvas, so nothing is ever seen half built.
   const kitSettled = decor.phase !== 'loading' && agents.phase !== 'loading';
-  const sceneComplete = stageState === 'ready' && (!!light.applied || lightingFinal) && (!compact || (habitatReady && architectureReady && plantingReady && kitSettled));
+  const sceneComplete = stageState === 'ready' && ((light.skyReady && light.environmentReady) || lightingFinal) && (!compact || (habitatReady && architectureReady && plantingReady && kitSettled));
   useEffect(() => { if (sceneComplete && revealFrames) { worldMark('revealed', { skipped: skippedFrames.current }); setRevealed(true); } }, [sceneComplete, revealFrames]);
   // A scene that is still incomplete after this long is shown as it is, with the notice and Retry, rather than kept behind the cover forever.
   useEffect(() => {
@@ -943,8 +944,8 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
       {compact && !agoraOpen && !conversation && <Button size="regular" className="world-water-garden" colors={colors}
         variant={waterGarden && !walking ? 'ghostOn' : 'bare'} flashSuccess={false}
         aria-pressed={waterGarden && !walking} onClick={() => framePreset('water')}>Water garden</Button>}
-      <WorldAppearance lighting={lighting} onLighting={setLighting} compact={compact} pending={light.pending || (light.error && !!light.slow)} failed={lightingFinal}
-        status={lightingFinal ? `Could not apply ${requestedAppearance} lighting. Previous lighting retained.` : light.pending ? `Preparing ${requestedAppearance} lighting…${light.applied ? ` ${light.applied === 'day' ? 'Day' : 'Night'} is still applied.` : ''}` : `${light.applied === 'day' ? 'Day' : 'Night'} lighting applied.`}
+      <WorldAppearance lighting={lighting} onLighting={setLighting} compact={compact} pending={lightingPending} failed={lightingFinal}
+        status={lightingFinal ? `Could not apply ${requestedAppearance} lighting. Previous lighting retained.` : lightingPending ? `Preparing ${requestedAppearance} lighting…${light.applied ? ` ${light.applied === 'day' ? 'Day' : 'Night'} is still applied.` : ''}` : `${light.applied === 'day' ? 'Day' : 'Night'} lighting applied.`}
         onRetry={() => { clearForumLightingPreparation(requestedAppearance); light.retry(); }}
         onLayout={()=>{if(agoraOpen)exitAgoraToForum();setWalking(false);setFlying(false);setAgoraOpen(false);setWalkFrom(null);setWalkStartOverride(null);setDistrictId('commons');setFollow(null);setFocusAgent(null);setPreset(null);setCompact(v=>!v);}} />
       {!compact && !agoraOpen && <div className="forum-fly"><Button size="legacy" colors={colors} variant={flying?'ghostOn':'ghost'} flashSuccess={false} style={SCENE_BUTTON} onClick={()=>{

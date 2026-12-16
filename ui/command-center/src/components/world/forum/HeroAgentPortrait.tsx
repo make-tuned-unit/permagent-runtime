@@ -97,7 +97,7 @@ export function HeroAgentPortrait({ id, size, label }: { id: string; size: Portr
   const reducedMotion = useForumReducedMotion();
   // A failure is latched per agent and per Retry World attempt: the boundary
   // below sits outside the stage Canvas, so only the retry generation resets it.
-  const attemptKey = `${id}:${useForumRetryGeneration()}`;
+  const attemptKey = `${id}:${useForumRetryGeneration()}:${agentKitUrl()}`;
   const [failedKey, setFailedKey] = useState<string | null>(null);
   const failed = failedKey === attemptKey;
   const dimension = size === 'dock' ? 42 : size === 'profile' ? 112 : 220;

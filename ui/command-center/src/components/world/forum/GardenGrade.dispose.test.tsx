@@ -20,4 +20,5 @@ it('releases the grade when day turns to night even though the renderer nulled i
   for (const effect of made.effects) effect.dispose = null; // what react-three-fiber does
   expect(() => act(() => root.render(<GardenGrade night />))).not.toThrow();
   expect(() => act(() => root.unmount())).not.toThrow();
+  expect(made.disposed).toBe(2); // both grades were really released, not just skipped without error
 });

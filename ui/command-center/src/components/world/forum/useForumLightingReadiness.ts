@@ -18,7 +18,7 @@ export function useForumLightingReadiness(requested: Appearance) {
   const didApply = useCallback((next: Appearance) => { worldMark('environment'); setState(s => s.requested !== next ? s : {
     ...s, environmentReady: true, applied: s.skyReady ? next : s.applied,
   }); }, []);
-  const failed = useCallback((next: Appearance, reason?: 'slow') => setState(s => s.requested !== next ? s : {
+  const failed = useCallback((next: Appearance, reason?: 'slow') => setState(s => s.requested !== next || (reason === 'slow' && s.error && !s.slow) ? s : {
     ...s, error: true, slow: reason === 'slow', appearance: s.applied ?? s.appearance,
   }), []);
   const retry = useCallback(() => setState(s => ({ ...s, error: false, slow: false, skyReady: false, environmentReady: false, attempt: s.attempt + 1 })), []);
