@@ -19,6 +19,32 @@ exports[`DOM World appearance 1024x640 dark dock-closed 1`] = `
       data-hud="awake"
     >
       <div
+        aria-hidden="true"
+        class="forum-cover"
+        data-reduced="true"
+        data-revealed="false"
+        data-testid="forum-loading-cover"
+      />
+      <div
+        class="forum-stage-status"
+        style="position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;"
+      >
+        <div
+          aria-live="polite"
+          role="status"
+          style="padding: 10px; margin: 10px; border-radius: 8px; background: rgb(30, 36, 51); color: rgb(255, 255, 255); font-size: 13px;"
+        >
+          <p>
+            Loading World…
+          </p>
+          <p
+            style="color: rgb(176, 183, 195);"
+          >
+            You can use the controls or navigate elsewhere while it loads.
+          </p>
+        </div>
+      </div>
+      <div
         class="forum-lane forum-lane-left"
       >
         <header
@@ -1125,6 +1151,32 @@ exports[`DOM World appearance 1024x640 dark dock-open 1`] = `
       class="forum-world"
       data-hud="awake"
     >
+      <div
+        aria-hidden="true"
+        class="forum-cover"
+        data-reduced="true"
+        data-revealed="false"
+        data-testid="forum-loading-cover"
+      />
+      <div
+        class="forum-stage-status"
+        style="position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;"
+      >
+        <div
+          aria-live="polite"
+          role="status"
+          style="padding: 10px; margin: 10px; border-radius: 8px; background: rgb(30, 36, 51); color: rgb(255, 255, 255); font-size: 13px;"
+        >
+          <p>
+            Loading World…
+          </p>
+          <p
+            style="color: rgb(176, 183, 195);"
+          >
+            You can use the controls or navigate elsewhere while it loads.
+          </p>
+        </div>
+      </div>
       <div
         class="forum-lane forum-lane-left"
       >
@@ -2233,6 +2285,32 @@ exports[`DOM World appearance 1024x640 silver dock-closed 1`] = `
       data-hud="awake"
     >
       <div
+        aria-hidden="true"
+        class="forum-cover"
+        data-reduced="true"
+        data-revealed="false"
+        data-testid="forum-loading-cover"
+      />
+      <div
+        class="forum-stage-status"
+        style="position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;"
+      >
+        <div
+          aria-live="polite"
+          role="status"
+          style="padding: 10px; margin: 10px; border-radius: 8px; background: rgb(255, 255, 255); color: rgb(30, 37, 48); font-size: 13px;"
+        >
+          <p>
+            Loading World…
+          </p>
+          <p
+            style="color: rgb(75, 85, 99);"
+          >
+            You can use the controls or navigate elsewhere while it loads.
+          </p>
+        </div>
+      </div>
+      <div
         class="forum-lane forum-lane-left"
       >
         <header
@@ -3339,6 +3417,32 @@ exports[`DOM World appearance 1024x640 silver dock-open 1`] = `
       class="forum-world"
       data-hud="awake"
     >
+      <div
+        aria-hidden="true"
+        class="forum-cover"
+        data-reduced="true"
+        data-revealed="false"
+        data-testid="forum-loading-cover"
+      />
+      <div
+        class="forum-stage-status"
+        style="position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;"
+      >
+        <div
+          aria-live="polite"
+          role="status"
+          style="padding: 10px; margin: 10px; border-radius: 8px; background: rgb(255, 255, 255); color: rgb(30, 37, 48); font-size: 13px;"
+        >
+          <p>
+            Loading World…
+          </p>
+          <p
+            style="color: rgb(75, 85, 99);"
+          >
+            You can use the controls or navigate elsewhere while it loads.
+          </p>
+        </div>
+      </div>
       <div
         class="forum-lane forum-lane-left"
       >
@@ -4447,6 +4551,32 @@ exports[`DOM World appearance 1280x800 dark dock-closed 1`] = `
       data-hud="awake"
     >
       <div
+        aria-hidden="true"
+        class="forum-cover"
+        data-reduced="true"
+        data-revealed="false"
+        data-testid="forum-loading-cover"
+      />
+      <div
+        class="forum-stage-status"
+        style="position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;"
+      >
+        <div
+          aria-live="polite"
+          role="status"
+          style="padding: 10px; margin: 10px; border-radius: 8px; background: rgb(30, 36, 51); color: rgb(255, 255, 255); font-size: 13px;"
+        >
+          <p>
+            Loading World…
+          </p>
+          <p
+            style="color: rgb(176, 183, 195);"
+          >
+            You can use the controls or navigate elsewhere while it loads.
+          </p>
+        </div>
+      </div>
+      <div
         class="forum-lane forum-lane-left"
       >
         <header
@@ -5553,6 +5683,32 @@ exports[`DOM World appearance 1280x800 dark dock-open 1`] = `
       class="forum-world"
       data-hud="awake"
     >
+      <div
+        aria-hidden="true"
+        class="forum-cover"
+        data-reduced="true"
+        data-revealed="false"
+        data-testid="forum-loading-cover"
+      />
+      <div
+        class="forum-stage-status"
+        style="position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;"
+      >
+        <div
+          aria-live="polite"
+          role="status"
+          style="padding: 10px; margin: 10px; border-radius: 8px; background: rgb(30, 36, 51); color: rgb(255, 255, 255); font-size: 13px;"
+        >
+          <p>
+            Loading World…
+          </p>
+          <p
+            style="color: rgb(176, 183, 195);"
+          >
+            You can use the controls or navigate elsewhere while it loads.
+          </p>
+        </div>
+      </div>
       <div
         class="forum-lane forum-lane-left"
       >
@@ -6661,6 +6817,32 @@ exports[`DOM World appearance 1280x800 silver dock-closed 1`] = `
       data-hud="awake"
     >
       <div
+        aria-hidden="true"
+        class="forum-cover"
+        data-reduced="true"
+        data-revealed="false"
+        data-testid="forum-loading-cover"
+      />
+      <div
+        class="forum-stage-status"
+        style="position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;"
+      >
+        <div
+          aria-live="polite"
+          role="status"
+          style="padding: 10px; margin: 10px; border-radius: 8px; background: rgb(255, 255, 255); color: rgb(30, 37, 48); font-size: 13px;"
+        >
+          <p>
+            Loading World…
+          </p>
+          <p
+            style="color: rgb(75, 85, 99);"
+          >
+            You can use the controls or navigate elsewhere while it loads.
+          </p>
+        </div>
+      </div>
+      <div
         class="forum-lane forum-lane-left"
       >
         <header
@@ -7768,6 +7950,32 @@ exports[`DOM World appearance 1280x800 silver dock-open 1`] = `
       data-hud="awake"
     >
       <div
+        aria-hidden="true"
+        class="forum-cover"
+        data-reduced="true"
+        data-revealed="false"
+        data-testid="forum-loading-cover"
+      />
+      <div
+        class="forum-stage-status"
+        style="position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;"
+      >
+        <div
+          aria-live="polite"
+          role="status"
+          style="padding: 10px; margin: 10px; border-radius: 8px; background: rgb(255, 255, 255); color: rgb(30, 37, 48); font-size: 13px;"
+        >
+          <p>
+            Loading World…
+          </p>
+          <p
+            style="color: rgb(75, 85, 99);"
+          >
+            You can use the controls or navigate elsewhere while it loads.
+          </p>
+        </div>
+      </div>
+      <div
         class="forum-lane forum-lane-left"
       >
         <header
@@ -8874,6 +9082,32 @@ exports[`DOM World arrival 1024x640 dark dock-closed 1`] = `
       class="forum-world"
       data-hud="awake"
     >
+      <div
+        aria-hidden="true"
+        class="forum-cover"
+        data-reduced="true"
+        data-revealed="false"
+        data-testid="forum-loading-cover"
+      />
+      <div
+        class="forum-stage-status"
+        style="position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;"
+      >
+        <div
+          aria-live="polite"
+          role="status"
+          style="padding: 10px; margin: 10px; border-radius: 8px; background: rgb(30, 36, 51); color: rgb(255, 255, 255); font-size: 13px;"
+        >
+          <p>
+            Loading World…
+          </p>
+          <p
+            style="color: rgb(176, 183, 195);"
+          >
+            You can use the controls or navigate elsewhere while it loads.
+          </p>
+        </div>
+      </div>
       <div
         class="forum-lane forum-lane-left"
       >
@@ -9984,6 +10218,32 @@ exports[`DOM World arrival 1024x640 dark dock-open 1`] = `
       data-hud="awake"
     >
       <div
+        aria-hidden="true"
+        class="forum-cover"
+        data-reduced="true"
+        data-revealed="false"
+        data-testid="forum-loading-cover"
+      />
+      <div
+        class="forum-stage-status"
+        style="position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;"
+      >
+        <div
+          aria-live="polite"
+          role="status"
+          style="padding: 10px; margin: 10px; border-radius: 8px; background: rgb(30, 36, 51); color: rgb(255, 255, 255); font-size: 13px;"
+        >
+          <p>
+            Loading World…
+          </p>
+          <p
+            style="color: rgb(176, 183, 195);"
+          >
+            You can use the controls or navigate elsewhere while it loads.
+          </p>
+        </div>
+      </div>
+      <div
         class="forum-lane forum-lane-left"
       >
         <header
@@ -11092,6 +11352,32 @@ exports[`DOM World arrival 1024x640 silver dock-closed 1`] = `
       class="forum-world"
       data-hud="awake"
     >
+      <div
+        aria-hidden="true"
+        class="forum-cover"
+        data-reduced="true"
+        data-revealed="false"
+        data-testid="forum-loading-cover"
+      />
+      <div
+        class="forum-stage-status"
+        style="position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;"
+      >
+        <div
+          aria-live="polite"
+          role="status"
+          style="padding: 10px; margin: 10px; border-radius: 8px; background: rgb(255, 255, 255); color: rgb(30, 37, 48); font-size: 13px;"
+        >
+          <p>
+            Loading World…
+          </p>
+          <p
+            style="color: rgb(75, 85, 99);"
+          >
+            You can use the controls or navigate elsewhere while it loads.
+          </p>
+        </div>
+      </div>
       <div
         class="forum-lane forum-lane-left"
       >
@@ -12202,6 +12488,32 @@ exports[`DOM World arrival 1024x640 silver dock-open 1`] = `
       data-hud="awake"
     >
       <div
+        aria-hidden="true"
+        class="forum-cover"
+        data-reduced="true"
+        data-revealed="false"
+        data-testid="forum-loading-cover"
+      />
+      <div
+        class="forum-stage-status"
+        style="position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;"
+      >
+        <div
+          aria-live="polite"
+          role="status"
+          style="padding: 10px; margin: 10px; border-radius: 8px; background: rgb(255, 255, 255); color: rgb(30, 37, 48); font-size: 13px;"
+        >
+          <p>
+            Loading World…
+          </p>
+          <p
+            style="color: rgb(75, 85, 99);"
+          >
+            You can use the controls or navigate elsewhere while it loads.
+          </p>
+        </div>
+      </div>
+      <div
         class="forum-lane forum-lane-left"
       >
         <header
@@ -13310,6 +13622,32 @@ exports[`DOM World arrival 1280x800 dark dock-closed 1`] = `
       class="forum-world"
       data-hud="awake"
     >
+      <div
+        aria-hidden="true"
+        class="forum-cover"
+        data-reduced="true"
+        data-revealed="false"
+        data-testid="forum-loading-cover"
+      />
+      <div
+        class="forum-stage-status"
+        style="position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;"
+      >
+        <div
+          aria-live="polite"
+          role="status"
+          style="padding: 10px; margin: 10px; border-radius: 8px; background: rgb(30, 36, 51); color: rgb(255, 255, 255); font-size: 13px;"
+        >
+          <p>
+            Loading World…
+          </p>
+          <p
+            style="color: rgb(176, 183, 195);"
+          >
+            You can use the controls or navigate elsewhere while it loads.
+          </p>
+        </div>
+      </div>
       <div
         class="forum-lane forum-lane-left"
       >
@@ -14420,6 +14758,32 @@ exports[`DOM World arrival 1280x800 dark dock-open 1`] = `
       data-hud="awake"
     >
       <div
+        aria-hidden="true"
+        class="forum-cover"
+        data-reduced="true"
+        data-revealed="false"
+        data-testid="forum-loading-cover"
+      />
+      <div
+        class="forum-stage-status"
+        style="position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;"
+      >
+        <div
+          aria-live="polite"
+          role="status"
+          style="padding: 10px; margin: 10px; border-radius: 8px; background: rgb(30, 36, 51); color: rgb(255, 255, 255); font-size: 13px;"
+        >
+          <p>
+            Loading World…
+          </p>
+          <p
+            style="color: rgb(176, 183, 195);"
+          >
+            You can use the controls or navigate elsewhere while it loads.
+          </p>
+        </div>
+      </div>
+      <div
         class="forum-lane forum-lane-left"
       >
         <header
@@ -15528,6 +15892,32 @@ exports[`DOM World arrival 1280x800 silver dock-closed 1`] = `
       class="forum-world"
       data-hud="awake"
     >
+      <div
+        aria-hidden="true"
+        class="forum-cover"
+        data-reduced="true"
+        data-revealed="false"
+        data-testid="forum-loading-cover"
+      />
+      <div
+        class="forum-stage-status"
+        style="position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;"
+      >
+        <div
+          aria-live="polite"
+          role="status"
+          style="padding: 10px; margin: 10px; border-radius: 8px; background: rgb(255, 255, 255); color: rgb(30, 37, 48); font-size: 13px;"
+        >
+          <p>
+            Loading World…
+          </p>
+          <p
+            style="color: rgb(75, 85, 99);"
+          >
+            You can use the controls or navigate elsewhere while it loads.
+          </p>
+        </div>
+      </div>
       <div
         class="forum-lane forum-lane-left"
       >
@@ -16638,6 +17028,32 @@ exports[`DOM World arrival 1280x800 silver dock-open 1`] = `
       data-hud="awake"
     >
       <div
+        aria-hidden="true"
+        class="forum-cover"
+        data-reduced="true"
+        data-revealed="false"
+        data-testid="forum-loading-cover"
+      />
+      <div
+        class="forum-stage-status"
+        style="position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;"
+      >
+        <div
+          aria-live="polite"
+          role="status"
+          style="padding: 10px; margin: 10px; border-radius: 8px; background: rgb(255, 255, 255); color: rgb(30, 37, 48); font-size: 13px;"
+        >
+          <p>
+            Loading World…
+          </p>
+          <p
+            style="color: rgb(75, 85, 99);"
+          >
+            You can use the controls or navigate elsewhere while it loads.
+          </p>
+        </div>
+      </div>
+      <div
         class="forum-lane forum-lane-left"
       >
         <header
@@ -17747,6 +18163,32 @@ exports[`DOM World desk 1024x640 dark dock-closed 1`] = `
       data-hud="awake"
     >
       <div
+        aria-hidden="true"
+        class="forum-cover"
+        data-reduced="true"
+        data-revealed="false"
+        data-testid="forum-loading-cover"
+      />
+      <div
+        class="forum-stage-status"
+        style="position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;"
+      >
+        <div
+          aria-live="polite"
+          role="status"
+          style="padding: 10px; margin: 10px; border-radius: 8px; background: rgb(30, 36, 51); color: rgb(255, 255, 255); font-size: 13px;"
+        >
+          <p>
+            Loading World…
+          </p>
+          <p
+            style="color: rgb(176, 183, 195);"
+          >
+            You can use the controls or navigate elsewhere while it loads.
+          </p>
+        </div>
+      </div>
+      <div
         class="forum-lane forum-lane-left"
       >
         <header
@@ -18651,6 +19093,32 @@ exports[`DOM World desk 1024x640 dark dock-open 1`] = `
       class="forum-world"
       data-hud="awake"
     >
+      <div
+        aria-hidden="true"
+        class="forum-cover"
+        data-reduced="true"
+        data-revealed="false"
+        data-testid="forum-loading-cover"
+      />
+      <div
+        class="forum-stage-status"
+        style="position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;"
+      >
+        <div
+          aria-live="polite"
+          role="status"
+          style="padding: 10px; margin: 10px; border-radius: 8px; background: rgb(30, 36, 51); color: rgb(255, 255, 255); font-size: 13px;"
+        >
+          <p>
+            Loading World…
+          </p>
+          <p
+            style="color: rgb(176, 183, 195);"
+          >
+            You can use the controls or navigate elsewhere while it loads.
+          </p>
+        </div>
+      </div>
       <div
         class="forum-lane forum-lane-left"
       >
@@ -19557,6 +20025,32 @@ exports[`DOM World desk 1024x640 silver dock-closed 1`] = `
       data-hud="awake"
     >
       <div
+        aria-hidden="true"
+        class="forum-cover"
+        data-reduced="true"
+        data-revealed="false"
+        data-testid="forum-loading-cover"
+      />
+      <div
+        class="forum-stage-status"
+        style="position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;"
+      >
+        <div
+          aria-live="polite"
+          role="status"
+          style="padding: 10px; margin: 10px; border-radius: 8px; background: rgb(255, 255, 255); color: rgb(30, 37, 48); font-size: 13px;"
+        >
+          <p>
+            Loading World…
+          </p>
+          <p
+            style="color: rgb(75, 85, 99);"
+          >
+            You can use the controls or navigate elsewhere while it loads.
+          </p>
+        </div>
+      </div>
+      <div
         class="forum-lane forum-lane-left"
       >
         <header
@@ -20461,6 +20955,32 @@ exports[`DOM World desk 1024x640 silver dock-open 1`] = `
       class="forum-world"
       data-hud="awake"
     >
+      <div
+        aria-hidden="true"
+        class="forum-cover"
+        data-reduced="true"
+        data-revealed="false"
+        data-testid="forum-loading-cover"
+      />
+      <div
+        class="forum-stage-status"
+        style="position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;"
+      >
+        <div
+          aria-live="polite"
+          role="status"
+          style="padding: 10px; margin: 10px; border-radius: 8px; background: rgb(255, 255, 255); color: rgb(30, 37, 48); font-size: 13px;"
+        >
+          <p>
+            Loading World…
+          </p>
+          <p
+            style="color: rgb(75, 85, 99);"
+          >
+            You can use the controls or navigate elsewhere while it loads.
+          </p>
+        </div>
+      </div>
       <div
         class="forum-lane forum-lane-left"
       >
@@ -21367,6 +21887,32 @@ exports[`DOM World desk 1280x800 dark dock-closed 1`] = `
       data-hud="awake"
     >
       <div
+        aria-hidden="true"
+        class="forum-cover"
+        data-reduced="true"
+        data-revealed="false"
+        data-testid="forum-loading-cover"
+      />
+      <div
+        class="forum-stage-status"
+        style="position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;"
+      >
+        <div
+          aria-live="polite"
+          role="status"
+          style="padding: 10px; margin: 10px; border-radius: 8px; background: rgb(30, 36, 51); color: rgb(255, 255, 255); font-size: 13px;"
+        >
+          <p>
+            Loading World…
+          </p>
+          <p
+            style="color: rgb(176, 183, 195);"
+          >
+            You can use the controls or navigate elsewhere while it loads.
+          </p>
+        </div>
+      </div>
+      <div
         class="forum-lane forum-lane-left"
       >
         <header
@@ -22271,6 +22817,32 @@ exports[`DOM World desk 1280x800 dark dock-open 1`] = `
       class="forum-world"
       data-hud="awake"
     >
+      <div
+        aria-hidden="true"
+        class="forum-cover"
+        data-reduced="true"
+        data-revealed="false"
+        data-testid="forum-loading-cover"
+      />
+      <div
+        class="forum-stage-status"
+        style="position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;"
+      >
+        <div
+          aria-live="polite"
+          role="status"
+          style="padding: 10px; margin: 10px; border-radius: 8px; background: rgb(30, 36, 51); color: rgb(255, 255, 255); font-size: 13px;"
+        >
+          <p>
+            Loading World…
+          </p>
+          <p
+            style="color: rgb(176, 183, 195);"
+          >
+            You can use the controls or navigate elsewhere while it loads.
+          </p>
+        </div>
+      </div>
       <div
         class="forum-lane forum-lane-left"
       >
@@ -23177,6 +23749,32 @@ exports[`DOM World desk 1280x800 silver dock-closed 1`] = `
       data-hud="awake"
     >
       <div
+        aria-hidden="true"
+        class="forum-cover"
+        data-reduced="true"
+        data-revealed="false"
+        data-testid="forum-loading-cover"
+      />
+      <div
+        class="forum-stage-status"
+        style="position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;"
+      >
+        <div
+          aria-live="polite"
+          role="status"
+          style="padding: 10px; margin: 10px; border-radius: 8px; background: rgb(255, 255, 255); color: rgb(30, 37, 48); font-size: 13px;"
+        >
+          <p>
+            Loading World…
+          </p>
+          <p
+            style="color: rgb(75, 85, 99);"
+          >
+            You can use the controls or navigate elsewhere while it loads.
+          </p>
+        </div>
+      </div>
+      <div
         class="forum-lane forum-lane-left"
       >
         <header
@@ -24082,6 +24680,32 @@ exports[`DOM World desk 1280x800 silver dock-open 1`] = `
       data-hud="awake"
     >
       <div
+        aria-hidden="true"
+        class="forum-cover"
+        data-reduced="true"
+        data-revealed="false"
+        data-testid="forum-loading-cover"
+      />
+      <div
+        class="forum-stage-status"
+        style="position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;"
+      >
+        <div
+          aria-live="polite"
+          role="status"
+          style="padding: 10px; margin: 10px; border-radius: 8px; background: rgb(255, 255, 255); color: rgb(30, 37, 48); font-size: 13px;"
+        >
+          <p>
+            Loading World…
+          </p>
+          <p
+            style="color: rgb(75, 85, 99);"
+          >
+            You can use the controls or navigate elsewhere while it loads.
+          </p>
+        </div>
+      </div>
+      <div
         class="forum-lane forum-lane-left"
       >
         <header
@@ -24986,6 +25610,32 @@ exports[`DOM World overview 1024x640 dark dock-closed 1`] = `
       class="forum-world"
       data-hud="awake"
     >
+      <div
+        aria-hidden="true"
+        class="forum-cover"
+        data-reduced="true"
+        data-revealed="false"
+        data-testid="forum-loading-cover"
+      />
+      <div
+        class="forum-stage-status"
+        style="position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;"
+      >
+        <div
+          aria-live="polite"
+          role="status"
+          style="padding: 10px; margin: 10px; border-radius: 8px; background: rgb(30, 36, 51); color: rgb(255, 255, 255); font-size: 13px;"
+        >
+          <p>
+            Loading World…
+          </p>
+          <p
+            style="color: rgb(176, 183, 195);"
+          >
+            You can use the controls or navigate elsewhere while it loads.
+          </p>
+        </div>
+      </div>
       <div
         class="forum-lane forum-lane-left"
       >
@@ -26095,6 +26745,32 @@ exports[`DOM World overview 1024x640 dark dock-open 1`] = `
       data-hud="awake"
     >
       <div
+        aria-hidden="true"
+        class="forum-cover"
+        data-reduced="true"
+        data-revealed="false"
+        data-testid="forum-loading-cover"
+      />
+      <div
+        class="forum-stage-status"
+        style="position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;"
+      >
+        <div
+          aria-live="polite"
+          role="status"
+          style="padding: 10px; margin: 10px; border-radius: 8px; background: rgb(30, 36, 51); color: rgb(255, 255, 255); font-size: 13px;"
+        >
+          <p>
+            Loading World…
+          </p>
+          <p
+            style="color: rgb(176, 183, 195);"
+          >
+            You can use the controls or navigate elsewhere while it loads.
+          </p>
+        </div>
+      </div>
+      <div
         class="forum-lane forum-lane-left"
       >
         <header
@@ -27202,6 +27878,32 @@ exports[`DOM World overview 1024x640 silver dock-closed 1`] = `
       class="forum-world"
       data-hud="awake"
     >
+      <div
+        aria-hidden="true"
+        class="forum-cover"
+        data-reduced="true"
+        data-revealed="false"
+        data-testid="forum-loading-cover"
+      />
+      <div
+        class="forum-stage-status"
+        style="position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;"
+      >
+        <div
+          aria-live="polite"
+          role="status"
+          style="padding: 10px; margin: 10px; border-radius: 8px; background: rgb(255, 255, 255); color: rgb(30, 37, 48); font-size: 13px;"
+        >
+          <p>
+            Loading World…
+          </p>
+          <p
+            style="color: rgb(75, 85, 99);"
+          >
+            You can use the controls or navigate elsewhere while it loads.
+          </p>
+        </div>
+      </div>
       <div
         class="forum-lane forum-lane-left"
       >
@@ -28311,6 +29013,32 @@ exports[`DOM World overview 1024x640 silver dock-open 1`] = `
       data-hud="awake"
     >
       <div
+        aria-hidden="true"
+        class="forum-cover"
+        data-reduced="true"
+        data-revealed="false"
+        data-testid="forum-loading-cover"
+      />
+      <div
+        class="forum-stage-status"
+        style="position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;"
+      >
+        <div
+          aria-live="polite"
+          role="status"
+          style="padding: 10px; margin: 10px; border-radius: 8px; background: rgb(255, 255, 255); color: rgb(30, 37, 48); font-size: 13px;"
+        >
+          <p>
+            Loading World…
+          </p>
+          <p
+            style="color: rgb(75, 85, 99);"
+          >
+            You can use the controls or navigate elsewhere while it loads.
+          </p>
+        </div>
+      </div>
+      <div
         class="forum-lane forum-lane-left"
       >
         <header
@@ -29418,6 +30146,32 @@ exports[`DOM World overview 1280x800 dark dock-closed 1`] = `
       class="forum-world"
       data-hud="awake"
     >
+      <div
+        aria-hidden="true"
+        class="forum-cover"
+        data-reduced="true"
+        data-revealed="false"
+        data-testid="forum-loading-cover"
+      />
+      <div
+        class="forum-stage-status"
+        style="position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;"
+      >
+        <div
+          aria-live="polite"
+          role="status"
+          style="padding: 10px; margin: 10px; border-radius: 8px; background: rgb(30, 36, 51); color: rgb(255, 255, 255); font-size: 13px;"
+        >
+          <p>
+            Loading World…
+          </p>
+          <p
+            style="color: rgb(176, 183, 195);"
+          >
+            You can use the controls or navigate elsewhere while it loads.
+          </p>
+        </div>
+      </div>
       <div
         class="forum-lane forum-lane-left"
       >
@@ -30527,6 +31281,32 @@ exports[`DOM World overview 1280x800 dark dock-open 1`] = `
       data-hud="awake"
     >
       <div
+        aria-hidden="true"
+        class="forum-cover"
+        data-reduced="true"
+        data-revealed="false"
+        data-testid="forum-loading-cover"
+      />
+      <div
+        class="forum-stage-status"
+        style="position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;"
+      >
+        <div
+          aria-live="polite"
+          role="status"
+          style="padding: 10px; margin: 10px; border-radius: 8px; background: rgb(30, 36, 51); color: rgb(255, 255, 255); font-size: 13px;"
+        >
+          <p>
+            Loading World…
+          </p>
+          <p
+            style="color: rgb(176, 183, 195);"
+          >
+            You can use the controls or navigate elsewhere while it loads.
+          </p>
+        </div>
+      </div>
+      <div
         class="forum-lane forum-lane-left"
       >
         <header
@@ -31634,6 +32414,32 @@ exports[`DOM World overview 1280x800 silver dock-closed 1`] = `
       class="forum-world"
       data-hud="awake"
     >
+      <div
+        aria-hidden="true"
+        class="forum-cover"
+        data-reduced="true"
+        data-revealed="false"
+        data-testid="forum-loading-cover"
+      />
+      <div
+        class="forum-stage-status"
+        style="position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;"
+      >
+        <div
+          aria-live="polite"
+          role="status"
+          style="padding: 10px; margin: 10px; border-radius: 8px; background: rgb(255, 255, 255); color: rgb(30, 37, 48); font-size: 13px;"
+        >
+          <p>
+            Loading World…
+          </p>
+          <p
+            style="color: rgb(75, 85, 99);"
+          >
+            You can use the controls or navigate elsewhere while it loads.
+          </p>
+        </div>
+      </div>
       <div
         class="forum-lane forum-lane-left"
       >
@@ -32743,6 +33549,32 @@ exports[`DOM World overview 1280x800 silver dock-open 1`] = `
       data-hud="awake"
     >
       <div
+        aria-hidden="true"
+        class="forum-cover"
+        data-reduced="true"
+        data-revealed="false"
+        data-testid="forum-loading-cover"
+      />
+      <div
+        class="forum-stage-status"
+        style="position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;"
+      >
+        <div
+          aria-live="polite"
+          role="status"
+          style="padding: 10px; margin: 10px; border-radius: 8px; background: rgb(255, 255, 255); color: rgb(30, 37, 48); font-size: 13px;"
+        >
+          <p>
+            Loading World…
+          </p>
+          <p
+            style="color: rgb(75, 85, 99);"
+          >
+            You can use the controls or navigate elsewhere while it loads.
+          </p>
+        </div>
+      </div>
+      <div
         class="forum-lane forum-lane-left"
       >
         <header
@@ -33851,6 +34683,32 @@ exports[`DOM World overview-desk 1024x640 dark dock-closed 1`] = `
       data-hud="awake"
     >
       <div
+        aria-hidden="true"
+        class="forum-cover"
+        data-reduced="true"
+        data-revealed="false"
+        data-testid="forum-loading-cover"
+      />
+      <div
+        class="forum-stage-status"
+        style="position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;"
+      >
+        <div
+          aria-live="polite"
+          role="status"
+          style="padding: 10px; margin: 10px; border-radius: 8px; background: rgb(30, 36, 51); color: rgb(255, 255, 255); font-size: 13px;"
+        >
+          <p>
+            Loading World…
+          </p>
+          <p
+            style="color: rgb(176, 183, 195);"
+          >
+            You can use the controls or navigate elsewhere while it loads.
+          </p>
+        </div>
+      </div>
+      <div
         class="forum-lane forum-lane-left"
       >
         <header
@@ -34754,6 +35612,32 @@ exports[`DOM World overview-desk 1024x640 dark dock-open 1`] = `
       class="forum-world"
       data-hud="awake"
     >
+      <div
+        aria-hidden="true"
+        class="forum-cover"
+        data-reduced="true"
+        data-revealed="false"
+        data-testid="forum-loading-cover"
+      />
+      <div
+        class="forum-stage-status"
+        style="position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;"
+      >
+        <div
+          aria-live="polite"
+          role="status"
+          style="padding: 10px; margin: 10px; border-radius: 8px; background: rgb(30, 36, 51); color: rgb(255, 255, 255); font-size: 13px;"
+        >
+          <p>
+            Loading World…
+          </p>
+          <p
+            style="color: rgb(176, 183, 195);"
+          >
+            You can use the controls or navigate elsewhere while it loads.
+          </p>
+        </div>
+      </div>
       <div
         class="forum-lane forum-lane-left"
       >
@@ -35659,6 +36543,32 @@ exports[`DOM World overview-desk 1024x640 silver dock-closed 1`] = `
       data-hud="awake"
     >
       <div
+        aria-hidden="true"
+        class="forum-cover"
+        data-reduced="true"
+        data-revealed="false"
+        data-testid="forum-loading-cover"
+      />
+      <div
+        class="forum-stage-status"
+        style="position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;"
+      >
+        <div
+          aria-live="polite"
+          role="status"
+          style="padding: 10px; margin: 10px; border-radius: 8px; background: rgb(255, 255, 255); color: rgb(30, 37, 48); font-size: 13px;"
+        >
+          <p>
+            Loading World…
+          </p>
+          <p
+            style="color: rgb(75, 85, 99);"
+          >
+            You can use the controls or navigate elsewhere while it loads.
+          </p>
+        </div>
+      </div>
+      <div
         class="forum-lane forum-lane-left"
       >
         <header
@@ -36562,6 +37472,32 @@ exports[`DOM World overview-desk 1024x640 silver dock-open 1`] = `
       class="forum-world"
       data-hud="awake"
     >
+      <div
+        aria-hidden="true"
+        class="forum-cover"
+        data-reduced="true"
+        data-revealed="false"
+        data-testid="forum-loading-cover"
+      />
+      <div
+        class="forum-stage-status"
+        style="position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;"
+      >
+        <div
+          aria-live="polite"
+          role="status"
+          style="padding: 10px; margin: 10px; border-radius: 8px; background: rgb(255, 255, 255); color: rgb(30, 37, 48); font-size: 13px;"
+        >
+          <p>
+            Loading World…
+          </p>
+          <p
+            style="color: rgb(75, 85, 99);"
+          >
+            You can use the controls or navigate elsewhere while it loads.
+          </p>
+        </div>
+      </div>
       <div
         class="forum-lane forum-lane-left"
       >
@@ -37467,6 +38403,32 @@ exports[`DOM World overview-desk 1280x800 dark dock-closed 1`] = `
       data-hud="awake"
     >
       <div
+        aria-hidden="true"
+        class="forum-cover"
+        data-reduced="true"
+        data-revealed="false"
+        data-testid="forum-loading-cover"
+      />
+      <div
+        class="forum-stage-status"
+        style="position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;"
+      >
+        <div
+          aria-live="polite"
+          role="status"
+          style="padding: 10px; margin: 10px; border-radius: 8px; background: rgb(30, 36, 51); color: rgb(255, 255, 255); font-size: 13px;"
+        >
+          <p>
+            Loading World…
+          </p>
+          <p
+            style="color: rgb(176, 183, 195);"
+          >
+            You can use the controls or navigate elsewhere while it loads.
+          </p>
+        </div>
+      </div>
+      <div
         class="forum-lane forum-lane-left"
       >
         <header
@@ -38370,6 +39332,32 @@ exports[`DOM World overview-desk 1280x800 dark dock-open 1`] = `
       class="forum-world"
       data-hud="awake"
     >
+      <div
+        aria-hidden="true"
+        class="forum-cover"
+        data-reduced="true"
+        data-revealed="false"
+        data-testid="forum-loading-cover"
+      />
+      <div
+        class="forum-stage-status"
+        style="position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;"
+      >
+        <div
+          aria-live="polite"
+          role="status"
+          style="padding: 10px; margin: 10px; border-radius: 8px; background: rgb(30, 36, 51); color: rgb(255, 255, 255); font-size: 13px;"
+        >
+          <p>
+            Loading World…
+          </p>
+          <p
+            style="color: rgb(176, 183, 195);"
+          >
+            You can use the controls or navigate elsewhere while it loads.
+          </p>
+        </div>
+      </div>
       <div
         class="forum-lane forum-lane-left"
       >
@@ -39275,6 +40263,32 @@ exports[`DOM World overview-desk 1280x800 silver dock-closed 1`] = `
       data-hud="awake"
     >
       <div
+        aria-hidden="true"
+        class="forum-cover"
+        data-reduced="true"
+        data-revealed="false"
+        data-testid="forum-loading-cover"
+      />
+      <div
+        class="forum-stage-status"
+        style="position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;"
+      >
+        <div
+          aria-live="polite"
+          role="status"
+          style="padding: 10px; margin: 10px; border-radius: 8px; background: rgb(255, 255, 255); color: rgb(30, 37, 48); font-size: 13px;"
+        >
+          <p>
+            Loading World…
+          </p>
+          <p
+            style="color: rgb(75, 85, 99);"
+          >
+            You can use the controls or navigate elsewhere while it loads.
+          </p>
+        </div>
+      </div>
+      <div
         class="forum-lane forum-lane-left"
       >
         <header
@@ -40178,6 +41192,32 @@ exports[`DOM World overview-desk 1280x800 silver dock-open 1`] = `
       class="forum-world"
       data-hud="awake"
     >
+      <div
+        aria-hidden="true"
+        class="forum-cover"
+        data-reduced="true"
+        data-revealed="false"
+        data-testid="forum-loading-cover"
+      />
+      <div
+        class="forum-stage-status"
+        style="position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;"
+      >
+        <div
+          aria-live="polite"
+          role="status"
+          style="padding: 10px; margin: 10px; border-radius: 8px; background: rgb(255, 255, 255); color: rgb(30, 37, 48); font-size: 13px;"
+        >
+          <p>
+            Loading World…
+          </p>
+          <p
+            style="color: rgb(75, 85, 99);"
+          >
+            You can use the controls or navigate elsewhere while it loads.
+          </p>
+        </div>
+      </div>
       <div
         class="forum-lane forum-lane-left"
       >

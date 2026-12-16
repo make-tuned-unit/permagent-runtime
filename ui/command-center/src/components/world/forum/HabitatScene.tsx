@@ -32,7 +32,7 @@ function* prepareHabitat(){
     completed=true;return{ground,dispose(){ground.dispose();cleanup?.();}};
   }finally{if(!completed){ground.dispose();cleanup?.();}}
 }
-export function HabitatScene({directing,onDirected,onReady,night=false}:{night?:boolean;directing:string|null;onDirected:(point:Point3,ok:boolean)=>void;onReady?:()=>void}){
+export function HabitatScene({directing,onDirected,onReady,onArchitecture,onPlanting,night=false}:{night?:boolean;directing:string|null;onDirected:(point:Point3,ok:boolean)=>void;onReady?:()=>void;onArchitecture?:()=>void;onPlanting?:()=>void}){
   const built=useForumBuild('HabitatScene terrain / collision',prepareHabitat,[],value=>value.dispose());
   // Stage readiness means the walkable ground and its collision data exist.
   // Architecture and planting are progressive details and report their own
@@ -42,7 +42,7 @@ export function HabitatScene({directing,onDirected,onReady,night=false}:{night?:
   const direct=(e:ThreeEvent<MouseEvent>)=>{if(!directing)return;e.stopPropagation();const p:Point3=[e.point.x,habitatElevation(e.point.x,e.point.z),e.point.z];onDirected(p,commandHabitatAgent(directing,p));};
   return <group onClick={direct}>
     {built&&<mesh geometry={built.ground} position={[0,-.06,0]} receiveShadow><meshStandardMaterial color="#ac9f87" roughness={1}/></mesh>}
-    <Suspense fallback={null}><HabitatArchitecture/></Suspense><Suspense fallback={null}><HabitatPlanting night={night}/></Suspense><HabitatWater night={night}/>
+    <Suspense fallback={null}><HabitatArchitecture onReady={onArchitecture}/></Suspense><Suspense fallback={null}><HabitatPlanting night={night} onReady={onPlanting}/></Suspense><HabitatWater night={night}/>
     <GardenLights night={night}/>
   </group>;
 }

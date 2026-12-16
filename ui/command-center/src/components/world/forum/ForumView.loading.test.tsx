@@ -10,13 +10,24 @@ vi.mock('./ForumConversation', () => ({ ForumConversation: () => null }));
 vi.mock('./ForumCapabilities', () => ({ ForumCapabilities: () => null }));
 vi.mock('../agents/goalActivity', () => ({ useActiveGoals: () => ({ goals: [], loaded: true }) }));
 import { ForumView } from './ForumView';
-import { ForumStageReady, WORLD_ASSET_DEADLINE_MS, WORLD_READY_BUDGET_MS } from './ForumStageStatus';
+import { ForumStageReady, ForumRevealReady, WORLD_ASSET_DEADLINE_MS, WORLD_READY_BUDGET_MS } from './ForumStageStatus';
 import { ForumPostProcessing } from './ForumPostProcessing';
+import { ForumLightingPreparation } from './ForumLightingPreparation';
+import { ForumEnvironment } from './ForumEnvironment';
 import { guardForumAssetRequest, noteForumAssetLoaded, noteForumAssetRequest, resetForumAssetRetryForTests } from './forumAssetRetry';
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 let root: Root, host: HTMLDivElement;
 beforeEach(() => { resetForumAssetRetryForTests(); vi.useFakeTimers(); window.history.replaceState({}, '', '/?campus=1'); localStorage.clear(); gpu.fail = false; vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false }))); host = document.createElement('div'); document.body.append(host); root = createRoot(host); });
 afterEach(() => { act(() => root.unmount()); host.remove(); window.history.replaceState({}, '', '/'); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+/** The mocked Canvas never runs its children, so apply the readiness a real scene reports: lighting, then a drawn frame. */
+function revealScene() {
+  const children = sceneChildren(gpu.props!) as any[];
+  const prepare = children.find(child => child?.type === ForumLightingPreparation);
+  const environment = children.flatMap(child => React.Children.toArray(child?.props?.children) as any[]).find(child => child?.type === ForumEnvironment);
+  act(() => prepare.props.onPrepared(prepare.props.appearance));
+  act(() => environment.props.onApplied(environment.props.request));
+  act(() => (children.find(child => child?.type === ForumRevealReady)).props.onReady());
+}
 it('shows immediate stage feedback while suspended and keeps HUD and navigation interactive', () => {
   const navigate = vi.fn(); const start = performance.now();
   act(() => root.render(<ForumView onNavigate={navigate} />));
@@ -30,6 +41,8 @@ it('shows immediate stage feedback while suspended and keeps HUD and navigation 
   settleStartup();
   const ready = sceneChildren(gpu.props!).find((child: any) => child?.type === ForumStageReady);
   act(() => ready.props.onReady());
+  expect(host.textContent).toContain('Loading World…');
+  revealScene();
   expect(host.textContent).not.toContain('Loading World…');
   console.info('L2 loading feedback ms', feedbackMs);
 });
@@ -41,6 +54,7 @@ it('offers recovery at five seconds and can still finish a slow load', () => {
   settleStartup();
   const ready = sceneChildren(gpu.props!).find((child: any) => child?.type === ForumStageReady);
   act(() => ready.props.onReady());
+  revealScene();
   expect(host.textContent).not.toContain('World is taking longer');
 });
 it('keeps recovery outside a failed Canvas and retries only on request', () => {
@@ -69,6 +83,7 @@ it('keeps every scene suspension inside the Canvas so the route Suspense never h
   expect(scene.some(child => child?.type === 'group')).toBe(true);
 });
 it('Retry World drops cached failed loads and re-reads the kit manifest', () => {
+  window.history.replaceState({}, '', '/');
   vi.spyOn(console, 'error').mockImplementation(() => {}); gpu.fail = true;
   act(() => root.render(<ForumView />));
   settleStartup();

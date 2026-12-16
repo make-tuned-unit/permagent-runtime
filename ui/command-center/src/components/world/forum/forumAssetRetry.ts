@@ -18,6 +18,13 @@ const loaded = new Set<string>();
 export function noteForumAssetRequest(key: string, urls: string[], clear: () => void) {
   if (!entries.has(key)) entries.set(key, { urls, clear });
 }
+/** Drops one GLB's cached load (failure or hung request) so the next `useGLTF` of it fetches again, leaving every other asset alone. */
+export function clearForumAsset(url: string) {
+  const key = `gltf:${url}`;
+  const entry = entries.get(key);
+  if (entry) { entry.clear(); entries.delete(key); }
+  loaded.delete(url);
+}
 export function noteForumAssetLoaded(url: string) { loaded.add(url); }
 
 /**
