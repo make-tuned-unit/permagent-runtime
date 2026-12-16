@@ -74190,7 +74190,12 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         let summary = x1_drain(
             &pool,
             &coordinator_id,
-            std::time::Duration::from_secs(10),
+            // A ceiling, not a wait: the drain returns after two idle polls
+            // (10 ms apart) once the goal finishes, so a generous cap costs
+            // nothing on success. 10 s was too tight for a very slow CI
+            // runner (session creation plus the abort and re-dispatch),
+            // which then returned with nothing re-dispatched.
+            std::time::Duration::from_secs(60),
             std::time::Duration::from_secs(3600),
             Some(&dispatcher),
         )
