@@ -1654,13 +1654,14 @@ pub fn invalidate_all_stats_caches() {
 ///   store and `invalidate` share one lock per key.
 /// * Computations across all keys hold one permit from `permits`.
 struct SingleFlight<K, V, E> {
-    slots: std::sync::Mutex<std::collections::HashMap<K, Arc<std::sync::Mutex<Slot<V, E>>>>>,
+    slots: std::sync::Mutex<std::collections::HashMap<K, SharedSlot<V, E>>>,
     permits: Arc<tokio::sync::Semaphore>,
     limit: std::time::Duration,
     on_failure: E,
 }
 
 type Outcome<V, E> = Option<Result<V, E>>;
+type SharedSlot<V, E> = Arc<std::sync::Mutex<Slot<V, E>>>;
 
 struct Slot<V, E> {
     cached: Option<(std::time::Instant, V)>,
