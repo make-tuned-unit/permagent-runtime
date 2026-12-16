@@ -754,15 +754,21 @@ fn parse_calendar_output(out: &str) -> Vec<CardCell> {
 /// Longest a background Calendar read may take. Nothing waits on it: the card
 /// answers from the last good result while this runs.
 const CALENDAR_BACKGROUND_TIMEOUT: Duration = Duration::from_secs(30);
-/// How long "Connect Calendar" waits, so a macOS permission prompt has time to
-/// be seen and answered.
-const CALENDAR_CONNECT_TIMEOUT: Duration = Duration::from_secs(120);
 /// A background read is started at most this often.
 const CALENDAR_REFRESH_EVERY: Duration = Duration::from_secs(60);
+/// Cells older than this carry their read time on the card.
+const CALENDAR_AGE_SHOWN_AFTER_MIN: i64 = 5;
 
-const CALENDAR_DENIED_NOTE: &str = "Calendar access is off. Turn it on in System Settings > Privacy & Security > Automation (or Calendars), then choose Connect Calendar";
-const CALENDAR_SLOW_NOTE: &str =
-    "Calendar has not answered yet; it may be waiting for you to allow access. Choose Connect Calendar to give it time";
+// Which path supplies events where: in the desktop app, once macOS has granted
+// the app Calendar access through its Connect Calendar button (EventKit, see
+// `useShellCalendar` / `calendarAccess.ts`), the card reads events from the
+// shell and this route only adds People meetings. This route's own osascript
+// read is for everything else (a browser tab, or the desktop app before
+// access is granted). That permission is separate: macOS attributes Apple
+// events from the daemon to the daemon, which has no Info.plist to prompt
+// for, so the notes below send the owner to the button that does work.
+const CALENDAR_DENIED_NOTE: &str = "Permagent's background service cannot read Calendar. Choose Connect Calendar on this card (macOS asks once), or turn Permagent on under System Settings > Privacy & Security > Calendars";
+const CALENDAR_SLOW_NOTE: &str = "Calendar has not answered; it may be waiting for access or still loading. Choose Connect Calendar on this card to grant access";
 const CALENDAR_READING_NOTE: &str = "Reading Calendar...";
 const CALENDAR_FAILED_NOTE: &str = "Calendar could not be read";
 
@@ -812,11 +818,18 @@ async fn read_calendar_once(wait: Duration) -> CalendarRead {
     }
 }
 
+/// Events from one successful read. The cells are time-of-day only, so they
+/// belong to the local day they were read on and are never served on another.
+struct GoodRead {
+    day: chrono::NaiveDate,
+    at: DateTime<Local>,
+    cells: Vec<CardCell>,
+}
+
 /// The last Calendar results, shared by every request. The route never waits
 /// on Calendar: it reads this, and at most one background read runs at a time.
-#[derive(Default)]
 struct CalendarState {
-    last_good: Option<Vec<CardCell>>,
+    last_good: Option<GoodRead>,
     last_status: Option<CalendarRead>,
     in_flight: bool,
     last_started: Option<std::time::Instant>,
@@ -842,17 +855,17 @@ impl CalendarReader {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Claim the single read slot. `force` (Connect Calendar) skips the
-    /// refresh interval but never overlaps a read already running.
-    fn try_begin(&self, force: bool) -> bool {
+    /// Claim the single read slot, at most once per refresh interval and never
+    /// while another read is running.
+    fn try_begin(&self) -> bool {
         let mut st = self.lock();
         if st.in_flight {
             return false;
         }
-        let fresh = st
+        if st
             .last_started
-            .is_some_and(|t| t.elapsed() < CALENDAR_REFRESH_EVERY);
-        if fresh && !force {
+            .is_some_and(|t| t.elapsed() < CALENDAR_REFRESH_EVERY)
+        {
             return false;
         }
         st.in_flight = true;
@@ -860,20 +873,34 @@ impl CalendarReader {
         true
     }
 
-    fn finish(&self, read: CalendarRead) {
+    fn finish(&self, read: CalendarRead, now: DateTime<Local>) {
         let mut st = self.lock();
         st.in_flight = false;
-        if let CalendarRead::Events(cells) = &read {
-            st.last_good = Some(cells.clone());
+        match &read {
+            CalendarRead::Events(cells) => {
+                st.last_good = Some(GoodRead {
+                    day: now.date_naive(),
+                    at: now,
+                    cells: cells.clone(),
+                });
+            }
+            // Access was taken away: yesterday's events must not outlive it.
+            CalendarRead::Denied => st.last_good = None,
+            CalendarRead::TimedOut | CalendarRead::Failed => {}
         }
         st.last_status = Some(read);
     }
 
-    /// Cells and a note for the card, immediately.
-    fn snapshot(&self) -> (Vec<CardCell>, Option<String>) {
+    /// Cells and a note for the card, immediately. Cells from another local
+    /// day are never returned; older ones say when they were read.
+    fn snapshot(&self, now: DateTime<Local>) -> (Vec<CardCell>, Option<String>) {
         let st = self.lock();
-        let cells = st.last_good.clone().unwrap_or_default();
-        let note = match &st.last_status {
+        let good = st.last_good.as_ref().filter(|g| g.day == now.date_naive());
+        let cells = good.map(|g| g.cells.clone()).unwrap_or_default();
+        let age = good
+            .filter(|g| (now - g.at).num_minutes() >= CALENDAR_AGE_SHOWN_AFTER_MIN)
+            .map(|g| format!("Calendar as of {}", fmt_clock(g.at.hour(), g.at.minute())));
+        let status_note = match &st.last_status {
             Some(CalendarRead::Denied) => Some(CALENDAR_DENIED_NOTE),
             Some(CalendarRead::TimedOut) => Some(CALENDAR_SLOW_NOTE),
             Some(CalendarRead::Failed) => Some(CALENDAR_FAILED_NOTE),
@@ -881,18 +908,48 @@ impl CalendarReader {
             None if st.in_flight => Some(CALENDAR_READING_NOTE),
             None => None,
         };
-        (cells, note.map(str::to_string))
+        let note = match (status_note, age) {
+            (Some(n), Some(a)) => Some(format!("{n}. {a}")),
+            (Some(n), None) => Some(n.to_string()),
+            (None, a) => a,
+        };
+        (cells, note)
     }
 }
 
 static CALENDAR_READER: CalendarReader = CalendarReader::new();
 
+/// Releases the read slot if the read task dies without finishing.
+struct ReadSlot<'a> {
+    reader: &'a CalendarReader,
+    finished: bool,
+}
+
+impl ReadSlot<'_> {
+    fn finish(mut self, read: CalendarRead) {
+        self.finished = true;
+        self.reader.finish(read, Local::now());
+    }
+}
+
+impl Drop for ReadSlot<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.reader.finish(CalendarRead::Failed, Local::now());
+        }
+    }
+}
+
 /// Start the single background read if one is due. Returns at once.
 fn spawn_calendar_refresh(state: Arc<AppState>) {
-    if !CALENDAR_READER.try_begin(false) {
+    if !CALENDAR_READER.try_begin() {
         return;
     }
     tokio::spawn(async move {
+        let slot = ReadSlot {
+            reader: &CALENDAR_READER,
+            finished: false,
+        };
         // Import People meetings here too, off the request path.
         if let Ok(pool) = state.session_manager().pool_clone().await {
             let (start, end) = person_meetings::local_today_utc_range();
@@ -902,37 +959,13 @@ fn spawn_calendar_refresh(state: Arc<AppState>) {
             )
             .await;
         }
-        CALENDAR_READER.finish(read_calendar_once(CALENDAR_BACKGROUND_TIMEOUT).await);
+        slot.finish(read_calendar_once(CALENDAR_BACKGROUND_TIMEOUT).await);
     });
-}
-
-/// `POST /api/dashboard/calendar/connect`: one read with a long wait, so a
-/// permission prompt can be answered. Shares the single read slot: if a
-/// background read is running, this reports that rather than starting another.
-async fn connect_calendar() -> Json<CardData> {
-    if !CALENDAR_READER.try_begin(true) {
-        return Json(CardData::note(
-            "Calendar is already being read. Try again in a moment",
-        ));
-    }
-    let read = read_calendar_once(CALENDAR_CONNECT_TIMEOUT).await;
-    CALENDAR_READER.finish(read);
-    let (cells, note) = CALENDAR_READER.snapshot();
-    if cells.is_empty() {
-        return Json(CardData::note(
-            note.unwrap_or_else(|| "No events today".into()),
-        ));
-    }
-    Json(CardData {
-        cells,
-        note,
-        configured: None,
-    })
 }
 
 async fn get_calendar(State(state): State<Arc<AppState>>) -> Json<CardData> {
     spawn_calendar_refresh(state.clone());
-    let (mut cells, apple_note) = CALENDAR_READER.snapshot();
+    let (mut cells, apple_note) = CALENDAR_READER.snapshot(Local::now());
 
     if let Ok(pool) = state.session_manager().pool_clone().await {
         let (start, end) = person_meetings::local_today_utc_range();
@@ -2250,41 +2283,104 @@ mod tests {
         );
     }
 
+    fn at(day: u32, hour: u32, min: u32) -> DateTime<Local> {
+        use chrono::TimeZone;
+        Local.with_ymd_and_hms(2026, 12, day, hour, min, 0).unwrap()
+    }
+
+    fn standup() -> CalendarRead {
+        CalendarRead::Events(parse_calendar_output("Standup|9|5\n"))
+    }
+
     #[test]
     fn calendar_reads_one_at_a_time_and_the_answer_is_immediate() {
         let reader = CalendarReader::new();
         // Nothing read yet: an honest "not yet", no wait.
-        assert_eq!(reader.snapshot(), (Vec::new(), None));
-        assert!(reader.try_begin(false));
-        assert_eq!(reader.snapshot().1.as_deref(), Some(CALENDAR_READING_NOTE));
-        // One attempt at a time, even for a forced Connect.
-        assert!(!reader.try_begin(false));
-        assert!(!reader.try_begin(true));
-        reader.finish(CalendarRead::Denied);
-        let (cells, note) = reader.snapshot();
+        assert_eq!(reader.snapshot(at(16, 9, 0)), (Vec::new(), None));
+        assert!(reader.try_begin());
+        assert_eq!(
+            reader.snapshot(at(16, 9, 0)).1.as_deref(),
+            Some(CALENDAR_READING_NOTE)
+        );
+        // One attempt at a time.
+        assert!(!reader.try_begin());
+        reader.finish(CalendarRead::Denied, at(16, 9, 0));
+        let (cells, note) = reader.snapshot(at(16, 9, 0));
         assert!(cells.is_empty());
-        let note = note.unwrap();
-        assert!(note.contains("System Settings"), "{note}");
-        // Inside the refresh interval a background read is not started, but a
-        // Connect (force) is allowed.
-        assert!(!reader.try_begin(false));
-        assert!(reader.try_begin(true));
-        reader.finish(CalendarRead::Events(parse_calendar_output("Standup|9|5\n")));
-        let (cells, note) = reader.snapshot();
-        assert_eq!(cells.len(), 1);
-        assert_eq!(note, None);
+        assert_eq!(note.as_deref(), Some(CALENDAR_DENIED_NOTE));
+        // Inside the refresh interval no new background read starts.
+        assert!(!reader.try_begin());
     }
 
     #[test]
-    fn a_failed_read_keeps_the_last_good_events_and_says_why() {
+    fn yesterdays_events_are_never_served_today() {
         let reader = CalendarReader::new();
-        assert!(reader.try_begin(false));
-        reader.finish(CalendarRead::Events(parse_calendar_output("Standup|9|5\n")));
-        assert!(reader.try_begin(true));
-        reader.finish(CalendarRead::TimedOut);
-        let (cells, note) = reader.snapshot();
-        assert_eq!(cells.len(), 1, "the last good result stays on screen");
-        assert_eq!(note.as_deref(), Some(CALENDAR_SLOW_NOTE));
+        assert!(reader.try_begin());
+        reader.finish(standup(), at(16, 23, 0));
+        assert_eq!(reader.snapshot(at(16, 23, 30)).0.len(), 1);
+        // Past midnight the time-only cells would read as today's.
+        let (cells, _) = reader.snapshot(at(17, 0, 5));
+        assert!(cells.is_empty(), "cells from another local day");
+    }
+
+    #[test]
+    fn revoked_access_clears_the_cached_events() {
+        let reader = CalendarReader::new();
+        assert!(reader.try_begin());
+        reader.finish(standup(), at(16, 9, 0));
+        reader.finish(CalendarRead::Denied, at(16, 9, 2));
+        let (cells, note) = reader.snapshot(at(16, 9, 3));
+        assert!(cells.is_empty());
+        assert_eq!(note.as_deref(), Some(CALENDAR_DENIED_NOTE));
+    }
+
+    #[test]
+    fn a_permanent_timeout_or_failure_keeps_todays_events_with_their_age() {
+        for failure in [CalendarRead::TimedOut, CalendarRead::Failed] {
+            let reader = CalendarReader::new();
+            assert!(reader.try_begin());
+            reader.finish(standup(), at(16, 9, 0));
+            reader.finish(failure.clone(), at(16, 9, 30));
+            let (cells, note) = reader.snapshot(at(16, 9, 31));
+            assert_eq!(cells.len(), 1, "today's last good result stays");
+            let note = note.unwrap();
+            assert!(note.contains("Calendar as of 9:00 AM"), "{note}");
+            // And the failure itself is still said.
+            assert!(
+                note.starts_with(CALENDAR_SLOW_NOTE) || note.starts_with(CALENDAR_FAILED_NOTE),
+                "{note}"
+            );
+        }
+    }
+
+    #[test]
+    fn fresh_events_carry_no_age_and_old_ones_do() {
+        let reader = CalendarReader::new();
+        assert!(reader.try_begin());
+        reader.finish(standup(), at(16, 9, 0));
+        assert_eq!(reader.snapshot(at(16, 9, 2)).1, None);
+        assert_eq!(
+            reader.snapshot(at(16, 9, 20)).1.as_deref(),
+            Some("Calendar as of 9:00 AM")
+        );
+    }
+
+    #[test]
+    fn a_read_task_that_dies_releases_the_slot() {
+        let reader = CalendarReader::new();
+        assert!(reader.try_begin());
+        {
+            let _slot = ReadSlot {
+                reader: &reader,
+                finished: false,
+            };
+            // dropped without finishing (a panic or an aborted task)
+        }
+        assert!(!reader.lock().in_flight, "slot released");
+        assert_eq!(
+            reader.snapshot(at(16, 9, 0)).1.as_deref(),
+            Some(CALENDAR_FAILED_NOTE)
+        );
     }
 
     #[test]
