@@ -929,6 +929,49 @@ mod tests {
     }
 
     #[test]
+    fn a_stored_identity_loads_to_the_same_keys_and_signs_the_same_cert() {
+        // A made-up stored identity (the RFC 8032 TEST 1 and RFC 7748 Alice
+        // secrets), loaded through our own `from_stored` path, must keep
+        // yielding the same public keys and byte-identical signed output.
+        // These values pin that data written by an earlier build keeps
+        // loading and verifying after a dalek upgrade.
+        let dir = tempfile::tempdir().unwrap();
+        let config = test_config(dir.path());
+        let not_before = 1_700_000_000;
+        let not_after = not_before + ENC_KEY_CERT_VALIDITY_SECS;
+        let stored = StoredIdentity {
+            version: STORED_IDENTITY_VERSION,
+            ed25519_sk: "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
+                .to_string(),
+            x25519_sk: "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a"
+                .to_string(),
+            cert_not_before: not_before,
+            cert_not_after: not_after,
+            created_at: not_before,
+        };
+        let identity =
+            FederationIdentity::from_stored(&config, stored, not_before + 100).unwrap();
+
+        assert_eq!(
+            hex::encode(identity.verifying_key().to_bytes()),
+            "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+        );
+        let cert = &identity.enc_key_cert;
+        assert_eq!(
+            cert.x25519_pub,
+            "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a"
+        );
+        assert_eq!((cert.not_before, cert.not_after), (not_before, not_after));
+        assert_eq!(cert.sig, "GOLDEN-SIG");
+        cert.verify(&identity.verifying_key(), not_before + 100)
+            .unwrap();
+        // The window was not near expiry, so nothing was rewritten.
+        assert!(config
+            .get_secret::<StoredIdentity>(FEDERATION_IDENTITY_SECRET_KEY)
+            .is_err());
+    }
+
+    #[test]
     fn x25519_matches_rfc7748_vectors() {
         // RFC 7748 section 6.1 (Diffie-Hellman test vector).
         let alice = StaticSecret::from(hex32(
