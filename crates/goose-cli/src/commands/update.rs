@@ -302,20 +302,45 @@ async fn update_from_upstream_goose(canary: bool, reconfigure: bool) -> Result<(
 // Archive extraction
 // ---------------------------------------------------------------------------
 
+/// Upper bounds for a downloaded update zip. The real archive holds a few
+/// hundred MiB at most (the binary plus DLLs); anything past these limits is
+/// treated as hostile rather than extracted.
+#[cfg(any(target_os = "windows", test))]
+const MAX_ZIP_ENTRIES: usize = 4096;
+#[cfg(any(target_os = "windows", test))]
+const MAX_ZIP_ENTRY_BYTES: u64 = 1024 * 1024 * 1024;
+#[cfg(any(target_os = "windows", test))]
+const MAX_ZIP_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
 /// Extract a .zip archive with path-traversal hardening (Windows).
 ///
 /// Iterates entries individually and uses `enclosed_name()` to reject any
-/// path that escapes the destination directory (zip-slip protection).
-#[cfg(target_os = "windows")]
+/// path that escapes the destination directory (zip-slip protection). Symlink
+/// entries are refused outright, and the entry count, per-entry size and
+/// total size are capped by what is actually decompressed, not by the sizes
+/// the archive declares. This never calls `ZipArchive::extract`.
+#[cfg(any(target_os = "windows", test))]
 fn extract_zip(data: &[u8], dest: &Path) -> Result<()> {
-    use std::io::Cursor;
+    use std::io::{Cursor, Read};
     let cursor = Cursor::new(data);
     let mut archive = zip::ZipArchive::new(cursor).context("Failed to open zip archive")?;
 
+    if archive.len() > MAX_ZIP_ENTRIES {
+        bail!(
+            "Zip archive has too many entries ({} > {MAX_ZIP_ENTRIES})",
+            archive.len()
+        );
+    }
+
+    let mut total_bytes: u64 = 0;
     for i in 0..archive.len() {
         let mut entry = archive
             .by_index(i)
             .with_context(|| format!("Failed to read zip entry at index {i}"))?;
+
+        if entry.is_symlink() {
+            bail!("Zip entry is a symbolic link: {}", entry.name());
+        }
 
         let safe_path = match entry.enclosed_name() {
             Some(p) => p.to_owned(),
@@ -327,11 +352,26 @@ fn extract_zip(data: &[u8], dest: &Path) -> Result<()> {
         if entry.is_dir() {
             fs::create_dir_all(&target)?;
         } else {
+            if entry.size() > MAX_ZIP_ENTRY_BYTES {
+                bail!(
+                    "Zip entry {} declares {} bytes, over the {MAX_ZIP_ENTRY_BYTES} byte limit",
+                    entry.name(),
+                    entry.size()
+                );
+            }
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent)?;
             }
+            let remaining = MAX_ZIP_TOTAL_BYTES.saturating_sub(total_bytes);
+            let limit = MAX_ZIP_ENTRY_BYTES.min(remaining);
             let mut out = fs::File::create(&target)?;
-            std::io::copy(&mut entry, &mut out)?;
+            // Read one byte past the limit so an entry that lies about its
+            // size is detected instead of silently truncated.
+            let copied = std::io::copy(&mut (&mut entry).take(limit + 1), &mut out)?;
+            if copied > limit {
+                bail!("Zip entry {} exceeds the extraction size limit", entry.name());
+            }
+            total_bytes += copied;
         }
     }
 
@@ -694,7 +734,6 @@ mod tests {
         assert_eq!(old_content, "version 2");
     }
 
-    #[cfg(target_os = "windows")]
     #[test]
     fn test_extract_zip_with_package_dir() {
         use std::io::Cursor;
@@ -732,6 +771,117 @@ mod tests {
 
         // DLL should be in goose-package too
         assert!(tmp.path().join("goose-package/libtest.dll").exists());
+    }
+
+    fn zip_with(build: impl FnOnce(&mut zip::ZipWriter<std::io::Cursor<&mut Vec<u8>>>)) -> Vec<u8> {
+        let mut buf = Vec::new();
+        {
+            let mut writer = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+            build(&mut writer);
+            writer.finish().unwrap();
+        }
+        buf
+    }
+
+    #[test]
+    fn test_extract_zip_rejects_path_traversal() {
+        use std::io::Write;
+        let tmp = tempdir().unwrap();
+        let dest = tmp.path().join("dest");
+        fs::create_dir_all(&dest).unwrap();
+        let data = zip_with(|w| {
+            let options = zip::write::SimpleFileOptions::default();
+            w.start_file("../escaped.txt", options).unwrap();
+            w.write_all(b"pwned").unwrap();
+        });
+        assert!(extract_zip(&data, &dest).is_err());
+        assert!(!tmp.path().join("escaped.txt").exists());
+    }
+
+    #[test]
+    fn test_extract_zip_rejects_absolute_path() {
+        use std::io::Write;
+        let tmp = tempdir().unwrap();
+        let outside = tmp.path().join("outside.txt");
+        let dest = tmp.path().join("dest");
+        fs::create_dir_all(&dest).unwrap();
+        let data = zip_with(|w| {
+            let options = zip::write::SimpleFileOptions::default();
+            w.start_file(outside.to_string_lossy().to_string(), options)
+                .unwrap();
+            w.write_all(b"pwned").unwrap();
+        });
+        assert!(extract_zip(&data, &dest).is_err());
+        assert!(!outside.exists());
+    }
+
+    #[test]
+    fn test_extract_zip_rejects_symlink_entry() {
+        let tmp = tempdir().unwrap();
+        let dest = tmp.path().join("dest");
+        fs::create_dir_all(&dest).unwrap();
+        let data = zip_with(|w| {
+            let options = zip::write::SimpleFileOptions::default();
+            w.add_symlink("link", "/etc/passwd", options).unwrap();
+        });
+        let err = extract_zip(&data, &dest).unwrap_err();
+        assert!(err.to_string().contains("symbolic link"), "{err}");
+        assert!(fs::symlink_metadata(dest.join("link")).is_err());
+    }
+
+    /// Overwrite the 32-bit uncompressed-size field of the first entry in both
+    /// its local header and its central-directory record.
+    fn patch_declared_size(data: &[u8], size: u32) -> Vec<u8> {
+        let mut out = data.to_vec();
+        let local = out
+            .windows(4)
+            .position(|w| w == b"PK\x03\x04")
+            .expect("local header");
+        out[local + 22..local + 26].copy_from_slice(&size.to_le_bytes());
+        let central = out
+            .windows(4)
+            .position(|w| w == b"PK\x01\x02")
+            .expect("central header");
+        out[central + 24..central + 28].copy_from_slice(&size.to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn test_extract_zip_rejects_oversized_declared_size() {
+        use std::io::Write;
+        let tmp = tempdir().unwrap();
+        let dest = tmp.path().join("dest");
+        fs::create_dir_all(&dest).unwrap();
+        let data = zip_with(|w| {
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            w.start_file("big.bin", options).unwrap();
+            w.write_all(b"tiny").unwrap();
+        });
+        // Declare ~4 GiB for an entry that holds four bytes.
+        let patched = patch_declared_size(&data, 0xFFFF_FFF0);
+        let err = extract_zip(&patched, &dest).unwrap_err();
+        assert!(err.to_string().contains("byte limit"), "{err:#}");
+        assert!(!dest.join("big.bin").exists());
+    }
+
+    #[test]
+    fn test_extract_zip_rejects_too_many_entries() {
+        use std::io::Write;
+        let tmp = tempdir().unwrap();
+        let dest = tmp.path().join("dest");
+        fs::create_dir_all(&dest).unwrap();
+        let data = zip_with(|w| {
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            for i in 0..=MAX_ZIP_ENTRIES {
+                w.start_file(format!("f{i}"), options).unwrap();
+                w.write_all(b"x").unwrap();
+            }
+        });
+        let err = extract_zip(&data, &dest).unwrap_err();
+        assert!(err.to_string().contains("too many entries"), "{err:#}");
+        assert!(fs::read_dir(&dest).unwrap().next().is_none());
     }
 
     // -----------------------------------------------------------------------
