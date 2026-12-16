@@ -394,6 +394,12 @@ fn extract_zip_with_limits(data: &[u8], dest: &Path, limits: ZipLimits) -> Resul
         );
     }
 
+    // zip 9 collapses entries that share a name into one, so `len()` and the
+    // loops below never see the duplicates. Refuse such an archive outright.
+    if archive.has_duplicate_names() {
+        bail!("Zip archive has a duplicate entry name");
+    }
+
     // First pass: judge every entry before anything is written, so a refused
     // archive leaves nothing behind.
     let mut seen = std::collections::HashSet::new();
@@ -1076,9 +1082,16 @@ mod tests {
         });
         let patched = patch_declared_size(&data, 10);
         let err = extract_zip_with_limits(&patched, &dest, small_zip_limits()).unwrap_err();
+        // zip 9 enforces the declared size itself ("File is larger than its
+        // declared uncompressed size"); our own copy cap is the second line.
+        let message = format!("{err:#}");
         assert!(
-            format!("{err:#}").contains("exceeds the"),
-            "refused for the wrong reason: {err:#}"
+            message.contains("exceeds the") || message.contains("larger than its declared"),
+            "refused for the wrong reason: {message}"
+        );
+        assert!(
+            !dest.join("liar.bin").exists()
+                || fs::metadata(dest.join("liar.bin")).unwrap().len() <= 1025
         );
     }
 
@@ -1087,10 +1100,7 @@ mod tests {
         let tmp = tempdir().unwrap();
         let dest = tmp.path().join("dest");
         fs::create_dir_all(&dest).unwrap();
-        let data = stored_zip(&[
-            ("a", vec![1u8; 800]),
-            ("b", vec![2u8; 800]),
-        ]);
+        let data = stored_zip(&[("a", vec![1u8; 800]), ("b", vec![2u8; 800])]);
         let err = extract_zip_with_limits(&data, &dest, small_zip_limits()).unwrap_err();
         assert!(format!("{err:#}").contains("exceeds the"), "{err:#}");
     }

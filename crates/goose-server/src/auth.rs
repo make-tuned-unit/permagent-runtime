@@ -933,7 +933,8 @@ mod tests {
         // A made-up stored identity (the RFC 8032 TEST 1 and RFC 7748 Alice
         // secrets), loaded through our own `from_stored` path, must keep
         // yielding the same public keys and byte-identical signed output.
-        // These values pin that data written by an earlier build keeps
+        // The signature was computed independently with OpenSSL 3.6
+        // (`pkeyutl -sign -rawin`) over the cert message. These values pin that data written by an earlier build keeps
         // loading and verifying after a dalek upgrade.
         let dir = tempfile::tempdir().unwrap();
         let config = test_config(dir.path());
@@ -949,8 +950,7 @@ mod tests {
             cert_not_after: not_after,
             created_at: not_before,
         };
-        let identity =
-            FederationIdentity::from_stored(&config, stored, not_before + 100).unwrap();
+        let identity = FederationIdentity::from_stored(&config, stored, not_before + 100).unwrap();
 
         assert_eq!(
             hex::encode(identity.verifying_key().to_bytes()),
@@ -962,7 +962,7 @@ mod tests {
             "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a"
         );
         assert_eq!((cert.not_before, cert.not_after), (not_before, not_after));
-        assert_eq!(cert.sig, "GOLDEN-SIG");
+        assert_eq!(cert.sig, "d4ff13ba957a32c04855ae18ba7965fbe0927041e2e6efb0a73d58d8f9c028e41d834999138632a290de765d9b124cb4530826b974b75f565a9dbf7f9a9b4d09");
         cert.verify(&identity.verifying_key(), not_before + 100)
             .unwrap();
         // The window was not near expiry, so nothing was rewritten.

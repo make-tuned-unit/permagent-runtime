@@ -50,6 +50,13 @@ pub(crate) fn check_ooxml<R: Read + Seek>(reader: R, limits: Limits) -> Result<(
         ));
     }
 
+    // The zip crate folds same-named entries into one, so the walk below would
+    // check a single entry while a parser with other rules might read the
+    // other. Such an archive is not a real document.
+    if archive.has_duplicate_names() {
+        return Err("refusing archive with duplicate entry names".to_string());
+    }
+
     // Pass 1: declared sizes and encryption, without inflating anything.
     let mut declared_total: u64 = 0;
     for index in 0..archive.len() {
@@ -111,8 +118,7 @@ pub(crate) fn archive_claiming_four_gib() -> Vec<u8> {
     let mut zip = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
     zip.start_file(
         "word/document.xml",
-        zip::write::SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Stored),
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored),
     )
     .unwrap();
     zip.write_all(b"<w:document/>").unwrap();
@@ -135,8 +141,11 @@ mod tests {
     fn build(entries: &[(&str, Vec<u8>)], method: CompressionMethod) -> Vec<u8> {
         let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
         for (name, data) in entries {
-            zip.start_file(*name, SimpleFileOptions::default().compression_method(method))
-                .unwrap();
+            zip.start_file(
+                *name,
+                SimpleFileOptions::default().compression_method(method),
+            )
+            .unwrap();
             zip.write_all(data).unwrap();
         }
         zip.finish().unwrap().into_inner()
@@ -188,9 +197,12 @@ mod tests {
 
     #[test]
     fn too_many_entries_are_refused() {
-        let entries: Vec<(String, Vec<u8>)> = (0..5).map(|i| (format!("f{i}"), vec![b'x'])).collect();
-        let refs: Vec<(&str, Vec<u8>)> =
-            entries.iter().map(|(n, d)| (n.as_str(), d.clone())).collect();
+        let entries: Vec<(String, Vec<u8>)> =
+            (0..5).map(|i| (format!("f{i}"), vec![b'x'])).collect();
+        let refs: Vec<(&str, Vec<u8>)> = entries
+            .iter()
+            .map(|(n, d)| (n.as_str(), d.clone()))
+            .collect();
         let err = check(&build(&refs, CompressionMethod::Stored), small()).unwrap_err();
         assert!(err.contains("entries"), "{err}");
     }
@@ -198,10 +210,16 @@ mod tests {
     #[test]
     fn a_decompression_bomb_with_honest_sizes_is_refused() {
         // 1 MiB of zeros deflates to about a kilobyte.
-        let bytes = build(&[("word/document.xml", vec![0; 1 << 20])], CompressionMethod::Deflated);
+        let bytes = build(
+            &[("word/document.xml", vec![0; 1 << 20])],
+            CompressionMethod::Deflated,
+        );
         assert!(bytes.len() < 8 * 1024, "{}", bytes.len());
         let err = check(&bytes, small()).unwrap_err();
-        assert!(err.contains("declares") || err.contains("inflates"), "{err}");
+        assert!(
+            err.contains("declares") || err.contains("inflates"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -224,10 +242,29 @@ mod tests {
     fn the_total_is_bounded_not_just_each_entry() {
         let entries: Vec<(String, Vec<u8>)> =
             (0..3).map(|i| (format!("f{i}"), vec![0u8; 900])).collect();
-        let refs: Vec<(&str, Vec<u8>)> =
-            entries.iter().map(|(n, d)| (n.as_str(), d.clone())).collect();
+        let refs: Vec<(&str, Vec<u8>)> = entries
+            .iter()
+            .map(|(n, d)| (n.as_str(), d.clone()))
+            .collect();
         let err = check(&build(&refs, CompressionMethod::Deflated), small()).unwrap_err();
         assert!(err.contains("total"), "{err}");
+    }
+
+    #[test]
+    fn duplicate_entry_names_are_refused() {
+        let bytes = build(
+            &[("a.xml", b"first".to_vec()), ("b.xml", b"second".to_vec())],
+            CompressionMethod::Stored,
+        );
+        let mut patched = bytes.clone();
+        for at in 0..patched.len() - 5 {
+            if &patched[at..at + 5] == b"b.xml" {
+                patched[at..at + 5].copy_from_slice(b"a.xml");
+            }
+        }
+        check(&bytes, small()).unwrap();
+        let err = check(&patched, small()).unwrap_err();
+        assert!(err.contains("duplicate"), "{err}");
     }
 
     #[test]

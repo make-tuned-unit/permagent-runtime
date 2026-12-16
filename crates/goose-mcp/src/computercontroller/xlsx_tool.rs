@@ -275,7 +275,11 @@ mod tests {
     fn an_archive_claiming_a_huge_entry_is_refused_before_parsing() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("bomb.xlsx");
-        std::fs::write(&path, super::super::ooxml_guard::archive_claiming_four_gib()).unwrap();
+        std::fs::write(
+            &path,
+            super::super::ooxml_guard::archive_claiming_four_gib(),
+        )
+        .unwrap();
         let err = XlsxTool::new(&path).err().expect("must be refused");
         assert!(err.to_string().contains("Refusing to read Excel"), "{err}");
     }

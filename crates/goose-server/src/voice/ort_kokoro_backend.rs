@@ -633,6 +633,9 @@ impl VoiceStyles {
         let file = std::fs::File::open(path)?;
         let mut archive = zip::ZipArchive::new(file).context("Failed to open voices NPZ")?;
 
+        if archive.has_duplicate_names() {
+            anyhow::bail!("voices NPZ has duplicate entry names");
+        }
         if archive.len() > limits.entries {
             anyhow::bail!("voices NPZ has too many entries ({})", archive.len());
         }
@@ -655,10 +658,14 @@ impl VoiceStyles {
             }
             // What is left of the total budget also bounds this read.
             let budget = limits.total_bytes.saturating_sub(total_read);
-            let buf = read_to_end_capped(&mut entry, limits.entry_bytes.min(budget))
-                .with_context(|| {
-                    format!("voices NPZ entry '{name}' (entry limit {}, total limit {})", limits.entry_bytes, limits.total_bytes)
-                })?;
+            let buf = read_to_end_capped(&mut entry, limits.entry_bytes.min(budget)).with_context(
+                || {
+                    format!(
+                        "voices NPZ entry '{name}' (entry limit {}, total limit {})",
+                        limits.entry_bytes, limits.total_bytes
+                    )
+                },
+            )?;
             total_read += buf.len() as u64;
 
             // Parse minimal .npy header: magic \x93NUMPY + version + header_len
@@ -1133,7 +1140,13 @@ mod tests {
         let err = VoiceStyles::load_npz_with_limits(file.path(), small_limits())
             .err()
             .expect("must reject");
-        assert!(format!("{err:#}").contains("exceeds"), "{err:#}");
+        // zip 9 enforces the declared size itself; our read cap is the second
+        // line. Either way the entry is refused.
+        let message = format!("{err:#}");
+        assert!(
+            message.contains("exceeds") || message.contains("larger than its declared"),
+            "{message}"
+        );
     }
 
     #[test]
@@ -1157,8 +1170,9 @@ mod tests {
 
     #[test]
     fn load_npz_bounds_the_number_of_entries() {
-        let entries: Vec<(String, Vec<u8>)> =
-            (0..5).map(|i| (format!("v{i}.npy"), vec![0u8; 8])).collect();
+        let entries: Vec<(String, Vec<u8>)> = (0..5)
+            .map(|i| (format!("v{i}.npy"), vec![0u8; 8]))
+            .collect();
         let refs: Vec<(&str, Vec<u8>)> = entries
             .iter()
             .map(|(n, d)| (n.as_str(), d.clone()))

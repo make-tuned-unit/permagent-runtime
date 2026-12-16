@@ -379,7 +379,9 @@ mod tests {
         let database = root.join("spectral/permagent.db");
         let conn = rusqlite::Connection::open(&database)?;
         conn.pragma_update(None, "page_size", db_page)?;
-        conn.execute_batch("CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES ('kept')")?;
+        conn.execute_batch(
+            "CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES ('kept')",
+        )?;
         drop(conn);
         fs::write(root.join("spectral/permagent.db-wal"), wal_header(wal_page))?;
         Ok(root)

@@ -479,11 +479,19 @@ mod tests {
     async fn an_archive_claiming_a_huge_entry_is_refused_before_parsing() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("bomb.docx");
-        std::fs::write(&path, super::super::ooxml_guard::archive_claiming_four_gib()).unwrap();
+        std::fs::write(
+            &path,
+            super::super::ooxml_guard::archive_claiming_four_gib(),
+        )
+        .unwrap();
         let err = docx_tool(path.to_str().unwrap(), "extract_text", None, None)
             .await
             .unwrap_err();
-        assert!(err.message.contains("Refusing to read DOCX"), "{}", err.message);
+        assert!(
+            err.message.contains("Refusing to read DOCX"),
+            "{}",
+            err.message
+        );
     }
 
     #[tokio::test]
