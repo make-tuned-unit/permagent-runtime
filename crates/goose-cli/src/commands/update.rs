@@ -339,12 +339,18 @@ fn extract_zip(data: &[u8], dest: &Path) -> Result<()> {
             .with_context(|| format!("Failed to read zip entry at index {i}"))?;
 
         if entry.is_symlink() {
-            bail!("Zip entry is a symbolic link: {}", entry.name());
+            bail!(
+                "Zip entry is a symbolic link: {}",
+                String::from_utf8_lossy(entry.name_raw())
+            );
         }
 
         let safe_path = match entry.enclosed_name() {
             Some(p) => p.to_owned(),
-            None => bail!("Zip entry has unsafe path: {}", entry.name()),
+            None => bail!(
+                "Zip entry has unsafe path: {}",
+                String::from_utf8_lossy(entry.name_raw())
+            ),
         };
 
         let target = dest.join(&safe_path);
@@ -355,7 +361,7 @@ fn extract_zip(data: &[u8], dest: &Path) -> Result<()> {
             if entry.size() > MAX_ZIP_ENTRY_BYTES {
                 bail!(
                     "Zip entry {} declares {} bytes, over the {MAX_ZIP_ENTRY_BYTES} byte limit",
-                    entry.name(),
+                    String::from_utf8_lossy(entry.name_raw()),
                     entry.size()
                 );
             }
@@ -371,7 +377,7 @@ fn extract_zip(data: &[u8], dest: &Path) -> Result<()> {
             if copied > limit {
                 bail!(
                     "Zip entry {} exceeds the extraction size limit",
-                    entry.name()
+                    String::from_utf8_lossy(entry.name_raw())
                 );
             }
             total_bytes += copied;

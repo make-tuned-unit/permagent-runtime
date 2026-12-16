@@ -620,7 +620,9 @@ impl VoiceStyles {
         let mut styles = HashMap::new();
         for i in 0..archive.len() {
             let mut entry = archive.by_index(i)?;
-            let name = entry.name().trim_end_matches(".npy").to_string();
+            let name = String::from_utf8_lossy(entry.name_raw())
+                .trim_end_matches(".npy")
+                .to_string();
 
             // Read .npy: skip header, read f32 data. The cap is enforced on
             // the bytes actually decompressed, not the size the archive claims.
